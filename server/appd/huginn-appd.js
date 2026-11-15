@@ -112,6 +112,7 @@ const tmuxUnitLib = require('./lib/tmux-unit');
 // one look (lib/absence.js, 2026-11-06).
 const absenceLib = require('./lib/absence');
 const reportsLib = require('./lib/projectreports');
+const budgetLib = require('./lib/projectbudget');
 // The runtime GENERATION a session was launched under, and the pure half of
 // cycling a stale one onto the current wiring (lib/runtime.js, 2026-11-07).
 const runtimeLib = require('./lib/runtime');
@@ -13273,6 +13274,9 @@ async function reconcileProjectsPass() {
   // What this pass did not look at has left the store some other way: an
   // archived or deleted project, a member removed through a route.
   projectAbsence.retain(touched);
+  // The soft budgets' looks, on this pass's listing and without holding it.
+  // Like the watch, never the pass's failure: checkBudgets never throws.
+  checkBudgets(live);
 }
 
 /**
@@ -13508,14 +13512,39 @@ function sharedOverview(file, id) {
   return p;
 }
 
-async function projectDashboard(project) {
-  const sessions = await listSessions();
-  const joined = projectsLib.joinMembers(project, sessions || [], readNativeRegistry());
+/**
+ * A project's members joined to what runs, each with its transcript file (its
+ * session's state file names it, else its conversation id finds it): what the
+ * dashboard rolls up and the budget's look reads on from its own offsets.
+ *
+ * ⚠ ONE READ NAMES BOTH THE CONVERSATION AND ITS FILE. The join keys a member
+ * by the pass's listing, read earlier; the pane may be on another conversation
+ * by the time its state is read again (a /clear, a resume), and a key from the
+ * one beside a file from the other filed one conversation's records under the
+ * other's ledger entry, which the other then read again from byte 0. So the
+ * state read here gives both, or its conversation alone (the file found by it);
+ * a file it names without its conversation is never paired with another's key.
+ */
+async function memberTranscripts(project, sessions = null) {
+  const live = sessions || await listSessions();
+  const joined = projectsLib.joinMembers(project, live || [], readNativeRegistry());
   const withFiles = joined.map((r) => {
     const st = r.name ? readSessionState(r.name) : null;
-    const file = (st && st.transcript) || (r.sessionId ? findTranscriptFile(r.sessionId) : null);
-    return { ...r, transcript: file };
+    const sessionId = (st && st.sessionId) || r.sessionId || null;
+    const file = st && st.sessionId && st.transcript ? st.transcript : (sessionId ? findTranscriptFile(sessionId) : null);
+    return { ...r, sessionId, transcript: file };
   });
+  return { joined, withFiles };
+}
+
+/**
+ * A project's members joined to what runs and rolled up from their
+ * transcripts: what the dashboard draws.
+ * [sessions] is a listing the caller already holds (the reconcile pass's), or
+ * null to take one.
+ */
+async function projectRollup(project, sessions = null) {
+  const { joined, withFiles } = await memberTranscripts(project, sessions);
   // The cold members — a walk that went cold after a restart, or the graph LRU
   // — are walked a few at a time, each in steps that let the rest of the daemon
   // run, and the answer leaves at the cap with what has finished: a member still
@@ -13529,7 +13558,19 @@ async function projectDashboard(project) {
     limit: DASHBOARD_WALKS_AT_ONCE,
     capMs: DASHBOARD_CAP_MS,
   });
+  return { joined, rows, pending };
+}
+
+async function projectDashboard(project) {
+  const { joined, rows, pending } = await projectRollup(project);
   const { totals, rate } = projectsLib.aggregateDashboard(rows);
+  // What each member costs (2026-11-15): its reports are counted off the store
+  // (the newest KEEP of them), by role. No prototype: a role may be `constructor`.
+  const reportsByRole = Object.create(null);
+  const reports = loadReports(project.id);
+  for (const r of reports) if (r && typeof r.role === 'string') reportsByRole[r.role] = (reportsByRole[r.role] || 0) + 1;
+  totals.reports = reports.length;
+  const ctx = { totalUsd: totals.estCost ? totals.estCost.usd : null, reportsByRole };
   return {
     project: projectsLib.projectRow(project, joined),
     generatedAt: Math.floor(Date.now() / 1000),
@@ -13537,8 +13578,230 @@ async function projectDashboard(project) {
     rate,
     // How many members' numbers are still being read (their rows say `pending`).
     pending,
-    members: rows.map(projectsLib.dashboardMemberRow),
+    members: projectsLib.dashboardMemberRows(rows, ctx),
+    budget: budgetView(project),
   };
+}
+
+// ---- the soft budget (lib/projectbudget.js) --------------------------------
+//
+// A project may carry `budget: {weeklyUsd}`, in the dashboard's estimated cost
+// (owner, 2026-11-15: soft; the unit and no default decided 2026-11-30). The
+// week is a ledger beside the record, never in it (a write a minute would move
+// its rev): `<data>/projects/budget/<id>.json`, keyed by conversation.
+//
+// ⚠ ITS OWN READS, NOT THE DASHBOARD'S. The ledger keeps, per conversation,
+// how far each transcript (and each agent's) was read and this week's tokens
+// (lib/projectbudget.js): a look reads only the bytes appended since, files
+// each record by its timestamp, and prices the week at read time. It used to
+// read through the dashboard's roll-up, whose walks share sessiongraph's cache
+// of 24 sessions: past 24 budgeted members every look re-parsed from byte 0.
+//
+// ⚠ OFF THE RECONCILE PASS'S BACK. The looks run after the pass and without
+// holding it — a drop, a re-bind or an archive never waits on a budget — in
+// steps that let the daemon run. One sweep at a time, so two looks never step
+// one ledger together (each would have said the same threshold); and a look
+// steps only the ledger it read against (`ledgerSeq`), so a budget cleared and
+// set anew while it read starts its new week at the next look.
+//
+// ⚠ SAID AT MOST ONCE. The ledger, with the thresholds it has said, is written
+// BEFORE anything is said: a look whose write failed says nothing (the next one
+// tries again), and a restart reads back what was said. A ledger that cannot be
+// read for a reason that may pass is never written over: the look is skipped.
+
+const BUDGET_STORE = path.join(PROJECTS_DIR, 'budget');
+/**
+ * A ledger holds, per conversation, an offset per transcript (its own, and its
+ * agents' written this week) and a week's tokens by model: a few hundred bytes
+ * each, far under this even for a project whose members fan out all week.
+ */
+const BUDGET_LEDGER_MAX_BYTES = 8 * 1024 * 1024;
+function budgetPath(id) { return path.join(BUDGET_STORE, `${id}.json`); }
+const budgetReadSaid = new Set();   // project ids whose unreadable ledger was said (once a run)
+const budgetUnsaved = new Set();    // project ids whose last look's ledger was not written: the view says stale
+const budgetTooBigSaid = new Set(); // project ids whose too-big ledger was said (once, until one fits again)
+const budgetSkipSaid = new Set();   // `<project id>\t<conversation>` held back by a read error, said (once, until it reads)
+
+/**
+ * `{ledger}` — null when there is none yet (or only a link, or a damaged file
+ * that is replaced) — or `{skip: why}` when the file must not be written over.
+ * Never follows a link, never waits on a FIFO (reportsLib.readStoreFile).
+ * Only a look says what it found (`say`); the dashboard's poll reads quietly.
+ */
+function loadLedger(id, { say = true } = {}) {
+  const r = reportsLib.readStoreFile(budgetPath(id), BUDGET_LEDGER_MAX_BYTES);
+  if (r.missing || r.link) return { ledger: null };
+  if (r.bad) {
+    if (say && !budgetReadSaid.has(id)) {
+      budgetReadSaid.add(id);
+      log(`project ${id}: the budget ledger was not read (${r.bad}); it is kept as it is and the week is not looked at until it can be`);
+    }
+    return { skip: r.bad };
+  }
+  let parsed = null;
+  try { parsed = JSON.parse(r.text); } catch { parsed = null; }
+  const ledger = budgetLib.readLedger(parsed);
+  if (say) {
+    budgetReadSaid.delete(id);
+    if (!ledger) log(`project ${id}: the budget ledger could not be read as one; this week starts again at this look`);
+  }
+  return { ledger };
+}
+
+/**
+ * Whether it was written (tmp + rename, 0600; never throws).
+ *
+ * ⚠ NEVER PAST THE CAP loadLedger reads back: a ledger over it would be
+ * refused, and every later look of the project skipped for good. The
+ * conversations that ended before the week began go first
+ * (budgetLib.ledgerText); a ledger still too big is not written — the last one
+ * stays, nothing is said (a look whose ledger is not written says nothing), it
+ * is logged once, and the dashboard's view calls its figure stale until a
+ * ledger fits again.
+ */
+function saveLedger(id, ledger) {
+  const text = budgetLib.ledgerText(ledger, BUDGET_LEDGER_MAX_BYTES);
+  if (text === null) {
+    budgetUnsaved.add(id);
+    if (!budgetTooBigSaid.has(id)) {
+      budgetTooBigSaid.add(id);
+      log(`project ${id}: the budget ledger would pass its ${BUDGET_LEDGER_MAX_BYTES}-byte cap even without the conversations `
+        + 'that ended before this week; the last one is kept, nothing is said, and the dashboard calls its figure stale until one fits');
+    }
+    return false;
+  }
+  const tmp = `${budgetPath(id)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.mkdirSync(BUDGET_STORE, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(tmp, text, { mode: 0o600, flag: 'wx' });
+    fs.renameSync(tmp, budgetPath(id));
+    budgetUnsaved.delete(id);
+    budgetTooBigSaid.delete(id);
+    return true;
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* never made */ }
+    budgetUnsaved.add(id);
+    log(`project ${id}: the budget ledger could not be written (${e.code || e.message}); nothing is said until it can be`);
+    return false;
+  }
+}
+
+/** A project's week, gone: its budget cleared, set anew, or the project deleted. */
+function forgetLedger(id) {
+  try { fs.unlinkSync(budgetPath(id)); } catch { /* none */ }
+  budgetReadSaid.delete(id);
+  budgetUnsaved.delete(id);
+  budgetTooBigSaid.delete(id);
+}
+
+/**
+ * What the dashboard says about the budget: null without one; before the
+ * first look, the figure alone; then the week as it stands now (rolled
+ * forward if a week has ended since the last look), never written.
+ * `unpriced: true` when some of the week's use has no price (counted as $0),
+ * `incomplete: true` while some member's conversation could not be read in
+ * full (what could be read is counted; the rest waits for a look that can),
+ * and `stale: true` when the last look's ledger could not be written (the
+ * figure is the one before it) or the ledger cannot be read (unreadable, or
+ * past its cap: the last figure is not known, so none is given — which is not
+ * "not measured yet") — each sent only when true, as a member's `pending` is.
+ */
+function budgetView(project, nowMs = Date.now()) {
+  const b = budgetLib.cleanBudget(project.budget);
+  if (!b) return null;
+  const read = loadLedger(project.id, { say: false });
+  let out;
+  if (!read.ledger) {
+    out = { weeklyUsd: b.weeklyUsd, weekStart: null, spentUsd: null, percent: null };
+    if (read.skip) out.stale = true;
+  } else {
+    const v = budgetLib.budgetStep(read.ledger, null, { now: nowMs, weeklyUsd: b.weeklyUsd });
+    out = { weeklyUsd: b.weeklyUsd, weekStart: v.weekStart, spentUsd: v.spentUsd, percent: v.percent };
+    if (v.unpriced) out.unpriced = true;
+    if (v.incomplete) out.incomplete = true;
+  }
+  if (budgetUnsaved.has(project.id)) out.stale = true;
+  return out;
+}
+
+/**
+ * One look at a budgeted project's week: each member's conversation read on
+ * from where the ledger left it (lib/projectbudget.js readConversation: only
+ * the new bytes, filed by timestamp), the ledger moved on, and a threshold
+ * crossed for the first time this week (under the figure in force) said to the
+ * lead (a line in its next digest: never typed at it while it works) and to the
+ * owner (a `project_budget` push with no buttons). Never a stop: nothing here
+ * touches a session.
+ */
+async function checkBudget(id, sessions) {
+  const before = loadProject(id);
+  if (!before || before.status === 'archived' || !budgetLib.cleanBudget(before.budget)) return;
+  const first = loadLedger(id);
+  if (first.skip) return;
+  const nowMs = Date.now();
+  const weekStart = budgetLib.weekOf(first.ledger, nowMs);
+  const { withFiles } = await memberTranscripts(before, sessions);
+  const reads = [];
+  const read = new Set();
+  for (const r of withFiles) {
+    // Nothing to key it by, or its conversation already read (one id, two roles): nothing more to read.
+    if (!r.sessionId || read.has(r.sessionId)) continue;
+    read.add(r.sessionId);
+    reads.push(await budgetLib.readConversation(first.ledger ? first.ledger.convs[r.sessionId] || null : null,
+      { key: r.sessionId, file: r.transcript || null, weekStart, now: nowMs }));
+  }
+  // A part of a conversation held back by an error that is not absence keeps
+  // its place while the rest is counted, and the dashboard says the figure may
+  // be incomplete; one that does not pass holds it back at every look, so it is
+  // said, once.
+  for (const r of reads) {
+    const k = `${id}\t${r.key}`;
+    if (!r.skipped) { budgetSkipSaid.delete(k); continue; }
+    if (budgetSkipSaid.has(k)) continue;
+    budgetSkipSaid.add(k);
+    log(`project ${id}: conversation ${r.key} could not be read in full for the budget (${r.skipped}); what could be read `
+      + 'is counted, the rest waits for a look that can read it, and the dashboard says the figure may be incomplete');
+  }
+  // Re-read after the awaits: a PATCH may have cleared or changed the budget,
+  // an archive or a delete come, the ledger gone or begun again. Nothing below
+  // awaits until the write.
+  const project = loadProject(id);
+  const b = project && project.status !== 'archived' ? budgetLib.cleanBudget(project.budget) : null;
+  if (!b) return;
+  const now = loadLedger(id);
+  if (now.skip || budgetLib.ledgerSeq(now.ledger) !== budgetLib.ledgerSeq(first.ledger)) return;
+  const step = budgetLib.budgetStep(now.ledger, reads, { now: nowMs, weeklyUsd: b.weeklyUsd });
+  if (!saveLedger(id, step.ledger)) return;
+  if (!step.crossed.length) return;
+  // One line and one push a look, however many thresholds it crossed.
+  const at = { percent: step.percent, spentUsd: step.spentUsd, weeklyUsd: b.weeklyUsd, weekStart: step.weekStart };
+  // The project's line, not a member's: no name, so no lost/gone rule applies to it.
+  addLeadNotices(id, [{
+    key: `${id}\tbudget`, role: null, name: null, claudeName: project.name, kind: 'budget',
+    percent: at.percent, spentUsd: at.spentUsd, weeklyUsd: at.weeklyUsd, forMs: 0, at: nowMs,
+  }]);
+  deliverPush(budgetLib.budgetPush(project, at))
+    .catch((e) => log(`project ${project.slug}: budget push failed: ${e.message}`));
+  log(`project ${project.slug}: ${step.percent}% of its weekly budget ($${step.spentUsd.toFixed(2)} of $${b.weeklyUsd.toFixed(2)}, `
+    + `estimated; crossed ${step.crossed.join(', ')}%); nothing is stopped`);
+}
+
+let budgetSweepBusy = false;
+/**
+ * Every budgeted project that is not archived, looked at once, after a
+ * reconcile pass and apart from it. Never throws: the pass calls it plainly,
+ * and whatever goes wrong in a sweep is said here and ends only that sweep.
+ */
+function checkBudgets(sessions) {
+  if (budgetSweepBusy) return;
+  budgetSweepBusy = true;
+  (async () => {
+    const ids = listProjects().filter((p) => p.status !== 'archived' && budgetLib.cleanBudget(p.budget)).map((p) => p.id);
+    for (const id of ids) {
+      try { await checkBudget(id, sessions); } catch (e) { log(`project ${id}: budget look failed: ${e.message}`); }
+    }
+  })().catch((e) => log(`projects: the budget looks could not run: ${e.message}`))
+    .finally(() => { budgetSweepBusy = false; });
 }
 
 /**
@@ -22052,6 +22315,9 @@ async function handleRequest(req, res) {
       const contextWindow = body.contextWindow === undefined ? projectsLib.CONTEXT_DEFAULT : body.contextWindow;
       const badContext = projectsLib.contextProblem(contextWindow);
       if (badContext) return sendErr(res, 400, badContext);
+      const budget = body.budget === undefined ? null : body.budget;
+      const badBudget = budgetLib.budgetProblem(budget);
+      if (badBudget) return sendErr(res, 400, badBudget);
 
       // A directory the owner NAMED must exist; one they did not name is the
       // project's own, `<PROJECTS_HOME>/<slug>`, made below once nothing else
@@ -22112,6 +22378,7 @@ async function handleRequest(req, res) {
         brief: String(body.brief).trim().slice(0, projectsLib.MAX_BRIEF),
         cwd,
         contextWindow,
+        budget: budgetLib.cleanBudget(budget),
         lead: {
           role: projectsLib.LEAD_ROLE,
           name: leadTmux,
@@ -22498,6 +22765,13 @@ async function handleRequest(req, res) {
           const bad = projectsLib.contextProblem(body.contextWindow);
           if (bad) return sendErr(res, 400, bad);
         }
+        // The soft budget: `{weeklyUsd}` or null (lib/projectbudget.js), held to
+        // the create's rule; what becomes of the week is decided after the write.
+        const budgetGiven = Object.prototype.hasOwnProperty.call(body, 'budget');
+        if (budgetGiven) {
+          const bad = budgetLib.budgetProblem(body.budget);
+          if (bad) return sendErr(res, 400, bad);
+        }
         let manifest = null;
         if (body.manifest != null) {
           // An edited manifest is re-validated with the SAME rules the parser
@@ -22516,6 +22790,7 @@ async function handleRequest(req, res) {
           if (typeof body.brief === 'string') proj.brief = body.brief.trim();
           if (body.status != null) proj.status = String(body.status);
           if (contextGiven) proj.contextWindow = body.contextWindow;
+          if (budgetGiven) proj.budget = budgetLib.cleanBudget(body.budget);
           if (manifest) {
             proj.manifest = {
               ...proj.manifest,
@@ -22527,6 +22802,14 @@ async function handleRequest(req, res) {
           }
         });
         if (!saved) return sendErr(res, 404, 'no such project');
+        // Cleared, its week goes with it; set where there was none, a week left
+        // from an earlier budget is not this one's, and the next look starts it.
+        // A new figure keeps the week: what was spent already still counts, and
+        // the next look judges the thresholds against the figure in force
+        // (budgetStep: what the spend has not crossed under it is armed again).
+        if (budgetGiven && (!budgetLib.cleanBudget(saved.budget) || !budgetLib.cleanBudget(current.budget))) {
+          forgetLedger(projectId);
+        }
         return sendJson(res, 200, projectsLib.publicProject(saved));
       }
 
@@ -22793,6 +23076,7 @@ async function handleRequest(req, res) {
         reportsLib.forgetStamps(projectId);
         forgetWatch(projectId);
         reportsLib.saveNotices(REPORTS_STORE, projectId, []);   // the file too, held in memory or not
+        forgetLedger(projectId);
         unlinkPersonas(projectId);
         log(`project ${project.slug}: deleted${ended.length ? `, ended ${ended.join(', ')}` : ''}`
           + `${refused.length ? `, ${refused.length} refused` : ''}`);

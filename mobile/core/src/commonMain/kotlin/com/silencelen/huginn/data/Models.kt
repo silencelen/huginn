@@ -3386,9 +3386,50 @@ data class ProjectDashboardMember(
     val estCostUsd: Double? = null,
     val agentCount: Int = 0,
     val lastActivityTs: Long? = null,
+    /**
+     * What this member costs, as appd 3.24 counts it: distinct API requests, the
+     * context each carried on average (spend follows it: every request re-reads
+     * it), the cross-session messages it received and sent, the reports it filed,
+     * its compactions, and its share of the project's estimated spend (0..1, null
+     * when nothing was priced). Zero from an older daemon.
+     */
+    val requests: Int = 0,
+    val avgContext: Long = 0,
+    val messagesIn: Int = 0,
+    val messagesOut: Int = 0,
+    val reportsFiled: Int = 0,
+    val compactions: Int = 0,
+    val spendShare: Double? = null,
     override val endedAt: Long? = null,
     override val spawnedAt: Long? = null,
 ) : ProjectMemberState
+
+/**
+ * A project's soft weekly budget as the dashboard reports it (appd 3.24): the
+ * figure the owner set, when the week began (epoch ms), and what was spent in
+ * it, as the same estimated cost the dashboard shows; `weekStart` and
+ * `spentUsd` are null until the daemon's first look of the week. `percent` is
+ * whole percent rounded down, and a Long: a tiny budget overspent is a number
+ * past Int, and one field that cannot decode loses the whole dashboard. Soft:
+ * nothing is ever stopped by it. `unpriced` is true when some of the week's
+ * use is of a model the daemon's price table does not know (counted as $0);
+ * `stale` when the daemon's last look could not be kept, so the figure is the
+ * one before it, or when its ledger cannot be read at all (then `spentUsd` is
+ * null: the last figure is not known, which is not "not measured yet");
+ * `incomplete` (appd fix round 3) while some member's conversation could not
+ * be read in full, so the figure may leave some of the week out. Each is sent
+ * only when true.
+ */
+@Serializable
+data class ProjectBudgetView(
+    val weeklyUsd: Double = 0.0,
+    val weekStart: Long? = null,
+    val spentUsd: Double? = null,
+    val percent: Long? = null,
+    val unpriced: Boolean = false,
+    val stale: Boolean = false,
+    val incomplete: Boolean = false,
+)
 
 /**
  * The cluster's pace, as the dashboard route reports it.
@@ -3432,6 +3473,8 @@ data class ProjectDashboard(
     val totals: GraphTotals? = null,
     val rate: ProjectRate? = null,
     val members: List<ProjectDashboardMember> = emptyList(),
+    /** Null when the project has no budget, or the daemon predates 3.24. */
+    val budget: ProjectBudgetView? = null,
 )
 
 /** One role a spawn could not create, with the daemon's own sentence about why. */

@@ -94,7 +94,11 @@ function world({ listProjects } = {}) {
     ABSENT_CONFIRM_MS: WINDOW_MS,
     log: (l) => w.logs.push(l),
     Date: { now: () => w.clock },
+    // The soft budgets' looks start at the end of every pass, on its listing
+    // (G5 step 3): a stub here, so the call itself is part of what runs.
+    checkBudgets: (live) => { w.budgetLooks.push(live); },
   }, PRELUDE);
+  w.budgetLooks = [];
   w.pass = () => w.box.reconcileSessionRegistryPass();
   w.projectsPass = () => w.box.reconcileProjectsPass();
   /** The 11-29 shape: the lead and its member live in X; the server dies; a NEW one answers with a session of its own. */
@@ -162,6 +166,10 @@ test('the real projects reconcile over the week: nothing says "the lead session 
   assert.ok(sessreg.isLost(w.reg()[LEAD]) && sessreg.isLost(w.reg()[MEMBER]), 'both still kept for restore');
   assert.ok(w.logs.some((l) => /project p: the lead \(p-lead\) has been missing .* — kept for restore\) — holding/.test(l)),
     'the hold is said, with the reason');
+  // Every pass that had a listing ended by starting the budget looks on it, and nothing said they failed to.
+  assert.equal(w.budgetLooks.length, 14, 'one start of the budget looks per pass');
+  for (const live of w.budgetLooks) assert.deepEqual(live.map((s) => s.name), ['other']);
+  assert.ok(!w.logs.some((l) => /budget/.test(l)), w.logs.join('\n'));
 });
 
 test('a lost row no open project counts still goes after 7 days, on its own line; a 6-day one stays', async () => {

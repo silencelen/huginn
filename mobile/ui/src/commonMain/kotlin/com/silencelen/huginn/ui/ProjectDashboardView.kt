@@ -40,6 +40,7 @@ import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.ChevronRight
+import kotlin.math.floor
 import androidx.compose.material3.Icon
 import androidx.compose.foundation.layout.size
 import com.silencelen.huginn.ui.system.Scale
@@ -114,6 +115,14 @@ fun ProjectDashboardView(
             )
         }
         dashboardPace(dashboard)?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 2.dp),
+            )
+        }
+        dashboardBudget(dashboard)?.let {
             Text(
                 it,
                 style = MaterialTheme.typography.labelSmall,
@@ -587,6 +596,44 @@ fun dashboardPace(dashboard: ProjectDashboard): String? {
     return bits.joinToString(" · ")
 }
 
+/**
+ * The project's soft budget in words, or null when it has none.
+ *
+ * ⚠ AN ESTIMATE, AND SOFT. The figure is the dashboard's own estimated cost, and
+ * crossing it stops nothing; the line says both, so nobody reads it as a bill or
+ * a limit. When some of the week's use has no price (a model the daemon's table
+ * does not know, counted as $0) the estimate says so, a figure the daemon
+ * could not bring up to date says it may be out of date, one that leaves out
+ * part of a member's conversation it could not read says it may be incomplete,
+ * and no figure because the daemon cannot read its last one says that, not
+ * "not measured yet": in the line's own type and colour, never a state of its own.
+ */
+fun dashboardBudget(dashboard: ProjectDashboard): String? {
+    val b = dashboard.budget ?: return null
+    if (b.weeklyUsd <= 0.0) return null
+    val spent = b.spentUsd ?: return "budget ${OverviewFormat.usd(b.weeklyUsd)} a week · " +
+        if (b.stale) "the last figure cannot be read" else "not measured yet"
+    val pct = b.percent?.let { " ($it%)" } ?: ""
+    val estimated = if (b.unpriced) "estimated (some use not priced)" else "estimated"
+    val stale = if (b.stale) " · may be out of date" else ""
+    val incomplete = if (b.incomplete) " · may be incomplete" else ""
+    return "budget ${OverviewFormat.usd(spent)} of ${OverviewFormat.usd(b.weeklyUsd)} this week$pct · $estimated, soft$stale$incomplete"
+}
+
+/**
+ * A member's share of the project's spend in words. The daemon sends the
+ * share unrounded (0..1, and 0 only for a member that spent nothing); this
+ * rounds it for display: whole percent rounded down, so the shares said never
+ * pass the whole, with a hair of slack so 0.29 is 29% and not the 28 that
+ * `(0.29 * 100).toInt()` gives. A share under 1% that is not nothing is
+ * "under 1% of the spend", never "0%".
+ */
+fun spendShareWords(share: Double): String {
+    val s = if (share.isNaN()) 0.0 else share.coerceIn(0.0, 1.0)
+    if (s > 0.0 && s < 0.01) return "under 1% of the spend"
+    return "${floor(s * 100 + 1e-9).toInt()}% of the spend"
+}
+
 /** The line under a member's role: what it is doing and when it last did anything. */
 fun memberSubtitle(member: ProjectDashboardMember, nowMs: Long): String {
     val bits = mutableListOf(ProjectRules.memberWords(member))
@@ -630,6 +677,22 @@ fun memberDetailLines(member: ProjectDashboardMember): List<String> {
         work += PlanFormat.compactTokens(member.tokens.input + member.tokens.output)
         member.estCostUsd?.let { work += OverviewFormat.usd(it) }
         lines += "work  " + work.joinToString(" · ")
+    }
+    // What it costs to run (appd 3.24): spend follows the context each request
+    // re-reads, and cross-session messages start the requests.
+    if (member.requests > 0) {
+        val cost = mutableListOf(
+            "${PlanFormat.compactTokens(member.avgContext)} per request",
+            if (member.requests == 1) "1 request" else "${member.requests} requests",
+        )
+        member.spendShare?.let { cost += spendShareWords(it) }
+        lines += "cost  " + cost.joinToString(" · ")
+    }
+    if (member.messagesIn + member.messagesOut + member.reportsFiled + member.compactions > 0) {
+        val traffic = mutableListOf("${member.messagesIn} in", "${member.messagesOut} out")
+        if (member.reportsFiled > 0) traffic += if (member.reportsFiled == 1) "1 report" else "${member.reportsFiled} reports"
+        if (member.compactions > 0) traffic += if (member.compactions == 1) "1 compaction" else "${member.compactions} compactions"
+        lines += "messages  " + traffic.joinToString(" · ")
     }
     return lines
 }

@@ -36,6 +36,7 @@
 const crypto = require('node:crypto');
 const { SESSION_TEXT_MAX } = require('./typing');
 const { ACTIVE_S } = require('./agents');
+const { cleanBudget } = require('./projectbudget');
 
 /** Display name of a project. Same number, same argument, as a scratchpad's. */
 const MAX_NAME = 60;
@@ -1356,8 +1357,12 @@ function aggregateDashboard(rows) {
     filesTouched: 0,
     models: [],
     efforts: [],
+    requests: 0,
+    avgContext: 0,
+    messagesIn: 0,
+    messagesOut: 0,
   };
-  let usd = 0; let unpriced = 0; let priced = false;
+  let usd = 0; let unpriced = 0; let priced = false; let contextSum = 0;
   const models = new Set(); const efforts = new Set();
   let tokensPerMin10 = 0; let tokensPerMin60 = 0; let activeRecently = false;
 
@@ -1375,6 +1380,10 @@ function aggregateDashboard(rows) {
     totals.compactions += t.compactions || 0;
     totals.droppedTokens += t.droppedTokens || 0;
     totals.filesTouched += t.filesTouched || 0;
+    totals.requests += t.requests || 0;
+    contextSum += (t.avgContext || 0) * (t.requests || 0);
+    totals.messagesIn += t.messagesIn || 0;
+    totals.messagesOut += t.messagesOut || 0;
     for (const m of t.models || []) models.add(m);
     for (const e of t.efforts || []) efforts.add(e);
     if (t.estCost) { priced = true; usd += t.estCost.usd || 0; unpriced += t.estCost.unpricedTokens || 0; }
@@ -1392,6 +1401,8 @@ function aggregateDashboard(rows) {
   totals.models = [...models];
   totals.efforts = [...efforts];
   totals.estCost = priced ? { usd, unpricedTokens: unpriced } : null;
+  // Weighted by requests: the project's average is per request, not per member.
+  totals.avgContext = totals.requests ? Math.round(contextSum / totals.requests) : 0;
   if (totals.startedAt && totals.lastActivityTs) {
     totals.wallMs = Math.max(0, (totals.lastActivityTs - totals.startedAt) * 1000);
   }
@@ -1541,9 +1552,67 @@ function overviewAt(o, nowSec) {
   return { ...o, rate: { ...r, activeRecently: false } };
 }
 
-/** One member's row as a client reads it: the join, plus its share of the spend. */
-function dashboardMemberRow(row) {
+/**
+ * A member's share of the project's estimated spend, 0..1, NOT rounded: the
+ * apps round it for display (and say "under 1%" for a sliver). 0 when the
+ * member spent nothing, and only then; 0 too when the project spent nothing:
+ * never a division by zero. Thousandths rounded down (the first cut) said 0 of
+ * a member that had spent.
+ */
+function spendShareOf(usd, totalUsd) {
+  if (!(typeof totalUsd === 'number' && totalUsd > 0) || !(usd > 0)) return 0;
+  const s = usd / totalUsd;
+  return s >= 1 ? 1 : (s > 0 ? s : Number.MIN_VALUE);
+}
+
+/** The whole, in the units a share is counted in (2^-40 of it: about a trillionth). */
+const SHARE_UNITS = 2 ** 40;
+
+/**
+ * Every member's dashboard row (dashboardMemberRow), with the shares held to
+ * the whole: what the daemon sends.
+ *
+ * ⚠ NEVER PAST 1, IN FLOATING POINT, IN WHATEVER ORDER THEY ARE ADDED. Each
+ * share is its member's spend over the total, and those ratios can add up to a
+ * hair over 1 (0.1 + 0.2 + 0.7 does, in some orders); a correction checked in
+ * two orders (the first cut) still left others past 1. So each share is a WHOLE
+ * number of 2^-40ths of the whole, rounded down (a spender's never under one:
+ * 0 is only for a member that spent nothing), and when those whole numbers come
+ * to more than the whole (a total under the sum of its parts), the excess is
+ * taken off the largest. A multiple of 2^-40 is exact in a double, and so is
+ * every sum of them up to 1 (41 bits of the 53), so any order of adding them
+ * gives exactly their sum, which is at most 1. The cut is under 1e-12 of a
+ * share: far below anything drawn.
+ */
+function dashboardMemberRows(rows, ctx = {}) {
+  const members = (rows || []).map((r) => dashboardMemberRow(r, ctx));
+  const shared = members.filter((m) => typeof m.spendShare === 'number' && m.spendShare > 0);
+  const units = shared.map((m) => Math.max(1, Math.min(SHARE_UNITS, Math.floor(m.spendShare * SHARE_UNITS))));
+  let over = units.reduce((a, u) => a + u, 0) - SHARE_UNITS;
+  for (const i of units.map((_, j) => j).sort((a, b) => units[b] - units[a])) {
+    if (over <= 0) break;
+    const take = Math.min(over, units[i] - 1);
+    units[i] -= take;
+    over -= take;
+  }
+  shared.forEach((m, i) => { m.spendShare = units[i] / SHARE_UNITS; });
+  return members;
+}
+
+/**
+ * One member on the dashboard. `ctx.totalUsd` is the project's estimated cost
+ * (for `spendShare`) and `ctx.reportsByRole` how many reports each role filed.
+ *
+ * The cost figures (2026-11-15): spend follows context, because every request
+ * re-reads it, so `avgContext` (tokens per request) and `requests` say more about
+ * a member's cost than its turns do; `messagesIn` and `messagesOut` are the
+ * cross-session traffic that starts those requests; `compactions` shows the
+ * ceiling working.
+ */
+function dashboardMemberRow(row, ctx = {}) {
   const t = row.overview && row.overview.totals ? row.overview.totals : null;
+  // Read: its estimate, or 0 when nothing in it carried usage (estCost null). Not read: unknown.
+  const usd = t ? (t.estCost && Number.isFinite(t.estCost.usd) ? t.estCost.usd : 0) : null;
   return {
     role: row.role,
     name: row.name,
@@ -1568,6 +1637,17 @@ function dashboardMemberRow(row) {
     estCostUsd: t && t.estCost ? t.estCost.usd : null,
     agentCount: t ? t.agentCount : 0,
     lastActivityTs: t ? t.lastActivityTs ?? null : null,
+    requests: t ? t.requests || 0 : 0,
+    avgContext: t ? t.avgContext || 0 : 0,
+    messagesIn: t ? t.messagesIn || 0 : 0,
+    messagesOut: t ? t.messagesOut || 0 : 0,
+    compactions: t ? t.compactions || 0 : 0,
+    // Own keys only: a role named `constructor` or `toString` read Object's.
+    reportsFiled: ctx.reportsByRole && Object.prototype.hasOwnProperty.call(ctx.reportsByRole, row.role)
+      && Number.isFinite(ctx.reportsByRole[row.role]) ? ctx.reportsByRole[row.role] : 0,
+    // This member's share of what the project spent, 0..1 (spendShareOf); null
+    // only while its transcript has not been read.
+    spendShare: usd === null ? null : spendShareOf(usd, ctx.totalUsd),
     endedAt: row.endedAt ?? null,
     spawnedAt: row.spawnedAt ?? null,
   };
@@ -1761,6 +1841,8 @@ function projectRow(p, joined = null) {
     status: p.status,
     cwd: p.cwd,
     contextWindow: typeof p.contextWindow === 'number' ? p.contextWindow : null,
+    // The soft weekly budget (lib/projectbudget.js), or null; a stored value that is none reads as none.
+    budget: cleanBudget(p.budget),
     memberCount: (p.members || []).length,
     alive: members.filter((r) => r.alive).length,
     busy: members.filter((r) => r.status === 'busy').length,
@@ -1816,7 +1898,7 @@ module.exports = {
   changeAppliedFrame, changeDeclinedFrame, reroleFrame, changePush, LEAD_TEXT_RULE,
   liveRoster, manifestDiff, diffIsEmpty, memberCapProblem, pendingChangeFor, pendingChangeRow, changeToken, canonicalJson,
   memberList, pickNativeRows, membershipIndex, sessionProjectTag, joinMembers, reconcilePlan, confirmPlan, absenceKey,
-  aggregateDashboard, rollupMembers, rollupMembersAsync, rollupMembersConcurrent, dashboardMemberRow,
+  aggregateDashboard, rollupMembers, rollupMembersAsync, rollupMembersConcurrent, dashboardMemberRow, dashboardMemberRows,
   memberRow, projectRow, publicProject, sortProjects,
   MAX_FORMER_MEMBERS, FORMER_REASONS, LEFT_ON_PURPOSE, formerMembers, dropMembers, reopenPlan,
 };

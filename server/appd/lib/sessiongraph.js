@@ -259,7 +259,9 @@ function walkLines(file, from, to, onLine, clock = null) {
       }
       carry = Buffer.from(chunk.subarray(lastNl + 1));
     }
-    if (pending.length) settleLast(fd, pending, clock);
+    // A clock with `settle: false` (the budget's ledger) wants the request
+    // lines stepped over and nothing else: their timestamps are never read back.
+    if (pending.length && clock.settle !== false) settleLast(fd, pending, clock);
   } finally { try { fs.closeSync(fd); } catch { } }
   return pos - carry.length;
 }
@@ -346,6 +348,8 @@ function newState(sessionId) {
     nodes: [],
     turn: null,
     seenRequests: new Set(),
+    // SendMessage tool_use ids already counted in `totals.messagesOut`.
+    sentMessages: new Set(),
     totals: {
       turns: 0,
       userMessages: 0,
@@ -354,6 +358,14 @@ function newState(sessionId) {
       tokens: zeroTokens(),
       compactions: 0,
       droppedTokens: 0,
+      // Distinct API calls (the same dedupe as `tokens`), the context they carried,
+      // and the messages this session exchanged with other sessions: one
+      // `<cross-session-message>` enqueue per message received, one SendMessage
+      // call per message sent. What a project's dashboard divides by.
+      requests: 0,
+      contextTokens: 0,
+      messagesIn: 0,
+      messagesOut: 0,
     },
     files: new Set(),
     models: new Set(),
@@ -517,6 +529,15 @@ function consume(s, d) {
     s.lastTs = ts;
   }
 
+  // A message from another Claude session arrives through the queue first, as a
+  // `<cross-session-message …>` element, whether it then starts a turn or is
+  // absorbed into one — so the enqueue is counted, once per message.
+  if (d.type === 'queue-operation') {
+    if (d.operation === 'enqueue' && typeof d.content === 'string'
+      && d.content.trimStart().startsWith('<cross-session-message')) s.totals.messagesIn++;
+    return;
+  }
+
   if (d.type === 'system') {
     if (d.subtype === 'compact_boundary') {
       closeTurn(s);
@@ -620,6 +641,14 @@ function consume(s, d) {
 
   const tok = usageOnce(d, s.seenRequests);
   if (tok) {
+    // A request is an API call the tokens were counted for, off the same
+    // deduped result. Claude Code's `<synthetic>` record (an API error, an
+    // interrupted turn) carries a usage block of zeros: no call was billed,
+    // and counting it would pull the context per request down.
+    if (model !== '<synthetic>') {
+      s.totals.requests++;
+      s.totals.contextTokens += (tok.input || 0) + (tok.cacheRead || 0) + (tok.cacheCreation || 0);
+    }
     addTokens(s.totals.tokens, tok);
     addTokens(turn.tokensTail, tok);
     // Off the SAME deduped result, so the priced tokens and the displayed
@@ -649,6 +678,11 @@ function consume(s, d) {
     turn.tokensTail = zeroTokens();
     turn.toolCalls++;
     s.totals.toolCalls++;
+    // One message per call, by its tool_use id: a record written twice is one message sent.
+    if (b.name === 'SendMessage' && !(b.id && s.sentMessages.has(b.id))) {
+      if (b.id) s.sentMessages.add(b.id);
+      s.totals.messagesOut++;
+    }
     turn.lastToolTs = ts;
     const name = b.name || 'tool';
     turn.tools.set(name, (turn.tools.get(name) || 0) + 1);
@@ -943,6 +977,10 @@ function buildWire(state, dir, agentCache, nowSec, size) {
       activeAgents: agents.filter((a) => a.status === 'running').length,
       compactions: state.totals.compactions,
       droppedTokens: state.totals.droppedTokens,
+      requests: state.totals.requests,
+      avgContext: state.totals.requests ? Math.round(state.totals.contextTokens / state.totals.requests) : 0,
+      messagesIn: state.totals.messagesIn,
+      messagesOut: state.totals.messagesOut,
       filesTouched: state.files.size,
       models: [...state.models],
       efforts: [...state.efforts],
@@ -1111,6 +1149,6 @@ function resetCache() { cache.clear(); }
 
 module.exports = {
   sessionGraph, sessionOverview, sessionGraphAsync, sessionOverviewAsync, agentBytesOf, resetCache,
-  walkLines, usageOnce, turnNodes, newState, consume, buildWire, clip,
+  walkLines, usageOnce, creationSplit, turnNodes, newState, consume, buildWire, clip,
   CACHE_MAX, LABEL_MAX,
 };

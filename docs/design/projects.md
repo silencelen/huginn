@@ -204,3 +204,33 @@ that became another file between two looks (`/clear`, a relaunch in place) or sh
 sight again, never read from an offset taken in the old one. A digest of notices alone goes
 at most once per 15 minutes. The lead's persona now says plainly that it never needs to poll
 members or keep a heartbeat.
+
+**E8. What each member costs, and a soft budget.** The dashboard now counts, per member, distinct
+requests, context per request (what spend follows, since every request re-reads it), messages
+received (a `<cross-session-message>` enqueue) and sent (a `SendMessage` call), reports, compactions,
+and the member's share of the estimated spend (unrounded; the apps round it, and the shares never pass the whole). A
+project may carry `budget: {weeklyUsd}` in that same estimated unit, at API prices (the owner
+decided the unit, and that there is no default). The owner asked for a soft budget, so reaching
+50%, 80% or 100% tells the lead (a line in its next digest) and the owner (a `project_budget` push
+with no buttons) once a week each, and never stops or slows anything. The week is measured from a
+ledger beside the project (`<data>/projects/budget/<id>.json`) rather than as a difference of
+totals, because a project's total falls when a member leaves the record. It is kept per
+conversation, so a loss and a restore, a re-role or a reopen is one entry, never two. It keeps
+tokens, not dollars (fix round 1): how far each transcript was read and this week's tokens by model,
+each record filed by its timestamp, so a look reads only new bytes however many members there are,
+history and a gap with no look never land in this week, and the week is priced when it is read at
+the prices in force. Fix round 2 made that hold at the edges: the tokens are kept by model and UTC
+day, and each day takes the rate era the table in force gives it (as the dashboard prices), never
+an era decided when the record was read; a record past the week's end, read while the week ended
+under a look, is kept for its own week; a file not seen for a look (gzipped and restored by the
+storage cleanup) keeps its place; the ledger never grows past what is read back, and the
+dashboard says when its figure is stale or some use has no price. Fix round 3: an error holds back
+only the file or folder it struck (the agents' listing, a stat, an open, a read partway), which
+keeps its place while the rest of the conversation is read and counted, and the dashboard says the
+figure may be incomplete until a look reads it whole (round 2 held the whole conversation back, so
+an agents' folder that never lists kept its readable transcript out for good, unsaid); a record
+stamped more than a day past the look's clock is counted as of the look, and no floor is set past
+the look's time; a ledger that cannot be read is called stale, not "not measured yet". Thresholds are judged against the figure in force: a new figure arms again
+what the spend has not reached under it. The looks run after the reconcile pass, apart from it, one sweep at a
+time; the ledger, with what was said, is written before anything is said, so a restart says nothing
+twice. On a subscription the unit measures how heavy the work is, not a bill.

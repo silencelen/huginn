@@ -777,6 +777,73 @@ class ApiContractTest {
     }
 
     @Test
+    fun `a dashboard from a daemon before 3_24 still decodes, and one with the cost figures and a budget does too`() {
+        // ⚠ AN OLDER DAEMON SENDS NONE OF THE NEW FIELDS. Every one has a default:
+        // one field that could not decode would cost the whole dashboard.
+        val old = json.decodeFromString<ProjectDashboard>(fixture("project-dashboard.json"))
+        assertEquals(5, old.members.size)
+        assertNull("no budget from an older daemon", old.budget)
+        for (m in old.members) {
+            assertEquals(m.role, listOf(0L, 0L, 0L, 0L, 0L),
+                listOf(m.requests.toLong(), m.avgContext, m.messagesIn.toLong(), m.messagesOut.toLong(), m.reportsFiled.toLong()))
+            assertNull(m.role, m.spendShare)
+        }
+
+        // appd 3.24: the member's figures, a member not read yet (spendShare null),
+        // and a budget whose percent is past Int (a one-cent budget overspent).
+        val fresh = json.decodeFromString<ProjectDashboard>(
+            """
+            {"project": {"id": "p1", "name": "Costed", "slug": "costed", "status": "active", "budget": {"weeklyUsd": 0.01}},
+             "generatedAt": 1764460800,
+             "totals": {"turns": 3, "requests": 120, "avgContext": 250000, "messagesIn": 14, "messagesOut": 9, "reports": 3},
+             "members": [
+               {"role": "api", "name": "costed-api", "requests": 120, "avgContext": 412300, "messagesIn": 14,
+                "messagesOut": 9, "reportsFiled": 3, "compactions": 2, "spendShare": 0.31},
+               {"role": "web", "name": "costed-web", "requests": 0, "avgContext": 0, "spendShare": null}
+             ],
+             "budget": {"weeklyUsd": 0.01, "weekStart": 1764460800000, "spentUsd": 30000000.0, "percent": 300000000000}}
+            """.trimIndent(),
+        )
+        val api = fresh.members.first { it.role == "api" }
+        assertEquals(120, api.requests)
+        assertEquals(412_300L, api.avgContext)
+        assertEquals(listOf(14, 9, 3, 2), listOf(api.messagesIn, api.messagesOut, api.reportsFiled, api.compactions))
+        assertEquals(0.31, api.spendShare!!, 1e-9)
+        assertNull(fresh.members.first { it.role == "web" }.spendShare)
+        val b = fresh.budget!!
+        assertEquals(0.01, b.weeklyUsd, 1e-9)
+        assertEquals(1_764_460_800_000L, b.weekStart)
+        assertEquals(300_000_000_000L, b.percent)
+        // Before the week's first look: the figure, and nothing measured.
+        val unmeasured = json.decodeFromString<ProjectDashboard>(
+            """{"budget": {"weeklyUsd": 50.0, "weekStart": null, "spentUsd": null, "percent": null}}""",
+        )
+        assertNull(unmeasured.budget!!.spentUsd)
+        assertNull(unmeasured.budget!!.percent)
+        // Fix round 2: `unpriced` and `stale` are sent only when true; absent is false.
+        assertFalse(b.unpriced)
+        assertFalse(b.stale)
+        val flagged = json.decodeFromString<ProjectDashboard>(
+            """{"budget": {"weeklyUsd": 50.0, "weekStart": 1764460800000, "spentUsd": 12.4, "percent": 24, "unpriced": true, "stale": true}}""",
+        ).budget!!
+        assertTrue(flagged.unpriced)
+        assertTrue(flagged.stale)
+        assertEquals(12.4, flagged.spentUsd!!, 1e-9)
+        // Fix round 3: `incomplete` likewise, and `stale` with no figure (a ledger the daemon cannot read).
+        assertFalse(b.incomplete)
+        val partial = json.decodeFromString<ProjectDashboard>(
+            """{"budget": {"weeklyUsd": 50.0, "weekStart": 1764460800000, "spentUsd": 12.4, "percent": 24, "incomplete": true}}""",
+        ).budget!!
+        assertTrue(partial.incomplete)
+        assertFalse(partial.stale)
+        val unreadable = json.decodeFromString<ProjectDashboard>(
+            """{"budget": {"weeklyUsd": 50.0, "weekStart": null, "spentUsd": null, "percent": null, "stale": true}}""",
+        ).budget!!
+        assertTrue(unreadable.stale)
+        assertNull(unreadable.spentUsd)
+    }
+
+    @Test
     fun `a spawn that partly failed is a 200 with ok false, and says which role`() {
         // ⚠⚠ THE FAIL-FIRST CASE. Spawning is a loop over tmux: the third role
         // failing does not un-spawn the first two, so the daemon carries on and

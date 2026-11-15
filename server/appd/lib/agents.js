@@ -50,12 +50,21 @@ function workflowDirs(dir) {
   return [path.join(dir, 'workflows'), path.join(path.dirname(dir), 'workflows')];
 }
 
-/** Every agent transcript, with the workflow run it belongs to (null = direct). */
-function listAgentFiles(dir, fsImpl = fs) {
+/**
+ * Every agent transcript, with the workflow run it belongs to (null = direct).
+ *
+ * A folder that is not there (ENOENT, ENOTDIR) holds no agents. Any other error
+ * reading one reads as none too — unless [strict], when it is thrown: for a
+ * caller that keeps a place in each file (the soft budget's ledger), "none" and
+ * "could not look this time" are different answers, and the second must not
+ * make it forget the files it knows.
+ */
+function listAgentFiles(dir, fsImpl = fs, { strict = false } = {}) {
   const out = [];
   const seen = new Set();
+  const absent = (e) => !strict || (!!e && (e.code === 'ENOENT' || e.code === 'ENOTDIR'));
   let entries = [];
-  try { entries = fsImpl.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
+  try { entries = fsImpl.readdirSync(dir, { withFileTypes: true }); } catch (e) { if (absent(e)) return out; throw e; }
   for (const e of entries) {
     if (e.isFile() && /^agent-.*\.jsonl$/.test(e.name)) {
       out.push({ file: path.join(dir, e.name), workflow: null });
@@ -63,11 +72,11 @@ function listAgentFiles(dir, fsImpl = fs) {
   }
   for (const wfRoot of workflowDirs(dir)) {
     let wfs = [];
-    try { wfs = fsImpl.readdirSync(wfRoot, { withFileTypes: true }); } catch { continue; }
+    try { wfs = fsImpl.readdirSync(wfRoot, { withFileTypes: true }); } catch (e) { if (absent(e)) continue; throw e; }
     for (const w of wfs) {
       if (!w.isDirectory()) continue;
       let files = [];
-      try { files = fsImpl.readdirSync(path.join(wfRoot, w.name), { withFileTypes: true }); } catch { continue; }
+      try { files = fsImpl.readdirSync(path.join(wfRoot, w.name), { withFileTypes: true }); } catch (e) { if (absent(e)) continue; throw e; }
       for (const f of files) {
         if (!f.isFile() || !/^agent-.*\.jsonl$/.test(f.name)) continue;
         // Keyed on run + agent, not on the path: the same run reached through

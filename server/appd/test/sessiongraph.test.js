@@ -984,3 +984,120 @@ test('a pasted message is labelled with what was pasted, not the paste tag', () 
   assert.equal(user.label, 'bug: empty chats should auto delete');
   assert.ok(!user.detail.includes('pasted_content'), user.detail);
 });
+
+test('the cost figures: requests and context per request once per API call, messages in and out', () => {
+  // What a project's dashboard divides by (2026-11-15): spend follows the
+  // context each request carries, and cross-session messages start the requests.
+  resetCache();
+  const dir = tmpdir();
+  const peer = (at, from) => ({
+    type: 'queue-operation', operation: 'enqueue', timestamp: T(at),
+    content: `<cross-session-message from-name="${from}">do the thing</cross-session-message>`,
+  });
+  const file = write(dir, 'cost.jsonl', [
+    peer(0, 'p/lead'),
+    { type: 'queue-operation', operation: 'dequeue', timestamp: T(1) },
+    { type: 'queue-operation', operation: 'enqueue', timestamp: T(1), content: 'a person typed this while it worked' },
+    assistant('r1', 2, [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'ls' } }], { i: 10, cr: 90_000, cc: 10_000 }),
+    // The same request written twice (one record per content block): counted once.
+    assistant('r1', 2, [{ type: 'text', text: 'listing' }], { i: 10, cr: 90_000, cc: 10_000 }),
+    toolResult('t1', 3),
+    assistant('r2', 4, [{ type: 'tool_use', id: 't2', name: 'SendMessage', input: { to: 'p/lead', message: 'done' } }], { i: 10, cr: 290_000, cc: 9_990 }),
+    toolResult('t2', 5),
+    peer(6, 'p/web'),
+  ]);
+  const t = sessionOverview(file, 'cost').totals;
+  assert.equal(2, t.requests);
+  assert.equal(200_005, t.avgContext, '(100,010 + 300,000) / 2');
+  assert.equal(2, t.messagesIn, 'two peer messages; a queued prompt of the owner\'s is not one');
+  assert.equal(1, t.messagesOut);
+});
+
+// ------------------------------------------- the cost figures, hostile (C1)
+
+test('C1: `requests` dedupes exactly as the token totals do, and a synthetic record is no request', () => {
+  resetCache();
+  const dir = tmpdir();
+  const noUsage = { type: 'assistant', uuid: 'nu', timestamp: T(9), message: { role: 'assistant', model: 'claude-opus-5', content: [{ type: 'text', text: 'x' }] } };
+  const byUuid = (at) => {
+    const r = assistant('ignored', at, [{ type: 'text', text: 'u' }], { i: 5, cr: 1_000, cc: 0 });
+    delete r.requestId;
+    r.uuid = 'same-uuid';
+    return r;
+  };
+  const synthetic = assistant('r-err', 12, [{ type: 'text', text: 'API Error' }], { i: 0, o: 0, cr: 0, cc: 0 }, { model: '<synthetic>' });
+  const file = write(dir, 'dedupe.jsonl', [
+    userSays('go', 0),
+    assistant('r1', 1, [{ type: 'text', text: 'a' }], { i: 10, cr: 4_000, cc: 0 }),
+    assistant('r1', 1, [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }], { i: 10, cr: 4_000, cc: 0 }),
+    toolResult('t1', 2),
+    assistant('r1', 3, [{ type: 'text', text: 'the same request written a third time' }], { i: 10, cr: 4_000, cc: 0 }),
+    byUuid(4),
+    byUuid(5),
+    noUsage,
+    assistant('r2', 10, [{ type: 'text', text: 'b' }], { i: 0, cr: 1_990, cc: 0 }),
+    synthetic,
+  ]);
+  const t = sessionOverview(file, 'dedupe').totals;
+  // r1 once, the uuid-keyed record once, r2 once; no usage and <synthetic> are no API call.
+  assert.equal(t.requests, 3);
+  assert.equal(t.tokens.input, 10 + 5 + 0, 'the token totals saw the same three calls');
+  assert.equal(t.tokens.cacheRead, 4_000 + 1_000 + 1_990);
+  assert.equal(t.avgContext, Math.round((4_010 + 1_005 + 1_990) / 3), 'context per request: input + cache read + cache write');
+});
+
+test('C1: messages in and out are counted once each, across compactions, and nothing else is one', () => {
+  resetCache();
+  const dir = tmpdir();
+  const xsm = (from) => `<cross-session-message from-name="${from}">do the thing</cross-session-message>`;
+  const enqueue = (at, content) => ({ type: 'queue-operation', operation: 'enqueue', timestamp: T(at), content });
+  const send = (id, at, toolId) => assistant(id, at, [{ type: 'tool_use', id: toolId, name: 'SendMessage', input: { to: 'p/lead', message: 'done' } }], { i: 1, cr: 100 });
+  const file = write(dir, 'traffic.jsonl', [
+    enqueue(0, xsm('p/lead')),
+    // The same message coming back as the turn's prompt, and as an attachment: not a second message.
+    { type: 'user', uuid: 'm1', isMeta: true, timestamp: T(1), message: { role: 'user', content: `<system-reminder>${xsm('p/lead')}</system-reminder>` } },
+    { type: 'queue-operation', operation: 'remove', timestamp: T(1), content: xsm('p/lead') },
+    { type: 'attachment', uuid: 'a1', timestamp: T(1), attachment: { type: 'queued_command', prompt: xsm('p/lead') } },
+    send('r1', 2, 's1'),
+    // A record repeated whole (same request, same tool_use id): one message sent.
+    send('r1', 2, 's1'),
+    toolResult('s1', 3),
+    { type: 'system', subtype: 'compact_boundary', uuid: 'cb', timestamp: T(4), compactMetadata: { trigger: 'auto', preTokens: 900_000, postTokens: 40_000 } },
+    // The summary after a compaction quotes the earlier traffic: it is not traffic.
+    { type: 'user', uuid: 'cs', isCompactSummary: true, timestamp: T(5), message: { role: 'user', content: `Summary: ${xsm('p/lead')} and SendMessage` } },
+    enqueue(6, `  ${xsm('p/web')}`),
+    enqueue(7, `the owner typed this, quoting ${xsm('p/web')}`),
+    enqueue(8, 42),
+    send('r2', 9, 's2'),
+    toolResult('s2', 10),
+    assistant('r3', 11, [{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'echo SendMessage' } }], { i: 1, cr: 100 }),
+  ]);
+  const t = sessionOverview(file, 'traffic').totals;
+  assert.equal(t.messagesIn, 2, 'one enqueue per message received, before and after the compaction');
+  assert.equal(t.messagesOut, 2, 'one SendMessage call per message sent, a repeated record once');
+  assert.equal(t.compactions, 1);
+});
+
+test('C1: an empty transcript, and one whose last line is half-written, read as zeros or a correct count', () => {
+  resetCache();
+  const dir = tmpdir();
+  const empty = path.join(dir, 'empty.jsonl');
+  fs.writeFileSync(empty, '');
+  const e = sessionOverview(empty, 'empty').totals;
+  assert.deepEqual([e.requests, e.avgContext, e.messagesIn, e.messagesOut], [0, 0, 0, 0]);
+
+  const file = path.join(dir, 'half.jsonl');
+  const full = [
+    { type: 'queue-operation', operation: 'enqueue', timestamp: T(0), content: '<cross-session-message from-name="p/lead">go</cross-session-message>' },
+    assistant('r1', 1, [{ type: 'tool_use', id: 's1', name: 'SendMessage', input: {} }], { i: 10, cr: 990 }),
+  ].map((r) => JSON.stringify(r)).join('\n') + '\n';
+  const last = JSON.stringify(assistant('r2', 2, [{ type: 'tool_use', id: 's2', name: 'SendMessage', input: {} }], { i: 10, cr: 2_990 }));
+  fs.writeFileSync(file, full + last.slice(0, 40));
+  const h1 = sessionOverview(file, 'half').totals;
+  assert.deepEqual([h1.requests, h1.avgContext, h1.messagesIn, h1.messagesOut], [1, 1_000, 1, 1], 'the half line is not read');
+  fs.appendFileSync(file, `${last.slice(40)}\n`);
+  const h2 = sessionOverview(file, 'half').totals;
+  assert.deepEqual([h2.requests, h2.avgContext, h2.messagesIn, h2.messagesOut], [2, 2_000, 1, 2], 'and is read once when it is whole');
+  const h3 = sessionOverview(file, 'half').totals;
+  assert.deepEqual([h3.requests, h3.messagesOut], [2, 2], 'a third look adds nothing');
+});

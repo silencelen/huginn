@@ -45,6 +45,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const sessreg = require('./session-registry');
+const budgetLib = require('./projectbudget');
 
 const REPORTS_DIRNAME = '.reports';
 const SUMMARY_MAX = 1_500;
@@ -61,8 +62,8 @@ const STALE_MS = 10 * 60 * 1000;
 /** A request file larger than this is nobody's: refused unread. */
 const REQ_MAX_BYTES = 16 * 1024;
 const KINDS = ['report', 'pull'];
-/** What the watch tells the lead (noticeLine), and the API's `notices[].kind`. */
-const NOTICE_KINDS = ['quiet', 'stalled', 'waiting', 'ended', 'lost', 'kept'];
+/** What the watch tells the lead (noticeLine), and the API's `notices[].kind`; `budget` is the project's, not a member's. */
+const NOTICE_KINDS = ['quiet', 'stalled', 'waiting', 'ended', 'lost', 'kept', 'budget'];
 
 // C0/C1 controls except the newline, DEL, the Unicode line and paragraph
 // separators and the bidi controls (every Bidi_Control character, U+061C ARABIC
@@ -675,6 +676,9 @@ function noticeLine(n, now = Date.now()) {
     // comes back on its own conversation. Said as it stands.
     case 'lost': return `${who} was lost with the tmux server and is being brought back on its own conversation.`;
     case 'kept': return `${who} was lost with the tmux server and stays down until the owner restores it.`;
+    // The project's soft budget (lib/projectbudget.js): the daemon's line, built
+    // from the notice's numbers; `claudeName` holds the project's name.
+    case 'budget': return budgetLib.budgetLine(who, n);
     default: return `${who}: ${peerText(n.kind)}.`;
   }
 }

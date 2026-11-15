@@ -1,6 +1,7 @@
 package com.silencelen.huginn.ui
 
 import com.silencelen.huginn.data.GraphTokens
+import com.silencelen.huginn.data.ProjectBudgetView
 import com.silencelen.huginn.data.GraphTotals
 import com.silencelen.huginn.data.ProjectDashboard
 import com.silencelen.huginn.data.ProjectDashboardMember
@@ -8,6 +9,7 @@ import com.silencelen.huginn.data.ProjectLead
 import com.silencelen.huginn.data.ProjectRate
 import com.silencelen.huginn.data.ProjectRow
 import com.silencelen.huginn.data.SessionHeadroom
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -409,5 +411,121 @@ class ProjectsViewsTest {
         val actions = ProjectMemberActions(onAdopt = { role, name -> seen = role to name })
         actions.onAdopt("firmware", "scratch")
         assertEquals("firmware" to "scratch", seen)
+    }
+
+    @Test
+    fun `a member's disclosure says what it costs to run and what it exchanged`() {
+        // appd 3.24: spend follows the context each request re-reads, and the
+        // messages between sessions start the requests.
+        val m = dashMember("api", "idle").copy(
+            requests = 120, avgContext = 412_300, spendShare = 0.31,
+            messagesIn = 14, messagesOut = 9, reportsFiled = 3, compactions = 2,
+        )
+        val lines = memberDetailLines(m)
+        assertTrue("cost  412.3k tokens per request · 120 requests · 31% of the spend" in lines, lines.toString())
+        assertTrue("messages  14 in · 9 out · 3 reports · 2 compactions" in lines, lines.toString())
+        val quiet = memberDetailLines(dashMember("web", "idle"))
+        assertFalse(quiet.any { it.startsWith("cost") || it.startsWith("messages") }, "an older daemon's zeroes draw nothing")
+    }
+
+    @Test
+    fun `the budget line says spent of weekly, estimated and soft, and is absent without a budget`() {
+        val d = ProjectDashboard(project = row(), budget = ProjectBudgetView(weeklyUsd = 50.0, weekStart = 1L, spentUsd = 12.4, percent = 24))
+        assertEquals("budget \$12.40 of \$50.00 this week (24%) · estimated, soft", dashboardBudget(d))
+        assertEquals("budget \$50.00 a week · not measured yet",
+            dashboardBudget(ProjectDashboard(project = row(), budget = ProjectBudgetView(weeklyUsd = 50.0))))
+        assertNull(dashboardBudget(ProjectDashboard(project = row())))
+        // Past the budget it is the same line, the same words: no alarm word, no state of its own.
+        val over = ProjectDashboard(project = row(), budget = ProjectBudgetView(weeklyUsd = 50.0, weekStart = 1L, spentUsd = 75.0, percent = 150))
+        assertEquals("budget \$75.00 of \$50.00 this week (150%) · estimated, soft", dashboardBudget(over))
+        // A percent past Int (a one-cent budget overspent) still reads.
+        val huge = ProjectBudgetView(weeklyUsd = 0.01, weekStart = 1L, spentUsd = 30_000_000.0, percent = 300_000_000_000L)
+        assertEquals("budget \$30,000,000.00 of \$0.01 this week (300000000000%) · estimated, soft",
+            dashboardBudget(ProjectDashboard(project = row(), budget = huge)))
+    }
+
+    @Test
+    fun `the budget line says when some use has no price and when the figure may be out of date, in the same words and type`() {
+        // appd 3.24 fix round 2: `unpriced` (some of the week's tokens are of a
+        // model the price table does not know: counted as $0) and `stale` (the
+        // last look could not be kept, so the figure is the one before it).
+        fun line(b: ProjectBudgetView) = dashboardBudget(ProjectDashboard(project = row(), budget = b))
+        val base = ProjectBudgetView(weeklyUsd = 50.0, weekStart = 1L, spentUsd = 12.4, percent = 24)
+        assertEquals("budget \$12.40 of \$50.00 this week (24%) · estimated (some use not priced), soft",
+            line(base.copy(unpriced = true)))
+        assertEquals("budget \$12.40 of \$50.00 this week (24%) · estimated, soft · may be out of date",
+            line(base.copy(stale = true)))
+        assertEquals("budget \$12.40 of \$50.00 this week (24%) · estimated (some use not priced), soft · may be out of date",
+            line(base.copy(unpriced = true, stale = true)))
+        // Neither flag (an older daemon sends neither): the line as it was.
+        assertEquals("budget \$12.40 of \$50.00 this week (24%) · estimated, soft", line(base))
+        // Before the week's first look there is no figure to qualify.
+        assertEquals("budget \$50.00 a week · not measured yet",
+            line(ProjectBudgetView(weeklyUsd = 50.0, unpriced = true)))
+    }
+
+    @Test
+    fun `the budget line says when the figure may be incomplete, and when the last one cannot be read, in the same words and type`() {
+        // appd 3.24 fix round 3: `incomplete` (a member's conversation could not
+        // be read in full: what could be read is counted, the rest waits), and
+        // `stale` with no figure (the daemon's ledger cannot be read: the last
+        // figure is not known, which is not "not measured yet").
+        fun line(b: ProjectBudgetView) = dashboardBudget(ProjectDashboard(project = row(), budget = b))
+        val base = ProjectBudgetView(weeklyUsd = 50.0, weekStart = 1L, spentUsd = 12.4, percent = 24)
+        assertEquals("budget \$12.40 of \$50.00 this week (24%) · estimated, soft · may be incomplete",
+            line(base.copy(incomplete = true)))
+        assertEquals("budget \$12.40 of \$50.00 this week (24%) · estimated (some use not priced), soft · may be out of date · may be incomplete",
+            line(base.copy(unpriced = true, stale = true, incomplete = true)))
+        assertEquals("budget \$50.00 a week · the last figure cannot be read",
+            line(ProjectBudgetView(weeklyUsd = 50.0, stale = true)))
+        assertEquals("budget \$50.00 a week · not measured yet", line(ProjectBudgetView(weeklyUsd = 50.0)))
+    }
+
+    @Test
+    fun `a share of the spend is whole percent rounded down, and a sliver is under 1%`() {
+        // The daemon sends the share unrounded (0 only for a member that spent
+        // nothing); the app rounds. (0.29 * 100).toInt() is 28: floating point.
+        val cost = { share: Double? ->
+            memberDetailLines(dashMember("api", "idle").copy(requests = 3, avgContext = 1_000, spendShare = share))
+                .first { it.startsWith("cost") }
+        }
+        assertEquals("cost  1.0k tokens per request · 3 requests · 29% of the spend", cost(0.29))
+        assertEquals("cost  1.0k tokens per request · 3 requests · 57% of the spend", cost(0.57))
+        assertEquals("cost  1.0k tokens per request · 3 requests · 33% of the spend", cost(1.0 / 3))
+        assertEquals("cost  1.0k tokens per request · 3 requests · 66% of the spend", cost(2.0 / 3))
+        assertEquals("cost  1.0k tokens per request · 3 requests · 99% of the spend", cost(0.99999))
+        assertEquals("cost  1.0k tokens per request · 3 requests · 100% of the spend", cost(1.0))
+        assertEquals("cost  1.0k tokens per request · 3 requests · 1% of the spend", cost(0.01))
+        for (sliver in listOf(0.004, 0.0004, 0.00999, 1e-9, Double.MIN_VALUE)) {
+            assertEquals("cost  1.0k tokens per request · 3 requests · under 1% of the spend", cost(sliver), "$sliver")
+        }
+        assertEquals("cost  1.0k tokens per request · 3 requests · 0% of the spend", cost(0.0))
+        assertEquals("cost  1.0k tokens per request · 3 requests", cost(null), "not read yet: no share said")
+        assertEquals("1 request", memberDetailLines(dashMember("api", "idle").copy(requests = 1, avgContext = 0))
+            .first { it.startsWith("cost") }.substringAfter(" · "))
+    }
+
+    /**
+     * The new lines in the existing type and colour: a source grep, for the
+     * reason `ProjectRelayRowTest` gives (no compose-ui-test in this module).
+     * The member's lines ride `memberDetailLines`, whose one renderer is checked
+     * here too; the budget line is drawn like the pace line above it.
+     */
+    @Test
+    fun `the cost, messages and budget lines use the existing type and onSurfaceVariant`() {
+        val root = generateSequence(File("").absoluteFile) { it.parentFile }
+            .firstOrNull { File(it, "settings.gradle.kts").isFile }
+            ?: error("cannot find the gradle root")
+        val text = File(root, "ui/src/commonMain/kotlin/com/silencelen/huginn/ui/ProjectDashboardView.kt").readText()
+        for (anchor in listOf("dashboardBudget(dashboard)?.let {", "memberDetailLines(member).forEach {")) {
+            val at = text.indexOf(anchor)
+            assertTrue(at > 0, "$anchor is drawn")
+            // The lambda's body: the first closing brace after its own opening one.
+            val block = text.substring(at, text.indexOf('}', at + anchor.length) + 1)
+            assertTrue("style = MaterialTheme.typography.labelSmall" in block, block)
+            assertTrue("color = MaterialTheme.colorScheme.onSurfaceVariant" in block, block)
+            assertFalse("Color(" in block || "error" in block || "StateColors" in block, block)
+        }
+        assertEquals(1, Regex("""dashboardBudget\(dashboard\)\?\.let""").findAll(text).count(), "one budget line")
     }
 }

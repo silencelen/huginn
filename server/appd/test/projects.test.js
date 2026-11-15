@@ -1039,3 +1039,110 @@ test('HOSTILE roster: a role or slug the grammar could not make is never echoed 
   }
   assert.equal(projects.rosterFrame(p, { role: 'web\n[Huginn] x' }), null, 'nor to a member whose own role is junk');
 });
+
+test('the dashboard says what each member costs: context per request, requests, messages, reports, its share', () => {
+  const ov = (usd, requests, avgContext, extra = {}) => ({
+    totals: { turns: 1, tokens: { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 }, estCost: { usd, unpricedTokens: 0 }, requests, avgContext, messagesIn: 3, messagesOut: 2, compactions: 1, ...extra },
+  });
+  const rows = [
+    { role: 'lead', lead: true, overview: ov(3, 10, 400_000) },
+    { role: 'api', overview: ov(1, 30, 200_000) },
+  ];
+  const { totals } = projects.aggregateDashboard(rows);
+  assert.equal(40, totals.requests);
+  assert.equal(250_000, totals.avgContext, 'weighted by requests, not by members');
+  assert.equal(6, totals.messagesIn);
+  assert.equal(4, totals.messagesOut);
+  const api = projects.dashboardMemberRow(rows[1], { totalUsd: 4, reportsByRole: { api: 5 } });
+  assert.deepEqual({ requests: 30, avgContext: 200_000, messagesIn: 3, messagesOut: 2, compactions: 1, reportsFiled: 5, spendShare: 0.25 },
+    { requests: api.requests, avgContext: api.avgContext, messagesIn: api.messagesIn, messagesOut: api.messagesOut, compactions: api.compactions, reportsFiled: api.reportsFiled, spendShare: api.spendShare });
+  const bare = projects.dashboardMemberRow({ role: 'web' });
+  assert.deepEqual([0, 0, 0, null], [bare.requests, bare.avgContext, bare.reportsFiled, bare.spendShare], 'a member not read yet still has every field');
+});
+
+/** The dashboard's member rows for [rows], exactly as the daemon builds them. */
+function costRows(rows, reportsByRole = {}) {
+  const { totals } = projects.aggregateDashboard(rows);
+  const ctx = { totalUsd: totals.estCost ? totals.estCost.usd : null, reportsByRole };
+  return { totals, members: projects.dashboardMemberRows(rows, ctx) };
+}
+const costOv = (usd, requests = 1, avgContext = 1_000) => ({
+  totals: {
+    turns: 1, tokens: { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 },
+    estCost: usd === null ? null : { usd, unpricedTokens: 0 }, requests, avgContext, messagesIn: 0, messagesOut: 0, compactions: 0,
+  },
+});
+
+test('C1: the members\' spend shares never add up to more than the whole, whatever the rounding', () => {
+  const cases = [
+    [0.0005, 0.9995],
+    [1, 1, 1],
+    [0.1, 0.2, 0.7],
+    [2, 2, 2, 2, 2, 2, 2],
+    [0.0015, 0.0015, 0.997],
+    [1e-9, 5, 5],
+    [123.4567, 0.0049, 9.8765, 0.5555],
+    [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9],
+    [1, 1e-6, 1e-6, 1e-6, 1e-6, 1e-6, 1e-6],
+    [1e-6, 1e-6, 1e-6, 1e-6, 1e-6, 1e-6, 1],
+    [0.000001, 0.000002, 0.000003],
+    [3, 3, 3],
+    [1 / 3, 1 / 3, 1 / 3],
+    [99999.99, 0.01, 0.000001],
+  ];
+  for (let i = 0; i < 200; i++) {
+    const k = 2 + (i % 11);
+    cases.push(Array.from({ length: k }, (_, j) => Math.round(((i * 7919 + j * 104729) % 100_003) * (j % 3 ? 1 : 0.001)) / 1e6));
+  }
+  for (const usds of cases) {
+    const { members } = costRows(usds.map((u, i) => ({ role: `m${i}`, overview: costOv(u) })));
+    const shares = members.map((m) => m.spendShare);
+    for (const s of shares) assert.ok(typeof s === 'number' && s >= 0 && s <= 1, `${usds}: ${shares}`);
+    // Exactly, in the order a client adds them, and backwards: never past the whole.
+    assert.ok(shares.reduce((a, s) => a + s, 0) <= 1, `${usds}: ${shares}`);
+    assert.ok([...shares].reverse().reduce((a, s) => a + s, 0) <= 1, `${usds}: ${shares} (reversed)`);
+    // Not rounded at the API: 0 only for a member that spent nothing; the share is the ratio.
+    const total = usds.reduce((a, u) => a + u, 0);
+    usds.forEach((u, j) => {
+      if (u > 0) {
+        assert.ok(shares[j] > 0, `${usds}: member ${j} spent, so its share is more than 0 (${shares[j]})`);
+        assert.ok(Math.abs(shares[j] - u / total) <= 1e-9, `${usds}: ${shares[j]} is ${u}/${total}`);
+      } else assert.equal(shares[j], 0);
+    });
+  }
+  const third = costRows([1, 2].map((u, i) => ({ role: `m${i}`, overview: costOv(u) }))).members;
+  assert.ok(Math.abs(third[0].spendShare - 1 / 3) < 1e-12, `not thousandths: ${third[0].spendShare}`);
+  const tiny = costRows([0.000001, 2000].map((u, i) => ({ role: `m${i}`, overview: costOv(u) }))).members;
+  assert.ok(tiny[0].spendShare > 0 && tiny[0].spendShare < 0.01, `a sliver is a sliver, not 0: ${tiny[0].spendShare}`);
+  const sole = costRows([0, 2.5].map((u, i) => ({ role: `m${i}`, overview: costOv(u) }))).members;
+  assert.deepEqual(sole.map((m) => m.spendShare), [0, 1], 'the only spender has the whole');
+});
+
+test('C1: a project that spent nothing gives every member a share of 0, never NaN, null or Infinity', () => {
+  const zero = costRows([{ role: 'lead', lead: true, overview: costOv(0) }, { role: 'api', overview: costOv(0) }]);
+  assert.deepEqual(zero.members.map((m) => m.spendShare), [0, 0]);
+  // Read, but nothing in it carried usage (estCost null): it spent nothing, so 0, beside a member that spent.
+  const some = costRows([{ role: 'lead', lead: true, overview: costOv(null, 0, 0) }, { role: 'api', overview: costOv(2) }]);
+  assert.deepEqual(some.members.map((m) => m.spendShare), [0, 1]);
+  // Nothing read anywhere: the project has no estimate; a read member still says 0.
+  const none = costRows([{ role: 'lead', lead: true, overview: costOv(null, 0, 0) }, { role: 'web', overview: null }]);
+  assert.equal(none.members[0].spendShare, 0);
+  assert.equal(none.members[1].spendShare, null, 'a member whose transcript was never read has no share yet');
+  assert.ok(!/NaN|Infinity/.test(JSON.stringify(none)), 'no division by zero reaches the wire');
+});
+
+test('C1: the totals add the counts and weight the context per request by requests', () => {
+  const { totals, members } = costRows([
+    { role: 'lead', lead: true, overview: { totals: { ...costOv(1, 3, 100_000).totals, messagesIn: 4, messagesOut: 1, compactions: 2 } } },
+    { role: 'api', overview: { totals: { ...costOv(1, 1, 500_000).totals, messagesIn: 1, messagesOut: 3 } } },
+    { role: 'web', overview: null },
+    { role: 'docs', overview: { totals: { ...costOv(0, 0, 0).totals } } },
+  ], { api: 2, web: 1 });
+  assert.equal(totals.requests, 4);
+  assert.equal(totals.avgContext, 200_000, '(3 x 100k + 1 x 500k) / 4, not the mean of the members');
+  assert.deepEqual([totals.messagesIn, totals.messagesOut, totals.compactions], [5, 4, 2]);
+  const web = members.find((m) => m.role === 'web');
+  assert.deepEqual([web.requests, web.avgContext, web.messagesIn, web.messagesOut, web.compactions, web.reportsFiled],
+    [0, 0, 0, 0, 0, 1], 'a member with no transcript is zeros, its reports still counted');
+  assert.equal(projects.aggregateDashboard([]).totals.avgContext, 0, 'no member, no division');
+});
