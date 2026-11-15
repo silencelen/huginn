@@ -159,3 +159,27 @@ test('clearStatus removes the record and tolerates its absence', () => {
   sl.clearStatus(dir, 'gone');
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('a context under a CEILING is measured against it, and the model\'s window stays on the wire', () => {
+  // Claude Code 2.1.322 under `--autocompact 200k` still reports a 1M window and a
+  // percentage of it (measured 2026-11-15): 90k is "9%" there and 45% of the ceiling.
+  const ctx = { used: 90_000, window: 1_000_000, percent: 9, exceeds200k: false };
+  assert.deepEqual(sl.effectiveContext(ctx, { ceiling: 200_000 }),
+    { used: 90_000, window: 200_000, modelWindow: 1_000_000, windowSource: 'ceiling', percent: 45, exceeds200k: false });
+  assert.deepEqual(sl.effectiveContext(ctx, { ceiling: null }),
+    { ...ctx, modelWindow: 1_000_000, windowSource: 'model' }, 'no ceiling: the model window, as before');
+  assert.equal(sl.effectiveContext(ctx, { ceiling: 1_000_000 }).windowSource, 'model', 'a ceiling at the window changes nothing');
+  assert.equal(sl.effectiveContext(null, { ceiling: 200_000 }), null, 'no record before the first response: still none');
+  // At the ceiling it is all of it; past it, the record is stale (that process was not
+  // launched under it) and the next source decides, here the model's window.
+  assert.equal(sl.effectiveContext({ used: 200_000, window: 1_000_000, percent: 20 }, { ceiling: 200_000 }).percent, 100, 'at the ceiling');
+  const past = sl.effectiveContext({ used: 250_000, window: 1_000_000, percent: 25 }, { ceiling: 200_000 });
+  assert.deepEqual([past.windowSource, past.window, past.percent], ['model', 1_000_000, 25], 'a reading past it is not measured by it');
+  // Hostile ceilings are never divided by: not a whole positive number = no ceiling.
+  for (const bad of [0, -200_000, 200_000.5, '200000', NaN, Infinity, true, {}]) {
+    assert.equal(sl.effectiveContext(ctx, { ceiling: bad }).windowSource, 'model', String(bad));
+  }
+  // A status line with no window of its own: the ceiling still measures, the model window reads 0.
+  assert.deepEqual(sl.effectiveContext({ used: 50_000, window: null, percent: 5 }, { ceiling: 200_000 }),
+    { used: 50_000, window: 200_000, modelWindow: 0, windowSource: 'ceiling', percent: 25 });
+});

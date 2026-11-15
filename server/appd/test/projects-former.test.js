@@ -36,7 +36,7 @@ function project(over = {}) {
   };
 }
 
-const ROW_KEYS = ['claudeName', 'cwd', 'effort', 'endedAt', 'firstPrompt', 'mode', 'model', 'name', 'role', 'sessionId', 'spawnedAt'];
+const ROW_KEYS = ['claudeName', 'claudeNameNative', 'context', 'contextCeiling', 'cwd', 'effort', 'endedAt', 'firstPrompt', 'mode', 'model', 'name', 'role', 'sessionId', 'spawnedAt'];
 
 // ---- keeping what a drop removes --------------------------------------------
 
@@ -115,6 +115,24 @@ test('THE 11-29 SHAPE: every member dropped with the lead gone — the reopen re
   for (const m of plan.members) assert.deepEqual(Object.keys(m).sort(), ROW_KEYS, 'a member row again: no droppedAt, no reason');
   assert.deepEqual(plan.missing, []);
   assert.deepEqual(plan.left, []);
+});
+
+test('an adopted member\'s claudeNameNative survives the drop and the reopen, so the roster reads the same after', () => {
+  const p = project({
+    members: [
+      member('api'),
+      member('notes', { name: 'scratch-notes', claudeName: 'notes-by-hand', claudeNameNative: true, firstPrompt: null }),
+      member('docs', { name: 'scratch-docs', claudeName: 'stick/docs', claudeNameNative: false, firstPrompt: null }),
+    ],
+  });
+  const before = projects.peerNames(p, { role: 'api' });
+  assert.deepEqual(before, [{ role: 'notes', name: 'notes-by-hand' }], 'the label (docs) is left out');
+  projects.dropMembers(p, () => true, 'gone', NOW);
+  const flags = Object.fromEntries(p.formerMembers.map((r) => [r.role, r.claudeNameNative]));
+  assert.deepEqual(flags, { api: null, notes: true, docs: false }, 'a spawned row has none; an adopted one keeps which it is');
+  const plan = projects.reopenPlan({ ...p, status: 'archived' });
+  assert.deepEqual(Object.fromEntries(plan.members.map((m) => [m.role, m.claudeNameNative])), flags);
+  assert.deepEqual(projects.peerNames({ ...p, members: plan.members }, { role: 'api' }), before);
 });
 
 test('the NEWEST row of a role wins, and a member still on the record beats any former row', () => {

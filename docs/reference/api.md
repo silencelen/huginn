@@ -201,13 +201,24 @@ or `null`) and `cost: {usd, durationMs, apiMs, linesAdded, linesRemoved}`. Each 
 a record, and a record older than six hours or from another Claude session under the same name is
 ignored. `context.window` is the window the session compacts at, which is what Claude Code itself
 counts against, and `percent` is of it; `modelWindow` is the model window the status line reports (`0`
-when it gave none). `windowSource` says where `window` came from: `context` (the session's newest
+when it gave none). `windowSource` says where `window` came from, first source that has one:
+`ceiling` (the context ceiling a project session's running process was launched with, see Projects,
+while it is under the model window and the session's context is at or under it: a reading past it
+means the record is stale and the next source decides), `context` (the session's newest
 `/context` table on its current transcript, its auto-compact window), `settings` (`autoCompactWindow`
 from `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `modelSettings.<model id>` or the top level of the user and
 project settings files, applied only while the session is still under it), `model` (the status
 line's own window), or `null` (no window known). `contextPercent` keeps being served for older
 clients, filled from `context.percent`, else from a status line drawn in the `[name] Model · ctx N%`
 shape.
+
+A project session launched with a context ceiling is measured against it: `window` is the ceiling,
+`percent` is `used` as a share of it, and `modelWindow` keeps the model window Claude Code reported.
+Claude Code's own status line keeps reporting the model's window under a ceiling, so without this a
+session a quarter of the way to its compaction would read 4%. The ceiling is the one the running
+process was launched with (`contextCeiling` on its project row): a `PATCH` of the project's
+`contextWindow` changes nothing here until the session is launched again. `GET
+/v1/sessions/<name>/context` does the same.
 
 ### Sessions lost with their tmux server
 
@@ -257,6 +268,9 @@ its sessions, so a daemon stopped before that still reads the reboot at its next
 the `normal` ones, a restart after a loss is judged as the loss (cause, the 30 minutes); either way
 through the same pacing. `HUGINN_APPD_LOST_RESTORE=0`
 in `site.conf` turns the automatic restore off; the routes keep working.
+A project session brought back by any of these (and by a reopen) is launched with its context
+ceiling again (see Projects), since a resumed conversation does not keep it — an adopted member,
+which appd did not launch, on the plain `claude --resume <id>` with the flag added.
 
 ### Runtime generation and restart
 
@@ -403,8 +417,8 @@ A transcript the cleanup compressed (`<id>.jsonl.gz`) is gunzipped back before t
 | Method | Path | What it does |
 |---|---|---|
 | GET | `/v1/projects` | Projects. A `404` means the daemon has no projects feature. |
-| POST | `/v1/projects` | `{name, kind, brief, cwd?}`: start a project and its lead session. `kind` is `software`, `infra`, `hardware`, `docs`, `research` or `other`. |
-| GET, PATCH | `/v1/projects/<id>` | View or change one. `PATCH` needs the current `rev`; an archived project refuses every change with `409` (reopen it first). |
+| POST | `/v1/projects` | `{name, kind, brief, cwd?, contextWindow?}`: start a project and its lead session. `kind` is `software`, `infra`, `hardware`, `docs`, `research` or `other`. `contextWindow` is the context ceiling of its sessions (below); absent means 400000, `null` leaves Claude Code's own, and anything else that is not a whole number from 100000 to 1000000 is a `400` saying so. |
+| GET, PATCH | `/v1/projects/<id>` | View or change one. `PATCH` needs the current `rev`; an archived project refuses every change with `409` (reopen it first). `contextWindow` may be changed there (the same values as on create, `400` otherwise) and applies to sessions launched after it: a running session keeps its window, and its context figure, until it is launched again (a restore, a reopen, a restart). |
 | DELETE | `/v1/projects/<id>` | Delete it. `?end=graceful` (or `{end: "graceful" \| "now"}`) also ends its sessions. The record is gone either way; an ended project cannot be reopened. |
 | POST | `/v1/projects/<id>/reopen` | Reopen a project the person archived (or the daemon did: its lead was gone). It becomes `active` (`endedAt` and `endedReason` cleared, `rev` + 1) with its members rebuilt from the records it kept: for every role it had (its manifest's, `formerMembers`, any member still on the record), the newest row recorded for that role. A member that left on purpose (`reason` `ended` or `removed`) is not brought back. Then the lead and every member whose session is not running are started again on their own conversations, in the project's launch shape; one already running is left as it is. A conversation that already runs under another name (another tmux session, or a Claude process outside tmux) is looked for before anything is written: the lead's is a `409` naming where it runs; a member's keeps that member out of the roster (kept in `formerMembers`, its conversation id included) and is named in `elsewhere`. Answers `{project, restored, missing, notResumable, failed, elsewhere}`: `restored` the sessions started (names), `missing` the roles with nothing recorded (none is invented), `notResumable` the restored sessions started fresh because their conversation is gone from disk, `failed` the ones that could not be started, `elsewhere` the members not brought back because their conversation runs under another name. `409` for a project that is not archived, while another reopen of it is running, when another open project now has one of its sessions, or when the lead's conversation runs elsewhere; `503` when no tmux server can be had, or tmux will not say which conversations run. Every refusal leaves the record unchanged. |
 | GET | `/v1/projects/<id>/dashboard` | Live totals and per-member state. The answer leaves within about a second: a member whose transcript is still being read carries `pending: true` with its last known numbers (or zero), `pending` counts such members, and the next poll has the rest. |
@@ -413,9 +427,43 @@ A transcript the cleanup compressed (`<id>.jsonl.gz`) is gunzipped back before t
 | POST | `/v1/projects/<id>/approve-change` | `{rev, token}`: carry out the roster change the lead proposed for a running project (see `pendingChange` below). Added roles are spawned, removed ones are asked to wrap up (never killed), re-roled ones are told their new task; the lead is told. Both fields are required (`400` without). `409` with the current project when `rev` is not the change on offer, or when `token` is not the token of the change now waiting — the lead rewrote its block after the card was drawn; redraw from the project returned. |
 | POST | `/v1/projects/<id>/decline-change` | `{token?}`: drop the pending roster change and tell the lead. With a `token` that is not the current change's, `409` with the current project, as approve. |
 | POST | `/v1/projects/<id>/message` | `{from, to, text}`: pass a message from one member to another. |
-| POST | `/v1/projects/<id>/members` | `{name?, role}`: add a running session as a member (a record edit; nothing is launched). `{role, description, spawn: true, cwd?, model?, effort?}`: create a NEW member in a running project, the way an approved manifest does; `description` is its whole first message. Both respect the member limit. |
-| PATCH | `/v1/projects/<id>/members/<role>` | `{description}`: give a member a new task; it is typed into the member, framed as owner-approved. The role word itself cannot change while the session runs (`409`). |
+| POST | `/v1/projects/<id>/members` | `{name?, role}`: add a running session as a member (a record edit; nothing is launched); its row's `claudeName` is the name Claude Code registered for it, or the `<slug>/<role>` label when it has none, and `claudeNameNative` says which (see Roster). `{role, description, spawn: true, cwd?, model?, effort?, context?}`: create a NEW member in a running project, the way an approved manifest does; `description` is its whole first message. Both respect the member limit. |
+| PATCH | `/v1/projects/<id>/members/<role>` | `{description}`: give a member a new task; it is typed into the member, framed as owner-approved. When the member's context is 100k tokens or more, `/compact` is typed first and the task follows once the compaction is in its transcript (or after three minutes, whichever comes first). The role word itself cannot change while the session runs (`409`). |
 | DELETE | `/v1/projects/<id>/members/<role>` | Remove a member from the record; the session keeps running. With `?end=1` (or `{end: true}`) the member is asked to wrap up and end (the soft-end) and stays in the record, with `endedAt` set, until its session is gone. `end=now` is refused: a member is never ended outright. |
+
+**Context ceiling.** Every project session is launched with `--autocompact <tokens>`, so it
+compacts there instead of near the end of a 1M window. The ceiling is the session's own `context`
+(a manifest session, or the owner's direct add, may set one), else the project's `contextWindow`
+(`null` leaves Claude Code's default). Both are whole numbers from 100000 to 1000000. On the
+owner's direct add anything else but `null` is a `400`; in a manifest the lead wrote, a whole number
+outside that range is brought into it and anything else is `null`. A project written before the
+ceiling existed has no `contextWindow` and is launched as before, without the flag, until one is
+set. The flag is passed at every launch of a project session — the lead's, every spawn (an approved
+manifest or roster change, the owner's direct add) — and again at every relaunch, because a resumed
+conversation does not keep it: a reboot's restore, the restore after a lost server and `POST
+/v1/sessions/restore`, a reopen, and a restart onto a new runtime. An adopted member, which appd
+did not launch, is brought back by those restores on the plain `claude --resume <id>` with the flag
+added (no persona, no `--name` of appd's); a restart onto a new runtime replays the command line it
+was started with. It is passed only on a Claude Code
+that takes it (2.1.304 or later); an unknown version is launched without it. A session outside every
+project never gets it. A project row carries `contextWindow` and `lead.contextCeiling`, and every
+member row `context` (its own setting) and `contextCeiling` (what its running session was launched
+with, `null` for none). `contextCeiling` is written when a launch succeeds and only when it changes,
+so a project's `rev` moves for it only then; the `200` of a reopen carries the record as it stands
+after its sessions are back, that write included.
+
+**Roster.** Each member's persona lists its peers by the name each answers to: `<slug>/<role>` for a
+member appd spawned, the name Claude Code registered for an adopted one (its `claudeName`, with the
+role beside it in parentheses). An adopted member's row says where its `claudeName` came from:
+`claudeNameNative` is `true` when it was read off Claude Code's native registry at adopt, and `false`
+when the session had no registered name and `claudeName` holds the `<slug>/<role>` label, which is not
+its address (it may be the address of the member the adopt replaced, still running). It is `null` on a
+row the adopt route did not write: a spawned member, or a row from before the field. An adopted member
+is listed only when `claudeNameNative` is `true`; a label, or an adopted row from before the field, is
+left out. A re-role does not change this: the field stays what the adopt wrote. A recorded name that is
+not letters, digits, `_`, `.` and `-` in one or two parts around a single slash is never echoed: that
+peer is left out of the list. When members are added, ended or dropped, every running member is typed
+one `[Huginn]` line with the new list.
 
 A project row (`GET /v1/projects`, and `row` in the detail) carries `pendingChange`: `null`, or
 the roster change the lead proposed for a running project, waiting for Approve or Decline:
@@ -428,7 +476,7 @@ pendingChange: {
                                // The rev is the same for every proposal until one is applied; the token changes
                                // whenever the words on the card do, so a stale card cannot approve a rewritten block
   summary: string | null,      // the lead's one line
-  added:   [ {role, firstPrompt, cwd, model, effort, mode} ],   // spawned on approve
+  added:   [ {role, firstPrompt, cwd, model, effort, mode, context?} ],   // spawned on approve; context only when set
   removed: [ {role} ],                                          // asked to wrap up on approve
   changed: [ {role, firstPrompt} ],                             // told the new task on approve
   problem: string | null,      // set when the change cannot be applied as proposed (the member limit); approve answers 409 with it
@@ -442,7 +490,8 @@ nothing. The project's `status` stays `active` while a change waits.
 
 A project record (`GET /v1/projects/<id>`'s `project`) also carries `formerMembers`: the members
 taken off its roster, oldest first, at most 50. Each is the member's row as it was (`role`, `name`,
-`claudeName`, `sessionId`, `cwd`, `model`, `effort`, `mode`, `firstPrompt`, `spawnedAt`, `endedAt`)
+`claudeName`, `claudeNameNative`, `sessionId`, `cwd`, `model`, `effort`, `mode`, `context`,
+`contextCeiling`, `firstPrompt`, `spawnedAt`, `endedAt`)
 plus `droppedAt` (unix seconds) and `reason`: `gone` (its session was gone and nobody had asked it to
 end), `ended` (it had been asked to wrap up), `removed` (the owner removed it from the record)
  or `replaced` (a new member took its role). A record

@@ -98,9 +98,22 @@ function windowOf(v) { return typeof v === 'number' && Number.isFinite(v) && v >
  * ⚠ The status line always reports the MODEL window (`context_window_size`
  * 1000000) and `used_percentage` of it, even with an auto-compact window set —
  * where Claude Code's own `/context` reads `30.5k/500k tokens (6%)` (2.1.322,
- * test/fixtures/transcripts/context-500k-2.1.322.jsonl). The window, first
- * source that has one:
+ * test/fixtures/transcripts/context-500k-2.1.322.jsonl), and the same under
+ * `--autocompact 150k`: `/context` says `36.1k/150k (24%)` while the status
+ * line says 4% of 1000000 (measured 2026-11-15). The window, first source that
+ * has one:
  *
+ *  - `ceiling`:  the CONTEXT CEILING a project session's running process was
+ *                launched with (`--autocompact`, passed by the daemon itself
+ *                at every launch and restore, which is the window a running
+ *                Claude Code keeps), while it is under the model's window — a
+ *                ceiling at or over it changes nothing — and only while `used`
+ *                is at or under it, as for `settings`: a reading already past
+ *                it cannot be running under it (a stale record: the process
+ *                was started another way), and falls through. It comes first
+ *                because a `/context` table or a setting can describe an
+ *                EARLIER run on the same transcript: a resume keeps the
+ *                transcript, not the window;
  *  - `context`:  the session's newest `/context` table — its `Auto-compact
  *                window`, else its total line's window. Only a table read from
  *                the transcript this record is on: `breakdownTranscript` and
@@ -116,12 +129,21 @@ function windowOf(v) { return typeof v === 'number' && Number.isFinite(v) && v >
  * can say "compacts at 500k · model window 1m". Null in, null out: the
  * before-the-first-response rule of [contextOf] holds whatever the sources say.
  */
-function effectiveContext(ctx, { breakdown = null, breakdownTranscript = null, transcript = null, settingsWindow = null, modelId = null } = {}) {
+function effectiveContext(ctx, {
+  ceiling = null, breakdown = null, breakdownTranscript = null, transcript = null, settingsWindow = null, modelId = null,
+} = {}) {
   if (!ctx) return null;
   const modelWindow = windowOf(ctx.window);
   const used = Math.max(0, Number.isFinite(ctx.used) ? ctx.used : 0);
   let window = null;
   let source = null;
+  // Only a whole number: the daemon range-checks what it passes, and anything
+  // else here is a record that was not written by a launch.
+  if (Number.isSafeInteger(ceiling) && ceiling > 0 && (modelWindow === null || ceiling < modelWindow)
+    && used <= ceiling) {
+    window = ceiling;
+    source = 'ceiling';
+  }
   const b = obj(breakdown);
   const sameTranscript = !(typeof breakdownTranscript === 'string' && typeof transcript === 'string'
     && breakdownTranscript !== transcript);
@@ -131,7 +153,7 @@ function effectiveContext(ctx, { breakdown = null, breakdownTranscript = null, t
   const tableModel = (b && obj(b.model) && baseModelId(b.model.id)) || null;
   const liveModel = baseModelId(modelId) || null;
   const sameModel = !(tableModel && liveModel && tableModel !== liveModel);
-  if (b && sameTranscript && sameModel) {
+  if (window === null && b && sameTranscript && sameModel) {
     window = windowOf(b.autocompactWindow) ?? windowOf(b.maxTokens);
     if (window !== null) source = 'context';
   }

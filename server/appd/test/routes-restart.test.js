@@ -690,6 +690,44 @@ test('a project member is relaunched the way the reboot restore launches it: per
   assert.notEqual((p.body.status || (p.body.project && p.body.project.status)), 'archived');
 });
 
+test('a project member with a ceiling on its project is relaunched with --autocompact, and the record says so', async () => {
+  const projectId = crypto.randomUUID();
+  const sid = crypto.randomUUID();
+  const now = Math.floor(Date.now() / 1000);
+  const member = `${PFX}-rsc-api`;
+  const file = path.join(dataDir, 'projects', `${projectId}.json`);
+  fs.mkdirSync(path.join(dataDir, 'projects'), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({
+    id: projectId, name: 'Restore ceiling', slug: 'rsc', kind: 'software', status: 'active',
+    brief: 'bring the cluster back', cwd: tmp, contextWindow: 400000,
+    lead: { role: 'lead', name: `${PFX}-rsc-lead`, claudeName: 'rsc/lead', sessionId: crypto.randomUUID(), spawnedAt: now - 600, endedAt: null },
+    members: [{
+      role: 'api', name: member, claudeName: 'rsc/api', sessionId: sid, cwd: tmp,
+      model: 'sonnet', effort: 'low', mode: null, firstPrompt: 'the api part', spawnedAt: now - 500, endedAt: null,
+    }],
+    manifest: { tag: 'abcde12346', rev: 1, receivedAt: now - 550, type: 'software', scope: 'the cluster', summary: null, sessions: [], untaggedSeen: false, spawnedRev: 1 },
+    endedReason: null, endedAt: null, createdAt: now - 600, updatedAt: now - 500, rev: 4,
+  }, null, 2));
+  tmuxAsDaemon(['new-session', '-d', '-s', `${PFX}-rsc-lead`, '-c', tmp, 'claude --name rsc/lead; exec "$SHELL" -l']);
+  const name = createByHand('rsc-api', `--name rsc/api --model sonnet --effort low --append-system-prompt-file ${tmp}/old-persona.md`);
+  assert.equal(name, member);
+  await composerUp(name);
+  writeState(name, 'idle', sid, writeTranscript(sid));
+
+  const r = await api(`/v1/sessions/${name}/restart`, { method: 'POST', body: '{}' });
+  assert.equal(r.status, 202, JSON.stringify(r.body));
+  const starts = await cycled(name);
+  assert.ok(starts, 'relaunched');
+  const persona = path.join(dataDir, 'projects', 'render', `${projectId}.api.md`);
+  assert.deepEqual(starts[1], ['--resume', sid, '--name', 'rsc/api', '--effort', 'low', '--autocompact', '400000', '--append-system-prompt-file', persona]);
+  // Recorded once the relaunch has happened.
+  const rec = await until(() => {
+    const x = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return x.members[0].contextCeiling === 400000 ? x : null;
+  }, 10_000, 100);
+  assert.ok(rec, 'the ceiling the process was relaunched with is on its row');
+});
+
 test('no alert for any cycle: nothing finished and nothing was answered', async () => {
   // Alerts have been on since before the first restart. Give the watcher a tick.
   await wait(1_500);

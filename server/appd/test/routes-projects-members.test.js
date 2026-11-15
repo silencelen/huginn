@@ -201,6 +201,9 @@ test('a live session is adopted into a project under a role, and the record move
   // `someone/else`; writing `adp/firmware` over it would put an address in the
   // record that nothing can deliver to.
   assert.equal('someone/else', r.body.member.claudeName);
+  // And it says so: the name came off the registry, so the roster may hand it on.
+  assert.equal(true, r.body.member.claudeNameNative);
+  assert.equal(true, stored(id).members[0].claudeNameNative, 'the record says it too');
 
   assert.equal(before + 1, r.body.project.rev, 'rev moved, which is what every editor checks against');
   assert.deepEqual(['firmware'], stored(id).members.map((x) => x.role), 'and it survived the trip through the file');
@@ -237,6 +240,13 @@ test('with no name, the role\'s conventional session is what gets adopted', asyn
   // the join key is honestly null rather than a guess.
   assert.equal('cnv/docs', r.body.member.claudeName);
   assert.equal(null, r.body.member.sessionId);
+  // ⚠ AND THE RECORD SAYS IT IS A LABEL. A dropped holder of the role may still
+  // run as cnv/docs; the roster leaves a label's member out rather than hand
+  // its peers that address (projects-roster-adopt-label.test.js).
+  assert.equal(false, r.body.member.claudeNameNative);
+  const row = stored(id).members.find((x) => x.role === 'docs');
+  assert.equal(false, row.claudeNameNative, 'the record says it too');
+  assert.deepEqual([], projectsLib.peerNames(stored(id), { role: 'other' }), 'and no peer is handed the label');
 });
 
 test('a session that is already in a project cannot be adopted into another', async () => {

@@ -2388,6 +2388,9 @@ async function listSessions({ preview = false, shared = false } = {}) {
   const seen = new Set();
   // One registry read for every row's runtime generation (runtimeOf).
   const reg = registryCached();
+  // One read of the projects for every row: the context ceiling a project
+  // session was launched with (ceilingOfHit), and the membership join below.
+  const membership = projectsLib.membershipIndex(listProjects());
   for (const line of stdout.trim().split('\n')) {
     if (!line) continue;
     const [name, created, attached, activity, windows, w, h, wsize, sessActivity, panePid] = line.split('\t');
@@ -2453,8 +2456,12 @@ async function listSessions({ preview = false, shared = false } = {}) {
       // per row; `fast.available` needs the pane and is decided on the preview
       // list and on /screen.
       // `context` is counted against the window the session compacts at, not
-      // the model's (contextWindowFor), and the older contextPercent with it.
-      ...statuslineLib.statusFor(STATE_DIR, name, { sessionId: st.sessionId ?? null, windowFor: contextWindowFor(name, st) }),
+      // the model's (contextWindowFor) — for a project session the ceiling it
+      // was launched with — and the older contextPercent with it.
+      ...statuslineLib.statusFor(STATE_DIR, name, {
+        sessionId: st.sessionId ?? null,
+        windowFor: contextWindowFor(name, st, { ceiling: ceilingOfHit(membership.get(name)) }),
+      }),
       // Context-window pressure for older clients: `context.percent` when there
       // is a record, else filled from the pane on a preview list. Whether this
       // session is compacting is a cheap marker check, so it works even on the
@@ -2495,7 +2502,6 @@ async function listSessions({ preview = false, shared = false } = {}) {
   // know what to keep off its Sessions page (a project session is never on it:
   // owner rule, 2026-09-19). Null is the answer for a session outside every
   // project, and for every row from a daemon older than 3.7.0.
-  const membership = projectsLib.membershipIndex(listProjects());
   for (const r of rows) {
     const hit = membership.get(r.name);
     r.project = hit ? projectsLib.sessionProjectTag(hit.project, hit.member) : null;
@@ -3481,12 +3487,18 @@ function contextBreakdownFor(name, st) {
  * project files). Lazy: called only for a record with a reading, and the
  * settings only when there is no table. The cost is the cache's: a stat of the
  * transcript, and a stat per settings file.
+ *
+ * `ceiling` is the context ceiling a PROJECT session's running process was
+ * launched with (`--autocompact`, ceilingOfHit), or null for every other
+ * session: the daemon passed it, so it beats a table or a setting that may
+ * describe an earlier run on the same transcript.
  */
-function contextWindowFor(name, st) {
+function contextWindowFor(name, st, { ceiling = null } = {}) {
   return ({ modelId }) => {
     const breakdown = contextBreakdownFor(name, st);
     const c = contextCache.get(name);
     return {
+      ceiling,
       breakdown,
       breakdownTranscript: c ? c.transcript : null,
       transcript: st && st.transcript ? st.transcript : null,
@@ -6233,8 +6245,9 @@ async function restoreEntries(entries, { reason = 'reboot', gate = null } = {}) 
     // back first: resuming with only the .gz opens a blank conversation.
     if (entry.claudeSessionId) await ensureTranscriptFile(entry.claudeSessionId);
     const hasTranscript = !!(entry.claudeSessionId && findTranscriptFile(entry.claudeSessionId));
-    const { canResume, command } = projectRestoreCommand(membership.get(entry.name), entry, hasTranscript)
-      || sessreg.resumeCommand(entry, hasTranscript);
+    const hit = membership.get(entry.name);
+    const { canResume, command, ceiling = null } = projectRestoreCommand(hit, entry, hasTranscript)
+      || plainRestoreCommand(hit, entry, hasTranscript);
     const r = await run('tmux', ['new-session', '-d', '-s', entry.name, '-c', tmuxDir(cwd), command]);
     if (r.err) {
       // Running again already — made by hand, or by somebody's create — is
@@ -6250,6 +6263,8 @@ async function restoreEntries(entries, { reason = 'reboot', gate = null } = {}) 
       continue;
     }
     out.restored.push(entry.name);
+    // A project session: the ceiling this launch passed is what its figure is now measured against.
+    recordCeiling(ceiling);
     // Same startup hold as the create route: a restored session is a `claude`
     // that has not come up yet either, and the phone reconnecting after a reboot
     // is exactly when somebody types into one straight away.
@@ -8013,9 +8028,9 @@ async function signalClaude(claude) {
 function relaunchCommandFor(name, id, argv) {
   const membership = projectsLib.membershipIndex(listProjects());
   const fromProject = projectRestoreCommand(membership.get(name), { name, claudeSessionId: id }, true);
-  if (fromProject) return { command: fromProject.command, how: 'project' };
+  if (fromProject) return { command: fromProject.command, how: 'project', ceiling: fromProject.ceiling };
   const args = runtimeLib.replayArgs(runtimeLib.claudeArgs(argv), id);
-  return { command: runtimeLib.relaunchCommand(args), how: 'argv' };
+  return { command: runtimeLib.relaunchCommand(args), how: 'argv', ceiling: null };
 }
 
 /**
@@ -8100,7 +8115,7 @@ async function cycleSession(name, rec) {
   if (!claude) return fail('no claude process under the pane');
   const where = await run('tmux', ['display-message', '-p', '-t', `=${name}:`, '#{pane_current_path}']);
   const cwd = st.cwd || (!where.err && String(where.stdout || '').trim()) || (registryCached()[name] || {}).cwd || WORKDIR;
-  const { command, how } = relaunchCommandFor(name, id, claude.argv);
+  const { command, how, ceiling } = relaunchCommandFor(name, id, claude.argv);
   rec.phase = 'cycling';
   rec.blockedBy = null;
   rec.oldGen = runtimeOf(name, sessionBorn.get(name) || null).gen;
@@ -8138,6 +8153,8 @@ async function cycleSession(name, rec) {
         return fail(`relaunch failed twice (${up.reason})`, { gaveUp: true });
       }
     }
+    // A project session came back under its project's ceiling as it stands now.
+    recordCeiling(ceiling);
     log(`restart: ${name}: ${rec.oldGen || 'none'} -> ${runtimeNow ? runtimeNow.gen : 'none'}`);
     return { ok: true, gen: runtimeNow ? runtimeNow.gen : null };
   } finally {
@@ -9006,7 +9023,7 @@ async function captureScreen(name, {
       const sess = readSessionState(name);
       const live = statuslineLib.statusFor(STATE_DIR, name, {
         sessionId: sess && sess.sessionId ? sess.sessionId : null, paneLines: lines,
-        windowFor: contextWindowFor(name, sess),
+        windowFor: contextWindowFor(name, sess, { ceiling: contextCeilingOf(name) }),
       });
       return {
         liveModel: st.model, liveMode: st.mode, liveBranch: st.branch,
@@ -11712,11 +11729,23 @@ function loadProject(id) {
   try { return JSON.parse(fs.readFileSync(projectPath(id), 'utf8')); } catch { return null; }
 }
 
+/**
+ * The membership index contextCeilingOf reads, kept for up to CEILING_MEMO_MS:
+ * every `/screen` poll and `GET /context` asks for one session's ceiling, and
+ * listProjects parses every project file. Every project write in this process
+ * clears it (saveProject, the delete), so a launch's recordCeiling or a drop is
+ * read at once; only a hand edit of a file waits out the two seconds.
+ */
+const CEILING_MEMO_MS = 2_000;
+let ceilingMemo = null;
+function forgetCeilings() { ceilingMemo = null; }
+
 /** tmp+rename, 0600, like every other store here: a reader never sees half one. */
 function saveProject(p) {
   const file = projectPath(p.id);
   fs.writeFileSync(`${file}.tmp`, JSON.stringify(p, null, 2), { mode: 0o600 });
   fs.renameSync(`${file}.tmp`, file);
+  forgetCeilings();
   return p;
 }
 
@@ -11826,14 +11855,80 @@ function cwdIsTrusted(dir) {
  * `resume` is a reboot restore's conversation id, uuid-checked by the caller
  * (projectRestoreCommand), the same check session-registry makes.
  */
-function claudeLaunchCommand({ claudeName, persona, model, effort, resume = null }) {
+function claudeLaunchCommand({ claudeName, persona, model, effort, resume = null, context = null }) {
   const parts = ['claude'];
   if (resume) parts.push('--resume', resume);
   parts.push('--name', claudeName);
   if (model) parts.push('--model', model);
   if (effort) parts.push('--effort', effort);
+  // Range-checked again at the last moment: a value Claude Code refuses makes
+  // `claude` exit at launch, and the pane would open on a bare shell.
+  if (Number.isInteger(context) && context >= projectsLib.CONTEXT_MIN && context <= projectsLib.CONTEXT_MAX) {
+    parts.push('--autocompact', String(context));
+  }
   parts.push('--append-system-prompt-file', persona);
   return `${parts.join(' ')}; exec "$SHELL" -l`;
+}
+
+/** Whether the Claude Code on this host takes `--autocompact`; false while its version is unknown. */
+function autocompactSupported() {
+  const rt = currentRuntime();
+  return runtimeLib.takesAutocompact((rt && rt.claude) || shortClaudeVersion(cachedClaudeVersion));
+}
+
+/**
+ * The ceiling to launch one project session with, or null: the role's own,
+ * else the project's (projectsLib.contextFor) — and null on a CLI that would
+ * refuse the flag.
+ */
+function launchCeiling(project, member) {
+  const want = projectsLib.contextFor(project, member);
+  return want !== null && autocompactSupported() ? want : null;
+}
+
+/**
+ * The ceiling a project session's RUNNING process was launched with, or null —
+ * what lets the context figure be a percentage of the ceiling rather than of
+ * the model's window (statuslineLib.effectiveContext, `windowSource: ceiling`). From the record, which every
+ * launch path writes; a session outside every project has none.
+ */
+function ceilingOfHit(hit) {
+  if (!hit || !hit.member) return null;
+  const c = hit.member.contextCeiling;
+  return projectsLib.contextValid(c) ? c : null;
+}
+/** One session's ceiling, from the memoised index (ceilingMemo: cleared by every project write). */
+function contextCeilingOf(name) {
+  try {
+    const now = Date.now();
+    if (!ceilingMemo || now - ceilingMemo.at >= CEILING_MEMO_MS || now < ceilingMemo.at) {
+      ceilingMemo = { at: now, index: projectsLib.membershipIndex(listProjects()) };
+    }
+    return ceilingOfHit(ceilingMemo.index.get(name));
+  } catch { return null; }
+}
+
+/**
+ * Write down the ceiling a project session's process was launched with — once
+ * the launch has happened, never before (a restart held at its safe point
+ * leaves the old process running on the old ceiling), and only when it differs
+ * from what the row says: every project write moves `rev`, and a restore that
+ * changed nothing must not make the owner's next PATCH a 409. A row written
+ * before the field existed reads null.
+ */
+function recordCeiling(launch) {
+  if (!launch || !launch.projectId) return;
+  const want = projectsLib.contextValid(launch.value) ? launch.value : null;
+  const rowOf = (p) => (launch.lead ? p.lead : (p.members || []).find((x) => x.role === launch.role && x.name === launch.name));
+  const now = loadProject(launch.projectId);
+  const row = now && rowOf(now);
+  if (!row || (row.contextCeiling ?? null) === want) return;
+  try {
+    updateProject(launch.projectId, (p) => {
+      const r = rowOf(p);
+      if (r) r.contextCeiling = want;
+    });
+  } catch (e) { log(`project: ${launch.name}: the ceiling it was launched with could not be recorded (${e.message})`); }
 }
 
 /**
@@ -11851,7 +11946,8 @@ function claudeLaunchCommand({ claudeName, persona, model, effort, resume = null
  *
  * Only the sessions appd launched with a persona: the lead, and members spawned
  * from a manifest, which are the only ones recorded with a first prompt. An
- * adopted member was started by somebody else and comes back as it was.
+ * adopted member was started by somebody else and comes back as it was, on the
+ * plain resume plus its ceiling (plainRestoreCommand).
  *
  * `--model` only on a fresh start: a resumed conversation keeps the model it was
  * on, which may be one the ladder moved it to, and the manifest's would undo it.
@@ -11872,15 +11968,44 @@ function projectRestoreCommand(hit, entry, hasTranscript) {
   }
   const id = entry.claudeSessionId;
   const canResume = !!id && sessreg.UUID_RE.test(id) && !!hasTranscript;
+  // ⚠ THE CEILING IS PASSED EVERY TIME, like effort: a `--resume` does not keep
+  // `--autocompact` (measured, 2.1.322), so a restore without it would bring the
+  // session back on the full window. The record says what was passed, which is
+  // what the context figure divides by — written by the CALLER once its launch
+  // has happened (recordCeiling), since a launch can still fail or be held.
+  const context = launchCeiling(project, member);
   return {
     canResume,
+    ceiling: { projectId: project.id, lead, role: member.role, name: entry.name, value: context },
     command: claudeLaunchCommand({
       claudeName: member.claudeName,
       persona,
       model: canResume ? null : member.model,
       effort: member.effort,
       resume: canResume ? id : null,
+      context,
     }),
+  };
+}
+
+/**
+ * The plain resume a restore runs for every session projectRestoreCommand
+ * leaves to it (sessreg.resumeCommand) — with the context ceiling when that
+ * session is a PROJECT session: an adopted member (appd never launched it, so
+ * there is no persona or name of ours to give it back), or a lead or member
+ * whose persona could not be written. A resumed conversation does not keep
+ * `--autocompact`, so without it these came back on the full window. The same
+ * value, version gate and record as every other project launch
+ * (launchCeiling, recordCeiling); a session outside every project gets none.
+ */
+function plainRestoreCommand(hit, entry, hasTranscript) {
+  if (!hit || !hit.project || !hit.member) return sessreg.resumeCommand(entry, hasTranscript);
+  const value = launchCeiling(hit.project, hit.member);
+  return {
+    ...sessreg.resumeCommand(entry, hasTranscript, { autocompact: value }),
+    ceiling: {
+      projectId: hit.project.id, lead: hit.member.role === projectsLib.LEAD_ROLE, role: hit.member.role, name: entry.name, value,
+    },
   };
 }
 
@@ -11994,9 +12119,16 @@ async function spawnProject(project) {
  * roster change and the owner's direct add, so "spawned exactly as the initial
  * spawn does" is true by construction rather than by copy.
  */
-async function spawnMembers(project, sessions) {
+async function spawnMembers(project, sessions, { leaving = [] } = {}) {
   const spawned = [];
   const failed = [];
+  // The roster each new member is told about: who is running and staying, plus
+  // everyone this batch brings in — a member spawned first in a batch must know
+  // the ones spawned after it. `leaving` are the roles a change is winding down.
+  const roster = [
+    ...projectsLib.liveRoster(project).filter((m) => !leaving.includes(m.role)),
+    ...(sessions || []).filter((x) => x && x.role).map((x) => ({ role: x.role })),
+  ];
   for (const s of sessions || []) {
     const tmuxName = projectsLib.tmuxNameFor(project.slug, s.role);
     const claudeName = projectsLib.claudeNameFor(project.slug, s.role);
@@ -12016,19 +12148,22 @@ async function spawnMembers(project, sessions) {
       model: s.model || null,
       effort: s.effort || null,
       mode: s.mode || null,
+      context: typeof s.context === 'number' ? s.context : null,
+      contextCeiling: null,
       firstPrompt: s.firstPrompt,
       spawnedAt: null,
       endedAt: null,
     };
+    member.contextCeiling = launchCeiling(project, member);
     let persona;
     try {
-      persona = writePersona(project.id, s.role, projectsLib.memberPersona(project, member));
+      persona = writePersona(project.id, s.role, projectsLib.memberPersona(project, member, roster));
     } catch (e) {
       failed.push({ role: s.role, reason: `persona could not be written: ${e.message}` });
       continue;
     }
     const launched = await launchProjectSession(tmuxName, cwd, claudeLaunchCommand({
-      claudeName, persona, model: s.model, effort: s.effort,
+      claudeName, persona, model: s.model, effort: s.effort, context: member.contextCeiling,
     }));
     if (launched.error) {
       failed.push({ role: s.role, reason: launched.error });
@@ -12090,6 +12225,129 @@ async function softEndMember(project, member) {
 }
 
 /**
+ * Tell every RUNNING member who its peers are now.
+ *
+ * A member's persona lists its peers (so a hand-off can go member to member
+ * instead of through the lead), and a persona is read once, at launch — so a
+ * roster change is typed to the members that were already running. Only to a
+ * session with Claude Code's state on record: an adopted member may be a pane
+ * that is not running `claude`, and a line typed into a shell is a command.
+ * `except` are names that already know (members spawned by this change, whose
+ * persona was written with the new roster).
+ */
+function announceRoster(projectId, { except = [] } = {}) {
+  const project = loadProject(projectId);
+  if (!project || project.status === 'archived') return 0;
+  let told = 0;
+  for (const m of projectsLib.liveRoster(project)) {
+    if (!m.name || except.includes(m.name) || !readSessionState(m.name)) continue;
+    const frame = projectsLib.rosterFrame(project, m);
+    if (!frame) continue;   // a slug or role the grammar could not have made: nothing is typed
+    enqueueSend(m.name, frame, {
+      automated: true, origin: 'project', kind: 'roster',
+    }).catch((e) => log(`project ${project.slug}: ${m.role} roster update failed: ${e.message}`));
+    told++;
+  }
+  return told;
+}
+
+/**
+ * COMPACT BEFORE A RE-ROLE. A member that gets a new task carries the whole of
+ * its old one into every request of the new one; above this many tokens of
+ * context, appd types `/compact` first and the task after it.
+ */
+const REROLE_COMPACT_AT = 100_000;
+/**
+ * How long the task waits for the compaction to show in the transcript before
+ * it is sent anyway — a compaction that cannot be confirmed must not cost the
+ * member its task. TEST-ONLY knob, clamped.
+ */
+const REROLE_COMPACT_WAIT_MS = Math.max(200, Math.min(10 * 60 * 1000,
+  Number(process.env.HUGINN_APPD_REROLE_COMPACT_WAIT_MS) || 3 * 60 * 1000));
+
+/** Tokens of context a session's status line last reported, or null. */
+function contextUsedOf(name) {
+  const st = readSessionState(name);
+  const live = statuslineLib.statusFor(STATE_DIR, name, { sessionId: st && st.sessionId ? st.sessionId : null });
+  return live.context && Number.isFinite(live.context.used) ? live.context.used : null;
+}
+
+/**
+ * Resolves once a compaction is on record in the transcript after byte `from`
+ * — the `compact_boundary` system record Claude Code writes for a manual or an
+ * automatic compaction alike — or after `waitMs` regardless. A queue job, so
+ * nothing behind it (the task) is typed while it waits. `ok` on both of those:
+ * the task goes either way, and the log says which.
+ *
+ * ⚠ AND IT ENDS WITH ITS SESSION. A member killed, lost with its server or
+ * renamed away during the wait is not waited for: the job stops at its next
+ * look and says why, so no job sits on a dead name for minutes, and the task
+ * behind it meets the queue's own rule (gone or replaced: failed, never typed
+ * into whatever holds the name now). `born` is tmux's birth time for the
+ * session the re-role was meant for; tmux not answering says nothing.
+ */
+async function awaitCompaction(name, file, from, waitMs, born = null) {
+  const until = Date.now() + waitMs;
+  const stillThere = async () => {
+    const here = await sessionExists(name);
+    if (here === false) return SEND_SESSION_ENDED;
+    if (here === true && born && sessionBorn.get(name) && sessionBorn.get(name) !== born) return SEND_SESSION_REPLACED;
+    return null;
+  };
+  const seen = () => {
+    if (!file) return false;
+    try {
+      const size = fs.statSync(file).size;
+      if (from === null || size <= from) return false;
+      const fd = fs.openSync(file, 'r');
+      try {
+        const len = Math.min(size - from, 4 * 1024 * 1024);
+        const buf = Buffer.alloc(len);
+        fs.readSync(fd, buf, 0, len, size - len);
+        return buf.toString('utf8').includes('"compact_boundary"');
+      } finally { fs.closeSync(fd); }
+    } catch { return false; }
+  };
+  while (Date.now() < until) {
+    if (seen()) return { ok: true, compacted: true };
+    const gone = await stillThere();
+    if (gone) {
+      log(`project: ${name}: stopped waiting for a compaction: ${gone}`);
+      return { ok: false, compacted: false, message: gone };
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  const compacted = seen();
+  if (!compacted) log(`project: ${name}: no compaction on record after ${Math.round(waitMs / 1000)}s; sending the new task anyway`);
+  return { ok: true, compacted };
+}
+
+/**
+ * Type a member's new task, compacting it first when its context is large.
+ * Every step rides the member's own send queue, in order: `/compact` (into an
+ * empty box, at a turn boundary), a job that waits for the compaction to land,
+ * then the framed task.
+ */
+async function sendRerole(project, member, frame) {
+  const used = contextUsedOf(member.name);
+  if (used !== null && used >= REROLE_COMPACT_AT) {
+    const file = transcriptPath(member.name);
+    const from = file ? transcriptSize(file) : null;
+    const born = sessionBorn.get(member.name) || null;
+    const c = await enqueueSend(member.name, '/compact', {
+      automated: true, origin: 'project', kind: 'rerole-compact', submit: true, bareCaret: true,
+    });
+    if (!(c.result && !c.result.ok) && !c.dropped) {
+      log(`project ${project.slug}: ${member.name} holds ${used} tokens; compacting before its new task`);
+      enqueueJob(member.name, () => awaitCompaction(member.name, file, from, REROLE_COMPACT_WAIT_MS, born), {
+        automated: true, origin: 'project', kind: 'rerole-compact-wait',
+      }).catch(() => { });
+    }
+  }
+  return enqueueSend(member.name, frame, { automated: true, origin: 'project', kind: 'rerole' });
+}
+
+/**
  * Carry out the roster change the owner approved, in the order that leaves the
  * fewest loose ends if one step fails: re-roles (a typed line), then the
  * additions (so the lead hears about them in the same frame), then the
@@ -12108,13 +12366,14 @@ async function applyPendingChange(project) {
       const m = (p.members || []).find((x) => x.role === c.role);
       if (m) m.firstPrompt = c.firstPrompt;
     });
-    enqueueSend(member.name, projectsLib.reroleFrame(project, c.role, c.firstPrompt), {
-      automated: true, origin: 'project', kind: 'rerole',
-    }).catch((e) => log(`project ${project.slug}: ${c.role} re-role failed: ${e.message}`));
+    sendRerole(project, member, projectsLib.reroleFrame(project, c.role, c.firstPrompt))
+      .catch((e) => log(`project ${project.slug}: ${c.role} re-role failed: ${e.message}`));
     reroled.push(member.claudeName);
   }
 
-  const { spawned, failed } = await spawnMembers(project, pc.added || []);
+  const { spawned, failed } = await spawnMembers(project, pc.added || [], {
+    leaving: (pc.removed || []).map((r) => r.role),
+  });
 
   const ended = [];
   const refused = [];
@@ -12150,6 +12409,8 @@ async function applyPendingChange(project) {
       spawned: spawned.map((m) => m.claudeName), ended, reroled, failed, refused,
     }), { automated: true, origin: 'project', kind: 'changeApplied' }).catch(() => { });
   }
+  // The members that stay hear who their peers are now; the new ones already do.
+  if (spawned.length || ended.length) announceRoster(project.id, { except: spawned.map((m) => m.name) });
   log(`project ${project.slug}: change rev ${pc.rev} applied — spawned ${spawned.length}, `
     + `re-roled ${reroled.length}, winding down ${ended.length}, failed ${failed.length}, refused ${refused.length}`);
   return {
@@ -12586,7 +12847,12 @@ async function reopenProjectHeld(projectId, project) {
   const kept = [...running, ...out.live];
   // Running elsewhere: looked at before the write, or (a race) by restoreEntries since.
   const elsewhere = [...away.map((m) => m.name), ...out.elsewhere];
-  log(`project ${saved.slug}: reopened (rev ${saved.rev}) — ${out.restored.length} brought back`
+  // ⚠ THE ANSWER IS THE RECORD AS IT STANDS NOW, not `saved`: the loop wrote
+  // to it since (recordCeiling, when a session came back on another ceiling
+  // than its row said), and an answer carrying the old rev makes the owner's
+  // next PATCH a 409. A re-read, not a write: nothing changed, nothing moves.
+  const current = loadProject(projectId) || saved;
+  log(`project ${saved.slug}: reopened (rev ${current.rev}) — ${out.restored.length} brought back`
     + `${out.fresh.length ? ` (${out.fresh.join(', ')} with nothing to resume: started fresh)` : ''}`
     + `${kept.length ? `, ${kept.join(', ')} running already` : ''}`
     + `${elsewhere.length ? `, ${elsewhere.join(', ')} not brought back (the conversation runs under another name)` : ''}`
@@ -12597,7 +12863,7 @@ async function reopenProjectHeld(projectId, project) {
   return {
     status: 200,
     body: {
-      project: projectsLib.publicProject(saved),
+      project: projectsLib.publicProject(current),
       restored: out.restored,
       missing: plan.missing,
       notResumable: out.fresh,
@@ -19828,7 +20094,8 @@ async function handleRequest(req, res) {
       if (!(await requireSession(res, name))) return;
       const st = readSessionState(name);
       const live = statuslineLib.statusFor(STATE_DIR, name, {
-        sessionId: st && st.sessionId ? st.sessionId : null, windowFor: contextWindowFor(name, st),
+        sessionId: st && st.sessionId ? st.sessionId : null,
+        windowFor: contextWindowFor(name, st, { ceiling: contextCeilingOf(name) }),
       });
       const breakdown = contextBreakdownFor(name, st);
       return sendJson(res, 200, {
@@ -21195,6 +21462,10 @@ async function handleRequest(req, res) {
       }
       const badBrief = projectsLib.briefProblem(body.brief);
       if (badBrief) return sendErr(res, 400, badBrief);
+      // The context ceiling: absent is the default, null is "Claude Code's own".
+      const contextWindow = body.contextWindow === undefined ? projectsLib.CONTEXT_DEFAULT : body.contextWindow;
+      const badContext = projectsLib.contextProblem(contextWindow);
+      if (badContext) return sendErr(res, 400, badContext);
 
       // A directory the owner NAMED must exist; one they did not name is the
       // project's own, `<PROJECTS_HOME>/<slug>`, made below once nothing else
@@ -21254,11 +21525,13 @@ async function handleRequest(req, res) {
         status: 'drafting',
         brief: String(body.brief).trim().slice(0, projectsLib.MAX_BRIEF),
         cwd,
+        contextWindow,
         lead: {
           role: projectsLib.LEAD_ROLE,
           name: leadTmux,
           claudeName: projectsLib.claudeNameFor(slug, projectsLib.LEAD_ROLE),
           sessionId: null,
+          contextCeiling: null,
           spawnedAt: now,
           endedAt: null,
         },
@@ -21284,8 +21557,9 @@ async function handleRequest(req, res) {
         rev: 1,
       };
       const persona = writePersona(project.id, projectsLib.LEAD_ROLE, projectsLib.leadPersona(project));
+      project.lead.contextCeiling = launchCeiling(project, project.lead);
       const launched = await launchProjectSession(leadTmux, cwd,
-        claudeLaunchCommand({ claudeName: project.lead.claudeName, persona }));
+        claudeLaunchCommand({ claudeName: project.lead.claudeName, persona, context: project.lead.contextCeiling }));
       if (launched.error) {
         unlinkPersonas(project.id);
         // 503 when tmux could not be observed, as for any session route: nothing
@@ -21356,12 +21630,17 @@ async function handleRequest(req, res) {
           const description = typeof body.description === 'string' ? body.description
             : typeof body.firstPrompt === 'string' ? body.firstPrompt : '';
           if (!description.trim()) return sendErr(res, 400, 'a spawned member needs a description — it is the whole first message it gets');
+          // The owner's own value is checked, not bent into range as a lead's is
+          // (contextOrNull): absent or null is the project's ceiling.
+          const badContext = body.context === undefined ? null
+            : projectsLib.contextProblem(body.context, { field: 'context', nullMeans: "the project's ceiling" });
+          if (badContext) return sendErr(res, 400, badContext);
           if (project.status !== 'active') {
             return sendErr(res, 409, `this project is ${project.status} — members are added to a running project`);
           }
           const spec = projectsLib.parseManifest(
             `\`\`\`huginn-project owner\n${JSON.stringify({
-              summary: 'owner add', sessions: [{ role, firstPrompt: description, cwd: body.cwd ?? null, model: body.model ?? null, effort: body.effort ?? null, mode: body.mode ?? null }],
+              summary: 'owner add', sessions: [{ role, firstPrompt: description, cwd: body.cwd ?? null, model: body.model ?? null, effort: body.effort ?? null, mode: body.mode ?? null, context: body.context ?? null }],
             })}\n\`\`\``,
             'owner', { cwd: project.cwd },
           );
@@ -21381,6 +21660,7 @@ async function handleRequest(req, res) {
               automated: true, origin: 'project', kind: 'spawned',
             }).catch(() => { });
           }
+          announceRoster(projectId, { except: spawned.map((x) => x.name) });
           log(`project ${project.slug}: owner added ${spawned[0].name} (${role})`);
           return sendJson(res, 201, {
             ok: true, spawned: true, member: projectsLib.memberRow(spawned[0]), project: projectsLib.publicProject(saved),
@@ -21408,6 +21688,10 @@ async function handleRequest(req, res) {
           role,
           name,
           claudeName: (native && native.name) || projectsLib.claudeNameFor(project.slug, role),
+          // Which of the two that is: the roster names an adopted member only by
+          // a name read off the registry — the label may be the address of the
+          // holder this adopt drops, which keeps running (projectsLib.peerNames).
+          claudeNameNative: !!(native && native.name),
           sessionId: (st && st.sessionId) || null,
           cwd: (st && st.cwd) || null,
           firstPrompt: null,
@@ -21420,6 +21704,7 @@ async function handleRequest(req, res) {
           proj.members = [...(proj.members || []), member];
         });
         if (!saved) return sendErr(res, 404, 'no such project');
+        announceRoster(projectId);
         log(`project ${project.slug}: adopted ${name} as ${role}`);
         return sendJson(res, 201, { ok: true, member, project: projectsLib.publicProject(saved) });
       }
@@ -21462,6 +21747,7 @@ async function handleRequest(req, res) {
               `[Huginn] The owner asked ${member.claudeName} to wrap up and end; it is leaving the project.`,
               { automated: true, origin: 'project', kind: 'memberEnding' }).catch(() => { });
           }
+          announceRoster(projectId);
           return sendJson(res, 200, {
             ok: true, dropped: member, ended: true, project: projectsLib.publicProject(saved),
           });
@@ -21477,6 +21763,7 @@ async function handleRequest(req, res) {
         // the same "orders from a ghost" the delete route unlinks for.
         try { fs.unlinkSync(projectRenderPath(projectId, roleInPath)); } catch { /* never was one */ }
         log(`project ${project.slug}: dropped ${member.name} (${roleInPath}); the session is still running`);
+        announceRoster(projectId);
         return sendJson(res, 200, {
           ok: true,
           dropped: member,
@@ -21516,9 +21803,7 @@ async function handleRequest(req, res) {
           if (x) x.firstPrompt = description;
         });
         if (!saved) return sendErr(res, 404, 'no such project');
-        const r = await enqueueSend(member.name, projectsLib.reroleFrame(project, roleInPath, description), {
-          automated: true, origin: 'project', kind: 'rerole',
-        });
+        const r = await sendRerole(project, member, projectsLib.reroleFrame(project, roleInPath, description));
         log(`project ${project.slug}: owner re-roled ${member.name} (${roleInPath})`);
         return sendJson(res, 200, {
           ok: true,
@@ -21603,6 +21888,14 @@ async function handleRequest(req, res) {
           const bad = projectsLib.transitionProblem(current.status, String(body.status));
           if (bad) return sendErr(res, 409, bad);
         }
+        // The ceiling for LAUNCHES from now on: a member spawned later, and every
+        // session at its next restore. A running `claude` keeps the window it was
+        // started with; nothing here restarts one.
+        const contextGiven = Object.prototype.hasOwnProperty.call(body, 'contextWindow');
+        if (contextGiven) {
+          const bad = projectsLib.contextProblem(body.contextWindow);
+          if (bad) return sendErr(res, 400, bad);
+        }
         let manifest = null;
         if (body.manifest != null) {
           // An edited manifest is re-validated with the SAME rules the parser
@@ -21620,6 +21913,7 @@ async function handleRequest(req, res) {
           if (name !== null) proj.name = name;
           if (typeof body.brief === 'string') proj.brief = body.brief.trim();
           if (body.status != null) proj.status = String(body.status);
+          if (contextGiven) proj.contextWindow = body.contextWindow;
           if (manifest) {
             proj.manifest = {
               ...proj.manifest,
@@ -21891,6 +22185,7 @@ async function handleRequest(req, res) {
           }
         }
         try { fs.unlinkSync(projectPath(projectId)); } catch { /* already gone */ }
+        forgetCeilings();
         unlinkPersonas(projectId);
         log(`project ${project.slug}: deleted${ended.length ? `, ended ${ended.join(', ')}` : ''}`
           + `${refused.length ? `, ${refused.length} refused` : ''}`);

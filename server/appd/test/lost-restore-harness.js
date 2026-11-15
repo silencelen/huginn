@@ -57,7 +57,18 @@ const OOM_JOURNAL = [
   'huginn-tmux.service: Consumed 1h 2min 3.456s CPU time, 9.1G memory peak.',
 ].join('\n');
 
-function harness(tag, sock) {
+/**
+ * `claudeVersion`: the Claude Code version the stand-in reports, `2.0.0` unless a
+ * suite asks for another (a project session's context ceiling is passed only on
+ * 2.1.304 or later). Asked for, it is also written as the install's own
+ * package.json beside the stand-in, which is where the daemon reads the version at
+ * start (runtime claudeVersionFromPath) — a reboot's restore runs before anything
+ * asks `--version`. Not asked for, nothing beside the stand-in changes.
+ */
+function harness(tag, sock, { claudeVersion = null } = {}) {
+  if (claudeVersion !== null && !/^\d+\.\d+\.\d+$/.test(String(claudeVersion))) {
+    throw new Error(`harness: claudeVersion is x.y.z, not ${JSON.stringify(claudeVersion)}`);
+  }
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `appd-${tag}-`)));
   const dir = (...p) => { const d = path.join(tmp, ...p); fs.mkdirSync(d, { recursive: true }); return d; };
   const dataDir = dir('data');
@@ -90,7 +101,7 @@ function harness(tag, sock) {
   fs.writeFileSync(path.join(bin, 'claude'), [
     '#!/bin/sh',
     'case "$1" in',
-    "  --version|-v) echo '2.0.0 (Claude Code)'; exit 0 ;;",
+    `  --version|-v) echo '${claudeVersion || '2.0.0'} (Claude Code)'; exit 0 ;;`,
     '  auth|-p|--print|mcp|config|doctor|update) exit 1 ;;',
     'esac',
     'srv=${TMUX#*,}; srv=${srv%%,*}',
@@ -98,6 +109,9 @@ function harness(tag, sock) {
     'exec cat >/dev/null',
     '',
   ].join('\n'), { mode: 0o755 });
+  if (claudeVersion) {
+    fs.writeFileSync(path.join(bin, 'package.json'), JSON.stringify({ name: '@anthropic-ai/claude-code', version: claudeVersion }));
+  }
   // The stand-in journalctl: every call's arguments, then the text set for it
   // (or systemd's own failure while `fail` is there).
   fs.writeFileSync(path.join(bin, 'journalctl'), [

@@ -317,3 +317,32 @@ test('statusFor passes the record model id through to the table check', () => {
   assert.strictEqual(out.context.window, 1000000);
   assert.strictEqual(out.context.windowSource, 'model');
 });
+
+// ---- the context ceiling of a project session -----------------------------------
+
+test('a project session\'s launch CEILING comes first: a /context table or a setting from an earlier run does not move it', () => {
+  // A resume keeps the transcript, so the 500k table a session wrote before it was
+  // relaunched under a 200k ceiling is still its newest table; the ceiling the
+  // daemon passed is what the running process compacts at.
+  const c = sl.effectiveContext(raw(120000), { ceiling: 200000, breakdown: BREAKDOWN500, settingsWindow: 300000 });
+  assert.deepEqual(c, { used: 120000, window: 200000, modelWindow: 1000000, windowSource: 'ceiling', percent: 60, exceeds200k: false });
+  // Without a ceiling, everything as before: the table, then the setting.
+  assert.equal(sl.effectiveContext(raw(120000), { breakdown: BREAKDOWN500, settingsWindow: 300000 }).windowSource, 'context');
+  assert.equal(sl.effectiveContext(raw(120000), { ceiling: null, settingsWindow: 300000 }).windowSource, 'settings');
+  // A ceiling at or over the model window binds nothing: the chain decides, as before.
+  const small = sl.effectiveContext(raw(150000, { window: 200000 }), { ceiling: 400000, settingsWindow: 180000 });
+  assert.equal(small.windowSource, 'settings');
+  assert.equal(small.modelWindow, 200000);
+  // statusFor passes the resolver's ceiling through (windowOpts), and a resolver that throws costs only the correction.
+  const dir = scratch();
+  writeJson(path.join(dir, '.status', 'p-api'), {
+    ...STATUS, context_window: { ...STATUS.context_window, context_window_size: 1000000, used_percentage: 9,
+      current_usage: { input_tokens: 0, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 90000 } },
+  });
+  const viaRecord = sl.statusFor(dir, 'p-api', { windowFor: () => ({ ceiling: 200000 }) });
+  assert.equal(viaRecord.context.window, 200000);
+  assert.equal(viaRecord.context.percent, 45);
+  assert.equal(viaRecord.context.modelWindow, 1000000);
+  assert.equal(sl.statusFor(dir, 'p-api', { windowFor: () => { throw new Error('x'); } }).context.windowSource, 'model');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

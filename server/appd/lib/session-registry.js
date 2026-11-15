@@ -403,12 +403,17 @@ function newestFirst(registry) {
  * how to make (findTranscriptFile); keeping it out of here keeps the module pure.
  * The tail (`exec "$SHELL" -l`) mirrors the create route exactly, so a resumed
  * session that exits drops to a login shell the same way a fresh one does.
+ *
+ * `autocompact` is a project session's context ceiling, already range- and
+ * version-checked by the daemon (a resumed conversation does not keep it); only
+ * a positive whole number is passed, anything else leaves the command as it was.
  */
-function resumeCommand(entry, hasTranscript) {
+function resumeCommand(entry, hasTranscript, { autocompact = null } = {}) {
   const id = entry && entry.claudeSessionId;
   const canResume = !!id && UUID_RE.test(id) && !!hasTranscript;
   const launch = canResume ? `claude --resume ${id}` : 'claude';
-  return { canResume, command: `${launch}; exec "$SHELL" -l` };
+  const ceiling = Number.isSafeInteger(autocompact) && autocompact > 0 ? ` --autocompact ${autocompact}` : '';
+  return { canResume, command: `${launch}${ceiling}; exec "$SHELL" -l` };
 }
 
 module.exports = {
