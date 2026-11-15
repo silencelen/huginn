@@ -241,6 +241,18 @@ into a question of kind `session` (`lib/sessionreq.js`, `lib/questions.js`). The
 tmux session from `TMUX_PANE` (`tmux display-message -p -t $TMUX_PANE '#S'`), which a session hosted
 in a background PTY may lack — such a call answers `started: false` rather than asking nobody.
 
+Its `report` and `reports` tools (project members and leads, `lib/projectreports.js`) use a second
+spool, `.reports/<tmux name>/<id>.req.json`, answered with `<id>.ans` within the daemon's one-second
+tick. The tool keeps its request open while it waits: the daemon files a request only when the
+process named in it (`pid`) holds that file open and descends from a pane of the session the path
+names (`tmux list-panes -s`, `/proc/<pid>/fd` and the parent chain). It waits up to 10 s for that
+answer, then withdraws the request and answers `filed: null`: whether it was filed is not known, since
+the daemon may have taken it just before. The watch that adds notices to the lead's digest reads the title hook's state word
+(`running`, `idle`, `attention`), the last transcript record (`lastWorkAt`), a `SendMessage`
+tool call (`"name":"SendMessage"`) in what a member's transcript gained since its run began, the
+session's tmux creation time (another incarnation is a first sight), and the registry's lost marks
+(`lostAt`, `lostCause`, `restorePending`).
+
 ### The headroom gate
 
 `huginn-headroom-gate` delays agent spawns while the daemon has armed a usage sentinel in

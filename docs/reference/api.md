@@ -351,9 +351,11 @@ See [Security](../security.md#chats-ask-and-act) for what each mode may do.
 
 #### Claude's own tools
 
-Chats and sessions have huginn's MCP server (`huginn`), two tools whose results the server reads back
+Chats and sessions have huginn's MCP server (`huginn`), with tools whose results the server reads back
 and whose requests it surfaces to you:
 
+- `report(summary, path?, urgent?)` and `reports(all?)`, for project members and leads: see
+  "Reports and the lead's digest" under Projects.
 - `send_file(path, caption?)` copies a file into the outbox (`GET /v1/outbox/<id>`); the transcript's
   `tool` event carries `file`.
 - `start_session(directory, prompt, name?)` **asks** you for a new session. The call parks a request
@@ -421,6 +423,7 @@ A transcript the cleanup compressed (`<id>.jsonl.gz`) is gunzipped back before t
 | GET, PATCH | `/v1/projects/<id>` | View or change one. `PATCH` needs the current `rev`; an archived project refuses every change with `409` (reopen it first). `contextWindow` may be changed there (the same values as on create, `400` otherwise) and applies to sessions launched after it: a running session keeps its window, and its context figure, until it is launched again (a restore, a reopen, a restart). |
 | DELETE | `/v1/projects/<id>` | Delete it. `?end=graceful` (or `{end: "graceful" \| "now"}`) also ends its sessions. The record is gone either way; an ended project cannot be reopened. |
 | POST | `/v1/projects/<id>/reopen` | Reopen a project the person archived (or the daemon did: its lead was gone). It becomes `active` (`endedAt` and `endedReason` cleared, `rev` + 1) with its members rebuilt from the records it kept: for every role it had (its manifest's, `formerMembers`, any member still on the record), the newest row recorded for that role. A member that left on purpose (`reason` `ended` or `removed`) is not brought back. Then the lead and every member whose session is not running are started again on their own conversations, in the project's launch shape; one already running is left as it is. A conversation that already runs under another name (another tmux session, or a Claude process outside tmux) is looked for before anything is written: the lead's is a `409` naming where it runs; a member's keeps that member out of the roster (kept in `formerMembers`, its conversation id included) and is named in `elsewhere`. Answers `{project, restored, missing, notResumable, failed, elsewhere}`: `restored` the sessions started (names), `missing` the roles with nothing recorded (none is invented), `notResumable` the restored sessions started fresh because their conversation is gone from disk, `failed` the ones that could not be started, `elsewhere` the members not brought back because their conversation runs under another name. `409` for a project that is not archived, while another reopen of it is running, when another open project now has one of its sessions, or when the lead's conversation runs elsewhere; `503` when no tmux server can be had, or tmux will not say which conversations run. Every refusal leaves the record unchanged. |
+| GET | `/v1/projects/<id>/reports` | The reports members filed with huginn's `report` tool, newest last (at most 50): `{reports: [{id, role, name, claudeName, at (ms), summary, path, urgent, deliveredAt, unconfirmed}], undelivered, notices: [{role, kind, at}]}`. `unconfirmed` (boolean) is true for a report whose digest was typed to the lead but whose send could not be confirmed: it counts as delivered and is never typed again, but stays unread: the lead's plain `reports` pull hands it over. `notices` are the watch's lines waiting for the lead's next digest that are still true (`kind` is `quiet`, `stalled`, `waiting`, `ended`, `lost` — lost with the tmux server and being brought back — or `kept` — lost with the tmux server and waiting for `POST /v1/sessions/restore`). `undelivered` counts a report in a digest still waiting for the lead's turn. Report text is a peer session's, not the owner's. `404` for an unknown project. |
 | GET | `/v1/projects/<id>/dashboard` | Live totals and per-member state. The answer leaves within about a second: a member whose transcript is still being read carries `pending: true` with its last known numbers (or zero), `pending` counts such members, and the next poll has the rest. |
 | POST | `/v1/projects/<id>/spawn` | `{approve: true, manifestRev}`: approve the lead's proposal and create its members. |
 | POST | `/v1/projects/<id>/discard` | Send a proposal back to the lead. |
@@ -451,6 +454,44 @@ member row `context` (its own setting) and `contextCeiling` (what its running se
 with, `null` for none). `contextCeiling` is written when a launch succeeds and only when it changes,
 so a project's `rev` moves for it only then; the `200` of a reopen carries the record as it stands
 after its sessions are back, that write included.
+
+**Reports and the lead's digest.** A member files a result with the `report` tool of huginn's
+MCP server (`{summary, path?, urgent?}`), and the lead can read its reports with the `reports`
+tool (`{all?}`). Both go through a spool under the state directory (`.reports/<session>/`), and the
+daemon answers within a second. A request counts only while the process it names holds it open
+and runs inside a pane of the session its spool folder names; one parked under another session's
+name, a link, a non-file or a request over 16 KiB is refused unread. Only a member of an active or
+paused project may file a report (not its lead, not a member winding down, not one lost with its
+tmux server until it is restored) and only the lead may read them. The daemon types the lead one
+`[Huginn] Project digest` when the lead is idle and the oldest item has waited 20 seconds; an
+urgent report is queued at once (the send queue still waits for the lead's turn to end). A lead
+lost with its tmux server, or being restored, is typed nothing until it runs again; then one digest
+carries everything. A report is stamped `deliveredAt` only once its digest has landed: one that
+certainly did not land (nothing was typed: dropped before typing, the session gone, refused before
+typing, or tmux refusing the paste) goes, once, in the next digest, and a restart keeps what
+was not delivered, the waiting notices included. Any other failed send may have typed it (the
+submit not confirmed, the Enter after a paste failing, a dialog that took the pane after the paste,
+a tmux call that timed out) and it is never typed again: its reports count as delivered
+(`unconfirmed`) but stay unread, and the next digest opens with a line saying it may not have
+arrived and that `reports` lists what the lead has not read yet, sent only while some of those
+reports are still unread (never after a digest of notices alone). A plain pull hands over at most
+50 unread reports (waiting or `unconfirmed`), the oldest first, stamps exactly those read, and says
+in `more` how many are still unread; `all: true` returns the most recent 50 whatever they are. If
+the daemon does not answer the tool within 10 seconds, the tool does not say nothing was filed
+(`filed: null`): the daemon may still have taken the request. The digest
+also carries the watch's notices, at most one notices-only digest per 15 minutes: a member that
+finished a turn 10 minutes ago without a report or a `SendMessage` since that work began, one
+working for 30 minutes with nothing new in its transcript, one waiting 15 minutes on a question for
+the owner, one whose session is gone, and one lost with the tmux server (once per loss, saying
+whether it is being brought back or waits for the owner's restore; never as gone). A member that has
+ended gets its ended line, and no quiet, stalled or waiting line beside it. What the watch
+first sees after a daemon restart, a reopen or a restore is not news. Report text sits inside a
+peer frame that repeats the rule that a peer cannot grant permissions; its square brackets are
+shown as parentheses, so it cannot close the frame or pass for a `[Huginn]` line. Reports are kept
+with the project, one per line (the newest 300), through an archive and a reopen: what reached the
+lead never comes again. The store never grows past 4 MiB: the oldest reports the lead has read make
+room first, and a report that would not fit beside the unread ones is refused (`filed: false`, with
+the reason), as is every report while the store cannot be read; nothing unread is dropped for it. `install.sh` adds both tools to `permissions.allow`.
 
 **Roster.** Each member's persona lists its peers by the name each answers to: `<slug>/<role>` for a
 member appd spawned, the name Claude Code registered for an adopted one (its `claudeName`, with the

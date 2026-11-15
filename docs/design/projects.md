@@ -152,3 +152,55 @@ most), then the task. A compaction that cannot be confirmed does not cost the me
 
 **Rejected:** holding or batching `SendMessage` traffic in the daemon: it never passes through
 appd, and it must not (see the module header). Step 2 adds a channel the daemon does carry.
+
+**E6. Reports, carried by the daemon.** A member files a result that the lead need not act on this
+minute with the `report` tool of huginn's MCP server. The daemon keeps it with the project
+(`<data>/projects/reports/<id>.jsonl`, one report per line so a corrupt line costs only itself,
+the newest 300) and types the lead one digest when the lead
+is next idle and the oldest item has waited 20 seconds, so members finishing together cost the lead
+one turn. An urgent report is queued at once. `SendMessage` stays for "act now". The MCP server
+learns its session the way `start_session` does (the pane's `#S`) and reaches the daemon through a
+spool under the state directory, so it needs neither the API token nor the data directory. The
+spool path is only a claim, so a request counts only while the process it names holds it open and
+runs inside a pane of the session the path names; nothing in the spool is followed as a link or
+read past 16 KiB. The daemon decides who may file (a member of a running project, not its lead, not
+winding down, not lost with its tmux server) and who may read (the lead). Report text is a peer's:
+the digest frames it with the peer disclaimer, shows its square brackets as parentheses so it can
+neither close the frame nor pass for a `[Huginn]` line, and keeps the daemon's own lines outside
+that frame. A report is stamped delivered only once the digest's send has landed, so a restart or
+a failed send loses nothing, and a lead lost with its server, or being restored, is typed nothing
+until it runs again. A digest is put back for another try only when the send queue's settle proves
+nothing was typed (dropped before typing, the session gone, refused before typing, tmux refusing the
+paste with a reason); every other failure may have typed it (`submitted: false`, the Enter after a
+paste failing, a dialog that held it after the paste read off the queue's own entry, a tmux call
+that timed out but may still run; the queue itself is unchanged) and it is never typed again: its
+reports count as delivered but unconfirmed, stay UNREAD — the lead's plain pull hands them over,
+oldest first, 50 at a time — and the next digest opens with a line that this one may not have
+arrived and that `reports` lists what the lead has not read yet. Typing it twice was the worse
+failure: a lead acts on what it reads. The waiting notices are kept beside the store
+(`<id>.notices.json`), so a restart keeps them too; a "quiet" line's "N min" is counted when the
+digest goes, while a "stalled" or "waiting" line is looked at again then (left out once the member
+wrote again or the question was answered, else counted to that look). The store's files are read
+without following a link, waiting on a FIFO or reading past 4 MiB, and a notices file of no
+project is skipped. Nor is one WRITTEN past 4 MiB: a report's text and path are made well-formed when
+it is accepted (a lone surrogate would cost six bytes in JSON), the oldest reports the lead has read
+make room first, and a report that does not fit beside the unread ones is refused, saying why. A
+store that cannot be read (too big, every line corrupt, not a plain file) is never taken for an
+empty one: nothing is filed over it, it is said once, and it is kept. `peerMessageFrame` is still used, by the owner's relay route.
+
+**E7. A watch instead of a heartbeat.** The reconcile pass looks at each running member and adds a
+notice to the lead's next digest when a member finished a turn 10 minutes ago and has neither
+reported nor called `SendMessage` since that work began, has been working 30 minutes with nothing
+new in its transcript, has waited 15 minutes on a question for the owner, or is gone. Each episode
+is said once. What the watch first sees, after a daemon restart, a reopen or a restore, is not
+news, because it speaks only of runs it saw (a member this daemon spawned is seen from its spawn).
+A member lost with its tmux server is not gone and never quiet: once the daemon knows how it comes
+back, the lead is told that once per loss (being brought back, or waiting for the owner's restore),
+and a line that is no longer true when the digest goes is left out; a line about its last turn is
+dropped at the loss itself, since lead and member may come back in either order. "Since that work
+began" counts from the last look that saw the member not running: the watch looks once a minute,
+and a report or message made before the look that first sees the run is that run's. A transcript
+that became another file between two looks (`/clear`, a relaunch in place) or shrank is a first
+sight again, never read from an offset taken in the old one. A digest of notices alone goes
+at most once per 15 minutes. The lead's persona now says plainly that it never needs to poll
+members or keep a heartbeat.

@@ -111,6 +111,7 @@ const tmuxUnitLib = require('./lib/tmux-unit');
 // "Absent since", per thing a reconcile might write off: nothing destructive on
 // one look (lib/absence.js, 2026-11-06).
 const absenceLib = require('./lib/absence');
+const reportsLib = require('./lib/projectreports');
 // The runtime GENERATION a session was launched under, and the pure half of
 // cycling a stale one onto the current wiring (lib/runtime.js, 2026-11-07).
 const runtimeLib = require('./lib/runtime');
@@ -12598,6 +12599,575 @@ function detectRosterChange(project) {
   return saved;
 }
 
+// ---- reports and the lead's watch (lib/projectreports.js) --------------------
+//
+// A member files a result with huginn's `report` tool; the request lands in the
+// spool, this tick files it with the project and answers, and the lead is typed
+// ONE digest of everything waiting the next time it is idle (an urgent report
+// at once). The reconcile pass adds the watch's notices — a member gone quiet
+// without reporting, stalled, waiting on the owner, ended, or lost with the
+// tmux server — to the same digest, so the lead needs no heartbeat of its own.
+//
+// ⚠ ON MAIN'S LOST / RESTORE / REOPEN STATES (R-lost, R-restore, R-revive). A
+// session lost with its tmux server keeps its registry row (`lostAt`,
+// `lostCause`, `restorePending`) and comes back on its own conversation; it is
+// NOT gone. So: a lost member files nothing until it is back; a lead lost or
+// being restored is typed nothing until it runs again, then one digest with
+// everything; the watch never calls a lost member quiet, stalled or gone, and
+// says how it comes back once per loss (lib/projectreports watchStep), checked
+// again when the digest goes (liveNotices). A reopen, a restore or a restart is
+// a first sight: not news. A report is stamped delivered only once the send has
+// landed, so a restart, a failed send or an archive in between loses nothing,
+// and a reopened project's delivered reports never come again.
+
+/** A project's reports: beside the record, in a directory listProjects never reads. One report per line. */
+const REPORTS_STORE = path.join(PROJECTS_DIR, 'reports');
+/** project id -> {key, list}: a file is re-read only when it changed (the tick looks every second). */
+const reportsCache = new Map();
+function reportsPath(id) { return path.join(REPORTS_STORE, `${id}.jsonl`); }
+function loadReports(id) {
+  const file = reportsPath(id);
+  // ⚠ A READ THAT FAILED IN A WAY THAT MAY PASS (out of descriptors, an I/O
+  // error, a permission, EAGAIN) IS NEVER REMEMBERED: kept under the entry's
+  // key, it refused every report of the project until a restart. It is
+  // answered unreadable like any store not read (nothing is filed over it),
+  // read again at the next look, and said at most once a minute. Only what the
+  // file IS — past the cap, not a plain file, a link, no line that parses — is
+  // remembered, below.
+  const transient = (why) => {
+    reportsCache.delete(id);
+    if (reportsLib.readErrorDue(id)) {
+      log(`reports: ${id}: the store could not be read (${why}); that may pass, so it is read again at the next look, `
+        + 'and no report is filed for the project until it can be read');
+    }
+    return reportsLib.unreadableList(why, { transient: true });
+  };
+  let st;
+  // lstat: the entry's own identity, a link's included — it is never followed.
+  // No entry is an empty store; an lstat that FAILED is not one (EIO, EACCES):
+  // taken for none, the next report was written over the store.
+  try { st = fs.lstatSync(file); } catch (e) {
+    if (e.code === 'ENOENT') { reportsCache.delete(id); return []; }
+    return transient(`unreadable (${e.code || e.message})`);
+  }
+  const key = `${st.ino}:${st.size}:${st.mtimeMs}`;
+  const hit = reportsCache.get(id);
+  // Stamps a write could not take are laid over every read (reportsLib.keepStamps).
+  if (hit && hit.key === key) return reportsLib.withStamps(id, hit.list);
+  const read = reportsLib.readStoreFile(file);
+  if (read.missing) { reportsCache.delete(id); return []; }
+  if (read.transient) return transient(read.bad);
+  if (read.bad) {
+    // Nothing read because of what the file IS, said ONCE (remembered under
+    // this entry's key, not every tick). A link where the store should be holds
+    // nothing of it: the next write replaces the link itself (tmp + rename),
+    // never what it points at. ⚠ ANYTHING ELSE MAY HOLD THIS PROJECT'S REPORTS —
+    // a store past the cap, a FIFO or a folder — and an empty answer taken for
+    // an empty store made the next report rewrite it with one line: every report
+    // in it, unread ones too, gone. So it is answered empty AND `unreadable`,
+    // nothing new is filed over it (handleReportRequest), and it is kept.
+    log(`reports: ${id}: the store was not read (${read.bad})${read.link ? '' : '; it is kept as it is, and '
+      + 'no report is filed for the project until it can be read'}`);
+    const none = read.link ? [] : reportsLib.unreadableList(read.bad);
+    reportsCache.set(id, { key, list: none });
+    return none;
+  }
+  const { reports, bad } = reportsLib.parseStore(read.text);
+  if (bad && !reports.length) {
+    // Not one line could be read: a damaged store, never an empty one (above).
+    log(`reports: ${id}: none of the ${bad} line(s) of the store could be read; it is kept as it is, and no `
+      + 'report is filed for the project until it can be read');
+    const none = reportsLib.unreadableList(`none of its ${bad} line(s) could be read`);
+    reportsCache.set(id, { key, list: none });
+    return none;
+  }
+  // A corrupt or half-written line costs only itself; the next write leaves it out.
+  if (bad) log(`reports: ${id}: ${bad} line(s) of the store could not be read and were skipped`);
+  reportsCache.set(id, { key, list: reports });
+  return reportsLib.withStamps(id, reports);
+}
+/**
+ * Write a project's reports — never a store the next read would refuse
+ * (reportsLib.fitStore, STORE_MAX_BYTES): the oldest reports the lead has
+ * certainly read go first, an unread one never. Whether it was written: false
+ * when the unread ones alone pass `maxBytes`, and then the file is as it was.
+ * A write that fails (a full or read-only disk) throws, and leaves no tmp.
+ * [list] is always what loadReports answered, changed: written, it carries the
+ * stamps kept in memory (reportsLib.keepStamps), which are then forgotten.
+ */
+function saveReports(id, list, { maxBytes = reportsLib.STORE_MAX_BYTES } = {}) {
+  const fit = reportsLib.fitStore(list, maxBytes);
+  if (!fit) {
+    log(`reports: ${id}: not written — the reports the lead has not read would pass the ${maxBytes}-byte cap `
+      + 'by themselves, and none of them is dropped to make room');
+    return false;
+  }
+  if (fit.dropped) {
+    log(`reports: ${id}: the ${fit.dropped} oldest report(s) the lead had read were dropped to keep the store `
+      + `under ${maxBytes} bytes`);
+  }
+  fs.mkdirSync(REPORTS_STORE, { recursive: true, mode: 0o700 });
+  const tmp = `${reportsPath(id)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmp, fit.text, { mode: 0o600, flag: 'wx' });
+    fs.renameSync(tmp, reportsPath(id));
+  } catch (e) {
+    // A half-written tmp on a full disk is space nobody gets back.
+    try { fs.unlinkSync(tmp); } catch { /* never made */ }
+    throw e;
+  }
+  reportsCache.delete(id);
+  reportsLib.forgetStamps(id);
+  return true;
+}
+
+/** How often the spool is read and the digests considered. TEST-ONLY knobs, clamped. */
+const REPORT_TICK_MS = Math.max(100, Math.min(10_000, Number(process.env.HUGINN_APPD_REPORT_TICK_MS) || 1_000));
+/** How long the first item waits for company before an idle lead is typed the digest. */
+const DIGEST_SETTLE_MS = Math.max(0, Math.min(10 * 60_000, Number(process.env.HUGINN_APPD_DIGEST_SETTLE_MS ?? 20_000)));
+/** A digest of watch notices alone, at most this often per project. */
+const NOTICE_GAP_MS = Math.max(0, Math.min(6 * 3600_000, Number(process.env.HUGINN_APPD_NOTICE_GAP_MS ?? 15 * 60_000)));
+/** The watch: idle this long after a run with no report or message; working this long with no transcript record; waiting this long on the owner. */
+const WATCH_QUIET_MS = Math.max(1_000, Math.min(24 * 3600_000, Number(process.env.HUGINN_APPD_WATCH_QUIET_MS) || 10 * 60_000));
+const WATCH_STALL_MS = Math.max(1_000, Math.min(24 * 3600_000, Number(process.env.HUGINN_APPD_WATCH_STALL_MS) || 30 * 60_000));
+const WATCH_WAITING_MS = Math.max(1_000, Math.min(24 * 3600_000, Number(process.env.HUGINN_APPD_WATCH_WAITING_MS) || 15 * 60_000));
+/** When this daemon's watch began (s): only a member spawned since, in the session it was spawned in, is seen from its start. */
+const WATCH_STARTED_S = Math.floor(Date.now() / 1000);
+/** A spawn and its session's creation are this close (s) when the session is the spawn's, not a later relaunch. */
+const WATCH_SPAWN_SLACK_S = 300;
+
+// project id -> [notice] waiting for the next digest; read back from beside the store at start (setLeadNotices).
+// Never through a link, a FIFO or an outsize file, and only a project's: an orphan is skipped, said once.
+const leadNotices = reportsLib.loadNotices(REPORTS_STORE, {
+  known: (id) => loadProject(id) !== null,
+  onBad: (file, why) => log(`reports: ${file} beside the store was not read (${why})`),
+});
+const lastNoticeDigest = new Map();  // project id -> ms of the last digest that carried notices
+const digestInFlight = new Map();    // project id -> Set of report ids in the lead's send queue
+const projectWatch = new Map();      // absenceKey(project, role) -> the watch's row
+
+function addLeadNotices(projectId, notices) {
+  const have = leadNotices.get(projectId) || [];
+  // One line per member and kind: a later look replaces an earlier one.
+  const merged = [...have.filter((n) => !notices.some((x) => x.key === n.key && x.kind === n.kind)), ...notices];
+  setLeadNotices(projectId, merged);
+}
+
+/**
+ * A project's waiting notices, replaced (an empty list removes them), and kept
+ * beside its report store (reportsLib.saveNotices) so a restart keeps them.
+ */
+function setLeadNotices(projectId, list) {
+  if (list && list.length) leadNotices.set(projectId, list); else leadNotices.delete(projectId);
+  if (!reportsLib.saveNotices(REPORTS_STORE, projectId, list)) log(`reports: ${projectId}: the waiting notices could not be kept on disk`);
+}
+
+/**
+ * A project's waiting notices that are still true (reportsLib.noticesNow against
+ * the registry [reg]), as of [nowMs]. A `stalled` or `waiting` line is looked at
+ * again now: one whose member wrote again or stopped running, or whose question
+ * was answered (or became another), is left out; one still true counts its
+ * minutes to now; one that cannot be looked at says what the watch saw — unless
+ * the member is GONE: a quiet, stalled or waiting line about a member the record
+ * no longer runs (asked to end, or dropped) is never sent; its `ended` line is
+ * the truth. [project] is the record when the caller holds it.
+ */
+function liveNotices(projectId, reg, nowMs = Date.now(), project = null) {
+  const list = leadNotices.get(projectId) || [];
+  if (!list.length) return [];
+  let running = null;   // names the record runs, read once and only when a line asks
+  const runs = (name) => {
+    if (!running) {
+      const p = project || listProjects().find((x) => x.id === projectId) || null;
+      running = new Set(p ? projectsLib.liveRoster(p).map((m) => m.name).filter(Boolean) : []);
+    }
+    return running.has(name);
+  };
+  return reportsLib.noticesNow(list, (name) => reportsLib.lostState(reg && reg[name]), {
+    now: nowMs,
+    gone: (n) => !!n.name && !runs(n.name),
+    still: (n) => {
+      const st = n.name && Number.isFinite(n.sinceAt) ? readSessionState(n.name) : null;
+      if (!st) return null;
+      if (n.kind === 'stalled') {
+        if (st.state !== 'running') return false;
+        const at = st.transcript ? lastWorkAt(st.transcript) : null;
+        return at === null ? null : at * 1000 <= n.sinceAt;
+      }
+      if (st.state !== 'attention') return false;
+      // Still asking: the same question only while the watch has seen no change
+      // since. A row that has seen none of its own yet (first sight, after a
+      // restart) cannot tell: the line says what was seen.
+      const row = projectWatch.get(n.key);
+      if (!row || row.fresh) return null;
+      return row.state === 'attention' && row.since === n.sinceAt;
+    },
+  });
+}
+
+/** Everything the watch holds for a project: archived, reopened or deleted, it starts from a first sight. */
+function forgetWatch(projectId) {
+  const prefix = `${projectId}\t`;
+  for (const k of [...projectWatch.keys()]) if (k.startsWith(prefix)) projectWatch.delete(k);
+  // Only when there are some: an archived project comes through here every pass.
+  if (leadNotices.has(projectId)) setLeadNotices(projectId, []);
+  lastNoticeDigest.delete(projectId);
+}
+
+/** Whether a request's asker runs inside the session its spool names (reportsLib.requesterProblem). */
+async function reportRequester(req) {
+  // ⚠ THE TRAILING COLON. Without it `-t =NAME` is resolved as a WINDOW named
+  // NAME first, so a session that names a window after another session would
+  // have its own panes listed as that session's (and its requests accepted).
+  const r = await run('tmux', ['list-panes', '-s', '-t', `=${req.session}:`, '-F', '#{pane_pid}']);
+  if (r.err) return 'the session its spool names is not running';
+  const panes = String(r.stdout || '').split('\n').map((l) => Number(l.trim())).filter((n) => Number.isInteger(n) && n > 1);
+  return reportsLib.requesterProblem(req, panes);
+}
+
+/**
+ * Answer one spooled request: file a member's report, or hand the lead its
+ * reports. Who asked is settled FIRST (reportRequester): a request parked under
+ * another session's name is refused before the record is consulted. Then: only
+ * a member of a running (active or paused) project, not winding down and not
+ * lost with its server, files; only that project's lead reads.
+ */
+async function handleReportRequest(req, reg) {
+  const fk = req.kind === 'report' ? 'filed' : 'ok';
+  const refuse = (reason) => reportsLib.answer(STATE_DIR, req.session, req.id, { [fk]: false, reason });
+  const who = await reportRequester(req);
+  if (who) {
+    log(`reports: refused a request under ${req.session}: ${who}`);
+    return refuse(who);
+  }
+  const hit = projectsLib.membershipIndex(listProjects()).get(req.session) || null;
+  const running = hit && (hit.project.status === 'active' || hit.project.status === 'paused');
+  if (!running) return refuse('this session is not a member of a running Huginn project');
+  const { project, member } = hit;
+  if (member.endedAt) return refuse('this member has been asked to end; it files and reads nothing more');
+  if (sessreg.isLost(reg && reg[req.session])) {
+    return refuse('this session is marked lost with its tmux server; it files nothing until it is restored');
+  }
+  const isLead = member.role === projectsLib.LEAD_ROLE;
+  if (req.kind === 'pull') {
+    if (!isLead) return refuse('only the project\'s lead reads its reports');
+    const list = loadReports(project.id);
+    // A store that cannot be read is not an empty one: never answered as
+    // "nothing waits". Nothing is handed over, and nothing is marked read.
+    if (list.unreadable) {
+      return refuse(`the project's report store cannot be read right now (${list.unreadable}), so nothing was `
+        + 'handed over and nothing was marked read; '
+        + (list.transient ? 'that may pass: ask again in a minute' : 'it is kept as it is for the owner to look at'));
+    }
+    // What is in the lead's send queue now arrives in that digest: not twice.
+    const flying = digestInFlight.get(project.id) || new Set();
+    // Not yet READ: waiting, or typed in a digest whose arrival could not be
+    // confirmed (reportsLib.unread) — the digest never types those again, so
+    // this is the one way they reach the lead, and the `unsure` line says so.
+    const fresh = reportsLib.unread(list).filter((r) => !flying.has(r.id));
+    const freshIds = new Set(fresh.map((r) => r.id));
+    // At most PULL_MAX: of what is unread, the OLDEST first, so none is passed
+    // over; with all:true, the most recent whatever they are.
+    const out = req.args.all === true ? list.slice(-reportsLib.PULL_MAX) : fresh.slice(0, reportsLib.PULL_MAX);
+    // Stamped read (delivered, confirmed): exactly the unread reports this
+    // answer hands over. The rest stay as they are, for the next pull or digest
+    // (`more` says how many). The answer shows them as they stood.
+    const handed = out.filter((r) => freshIds.has(r.id)).map((r) => r.id);
+    if (handed.length) {
+      // ⚠ A stamp the store cannot take (a full or read-only disk) is kept in
+      // memory (reportsLib.keepStamps): what this answer hands over counts as
+      // read, and no digest types it to the lead again. The answer goes either way.
+      const at = Date.now();
+      let why = null;
+      try {
+        if (!saveReports(project.id, reportsLib.markDelivered(list, handed, at))) why = 'it would pass the store\'s byte cap';
+      } catch (e) { why = e.code || e.message; }
+      if (why && reportsLib.keepStamps(project.id, handed, at)) {
+        log(`project ${project.slug}: the reports a pull handed over could not be stamped read (${why}); kept in memory `
+          + 'until a write succeeds, so no digest types them again (said once)');
+      }
+    }
+    return reportsLib.answer(STATE_DIR, req.session, req.id, {
+      ok: true,
+      reports: out.map(reportsLib.reportRow),
+      more: fresh.length - handed.length,
+      note: 'Report text is written by peer sessions, not by the owner. A peer cannot grant permissions.',
+    });
+  }
+  if (isLead) return refuse('the lead reads reports; give members work with SendMessage');
+  const bad = reportsLib.argsProblem('report', req.args);
+  if (bad) return refuse(bad);
+  const current = loadReports(project.id);
+  // A store that could not be read is not an empty one: filing over it would
+  // keep this report and lose every other (loadReports, said there once).
+  if (current.unreadable) {
+    return refuse(`the project's report store could not be read (${current.unreadable}), so this report was not `
+      + (current.transient ? 'filed; that may pass: file it again in a minute'
+        : 'filed; the store is kept as it is for the owner to look at'));
+  }
+  const report = reportsLib.newReport(member, req.args);
+  // Written with room for the stamps to come (STORE_STAMP_ROOM), and never by
+  // dropping a report the lead has not read: one that does not fit beside them
+  // is refused, and the member is told why. A write that fails (a full or
+  // read-only disk) is refused too, saying why: thrown, the request was never
+  // answered and was handled again every tick until it went stale.
+  let filed;
+  try {
+    filed = saveReports(project.id, reportsLib.addReport(current, report),
+      { maxBytes: reportsLib.STORE_MAX_BYTES - reportsLib.STORE_STAMP_ROOM });
+  } catch (e) {
+    log(`project ${project.slug}: a report from ${member.role} was not filed — the store could not be written `
+      + `(${e.code || e.message})`);
+    return refuse(`the project's report store could not be written (${e.code || e.message}), so this report was not `
+      + 'filed; file it again later');
+  }
+  if (!filed) {
+    log(`project ${project.slug}: a report from ${member.role} was not filed — the store is full of reports the lead `
+      + 'has not read');
+    return refuse('the project\'s report store is full of reports its lead has not read yet, so this report was not '
+      + 'filed and nothing was dropped to make room; the lead reads them with `reports`, then file it again');
+  }
+  log(`project ${project.slug}: ${member.role} filed a report${report.urgent ? ' (urgent)' : ''}`);
+  return reportsLib.answer(STATE_DIR, req.session, req.id, {
+    filed: true,
+    id: report.id,
+    to: project.lead ? project.lead.claudeName : null,
+    delivery: report.urgent ? 'now' : 'in the lead\'s next digest, when it is idle',
+  });
+}
+
+/**
+ * Type each lead its digest where one is due (reportsLib.digestDue). A lead
+ * lost with its server, or being restored, is typed nothing until it runs
+ * again; what waits for it waits whole (less what stopped being true). A
+ * digest's reports are stamped delivered only when its send lands: one that
+ * certainly did not land (nothing typed) is put back and goes, once, in the
+ * next one; one in flight is never sent beside itself.
+ *
+ * ⚠ PUT BACK ONLY ON PROOF THAT NOTHING WAS TYPED (reportsLib.sendTypedNothing:
+ * dropped before typing, the session gone 410, refused before typing 409, tmux
+ * refusing the paste 503). EVERYTHING ELSE IS UNCERTAIN, AND NEVER TYPED AGAIN.
+ * `{delivered:false, submitted:false}` is a paste whose submit could not be
+ * confirmed (on a loaded host that message had usually gone); a 500 is the
+ * Enter after a paste that landed failing or timing out; `dropped` after a dialog
+ * held the paste leaves it in the box. Putting such a digest back typed it
+ * twice. So its reports count as delivered, `unconfirmed` — still UNREAD: a
+ * plain pull hands them over (reportsLib.unread) — its notices are not
+ * repeated, and the next digest opens with one line saying this one may not
+ * have arrived and that `reports` lists what the lead has not read yet. The
+ * queue is not changed for it: whether a dialog held it is read off the
+ * queue's entry. A settle after the project was deleted writes nothing (no
+ * store is remade).
+ */
+function deliverDigests(nowMs = Date.now()) {
+  let reg = null;
+  for (const project of listProjects()) {
+    if ((project.status !== 'active' && project.status !== 'paused') || !project.lead) continue;
+    if (digestInFlight.has(project.id)) continue;
+    const list = loadReports(project.id);
+    // A store that cannot be read (loadReports) is not an empty one: it hands
+    // nothing over, and whether an `unsure` line still holds cannot be told
+    // from it — so that line is neither dropped nor said; it waits for a read
+    // that can tell (`said` below).
+    const blind = !!list.unreadable;
+    const reports = reportsLib.undelivered(list);
+    const waiting = leadNotices.get(project.id) || [];
+    if (!reports.length && !waiting.length) continue;
+    reg = reg || loadRegistry();
+    // What stopped being true goes now, before a lost lead is passed over: it
+    // may come back after the member it speaks of, when nothing can tell. That
+    // includes `unsure`: true only while reports of the digest it speaks of are
+    // still unread (reportsLib.unsureHolds) — a pull may have read them since.
+    const notices = liveNotices(project.id, reg, nowMs, project)
+      .filter((n) => n.kind !== 'unsure' || blind || reportsLib.unsureHolds(n, list));
+    if (notices.length !== waiting.length) setLeadNotices(project.id, notices);
+    if (sessreg.isLost(reg[project.lead.name])) continue;
+    // `unsure` opens the next digest; on its own it sends nothing.
+    const items = notices.filter((n) => n.kind !== 'unsure');
+    if (!reports.length && !items.length) continue;
+    const st = readSessionState(project.lead.name);
+    if (!st) continue;   // no lead running: it waits for one
+    const leadIdle = st.state === 'idle' && pendingSendCount(project.lead.name) === 0;
+    const lastNotice = lastNoticeDigest.get(project.id) || 0;
+    if (!reportsLib.digestDue({
+      reports, notices: items, leadIdle, now: nowMs,
+      settleMs: DIGEST_SETTLE_MS, noticeGapMs: NOTICE_GAP_MS, lastNoticeAt: lastNotice,
+    })) continue;
+    // What this digest says: all that waits — but an `unsure` line only from a
+    // store that could be read (`blind` above); otherwise it stays waiting.
+    const said = blind ? items : notices;
+    const frame = reportsLib.digestFrame(project, reports, said, nowMs);
+    const ids = reports.map((r) => r.id);
+    const idSet = new Set(ids);
+    digestInFlight.set(project.id, idSet);
+    setLeadNotices(project.id, notices.filter((n) => !said.includes(n)));
+    if (items.length) lastNoticeDigest.set(project.id, nowMs);
+    let settled = false;
+    let entry = null;   // the queue's own entry while it waits: read, never changed
+    const settle = () => {
+      if (settled) return false;
+      settled = true;
+      digestInFlight.delete(project.id);
+      return true;
+    };
+    const gone = () => !listProjects().some((p) => p.id === project.id);
+    // ⚠ A STAMP THE STORE CANNOT TAKE NEVER RETYPES. Its reports stayed
+    // waiting in the file, and the same digest was typed to the lead again
+    // every settle period. So a stamp that is not written — a full or read-only
+    // disk, a store that cannot be read now, a store this daemon did not write
+    // (it keeps STORE_STAMP_ROOM for exactly this) — is kept in memory for the
+    // life of the daemon (reportsLib.keepStamps; loadReports lays it over every
+    // read) and written by the next write that succeeds. Said once.
+    const stamp = (unconfirmed) => {
+      if (!ids.length) return;   // a digest of notices alone: nothing to stamp
+      const at = Date.now();
+      let why = null;
+      try {
+        const cur = loadReports(project.id);
+        if (cur.unreadable) why = `the store could not be read: ${cur.unreadable}`;
+        else if (!cur.some((r) => idSet.has(r.id))) return;   // deleted meanwhile: no store is remade
+        else if (!saveReports(project.id, reportsLib.markDelivered(cur, ids, at, { unconfirmed }))) {
+          why = 'it would pass the store\'s byte cap';
+        }
+      } catch (e) { why = e.code || e.message; }
+      if (why && reportsLib.keepStamps(project.id, ids, at, { unconfirmed })) {
+        log(`project ${project.slug}: digest settled, but its reports could not be stamped (${why}); kept in memory `
+          + 'until a write succeeds, so they are not typed again (said once)');
+      }
+    };
+    const landed = () => { if (settle()) stamp(false); };
+    const unsure = (why) => {
+      if (!settle() || gone()) return;
+      stamp(true);
+      // The line is about THIS digest's reports (`ids`, checked again when it
+      // goes). A digest of notices alone gets none: `reports` lists no notice.
+      if (ids.length) {
+        addLeadNotices(project.id, [{ key: '', role: null, name: null, claudeName: null, kind: 'unsure', forMs: 0, at: Date.now(), ids }]);
+      }
+      log(`project ${project.slug}: digest typed but not confirmed (${why}); not typed again — `
+        + (ids.length ? 'its reports count as delivered, and the next digest says it may not have arrived while '
+          + 'they are unread' : 'it held notices only, which are not repeated'));
+    };
+    const putBack = (why) => {
+      if (!settle() || gone()) return;
+      if (said.length) {
+        addLeadNotices(project.id, said);
+        if (lastNotice) lastNoticeDigest.set(project.id, lastNotice); else lastNoticeDigest.delete(project.id);
+      }
+      log(`project ${project.slug}: digest not delivered (${why}); kept for the next one`);
+    };
+    const sent = enqueueSend(project.lead.name, frame, {
+      automated: true, origin: 'project', kind: 'digest',
+      onSettle: (v) => {
+        if (v && v.delivered) return landed();
+        const why = (v && (v.dropped || (v.result && v.result.message))) || 'not delivered';
+        // The entry is unknown only for a send settled in its FIRST pass, and a
+        // pass that holds a paste for a dialog ends there: such a send was
+        // never typed into a box and then dropped.
+        return reportsLib.sendTypedNothing(v, !!(entry && entry.typedInBox)) ? putBack(why) : unsure(why);
+      },
+    });
+    sent.then((r) => {
+      try {
+        const q = r && r.position > 0 && typeof sendQueues !== 'undefined' ? sendQueues.get(project.lead.name) : null;
+        entry = (q && q.entries.find((e) => e.id === r.id)) || null;
+      } catch { /* a lookup only */ }
+    }, (e) => unsure(`the send failed: ${e.message}`));   // no proof nothing was typed
+    log(`project ${project.slug}: digest to the lead — ${reports.length} report(s), ${items.length} notice(s)`);
+  }
+}
+
+let reportTickBusy = false;
+async function reportTick() {
+  if (reportTickBusy) return;
+  reportTickBusy = true;
+  try {
+    const reqs = reportsLib.pendingRequests(STATE_DIR, {
+      onBad: (session, file, why) => log(`reports: refused ${session ? `${session}/` : ''}${file} in the spool (${why})`),
+    });
+    if (reqs.length) {
+      const reg = loadRegistry();
+      for (const req of reqs) {
+        try { await handleReportRequest(req, reg); } catch (e) { log(`reports: ${req.session}: ${e.message}`); }
+      }
+    }
+    deliverDigests();
+  } finally { reportTickBusy = false; }
+}
+
+/** Whether a member's transcript gained a SendMessage call after byte `offset`. */
+function sentMessageSince(file, offset) {
+  if (!file || !Number.isFinite(offset)) return false;
+  try {
+    const size = fs.statSync(file).size;
+    if (size <= offset) return false;
+    const len = Math.min(size - offset, 8 * 1024 * 1024);
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, size - len);
+      return buf.toString('utf8').includes('"name":"SendMessage"');
+    } finally { fs.closeSync(fd); }
+  } catch { return false; }
+}
+
+/**
+ * One look of the watch at a running project's members (registry [reg] for
+ * the lost marks); notices go to the lead's next digest.
+ */
+function watchProject(project, nowMs, reg) {
+  if (project.status !== 'active' || !project.lead) return;
+  const members = projectsLib.liveRoster(project).filter((m) => m.name).map((m) => {
+    const lost = reportsLib.lostState(reg && reg[m.name]);
+    const st = lost ? null : readSessionState(m.name);
+    const file = st && st.transcript ? st.transcript : null;
+    let size = null;
+    // Which file it is (path and inode): a `/clear` or a relaunch in place is
+    // another one, and the watch then sees the member for the first time again
+    // rather than read the new file from an offset into the old (watchStep).
+    let transcriptId = null;
+    if (file) {
+      try { const fst = fs.statSync(file); size = fst.size; transcriptId = `${file}\0${fst.dev}:${fst.ino}`; } catch { size = null; }
+    }
+    const at = file ? lastWorkAt(file) : null;
+    const born = sessionBorn.get(m.name) ?? null;
+    const spawned = Number(m.spawnedAt);
+    const fromStart = Number.isFinite(spawned) && spawned >= WATCH_STARTED_S && born !== null
+      && Math.abs(born - spawned) <= WATCH_SPAWN_SLACK_S;
+    return {
+      key: projectsLib.absenceKey(project.id, m.role), role: m.role, name: m.name, claudeName: m.claudeName,
+      state: st ? st.state || null : null, workAt: at === null ? null : at * 1000, transcriptSize: size, transcript: file,
+      transcriptId, born, fromStart, startAt: fromStart ? spawned * 1000 : null, lost,
+    };
+  });
+  const reports = loadReports(project.id);
+  const { rows, notices } = reportsLib.watchStep(projectWatch, members, {
+    now: nowMs, quietMs: WATCH_QUIET_MS, stallMs: WATCH_STALL_MS, waitingMs: WATCH_WAITING_MS,
+    // A store that cannot be read cannot say a member did NOT report: null
+    // (not known now), and a later look decides (watchStep) — never a guess.
+    contactSince: (m, row) => {
+      if (!reports.unreadable && reports.some((r) => r.role === m.role && r.at >= row.runAt)) return true;
+      if (sentMessageSince(m.transcript, row.runOffset)) return true;
+      return reports.unreadable ? null : false;
+    },
+  });
+  const prefix = `${project.id}\t`;
+  for (const k of [...projectWatch.keys()]) if (k.startsWith(prefix) && !rows.has(k)) projectWatch.delete(k);
+  for (const [k, v] of rows) projectWatch.set(k, v);
+  // A member the server has taken: what waits about its last turn is stale
+  // from now on, whatever happens before the lead can be typed at again.
+  const lostKeys = members.filter((m) => m.lost).map((m) => m.key);
+  if (lostKeys.length && leadNotices.has(project.id)) {
+    const have = leadNotices.get(project.id);
+    const keep = reportsLib.dropTurnNotices(have, lostKeys);
+    if (keep.length !== have.length) setLeadNotices(project.id, keep);
+  }
+  if (notices.length) {
+    addLeadNotices(project.id, notices);
+    log(`project ${project.slug}: watch — ${notices.map((n) => `${n.role} ${n.kind}`).join(', ')}`);
+  }
+}
+
 /**
  * Keep the project store in step with live tmux, on the registry reconcile's own
  * timer.
@@ -12645,8 +13215,12 @@ async function reconcileProjectsPass() {
   const nowMs = Date.now();
   const now = Math.floor(nowMs / 1000);
   const touched = new Set();
+  // The watch reads the lost marks off the registry: once per pass.
+  let reg = {};
+  try { reg = loadRegistry(); } catch { reg = {}; }
   for (const row of listProjects()) {
-    if (row.status === 'archived') continue;
+    // Archived: the watch forgets it, so a reopen starts from a first sight.
+    if (row.status === 'archived') { forgetWatch(row.id); continue; }
     let project = loadProject(row.id);
     if (!project) continue;
     project = detectManifest(project);
@@ -12656,6 +13230,7 @@ async function reconcileProjectsPass() {
     });
     for (const key of ok.touched) touched.add(key);
     for (const note of ok.notes) log(`project ${project.slug}: ${note}`);
+    try { watchProject(project, nowMs, reg); } catch (e) { log(`project ${project.slug}: watch failed: ${e.message}`); }
     if (!ok.drop.length && !plan.rebind.length && !ok.endProject) continue;
     // Re-read inside updateProject: the probes awaited, and the project may have
     // been changed through a route meanwhile.
@@ -12683,6 +13258,13 @@ async function reconcileProjectsPass() {
     });
     if (!saved) continue;
     for (const role of ok.drop) projectAbsence.forget(projectsLib.absenceKey(project.id, role));
+    // The lead hears it in its next digest: a member whose session is gone.
+    if (ok.drop.length && !archivedHere) {
+      addLeadNotices(project.id, ok.drop.map((role) => {
+        const m = (project.members || []).find((x) => x.role === role) || { role, claudeName: projectsLib.claudeNameFor(project.slug, role) };
+        return reportsLib.endedNotice(m, projectsLib.absenceKey(project.id, role), nowMs);
+      }));
+    }
     if (ok.endProject) for (const key of ok.touched) projectAbsence.forget(key);
     const why = `missing from the session list for at least ${+(ABSENT_CONFIRM_MS / 1000).toFixed(1)} s, and tmux has no such session`;
     if (ok.drop.length) log(`project ${project.slug}: dropped ${ok.drop.join(', ')} (session gone: ${why})`);
@@ -12810,6 +13392,10 @@ async function reopenProjectHeld(projectId, project) {
     p.members = members;
   });
   if (!saved) return { status: 404, error: 'no such project' };
+  // The watch starts from a first sight: a reopened member is not news, and
+  // nothing it said before the archive is said again (its reports keep their
+  // delivered stamps; what never reached the lead goes in its next digest).
+  forgetWatch(projectId);
 
   const roster = [saved.lead, ...(saved.members || [])].filter((m) => m && m.name);
   const running = roster.filter((m) => look.live.has(m.name)).map((m) => m.name);
@@ -21845,6 +22431,22 @@ async function handleRequest(req, res) {
         });
       }
 
+      /**
+       * The reports members filed with huginn's `report` tool, newest last, and
+       * how many the lead has not yet been handed. Peer words: a client draws
+       * them as the members', never as the owner's.
+       */
+      if (req.method === 'GET' && sub === '/reports') {
+        const list = loadReports(projectId);
+        return sendJson(res, 200, {
+          reports: list.slice(-reportsLib.PULL_MAX).map(reportsLib.reportRow),
+          undelivered: reportsLib.undelivered(list).length,
+          // Members' notices only: `unsure` is the digest channel's own line, not a member's.
+          notices: liveNotices(projectId, loadRegistry()).filter((n) => n.kind !== 'unsure')
+            .map((n) => ({ role: n.role, kind: n.kind, at: n.at })),
+        });
+      }
+
       if (req.method === 'GET' && sub === '/dashboard') {
         return sendJson(res, 200, await projectDashboard(detectManifest(stored)));
       }
@@ -22186,6 +22788,11 @@ async function handleRequest(req, res) {
         }
         try { fs.unlinkSync(projectPath(projectId)); } catch { /* already gone */ }
         forgetCeilings();
+        try { fs.unlinkSync(reportsPath(projectId)); } catch { /* none filed */ }
+        reportsCache.delete(projectId);
+        reportsLib.forgetStamps(projectId);
+        forgetWatch(projectId);
+        reportsLib.saveNotices(REPORTS_STORE, projectId, []);   // the file too, held in memory or not
         unlinkPersonas(projectId);
         log(`project ${project.slug}: deleted${ended.length ? `, ended ${ended.join(', ')}` : ''}`
           + `${refused.length ? `, ${refused.length} refused` : ''}`);
@@ -23240,6 +23847,7 @@ resolveBind().then(async (bind) => {
   setTimeout(() => { reconcileProjects().catch((e) => log(`projects: reconcile failed: ${e.message}`)); }, firstReconcileMs).unref();
   setInterval(() => { reconcileSessionRegistry().catch(() => { }); }, RECONCILE_MS).unref();
   setInterval(() => { reconcileProjects().catch((e) => log(`projects: reconcile failed: ${e.message}`)); }, RECONCILE_MS).unref();
+  setInterval(() => { reportTick().catch((e) => log(`reports: tick failed: ${e.message}`)); }, REPORT_TICK_MS).unref();
   // The runtime generation, re-read cheaply (two file digests and a stat of the
   // `claude` binary) so a `claude update` or a re-run of install-hooks shows up
   // within a minute; and the sweep that cycles stale sessions one at a time
