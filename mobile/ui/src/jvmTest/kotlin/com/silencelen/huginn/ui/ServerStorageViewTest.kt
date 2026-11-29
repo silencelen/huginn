@@ -277,4 +277,23 @@ class ServerStorageViewTest {
         assertTrue(onAllNodesWithTag("storage.transcripts.delete", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
         assertTrue(onAllNodesWithTag("storage.transcripts.none", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
     }
+
+    @Test
+    fun `auto switched off by the server's env - switch disabled, and it says where`() = runComposeUiTest {
+        val r = fixture().copy(scanError = "the scan ran out of time")
+        show(CleanupUi(phase = CleanupPhase.READY, report = r, settings = com.silencelen.huginn.data.CleanupSettings(autoEnabled = false, autoDisabledByEnv = true)))
+        waitForIdle()
+        onNodeWithTag("storage.auto", useUnmergedTree = true).assertIsNotEnabled()
+        assertTrue(texts().contains(CleanupWords.AUTO_ENV_OFF), "${texts()}")
+        assertEquals(CleanupWords.scanFailed("the scan ran out of time"), textOf("storage.scan-error"))
+    }
+
+    @Test
+    fun `an archived session renders like any other item`() = runComposeUiTest {
+        val r = CleanupReport(items = listOf(CleanupItem(id = "ar", kind = "archive", title = "old-lane", bytes = 3 * gb)))
+        show(CleanupUi(phase = CleanupPhase.READY, report = r))
+        waitForIdle()
+        assertTrue(texts().contains("old-lane"))
+        assertEquals("3 GB", textOf("storage.size.ar"))
+    }
 }

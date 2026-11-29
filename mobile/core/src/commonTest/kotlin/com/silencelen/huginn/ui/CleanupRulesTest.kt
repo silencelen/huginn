@@ -80,6 +80,7 @@ class CleanupRulesTest {
     @Test
     fun `an unknown kind is a generic row, never dropped`() {
         assertEquals("Large file", CleanupWords.kindLabel("big_file"))
+        assertEquals("Archived session", CleanupWords.kindLabel("archive"))
         assertEquals("Other", CleanupWords.kindLabel("snapshot_store"))
         assertEquals("Other", CleanupWords.kindLabel(""))
         val r = CleanupReport(items = listOf(CleanupItem(id = "t", kind = "transcripts"), CleanupItem(id = "n", kind = "snapshot_store")))

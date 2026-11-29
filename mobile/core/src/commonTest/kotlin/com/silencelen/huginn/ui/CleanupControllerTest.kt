@@ -53,17 +53,23 @@ class CleanupControllerTest {
             scanError?.let { throw it }
             return scanStart
         }
+        var deleteError: Throwable? = null
+        var patchError: Throwable? = null
+        var transcriptsAnswer = CleanupTranscriptsAnswer(ok = true, count = 3, freedBytes = 1L shl 30, skippedLive = 1)
         override suspend fun delete(ids: List<String>): CleanupDeleteAnswer? {
             deletes += ids
+            deleteError?.let { throw it }
             deleteGate?.await()
             return deleteAnswer
         }
         override suspend fun transcripts(olderThanDays: Int, action: String): CleanupTranscriptsAnswer? {
             transcriptCalls += olderThanDays to action
-            return CleanupTranscriptsAnswer(ok = true, count = 3, freedBytes = 1L shl 30, skippedLive = 1)
+            return transcriptsAnswer
         }
-        override suspend fun setSettings(autoEnabled: Boolean?, compressTranscripts: Boolean?) =
-            CleanupSettings(autoEnabled = autoEnabled ?: true)
+        override suspend fun setSettings(autoEnabled: Boolean?, compressTranscripts: Boolean?): CleanupSettings {
+            patchError?.let { throw it }
+            return CleanupSettings(autoEnabled = autoEnabled ?: true)
+        }
     }
 
     private fun TestScope.ready(fake: Fake = Fake(CleanupLoad.Ready(report, CleanupSettings()))): Pair<Fake, CleanupController> {
@@ -242,5 +248,47 @@ class CleanupControllerTest {
         c.setAutoEnabled(false)
         advanceUntilIdle()
         assertEquals(false, c.state.value.settings.autoEnabled)
+    }
+
+    @Test
+    fun `a cleanup already running on the server means wait - actions off, polling on`() = runTest {
+        val (fake, c) = ready()
+        c.toggle("a")
+        fake.deleteError = HuginnClient.HuginnException(409, "cleanup_running")
+        c.deleteSelected()
+        runCurrent()
+        assertTrue(c.state.value.waiting)
+        assertFalse(c.state.value.canDelete)
+        assertFalse(c.state.value.canScan)
+        assertEquals(CleanupWords.CLEANUP_RUNNING, c.state.value.message)
+        val at = fake.loads
+        advanceTimeBy(3_100); runCurrent()
+        assertEquals(at + 1, fake.loads, "polled")
+        assertFalse(c.state.value.waiting, "the server answered; try again")
+        assertTrue(c.state.value.canDelete)
+    }
+
+    @Test
+    fun `a transcripts answer that says a scan is running enters the scanning state`() = runTest {
+        val (fake, c) = ready()
+        fake.transcriptsAnswer = CleanupTranscriptsAnswer(ok = true, count = 1, report = report.copy(scannedAt = 42), scanning = true)
+        fake.load = scanningReport()
+        c.transcripts(30, "delete")
+        runCurrent()
+        assertTrue(c.state.value.scanning)
+        assertEquals(42L, c.state.value.report?.scannedAt, "the answer's report is applied")
+        fake.load = CleanupLoad.Ready(report, CleanupSettings())
+        advanceTimeBy(3_100); runCurrent()
+        assertFalse(c.state.value.scanning)
+    }
+
+    @Test
+    fun `turning auto on where the server forbids it says why`() = runTest {
+        val (fake, c) = ready()
+        fake.patchError = HuginnClient.HuginnException(409, "HUGINN_CLEANUP=off")
+        c.setAutoEnabled(true)
+        advanceUntilIdle()
+        assertEquals(CleanupWords.AUTO_ENV_OFF, c.state.value.message)
+        assertFalse(c.state.value.busy)
     }
 }

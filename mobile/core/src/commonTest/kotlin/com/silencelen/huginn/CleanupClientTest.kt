@@ -138,4 +138,23 @@ class CleanupClientTest {
         assertEquals("""{"compressTranscripts":true}""", lastBody())
         assertTrue(s!!.compressTranscripts)
     }
+
+    @Test
+    fun `the appd extras decode - env switch, last scan error, transcripts scanning`() = runTest {
+        var body = """{"v":1,"scanError":"the scan ran out of time","settings":{"autoEnabled":false,"autoDisabledByEnv":true}}"""
+        val c = client { respond(body, if (body.contains("no_report")) HttpStatusCode.NotFound else HttpStatusCode.OK) }
+        val got = assertIs<CleanupLoad.Ready>(c.cleanup())
+        assertEquals("the scan ran out of time", got.report.scanError)
+        assertTrue(got.settings.autoDisabledByEnv)
+        body = """{"error":"no_report","scanError":"no space left","settings":{"autoDisabledByEnv":true}}"""
+        val none = assertIs<CleanupLoad.NoReport>(c.cleanup())
+        assertEquals("no space left", none.scanError)
+        assertTrue(none.settings.autoDisabledByEnv)
+        body = """{"ok":true,"count":2,"freedBytes":5,"skippedLive":0,"errors":["one file was busy"],"scanning":true}"""
+        val t = c.cleanupTranscripts(7, "delete")!!
+        assertTrue(t.scanning)
+        assertEquals(listOf("one file was busy"), t.errors)
+        body = """{"ok":true,"settings":{"autoEnabled":true}}"""
+        assertEquals(true, c.setCleanupSettings(autoEnabled = true)?.autoEnabled)
+    }
 }

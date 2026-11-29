@@ -84,6 +84,8 @@ data class CleanupSettings(
     val compressTranscripts: Boolean = false,
     val notifyPercent: Int = 85,
     val notifyReclaimableBytes: Long = 10_737_418_240,
+    /** `HUGINN_CLEANUP=off` in the daemon's environment: the switch cannot turn it on from here. */
+    val autoDisabledByEnv: Boolean = false,
 )
 
 @Serializable
@@ -106,6 +108,8 @@ data class CleanupReport(
      */
     val scanning: Boolean = false,
     val scanStartedAt: Long? = null,
+    /** The last background scan's one-line failure, if it failed. */
+    val scanError: String? = null,
 )
 
 /** `POST /v1/cleanup/scan`'s 202: the scan has started in the background. */
@@ -121,6 +125,7 @@ internal data class CleanupNoReportBody(
     val error: String? = null,
     val scanning: Boolean = false,
     val scanStartedAt: Long? = null,
+    val scanError: String? = null,
     val settings: CleanupSettings? = null,
 )
 
@@ -146,7 +151,10 @@ data class CleanupTranscriptsAnswer(
     val count: Int = 0,
     val freedBytes: Long = 0,
     val skippedLive: Int = 0,
+    val errors: List<String> = emptyList(),
     val report: CleanupReport? = null,
+    /** The job ended by starting a scan: the page enters its scanning state. */
+    val scanning: Boolean = false,
 )
 
 /** What `GET /v1/cleanup` (and a scan) said. */
@@ -158,6 +166,7 @@ sealed interface CleanupLoad {
         val settings: CleanupSettings = CleanupSettings(),
         val scanning: Boolean = false,
         val scanStartedAt: Long? = null,
+        val scanError: String? = null,
     ) : CleanupLoad
 
     /** The daemon has no such route (older than 3.23.0). */

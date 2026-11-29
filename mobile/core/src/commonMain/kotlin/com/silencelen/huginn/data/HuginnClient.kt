@@ -1478,7 +1478,7 @@ class HuginnClient(
         if (code == 404) {
             val body = runCatching { json.decodeFromString<CleanupNoReportBody>(text) }.getOrNull()
             return if (body?.error == "no_report") {
-                CleanupLoad.NoReport(body.settings ?: CleanupSettings(), body.scanning, body.scanStartedAt)
+                CleanupLoad.NoReport(body.settings ?: CleanupSettings(), body.scanning, body.scanStartedAt, body.scanError)
             } else {
                 CleanupLoad.Unsupported
             }

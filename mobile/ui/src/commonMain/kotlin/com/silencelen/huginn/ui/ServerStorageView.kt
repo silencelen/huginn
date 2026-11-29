@@ -113,6 +113,7 @@ fun ServerStorageView(
                 if (ui.scanning) {
                     Muted(CleanupWords.scanningLine(ui.scanStartedAt, nowMs, localTimeFormat(nowMs)), Modifier.testTag("storage.scanning"))
                 }
+                ui.scanError?.takeIf { it.isNotBlank() }?.let { Muted(CleanupWords.scanFailed(it), Modifier.testTag("storage.scan-error")) }
                 ScanButton(ui, onScan)
                 ui.message?.let { Muted(it) }
                 return@Column
@@ -136,6 +137,7 @@ fun ServerStorageView(
         if (ui.scanning) {
             Muted(CleanupWords.scanningLine(ui.scanStartedAt, nowMs, localTimeFormat(nowMs)), Modifier.testTag("storage.scanning"))
         }
+        (ui.scanError ?: r.scanError)?.takeIf { it.isNotBlank() }?.let { Muted(CleanupWords.scanFailed(it), Modifier.testTag("storage.scan-error")) }
         ui.message?.let { Body(it, Modifier.testTag("storage.message")) }
         r.errors.forEach { Muted(it) }
 
@@ -144,12 +146,14 @@ fun ServerStorageView(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Body("Clean automatically every night", Modifier.weight(1f))
             Switch(
-                checked = ui.settings.autoEnabled,
+                checked = ui.settings.autoEnabled && !ui.settings.autoDisabledByEnv,
                 onCheckedChange = onAutoEnabled,
+                enabled = !ui.settings.autoDisabledByEnv,
                 modifier = Modifier.testTag("storage.auto"),
             )
         }
-        if (!r.auto.enabled) Muted(CleanupWords.AUTO_OFF)
+        if (ui.settings.autoDisabledByEnv) Muted(CleanupWords.AUTO_ENV_OFF)
+        if (!r.auto.enabled && !ui.settings.autoDisabledByEnv) Muted(CleanupWords.AUTO_OFF)
         r.auto.actions.forEach { a ->
             SizedLine(CleanupWords.actionLine(a), a.bytes)
         }

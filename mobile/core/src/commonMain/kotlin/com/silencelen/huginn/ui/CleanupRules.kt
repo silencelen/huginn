@@ -23,6 +23,8 @@ object CleanupWords {
     const val UPDATE_NEEDED: String =
         "Server storage needs huginn-appd 3.23.0 or newer on the server. Update huginn there to see what can be cleaned."
     const val SCAN_RUNNING: String = "A scan is already running."
+    const val CLEANUP_RUNNING: String = "Another cleanup is running on the server. Waiting for it to finish."
+    const val AUTO_ENV_OFF: String = "Turned off on the server (HUGINN_CLEANUP=off)."
     const val NOTHING_TO_APPROVE: String = "Nothing to approve."
     const val NO_REPORT: String = "No scan yet. The server scans every night; you can scan now."
     const val AUTO_OFF: String = "Automatic cleaning is off, so nothing was removed on its own."
@@ -78,8 +80,11 @@ object CleanupWords {
         "cache" -> "Cache"
         "docker" -> "Docker images"
         "coredump" -> "Crash dump"
+        "archive" -> "Archived session"
         else -> "Other"
     }
+
+    fun scanFailed(error: String): String = "The last scan failed: $error"
 
     fun autoHeading(auto: CleanupAuto): String = "Cleaned automatically: ${bytes(auto.freedBytes)}"
 

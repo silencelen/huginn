@@ -27,6 +27,10 @@ data class CleanupUi(
     /** A background scan is running on the server (or this client just started one). */
     val scanning: Boolean = false,
     val scanStartedAt: Long? = null,
+    /** The last scan's one-line failure, from the server. */
+    val scanError: String? = null,
+    /** The server said another cleanup job is running (409 `cleanup_running`): wait, polling. */
+    val waiting: Boolean = false,
     val deleting: Boolean = false,
     val transcriptsBusy: Boolean = false,
     /** The last delete's outcome per id: drawn next to the item it is about. */
@@ -34,7 +38,7 @@ data class CleanupUi(
     /** One plain sentence about the last action. */
     val message: String? = null,
 ) {
-    val busy: Boolean get() = scanning || deleting || transcriptsBusy
+    val busy: Boolean get() = scanning || waiting || deleting || transcriptsBusy
 
     /** No scan over a change in flight, and nothing at all on a daemon without the routes. */
     val canScan: Boolean get() = !busy && phase != CleanupPhase.UNSUPPORTED && phase != CleanupPhase.LOADING
@@ -93,8 +97,7 @@ class CleanupController(
                 throw e
             } catch (e: HuginnClient.HuginnException) {
                 if (e.code == 409) {
-                    _state.update { it.copy(message = CleanupWords.SCAN_RUNNING) }
-                    startPolling()
+                    busyAnswer(e)
                 } else {
                     _state.update { it.copy(scanning = false, message = "huginn refused: ${e.message}") }
                 }
@@ -131,6 +134,8 @@ class CleanupController(
                     continue // a dropped poll is retried on the next tick
                 }
                 apply(got, keepSettings = true)
+                // The server answered: a 409's wait is over (a scan keeps its own flag).
+                _state.update { it.copy(waiting = false) }
                 if (!_state.value.scanning) break
             }
         }
@@ -175,8 +180,13 @@ class CleanupController(
                 val ans = attempt { api.transcripts(olderThanDays, action) } ?: return@launch
                 val report = ans.report ?: (runCatching { api.load() }.getOrNull() as? CleanupLoad.Ready)?.report
                 _state.update { s ->
-                    s.copy(report = report ?: s.report, message = CleanupWords.transcriptsDone(action, ans))
+                    s.copy(
+                        report = report ?: s.report,
+                        scanning = s.scanning || ans.scanning,
+                        message = (listOf(CleanupWords.transcriptsDone(action, ans)) + ans.errors).joinToString(" "),
+                    )
                 }
+                if (ans.scanning) startPolling()
             } finally {
                 _state.update { it.copy(transcriptsBusy = false) }
             }
@@ -190,7 +200,13 @@ class CleanupController(
     private fun patch(autoEnabled: Boolean? = null, compressTranscripts: Boolean? = null) {
         if (_state.value.phase == CleanupPhase.UNSUPPORTED) return
         scope.launch {
-            val s = attempt { api.setSettings(autoEnabled, compressTranscripts) } ?: return@launch
+            val s = try {
+                attempt(busyOn409 = false) { api.setSettings(autoEnabled, compressTranscripts) }
+            } catch (e: HuginnClient.HuginnException) {
+                // The only 409 here: HUGINN_CLEANUP=off forbids turning auto on.
+                _state.update { it.copy(message = CleanupWords.AUTO_ENV_OFF, settings = it.settings.copy(autoDisabledByEnv = true)) }
+                return@launch
+            } ?: return@launch
             _state.update { it.copy(settings = s) }
         }
     }
@@ -207,6 +223,7 @@ class CleanupController(
                         phase = CleanupPhase.READY,
                         report = got.report,
                         scanning = got.report.scanning,
+                        scanError = got.report.scanError,
                         scanStartedAt = got.report.scanStartedAt ?: s.scanStartedAt.takeIf { got.report.scanning },
                         settings = if (keepSettings && got.report.settings == null) s.settings else got.settings,
                         selected = s.selected.filter { it in listed }.toSet(),
@@ -214,12 +231,31 @@ class CleanupController(
                 }
                 is CleanupLoad.NoReport -> s.copy(
                     phase = CleanupPhase.NO_REPORT, report = null, selected = emptySet(),
-                    scanning = got.scanning, scanStartedAt = got.scanStartedAt,
+                    scanning = got.scanning, scanStartedAt = got.scanStartedAt, scanError = got.scanError,
                     settings = if (keepSettings) s.settings else got.settings,
                 )
                 CleanupLoad.Unsupported -> unsupported(s)
             }
         }
+    }
+
+    private fun failed(s: CleanupUi, words: String) =
+        if (s.phase == CleanupPhase.LOADING) s.copy(phase = CleanupPhase.FAILED, message = words) else s.copy(message = words)
+
+    /**
+     * A 409 is "wait", whichever job holds the server: `scan_running` is the
+     * scanning state, `cleanup_running` (a delete or transcripts job) is
+     * [CleanupUi.waiting]. Either way the actions go off and the page polls.
+     */
+    private fun busyAnswer(e: HuginnClient.HuginnException) {
+        _state.update {
+            if (e.message == "scan_running") {
+                it.copy(scanning = true, message = CleanupWords.SCAN_RUNNING)
+            } else {
+                it.copy(waiting = true, message = CleanupWords.CLEANUP_RUNNING)
+            }
+        }
+        startPolling()
     }
 
     private fun unsupported(s: CleanupUi) =
@@ -232,15 +268,21 @@ class CleanupController(
      * (or, before anything was loaded, the FAILED phase); a 409 on a scan is the
      * contract's `scan_running`.
      */
-    private suspend fun <T : Any> attempt(call: suspend () -> T?): T? {
+    private suspend fun <T : Any> attempt(busyOn409: Boolean = true, call: suspend () -> T?): T? {
         val got = try {
             call()
         } catch (e: CancellationException) {
             throw e
+        } catch (e: HuginnClient.HuginnException) {
+            if (e.code != 409) {
+                _state.update { s -> failed(s, "huginn refused: ${e.message}") }
+                return null
+            }
+            if (!busyOn409) throw e
+            busyAnswer(e)
+            return null
         } catch (e: Throwable) {
             val words = when {
-                e is HuginnClient.HuginnException && e.code == 409 -> CleanupWords.SCAN_RUNNING
-                e is HuginnClient.HuginnException -> "huginn refused: ${e.message}"
                 else -> "huginn did not answer: ${e.message ?: "no reason given"}"
             }
             _state.update { s ->
