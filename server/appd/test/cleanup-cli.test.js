@@ -173,3 +173,16 @@ test('a live session in the state dir keeps its transcript out of the report', (
   assert.equal(JSON.parse(d.out).skippedLive, 1);
   assert.ok(fs.existsSync(f));
 });
+
+test('list shows a file name with control characters escaped, never raw to the terminal', (t) => {
+  const w = cliWorld('esc'); t.after(w.cleanup);
+  w.settings({ bigFileBytes: 64 * 1024 });
+  const name = 'big\u001b[2J\nffffffffffff  9.9G  fake item.bin';
+  mkfile(path.join(w.tmp, 'x', name), 80 * 1024, 10, w.now);
+  assert.equal(w.run(['scan']).code, 0);
+  const r = w.run(['list']);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(!r.out.includes('\u001b'), 'no raw escape');
+  assert.ok(r.out.includes('big\\x1b[2J\\x0affff'), r.out);
+  assert.equal(r.out.split('\n').filter((l) => /^ffffffffffff /.test(l)).length, 0, 'no forged item line');
+});

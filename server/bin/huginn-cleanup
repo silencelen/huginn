@@ -54,8 +54,13 @@ const HELP = `(o> huginn - server storage
     Put a compressed transcript back as it was.
 `;
 
+/** [s] with every control character (C0, DEL, C1) shown as \\xNN. */
+function safe(s) {
+  return String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f-\u009f]/g, (ch) => `\\x${ch.charCodeAt(0).toString(16).padStart(2, '0')}`);
+}
+
 function die(msg, code = 1) {
-  process.stderr.write(`huginn-cleanup: ${msg}\n`);
+  process.stderr.write(`huginn-cleanup: ${safe(msg)}\n`);
   process.exit(code);
 }
 
@@ -138,7 +143,7 @@ function printReport(r) {
     lines.push(`Transcripts of ended sessions: ${h(r.transcripts.totalBytes)} in ${r.transcripts.count}.`);
   }
   for (const e of r.errors || []) lines.push(`Note: ${e}`);
-  process.stdout.write(`${lines.join('\n')}\n`);
+  process.stdout.write(`${lines.map(safe).join("\n")}\n`);
 }
 
 function flag(args, name) {
@@ -186,7 +191,8 @@ async function main() {
       if (!r) die('there is no report yet; run huginn-cleanup scan first.');
       if (json) { out({ scannedAt: r.scannedAt, items: r.items, reclaimableBytes: r.reclaimableBytes }); return 0; }
       if (!r.items.length) { process.stdout.write('Nothing is listed for approval.\n'); return 0; }
-      for (const i of r.items) process.stdout.write(`${i.id}  ${h(i.bytes).padStart(7)}  ${i.title}\n    ${i.path}\n`);
+      // Names come from other accounts' files: no control character reaches the terminal.
+      for (const i of r.items) process.stdout.write(`${i.id}  ${h(i.bytes).padStart(7)}  ${safe(i.title)}\n    ${safe(i.path)}\n`);
       return 0;
     }
     case 'delete': {
@@ -195,7 +201,7 @@ async function main() {
       if (bad) die(`${bad} is not an item id (12 hex characters, from huginn-cleanup list).`, 2);
       const { results } = await lib.deleteItems(args, ctx);
       if (json) out({ results });
-      else for (const r of results) process.stdout.write(r.ok ? `${r.id}: freed ${h(r.freedBytes)}\n` : `${r.id}: not deleted - ${r.error}\n`);
+      else for (const r of results) process.stdout.write(r.ok ? `${r.id}: freed ${h(r.freedBytes)}\n` : `${r.id}: not deleted - ${safe(r.error)}\n`);
       return results.every((r) => r.ok) ? 0 : 1;
     }
     case 'transcripts': {
@@ -210,14 +216,14 @@ async function main() {
       if (json) out(r);
       else {
         process.stdout.write(`${del ? 'Deleted' : 'Compressed'} ${r.count} transcript${r.count === 1 ? '' : 's'}, freed ${h(r.freedBytes)}; ${r.skippedLive} of live sessions left alone.\n`);
-        for (const e of r.errors) process.stdout.write(`Note: ${e}\n`);
+        for (const e of r.errors) process.stdout.write(`Note: ${safe(e)}\n`);
       }
       return r.ok ? 0 : 1;
     }
     case 'restore': {
       if (args.length !== 1) die('give the one .jsonl.gz file to restore.', 2);
       const r = await lib.restore(path.resolve(args[0]), ctx);
-      if (json) out(r); else process.stdout.write(r.ok ? `Restored ${r.path}\n` : '');
+      if (json) out(r); else process.stdout.write(r.ok ? `Restored ${safe(r.path)}\n` : '');
       if (!r.ok && !json) die(`${args[0]} was not restored: ${r.error}.`);
       return r.ok ? 0 : 1;
     }

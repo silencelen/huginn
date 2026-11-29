@@ -95,7 +95,7 @@ const DEFAULTS = Object.freeze({
   liveGraceMinutes: 60,
   worktreeDepth: 3,
   // A restored transcript larger than this uncompressed is refused (a gzip bomb
-  // fills the disk or, restored in memory, the daemon); 1 GiB at most in memory.
+  // fills the disk or, restored in memory, the daemon); 256 MiB at most in memory.
   restoreMaxBytes: 8 * GiB,
 });
 
@@ -225,7 +225,10 @@ function execEnv(opts = {}) {
     GIT_TERMINAL_PROMPT: '0', GOTOOLCHAIN: 'local', PYTHONNOUSERSITE: '1',
   };
   if (process.env.TZ) env.TZ = process.env.TZ;
-  if (!Number.isInteger(opts.uid)) env.GIT_CONFIG_GLOBAL = '/dev/null';   // root's git reads no user config
+  if (!Number.isInteger(opts.uid)) {             // root's git reads no user or system config
+    env.GIT_CONFIG_GLOBAL = '/dev/null';
+    env.GIT_CONFIG_NOSYSTEM = '1';
+  }
   return env;
 }
 
@@ -233,7 +236,7 @@ function defaultExec() {
   return (cmd, args = [], opts = {}) => {
     const as = Number.isInteger(opts.uid) ? { uid: opts.uid, gid: opts.gid } : {};
     const r = spawnSync(cmd, args, {
-      ...as, encoding: 'utf8', cwd: opts.cwd, timeout: opts.timeoutMs || 10 * 60_000, maxBuffer: 64 * MiB,
+      ...as, encoding: 'utf8', cwd: opts.cwd || '/', timeout: opts.timeoutMs || 10 * 60_000, maxBuffer: 64 * MiB,
       env: execEnv(opts), stdio: ['ignore', 'pipe', 'pipe'],
     });
     return { status: r.status, signal: r.signal, stdout: r.stdout || '', stderr: r.stderr || '', error: r.error };
@@ -241,16 +244,46 @@ function defaultExec() {
 }
 
 /**
- * How to run a tool over what [st] belongs to: as its owner when we are root and
- * it is not (with HOME the home only when that owner is the home's), else as
- * ourselves with root's home. → opts to spread into c.exec.
+ * The account [uid] names: `{uid, gid, home}` from its passwd entry (getent, so
+ * NSS accounts count), or null when there is none.
+ */
+function defaultLookupUser(uid) {
+  const parse = (line) => {
+    const f = String(line || '').trim().split(':');
+    return f.length >= 7 && Number(f[2]) === uid && /^\d+$/.test(f[3]) ? { uid, gid: Number(f[3]), home: f[5] || '/nonexistent' } : null;
+  };
+  const r = spawnSync('getent', ['passwd', String(uid)], { encoding: 'utf8', timeout: 10_000, env: { PATH: '/usr/bin:/bin' } });
+  if (!r.error) return r.status === 0 ? parse(r.stdout.split('\n')[0]) : null;
+  try {
+    for (const line of nodeFs.readFileSync('/etc/passwd', 'utf8').split('\n')) { const a = parse(line); if (a) return a; }
+  } catch { /* none */ }
+  return null;
+}
+
+/**
+ * How to run a tool over what [st] belongs to → opts to spread into c.exec, or
+ * null when it must not run at all.
+ * - not root: as ourselves, with our home;
+ * - root, and [st] is root's: as root, with root's own home;
+ * - root, and [st] is another account's: AS THAT ACCOUNT, with the group of its
+ *   passwd entry (never the file's group, which the account may not be in) and
+ *   no other groups; HOME is the home being cleaned when the account owns it,
+ *   else its own. An owner with no account, or no [st] at all: null.
  */
 function runAs(c, st) {
-  if (c.isRoot && st && Number.isInteger(st.uid) && st.uid !== 0) {
-    const ownsHome = c.homeSt && c.homeSt.uid === st.uid;
-    return { uid: st.uid, gid: st.gid, home: ownsHome ? c.home : '/nonexistent' };
-  }
-  return { home: c.isRoot ? ROOT_HOME : c.home };
+  if (!c.isRoot) return { home: c.home };
+  if (!st || !Number.isInteger(st.uid)) return null;
+  if (st.uid === 0) return { home: ROOT_HOME };
+  if (!c.users.has(st.uid)) c.users.set(st.uid, c.lookupUser(st.uid));
+  const acct = c.users.get(st.uid);
+  if (!acct || !Number.isInteger(acct.gid)) return null;
+  const ownsHome = c.homeSt && c.homeSt.uid === st.uid;
+  return { uid: st.uid, gid: acct.gid, home: ownsHome ? c.home : (acct.home || '/nonexistent') };
+}
+
+/** What c.exec answers for a run that runAs refused. */
+function notRun(why) {
+  return { status: null, stdout: '', stderr: why, error: Object.assign(new Error(why), { code: 'EOWNER' }) };
 }
 
 /**
@@ -298,6 +331,8 @@ function prepare(ctx = {}) {
     exec: ctx.exec || defaultExec(),
     isRoot: typeof ctx.isRoot === 'boolean' ? ctx.isRoot : IS_ROOT,
     homeSt: (() => { try { return fs.lstatSync(home); } catch { return null; } })(),
+    lookupUser: typeof ctx.lookupUser === 'function' ? ctx.lookupUser : defaultLookupUser,
+    users: new Map(),
     which: ctx.which || defaultWhich(fs, env),
     now: ctx.now || Date.now,
     getLive: typeof ctx.getLive === 'function' ? ctx.getLive : null,
@@ -470,7 +505,12 @@ function gitDirty(p, c) {
   while (d && (!stop || under(d, stop))) {
     if (P.basename(d) === '.git') return "it is inside a git repository's own data";
     let has = false;
-    try { c.fs.lstatSync(P.join(d, '.git')); has = true; } catch { /* none */ }
+    try {
+      // A .git another account planted (in /tmp, in a group-writable /var/log) is
+      // not a work tree of the folder's: counting it would let anyone protect, and
+      // so switch off, a whole root.
+      has = c.fs.lstatSync(P.join(d, '.git')).uid === c.fs.lstatSync(d).uid;
+    } catch { /* none */ }
     if (has) {
       if (!c.gitCache.has(d)) c.gitCache.set(d, treeDirtyReason(d, c));
       return c.gitCache.get(d);
@@ -787,9 +827,11 @@ function runTool(c, cmd, args, errors, label, as = {}) {
 function ruleToolCaches(c, t, acc, errors) {
   const tools = [
     { key: 'go', cmd: 'go', args: ['clean', '-cache'], home: true, dir: () => {
-      const r = c.exec('go', ['env', 'GOCACHE'], { timeoutMs: 60_000, ...runAs(c, c.homeSt) });
-      const d = r && r.status === 0 ? String(r.stdout).trim() : '';
-      return d.startsWith('/') ? d : P.join(c.home, '.cache', 'go-build');
+      const as = runAs(c, c.homeSt);
+      const r = as ? c.exec('go', ['env', 'GOCACHE'], { timeoutMs: 60_000, ...as }) : null;
+      const d = r && r.status === 0 ? P.normalize(String(r.stdout).trim()) : '';
+      // What go says is the home owner's word: only a folder inside the home is sized.
+      return d.startsWith('/') && d !== c.home && under(d, c.home) ? d : P.join(c.home, '.cache', 'go-build');
     } },
     { key: 'npm', cmd: 'npm', args: ['cache', 'clean', '--force'], home: true, dir: () => P.join(c.home, '.npm', '_cacache') },
     { key: 'pip', cmd: c.which('pip') ? 'pip' : 'pip3', args: ['cache', 'purge'], home: true, dir: () => P.join(c.home, '.cache', 'pip') },
@@ -800,7 +842,9 @@ function ruleToolCaches(c, t, acc, errors) {
     const dir = tool.dir();
     const before = du(dir, c).bytes;
     if (!RULES.toolCache({ installed: true, bytes: before, cap: c.s.caps[tool.key] })) continue;
-    if (!runTool(c, tool.cmd, tool.args, errors, tool.cmd, tool.home ? runAs(c, c.homeSt) : {})) continue;
+    const as = tool.home ? runAs(c, c.homeSt) : {};
+    if (!as) { errors.push(`${tool.cmd} was not run: the home's owner has no account here.`); continue; }
+    if (!runTool(c, tool.cmd, tool.args, errors, tool.cmd, as)) continue;
     const after = du(dir, c).bytes;
     acc.bytes += Math.max(0, before - after);
     acc.count++;
@@ -1118,7 +1162,7 @@ function restoreSync(gzPath, ctx, { maxBytes = 64 * MiB } = {}) {
     if (rfd === null) return { ok: false, error: 'could not restore it: it changed since it was checked' };
     let wfd = null;
     try {
-      const data = zlib.gunzipSync(c.fs.readFileSync(rfd), { maxOutputLength: Math.min(c.s.restoreMaxBytes, 1 * GiB) });
+      const data = zlib.gunzipSync(c.fs.readFileSync(rfd), { maxOutputLength: Math.min(c.s.restoreMaxBytes, 256 * MiB) });
       wfd = c.fs.openSync(tmp, 'wx', 0o600);
       c.fs.writeFileSync(wfd, data);
       finishTmp(c, wfd, tmp, dst, st);
@@ -1327,8 +1371,10 @@ function findRepos(c) {
 function git(c, dir, ...args) {
   // As the owner of the folder git will really work in (-C follows a link).
   let st = null;
-  try { st = c.fs.statSync(dir); } catch { /* gone: git will say so */ }
-  return c.exec('git', gitArgs(dir, ...args), { timeoutMs: timeoutFor(c, 60_000), ...runAs(c, st) });
+  try { st = c.fs.statSync(dir); } catch { /* gone: not run below */ }
+  const as = runAs(c, st);
+  if (!as) return notRun(`git did not run in ${dir}: its owner could not be found`);
+  return c.exec('git', gitArgs(dir, ...args), { timeoutMs: timeoutFor(c, 60_000), ...as });
 }
 
 /**
@@ -1336,7 +1382,9 @@ function git(c, dir, ...args) {
  * then removes, it removes with that account's rights, never root's.
  */
 function gitAs(c, st, dir, ...args) {
-  return c.exec('git', gitArgs(dir, ...args), { timeoutMs: timeoutFor(c, 60_000), ...runAs(c, st) });
+  const as = runAs(c, st);
+  if (!as) return notRun(`git did not run in ${dir}: its owner could not be found`);
+  return c.exec('git', gitArgs(dir, ...args), { timeoutMs: timeoutFor(c, 60_000), ...as });
 }
 
 function defaultBranch(c, repo) {
@@ -1685,8 +1733,12 @@ function deleteOne(item, c) {
     const common = cd.status === 0 ? String(cd.stdout).trim() : '';
     if (!common.startsWith('/') || P.basename(common) !== '.git') return fail('its repository could not be found');
     const repo = P.dirname(common);
-    const r = gitAs(c, st, repo, 'worktree', 'remove', real);
-    if (r.error || r.status !== 0) return fail(`git worktree remove refused: ${oneLine(r.stderr)}`);
+    // Removed through the descriptor walk (git's own remove deletes by path, and
+    // as root for a root-owned tree), then git forgets it, as the repo's owner.
+    const a = removeTree(real, c, st);
+    const pr = gitAs(c, lstatOr(c, repo), repo, 'worktree', 'prune');
+    if (lstatOr(c, real)) return { ok: false, freedBytes: a.bytes, error: `part was kept (${a.kept} entr${a.kept === 1 ? 'y' : 'ies'} protected or in use)` };
+    if (pr.error || pr.status !== 0) return { ok: true, freedBytes: sz.bytes, error: `removed; git worktree prune said: ${oneLine(pr.stderr)}` };
     return { ok: true, freedBytes: sz.bytes };
   }
   if (item.kind === 'big_file' || item.kind === 'coredump') {

@@ -204,7 +204,7 @@ test('a scratch base another account owns is left alone, with an error line', { 
   assert.ok(auto2.errors.some((e) => /not a private folder/.test(e)));
 });
 
-test('a worktree another account owns is removed by git running as that account', { skip: !isRoot && 'needs root to chown' }, async (t) => {
+test('a worktree is removed through the descriptor walk, then git prunes it as the repo\'s owner', { skip: !isRoot && 'needs root to chown' }, async (t) => {
   const w = world('wt-owner'); t.after(w.cleanup);
   const repo = path.join(w.home, 'src', 'app');
   fs.mkdirSync(repo, { recursive: true });
@@ -215,21 +215,33 @@ test('a worktree another account owns is removed by git running as that account'
   git(repo, 'worktree', 'add', '-q', '-b', 'merged', wt);
   const seen = [];
   const exec = (cmd, args = [], opts = {}) => {
-    if (cmd === 'git' && args.includes('worktree') && args.includes('remove')) {
-      seen.push(opts);
-      return { status: 0, stdout: '', stderr: '' };
-    }
-    return w.exec(cmd, ['-c', 'safe.directory=*', ...args], opts);
+    if (cmd === 'git' && args.includes('worktree')) seen.push({ args, opts });
+    return w.exec(cmd, cmd === 'git' ? ['-c', 'safe.directory=*', ...args] : args, opts);
   };
-  const ctx = w.ctx({ exec });
+  const lookupUser = (uid) => (uid === 12345 ? { uid, gid: 777, home: '/home/other' } : null);
+  const ctx = w.ctx({ exec, lookupUser });
   const r = await cleanup.scan(ctx);
   cleanup.writeReport(r, ctx);
   const it = r.items.find((i) => i.kind === 'worktree' && i.path === wt);
   assert.ok(it, JSON.stringify(r.items.map((i) => [i.kind, i.path])));
-  fs.chownSync(wt, 12345, 12346);
   const { results } = await cleanup.deleteItems([it.id], ctx);
   assert.equal(results[0].ok, true, JSON.stringify(results[0]));
-  assert.equal(seen.length, 1);
-  assert.equal(seen[0].uid, 12345);
-  assert.equal(seen[0].gid, 12346);
+  assert.equal(fs.existsSync(wt), false, 'the worktree is gone');
+  assert.equal(seen.filter((s) => s.args.includes('remove')).length, 0, 'git worktree remove (a path-based delete) never ran');
+  assert.equal(seen.filter((s) => s.args.includes('prune')).length, 1, 'git forgot it with prune');
+  assert.ok(!git(repo, 'worktree', 'list').includes('app-wt'));
+});
+
+test('a .git another account planted at the top of /tmp does not protect, so switch off, all of /tmp', { skip: !isRoot && 'needs root to chown' }, async (t) => {
+  const w = world('planted-git'); t.after(w.cleanup);
+  const pad = path.join(w.tmp, `claude-${UID}`, '-home-user-p', DEAD);
+  mkfile(path.join(pad, 'a.txt'), 100);
+  ageTree(pad, 10, w.now);
+  fs.chmodSync(w.tmp, 0o1777);
+  git(w.tmp, 'init', '-q');
+  require('node:child_process').spawnSync('chown', ['-R', '12345:12345', path.join(w.tmp, '.git')]);
+  const ctx = w.ctx();
+  assert.equal(cleanup.isProtected(pad, ctx), null, 'the planted .git is not the folder\'s work tree');
+  await cleanup.applySafeRules(null, ctx);
+  assert.equal(fs.existsSync(pad), false, 'the old scratch folder still went');
 });
