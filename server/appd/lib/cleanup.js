@@ -94,6 +94,9 @@ const DEFAULTS = Object.freeze({
   // session, and an hour costs nothing on a 30-day rule.
   liveGraceMinutes: 60,
   worktreeDepth: 3,
+  // A restored transcript larger than this uncompressed is refused (a gzip bomb
+  // fills the disk or, restored in memory, the daemon); 1 GiB at most in memory.
+  restoreMaxBytes: 8 * GiB,
 });
 
 const RULE_LABELS = {
@@ -182,6 +185,15 @@ function readJson(fs, f) {
   try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; }
 }
 
+/** [f] as JSON when it is a regular file of at most 1 MiB, opened without following a link or blocking. */
+function readSmallJson(c, f) {
+  const st = lstatOr(c, f);
+  if (!st || !st.isFile() || st.size > MiB) return null;
+  const fd = openSame(c, f, st);
+  if (fd === null) return null;
+  try { return JSON.parse(c.fs.readFileSync(fd, 'utf8')); } catch { return null; } finally { try { c.fs.closeSync(fd); } catch { /* closed */ } }
+}
+
 function safeReal(fs, p) {
   try { return fs.realpathSync(p); } catch { return null; }
 }
@@ -197,15 +209,48 @@ function defaultWhich(fs, env) {
   };
 }
 
-function defaultExec(home) {
+// Root never runs a tool with another account's HOME or environment: a home's
+// own config files (~/.config/go/env, ~/.gitconfig, a user site-packages .pth,
+// ~/.docker) would otherwise run that account's code as root. A tool that works
+// on a home's own files runs AS the home's owner (opts.uid/gid, opts.home); one
+// that must stay root gets root's own home. Nothing else of appd's environment
+// is passed on.
+const ROOT_HOME = (() => { try { return os.userInfo().homedir || '/root'; } catch { return '/root'; } })();
+const IS_ROOT = typeof process.getuid === 'function' && process.getuid() === 0;
+
+function execEnv(opts = {}) {
+  const env = {
+    PATH: process.env.PATH || '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+    HOME: opts.home || ROOT_HOME, LC_ALL: 'C', LANG: 'C',
+    GIT_TERMINAL_PROMPT: '0', GOTOOLCHAIN: 'local', PYTHONNOUSERSITE: '1',
+  };
+  if (process.env.TZ) env.TZ = process.env.TZ;
+  if (!Number.isInteger(opts.uid)) env.GIT_CONFIG_GLOBAL = '/dev/null';   // root's git reads no user config
+  return env;
+}
+
+function defaultExec() {
   return (cmd, args = [], opts = {}) => {
     const as = Number.isInteger(opts.uid) ? { uid: opts.uid, gid: opts.gid } : {};
     const r = spawnSync(cmd, args, {
       ...as, encoding: 'utf8', cwd: opts.cwd, timeout: opts.timeoutMs || 10 * 60_000, maxBuffer: 64 * MiB,
-      env: { ...process.env, HOME: home, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'pipe'],
+      env: execEnv(opts), stdio: ['ignore', 'pipe', 'pipe'],
     });
     return { status: r.status, signal: r.signal, stdout: r.stdout || '', stderr: r.stderr || '', error: r.error };
   };
+}
+
+/**
+ * How to run a tool over what [st] belongs to: as its owner when we are root and
+ * it is not (with HOME the home only when that owner is the home's), else as
+ * ourselves with root's home. → opts to spread into c.exec.
+ */
+function runAs(c, st) {
+  if (c.isRoot && st && Number.isInteger(st.uid) && st.uid !== 0) {
+    const ownsHome = c.homeSt && c.homeSt.uid === st.uid;
+    return { uid: st.uid, gid: st.gid, home: ownsHome ? c.home : '/nonexistent' };
+  }
+  return { home: c.isRoot ? ROOT_HOME : c.home };
 }
 
 /**
@@ -250,7 +295,9 @@ function prepare(ctx = {}) {
   const c = {
     __prepared: true,
     fs,
-    exec: ctx.exec || defaultExec(home),
+    exec: ctx.exec || defaultExec(),
+    isRoot: typeof ctx.isRoot === 'boolean' ? ctx.isRoot : IS_ROOT,
+    homeSt: (() => { try { return fs.lstatSync(home); } catch { return null; } })(),
     which: ctx.which || defaultWhich(fs, env),
     now: ctx.now || Date.now,
     getLive: typeof ctx.getLive === 'function' ? ctx.getLive : null,
@@ -435,7 +482,7 @@ function gitDirty(p, c) {
 }
 
 function treeDirtyReason(top, c) {
-  const r = c.exec('git', gitArgs(top, 'status', '--porcelain'), { timeoutMs: timeoutFor(c, 60_000) });
+  const r = git(c, top, 'status', '--porcelain');
   if (r.error || r.status !== 0) return `it is inside a git working tree whose state could not be checked (${top})`;
   if (String(r.stdout).trim()) return `it is inside a git working tree with uncommitted changes (${top})`;
   return null;
@@ -512,7 +559,9 @@ function lstatOr(c, p) {
   try { return c.fs.lstatSync(p); } catch { return null; }
 }
 
+/** The names in [d], or none when [d] is reached through a link (nothing below a link is the cleanup's). */
 function readdirOr(c, d) {
+  if (safeReal(c.fs, d) !== P.normalize(d)) return [];
   try { return c.fs.readdirSync(d); } catch { return []; }
 }
 
@@ -607,7 +656,9 @@ function removeAt(pfd, name, logical, c, acc, dev, expect = null) {
   try { dfd = c.fs.openSync(at, dirFlags(c)); } catch { acc.kept++; return; }
   try {
     if (!sameFile(c.fs.fstatSync(dfd), st)) { acc.kept++; return; }
-    for (const n of readdirOr(c, `${FD_DIR}/${dfd}`)) {
+    let names = [];
+    try { names = c.fs.readdirSync(`${FD_DIR}/${dfd}`); } catch { /* unreadable: kept */ }
+    for (const n of names) {
       const child = P.join(logical, n);
       if (protectedReason(child, c, { holds: false, git: false })) { acc.kept++; continue; }
       removeAt(dfd, n, child, c, acc, st.dev);
@@ -665,7 +716,8 @@ function oneLine(s) {
 /** Deletes [real] when nothing protects it; adds what went to [acc]. */
 function removeIfAllowed(p, c, acc) {
   const real = safeReal(c.fs, p);
-  const st = real && lstatOr(c, real);
+  if (!real || real !== P.normalize(p)) return false;   // reached through a link: not the rule's to judge
+  const st = lstatOr(c, real);
   if (!st || isProtected(real, c)) return false;
   const a = removeTree(real, c, st);
   if (a.bytes > 0 || !lstatOr(c, real)) { acc.bytes += a.bytes; acc.count++; }
@@ -723,8 +775,8 @@ function ruleUploads(c, t, acc) {
   }
 }
 
-function runTool(c, cmd, args, errors, label) {
-  const r = c.exec(cmd, args, { timeoutMs: 30 * 60_000 });
+function runTool(c, cmd, args, errors, label, as = {}) {
+  const r = c.exec(cmd, args, { timeoutMs: 30 * 60_000, ...as });
   if (r.error || r.status !== 0) {
     errors.push(`${label} could not clean its cache: ${oneLine(r.stderr || (r.error && r.error.message) || `exit ${r.status}`)}`);
     return null;
@@ -734,13 +786,13 @@ function runTool(c, cmd, args, errors, label) {
 
 function ruleToolCaches(c, t, acc, errors) {
   const tools = [
-    { key: 'go', cmd: 'go', args: ['clean', '-cache'], dir: () => {
-      const r = c.exec('go', ['env', 'GOCACHE'], { timeoutMs: 60_000 });
+    { key: 'go', cmd: 'go', args: ['clean', '-cache'], home: true, dir: () => {
+      const r = c.exec('go', ['env', 'GOCACHE'], { timeoutMs: 60_000, ...runAs(c, c.homeSt) });
       const d = r && r.status === 0 ? String(r.stdout).trim() : '';
       return d.startsWith('/') ? d : P.join(c.home, '.cache', 'go-build');
     } },
-    { key: 'npm', cmd: 'npm', args: ['cache', 'clean', '--force'], dir: () => P.join(c.home, '.npm', '_cacache') },
-    { key: 'pip', cmd: c.which('pip') ? 'pip' : 'pip3', args: ['cache', 'purge'], dir: () => P.join(c.home, '.cache', 'pip') },
+    { key: 'npm', cmd: 'npm', args: ['cache', 'clean', '--force'], home: true, dir: () => P.join(c.home, '.npm', '_cacache') },
+    { key: 'pip', cmd: c.which('pip') ? 'pip' : 'pip3', args: ['cache', 'purge'], home: true, dir: () => P.join(c.home, '.cache', 'pip') },
     { key: 'apt', cmd: 'apt-get', args: ['clean'], dir: () => c.roots.aptCache },
   ];
   for (const tool of tools) {
@@ -748,7 +800,7 @@ function ruleToolCaches(c, t, acc, errors) {
     const dir = tool.dir();
     const before = du(dir, c).bytes;
     if (!RULES.toolCache({ installed: true, bytes: before, cap: c.s.caps[tool.key] })) continue;
-    if (!runTool(c, tool.cmd, tool.args, errors, tool.cmd)) continue;
+    if (!runTool(c, tool.cmd, tool.args, errors, tool.cmd, tool.home ? runAs(c, c.homeSt) : {})) continue;
     const after = du(dir, c).bytes;
     acc.bytes += Math.max(0, before - after);
     acc.count++;
@@ -855,9 +907,11 @@ function removeGroup(g, c) {
   let bytes = 0; let refused = null;
   for (const p of g.paths) {
     const real = safeReal(c.fs, p);
-    const st = real && lstatOr(c, real);
+    if (!real) continue;
+    if (real !== P.normalize(p)) { refused = 'it was reached through a link'; continue; }
+    const st = lstatOr(c, real);
     if (!st) continue;
-    const why = isProtected(p, c, { holds: false }) || isProtected(real, c, { holds: false });
+    const why = isProtected(real, c, { holds: false });
     if (why) { refused = why; continue; }
     bytes += removeTree(real, c, st).bytes;
   }
@@ -928,8 +982,9 @@ function tmpName(p) {
 function openSame(c, at, st) {
   const k = c.fs.constants || nodeFs.constants;
   let fd;
-  try { fd = c.fs.openSync(at, k.O_RDONLY | k.O_NOFOLLOW); } catch { return null; }
-  if (sameFile(c.fs.fstatSync(fd), st)) return fd;
+  try { fd = c.fs.openSync(at, k.O_RDONLY | k.O_NOFOLLOW | k.O_NONBLOCK); } catch { return null; }
+  const fst = c.fs.fstatSync(fd);
+  if (fst.isFile() && sameFile(fst, st)) return fd;
   try { c.fs.closeSync(fd); } catch { /* closed */ }
   return null;
 }
@@ -956,14 +1011,19 @@ function finishTmp(c, wfd, tmp, dst, st) {
  * over an existing file; keeps mode, owner and times. [src] and [dst] are
  * descriptor-anchored names (inParent).
  */
-async function streamTo(c, src, dst, transform, st) {
+async function streamTo(c, src, dst, transform, st, maxOut = Infinity) {
   const rfd = openSame(c, src, st);
   if (rfd === null) throw new Error('it changed since it was checked');
   const tmp = tmpName(dst);
   let wfd = null;
   try {
     wfd = c.fs.openSync(tmp, 'wx', 0o600);
-    await pipeline(c.fs.createReadStream(null, { fd: rfd, autoClose: false }), transform,
+    let out = 0;
+    const cap = new (require('node:stream').Transform)({ transform(chunk, _e, cb) {
+      out += chunk.length;
+      cb(out > maxOut ? new Error(`it would be larger than ${human(maxOut)} uncompressed`) : null, chunk);
+    } });
+    await pipeline(c.fs.createReadStream(null, { fd: rfd, autoClose: false }), transform, cap,
       c.fs.createWriteStream(null, { fd: wfd, autoClose: false }));
     finishTmp(c, wfd, tmp, dst, st);
   } finally {
@@ -1033,7 +1093,7 @@ async function restore(gzPath, ctx) {
   return inParentAsync(c, real, { ok: false, error: FOLDER_CHANGED }, async (at) => {
     const src = at(P.basename(real));
     try {
-      await streamTo(c, src, at(P.basename(target)), zlib.createGunzip(), st);
+      await streamTo(c, src, at(P.basename(target)), zlib.createGunzip(), st, c.s.restoreMaxBytes);
     } catch (e) { return { ok: false, error: `could not restore it: ${oneLine(e && e.message)}` }; }
     c.fs.unlinkSync(src);
     return { ok: true, path: target };
@@ -1058,7 +1118,7 @@ function restoreSync(gzPath, ctx, { maxBytes = 64 * MiB } = {}) {
     if (rfd === null) return { ok: false, error: 'could not restore it: it changed since it was checked' };
     let wfd = null;
     try {
-      const data = zlib.gunzipSync(c.fs.readFileSync(rfd));
+      const data = zlib.gunzipSync(c.fs.readFileSync(rfd), { maxOutputLength: Math.min(c.s.restoreMaxBytes, 1 * GiB) });
       wfd = c.fs.openSync(tmp, 'wx', 0o600);
       c.fs.writeFileSync(wfd, data);
       finishTmp(c, wfd, tmp, dst, st);
@@ -1117,7 +1177,7 @@ async function scan(ctx, { auto = null } = {}) {
         percent: used + free > 0 ? Math.round((used / (used + free)) * 1000) / 10 : 0 };
     }],
     ['claude_settings', "Claude Code's settings", 0, () => {
-      const s = readJson(c.fs, P.join(c.claudeDir, 'settings.json'));
+      const s = readSmallJson(c, P.join(c.claudeDir, 'settings.json'));
       const n = s && s.cleanupPeriodDays;
       report.host.claudeCleanupPeriodDays = Number.isFinite(n) ? n : null;
     }],
@@ -1265,7 +1325,7 @@ function findRepos(c) {
 }
 
 function git(c, dir, ...args) {
-  return c.exec('git', gitArgs(dir, ...args), { timeoutMs: timeoutFor(c, 60_000) });
+  return c.exec('git', gitArgs(dir, ...args), { timeoutMs: timeoutFor(c, 60_000), ...runAs(c, lstatOr(c, dir)) });
 }
 
 /**
@@ -1273,8 +1333,7 @@ function git(c, dir, ...args) {
  * then removes, it removes with that account's rights, never root's.
  */
 function gitAs(c, st, dir, ...args) {
-  const asOwner = (typeof process.getuid === 'function' && process.getuid() === 0) && st && st.uid !== 0 ? { uid: st.uid, gid: st.gid } : {};
-  return c.exec('git', gitArgs(dir, ...args), { timeoutMs: timeoutFor(c, 60_000), ...asOwner });
+  return c.exec('git', gitArgs(dir, ...args), { timeoutMs: timeoutFor(c, 60_000), ...runAs(c, st) });
 }
 
 function defaultBranch(c, repo) {
@@ -1288,7 +1347,8 @@ function defaultBranch(c, repo) {
 
 function parseWorktrees(text) {
   const out = []; let cur = null;
-  for (const line of String(text).split('\n')) {
+  // -z: every attribute ends in NUL and a record ends in an empty one, so a path may hold a newline.
+  for (const line of String(text).split(String(text).includes('\0') ? '\0' : '\n')) {
     if (!line.trim()) { if (cur) out.push(cur); cur = null; continue; }
     const sp = line.indexOf(' ');
     const k = sp < 0 ? line : line.slice(0, sp); const v = sp < 0 ? '' : line.slice(sp + 1);
@@ -1302,7 +1362,7 @@ function scanWorktrees(c, t, items, worktreePaths) {
   if (!c.which('git')) return;
   for (const repo of findRepos(c)) {
     if (overBudget(c)) return;
-    const r = git(c, repo, 'worktree', 'list', '--porcelain');
+    const r = git(c, repo, 'worktree', 'list', '--porcelain', '-z');
     if (r.status !== 0) continue;
     const wts = parseWorktrees(r.stdout).slice(1);   // the first is the repo itself
     if (!wts.length) continue;
@@ -1704,5 +1764,5 @@ module.exports = {
   scan, run, applySafeRules, deleteItems, transcripts, compressTranscript, restore, restoreSync,
   isProtected, writeReport, readReport, gatherLive, prepare, itemId, parseSize,
   RULES, DEFAULTS, KINDS, RULE_LABELS, BY_AGE_DAYS, human,
-  _removeTree: removeTree,   // for the swap tests only
+  _removeTree: removeTree, _execEnv: execEnv,   // for the hostile tests only
 };
