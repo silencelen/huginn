@@ -1,5 +1,20 @@
 # Huginn Desktop changelog
 
+## 2.14.0
+
+### Added
+- Settings, Pair a phone: shows a QR code the Huginn phone app scans to connect, with the code
+  written out, the server's addresses and a countdown. A code lasts ten minutes and works once.
+- Messages still queued in a session or a chat can be edited or deleted before Claude takes them.
+- Settings, saved logins: reset times for the weekly and 5-hour windows, how old the reading is,
+  token expiry and when each login was last active.
+
+### Fixed
+- The context card counted against the model's whole window when the session compacts earlier. It
+  now counts against the session's compaction point and names the model window beside it.
+
+Needs huginn-appd 3.22.0 or newer for the new features. Carries huginn core 2.14.0.
+
 ## 2.13.1
 
 ### Fixed

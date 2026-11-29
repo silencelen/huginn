@@ -9,6 +9,40 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.22.0 — 2026-11-28
+
+### Added
+- Pairing a phone by QR code. `POST /v1/pair/code` (authenticated) makes a one-time code that lasts
+  ten minutes and works once, and returns a `huginn://pair` link carrying the code, this server's
+  addresses and its certificate fingerprint. `POST /v1/pair/redeem` trades a live code for the token.
+  It answers without a token, only over TLS, at most 5 tries a minute per address and 30 overall, and
+  gives the same answer for every unknown, used or expired code. Codes are kept only as hashes and
+  never logged. Every pairing sends "A new device paired with Huginn" to the paired apps.
+- Saved logins report when their weekly and 5-hour usage windows reset, when their access token
+  expires and when each was last the active login (`weeklyResetsAt`, `sessionResetsAt`,
+  `tokenExpiresAt`, `lastActiveAt` on `GET /v1/accounts`, epoch seconds). Only the token's expiry
+  time is sent, never the token.
+- `ccQueue` on the session list and `/screen`: the messages still waiting in Claude Code's own input
+  queue, read from the session's transcript, and whether each one can be edited.
+- Editing or deleting a message before Claude takes it: `POST /v1/sessions/<name>/queued/<id>/delete`
+  and `.../edit`, and the same for a chat's pending messages under `/v1/chats/<id>/pending/<id>/`. A
+  message in Claude Code's queue is changed the way a person does it at the keyboard: Up brings the
+  queued messages back into the input, and the others are typed back unchanged. A message Claude
+  has already taken is reported as delivered and left alone. The send answer carries `sendId`, and a
+  chat's queued messages carry `pendingId`.
+
+### Fixed
+- The context reading counted a session's tokens against the model's whole window (for example 1M)
+  even when Claude Code compacts the session earlier because an auto-compact window is set. The
+  window is now the one the session compacts at: from the session's latest `/context` reading, or
+  else from the auto-compact settings while the session is still under them. `context` carries
+  `modelWindow` and `windowSource` (`context`, `settings` or `model`), and `percent` and
+  `contextPercent` follow the corrected window. A `/context` reading taken under another model is
+  not used after a `/model` switch.
+- Claude Code's "Press up to edit queued messages" hint was read as text in the input box, so a job
+  waiting for an empty box was held for as long as anything was queued. It is now read as the
+  placeholder it is.
+
 ## 3.21.1 — 2026-11-13
 
 ### Fixed

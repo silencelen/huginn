@@ -8,6 +8,14 @@ and the daemon ([`server/appd/CHANGELOG.md`](server/appd/CHANGELOG.md)).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions use
 [SemVer](https://semver.org/).
 
+## [2.14.0] - 2026-11-28
+
+### Added
+- `huginn pair-phone` prints a QR code the Huginn phone app scans to connect to your server, with
+  the code written out, the server's addresses and when it expires (ten minutes, one use). `--json`
+  prints the same as data. The core also gives the desktop app its pairing QR. Needs huginn-appd
+  3.22.0 or newer.
+
 ## [2.13.1] - 2026-11-11
 
 ### Fixed

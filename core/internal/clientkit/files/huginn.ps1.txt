@@ -3,9 +3,9 @@
 #     if (Test-Path "$HOME\.huginn\huginn.ps1") { . "$HOME\.huginn\huginn.ps1" }
 # Targets the `huginn` SSH alias by default; override per-device with:  $env:HUGINN_HOST = 'my-host'
 # Self-update with:  huginn update   (pulls this file from the repo; gh -> scp fallback)
-# Version: 2.13.1
+# Version: 2.14.0
 
-$script:HUGINN_VERSION = '2.13.1'
+$script:HUGINN_VERSION = '2.14.0'
 $script:HUGINN_REPO    = 'silencelen/huginn'
 # Client code - this file, and the runners it installs - comes from the newest
 # cli-v release on GitHub: a tagged build, never a moving branch. Only
@@ -1236,6 +1236,8 @@ function _Huginn-HelpBody {
   huginn skills install       put them in ~/.claude/skills (links to the
                               core's copy; Windows copies them)
   huginn skills remove        take them out again (only what huginn put there)
+  huginn pair-phone [--json]  a QR that pairs the Huginn app on a phone with
+                              the server this computer's core is paired with
   huginn main                 attach/create the live 'main' session
                               (Claude Code starts in a new one)
   huginn <name>               a separate named session
@@ -1475,10 +1477,11 @@ function huginn {
     $core = _Huginn-CoreBin
     if ($core) { & $core setup @($args | Select-Object -Skip 1) }
     else { _Huginn-Fail "huginn setup needs huginn core: install it with huginn core install (or the one-liner in the README)" }
-  } elseif ($args[0] -in 'doctor', 'skills') {
-    # Both are the core's: a health report of THIS machine's huginn (doctor
-    # [--json]), and the Claude Code skills the core carries (skills
-    # install|remove|status).
+  } elseif ($args[0] -in 'doctor', 'skills', 'pair-phone') {
+    # All three are the core's: a health report of THIS machine's huginn
+    # (doctor [--json]), the Claude Code skills the core carries (skills
+    # install|remove|status), and a QR that pairs a phone with the server
+    # this core is paired with (pair-phone [--json]).
     $core = _Huginn-CoreBin
     if ($core) { & $core @args }
     else { _Huginn-Fail "huginn $($args[0]) needs huginn core: install it with huginn core install (or the one-liner in the README)" }
@@ -2175,7 +2178,7 @@ Register-ArgumentCompleter -CommandName huginn, rclaude, rcc -ScriptBlock {
   # release behind (`persist` shipped in 1.1.0), and the aliases the dispatcher
   # accepts (ls, st, mv, round, project, ccusage, unarchive) were offered by
   # neither.
-  $cmds = 'console', 'setup', 'doctor', 'skills', 'list', 'ls', 'status', 'st', 'rounds', 'round', 'headroom', 'devices', 'device', 'core', 'local', 'llm', 'projects', 'project', 'solo', 'attach', 'rename', 'mv', 'kill', 'end', 'archive', 'revive', 'unarchive', '-p', '-y', 'usage', 'cost', 'ccusage', 'desktop', 'update', 'uninstall', 'version', 'help'
+  $cmds = 'console', 'setup', 'doctor', 'skills', 'pair-phone', 'list', 'ls', 'status', 'st', 'rounds', 'round', 'headroom', 'devices', 'device', 'core', 'local', 'llm', 'projects', 'project', 'solo', 'attach', 'rename', 'mv', 'kill', 'end', 'archive', 'revive', 'unarchive', '-p', '-y', 'usage', 'cost', 'ccusage', 'desktop', 'update', 'uninstall', 'version', 'help'
   # tokens already typed after the command name, excluding the partial word being completed
   $typed = @($ast.CommandElements | Select-Object -Skip 1 | ForEach-Object { $_.ToString() })
   if ($word -and $typed.Count -ge 1) { $typed = @($typed | Select-Object -SkipLast 1) }
@@ -2209,7 +2212,7 @@ Register-ArgumentCompleter -CommandName huginn, rclaude, rcc -ScriptBlock {
     $candidates = '--all', '--yes'
   } elseif ($prev -eq 'skills') {
     $candidates = 'status', 'install', 'remove', '--help'
-  } elseif ($prev -eq 'doctor') {
+  } elseif ($prev -in 'doctor', 'pair-phone') {
     $candidates = '--json', '--help'
   } else {
     $candidates = @()

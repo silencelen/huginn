@@ -4,9 +4,9 @@
 #     [ -f ~/.huginn/huginn.sh ] && source ~/.huginn/huginn.sh
 # Targets the `huginn` SSH alias by default; override per-device with:  export HUGINN_HOST=my-host
 # Self-update with:  huginn update   (from the newest release on GitHub)
-# Version: 2.13.1
+# Version: 2.14.0
 
-HUGINN_VERSION='2.13.1'
+HUGINN_VERSION='2.14.0'
 HUGINN_REPO='silencelen/huginn'
 # Client code - this file, and the runners it installs - comes from the newest
 # cli-v release on GitHub: a tagged build, never a moving branch. Only
@@ -1663,6 +1663,8 @@ _huginn_help_body() {
   huginn skills install       put them in ~/.claude/skills (links to the
                               core's copy; Windows copies them)
   huginn skills remove        take them out again (only what huginn put there)
+  huginn pair-phone [--json]  a QR that pairs the Huginn app on a phone with
+                              the server this computer's core is paired with
   huginn main                 attach/create the live 'main' session
                               (Claude Code starts in a new one)
   huginn <name>               a separate named session
@@ -1898,10 +1900,12 @@ huginn() {
         return 1
       fi
       ;;
-    doctor|skills)
-      # Both are the core's: a health report of THIS machine's huginn (doctor
-      # [--json]), and the Claude Code skills the core carries (skills
-      # install|remove|status). Not on Termux: no core runs there.
+    doctor|skills|pair-phone)
+      # All three are the core's: a health report of THIS machine's huginn
+      # (doctor [--json]), the Claude Code skills the core carries (skills
+      # install|remove|status), and a QR that pairs a phone with the server
+      # this core is paired with (pair-phone [--json]). Not on Termux: no core
+      # runs there.
       local core
       if [ "$(uname -o 2>/dev/null)" != Android ] && core="$(_huginn_core_bin)"; then
         "$core" "$@"
@@ -2333,7 +2337,7 @@ _huginn_complete() {
   local cur prev cmds
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
-  cmds="console setup doctor skills list ls status st rounds round headroom devices device local llm projects project solo attach rename mv kill end archive revive unarchive -p -y usage cost ccusage desktop update uninstall version help"
+  cmds="console setup doctor skills pair-phone list ls status st rounds round headroom devices device local llm projects project solo attach rename mv kill end archive revive unarchive -p -y usage cost ccusage desktop update uninstall version help"
   COMPREPLY=()
   if [ "$COMP_CWORD" -eq 1 ]; then
     # first word: subcommands + live session names (bare name attaches to it).
@@ -2361,7 +2365,7 @@ _huginn_complete() {
         mapfile -t COMPREPLY < <(compgen -W "--all --yes" -- "$cur") ;;
       skills)
         mapfile -t COMPREPLY < <(compgen -W "status install remove --help" -- "$cur") ;;
-      doctor)
+      doctor|pair-phone)
         mapfile -t COMPREPLY < <(compgen -W "--json --help" -- "$cur") ;;
       --scope)
         mapfile -t COMPREPLY < <(compgen -W "look work own" -- "$cur") ;;

@@ -1,5 +1,26 @@
 # Huginn changelog
 
+## 3.21.0 — 2026-11-28
+
+### Added
+- First run: a new install walks through connecting to the server, checking Claude Code there,
+  notifications, running in the background (so alerts arrive) and the microphone for voice. Only
+  connecting is required; the rest can be skipped, and Settings can run setup again. Installs that
+  already have a server are not asked.
+- Pair by QR code: scan the code that Huginn Desktop or `huginn pair-phone` shows, or paste its link.
+  The phone shows which server it is about to connect to before anything is sent, and accepts the
+  code only from the server the code names. Scanning uses Google's code scanner, so Huginn needs no
+  camera permission. Needs huginn-appd 3.22.0 or newer.
+- Messages still queued in a session or a chat can be edited or deleted before Claude takes them.
+  Needs huginn-appd 3.22.0 or newer.
+- Settings, saved logins: each login shows when its weekly and 5-hour usage reset, how old the
+  reading is, when its token expires and when it was last active.
+
+### Fixed
+- The context meter and card counted against the model's whole window when the session compacts
+  earlier. They now count against the session's own compaction point, and the card names the model
+  window beside it. Needs huginn-appd 3.22.0 or newer.
+
 ## 3.20.0 — 2026-11-11
 
 ### Added
