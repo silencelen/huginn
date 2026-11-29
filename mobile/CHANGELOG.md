@@ -10,6 +10,9 @@
   to delete; nothing is deleted without your approval. The storage notice opens this page. Needs
   huginn-appd 3.23.0 or newer.
 
+### Fixed
+- Chat: a link written in bold or italics opens; it used to take in the closing stars and fail.
+
 ## 3.21.0 — 2026-11-28
 
 ### Added

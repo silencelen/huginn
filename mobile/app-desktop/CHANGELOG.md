@@ -7,6 +7,9 @@
   removed, and what could be freed with your approval, including old transcripts (delete or
   compress). Review with Claude opens a session that suggests what to delete.
 
+### Fixed
+- Chat: a link written in bold or italics opens; it used to take in the closing stars and fail.
+
 Needs huginn-appd 3.23.0 or newer. Carries huginn core 2.15.0.
 
 ## 2.14.0
