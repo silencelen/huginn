@@ -393,7 +393,7 @@ object PhoneSetupFlow {
         if (!account.loggedIn) {
             return PhoneStepStatus.Problem(
                 "Claude Code $v is on the server but not signed in. On the server, run claude once and sign in, " +
-                    "or add a login under Settings, Host.",
+                    "or add a login under Settings > Host & sign-in.",
             )
         }
         return PhoneStepStatus.Done(account.email?.let { "$v, signed in as $it" } ?: "$v, signed in")

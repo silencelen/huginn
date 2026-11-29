@@ -311,6 +311,20 @@ object SettingsCatalog {
                 surface = Surface.DESKTOP,
                 scope = SettingScope.DEVICE,
             ),
+            // The phone's own flow (PhoneSetupFlow): its steps are not the desktop's,
+            // so its row says what IT walks rather than borrowing the other's sentence.
+            SettingsItem(
+                id = "host.run-setup-phone",
+                title = "Run setup again",
+                summary = "Walks connecting to huginn, Claude on the server, notifications, working in the " +
+                    "background and the microphone, each showing how it stands now.",
+                keywords = listOf(
+                    "setup", "set up", "wizard", "first run", "onboarding", "permissions", "battery",
+                    "microphone", "notifications", "again",
+                ),
+                surface = Surface.PHONE,
+                scope = SettingScope.DEVICE,
+            ),
         ),
     )
 
