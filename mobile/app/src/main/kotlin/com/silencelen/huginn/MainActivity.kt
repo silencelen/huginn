@@ -381,6 +381,7 @@ class MainActivity : FragmentActivity() {
                 putString("shareText", t.shareText)
                 putParcelable("shareImage", t.shareImage)
                 putBoolean("newChat", t.newChat)
+                putBoolean("storage", t.storage)
             })
         }
     }
@@ -396,6 +397,7 @@ class MainActivity : FragmentActivity() {
             shareText = t.getString("shareText"),
             shareImage = androidx.core.os.BundleCompat.getParcelable(t, "shareImage", Uri::class.java),
             newChat = t.getBoolean("newChat"),
+            storage = t.getBoolean("storage"),
         )
     }
 
