@@ -837,20 +837,54 @@ async function compressTranscript(file, ctx) {
   return { ok: true, path: gz, freedBytes: Math.max(0, (st.blocks || 0) * 512 - ((gst && gst.blocks) || 0) * 512) };
 }
 
-/** `<file>.jsonl.gz` → `<file>.jsonl`, byte-identical, its age kept; the .gz removed. */
-async function restore(gzPath, ctx) {
+/** What restore and restoreSync check first: → `{c, real, st, target}` or `{error}`. */
+function restoreCheck(gzPath, ctx) {
   const c = prepare(ctx);
   const real = safeReal(c.fs, String(gzPath || ''));
-  if (!real) return { ok: false, error: 'no such file' };
+  if (!real) return { error: 'no such file' };
   const st = lstatOr(c, real);
-  if (!st || !st.isFile() || !real.endsWith('.jsonl.gz')) return { ok: false, error: 'only a compressed transcript (.jsonl.gz) can be restored' };
+  if (!st || !st.isFile() || !real.endsWith('.jsonl.gz')) return { error: 'only a compressed transcript (.jsonl.gz) can be restored' };
   const bad = transcriptPathProblem(real, c) || isProtected(real, c, { holds: false, live: false });
-  if (bad) return { ok: false, error: `refused: ${bad}` };
+  if (bad) return { error: `refused: ${bad}` };
   const target = real.slice(0, -3);
-  if (lstatOr(c, target)) return { ok: false, error: `${P.basename(target)} already exists` };
+  if (lstatOr(c, target)) return { error: `${P.basename(target)} already exists` };
+  return { c, real, st, target };
+}
+
+/** `<file>.jsonl.gz` → `<file>.jsonl`, byte-identical, its age kept; the .gz removed. */
+async function restore(gzPath, ctx) {
+  const k = restoreCheck(gzPath, ctx);
+  if (k.error) return { ok: false, error: k.error };
+  const { c, real, st, target } = k;
   try {
     await streamTo(c, real, target, zlib.createGunzip(), st);
   } catch (e) { return { ok: false, error: `could not restore it: ${oneLine(e && e.message)}` }; }
+  c.fs.unlinkSync(real);
+  return { ok: true, path: target };
+}
+
+/**
+ * [restore], synchronously, for a caller that cannot await (appd's chat run
+ * start). The whole file is inflated in memory, so only a transcript up to
+ * [maxBytes] compressed is restored this way.
+ */
+function restoreSync(gzPath, ctx, { maxBytes = 64 * MiB } = {}) {
+  const k = restoreCheck(gzPath, ctx);
+  if (k.error) return { ok: false, error: k.error };
+  const { c, real, st, target } = k;
+  if (st.size > maxBytes) return { ok: false, error: 'it is too large to restore here; run huginn-cleanup restore' };
+  const tmp = tmpName(target);
+  try {
+    c.fs.writeFileSync(tmp, zlib.gunzipSync(c.fs.readFileSync(real)), { mode: 0o600, flag: 'wx' });
+    try { c.fs.chownSync(tmp, st.uid, st.gid); } catch { /* not root */ }
+    c.fs.chmodSync(tmp, st.mode & 0o777);
+    c.fs.utimesSync(tmp, st.atime, st.mtime);
+    c.fs.linkSync(tmp, target);
+  } catch (e) {
+    return { ok: false, error: `could not restore it: ${oneLine(e && e.message)}` };
+  } finally {
+    try { c.fs.unlinkSync(tmp); } catch { /* gone */ }
+  }
   c.fs.unlinkSync(real);
   return { ok: true, path: target };
 }
@@ -1346,7 +1380,7 @@ function gatherLive({ stateDir = '/run/huginn-claude-state', procDir = '/proc', 
 }
 
 module.exports = {
-  scan, run, applySafeRules, deleteItems, transcripts, compressTranscript, restore,
+  scan, run, applySafeRules, deleteItems, transcripts, compressTranscript, restore, restoreSync,
   isProtected, writeReport, readReport, gatherLive, prepare, itemId, parseSize,
   RULES, DEFAULTS, KINDS, RULE_LABELS, BY_AGE_DAYS, human,
 };

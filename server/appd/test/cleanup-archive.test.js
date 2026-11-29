@@ -188,3 +188,19 @@ test('CLI: an archive item is refused by `delete` (appd owns the archive)', (t) 
   assert.equal(JSON.parse(del.out).results[0].ok, false);
   assert.ok(fs.existsSync(d1));
 });
+
+test('restoreSync puts a compressed transcript back byte for byte, with the same refusals as restore', async (t) => {
+  const w = world('rsync'); t.after(w.cleanup);
+  const f = path.join(w.home, '.claude', 'projects', '-p', `${A1}.jsonl`);
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(`${f}.gz`, zlib.gzipSync('{"b":2}\n'));
+  const r = cleanup.restoreSync(`${f}.gz`, w.ctx());
+  assert.equal(r.ok, true, r.error);
+  assert.equal(fs.readFileSync(f, 'utf8'), '{"b":2}\n');
+  assert.ok(!fs.existsSync(`${f}.gz`));
+  fs.writeFileSync(`${f}.gz`, zlib.gzipSync('other\n'));
+  assert.match(cleanup.restoreSync(`${f}.gz`, w.ctx()).error, /already exists/);
+  const outside = path.join(w.home, 'x.jsonl.gz');
+  fs.writeFileSync(outside, zlib.gzipSync('x\n'));
+  assert.equal(cleanup.restoreSync(outside, w.ctx()).ok, false);
+});

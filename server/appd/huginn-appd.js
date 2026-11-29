@@ -60,6 +60,8 @@ const clientsLib = require('./lib/clients');
 const roundsLib = require('./lib/rounds');
 const scratchpadsLib = require('./lib/scratchpads');
 const archiveLib = require('./lib/archive');
+const cleanupLib = require('./lib/cleanup');
+const cleanupNoticeLib = require('./lib/cleanupnotice');
 const devicesLib = require('./lib/devices');
 const appsLib = require('./lib/apps');           // next to devices on purpose: it is the registry devices is NOT (lib/apps.js)
 const { taskDirFor, parsePs, scanTasks, extractBgIds } = require('./lib/tasks');
@@ -1592,6 +1594,9 @@ function restoreArchivedTranscript(id, cwd) {
   if (!fs.existsSync(copy)) return { restored: false, reason: 'no transcript was kept for this archive' };
   const existing = findTranscriptFile(id);
   if (existing) return { restored: false, reason: 'Claude Code still has its own copy' };
+  // Compressed by the storage cleanup: the .gz is the full conversation, and a
+  // copy written beside it would make restoring it impossible (never clobbers).
+  if (findCompressedTranscript(id)) return { restored: false, reason: 'a compressed copy is there; restore that instead' };
   // ⚠ UNDER CLAUDE_DIR, NOT os.homedir(). See archiveLib.transcriptTarget: this
   // wrote into the owner's real ~/.claude/projects/ even with
   // HUGINN_APPD_CLAUDE_DIR set, so any archive test contaminated the live
@@ -1655,6 +1660,282 @@ function enforceArchiveCap() {
       + `(${rec.tmuxName || rec.id}${rec.title ? `: ${rec.title}` : ''})`);
   }
   return drop.length;
+}
+
+// ---- server storage cleanup (lib/cleanup.js, the huginn-cleanup CLI) --------
+//
+// The report, the routes, the notice. ⚠ THE LIB IS SYNCHRONOUS INSIDE: a scan
+// is a walk of the home with lstat that takes MINUTES on a slow disk, so every
+// scan, and every delete or transcripts job that could be slow, runs the CLI as
+// a CHILD PROCESS, never on this event loop. One job at a time (cleanupJob). The
+// only thing done in-process is an ARCHIVE item's delete, because it must go
+// through this daemon's own removeArchive (the archive index, archivedIds) and is
+// one capped folder.
+
+const CLEANUP_DIR = path.join(DATA_DIR, 'cleanup');
+/** The CLI: HUGINN_APPD_CLEANUP_BIN (tests), the in-tree one beside a checkout, or the installed one. */
+const CLEANUP_BIN = process.env.HUGINN_APPD_CLEANUP_BIN
+  || [path.join(__dirname, '..', 'bin', 'huginn-cleanup'), '/usr/local/bin/huginn-cleanup'].find((f) => fs.existsSync(f))
+  || '/usr/local/bin/huginn-cleanup';
+/** A background scan's budget: measured, a real host's read-only scan needs minutes. */
+const CLEANUP_SCAN_BUDGET_S = 1200;
+/** The running job, or null: {kind: 'scan'|'delete'|'transcripts', startedAt}. */
+let cleanupJob = null;
+/** The last background scan's failure, in one sentence, or null. */
+let cleanupScanError = null;
+let cleanupNoticeMtime = null;
+
+function readCleanupJson(name) {
+  try { return JSON.parse(fs.readFileSync(path.join(CLEANUP_DIR, name), 'utf8')); } catch { return null; }
+}
+
+/** tmp+rename at 0600 in a 0700 dir, like every other store here. */
+function writeCleanupJson(name, obj) {
+  fs.mkdirSync(CLEANUP_DIR, { recursive: true, mode: 0o700 });
+  const f = path.join(CLEANUP_DIR, name);
+  fs.writeFileSync(`${f}.tmp`, JSON.stringify(obj, null, 2), { mode: 0o600 });
+  fs.renameSync(`${f}.tmp`, f);
+}
+
+/**
+ * The settings block of GET /v1/cleanup. HUGINN_CLEANUP=off in the daemon's
+ * environment wins over the person's toggle (the host owner's word), and is said
+ * as autoDisabledByEnv so a client can grey the switch instead of flipping it.
+ */
+function cleanupSettingsView() {
+  const raw = readCleanupJson('settings.json') || {};
+  const D = cleanupLib.DEFAULTS;
+  const num = (v, d) => (Number.isFinite(v) && v >= 0 ? v : d);
+  const envOff = String(process.env.HUGINN_CLEANUP || '').toLowerCase() === 'off';
+  return {
+    autoEnabled: !envOff && raw.autoEnabled !== false,
+    autoDisabledByEnv: envOff,
+    compressTranscripts: raw.compressTranscripts === true,
+    notifyPercent: num(raw.notifyPercent, D.notifyPercent),
+    notifyReclaimableBytes: num(raw.notifyReclaimableBytes, D.notifyReclaimableBytes),
+  };
+}
+
+/** The lib's ctx for what runs in-process (archive deletes, a .gz restore). */
+function cleanupCtx(extra = {}) {
+  return {
+    home: os.homedir(),
+    claudeDir: CLAUDE_DIR,
+    dataDir: DATA_DIR,
+    env: { HUGINN_CLEANUP: process.env.HUGINN_CLEANUP || '', PATH: process.env.PATH || '' },
+    ...extra,
+  };
+}
+
+/**
+ * The live sessions as THIS daemon knows them — every tmux session's claude id
+ * (state file, else the registry the revive stamps), its cwd and transcript.
+ * Null when tmux will not say: then nothing is deleted, because "cannot tell"
+ * must never read as "nothing is live". The CLI adds the state dir and /proc.
+ */
+async function cleanupLiveFacts() {
+  const liveIds = await liveSessionIds();
+  if (liveIds === null) return null;
+  const reg = loadRegistry();
+  const ids = new Set(); const cwds = new Set(); const trs = new Set();
+  for (const [name, id] of liveIds) {
+    if (id) ids.add(id);
+    const st = readSessionState(name);
+    if (st) {
+      if (st.sessionId) ids.add(st.sessionId);
+      if (st.cwd) cwds.add(st.cwd);
+      if (st.transcript) trs.add(st.transcript);
+    }
+    const e = reg[name];
+    if (e && e.cwd) cwds.add(e.cwd);
+    if (e && e.claudeSessionId) ids.add(e.claudeSessionId);
+  }
+  return { sessionIds: [...ids], cwds: [...cwds], transcripts: [...trs] };
+}
+
+/**
+ * Runs `huginn-cleanup <args> --json` as a child, with this daemon's own facts
+ * in its environment (never the unit's: HUGINN_CLEANUP_NO_UNIT). → {code, out,
+ * json, err}. Output is never logged: it holds paths, which is fine, but the
+ * caller decides what is said.
+ */
+function cleanupCli(args, { live = null, timeoutMs = 10 * 60_000 } = {}) {
+  let liveFile = '';
+  if (live) {
+    try { writeCleanupJson('live.json', live); liveFile = path.join(CLEANUP_DIR, 'live.json'); } catch (e) { log(`cleanup: could not write the live list: ${e.message}`); }
+  }
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [CLEANUP_BIN, ...args, '--json'], {
+      env: {
+        ...process.env,
+        HUGINN_CLEANUP_NO_UNIT: '1',
+        HUGINN_CLEANUP_HOME: process.env.HUGINN_CLEANUP_HOME || os.homedir(),
+        HUGINN_APPD_DATA: DATA_DIR,
+        HUGINN_APPD_STATE_DIR: STATE_DIR,
+        HUGINN_APPD_CLAUDE_DIR: CLAUDE_DIR,
+        HUGINN_CLEANUP_LIVE_FILE: liveFile,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = ''; let err = '';
+    child.stdout.on('data', (b) => { if (out.length < 64 * 1024 * 1024) out += b; });
+    child.stderr.on('data', (b) => { if (err.length < 64 * 1024) err += b; });
+    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { } }, timeoutMs);
+    child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out: '', json: null, err: e.message }); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      let json = null;
+      try { json = JSON.parse(out); } catch { }
+      resolve({ code, out, json, err: String(err).trim().split('\n')[0] || '' });
+    });
+  });
+}
+
+/** Starts the background scan; → {startedAt} or {busy: cleanupJob}. */
+function startCleanupScan() {
+  if (cleanupJob) return { busy: cleanupJob };
+  const startedAt = Date.now();
+  cleanupJob = { kind: 'scan', startedAt };
+  (async () => {
+    try {
+      const live = await cleanupLiveFacts();
+      const r = await cleanupCli(['scan', '--budget', String(CLEANUP_SCAN_BUDGET_S)],
+        { live, timeoutMs: (CLEANUP_SCAN_BUDGET_S + 300) * 1000 });
+      if (r.code !== 0 || !r.json) {
+        cleanupScanError = `The scan failed: ${r.err || `huginn-cleanup exited ${r.code}`}`;
+        log(`cleanup: ${cleanupScanError}`);
+      } else {
+        cleanupScanError = null;
+        log(`cleanup: scan done in ${Math.round((Date.now() - startedAt) / 1000)}s: ${r.json.items.length} item(s), `
+          + `${cleanupLib.human(r.json.reclaimableBytes)} can be freed, disk ${r.json.disk && r.json.disk.percent}%`);
+      }
+    } catch (e) {
+      cleanupScanError = `The scan failed: ${e.message}`;
+      log(`cleanup: ${cleanupScanError}`);
+    } finally {
+      cleanupJob = null;
+    }
+    cleanupNoticeTick().catch((e) => log(`cleanup: notice failed: ${e.message}`));
+  })();
+  return { startedAt };
+}
+
+/** The 409 for a route that needs the cleanup to itself. */
+function cleanupBusyError() {
+  return cleanupJob && cleanupJob.kind === 'scan' ? 'scan_running' : 'cleanup_running';
+}
+
+/**
+ * Deletes report items by id: archive items in-process through removeArchive,
+ * the rest through the CLI. → {results (in the order asked), report}. Each
+ * outcome is logged as kind, path and bytes — never anything a file holds.
+ */
+async function cleanupDelete(ids, live) {
+  const report = cleanupLib.readReport(cleanupCtx());
+  const byId = new Map(((report && report.items) || []).map((i) => [i.id, i]));
+  const archiveIds = ids.filter((id) => byId.has(id) && byId.get(id).kind === 'archive');
+  const otherIds = ids.filter((id) => !archiveIds.includes(id));
+  const got = new Map();
+  if (otherIds.length) {
+    const r = await cleanupCli(['delete', ...otherIds], { live, timeoutMs: 40 * 60_000 });
+    const results = r.json && Array.isArray(r.json.results) ? r.json.results : null;
+    for (const id of otherIds) {
+      const hit = results && results.find((x) => x.id === id);
+      got.set(id, hit || { id, ok: false, freedBytes: 0, error: `the cleanup could not run: ${r.err || `exit ${r.code}`}` });
+    }
+  }
+  if (archiveIds.length) {
+    const r = await cleanupLib.deleteItems(archiveIds, cleanupCtx({
+      live,
+      removeArchive: (id) => {
+        const rec = loadArchive(id);
+        const ok = removeArchive(id);
+        if (ok) log(`archive: ${id} deleted by the storage cleanup${rec && rec.title ? ` (${rec.title})` : ''}`);
+        return ok;
+      },
+    }));
+    for (const x of r.results) got.set(x.id, x);
+  }
+  const results = ids.map((id) => got.get(id) || { id, ok: false, freedBytes: 0, error: 'it is not in the current report; scan again' });
+  for (const x of results) {
+    const it = byId.get(x.id);
+    const what = it ? `${it.kind} ${it.path}` : x.id;
+    log(x.ok ? `cleanup: deleted ${what} (${cleanupLib.human(x.freedBytes)})` : `cleanup: did not delete ${what}: ${x.error}`);
+  }
+  return { results, report: cleanupLib.readReport(cleanupCtx()) };
+}
+
+/**
+ * The storage push. Polled on the 10-minute tick and after every scan: a new
+ * report.json (its mtime) is judged once (lib/cleanupnotice), and a push that
+ * reached a device starts the 24 h quiet window. Both stamps are on disk, so a
+ * restart does not send it again.
+ */
+async function cleanupNoticeTick() {
+  let st;
+  try { st = fs.statSync(path.join(CLEANUP_DIR, 'report.json')); } catch { return null; }
+  if (st.mtimeMs === cleanupNoticeMtime) return null;
+  cleanupNoticeMtime = st.mtimeMs;
+  const report = readCleanupJson('report.json');
+  if (!report || report.v !== 1 || !Array.isArray(report.items)) return null;
+  const state = readCleanupJson('notice.json') || {};
+  const now = Date.now();
+  const d = cleanupNoticeLib.decide({ report, settings: cleanupSettingsView(), state, now });
+  if (!d.judge) return null;
+  state.lastScannedAt = report.scannedAt;
+  writeCleanupJson('notice.json', state);
+  if (!d.push) return null;
+  const r = await deliverPush({ kind: 'storage', title: 'Huginn server storage', text: d.text });
+  if (r && r.sent > 0) {
+    state.lastAt = now;
+    writeCleanupJson('notice.json', state);
+  }
+  log(`cleanup: storage notice ${r && r.sent > 0 ? 'sent' : 'reached no device'}: ${d.text}`);
+  return r;
+}
+
+/** The compressed transcript of [sessionId] (<id>.jsonl.gz), where findTranscriptFile would look. */
+function findCompressedTranscript(sessionId) {
+  if (!/^[0-9a-f-]{36}$/.test(String(sessionId || ''))) return null;
+  const root = archiveLib.projectsRoot(CLAUDE_DIR);
+  const first = path.join(root, WORKDIR.replace(/\//g, '-'), `${sessionId}.jsonl.gz`);
+  if (fs.existsSync(first)) return first;
+  let dirs = [];
+  try { dirs = fs.readdirSync(root); } catch { return null; }
+  for (const d of dirs) {
+    const c = path.join(root, d, `${sessionId}.jsonl.gz`);
+    if (fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
+/**
+ * The transcript of [sessionId], gunzipped back first when the storage cleanup
+ * compressed it — every path that hands a conversation to `claude --resume`
+ * calls this, because a resume with only the .gz on disk silently opens a BLANK
+ * conversation. → {path, restored} or null.
+ */
+async function ensureTranscriptFile(sessionId) {
+  const have = findTranscriptFile(sessionId);
+  if (have) return { path: have, restored: false };
+  const gz = findCompressedTranscript(sessionId);
+  if (!gz) return null;
+  const r = await cleanupLib.restore(gz, cleanupCtx());
+  if (!r.ok) { log(`cleanup: could not restore the compressed transcript of ${sessionId}: ${r.error}`); return null; }
+  log(`cleanup: restored the compressed transcript of ${sessionId} before resuming it`);
+  return { path: r.path, restored: true };
+}
+
+/** ensureTranscriptFile for a caller that cannot await (a chat run's start). */
+function ensureTranscriptFileSync(sessionId) {
+  const have = findTranscriptFile(sessionId);
+  if (have) return have;
+  const gz = findCompressedTranscript(sessionId);
+  if (!gz) return null;
+  const r = cleanupLib.restoreSync(gz, cleanupCtx());
+  if (!r.ok) { log(`cleanup: could not restore the compressed transcript of ${sessionId}: ${r.error}`); return null; }
+  log(`cleanup: restored the compressed transcript of ${sessionId} before resuming it`);
+  return r.path;
 }
 
 // ---- durable session registry (survives a reboot) -------------------------
@@ -5221,6 +5502,9 @@ async function restoreSessionsAfterReboot() {
   let restored = 0, fresh = 0;
   for (const entry of plan) {
     const cwd = entry.cwd || WORKDIR;
+    // A transcript the storage cleanup compressed while the box was down goes
+    // back first: resuming with only the .gz opens a blank conversation.
+    if (entry.claudeSessionId) await ensureTranscriptFile(entry.claudeSessionId);
     const hasTranscript = !!(entry.claudeSessionId && findTranscriptFile(entry.claudeSessionId));
     const { canResume, command } = projectRestoreCommand(membership.get(entry.name), entry, hasTranscript)
       || sessreg.resumeCommand(entry, hasTranscript);
@@ -6024,7 +6308,8 @@ async function cycleSession(name, rec) {
   const st = readSessionState(name);
   const id = st && st.sessionId;
   if (!id || !sessreg.UUID_RE.test(id)) return fail('no Claude session id to resume');
-  const transcript = st.transcript && fs.existsSync(st.transcript) ? st.transcript : findTranscriptFile(id);
+  const transcript = st.transcript && fs.existsSync(st.transcript) ? st.transcript
+    : ((await ensureTranscriptFile(id)) || {}).path;
   if (!transcript) return fail('no transcript on disk to resume');
   const claude = claudeProcessOf(seen.panePid);
   if (!claude) return fail('no claude process under the pane');
@@ -6324,7 +6609,12 @@ async function softEndTick() {
 setInterval(() => { softEndTick().catch(() => { }); }, 10_000).unref();
 // Expired start_session requests (an hour old) name nothing on any card already
 // (lib/sessionreq.liveRequests); this removes their files.
-setInterval(() => { try { sessionreq.sweepExpired(STATE_DIR); } catch { /* best effort */ } }, 10 * 60_000).unref();
+setInterval(() => {
+  try { sessionreq.sweepExpired(STATE_DIR); } catch { /* best effort */ }
+  // The storage notice rides this slow tick: the timer writes the report at
+  // 04:30, and ten minutes late is on time for "the disk is filling".
+  cleanupNoticeTick().catch((e) => log(`cleanup: notice failed: ${e.message}`));
+}, 10 * 60_000).unref();
 
 /**
  * Releases EVERY window left at a manual size, across all sessions. Runs at
@@ -7348,7 +7638,12 @@ function startRun(meta, userText) {
   // string and layers it over the account's settings.json, so a chat set to
   // false stays slow on a host whose default is fast. Null: the host decides.
   if (typeof meta.fast === 'boolean') args.push('--settings', JSON.stringify({ fastMode: meta.fast }));
-  if (meta.claudeSessionId) args.push('--resume', meta.claudeSessionId);
+  if (meta.claudeSessionId) {
+    // Compressed by the storage cleanup since the last turn: back first, or the
+    // resume opens a blank conversation.
+    ensureTranscriptFileSync(meta.claudeSessionId);
+    args.push('--resume', meta.claudeSessionId);
+  }
   const persona = personaFile();
   if (persona) args.push('--append-system-prompt-file', persona);
   args.push('--mcp-config', huginnMcpConfig(chatId));
@@ -18422,6 +18717,88 @@ async function handleRequest(req, res) {
       return sendJson(res, 202, { ok: true, id: r.rec.id, archived: true, pending: false, mode: 'now', archive: r.rec });
     }
 
+    // ---- server storage cleanup (see the cleanup section near the archive store)
+    if (p === '/v1/cleanup' && req.method === 'GET') {
+      const report = cleanupLib.readReport(cleanupCtx());
+      const extra = {
+        settings: cleanupSettingsView(),
+        scanning: !!(cleanupJob && cleanupJob.kind === 'scan'),
+        scanStartedAt: cleanupJob && cleanupJob.kind === 'scan' ? cleanupJob.startedAt : null,
+        scanError: cleanupScanError,
+      };
+      if (!report) return sendJson(res, 404, { error: 'no_report', ...extra });
+      return sendJson(res, 200, { ...report, ...extra });
+    }
+    if (p === '/v1/cleanup/scan' && req.method === 'POST') {
+      const r = startCleanupScan();
+      if (r.busy) return sendErr(res, 409, cleanupBusyError());
+      return sendJson(res, 202, { scanning: true, startedAt: r.startedAt });
+    }
+    if (p === '/v1/cleanup/delete' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const ids = body && body.ids;
+      if (!Array.isArray(ids) || !ids.length || ids.length > 500 || !ids.every((x) => typeof x === 'string' && /^[0-9a-f]{12}$/.test(x))) {
+        return sendErr(res, 400, 'ids must be a list of item ids (12 hex characters each) from the report');
+      }
+      if (cleanupJob) return sendErr(res, 409, cleanupBusyError());
+      cleanupJob = { kind: 'delete', startedAt: Date.now() };
+      try {
+        const live = await cleanupLiveFacts();
+        if (live === null) return sendErr(res, 503, 'tmux is not answering, so which sessions are live cannot be told; nothing was deleted');
+        const out = await cleanupDelete([...new Set(ids)], live);
+        return sendJson(res, 200, out);
+      } finally {
+        cleanupJob = null;
+      }
+    }
+    if (p === '/v1/cleanup/transcripts' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const days = body && body.olderThanDays;
+      if (!cleanupLib.BY_AGE_DAYS.includes(days)) return sendErr(res, 400, `olderThanDays must be one of ${cleanupLib.BY_AGE_DAYS.join(', ')}`);
+      if (body.action !== 'delete' && body.action !== 'compress') return sendErr(res, 400, 'action must be delete or compress');
+      if (cleanupJob) return sendErr(res, 409, cleanupBusyError());
+      cleanupJob = { kind: 'transcripts', startedAt: Date.now() };
+      let r;
+      try {
+        const live = await cleanupLiveFacts();
+        if (live === null) return sendErr(res, 503, 'tmux is not answering, so which sessions are live cannot be told; nothing was changed');
+        r = await cleanupCli(['transcripts', '--older-than', String(days), `--${body.action}`], { live, timeoutMs: 2 * 60 * 60_000 });
+      } finally {
+        cleanupJob = null;
+      }
+      if (!r.json) return sendErr(res, 500, `the cleanup could not run: ${r.err || `exit ${r.code}`}`);
+      log(`cleanup: transcripts older than ${days} days, ${body.action}: ${r.json.count} session(s), `
+        + `${cleanupLib.human(r.json.freedBytes)} freed, ${r.json.skippedLive} live left alone`);
+      // The stored report's transcript totals are stale now: a fresh scan starts,
+      // and the client polls GET /v1/cleanup as it does after "Scan now".
+      startCleanupScan();
+      return sendJson(res, 200, {
+        ok: !!r.json.ok,
+        count: r.json.count,
+        freedBytes: r.json.freedBytes,
+        skippedLive: r.json.skippedLive,
+        errors: Array.isArray(r.json.errors) ? r.json.errors : [],
+        report: cleanupLib.readReport(cleanupCtx()),
+        scanning: !!(cleanupJob && cleanupJob.kind === 'scan'),
+      });
+    }
+    if (p === '/v1/cleanup/settings' && req.method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const keys = body && typeof body === 'object' ? Object.keys(body) : [];
+      const known = ['autoEnabled', 'compressTranscripts'];
+      if (!keys.length || keys.some((k) => !known.includes(k)) || keys.some((k) => typeof body[k] !== 'boolean')) {
+        return sendErr(res, 400, 'only autoEnabled and compressTranscripts can be changed here, each true or false');
+      }
+      if (body.autoEnabled === true && cleanupSettingsView().autoDisabledByEnv) {
+        return sendErr(res, 409, 'HUGINN_CLEANUP=off is set in huginn-appd\'s environment on this server, so automatic cleaning stays off; remove it there to turn it on');
+      }
+      const raw = readCleanupJson('settings.json') || {};
+      for (const k of keys) raw[k] = body[k];
+      writeCleanupJson('settings.json', raw);
+      log(`cleanup: settings changed (${keys.map((k) => `${k}=${body[k]}`).join(', ')})`);
+      return sendJson(res, 200, { ok: true, settings: cleanupSettingsView() });
+    }
+
     // The list, and the FEATURE PROBE both clients use. A daemon without archive
     // answers 404 here and the clients hide the whole section rather than showing
     // a door that leads to an error — the scratchpads/refreshRounds precedent.
@@ -18516,6 +18893,10 @@ async function handleRequest(req, res) {
       // revive that ran after the 21-day sweep would come up looking exactly like
       // a success and remember nothing. Restoring before the launch is the only
       // ordering where that cannot happen.
+      // A transcript the storage cleanup compressed is the FULL conversation and
+      // goes back first; the archive copy (maybe a capped tail) then sees Claude
+      // Code's own file and stays out of it.
+      const unpacked = await ensureTranscriptFile(id);
       const restored = restoreArchivedTranscript(id, cwd);
       const hasTranscript = !!findTranscriptFile(id);
       const { canResume, command } = sessreg.resumeCommand({ claudeSessionId: id }, hasTranscript);
@@ -18566,6 +18947,8 @@ async function handleRequest(req, res) {
         // blank session is the failure this whole feature exists to prevent.
         resumed: canResume,
         restoredTranscript: !!restored.restored,
+        // The conversation was gunzipped back from the storage cleanup's .gz.
+        restoredCompressed: !!(unpacked && unpacked.restored),
         archive: saved,
       });
     }

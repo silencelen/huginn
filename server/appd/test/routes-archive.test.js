@@ -651,6 +651,44 @@ test('a revive NEVER overwrites the transcript Claude Code already has', async (
   assert.equal(newer, fs.readFileSync(claudeCopy, 'utf8'), 'the newer conversation survived intact');
 });
 
+test('a revive of a conversation the storage cleanup COMPRESSED gunzips it first and resumes the full one', async () => {
+  // Only <id>.jsonl.gz on disk: the archive's copy may be a truncated tail, so
+  // the compressed original is restored, byte for byte, before the launch, and
+  // the archive copy is not written beside it.
+  const zlib = require('node:zlib');
+  const { name, id, transcript } = mkArchivable('gz');
+  await api(`/v1/sessions/${name}/archive`, { method: 'POST', body: JSON.stringify({ mode: 'now' }) });
+  const slug = tmp.replace(/\//g, '-');
+  const claudeCopy = path.join(claudeDir, 'projects', slug, `${id}.jsonl`);
+  fs.mkdirSync(path.dirname(claudeCopy), { recursive: true });
+  const full = fs.readFileSync(transcript, 'utf8')
+    + JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'ONLY IN THE COMPRESSED ONE' }] } }) + '\n';
+  fs.writeFileSync(`${claudeCopy}.gz`, zlib.gzipSync(full));
+
+  const r = await api(`/v1/archive/${id}/revive`, { method: 'POST' });
+  assert.equal(201, r.status, JSON.stringify(r.body));
+  madeSessions.add(r.body.name);
+  assert.equal(true, r.body.resumed);
+  assert.equal(true, r.body.restoredCompressed);
+  assert.equal(false, r.body.restoredTranscript, 'the archive copy was not used');
+  assert.equal(full, fs.readFileSync(claudeCopy, 'utf8'));
+  assert.equal(false, fs.existsSync(`${claudeCopy}.gz`));
+  const cmd = sh('tmux', ['display-message', '-p', '-t', `=${r.body.name}:`, '#{pane_start_command}']);
+  assert.match(cmd, new RegExp(`--resume\\W+${id}`));
+});
+
+test('the archive list does not break on a compressed transcript', async () => {
+  const { name, id } = mkArchivable('gzlist');
+  await api(`/v1/sessions/${name}/archive`, { method: 'POST', body: JSON.stringify({ mode: 'now' }) });
+  const slug = tmp.replace(/\//g, '-');
+  const gz = path.join(claudeDir, 'projects', slug, `${id}.jsonl.gz`);
+  fs.mkdirSync(path.dirname(gz), { recursive: true });
+  fs.writeFileSync(gz, require('node:zlib').gzipSync('{}\n'));
+  const row = (await archives()).find((a) => a.id === id);
+  assert.ok(row);
+  assert.equal(true, row.transcriptPresent);
+});
+
 test('reviving a conversation that is already running is refused, not doubled', async () => {
   // Two Claudes appending to one jsonl is how a conversation becomes unreadable
   // to both of them.
