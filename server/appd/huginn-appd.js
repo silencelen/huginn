@@ -37,6 +37,7 @@ const { readTranscript, liveActivity, unwrapPasted, lastWorkAt, transcriptHead }
 const tlsLib = require('./lib/tls');
 const pairLib = require('./lib/paircodes');
 const usageLedgerLib = require('./lib/usageledger');
+const hostGuard = require('./lib/hostguard');
 const { normalizePlan } = require('./lib/plan');
 // The brand state table (server/lib/state-table.json, generated into lib/): every
 // Telegram message leads with one of its glyphs, never an emoji (BRAND.md s. 8).
@@ -2726,6 +2727,10 @@ async function ensureTmuxServer() {
 
   const r = await run('systemd-run', [
     `--unit=${TMUX_UNIT}`, '--collect', '--quiet', '--service-type=forking',
+    // ⚠⚠ OOMPolicy=continue + a MemoryMax under the host's RAM. The default
+    // (stop) turned ONE kernel OOM kill into the end of every session on
+    // 2026-11-29 (lib/hostguard; HUGINN_TMUX_MEMORY_MAX sets the cap).
+    ...hostGuard.tmuxUnitProperties(),
     `--setenv=HOME=${process.env.HOME || '/root'}`,
     `--setenv=PATH=${process.env.PATH || '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'}`,
     // Sessions inherit this. LANG=C (a stock container) would run them without UTF-8.
@@ -10983,10 +10988,18 @@ async function correlateUsage() {
     const weekAgo = new Date(now.getTime() - 6 * 86_400_000);
     // The ledger first, so both sides describe the same moment.
     await sweepUsage('correlation');
+    // ⚠⚠ CLAUDE_DIR, never HOME's: a test daemon's ccusage read the owner's whole
+    // tree, and one host-wide lock, so eight of them never run at once again
+    // (2026-11-29; see lib/hostguard).
+    const inv = hostGuard.ccusageInvocation({ claudeDir: CLAUDE_DIR, since: ymd(weekAgo), until: ymd(now) });
     const { err, stdout, stderr } = await run(
-      'nice', ['-n', '19', 'ionice', '-c', '3', 'ccusage', 'daily', '--json', '-s', ymd(weekAgo), '-u', ymd(now)],
-      { timeout: USAGE_CCUSAGE_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, HOME: process.env.HOME || '/root' } },
+      inv.cmd, inv.args,
+      { timeout: USAGE_CCUSAGE_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, env: inv.env },
     );
+    if (err && err.code === hostGuard.CCUSAGE_BUSY_EXIT) {
+      log('usage: weekly ccusage correlation skipped: another ccusage run on this host holds the lock; the next tick tries again');
+      return;
+    }
     if (err) throw new Error((stderr || err.message || 'ccusage failed').trim().slice(0, 200));
     const parsed = JSON.parse(stdout);
     const rec = usageLedgerLib.correlate(usageLedger(), parsed, dates, Date.now());
