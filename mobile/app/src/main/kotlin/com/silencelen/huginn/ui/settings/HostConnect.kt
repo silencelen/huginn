@@ -31,7 +31,7 @@ const val HOST_ROUTE_SUMMARY: String =
 
 /** "Pair with QR"'s line, on the Host page and in the first run's CONNECT step. */
 const val HOST_PAIR_SUMMARY: String =
-    "Scan the QR code that `huginn pair-phone` or the desktop's Settings shows, or paste its link. " +
+    "Scan the QR code that huginn pair-phone or the desktop's Settings shows, or paste its link. " +
         "You confirm the server before anything is sent."
 
 /**

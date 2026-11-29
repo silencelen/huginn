@@ -62,8 +62,8 @@ object PhoneSetupRules {
     fun blurb(step: PhoneSetupStep): String = when (step) {
         // ⚠ NO IP LITERAL IN THE EXAMPLE — see SetupScaffoldRules.blurb.
         PhoneSetupStep.CONNECT ->
-            "Add huginn's address, then paste its token. On the huginn host, " +
-                "sudo cat /etc/huginn-appd/token prints it."
+            "The quickest way is the QR code below. By hand: add huginn's address, then paste its " +
+                "token; on the huginn host, sudo cat /etc/huginn-appd/token prints it."
         PhoneSetupStep.CLAUDE ->
             "What huginn reports about Claude Code on the server. Anything wrong here is fixed on the " +
                 "server, not on this phone."
