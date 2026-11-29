@@ -4,12 +4,18 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { pushPending, takePending, clearPending, queuedEvents, MAX_PENDING } = require('../lib/chatqueue');
+const {
+  pushPending, takePending, clearPending, drainPending, queuedEvents, removePending, editPending, pendingIds, MAX_PENDING, MAX_TEXT,
+} = require('../lib/chatqueue');
 
 test('messages queue in order and report their position', () => {
   const meta = {};
-  assert.deepStrictEqual(pushPending(meta, 'first', 100), { ok: true, position: 1 });
-  assert.deepStrictEqual(pushPending(meta, 'second', 101), { ok: true, position: 2 });
+  const a = pushPending(meta, 'first', 100);
+  const b = pushPending(meta, 'second', 101);
+  assert.deepStrictEqual([a.ok, a.position, b.ok, b.position], [true, 1, true, 2]);
+  assert.match(a.id, /^[0-9a-f]{12}$/, 'every queued message has an id of its own');
+  assert.notStrictEqual(a.id, b.id);
+  assert.deepStrictEqual(meta.pending.map((p) => p.id), [a.id, b.id]);
   assert.deepStrictEqual(meta.pending.map((p) => p.text), ['first', 'second']);
   assert.strictEqual(meta.updatedAt, 101);
 });
@@ -76,4 +82,63 @@ test('text is trimmed but not otherwise altered', () => {
   const meta = {};
   pushPending(meta, '  spaced out  ', 1);
   assert.strictEqual(meta.pending[0].text, 'spaced out');
+});
+
+// ---- delete / edit a queued message by id (A3b) -------------------------------
+
+test('delete and edit by id; the rest keep their order and ids', () => {
+  const meta = {};
+  const a = pushPending(meta, 'first', 1);
+  const b = pushPending(meta, 'second', 2);
+  const c = pushPending(meta, 'third', 3);
+  assert.deepStrictEqual(editPending(meta, b.id, '  second, reworded ', 9), { ok: true, result: 'edited' });
+  assert.deepStrictEqual(removePending(meta, a.id, 10), { ok: true, result: 'deleted' });
+  assert.deepStrictEqual(meta.pending.map((p) => [p.id, p.text]), [[b.id, 'second, reworded'], [c.id, 'third']]);
+  assert.strictEqual(meta.updatedAt, 10);
+});
+
+test('edit with empty text is a delete; too long is a 413-style refusal and changes nothing', () => {
+  const meta = {};
+  const a = pushPending(meta, 'first', 1);
+  const b = pushPending(meta, 'second', 2);
+  const over = editPending(meta, a.id, 'x'.repeat(MAX_TEXT + 1), 3);
+  assert.strictEqual(over.ok, false);
+  assert.strictEqual(over.code, 413);
+  assert.strictEqual(meta.pending[0].text, 'first');
+  assert.deepStrictEqual(editPending(meta, a.id, '   ', 4), { ok: true, result: 'deleted' });
+  assert.deepStrictEqual(meta.pending.map((p) => p.id), [b.id]);
+});
+
+test('a delivered id is already_delivered; a dropped or never-seen id is unknown', () => {
+  const meta = {};
+  const a = pushPending(meta, 'first', 1);
+  assert.strictEqual(takePending(meta), 'first');
+  assert.deepStrictEqual(removePending(meta, a.id, 2), { ok: false, result: 'already_delivered' });
+  assert.deepStrictEqual(editPending(meta, a.id, 'late', 2), { ok: false, result: 'already_delivered' });
+  const b = pushPending(meta, 'dropped on cancel', 3);
+  drainPending(meta);
+  assert.deepStrictEqual(removePending(meta, b.id, 4), { ok: false, result: 'unknown' });
+  assert.deepStrictEqual(removePending(meta, 'ffffffffffff', 4), { ok: false, result: 'unknown' });
+});
+
+test('the delivered-id memory is bounded', () => {
+  const meta = {};
+  for (let i = 0; i < 200; i++) { pushPending(meta, `m${i}`, i); takePending(meta); }
+  assert.ok(meta.pendingDelivered.length <= 50);
+});
+
+test('an item queued before ids existed gets a stable one, and can be deleted by it', () => {
+  const meta = { pending: [{ text: 'old', ts: 5 }, { text: 'old', ts: 5 }, { text: 'newer', ts: 6 }] };
+  const ids = pendingIds(meta);
+  assert.strictEqual(ids.length, 3);
+  assert.strictEqual(new Set(ids).size, 3, 'twins told apart');
+  assert.deepStrictEqual(pendingIds(meta), ids, 'stable across reads');
+  assert.deepStrictEqual(removePending(meta, ids[1], 7), { ok: true, result: 'deleted' });
+  assert.deepStrictEqual(meta.pending.map((p) => p.text), ['old', 'newer']);
+});
+
+test('queued events carry the id a client deletes or edits by', () => {
+  const meta = {};
+  const a = pushPending(meta, 'waiting', 1);
+  assert.strictEqual(queuedEvents(meta, 0)[0].pendingId, a.id);
 });

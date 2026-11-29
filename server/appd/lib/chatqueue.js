@@ -10,14 +10,55 @@
 // Pure functions over the chat's meta object, so the rules live in one place and
 // under test; the route and the run-close handler just call these.
 
+const crypto = require('node:crypto');
+
 const MAX_PENDING = 20;
 const MAX_TEXT = 100_000;
+// How many delivered ids a chat remembers, so a late edit of one is answered
+// `already_delivered` rather than `unknown`.
+const DELIVERED_MAX = 50;
 
 function list(meta) {
   return Array.isArray(meta.pending) ? meta.pending : [];
 }
 
-/** @returns {{ok: true, position: number} | {ok: false, code: number, error: string}} */
+function newId() { return crypto.randomBytes(6).toString('hex'); }
+
+/**
+ * Each pending message's id, in order. Messages queued since ids exist carry
+ * their own; one queued before (or put back by startQueuedRun) gets one derived
+ * from its stamp and text, with twins told apart by how many came before — so
+ * the same list read twice gives the same ids.
+ */
+function pendingIds(meta) {
+  const seen = new Map();
+  return list(meta).map((p) => {
+    if (p && typeof p.id === 'string' && p.id) return p.id;
+    const key = `${p && p.ts}\0${p && p.text}`;
+    const n = seen.get(key) || 0;
+    seen.set(key, n + 1);
+    return crypto.createHash('sha256').update(`${key}\0${n}`).digest('hex').slice(0, 12);
+  });
+}
+
+/** Writes the derived ids down, so removing one item cannot renumber its twins. */
+function pinIds(meta) {
+  const ids = pendingIds(meta);
+  meta.pending = list(meta).map((p, i) => (p.id === ids[i] ? p : { ...p, id: ids[i] }));
+  return ids;
+}
+
+function noteDelivered(meta, ids) {
+  if (!ids.length) return;
+  const had = Array.isArray(meta.pendingDelivered) ? meta.pendingDelivered : [];
+  meta.pendingDelivered = had.concat(ids).slice(-DELIVERED_MAX);
+}
+
+function wasDelivered(meta, id) {
+  return Array.isArray(meta.pendingDelivered) && meta.pendingDelivered.includes(id);
+}
+
+/** @returns {{ok: true, position: number, id: string} | {ok: false, code: number, error: string}} */
 function pushPending(meta, text, now) {
   if (typeof text !== 'string' || !text.trim()) {
     return { ok: false, code: 400, error: 'text required' };
@@ -27,9 +68,10 @@ function pushPending(meta, text, now) {
   if (pending.length >= MAX_PENDING) {
     return { ok: false, code: 429, error: `too many queued messages (${MAX_PENDING})` };
   }
-  meta.pending = pending.concat([{ text: text.trim(), ts: now }]);
+  const id = newId();
+  meta.pending = pending.concat([{ id, text: text.trim(), ts: now }]);
   meta.updatedAt = now;
-  return { ok: true, position: meta.pending.length };
+  return { ok: true, position: meta.pending.length, id };
 }
 
 /**
@@ -40,8 +82,45 @@ function pushPending(meta, text, now) {
 function takePending(meta) {
   const pending = list(meta);
   if (!pending.length) return null;
+  noteDelivered(meta, pendingIds(meta));
   meta.pending = [];
   return pending.map((p) => p.text).join('\n\n');
+}
+
+/**
+ * Deletes one pending message by id. A message already handed to a run is
+ * `already_delivered`; an id this chat never queued, or one dropped on cancel,
+ * is `unknown` — never a guess.
+ *
+ * @returns {{ok: true, result: 'deleted'} | {ok: false, result: 'already_delivered'|'unknown'}}
+ */
+function removePending(meta, id, now) {
+  const ids = pinIds(meta);
+  const at = ids.indexOf(id);
+  if (at === -1) return { ok: false, result: wasDelivered(meta, id) ? 'already_delivered' : 'unknown' };
+  meta.pending = meta.pending.filter((_, i) => i !== at);
+  meta.updatedAt = now;
+  return { ok: true, result: 'deleted' };
+}
+
+/**
+ * Rewords one pending message in place (same id, same place in the queue).
+ * Empty text is a delete; text over MAX_TEXT is refused with a 413 and changes
+ * nothing.
+ *
+ * @returns {{ok: true, result: 'edited'|'deleted'} | {ok: false, result: string}
+ *           | {ok: false, code: 413, error: string}}
+ */
+function editPending(meta, id, text, now) {
+  const t = typeof text === 'string' ? text.trim() : '';
+  if (!t) return removePending(meta, id, now);
+  if (t.length > MAX_TEXT) return { ok: false, code: 413, error: 'text too long' };
+  const ids = pinIds(meta);
+  const at = ids.indexOf(id);
+  if (at === -1) return { ok: false, result: wasDelivered(meta, id) ? 'already_delivered' : 'unknown' };
+  meta.pending = meta.pending.map((p, i) => (i === at ? { ...p, text: t } : p));
+  meta.updatedAt = now;
+  return { ok: true, result: 'edited' };
 }
 
 /** Cancel means stop: a cancelled run must not immediately respawn from the queue. */
@@ -74,6 +153,7 @@ function drainPending(meta) {
  * as ordinary user records and the queue is empty — so they cannot duplicate.
  */
 function queuedEvents(meta, baseSeq = 0) {
+  const ids = pendingIds(meta);
   return list(meta).map((p, i) => ({
     seq: baseSeq + i + 1,
     kind: 'user',
@@ -81,7 +161,13 @@ function queuedEvents(meta, baseSeq = 0) {
     sidechain: false,
     text: p.text,
     queued: true,
+    // What a client deletes or edits it by (POST /v1/chats/<id>/pending/<pendingId>/…).
+    pendingId: ids[i],
   }));
 }
 
-module.exports = { pushPending, takePending, clearPending, drainPending, queuedEvents, MAX_PENDING, MAX_TEXT };
+module.exports = {
+  pushPending, takePending, clearPending, drainPending, queuedEvents,
+  removePending, editPending, pendingIds,
+  MAX_PENDING, MAX_TEXT, DELIVERED_MAX,
+};

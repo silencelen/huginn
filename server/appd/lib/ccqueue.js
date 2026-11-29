@@ -194,6 +194,14 @@ function scanQueueOps(fsImpl, file, from, to, { aligned = true } = {}) {
   return { records, scannedTo, broken };
 }
 
+/** How many departed ids a name remembers (the oldest go first). */
+const DEPARTED_MAX = 200;
+function noteDeparted(map, id, kind) {
+  map.delete(id);
+  map.set(id, kind);
+  while (map.size > DEPARTED_MAX) map.delete(map.keys().next().value);
+}
+
 /**
  * Per tmux name, the queue replayed from its transcript, kept up to date by
  * reading forward. Reset when the transcript or the session id behind the name
@@ -211,6 +219,27 @@ class QueueTracker {
   forget(name) { this.byName.delete(name); }
 
   /**
+   * The queue as last replayed for `name`, with the FULL texts (the wire cuts
+   * them at 4 KB) — what an edit matches popped messages against. Null when
+   * nothing has been read for the name. Call [poll] first to bring it up to date.
+   */
+  items(name) {
+    const e = this.byName.get(name);
+    return e ? e.state.items.slice() : null;
+  }
+
+  /**
+   * How an id left this name's queue, as far as this tracker saw it:
+   * 'delivered' (a dequeue took it as the next prompt, or the running turn
+   * absorbed it), 'popped' (Up pulled it back into the input) or null (never
+   * seen leaving — never seen at all, or forgotten with the name).
+   */
+  departed(name, id) {
+    const e = this.byName.get(name);
+    return (e && e.departed.get(id)) || null;
+  }
+
+  /**
    * The wire `ccQueue` for `name`, or null when there is no transcript.
    * @param st  { transcript, sessionId, state, stateSinceMs } — the session's state file
    */
@@ -223,7 +252,10 @@ class QueueTracker {
     let e = this.byName.get(name);
     if (!e || e.transcript !== file || (sid && e.sessionId && sid !== e.sessionId) || size < e.scannedTo) {
       const from = coldStart(size, this.coldLookback);
-      e = { transcript: file, sessionId: sid, scannedTo: from, state: empty(from === 0), recordSid: null, lastOpAt: null };
+      e = {
+        transcript: file, sessionId: sid, scannedTo: from, state: empty(from === 0), recordSid: null, lastOpAt: null,
+        departed: new Map(),
+      };
       this.byName.set(name, e);
       this.read(e, from, size, from === 0);
     } else if (size > e.scannedTo) {
@@ -248,7 +280,12 @@ class QueueTracker {
       // queued is not this one's, and this one's ops all follow.
       if (rec.sessionId && e.recordSid && rec.sessionId !== e.recordSid) s = empty(true);
       if (rec.sessionId) e.recordSid = rec.sessionId;
+      const before = s.items;
       s = apply(s, rec);
+      if (s.items !== before && s.items.length < before.length) {
+        const kind = rec.operation === 'popAll' ? 'popped' : 'delivered';
+        for (const i of before) if (!s.items.some((j) => j.id === i.id)) noteDeparted(e.departed, i.id, kind);
+      }
       const t = typeof rec.timestamp === 'string' ? Date.parse(rec.timestamp) : NaN;
       const at = Number.isFinite(t) ? t : this.now();
       if (e.lastOpAt === null || at > e.lastOpAt) e.lastOpAt = at;
@@ -288,5 +325,5 @@ function planRetype(poppedTexts, { targetId = null, targetText = null, action, n
 module.exports = {
   empty, apply, isSystemText, wire, capText, planRetype,
   scanQueueOps, coldStart, QueueTracker,
-  WIRE_TEXT_MAX, IDLE_STALE_MS, COLD_LOOKBACK,
+  WIRE_TEXT_MAX, IDLE_STALE_MS, COLD_LOOKBACK, DEPARTED_MAX,
 };

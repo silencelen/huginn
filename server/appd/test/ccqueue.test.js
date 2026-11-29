@@ -306,3 +306,48 @@ test('planRetype: delete and edit by text or id, first match only; not found ret
   cq.planRetype(input, { targetText: 'p', action: 'delete' });
   assert.deepEqual(input, ['p', 'q'], 'pure');
 });
+
+// ---- what an edit needs from the tracker (A3b) ------------------------------
+
+test('items(name): the full texts behind the wire, never the 4 KB cut', () => {
+  const dir = scratch();
+  const file = path.join(dir, 't.jsonl');
+  const long = 'L'.repeat(5000);
+  fs.writeFileSync(file, [op('enqueue', 'short'), op('enqueue', long)].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const tr = tracker();
+  const w = tr.poll('s', { transcript: file, sessionId: SID, ...STATE });
+  assert.equal(w.items[1].truncated, true);
+  const full = tr.items('s');
+  assert.deepEqual(full.map((i) => i.id), w.items.map((i) => i.id));
+  assert.equal(full[1].text, long);
+  assert.equal(tr.items('nobody'), null);
+});
+
+test('departed(name, id): delivered for dequeue and absorbed, popped for popAll, null for an id never seen', () => {
+  const dir = scratch();
+  const file = path.join(dir, 't.jsonl');
+  fs.writeFileSync(file, [op('enqueue', 'a'), op('enqueue', 'b'), op('enqueue', 'c')].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const tr = tracker();
+  const ids = tr.poll('s', { transcript: file, sessionId: SID, ...STATE }).items.map((i) => i.id);
+  fs.appendFileSync(file, [op('dequeue'), op('remove', 'b', { reason: 'absorbed_mid_turn' }), op('popAll', 'c')]
+    .map((r) => JSON.stringify(r)).join('\n') + '\n');
+  assert.equal(tr.poll('s', { transcript: file, sessionId: SID, ...STATE }).items.length, 0);
+  assert.equal(tr.departed('s', ids[0]), 'delivered');
+  assert.equal(tr.departed('s', ids[1]), 'delivered');
+  assert.equal(tr.departed('s', ids[2]), 'popped');
+  assert.equal(tr.departed('s', 'ffffffffffff'), null);
+  assert.equal(tr.departed('nobody', ids[0]), null);
+  tr.forget('s');
+  assert.equal(tr.departed('s', ids[0]), null, 'forgotten with the name');
+});
+
+test('departed is bounded', () => {
+  const dir = scratch();
+  const file = path.join(dir, 't.jsonl');
+  const recs = [];
+  for (let i = 0; i < 400; i++) { recs.push(op('enqueue', `m${i}`)); recs.push(op('dequeue')); }
+  fs.writeFileSync(file, recs.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const tr = tracker();
+  tr.poll('s', { transcript: file, sessionId: SID, ...STATE });
+  assert.ok(tr.byName.get('s').departed.size <= cq.DEPARTED_MAX);
+});
