@@ -1,5 +1,5 @@
 [versions]
-agp = "9.4.1"
+agp = "9.5.3"
 # FCM: the only push transport Google delivers into Doze.
 google-services = "4.5.0"
 firebase-bom = "35.0.2"
