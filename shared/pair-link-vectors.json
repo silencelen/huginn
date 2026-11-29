@@ -1,0 +1,208 @@
+{
+  "_comment": [
+    "Test vectors for the pairing link (huginn://pair), read by the appd, Go core and Kotlin core test suites.",
+    "Hand-maintained: every expectation here was written by hand, not produced by a parser.",
+    "Rules: exact prefix \"huginn://pair?\" (lower case, no fragment); params split on \"&\" then the first \"=\";",
+    "values percent-decoded (a bad escape is invalid); unknown params ignored; v, c and fp at most once each.",
+    "v absent or empty -> invalid; v present and not \"1\" -> unsupported_version, checked before anything else.",
+    "Then: total length <= maxLength; c = 24 Crockford base32 after removing \"-\" and upper-casing (that is the",
+    "value in \"code\"); fp = exactly 64 lower-case hex; u 1..4 times, each an https origin: host = IPv4,",
+    "[IPv6] or a DNS name, optional port 1-65535, optional single trailing \"/\", no userinfo/path/query/fragment,",
+    "at most 200 characters. \"urls\" are the decoded u values, in order, unchanged.",
+    "error is \"unsupported_version\" (tell the person to update Huginn) or \"invalid\" (everything else)."
+  ],
+  "maxLength": 400,
+  "valid": [
+    {
+      "name": "one IPv4 route with a port",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%3A8787",
+      "code": "0123456789ABCDEFGHJKMNPQ",
+      "fp": "ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233",
+      "urls": [
+        "https://192.0.2.10:8787"
+      ]
+    },
+    {
+      "name": "four routes: IPv4, IPv6, DNS name, trailing slash",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%3A8787&u=https%3A%2F%2F%5B2001%3Adb8%3A%3A1%5D%3A8787&u=https%3A%2F%2Fhuginn.example.com&u=https%3A%2F%2Fh.example.com%3A443%2F",
+      "code": "0123456789ABCDEFGHJKMNPQ",
+      "fp": "ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233",
+      "urls": [
+        "https://192.0.2.10:8787",
+        "https://[2001:db8::1]:8787",
+        "https://huginn.example.com",
+        "https://h.example.com:443/"
+      ]
+    },
+    {
+      "name": "extra params ignored",
+      "link": "huginn://pair?x=1&v=1&label=desk&c=0123456789ABCDEFGHJKMNPQ&u=https%3A%2F%2F192.0.2.10%3A8787&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&zz=",
+      "code": "0123456789ABCDEFGHJKMNPQ",
+      "fp": "ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233",
+      "urls": [
+        "https://192.0.2.10:8787"
+      ]
+    },
+    {
+      "name": "code with dashes and lower case is normalised",
+      "link": "huginn://pair?v=1&c=0123-4567-89ab-cdef-ghjk-mnpq&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%3A8787",
+      "code": "0123456789ABCDEFGHJKMNPQ",
+      "fp": "ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233",
+      "urls": [
+        "https://192.0.2.10:8787"
+      ]
+    },
+    {
+      "name": "exactly 400 characters",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2Faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com&u=https%3A%2F%2Fbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.example.com",
+      "code": "0123456789ABCDEFGHJKMNPQ",
+      "fp": "ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233",
+      "urls": [
+        "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com",
+        "https://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.example.com"
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "name": "401 characters",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2Faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com&u=https%3A%2F%2Fbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.example.com",
+      "error": "invalid"
+    },
+    {
+      "name": "v=2",
+      "link": "huginn://pair?v=2&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%3A8787",
+      "error": "unsupported_version"
+    },
+    {
+      "name": "v=2 with a shape this version cannot read",
+      "link": "huginn://pair?v=2&k=whatever",
+      "error": "unsupported_version"
+    },
+    {
+      "name": "no v",
+      "link": "huginn://pair?c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%3A8787",
+      "error": "invalid"
+    },
+    {
+      "name": "empty v",
+      "link": "huginn://pair?v=&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%3A8787",
+      "error": "invalid"
+    },
+    {
+      "name": "no u",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233",
+      "error": "invalid"
+    },
+    {
+      "name": "http u",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=http%3A%2F%2F192.0.2.10%3A8787",
+      "error": "invalid"
+    },
+    {
+      "name": "javascript u",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=javascript%3Aalert(1)",
+      "error": "invalid"
+    },
+    {
+      "name": "userinfo in u",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2Fa%3Ab%40192.0.2.10%3A8787",
+      "error": "invalid"
+    },
+    {
+      "name": "path in u",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%3A8787%2Fx",
+      "error": "invalid"
+    },
+    {
+      "name": "query in u",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%3A8787%2F%3Fa%3D1",
+      "error": "invalid"
+    },
+    {
+      "name": "five u",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.1&u=https%3A%2F%2F192.0.2.2&u=https%3A%2F%2F192.0.2.3&u=https%3A%2F%2F192.0.2.4&u=https%3A%2F%2F192.0.2.5",
+      "error": "invalid"
+    },
+    {
+      "name": "fp 63 hex",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&fp=b12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%3A8787",
+      "error": "invalid"
+    },
+    {
+      "name": "fp 65 hex",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233a&u=https%3A%2F%2F192.0.2.10%3A8787",
+      "error": "invalid"
+    },
+    {
+      "name": "uppercase fp",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&fp=AB12CD340123456789ABCDEF0123456789ABCDEF0123456789ABCDEF00112233&u=https%3A%2F%2F192.0.2.10%3A8787",
+      "error": "invalid"
+    },
+    {
+      "name": "no fp",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&u=https%3A%2F%2F192.0.2.10%3A8787",
+      "error": "invalid"
+    },
+    {
+      "name": "no c",
+      "link": "huginn://pair?v=1&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%3A8787",
+      "error": "invalid"
+    },
+    {
+      "name": "code 23 characters",
+      "link": "huginn://pair?v=1&c=123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%3A8787",
+      "error": "invalid"
+    },
+    {
+      "name": "code 25 characters",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPQ0&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%3A8787",
+      "error": "invalid"
+    },
+    {
+      "name": "code with a letter outside Crockford (U)",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPU&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%3A8787",
+      "error": "invalid"
+    },
+    {
+      "name": "duplicate c",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%3A8787",
+      "error": "invalid"
+    },
+    {
+      "name": "duplicate v",
+      "link": "huginn://pair?v=1&v=1&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%3A8787",
+      "error": "invalid"
+    },
+    {
+      "name": "bad percent escape",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%zz",
+      "error": "invalid"
+    },
+    {
+      "name": "wrong scheme",
+      "link": "https://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%3A8787",
+      "error": "invalid"
+    },
+    {
+      "name": "wrong host",
+      "link": "huginn://other?v=1&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%3A8787",
+      "error": "invalid"
+    },
+    {
+      "name": "upper-case scheme",
+      "link": "HUGINN://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%3A8787",
+      "error": "invalid"
+    },
+    {
+      "name": "fragment",
+      "link": "huginn://pair?v=1&c=0123456789ABCDEFGHJKMNPQ&fp=ab12cd340123456789abcdef0123456789abcdef0123456789abcdef00112233&u=https%3A%2F%2F192.0.2.10%3A8787#x",
+      "error": "invalid"
+    },
+    {
+      "name": "empty",
+      "link": "",
+      "error": "invalid"
+    }
+  ]
+}

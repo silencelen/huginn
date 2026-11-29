@@ -35,6 +35,7 @@ const {
 const { parseAskSidecar, fuseAskPrompt, degradedAskCard, parsePlanSidecar } = require('./lib/ask');
 const { readTranscript, liveActivity, unwrapPasted, lastWorkAt, transcriptHead } = require('./lib/transcript');
 const tlsLib = require('./lib/tls');
+const pairLib = require('./lib/paircodes');
 const usageLedgerLib = require('./lib/usageledger');
 const { normalizePlan } = require('./lib/plan');
 // The brand state table (server/lib/state-table.json, generated into lib/): every
@@ -508,6 +509,109 @@ function challengeAllowed(addr) {
 /** The proof itself: HMAC-SHA256 over the nonce EXACTLY as it was asked for. */
 function challengeProof(nonce) {
   return crypto.createHmac('sha256', TOKEN).update(String(nonce), 'utf8').digest('hex');
+}
+
+/**
+ * ─── QR PAIRING: A ONE-TIME CODE IN PLACE OF THE TOKEN ─────────────────────
+ *
+ * A phone with no token scans a QR holding a code from POST /v1/pair/code (an
+ * authenticated client asked for it) and trades it at POST /v1/pair/redeem —
+ * the second route answered without a token — for the token itself. What keeps
+ * that safe (single use, ten minutes, three alive, only hashes kept, one 404 for
+ * every miss) is in lib/paircodes.js; what lives here is the transport:
+ *
+ *   * TLS ONLY. Over plain HTTP (loopback under the default policy, any address
+ *     under HUGINN_APPD_PLAINTEXT=any) the answer is a 403 and the code is not
+ *     looked at, so the token never crosses a cleartext connection.
+ *   * The phone pins the certificate fingerprint the QR carries for this one
+ *     request, so a man in the middle never sees the code.
+ *   * 5 redeems a minute per client address and 30 overall, counted BEFORE the
+ *     body is read and before the code is looked up, so a 429 never consumes a
+ *     live code. Against 120-bit codes this is about CPU and the journal, not
+ *     about guessing.
+ *   * Never logged: not the code, not the token. Every success is announced to
+ *     the owner, because a pairing they did not make is the one thing here
+ *     worth waking up for.
+ */
+const pairStore = pairLib.createStore();
+const pairLimiter = pairLib.createLimiter();
+const PAIR_PLACEHOLDER_CODE = '0'.repeat(pairLib.CODE_LEN);
+
+/** "where the redeem came from", without the IPv4-mapped prefix. */
+function pairPeer(req) {
+  return String(req.socket.remoteAddress || 'unknown').replace(/^::ffff:/, '');
+}
+
+/**
+ * The routes to put in a QR when the minting client named none: the address it
+ * dialled (it reached this daemon, so a phone on the same network can), then
+ * this host's own addresses — or, under a specific HUGINN_APPD_BIND, only that.
+ * Loopback never: a phone cannot dial this host's 127.0.0.1. As many as fit in
+ * the 400-character link, at most four.
+ */
+function defaultPairRoutes(req) {
+  const port = req.socket.localPort || PORT;
+  const bind = String(process.env.HUGINN_APPD_BIND || '');
+  const wildcard = !bind || bind === '0.0.0.0' || bind === '::';
+  const addrs = [];
+  const add = (a) => {
+    const s = String(a || '').replace(/^::ffff:/, '');
+    if (s && !tlsLib.isLoopback(s) && !addrs.includes(s)) addrs.push(s);
+  };
+  if (wildcard) {
+    add(req.socket.localAddress);
+    for (const a of hostAddresses()) add(a);
+  } else {
+    add(bind);
+  }
+  const out = [];
+  for (const a of addrs) {
+    if (out.length >= pairLib.MAX_ROUTES) break;
+    const r = `https://${a.includes(':') ? `[${a}]` : a}:${port}`;
+    if (!pairLib.validRoute(r)) continue;   // a zone-scoped IPv6, say
+    if (!pairLib.buildLink({ code: PAIR_PLACEHOLDER_CODE, fp: TLS.fp, routes: [...out, r] })) break;
+    out.push(r);
+  }
+  return out;
+}
+
+/** Push to the paired clients, Telegram only when no push landed. Never throws. */
+async function announcePairing(addr) {
+  try {
+    const when = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    const text = `A device at ${addr} redeemed a pairing code at ${when} UTC and now holds this `
+      + 'server\'s token. If that was not you, replace the token.';
+    const title = 'A new device paired with Huginn';
+    const push = await deliverPush({ kind: 'device_paired', title, text, subject: addr });
+    if (!push.sent) await deliverTelegram(`${GLYPH.info} ${title}\n${text}`);
+  } catch (e) { log('pair: could not announce the pairing', e.message); }
+}
+
+/** The unauthenticated half. Called before the token check; answers every request it is given. */
+async function handlePairRedeem(req, res) {
+  // ⚠ BEFORE THE LIMITER AND THE BODY: a plaintext attempt touches nothing.
+  if (!req.socket.encrypted) {
+    return sendErr(res, 403, 'pairing needs https:// — a token is never handed out over plain HTTP');
+  }
+  const addr = pairPeer(req);
+  if (!pairLimiter.allow(addr)) {
+    return sendErr(res, 429, 'too many pairing attempts — wait a minute');
+  }
+  let body;
+  try {
+    body = await readJsonBody(req, 1024);
+  } catch (e) {
+    if (res.headersSent) return undefined;
+    if (e.badJson) return sendErr(res, 400, 'body must be JSON: {"code": "..."}');
+    if (e.tooLarge) return sendErr(res, 400, 'body must be at most 1 KB of JSON: {"code": "..."}');
+    return sendErr(res, 400, 'could not read the request body');
+  }
+  const code = body && typeof body === 'object' && !Array.isArray(body) ? body.code : undefined;
+  if (!pairStore.redeem(code)) return sendJson(res, 404, { error: 'invalid_code' });
+  log(`pair: phone paired from ${addr}`);
+  sendJson(res, 200, { token: TOKEN, fp: TLS.fp });
+  announcePairing(addr);
+  return undefined;
 }
 
 function sendJson(res, code, obj) {
@@ -15080,6 +15184,15 @@ async function handleRequest(req, res) {
     return sendJson(res, 200, body);
   }
 
+  /**
+   * ⚠ THE SECOND ROUTE BEFORE THE AUTH CHECK, AND THE ONLY ONE THAT ANSWERS WITH
+   * THE TOKEN. A phone redeeming a pairing code has no token yet; that is the
+   * whole point. TLS only, rate-limited, one 404 for every miss — see
+   * handlePairRedeem and lib/paircodes.js. Before `noteClientAddress` for the
+   * same reason as the challenge.
+   */
+  if (req.method === 'POST' && p === '/v1/pair/redeem') return handlePairRedeem(req, res);
+
   if (!authorized(req)) return sendErr(res, 401, 'unauthorized');
   authed = true;
 
@@ -15107,9 +15220,9 @@ async function handleRequest(req, res) {
   // this daemon a new address that every app then has to answer on. (⚠ The
   // comment here used to call the ping route token-free. It never was:
   // `authorized()` runs above with no exemption, and the 401 it answers,
-  // carrying `X-Huginn-Appd`, IS the fingerprint the client probe wants. The one
-  // route answered without a token is `/v1/challenge`, and it returns before
-  // this line for exactly the reason this line exists.) In memory, flushed
+  // carrying `X-Huginn-Appd`, IS the fingerprint the client probe wants. The two
+  // routes answered without a token are `/v1/challenge` and `/v1/pair/redeem`,
+  // and they return before this line for exactly the reason this line exists.) In memory, flushed
   // lazily — see noteClientAddress.
   //
   // `X-Huginn-Client` rides along because a client that is talking to huginn
@@ -15135,12 +15248,43 @@ async function handleRequest(req, res) {
       // (`addresses`, since 3.12.1): huginn is single-user, and a token holder
       // has the same authority over this host as its owner (owner, 2026-10-17).
       // (Ping IS authenticated; `authorized()` runs above it with no exemption.
-      // The unauthenticated route is /v1/challenge, which returns before that
-      // check — see the block above.)
+      // The unauthenticated routes are /v1/challenge and /v1/pair/redeem, which
+      // return before that check — see the blocks above.)
       const via = { addr: req.socket.localAddress || null, port: req.socket.localPort || null };
       return sendJson(res, 200, { ok: true, version: VERSION, host: os.hostname(), via, secure: Boolean(req.socket.encrypted) });
     }
     if (req.method === 'GET' && p === '/v1/status') return sendJson(res, 200, await statusPayload());
+
+    // --- QR pairing: a one-time code a phone trades for the token at the
+    //     unauthenticated /v1/pair/redeem (see handlePairRedeem).
+    if (req.method === 'POST' && p === '/v1/pair/code') {
+      const body = await readJsonBody(req, 16 * 1024);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return sendErr(res, 400, 'body must be a JSON object: {"routes": ["https://..."]}');
+      }
+      let routes;
+      if (body.routes === undefined || (Array.isArray(body.routes) && body.routes.length === 0)) {
+        routes = defaultPairRoutes(req);
+        if (!routes.length) {
+          return sendErr(res, 400, 'routes: none given, and this server has no address a phone could reach — pass routes');
+        }
+      } else {
+        const v = pairLib.validateRoutes(body.routes);
+        if (!v.ok) return sendErr(res, 400, `routes: ${v.error}`);
+        routes = v.routes;
+      }
+      // Checked with a stand-in code BEFORE minting: a refused mint must not
+      // push a live code out of the three outstanding.
+      if (!pairLib.buildLink({ code: PAIR_PLACEHOLDER_CODE, fp: TLS.fp, routes })) {
+        return sendErr(res, 400, `routes: together they make the pairing link longer than ${pairLib.MAX_LINK} characters`);
+      }
+      const m = pairStore.mint();
+      log(`pair: code minted (expires ${new Date(m.expiresAt * 1000).toISOString()})`);
+      return sendJson(res, 200, {
+        code: m.code, expiresAt: m.expiresAt, fp: TLS.fp,
+        link: pairLib.buildLink({ code: m.code, fp: TLS.fp, routes }),
+      });
+    }
 
     // --- the wording behind the four selection buttons, which /v1/status carries.
     //     No GET: the current values already ride the status poll every client

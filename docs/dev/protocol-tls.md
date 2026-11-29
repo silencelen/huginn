@@ -93,7 +93,8 @@ instead, using the secret both sides already hold, without sending it.
 
 ### The challenge route
 
-`GET /v1/challenge?nonce=<N>` is the only route the daemon answers without a token.
+`GET /v1/challenge?nonce=<N>` is one of the two routes the daemon answers without a token; the
+other is the pairing redeem, [below](#pairing-a-phone).
 
 | Input or answer | Rule |
 |---|---|
@@ -126,6 +127,40 @@ valid nonce, so one proof can never stand in for the other.
 Someone intercepting the connection has to show the client their own certificate M. The proof the
 client then expects is over `sha256(M)`, which only a holder of the token can compute. The real
 daemon's proof is over the real fingerprint, so relaying it does not help.
+
+## Pairing a phone
+
+A phone that has no token yet cannot run the proof, so it pairs with a one-time code instead. The
+code, never the token, goes in the QR: a QR is easy to photograph, and a photographed code is dead
+after ten minutes or its first use.
+
+| Route | Rule |
+|---|---|
+| `POST /v1/pair/code` | **Authenticated.** `{routes?: [string]}`, 1 to 4 `https://` origins (IP or DNS host, optional port, at most 200 characters, no user, path or query; anything else `400`). Answers `{code, expiresAt, fp, link}`. |
+| `POST /v1/pair/redeem` | **Unauthenticated, TLS only.** `{code}` answers `200 {token, fp}` once and consumes the code. |
+| Code | 24 Crockford base32 characters (120 random bits). Redeem ignores dashes and case. 600 seconds, single use, at most 3 outstanding (a 4th mint drops the oldest). The daemon keeps only `sha256(code)`, in memory: a restart drops every code. |
+| Misses | Unknown, used, expired and malformed codes all answer the same `404 {"error": "invalid_code"}`. The input is hashed and compared in constant time against every outstanding code. A body that is not JSON, or is over 1 KB, is `400`. |
+| Plain HTTP | `403` before anything else, the code unread: a token never crosses a cleartext connection, loopback included. |
+| Rate | 5 redeems a minute per client address and 30 a minute overall, counted before the code is read; more is `429` and consumes nothing. |
+| Log | `pair: code minted (expires ...)` and `pair: phone paired from <address>`; never the code or the token. |
+| Notice | Every success sends the `device_paired` push, "A new device paired with Huginn", Telegram when no push lands. |
+
+`fp` is `sha256` of the daemon's leaf certificate DER, lowercase hex, the same value as the
+challenge's `tls.fp`. The `link` the QR carries is
+
+```text
+huginn://pair?v=1&c=<code, no dashes>&fp=<64 hex>&u=<urlencoded https URL>[&u=...]
+```
+
+at most 400 characters, with 1 to 4 `u`. The exact parsing rules and the test vectors every
+client is held to are in `shared/pair-link-vectors.json`.
+
+**The phone pins `fp` for the redeem request.** It accepts the server's certificate only if the
+leaf's SHA-256 equals `fp` from the link (hostname check off, as for a pinned channel), and sends
+nothing on a mismatch, so whoever intercepts the connection never sees the code. With the token it
+then runs [the proof](#the-proof) as usual; the redeem pin joins the pin set only once the proof has
+passed. A phone asks before it redeems ("Connect to <host>?"), whether the link came from its own
+scanner or from a deep link.
 
 ## Rules every client follows
 
