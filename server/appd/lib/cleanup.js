@@ -82,6 +82,11 @@ const DEFAULTS = Object.freeze({
   journalCapBytes: 2 * GiB,
   bigFileBytes: 1 * GiB,
   bigFileDays: 7,
+  // The temp folders are searched only this deep. A busy server's /tmp can hold
+  // tens of thousands of leftover folders (measured: ~43k at its top level, where
+  // even a two-level listing did not finish in 120 s); the large files worth
+  // listing sit near the top, and Claude Code's scratch folders have their own rule.
+  tmpMaxDepth: 3,
   cacheDirBytes: 1 * GiB,
   gradleMinBytes: 100 * MiB,
   // A transcript written this recently is treated as live even when no state
@@ -1277,7 +1282,8 @@ function scanBigFiles(c, t, items, extraSkips = [], roots = [c.home, ...c.roots.
     const st0 = lstatOr(c, root);
     if (!st0 || !st0.isDirectory()) continue;
     if (useFind) {
-      const hits = findBig(c, root, skipDirs, minBytes, oldMs);
+      const tmpDepth = (c.roots.tmp || []).includes(root) ? c.s.tmpMaxDepth : null;
+      const hits = findBig(c, root, skipDirs, minBytes, oldMs, tmpDepth);
       if (hits) {
         for (const f of hits) consider(f, root, st0.dev);
         continue;
@@ -1293,7 +1299,7 @@ function scanBigFiles(c, t, items, extraSkips = [], roots = [c.home, ...c.roots.
  * caller walks). On a timeout c.over is set and what find printed so far is
  * still answered: each hit is validated anyway.
  */
-function findBig(c, root, skipDirs, minBytes, oldMs) {
+function findBig(c, root, skipDirs, minBytes, oldMs, maxDepth = null) {
   const prune = ['(', '(', '-name', 'node_modules'];
   for (const n of NEVER_DESCEND) if (n !== 'node_modules') prune.push('-o', '-name', n);
   prune.push(')', '-type', 'd');
@@ -1301,7 +1307,8 @@ function findBig(c, root, skipDirs, minBytes, oldMs) {
   prune.push(')', '-prune');
   // A little under both thresholds (find counts the apparent size and whole
   // minutes); the exact allocated-bytes and age rule is applied to every hit.
-  const argv = [root, '-xdev', ...prune, '-o', '-type', 'f', '-size', `+${Math.max(0, minBytes - MiB - 1)}c`,
+  const depth = Number.isInteger(maxDepth) && maxDepth > 0 ? ['-maxdepth', String(maxDepth)] : [];
+  const argv = [root, '-xdev', ...depth, ...prune, '-o', '-type', 'f', '-size', `+${Math.max(0, minBytes - MiB - 1)}c`,
     '-mmin', `+${Math.max(0, Math.floor(oldMs / 60_000) - 1)}`, '-print0'];
   const r = c.exec('find', argv, { timeoutMs: timeoutFor(c, 30 * 60_000) });
   const why = execProblem(r);

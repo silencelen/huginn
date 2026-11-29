@@ -210,3 +210,18 @@ test('a /tmp too big to search in time costs only its own phase: the home is ans
   assert.ok(!r.items.some((i) => i.path === path.join(w.vartmp, 'dump.bin')));
   assert.equal(typeof r.phasesMs.big_files_tmp, 'number');
 });
+
+test('the temp folders are searched only tmpMaxDepth deep (default 3); the home has no such limit', async (t) => {
+  const w = world('tmp-depth'); t.after(w.cleanup);
+  const shallow = mkfile(path.join(w.vartmp, 'a', 'b', 'shallow.bin'), 80 * 1024, 10, w.now);      // depth 3
+  mkfile(path.join(w.vartmp, 'a', 'b', 'c', 'deep.bin'), 80 * 1024, 10, w.now);                    // depth 4
+  const homeDeep = mkfile(path.join(w.home, 'a', 'b', 'c', 'd', 'deep.bin'), 80 * 1024, 10, w.now); // depth 5
+  w.passthrough.add('find');
+  const r = await cleanup.scan(w.ctx({ now: Date.now }));
+  const big = r.items.filter((i) => i.kind === 'big_file').map((i) => i.path).sort();
+  assert.deepEqual(big, [shallow, homeDeep].sort(), errs(r));
+  const tmpFind = w.calls.find((c) => c[0] === 'find' && c[1] === w.vartmp);
+  assert.ok(tmpFind && tmpFind.includes('-maxdepth') && tmpFind[tmpFind.indexOf('-maxdepth') + 1] === '3', 'find on the temp root carries -maxdepth 3');
+  const homeFind = w.calls.find((c) => c[0] === 'find' && c[1] === w.home);
+  assert.ok(homeFind && !homeFind.includes('-maxdepth'), 'no depth limit on the home');
+});
