@@ -263,6 +263,32 @@ class MarkdownTest {
         assertEquals("https://x.test/a", s.text.substring(link.start, link.end))
     }
 
+    /**
+     * A bold URL, `**https://x.test/a**`, linked to `https://x.test/a**`, which
+     * does not open, and showed the opening stars (2026-11-29). GFM leaves a
+     * trailing `*`, `_` or `~` out of an autolink, so the run closes the emphasis
+     * the URL is written in instead. (No slash before the stars here: Kotlin
+     * nests block comments, and a slash then two stars would open one.)
+     */
+    @Test
+    fun `a url written in emphasis is linked without the closing markers`() {
+        for ((src, shown) in listOf(
+            "up at **https://x.test/a/**. done" to "up at https://x.test/a/. done",
+            "up at *https://x.test/a/* done" to "up at https://x.test/a/ done",
+            "up at _https://x.test/a/_ done" to "up at https://x.test/a/ done",
+            "up at ~~https://x.test/a/~~ done" to "up at https://x.test/a/ done",
+        )) {
+            val s = Markdown.inline(src)
+            assertEquals(shown, s.text, src)
+            val link = s.getLinkAnnotations(0, s.length).single()
+            assertEquals("https://x.test/a/", (link.item as LinkAnnotation.Url).url, src)
+        }
+        val bold = Markdown.inline("up at **https://x.test/a/**. done")
+        val span = bold.spanStyles.single { it.item.fontWeight == FontWeight.Bold }
+        assertEquals("https://x.test/a/", bold.text.substring(span.start, span.end))
+        assertEquals("https://x.test/a*b", firstUrl("see https://x.test/a*b done"), "a star inside the URL stays")
+    }
+
     @Test
     fun `an auto-linked url keeps its own parentheses and drops the one closing a sentence`() {
         // Wikipedia-shaped URLs really do carry parens, and a URL written inside

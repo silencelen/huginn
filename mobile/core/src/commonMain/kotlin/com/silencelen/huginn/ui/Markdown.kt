@@ -303,8 +303,13 @@ object Markdown {
     /** `<` `>` `"` and a backtick end a URL; so does any whitespace. */
     private const val URL_STOP = "<>\"`"
 
-    /** Trailing characters that belong to the sentence, not to the URL. */
-    private const val URL_TRAILING = ".,;:!?'"
+    /**
+     * Trailing characters that belong to the sentence, not to the URL. `*`, `_`
+     * and `~` are GFM's rule too: at the end they close the emphasis the URL is
+     * written in, as in `**https://x.test**`. Kept, they became part of the
+     * address, so a bold link did not open (2026-11-29).
+     */
+    private const val URL_TRAILING = ".,;:!?'*_~"
 
     /**
      * The same inline markdown as [inline], with the markers REMOVED and nothing
