@@ -29,6 +29,11 @@ const val HOST_ROUTE_SUMMARY: String =
     "Android runs one VPN at a time, so which address reaches huginn depends on " +
         "which tunnel is up. These are tried in order."
 
+/** "Pair with QR"'s line, on the Host page and in the first run's CONNECT step. */
+const val HOST_PAIR_SUMMARY: String =
+    "Scan the QR code that `huginn pair-phone` or the desktop's Settings shows, or paste its link. " +
+        "You confirm the server before anything is sent."
+
 /**
  * The bearer field, with its show/hide and the one line that says where to find it.
  *

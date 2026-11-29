@@ -1673,6 +1673,75 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    // ------------------------------------------------------------ QR pairing
+
+    /**
+     * A pairing link from a scan, a paste or a `huginn://pair` deep link (PAIR-CONTRACT).
+     * The controller holds the confirm card's state; nothing is sent until [connectPair].
+     */
+    private val pairing = com.silencelen.huginn.data.PairController(
+        settings = settings,
+        now = { System.currentTimeMillis() },
+    )
+
+    /** The confirm card, or null. Drawn by `PairConfirmDialog`. */
+    val pairOffer: StateFlow<com.silencelen.huginn.data.PairOffer?> = pairing.offer
+
+    /**
+     * Offers [text] on the confirm card. Null when it is a link (the card opens), otherwise
+     * the sentence saying why not.
+     *
+     * ⚠ "IS A SERVER CONFIGURED" WAITS FOR THE STORE: a deep link can arrive on the first
+     * frame of a cold start, when the token still reads "" — deciding then would skip
+     * "Replace your current server?" for a phone that has one.
+     */
+    fun offerPairText(text: String): String? {
+        val parsed = com.silencelen.huginn.data.PairLink.parse(text)
+        if (parsed is com.silencelen.huginn.data.PairLink.Parsed.Refused) {
+            return com.silencelen.huginn.data.PairWords.refusal(parsed.error)
+        }
+        val link = (parsed as com.silencelen.huginn.data.PairLink.Parsed.Ok).link
+        viewModelScope.launch {
+            awaitReady()
+            pairing.offer(
+                link,
+                serverConfigured = com.silencelen.huginn.ui.setup.PhoneSetupGlue.serverConfigured(
+                    tokenNow, _routeBook.value.activeUrl,
+                ),
+            )
+        }
+        return null
+    }
+
+    fun replacePair() = pairing.replace()
+
+    fun cancelPair() = pairing.cancel()
+
+    /**
+     * Connect tapped on the confirm card: redeem (pinned to the link's fingerprint), prove,
+     * and only then store — the controller does all three. On success this model adopts the
+     * new token and route book the way [setupConnect] and [applyBook] do.
+     */
+    fun connectPair() {
+        viewModelScope.launch {
+            awaitReady()
+            // Under the route-edit lock: the controller writes the book, and an edit
+            // racing it would be saved over it (see [routeEdits]).
+            val out = routeEdits.withLock { pairing.connect() } ?: return@launch
+            if (out !is com.silencelen.huginn.data.PairOutcome.Paired) return@launch
+            tokenNow = out.token
+            _token.value = tokenNow
+            HuginnMessagingService.syncToken(getApplication())
+            routeEdits.withLock {
+                _routeNote.value = null
+                applyBook(settings.routeBook.first())
+            }
+            _connected.value = null
+            routeFailures.ok()
+            refreshAll()
+        }
+    }
+
     /**
      * The CLAUDE step: what the daemon reports, never a probe of this phone.
      * A daemon that does not answer is a problem for the server, like the rest.

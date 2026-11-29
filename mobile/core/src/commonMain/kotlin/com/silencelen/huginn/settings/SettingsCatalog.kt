@@ -267,6 +267,17 @@ object SettingsCatalog {
                 inventory = listOf(7),
                 scope = SettingScope.DEVICE,
             ),
+            // QR pairing (PAIR-CONTRACT): a one-time code redeemed for the token over a
+            // connection pinned to the link's fingerprint. The manual fields stay.
+            SettingsItem(
+                id = "host.pair-qr",
+                title = "Pair with QR",
+                summary = "Scans the QR code huginn shows (or takes its pasted link) and sets this phone's " +
+                    "routes and token from it, after you confirm the server.",
+                keywords = listOf("qr", "scan", "pair", "pairing", "code", "link", "camera", "paste", "connect"),
+                surface = Surface.PHONE,
+                scope = SettingScope.DEVICE,
+            ),
             SettingsItem(
                 id = "host.saved-logins",
                 title = "Saved logins",

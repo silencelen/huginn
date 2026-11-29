@@ -29,6 +29,9 @@ work = "2.10.0"
 # like the rest of the app instead of in layout XML; material3 brings the theme
 # (dynamic color on S+) the same M3 roles the app's own theme speaks.
 glance = "1.1.1"
+# QR pairing: Google's code scanner runs in Play services' own UI, so the app
+# asks for NO camera permission (NoCameraPermissionTest holds it to that).
+play-services-code-scanner = "16.1.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version = "1.19.1" }
@@ -71,6 +74,7 @@ firebase-messaging = { group = "com.google.firebase", name = "firebase-messaging
 androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
 androidx-exifinterface = { group = "androidx.exifinterface", name = "exifinterface", version = "1.4.2" }
 androidx-fragment = { group = "androidx.fragment", name = "fragment", version.ref = "fragment" }
+play-services-code-scanner = { group = "com.google.android.gms", name = "play-services-code-scanner", version.ref = "play-services-code-scanner" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

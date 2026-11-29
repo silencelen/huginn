@@ -1,5 +1,6 @@
 package com.silencelen.huginn.ui.settings
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
@@ -10,7 +11,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.HuginnSettings
 import com.silencelen.huginn.data.RouteBook
@@ -57,6 +60,11 @@ fun HostPage(
     /** Opens the phone's first run again ([com.silencelen.huginn.settings.PhoneSetupFlow.rerun]). */
     onRunSetup: () -> Unit,
     highlight: String?,
+    /**
+     * "Pair with QR": the same Scan / Paste pair the first run's CONNECT step draws
+     * (`PairEntry`). A slot because it needs the view model and this page does not.
+     */
+    pairEntry: @Composable () -> Unit = {},
 ) {
     var tok by remember(token) { mutableStateOf(token) }
     var confirmSignOut by remember { mutableStateOf(false) }
@@ -79,6 +87,27 @@ fun HostPage(
         suggestedUrl = HuginnSettings.ROUTE_URL_PLACEHOLDER,
         candidate = routeCandidate,
     )
+
+    // A QR from `huginn pair-phone` or the desktop's Settings, or its link pasted:
+    // the confirm card, then the same routes and token the fields below hold.
+    val pairLit = SettingsRowStyle.isHighlighted("host.pair-qr", highlight)
+    Column(
+        Modifier.padding(top = 12.dp)
+            .background(
+                MaterialTheme.colorScheme.primary.copy(alpha = SettingsRowStyle.tintAlpha(pairLit)),
+                androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+            )
+            .padding(start = 8.dp)
+            .testTag("host.pair-qr"),
+    ) {
+        Text(com.silencelen.huginn.data.PairWords.PAIR_WITH_QR, style = MaterialTheme.typography.titleSmall)
+        Text(
+            HOST_PAIR_SUMMARY,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        pairEntry()
+    }
 
     // The same field the first run's CONNECT step draws (HostConnect.kt).
     HostTokenField(
