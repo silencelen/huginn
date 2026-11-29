@@ -227,7 +227,7 @@ test('a session with a status-line record carries context, model, effort, fast, 
   for (const q of ['', '?preview=1']) {
     const r = await row(name, q);
     assert.ok(r, `listed (${q || 'plain'})`);
-    assert.deepEqual(r.context, { used: 35334, window: 1000000, percent: 4, exceeds200k: false }, q);
+    assert.deepEqual(r.context, { used: 35334, window: 1000000, modelWindow: 1000000, windowSource: 'model', percent: 4, exceeds200k: false }, q);
     assert.equal(r.contextPercent, 4, 'the older field, filled from the record');
     assert.equal(r.model, 'Haiku 5.5');
     assert.equal(r.effort, 'medium');
@@ -248,7 +248,7 @@ test('a session with a status-line record carries context, model, effort, fast, 
   const ctx = await api(`/v1/sessions/${name}/context`);
   assert.equal(ctx.status, 200);
   assert.deepEqual(ctx.body, {
-    context: { used: 35334, window: 1000000, percent: 4, exceeds200k: false },
+    context: { used: 35334, window: 1000000, modelWindow: 1000000, windowSource: 'model', percent: 4, exceeds200k: false },
     model: 'Haiku 5.5',
     breakdown: null,
   });
@@ -328,6 +328,95 @@ test('GET /context parses the last `/context` table in the transcript, and follo
   r = await api(`/v1/sessions/${name}/context`);
   assert.equal(r.body.context.percent, 4);
   assert.equal(r.body.breakdown.totalTokens, 412500);
+});
+
+// ---- the window the meter is drawn against: the auto-compact window (2026-11-28)
+//
+// Claude Code's status line reports the MODEL window (1m) and a percentage of
+// it; with an auto-compact window configured, Claude Code itself counts against
+// that (2.1.322: `/context` says 30.5k/500k). The daemon decides; clients draw.
+
+const CTX500 = fs.readFileSync(path.join(__dirname, 'fixtures', 'transcripts', 'context-500k-2.1.322.jsonl'), 'utf8').trim().split('\n');
+/** A status-line record at `used` tokens of a 1m window, on `transcript`, for model `id`. */
+function statusAt(name, used, { transcript = null, id = 'claude-fable-5-2' } = {}) {
+  return statusFor(name, {
+    model: { id, display_name: 'Fable 5.2' },
+    transcript_path: transcript,
+    context_window: {
+      ...STATUS_JSON.context_window,
+      context_window_size: 1000000,
+      current_usage: { input_tokens: 0, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: used },
+      used_percentage: Math.round(used / 10000),
+    },
+  });
+}
+
+test('a /context reading of 500k makes the row, /screen and /context count against 500k', async () => {
+  const { name, transcript } = await mkClaude('ctx500');
+  fs.appendFileSync(transcript, `${CTX500.join('\n')}\n`);
+  writeStatus(name, statusAt(name, 120000, { transcript }));
+  const want = { used: 120000, window: 500000, modelWindow: 1000000, windowSource: 'context', percent: 24, exceeds200k: false };
+  for (const q of ['', '?preview=1']) {
+    const r = await row(name, q);
+    assert.deepEqual(r.context, want, q || 'plain');
+    assert.equal(r.contextPercent, 24, 'the older field carries the corrected percent');
+  }
+  const scr = await api(`/v1/sessions/${name}/screen`);
+  assert.deepEqual(scr.body.context, want);
+  assert.equal(scr.body.contextPercent, 24);
+  const ctx = await api(`/v1/sessions/${name}/context`);
+  assert.deepEqual(ctx.body.context, want);
+  assert.equal(ctx.body.breakdown.autocompactWindow, 500000);
+
+  // The session restarted under the same tmux name: the record is on a NEW
+  // transcript, the reading came from the old one. Not this run's window.
+  const fresh = path.join(tmp, `${name}-2.jsonl`);
+  fs.writeFileSync(fresh, `${PROMPT}\n`);
+  writeStatus(name, statusAt(name, 120000, { transcript: fresh }));
+  const r = await row(name);
+  assert.equal(r.context.window, 1000000);
+  assert.equal(r.context.windowSource, 'model');
+  assert.equal(r.contextPercent, 12);
+});
+
+test('no /context reading: the settings window applies while the session is under it, never past it', async () => {
+  const { name, transcript } = await mkClaude('ctxset');
+  const cwd = path.join(tmp, 'proj-ctxset');
+  fs.mkdirSync(path.join(cwd, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(stateDir, name), JSON.stringify({ state: 'idle', sessionId: `sid-${name}`, transcript, cwd, ts: Date.now() }));
+  const userFile = path.join(claudeDir, 'settings.json');
+  fs.writeFileSync(userFile, JSON.stringify({ autoCompactWindow: 800000 }));
+  try {
+    writeStatus(name, statusAt(name, 120000, { transcript }));
+    let r = await row(name);
+    assert.equal(r.context.window, 800000, 'the user file');
+    assert.equal(r.context.windowSource, 'settings');
+
+    fs.writeFileSync(path.join(cwd, '.claude', 'settings.local.json'), JSON.stringify({
+      modelSettings: { 'claude-fable-5-2': { autoCompactWindow: 500000 }, 'claude-opus-5-5': { autoCompactWindow: 200000 } },
+    }));
+    r = await row(name);
+    assert.deepEqual(r.context, { used: 120000, window: 500000, modelWindow: 1000000, windowSource: 'settings', percent: 24, exceeds200k: false });
+    assert.equal(r.contextPercent, 24);
+
+    // A session already at 882k cannot be running under a 500k window: it started before the setting.
+    writeStatus(name, statusAt(name, 882000, { transcript }));
+    r = await row(name);
+    assert.equal(r.context.window, 1000000);
+    assert.equal(r.context.windowSource, 'model');
+    assert.equal(r.context.percent, 88);
+
+    // Invalid JSON in the project file: ignored, the user file still read, nothing breaks.
+    writeStatus(name, statusAt(name, 120000, { transcript }));
+    fs.writeFileSync(path.join(cwd, '.claude', 'settings.local.json'), '{"modelSettings": {');
+    r = await row(name);
+    assert.equal(r.context.window, 800000);
+    const scr = await api(`/v1/sessions/${name}/screen`);
+    assert.equal(scr.status, 200);
+    assert.equal(scr.body.context.window, 800000);
+  } finally {
+    fs.rmSync(userFile, { force: true });
+  }
 });
 
 test('the /context table folds into a card in the conversation, a chip plus a fold, never a message', async () => {

@@ -114,6 +114,16 @@ fun ContextCard(
                 )
             }
         }
+        // Why the total's window is not the model's: one plain line, only when
+        // the session compacts before the model window.
+        ContextFormat.windowNote(facts.usage)?.let { note ->
+            Text(
+                note,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("context.window"),
+            )
+        }
         // The session's settings as one quiet line: the model, the effort and
         // fast mode are facts about the window, not controls — the header has
         // the controls.

@@ -62,6 +62,18 @@ object ContextFormat {
     }
 
     /**
+     * `Compacts at 500k · model window 1m`: the one line under the total when the
+     * session compacts before the model's window, so a reader who knows the
+     * model's 1m is not left wondering why the total says 500k. Null when the
+     * daemon sent no model window (an older one), or the window is the model's
+     * or larger.
+     */
+    fun windowNote(usage: ContextUsage?): String? {
+        if (usage == null || usage.window <= 0L || usage.modelWindow <= usage.window) return null
+        return "Compacts at ${tokens(usage.window)} · model window ${tokens(usage.modelWindow)}"
+    }
+
+    /**
      * The categories a bar draws, in the table's order with the free space last,
      * each with its share of [ContextBreakdown.maxTokens]. Rows with no tokens
      * are kept: a table that says "MCP tools: 0" is saying something.
