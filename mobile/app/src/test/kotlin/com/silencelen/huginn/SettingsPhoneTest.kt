@@ -221,7 +221,7 @@ class SettingsPhoneTest {
             savedAccounts = 2, signedIn = true, quickActions = QuickActions(rev = 1),
             projectsAvailable = true, appsAvailable = true,
             alerts = Alerts(enabled = true, channel = "telegram"), notifyEnabled = true, pushKnown = true,
-            appLock = true, appLockAvailable = true,
+            appLock = true, appLockAvailable = true, appdVersion = "3.23.0",
         )
         // HostPage: `if (signedIn)`. UsagePage's form: `if (draft.accountSwitch.enabled)`.
         // ChatsPage: `onOpenProjects?.let`, `onOpenApps?.let`. NotifyPage: `if (al.enabled &&
@@ -240,6 +240,8 @@ class SettingsPhoneTest {
             on.copy(notifyEnabled = false) to "notify.delivery",
             on.copy(pushKnown = false) to "notify.delivery",
             on.copy(appLock = false) to "privacy.lock-now",
+            // UpdatesPage: `onOpenStorage?.let`, handed over only while the host answers.
+            on.copy(appdVersion = null) to "updates.server-storage",
         )
         for ((facts, id) in cases) {
             val category = SettingsCatalog.categoryOf(id)!!.id

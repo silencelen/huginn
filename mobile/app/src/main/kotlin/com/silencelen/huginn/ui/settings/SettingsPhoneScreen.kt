@@ -69,6 +69,8 @@ fun SettingsPhoneScreen(
     projectCount: Int = 0,
     /** The Apps page. Null when the daemon has neither apps route. */
     onOpenApps: (() -> Unit)? = null,
+    /** Settings → Updates & diagnostics → Server storage. */
+    onOpenStorage: (() -> Unit)? = null,
     appCount: Int = 0,
     onOpenStatus: () -> Unit,
     onLockNow: () -> Unit,
@@ -302,6 +304,7 @@ fun SettingsPhoneScreen(
                             vm.copy(diagnosticsBundle(facts, System.currentTimeMillis()), "huginn diagnostics")
                         },
                         highlight = highlight,
+                        onOpenStorage = onOpenStorage?.takeIf { probe.serverStorage },
                     )
 
                     "about" -> AboutPage(

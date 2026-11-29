@@ -121,6 +121,8 @@ fun desktopProbe(f: SettingsFacts): SettingsProbe {
         // The Appearance page draws the Terminal row under the same fact.
         terminalChoice = f.terminalChoice,
         claudeSettings = f.claudeSettingsAvailable,
+        // The page itself tells a daemon older than 3.23.0 apart; the row needs a host that answers.
+        serverStorage = hostAnswers,
     )
 }
 

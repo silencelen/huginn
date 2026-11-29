@@ -1,0 +1,45 @@
+{
+  "v": 1,
+  "scannedAt": 1764390600000,
+  "durationMs": 8412,
+  "host": {"claudeCleanupPeriodDays": 21},
+  "disk": {"path": "/home/user", "totalBytes": 107374182400, "usedBytes": 98784247808, "freeBytes": 8589934592, "percent": 92},
+  "auto": {
+    "ranAt": 1764390610000,
+    "enabled": true,
+    "freedBytes": 3435973837,
+    "actions": [
+      {"rule": "scratchpads", "label": "Scratch folders of ended sessions", "bytes": 2147483648, "count": 14},
+      {"rule": "claude_debug", "label": "Claude Code debug logs", "bytes": 1288490189, "count": 230}
+    ]
+  },
+  "items": [
+    {"id": "a1b2c3d4e5f6", "kind": "transcripts", "title": "Transcripts in /home/user/projects/site",
+     "path": "/home/user/.claude/projects/-home-user-projects-site", "bytes": 9663676416, "ageDays": 41,
+     "detail": "Transcripts of 37 ended sessions.", "canCompress": true},
+    {"id": "0f1e2d3c4b5a", "kind": "worktree", "title": "Worktree lane/old-fix",
+     "path": "/home/user/src/app/.worktrees/lane-old-fix", "bytes": 1395864371, "ageDays": 18,
+     "detail": "Clean, and its branch is merged into main.", "canCompress": false},
+    {"id": "112233445566", "kind": "big_file", "title": "A large file",
+     "path": "/home/user/downloads/a-very-long-folder-name-that-goes-on/and-on-and-on/disk-image-backup-2026.img",
+     "bytes": 4294967296, "ageDays": 120, "detail": "4 GB, untouched for 120 days.", "canCompress": false},
+    {"id": "abcdefabcdef", "kind": "snapshot_store", "title": "Something newer servers list",
+     "path": "/home/user/.local/share/thing", "bytes": 1073741824, "ageDays": 9,
+     "detail": "A kind this client does not know.", "canCompress": false}
+  ],
+  "transcripts": {
+    "totalBytes": 15032385536, "count": 52, "live": 3,
+    "byAge": [
+      {"olderThanDays": 7, "bytes": 13958643712, "count": 48},
+      {"olderThanDays": 14, "bytes": 12884901888, "count": 44},
+      {"olderThanDays": 30, "bytes": 9663676416, "count": 37},
+      {"olderThanDays": 60, "bytes": 5368709120, "count": 20},
+      {"olderThanDays": 90, "bytes": 0, "count": 0}
+    ]
+  },
+  "reclaimableBytes": 31138512896,
+  "errors": ["Docker is installed but did not answer."],
+  "scanning": false,
+  "scanStartedAt": null,
+  "settings": {"autoEnabled": true, "compressTranscripts": false, "notifyPercent": 85, "notifyReclaimableBytes": 10737418240}
+}

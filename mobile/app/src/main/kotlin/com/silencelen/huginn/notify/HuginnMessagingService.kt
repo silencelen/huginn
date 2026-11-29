@@ -242,6 +242,10 @@ class HuginnMessagingService : FirebaseMessagingService() {
             // a notification may only offer choices huginn itself put on the screen.
             replyChat = if (kind == "chat_finished") subject else null,
             isResult = kind == "session_finished",
+            // The storage notice opens Settings → Server storage, filed under its
+            // own slot so it replaces itself rather than stacking.
+            key = if (com.silencelen.huginn.ui.CleanupRules.opensServerStorage(kind)) "storage" else null,
+            openStorage = com.silencelen.huginn.ui.CleanupRules.opensServerStorage(kind),
         ) }
 
         // Then bring the app's own record up to date, so the ten-minute alarm does not

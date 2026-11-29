@@ -27,6 +27,7 @@ import com.silencelen.huginn.desktop.core.CoreDaemonTransport
 import com.silencelen.huginn.desktop.ui.shouldProbeApps
 import com.silencelen.huginn.desktop.update.BuildInfo
 import com.silencelen.huginn.data.DraftBook
+import com.silencelen.huginn.data.cleanupApi
 import com.silencelen.huginn.data.SentHistory
 import com.silencelen.huginn.ui.AttachmentImageLoader
 import com.silencelen.huginn.ui.SkiaImageBytesDecoder
@@ -879,6 +880,41 @@ class AppStore(
      */
     fun appendToDraft(key: String, text: String) {
         drafts.set(key, QuickActionRules.appendToDraft(drafts[key], text))
+    }
+
+    // -------------------------------------------------------- server storage
+
+    /**
+     * Settings → Updates & diagnostics → Server storage is a sub-page of that
+     * drawer, not a drawer of its own (the nine are a signed-off decision): open
+     * while this is true and the Updates drawer is the one selected.
+     */
+    private val _storageOpen = MutableStateFlow(false)
+    val storageOpen: StateFlow<Boolean> = _storageOpen.asStateFlow()
+
+    fun openStorage(open: Boolean = true) {
+        _storageOpen.value = open
+    }
+
+    /** The page's state machine (`:core`), made once; its polling stops when the page leaves. */
+    val cleanup: com.silencelen.huginn.ui.CleanupController by lazy {
+        com.silencelen.huginn.ui.CleanupController(client.cleanupApi(), scope)
+    }
+
+    /**
+     * "Review with Claude": a NEW session, with the review prompt staged in its
+     * composer and the session opened. Staged, never sent — the same contract
+     * as [askInNewChat]: the reader sends it. Claude proposes only; deleting
+     * still goes through the page's approval.
+     */
+    suspend fun reviewStorageWithClaude(nowMs: Long = System.currentTimeMillis()) {
+        runCatching { client.createSession(com.silencelen.huginn.ui.CleanupWords.reviewSessionName(nowMs)) }
+            .onSuccess { made ->
+                appendToDraft(DraftBook.sessionKey(made), com.silencelen.huginn.ui.CleanupWords.REVIEW_PROMPT)
+                refreshSessions()
+                openSession(made)
+            }
+            .onFailure { note(Faults.ACTION, it) }
     }
 
     /**

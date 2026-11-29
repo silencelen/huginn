@@ -137,6 +137,10 @@ fun SettingScope.heading(surface: Surface): String = when (this) {
  *   the Terminal row is drawn.
  * @param claudeSettings the host serves `/v1/settings/claude` (appd 3.14.0):
  *   the one row that writes the sessions account's Claude Code settings.
+ * @param serverStorage the host answers at all (its `/v1/status` came back).
+ *   Deliberately NOT "the host serves `/v1/cleanup`": the Server storage page
+ *   itself tells a daemon older than 3.23.0 apart and says which version it
+ *   needs, which is the one thing a hidden row could never say.
  */
 data class SettingsProbe(
     val headroom: Boolean = false,
@@ -164,6 +168,7 @@ data class SettingsProbe(
     val appLockOn: Boolean = false,
     val terminalChoice: Boolean = false,
     val claudeSettings: Boolean = false,
+    val serverStorage: Boolean = false,
 )
 
 /**
@@ -981,6 +986,22 @@ object SettingsCatalog {
                 availability = { it.selfUpdate },
                 inventory = listOf(26, 27, 28, 58, 59),
                 scope = SettingScope.DEVICE,
+            ),
+            // The server's disk (the cleanup contract, appd 3.23.0): ONE row
+            // that opens ONE page — the disk bar, what the nightly rules removed,
+            // the approval list and the transcripts block are read together. Here
+            // rather than a tenth drawer: it is the host's upkeep, next to the
+            // client's own, and the nine drawers are a signed-off decision.
+            SettingsItem(
+                id = "updates.server-storage",
+                title = "Server storage",
+                summary = "How full huginn's disk is, what it cleaned on its own, and what you can choose to delete.",
+                keywords = listOf(
+                    "storage", "disk", "space", "full", "free", "cleanup", "clean", "delete", "transcripts",
+                    "worktree", "cache", "compress", "reclaim",
+                ),
+                availability = { it.serverStorage },
+                scope = SettingScope.SERVER,
             ),
             SettingsItem(
                 id = "updates.copy-diagnostics",
