@@ -429,7 +429,7 @@ test('the report shape', async (t) => {
   assert.equal(r.disk.path, w.home);
   for (const k of ['totalBytes', 'usedBytes', 'freeBytes', 'percent']) assert.equal(typeof r.disk[k], 'number', k);
   assert.equal(r.transcripts.count, 2);
-  assert.deepEqual(r.transcripts.byAge.map((b) => [b.olderThanDays, b.count]), [[30, 2], [60, 1], [90, 0]]);
+  assert.deepEqual(r.transcripts.byAge.map((b) => [b.olderThanDays, b.count]), [[7, 2], [14, 2], [30, 2], [60, 1], [90, 0]]);
   const d = r.items.find((i) => i.kind === 'docker');
   assert.equal(d.bytes, 1.5e9);
   assert.ok(r.items.find((i) => i.kind === 'coredump'));

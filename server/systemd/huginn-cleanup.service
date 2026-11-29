@@ -13,7 +13,8 @@ After=huginn-appd.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/huginn-cleanup run
+# 20 minutes: a slow RAID needs minutes just to stat a large Gradle cache.
+ExecStart=/usr/local/bin/huginn-cleanup run --budget 1200
 Nice=19
 IOSchedulingClass=idle
 TimeoutStartSec=1h

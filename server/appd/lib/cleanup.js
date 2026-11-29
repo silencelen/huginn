@@ -47,7 +47,13 @@ const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 const REPORT_VERSION = 1;
 const HISTORY_KEEP = 7;
-const KINDS = ['transcripts', 'worktree', 'big_file', 'cache', 'docker', 'coredump'];
+// `archive` = one of appd's archived sessions (<DATA_DIR>/archive/<id>/). Listed
+// by the scan; deleted ONLY through the ctx.removeArchive hook appd passes (its
+// own archive code, so the archive index stays consistent) - never a raw delete,
+// so the CLI, which has no such hook, refuses it.
+const KINDS = ['transcripts', 'worktree', 'big_file', 'cache', 'docker', 'coredump', 'archive'];
+/** The ages GET /v1/cleanup's transcripts block is bucketed by (and the transcripts route accepts). */
+const BY_AGE_DAYS = [7, 14, 30, 60, 90];
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROTATED_RE = /\.(gz|\d+)$/;
 /** Dirs the walk never descends into: nothing in them is ever deleted. */
@@ -213,7 +219,13 @@ function prepare(ctx = {}) {
   const cleanupDir = P.join(dataDir, 'cleanup');
   const s = mergeSettings(readJson(fs, P.join(cleanupDir, 'settings.json')), ctx.settings);
   const appdDirs = ['uploads', 'outbox', 'watch'].map((d) => P.join(dataDir, d));
+  // Claude Code's dir: ~/.claude unless the daemon runs with HUGINN_APPD_CLAUDE_DIR.
+  // One outside the home adds only its projects/ (transcripts) to the allowed
+  // roots; its settings and credentials stay protected (step 6 of protectedReason).
+  const claudeDir = typeof ctx.claudeDir === 'string' && ctx.claudeDir.startsWith('/') && P.normalize(ctx.claudeDir) !== '/'
+    ? P.normalize(ctx.claudeDir).replace(/\/$/, '') : P.join(home, '.claude');
   const allowed = [home, ...roots.tmp, roots.varLog, roots.coredump, ...appdDirs];
+  if (!under(claudeDir, home)) allowed.push(P.join(claudeDir, 'projects'));
   const keep = [];
   try {
     for (const line of fs.readFileSync(P.join(cleanupDir, 'keep'), 'utf8').split('\n')) {
@@ -236,8 +248,10 @@ function prepare(ctx = {}) {
     home, dataDir, roots, env, s, keep, allowed, appdDirs, cleanupDir,
     uid: Number.isInteger(ctx.uid) ? ctx.uid : (typeof process.getuid === 'function' ? process.getuid() : 0),
     uploadKeepMs: Number.isFinite(ctx.uploadKeepMs) ? ctx.uploadKeepMs : keepDays * DAY,
-    claudeDir: P.join(home, '.claude'),
-    projectsDir: P.join(home, '.claude', 'projects'),
+    claudeDir,
+    projectsDir: P.join(claudeDir, 'projects'),
+    archiveDir: P.join(dataDir, 'archive'),
+    removeArchive: typeof ctx.removeArchive === 'function' ? ctx.removeArchive : null,
     gitCache: new Map(),
     deadline: Infinity, over: false,
   };
@@ -864,7 +878,7 @@ async function scan(ctx, { auto = null } = {}) {
     disk: { path: c.home, totalBytes: 0, usedBytes: 0, freeBytes: 0, percent: 0 },
     auto: auto || (prev && prev.auto ? { ...prev.auto, enabled: autoEnabled(c) } : blankAuto(c)),
     items: [],
-    transcripts: { totalBytes: 0, count: 0, live: 0, byAge: [30, 60, 90].map((d) => ({ olderThanDays: d, bytes: 0, count: 0 })) },
+    transcripts: { totalBytes: 0, count: 0, live: 0, byAge: BY_AGE_DAYS.map((d) => ({ olderThanDays: d, bytes: 0, count: 0 })) },
     reclaimableBytes: 0,
     errors: [],
   };
@@ -899,12 +913,13 @@ async function scan(ctx, { auto = null } = {}) {
     }
   });
   phase('large files', () => scanBigFiles(c, start, items, worktreePaths));
+  phase('archived sessions', () => scanArchives(c, start, items));
   if (c.over) report.errors.push(`The scan stopped after ${Math.round(c.s.budgetMs / 1000)} s; what it lists is incomplete.`);
   // Every item passes the protection check before it is shown; one id once.
   const seen = new Set();
   for (const it of items) {
     if (!it || seen.has(it.id)) continue;
-    if (it.kind !== 'docker' && isProtected(it.path, c, { holds: it.kind !== 'transcripts' })) continue;
+    if (it.kind === 'archive' ? archiveProblem(it.path, c) : (it.kind !== 'docker' && isProtected(it.path, c, { holds: it.kind !== 'transcripts' }))) continue;
     seen.add(it.id);
     report.items.push(it);
   }
@@ -921,6 +936,44 @@ function mkItem(c, kind, p, bytes, newestMtimeMs, t, title, detail, extra = {}) 
     ageDays: newestMtimeMs ? Math.max(0, Math.floor((t - newestMtimeMs) / DAY)) : 0,
     detail, canCompress: kind === 'transcripts', ...extra,
   };
+}
+
+/**
+ * appd's archived sessions, one item each: `<DATA_DIR>/archive/<uuid>/` holding
+ * record.json (the card) and the transcript copy. Only finished rows (endedAt
+ * set) whose conversation is not live; a row whose session is genuinely alive
+ * is not a thing to delete.
+ */
+function scanArchives(c, t, items) {
+  for (const n of readdirOr(c, c.archiveDir)) {
+    if (overBudget(c)) return;
+    if (!UUID_RE.test(n)) continue;
+    const d = P.join(c.archiveDir, n);
+    const st = lstatOr(c, d);
+    if (!st || !st.isDirectory()) continue;
+    const rec = readJson(c.fs, P.join(d, 'record.json'));
+    if (!rec || rec.id !== n || !Number.isFinite(rec.endedAt) || rec.endedAt <= 0) continue;
+    if (archiveProblem(d, c)) continue;
+    const sz = du(d, c);
+    const name = oneLine(rec.title || rec.tmuxName || n).slice(0, 120) || n;
+    items.push(mkItem(c, 'archive', d, sz.bytes, rec.endedAt * 1000, t, name,
+      'An archived session: its card and the copy of its transcript Huginn kept. Deleting it removes it from Archived sessions for good.'));
+  }
+}
+
+/** Why the archive folder [p] may not be listed or deleted, or null. */
+function archiveProblem(p, c) {
+  const d = P.normalize(String(p || ''));
+  const id = P.basename(d);
+  if (P.dirname(d) !== c.archiveDir || !UUID_RE.test(id)) return 'it is not an archived session of this server';
+  const real = safeReal(c.fs, d);
+  if (real && real !== d) return 'its folder is a link; scan again';
+  for (const k of c.keep) {
+    if (under(d, k)) return `it is on your keep list (${k})`;
+    if (k !== d && under(k, d)) return `it holds ${k}, which is on your keep list`;
+  }
+  if (c.live.ids.has(id)) return 'its conversation is running again (live)';
+  return null;
 }
 
 function projectLabel(dirName) {
@@ -1170,6 +1223,7 @@ async function deleteItems(ids, ctx) {
 function deleteOne(item, c) {
   const fail = (error) => ({ ok: false, freedBytes: 0, error });
   if (!KINDS.includes(item.kind)) return fail('it is not a kind of thing the cleanup deletes');
+  if (item.kind === 'archive') return deleteArchive(item, c, fail);
   if (item.kind === 'docker') {
     if (itemId('docker', 'docker:images') !== item.id) return fail('it is not the Docker images item of this report');
     if (!c.which('docker')) return fail('docker is no longer installed');
@@ -1235,6 +1289,27 @@ function deleteOne(item, c) {
     : { ok: true, freedBytes: a.bytes };
 }
 
+/** An archive item: re-validated here, removed by appd's own archive code (ctx.removeArchive). */
+function deleteArchive(item, c, fail) {
+  const p = String(item.path || '');
+  const bad = archiveProblem(p, c);
+  if (bad) return fail(`refused: ${bad}`);
+  const st = lstatOr(c, p);
+  if (!st) return fail('it no longer exists');
+  if (!st.isDirectory()) return fail('it is not an archive folder any more');
+  if (itemId('archive', p) !== item.id) return fail('it is not the archive this item was listed for; scan again');
+  const id = P.basename(p);
+  const rec = readJson(c.fs, P.join(p, 'record.json'));
+  if (!rec || rec.id !== id) return fail('its archive card is gone; scan again');
+  const sz = du(p, c);
+  if (sz.bytes > (Number(item.bytes) || 0) * 1.1) return fail(`it grew from ${human(item.bytes)} to ${human(sz.bytes)} since the scan; scan again`);
+  if (!c.removeArchive) return fail("an archived session is deleted through Huginn's own archive (Server storage or Archived sessions in the app), not here");
+  let ok;
+  try { ok = c.removeArchive(id); } catch (e) { return fail(`the archive could not remove it: ${oneLine(e && e.message)}`); }
+  if (ok === false || lstatOr(c, p)) return fail('the archive could not remove it');
+  return { ok: true, freedBytes: sz.bytes };
+}
+
 // ---------------------------------------------------------------- live facts
 
 /**
@@ -1273,5 +1348,5 @@ function gatherLive({ stateDir = '/run/huginn-claude-state', procDir = '/proc', 
 module.exports = {
   scan, run, applySafeRules, deleteItems, transcripts, compressTranscript, restore,
   isProtected, writeReport, readReport, gatherLive, prepare, itemId, parseSize,
-  RULES, DEFAULTS, KINDS, RULE_LABELS, human,
+  RULES, DEFAULTS, KINDS, RULE_LABELS, BY_AGE_DAYS, human,
 };
