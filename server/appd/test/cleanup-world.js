@@ -106,6 +106,7 @@ function world(tag = 'w') {
     calls: [],
     fsCalls: [],
     installed: new Set(),
+    passthrough: new Set(),   // 'du' / 'find': run the real (read-only) binary instead of the stub
     responses: {},   // 'cmd arg0' or 'cmd' -> {status, stdout, stderr}
     live: { sessionIds: [], cwds: [], transcripts: [] },
   };
@@ -116,13 +117,19 @@ function world(tag = 'w') {
       const r = spawnSync('git', args, { encoding: 'utf8', cwd: opts.cwd, env: { ...process.env, ...GIT_ENV } });
       return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '', error: r.error };
     }
+    // du and find only read; a test may opt in to the real ones (on the world's own dirs).
+    if (w.passthrough.has(cmd)) {
+      w.calls.push([cmd, ...args]);
+      const r = spawnSync(cmd, args, { encoding: 'utf8', cwd: opts.cwd, timeout: opts.timeoutMs, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } });
+      return { status: r.status, signal: r.signal, stdout: r.stdout || '', stderr: r.stderr || '', error: r.error };
+    }
     w.calls.push([cmd, ...args]);
     const key = `${cmd} ${args[0] || ''}`.trim();
     const r = w.responses[`${cmd} ${args.join(' ')}`] || w.responses[key] || w.responses[cmd];
     if (typeof r === 'function') return r(args);
     return r || { status: 0, stdout: '', stderr: '' };
   };
-  w.which = (cmd) => (cmd === 'git' || w.installed.has(cmd) ? `/usr/bin/${cmd}` : null);
+  w.which = (cmd) => (cmd === 'git' || w.installed.has(cmd) || w.passthrough.has(cmd) ? `/usr/bin/${cmd}` : null);
   w.ctx = (extra = {}) => ({
     fs: w.fs,
     exec: w.exec,

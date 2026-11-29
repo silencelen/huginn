@@ -19,8 +19,12 @@
 //    is unlinked as itself, never walked into, so a link in a scratch folder that
 //    points at a key removes the link and leaves the key.
 //  * NEVER READ CONTENTS TO SIZE THEM. Sizes are allocated bytes (st_blocks*512)
-//    from lstat; the host disk may be a slow RAID. The scan has a wall-clock
-//    budget and reports what it has when the budget runs out.
+//    from lstat; the host disk may be a slow RAID. The big walks go to C where
+//    the host has it (du -s for a folder's total, find -prune for big files,
+//    both through ctx.exec, the Node walk when they are missing). The scan has a
+//    wall-clock budget, sliced per phase so one slow phase cannot starve the
+//    rest, and reports what it has, per phase, when a slice runs out; the
+//    report's phasesMs says where the time went on a slow host.
 //
 // Everything takes a `ctx`: the fs, exec, which and clock are injected, and so
 // are the facts (home, uid, dataDir, the roots, the live sessions, settings), so
@@ -194,7 +198,7 @@ function defaultExec(home) {
       encoding: 'utf8', cwd: opts.cwd, timeout: opts.timeoutMs || 10 * 60_000, maxBuffer: 64 * MiB,
       env: { ...process.env, HOME: home, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'pipe'],
     });
-    return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '', error: r.error };
+    return { status: r.status, signal: r.signal, stdout: r.stdout || '', stderr: r.stderr || '', error: r.error };
   };
 }
 
@@ -289,6 +293,21 @@ function overBudget(c) {
   if (c.over) return true;
   if (c.now() >= c.deadline) c.over = true;
   return c.over;
+}
+
+/** An exec's timeout: [capMs], or less when the current phase's slice ends sooner (never under a second). */
+function timeoutFor(c, capMs) {
+  const left = c.deadline - c.now();
+  return Number.isFinite(left) ? Math.floor(Math.max(1000, Math.min(capMs, left))) : capMs;
+}
+
+/** What went wrong with an exec: 'missing' (no such program), 'timeout', 'failed' (did not start), or null. */
+function execProblem(r) {
+  if (!r) return 'missing';
+  const code = r.error && r.error.code;
+  if (code === 'ENOENT') return 'missing';
+  if (code === 'ETIMEDOUT' || (r.signal && r.status === null)) return 'timeout';
+  return r.error ? 'failed' : null;
 }
 
 // ---------------------------------------------------------------- protection
@@ -410,7 +429,7 @@ function gitDirty(p, c) {
 }
 
 function treeDirtyReason(top, c) {
-  const r = c.exec('git', gitArgs(top, 'status', '--porcelain'), { timeoutMs: 60_000 });
+  const r = c.exec('git', gitArgs(top, 'status', '--porcelain'), { timeoutMs: timeoutFor(c, 60_000) });
   if (r.error || r.status !== 0) return `it is inside a git working tree whose state could not be checked (${top})`;
   if (String(r.stdout).trim()) return `it is inside a git working tree with uncommitted changes (${top})`;
   return null;
@@ -458,6 +477,29 @@ function du(p, c, { skip = null } = {}) {
     }
   }
   return out;
+}
+
+/**
+ * A directory's total, the fast way: `du -s -x` (allocated bytes, hardlinks once,
+ * never following a link, never leaving the filesystem - what [du] counts, in C)
+ * with --time for the newest mtime. Through ctx.exec with the phase's time left
+ * as its timeout. No du, or one that cannot do this (busybox has no --time): the
+ * Node walk. → `{bytes, newestMtimeMs}`, or null when the phase ran out of time
+ * (c.over is then set): a size that is only part of the truth is not listed.
+ */
+function sizeTree(p, c) {
+  if (c.which('du')) {
+    const r = c.exec('du', ['-s', '-x', '--block-size=1', '--time', '--time-style=+%s', '--', p], { timeoutMs: timeoutFor(c, 30 * 60_000) });
+    const why = execProblem(r);
+    if (why === 'timeout') { c.over = true; return null; }
+    if (!why) {
+      // du exits 1 when a subfolder could not be read and still prints the total.
+      const m = /^(\d+)\t(\d+)\t/.exec(String(r.stdout || ''));
+      if (m) return { bytes: Number(m[1]), newestMtimeMs: Number(m[2]) * 1000 };
+    }
+  }
+  const out = du(p, c);
+  return c.over ? null : out;
 }
 
 function lstatOr(c, p) {
@@ -513,7 +555,7 @@ function autoEnabled(c) {
 async function applySafeRules(report, ctx) {
   const c = prepare(ctx);
   const enabled = autoEnabled(c);
-  const auto = { ranAt: null, enabled, freedBytes: 0, actions: [], errors: [] };
+  const auto = { ranAt: null, enabled, freedBytes: 0, actions: [], errors: [], phasesMs: {} };
   if (enabled) {
     auto.ranAt = c.now();
     startBudget(c);
@@ -521,16 +563,20 @@ async function applySafeRules(report, ctx) {
     for (const [rule, fn] of [['scratchpads', ruleScratchpads], ['claude_debug', ruleClaudeDebug], ['uploads', ruleUploads],
       ['tool_caches', ruleToolCaches], ['logs', ruleLogs], ['watch_replays', ruleWatch]]) {
       const acc = { bytes: 0, count: 0 };
+      const t0 = c.now();
       try { fn(c, t, acc, auto.errors); } catch (e) { auto.errors.push(`The ${rule} rule failed: ${oneLine(e && e.message)}`); }
+      auto.phasesMs[rule] = Math.max(0, c.now() - t0);
       if (acc.count > 0) auto.actions.push({ rule, label: RULE_LABELS[rule], bytes: acc.bytes, count: acc.count });
       auto.freedBytes += acc.bytes;
     }
     if (c.over) auto.errors.push(`The automatic cleaning stopped after ${Math.round(c.s.budgetMs / 1000)} s; the rest waits for the next run.`);
+    c.over = false; c.deadline = Infinity;
   }
   if (report) {
-    const { errors, ...rest } = auto;
+    const { errors, phasesMs, ...rest } = auto;
     report.auto = rest;
     report.errors = [...(report.errors || []), ...errors];
+    report.phasesMs = { ...phasesMs, ...(report.phasesMs || {}) };
   }
   return auto;
 }
@@ -917,39 +963,66 @@ async function scan(ctx, { auto = null } = {}) {
     errors: [],
   };
   const items = [];
-  const phase = (name, fn) => {
-    if (c.over) return;
-    try { fn(); } catch (e) { report.errors.push(`Could not check ${name}: ${oneLine(e && e.message)}`); }
-  };
-  phase('the disk', () => {
-    const f = c.fs.statfsSync(c.home);
-    const total = f.blocks * f.bsize; const free = f.bavail * f.bsize; const used = (f.blocks - f.bfree) * f.bsize;
-    report.disk = { path: c.home, totalBytes: total, usedBytes: used, freeBytes: free,
-      percent: used + free > 0 ? Math.round((used / (used + free)) * 1000) / 10 : 0 };
-  });
-  phase("Claude Code's settings", () => {
-    const s = readJson(c.fs, P.join(c.claudeDir, 'settings.json'));
-    const n = s && s.cleanupPeriodDays;
-    report.host.claudeCleanupPeriodDays = Number.isFinite(n) ? n : null;
-  });
-  phase('transcripts', () => scanTranscripts(c, start, report, items));
+  const phasesMs = {};
+  report.phasesMs = phasesMs;
   const worktreePaths = [];
-  phase('git worktrees', () => scanWorktrees(c, start, items, worktreePaths));
-  phase('caches', () => scanCaches(c, start, items));
-  phase('docker', () => scanDocker(c, items, report));
-  phase('crash dumps', () => {
-    for (const n of readdirOr(c, c.roots.coredump)) {
-      const f = P.join(c.roots.coredump, n);
-      const st = lstatOr(c, f);
-      if (!st || !st.isFile()) continue;
-      items.push(mkItem(c, 'coredump', f, (st.blocks || 0) * 512, st.mtimeMs, start,
-        `Crash dump ${n}`, 'A core dump systemd kept after a program crashed; only useful for debugging that crash.'));
+  const sized = [];   // folders the caches phase sized as items: the big-file search skips them
+  // Cheap first. Each budgeted phase gets a slice of what is left, in proportion
+  // to its weight, so one slow phase ends "Incomplete: <name>" and the phases
+  // after it still get their own time; what a fast phase leaves rolls forward.
+  const phases = [
+    ['disk', 'the disk', 0, () => {
+      const f = c.fs.statfsSync(c.home);
+      const total = f.blocks * f.bsize; const free = f.bavail * f.bsize; const used = (f.blocks - f.bfree) * f.bsize;
+      report.disk = { path: c.home, totalBytes: total, usedBytes: used, freeBytes: free,
+        percent: used + free > 0 ? Math.round((used / (used + free)) * 1000) / 10 : 0 };
+    }],
+    ['claude_settings', "Claude Code's settings", 0, () => {
+      const s = readJson(c.fs, P.join(c.claudeDir, 'settings.json'));
+      const n = s && s.cleanupPeriodDays;
+      report.host.claudeCleanupPeriodDays = Number.isFinite(n) ? n : null;
+    }],
+    ['coredump', 'crash dumps', 1, () => {
+      for (const n of readdirOr(c, c.roots.coredump)) {
+        if (overBudget(c)) return;
+        const f = P.join(c.roots.coredump, n);
+        const st = lstatOr(c, f);
+        if (!st || !st.isFile()) continue;
+        items.push(mkItem(c, 'coredump', f, (st.blocks || 0) * 512, st.mtimeMs, start,
+          `Crash dump ${n}`, 'A core dump systemd kept after a program crashed; only useful for debugging that crash.'));
+      }
+    }],
+    ['docker', 'docker', 1, () => scanDocker(c, items, report)],
+    ['archives', 'archived sessions', 1, () => scanArchives(c, start, items)],
+    ['transcripts', 'transcripts', 6, () => scanTranscripts(c, start, report, items)],
+    ['worktrees', 'git worktrees', 6, () => scanWorktrees(c, start, items, worktreePaths)],
+    ['caches', 'caches', 8, () => scanCaches(c, start, items, sized)],
+    ['big_files', 'large files', 12, () => scanBigFiles(c, start, items, [...worktreePaths, ...sized], [c.home])],
+    // The temp folders last, in a phase of their own: on a busy host /tmp can
+    // hold millions of entries left by test runs, and walking them must not cost
+    // the home its answer. When this one runs out, the report says so by name.
+    ['big_files_tmp', 'large files in the temp folders', 6, () => scanBigFiles(c, start, items, [...worktreePaths, ...sized], c.roots.tmp)],
+  ];
+  const end = start + c.s.budgetMs;
+  let weightLeft = phases.reduce((n, ph) => n + ph[2], 0);
+  const skipped = [];
+  for (const [key, name, weight, fn] of phases) {
+    const t0 = c.now();
+    weightLeft -= weight;
+    if (weight > 0 && t0 >= end) { skipped.push(name); continue; }
+    c.over = false;
+    c.deadline = weight > 0 ? t0 + ((end - t0) * weight) / (weightLeft + weight) : Infinity;
+    try { fn(); } catch (e) { report.errors.push(`Could not check ${name}: ${oneLine(e && e.message)}`); }
+    const t1 = c.now();
+    phasesMs[key] = Math.max(0, t1 - t0);
+    if (c.over) {
+      report.errors.push(`Incomplete: ${name} - that check stopped after its share of the scan's time (${Math.round((c.deadline - t0) / 1000)} s), so what it lists there is partial.`);
     }
-  });
-  phase('large files', () => scanBigFiles(c, start, items, worktreePaths));
-  phase('archived sessions', () => scanArchives(c, start, items));
-  if (c.over) report.errors.push(`The scan stopped after ${Math.round(c.s.budgetMs / 1000)} s; what it lists is incomplete.`);
+  }
+  c.over = false; c.deadline = Infinity;   // a delete later on the same ctx is not bound by this scan's clock
+  if (skipped.length) report.errors.push(`The scan stopped after ${Math.round(c.s.budgetMs / 1000)} s; what it lists is incomplete (not checked: ${skipped.join(', ')}).`);
   // Every item passes the protection check before it is shown; one id once.
+  const tv = c.now();
   const seen = new Set();
   for (const it of items) {
     if (!it || seen.has(it.id)) continue;
@@ -957,6 +1030,7 @@ async function scan(ctx, { auto = null } = {}) {
     seen.add(it.id);
     report.items.push(it);
   }
+  phasesMs.verify = Math.max(0, c.now() - tv);
   report.items.sort((a, b) => b.bytes - a.bytes);
   report.reclaimableBytes = report.items.reduce((s, i) => s + i.bytes, 0);
   report.durationMs = Math.max(0, c.now() - start);
@@ -1052,7 +1126,7 @@ function findRepos(c) {
 }
 
 function git(c, dir, ...args) {
-  return c.exec('git', gitArgs(dir, ...args), { timeoutMs: 60_000 });
+  return c.exec('git', gitArgs(dir, ...args), { timeoutMs: timeoutFor(c, 60_000) });
 }
 
 function defaultBranch(c, repo) {
@@ -1090,8 +1164,7 @@ function scanWorktrees(c, t, items, worktreePaths) {
       const real = safeReal(c.fs, wt.path);
       if (!real) continue;
       worktreePaths.push(real);
-      const st = git(c, real, 'status', '--porcelain');
-      if (st.status !== 0 || String(st.stdout).trim()) continue;
+      if (overBudget(c)) return;
       const branch = typeof wt.branch === 'string' ? wt.branch.replace(/^refs\/heads\//, '') : null;
       let why = null;
       if (branch) {
@@ -1102,21 +1175,30 @@ function scanWorktrees(c, t, items, worktreePaths) {
         why = `its detached commit is already in ${def}`;
       }
       if (!why) continue;
-      const sz = du(real, c);
+      // git status last, only for what the ref checks kept: it reads the whole
+      // tree, the slow part on a big checkout. Its answer is cached, so the
+      // protection check before listing does not ask again.
+      if (!c.gitCache.has(real)) c.gitCache.set(real, treeDirtyReason(real, c));
+      if (c.gitCache.get(real)) continue;
+      const sz = sizeTree(real, c);
+      if (!sz) return;
       items.push(mkItem(c, 'worktree', real, sz.bytes, sz.newestMtimeMs, t,
         `Git worktree ${P.basename(real)} (${branch || 'detached'})`, `It has no uncommitted changes, and ${why}. Removing it runs git worktree remove.`));
     }
   }
 }
 
-function scanCaches(c, t, items) {
+function scanCaches(c, t, items, sized = []) {
   for (const [p, title, min] of [
     [P.join(c.home, '.gradle', 'caches'), 'Gradle download cache', c.s.gradleMinBytes],
     [P.join(c.home, '.gradle', 'wrapper', 'dists'), 'Gradle wrapper downloads', c.s.gradleMinBytes],
   ]) {
+    if (overBudget(c)) return;
     const st = lstatOr(c, p);
     if (!st || !st.isDirectory()) continue;
-    const sz = du(p, c);
+    const sz = sizeTree(p, c);
+    if (!sz) return;
+    sized.push(p);
     if (sz.bytes >= min) items.push(mkItem(c, 'cache', p, sz.bytes, sz.newestMtimeMs, t, title, 'Gradle downloads these again the next time a build needs them.'));
   }
   const cd = P.join(c.home, '.cache');
@@ -1125,7 +1207,9 @@ function scanCaches(c, t, items) {
     const p = P.join(cd, n);
     const st = lstatOr(c, p);
     if (!st || !st.isDirectory()) continue;
-    const sz = du(p, c);
+    const sz = sizeTree(p, c);
+    if (!sz) return;
+    sized.push(p);
     if (sz.bytes >= c.s.cacheDirBytes) {
       items.push(mkItem(c, 'cache', p, sz.bytes, sz.newestMtimeMs, t, `Cache folder ~/.cache/${n}`, 'A cache: the program that made it rebuilds what it needs.'));
     }
@@ -1146,30 +1230,110 @@ function scanDocker(c, items) {
   }
 }
 
-function scanBigFiles(c, t, items, worktreePaths) {
-  const skipDirs = new Set([c.projectsDir, P.join(c.home, '.cache'), P.join(c.home, '.gradle'), P.join(c.home, '.npm'), ...worktreePaths]);
-  for (const root of [c.home, ...c.roots.tmp]) {
+/** A path as a find -path pattern that matches only itself. */
+function globLiteral(p) {
+  return p.replace(/[\\*?[\]]/g, '\\$&');
+}
+
+/** The folders the big-file search never enters below [root]: see [scanBigFiles]. */
+function bigFileSkips(c, extra) {
+  return new Set([c.projectsDir, c.claudeDir, P.join(c.home, '.cache'), P.join(c.home, '.gradle'), P.join(c.home, '.npm'),
+    ...DENY_DIRS, ...extra].map((d) => P.normalize(d)));
+}
+
+/**
+ * Regular files of at least bigFileBytes untouched for bigFileDays, under the
+ * home, /tmp and /var/tmp, one filesystem each. Never inside node_modules, .git,
+ * a credential folder, Claude Code's dir, the caches (sized as items of their
+ * own) or a worktree (an item of its own).
+ *
+ * `find -xdev ... -prune ... -print0` through ctx.exec does the walking (C, one
+ * process per root, the phase's time left as its timeout); without find, the
+ * Node walk below. find only NOMINATES: every hit is checked again here with
+ * lstat - an absolute, normal path under the root, not reached through a link,
+ * not below a skipped folder, a regular file on the root's filesystem, big and
+ * old enough by the same rule - and then by the protection check like every item.
+ */
+function scanBigFiles(c, t, items, extraSkips = [], roots = [c.home, ...c.roots.tmp]) {
+  const skipDirs = bigFileSkips(c, extraSkips);
+  const minBytes = c.s.bigFileBytes;
+  const oldMs = c.s.bigFileDays * DAY;
+  const consider = (f, root, dev) => {
+    if (typeof f !== 'string' || !f.startsWith('/') || P.normalize(f) !== f || f === root || !under(f, root)) return;
+    for (let d = P.dirname(f); d !== root && under(d, root); d = P.dirname(d)) {
+      if (NEVER_DESCEND.has(P.basename(d)) || skipDirs.has(d)) return;
+    }
+    const st = lstatOr(c, f);
+    if (!st || !st.isFile() || st.dev !== dev) return;
+    const bytes = (st.blocks || 0) * 512;
+    if (bytes < minBytes || !RULES.olderThan({ mtimeMs: st.mtimeMs, now: t }, oldMs)) return;
+    if (safeReal(c.fs, f) !== f) return;            // reached through a link
+    items.push(mkItem(c, 'big_file', f, bytes, st.mtimeMs, t, `Large file ${P.basename(f)}`,
+      `${human(bytes)}, not changed for ${Math.floor((t - st.mtimeMs) / DAY)} days.`));
+  };
+  const useFind = Boolean(c.which('find'));
+  for (const root of roots) {
+    if (overBudget(c)) return;
     const st0 = lstatOr(c, root);
     if (!st0 || !st0.isDirectory()) continue;
-    const stack = [root];
-    while (stack.length) {
-      if (overBudget(c)) return;
-      const d = stack.pop();
-      for (const n of readdirOr(c, d)) {
-        if (overBudget(c)) return;
-        const f = P.join(d, n);
-        const st = lstatOr(c, f);
-        if (!st || st.dev !== st0.dev) continue;
-        if (st.isDirectory()) {
-          if (!NEVER_DESCEND.has(n) && !skipDirs.has(f)) stack.push(f);
-          continue;
-        }
-        if (!st.isFile()) continue;
-        const bytes = (st.blocks || 0) * 512;
-        if (bytes < c.s.bigFileBytes || !RULES.olderThan({ mtimeMs: st.mtimeMs, now: t }, c.s.bigFileDays * DAY)) continue;
-        items.push(mkItem(c, 'big_file', f, bytes, st.mtimeMs, t, `Large file ${n}`,
-          `${human(bytes)}, not changed for ${Math.floor((t - st.mtimeMs) / DAY)} days.`));
+    if (useFind) {
+      const hits = findBig(c, root, skipDirs, minBytes, oldMs);
+      if (hits) {
+        for (const f of hits) consider(f, root, st0.dev);
+        continue;
       }
+      if (c.over) return;
+    }
+    walkBig(c, root, st0, skipDirs, consider);
+  }
+}
+
+/**
+ * find's candidates under [root], or null when find could not do it (then the
+ * caller walks). On a timeout c.over is set and what find printed so far is
+ * still answered: each hit is validated anyway.
+ */
+function findBig(c, root, skipDirs, minBytes, oldMs) {
+  const prune = ['(', '(', '-name', 'node_modules'];
+  for (const n of NEVER_DESCEND) if (n !== 'node_modules') prune.push('-o', '-name', n);
+  prune.push(')', '-type', 'd');
+  for (const d of skipDirs) if (d !== root && under(d, root)) prune.push('-o', '-path', globLiteral(d));
+  prune.push(')', '-prune');
+  // A little under both thresholds (find counts the apparent size and whole
+  // minutes); the exact allocated-bytes and age rule is applied to every hit.
+  const argv = [root, '-xdev', ...prune, '-o', '-type', 'f', '-size', `+${Math.max(0, minBytes - MiB - 1)}c`,
+    '-mmin', `+${Math.max(0, Math.floor(oldMs / 60_000) - 1)}`, '-print0'];
+  const r = c.exec('find', argv, { timeoutMs: timeoutFor(c, 30 * 60_000) });
+  const why = execProblem(r);
+  if (why === 'timeout') c.over = true;
+  else if (why) return null;
+  else if (r.status !== 0) {
+    // 1 = some folder could not be read; the rest was searched. Anything else
+    // (a find without one of these options) falls back to the walk.
+    const errs = String(r.stderr || '').split('\n').filter(Boolean);
+    if (r.status !== 1 || !errs.every((l) => /: (Permission denied|No such file or directory)$/.test(l))) return null;
+  }
+  const parts = String(r.stdout || '').split('\0');
+  parts.pop();                                       // '' after the last NUL, or a name cut off by the timeout
+  return parts;
+}
+
+/** The big-file search without find: the walk, one lstat per entry. */
+function walkBig(c, root, st0, skipDirs, consider) {
+  const stack = [root];
+  while (stack.length) {
+    if (overBudget(c)) return;
+    const d = stack.pop();
+    for (const n of readdirOr(c, d)) {
+      if (overBudget(c)) return;
+      const f = P.join(d, n);
+      const st = lstatOr(c, f);
+      if (!st || st.dev !== st0.dev) continue;
+      if (st.isDirectory()) {
+        if (!NEVER_DESCEND.has(n) && !skipDirs.has(f)) stack.push(f);
+        continue;
+      }
+      if (st.isFile()) consider(f, root, st0.dev);
     }
   }
 }
@@ -1213,10 +1377,14 @@ function readReport(ctx) {
 /** What the timer runs: the safe rules, then a scan, then the report written. */
 async function run(ctx) {
   const c = prepare(ctx);
+  const t0 = c.now();
   const auto = await applySafeRules(null, c);
-  const { errors, ...rest } = auto;
+  const { errors, phasesMs, ...rest } = auto;
   const report = await scan(c, { auto: rest });
   report.errors = [...errors, ...report.errors];
+  // The run's timings: the safe rules, then the scan; durationMs covers both.
+  report.phasesMs = { ...phasesMs, ...report.phasesMs };
+  report.durationMs = Math.max(0, c.now() - t0);
   writeReport(report, c);
   return report;
 }
@@ -1294,7 +1462,8 @@ function deleteOne(item, c) {
   }
   if (item.kind === 'worktree') {
     if (!st.isDirectory()) return fail('it is not a folder any more');
-    const sz = du(real, c);
+    const sz = sizeTree(real, c);
+    if (!sz) return fail('it could not be sized again in time; scan again');
     const g1 = grew(sz.bytes);
     if (g1) return g1;
     const dirty = treeDirtyReason(real, c);
@@ -1316,7 +1485,9 @@ function deleteOne(item, c) {
   }
   // cache
   if (!st.isDirectory()) return fail('it is not a folder any more');
-  const g1 = grew(du(real, c).bytes);
+  const sz = sizeTree(real, c);
+  if (!sz) return fail('it could not be sized again in time; scan again');
+  const g1 = grew(sz.bytes);
   if (g1) return g1;
   const a = removeTree(real, c);
   return lstatOr(c, real) ? { ok: false, freedBytes: a.bytes, error: `part was kept (${a.kept} entr${a.kept === 1 ? 'y' : 'ies'} protected or in use)` }
