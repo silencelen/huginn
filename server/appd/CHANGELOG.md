@@ -9,6 +9,23 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.23.0 — 2026-11-29
+
+### Added
+- Server storage. `GET /v1/cleanup` returns the latest storage report: how full the disk is, what
+  the daily cleanup removed on its own, and what could be freed with the person's approval. `POST
+  /v1/cleanup/scan` starts a fresh scan in the background. `POST /v1/cleanup/delete` removes approved
+  items, `POST /v1/cleanup/transcripts` deletes or compresses transcripts of ended sessions older than
+  7, 14, 30, 60 or 90 days, and `PATCH /v1/cleanup/settings` turns automatic cleaning off or on.
+  Every deletion checks the item again first and refuses anything protected: credentials, system
+  folders, appd's own data, a running session's files, git trees with uncommitted work, and the
+  paths on the server's keep list. Archived sessions are listed too and are removed through appd's
+  own archive code.
+- A `storage` push, at most once a day, when the disk is 85% full or more than 10 GB could be
+  freed.
+- A transcript compressed by the cleanup is restored before a session is revived, restarted or
+  resumed.
+
 ## 3.22.0 — 2026-11-28
 
 ### Added

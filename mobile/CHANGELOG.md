@@ -1,5 +1,15 @@
 # Huginn changelog
 
+## 3.22.0 — 2026-11-29
+
+### Added
+- Settings, Updates & diagnostics, Server storage: how full the server's disk is, what the daily
+  cleanup removed on its own, and what could be freed. Pick items and delete them, or delete or
+  compress old transcripts of ended sessions. Scan now runs a fresh scan in the background. Review
+  with Claude opens a new session with a prompt asking Claude to read the report and suggest what
+  to delete; nothing is deleted without your approval. The storage notice opens this page. Needs
+  huginn-appd 3.23.0 or newer.
+
 ## 3.21.0 — 2026-11-28
 
 ### Added

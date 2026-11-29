@@ -8,6 +8,18 @@ and the daemon ([`server/appd/CHANGELOG.md`](server/appd/CHANGELOG.md)).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions use
 [SemVer](https://semver.org/).
 
+## [2.15.0] - 2026-11-29
+
+### Added
+- Server: `huginn-cleanup`, a storage scanner, and a daily timer (04:30, at idle I/O priority) that
+  runs it. On its own it removes only clearly regenerable things: scratch folders of sessions that
+  ended over a week ago, Claude Code debug logs, expired uploads, the go, npm, pip and apt caches
+  when they pass a size cap (through each tool's own clean command), and old rotated logs, with the
+  system journal trimmed to 2 GB. Everything else (transcripts, worktrees, large files, Gradle
+  caches, Docker images, core dumps) is only listed, for approval in the apps or by
+  `huginn-cleanup delete`. `HUGINN_CLEANUP=off` keeps the reports and turns the automatic part off.
+  `server/setup.sh` installs the tool and the timer; `server/uninstall.sh` removes them.
+
 ## [2.14.0] - 2026-11-28
 
 ### Added
