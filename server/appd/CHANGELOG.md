@@ -9,6 +9,20 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## Unreleased
+
+### Fixed
+- One process running out of memory no longer ends every session. The tmux server's unit is
+  started with `OOMPolicy=continue`, so when the kernel kills a process the other sessions keep
+  running. It also gets a memory cap, 90% of the machine's memory by default
+  (`HUGINN_TMUX_MEMORY_MAX`), so a kill lands on a session's process and not on the daemon or the
+  rest of the machine. A server that is already running keeps its old settings until it is
+  restarted.
+- The weekly ccusage run reads the daemon's own Claude folder (`HUGINN_APPD_CLAUDE_DIR`), not the
+  home folder's. Only one ccusage run happens on a machine at a time: any other daemon's run is
+  skipped until the next check, even if the earlier run outlived the daemon that started it.
+  Before this, test daemons ran the real ccusage over the real transcripts, eight at a time.
+
 ## 3.22.0 — 2026-11-28
 
 ### Added
