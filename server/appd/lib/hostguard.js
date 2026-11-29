@@ -29,8 +29,12 @@ const path = require('node:path');
 /** flock's exit status when another ccusage already holds the lock. */
 const CCUSAGE_BUSY_EXIT = 75;
 
-/** The one lock every daemon on this host shares. */
-function ccusageLockFile(tmpdir = os.tmpdir()) {
+/**
+ * The one lock every daemon on this host shares. /tmp itself, not os.tmpdir():
+ * TMPDIR differs per process (Claude Code gives each session its own), and a
+ * lock in a per-process folder is no lock between them.
+ */
+function ccusageLockFile(tmpdir = '/tmp') {
   return path.join(tmpdir, 'huginn-ccusage.lock');
 }
 

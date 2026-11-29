@@ -33,6 +33,10 @@ test('ccusage runs under a non-blocking host-wide flock, at the lowest priority'
 
 test('the default lock is one path in the temp dir, shared by every daemon', () => {
   assert.strictEqual(G.ccusageLockFile('/tmp'), '/tmp/huginn-ccusage.lock');
+  const saved = process.env.TMPDIR;
+  process.env.TMPDIR = '/tmp/claude-0/some-session';
+  try { assert.strictEqual(G.ccusageLockFile(), '/tmp/huginn-ccusage.lock', 'the same lock whatever TMPDIR says'); }
+  finally { if (saved === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved; }
 });
 
 test('ccusageInvocation refuses to run without a Claude folder', () => {
