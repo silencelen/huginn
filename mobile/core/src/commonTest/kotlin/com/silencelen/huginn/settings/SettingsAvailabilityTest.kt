@@ -27,6 +27,7 @@ class SettingsAvailabilityTest {
         accountSwitchOn = true, deviceOn = true, workScope = true, coreInstalled = true,
         apps = true, projects = true, signedIn = true, alertsRelayOn = true,
         deviceNotify = true, pushKnown = true, appLockOn = true, terminalChoice = true, claudeSettings = true,
+        serverStorage = true,
         viaCore = true,
     )
 

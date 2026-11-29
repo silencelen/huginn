@@ -159,6 +159,8 @@ fun phoneProbe(f: PhoneSettingsFacts): SettingsProbe = SettingsProbe(
     apps = f.appsAvailable,
     projects = f.projectsAvailable,
     claudeSettings = f.claudeSettings != null,
+    // The host answers: the page itself tells a daemon older than 3.23.0 apart.
+    serverStorage = !f.appdVersion.isNullOrBlank(),
 )
 
 /**

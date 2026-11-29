@@ -42,6 +42,8 @@ fun UpdatesPage(
     onOpen: (UpdateHandoff) -> Unit,
     onCopyDiagnostics: () -> Unit,
     highlight: String?,
+    /** Opens Server storage; null while the host does not answer (the catalog hides the row then too). */
+    onOpenStorage: (() -> Unit)? = null,
 ) {
     ScopeOf("updates.check")
     val updateHighlighted = SettingsRowStyle.isHighlighted("updates.check", highlight)
@@ -119,6 +121,19 @@ fun UpdatesPage(
             actionLabel = "Copy",
             onAction = onCopyDiagnostics,
             highlighted = SettingsRowStyle.isHighlighted("updates.copy-diagnostics", highlight),
+        )
+    }
+
+    // The host's upkeep beside this phone's own: one row, one page.
+    onOpenStorage?.let { open ->
+        ScopeOf("updates.server-storage")
+        SettingsNavRow(
+            id = "updates.server-storage",
+            title = "Server storage",
+            summary = "How full huginn's disk is, what it cleaned on its own, and what you can choose to delete.",
+            onOpen = open,
+            highlighted = SettingsRowStyle.isHighlighted("updates.server-storage", highlight),
+            modifier = Modifier.padding(top = 10.dp),
         )
     }
 }

@@ -158,4 +158,10 @@ class CleanupRulesTest {
         )
         assertEquals("Scanning… this can take a few minutes.", CleanupWords.scanningLine(null, now, fmt))
     }
+
+    @Test
+    fun `the storage push opens Server storage and nothing else does`() {
+        assertTrue(CleanupRules.opensServerStorage("storage"))
+        for (k in listOf(null, "", "session_finished", "device_paired", "Storage")) assertFalse(CleanupRules.opensServerStorage(k), "$k")
+    }
 }

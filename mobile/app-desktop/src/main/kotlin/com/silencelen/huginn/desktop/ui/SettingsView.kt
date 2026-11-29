@@ -9,6 +9,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -108,7 +112,24 @@ fun SettingsView(store: AppStore, state: SettingsPaneState) {
             .onGloballyPositioned { reveal.anchorPane(it.positionInRoot().y) },
     ) {
         CompositionLocalProvider(LocalSettingsReveal provides reveal) {
-            SettingsCategoryPage(title = category.title, blurb = category.blurb, scroll = scroll) {
+            val storageOpen by store.storageOpen.collectAsState()
+            // Leaving the Updates drawer closes its sub-page, so coming back lands on the drawer.
+            LaunchedEffect(category.id) { if (category.id != "updates") store.openStorage(false) }
+            if (category.id == "updates" && storageOpen) {
+                val scope = rememberCoroutineScope()
+                SettingsCategoryPage(
+                    title = com.silencelen.huginn.ui.CleanupWords.TITLE,
+                    blurb = "What fills huginn's disk, what it cleaned on its own, and what waits for your approval.",
+                    scroll = scroll,
+                ) {
+                    TextButton(onClick = { store.openStorage(false) }) { Text("Back to ${category.title}") }
+                    com.silencelen.huginn.ui.ServerStoragePage(
+                        controller = store.cleanup,
+                        nowMs = System.currentTimeMillis(),
+                        onReview = { scope.launch { store.reviewStorageWithClaude() } },
+                    )
+                }
+            } else SettingsCategoryPage(title = category.title, blurb = category.blurb, scroll = scroll) {
                 when (category.id) {
                     "host" -> HostPage(store, mark)
                     "usage" -> UsagePage(store, mark)

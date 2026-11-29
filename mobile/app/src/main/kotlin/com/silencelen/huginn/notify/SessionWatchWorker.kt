@@ -106,6 +106,9 @@ class SessionWatchWorker(
          */
         const val EXTRA_PROJECT = "project"
 
+        /** The server-storage notice: a tap opens Settings → Server storage. A flag, it carries no id. */
+        const val EXTRA_STORAGE = "storage"
+
         /**
          * Project proposals: a lead has sized the work and wants a yes. Their own
          * channel (brand PR 5) rather than riding "Finished", because a proposal is
@@ -298,6 +301,7 @@ class SessionWatchWorker(
             project: String? = null,
             projectActions: List<ProjectNotices.Action> = emptyList(),
             openChat: String? = null,
+            openStorage: Boolean = false,
         ) {
             if (!canNotify(context)) return
             // By NATURE, not by type. A session waiting on you is blocking — work has
@@ -311,6 +315,7 @@ class SessionWatchWorker(
                 if (session != null) putExtra(EXTRA_SESSION, session)
                 (replyChat ?: openChat)?.let { putExtra(EXTRA_CHAT, it) }
                 if (project != null) putExtra(EXTRA_PROJECT, project)
+                if (openStorage) putExtra(EXTRA_STORAGE, true)
             }
             val pending = PendingIntent.getActivity(
                 context,

@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.silencelen.huginn.appVersion
 import com.silencelen.huginn.data.Account
+import com.silencelen.huginn.data.cleanupApi
 import com.silencelen.huginn.data.ArchivedSession
 import com.silencelen.huginn.data.Chat
 import com.silencelen.huginn.data.App
@@ -1067,6 +1068,27 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         val key = sessionDraftKey(name)
         if (!text.isNullOrBlank()) appendToDraft(key, text)
         if (image != null) attachImage(image, key)
+    }
+
+    /** Settings → Updates & diagnostics → Server storage: the shared page's state machine. */
+    val cleanup: com.silencelen.huginn.ui.CleanupController by lazy {
+        com.silencelen.huginn.ui.CleanupController(client.cleanupApi(), viewModelScope)
+    }
+
+    /**
+     * "Review with Claude": a NEW session with the review prompt staged in its
+     * composer — staged, never sent, like a share. Claude proposes only; the
+     * deleting still goes through the page's approval.
+     */
+    fun reviewStorage(onOpened: (String) -> Unit) {
+        createSession(
+            com.silencelen.huginn.ui.CleanupWords.reviewSessionName(System.currentTimeMillis()), null,
+            onCreated = { made ->
+                stageShareInSession(made, com.silencelen.huginn.ui.CleanupWords.REVIEW_PROMPT, null)
+                onOpened(made)
+            },
+            onFailed = { _toast.value = it },
+        )
     }
 
     fun newChatForShare(text: String?, image: android.net.Uri?, onOpened: (String) -> Unit) {

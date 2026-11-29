@@ -201,6 +201,7 @@ class MainActivity : FragmentActivity() {
             ?.takeIf { com.silencelen.huginn.ui.SessionNameRules.isAddressable(it) }
         val chat = intent?.getStringExtra(SessionWatchWorker.EXTRA_CHAT)
         val project = intent?.getStringExtra(SessionWatchWorker.EXTRA_PROJECT)
+        val storage = intent?.getBooleanExtra(SessionWatchWorker.EXTRA_STORAGE, false) == true
         val newChat = intent?.getBooleanExtra(FleetWidget.EXTRA_NEW_CHAT, false) == true
         // The system share sheet. Text and images arrive as different extras of
         // the same action, and either one means "start a chat about this".
@@ -224,10 +225,10 @@ class MainActivity : FragmentActivity() {
         // none of these, and overwriting the target with nulls would yank the
         // reader out of wherever they already were.
         if (session != null || chat != null || project != null || shareText != null ||
-            shareImage != null || newChat
+            shareImage != null || newChat || storage
         ) {
             openTarget.value =
-                OpenTarget(session, chat, ++targetSeq, project, shareText, shareImage, newChat)
+                OpenTarget(session, chat, ++targetSeq, project, shareText, shareImage, newChat, storage)
             // CONSUMED. getIntent() keeps returning the launching intent forever,
             // so without stripping it every activity recreation — rotate, fold,
             // unlock, theme change — re-read the same extras and navigated again,
@@ -237,6 +238,7 @@ class MainActivity : FragmentActivity() {
                 removeExtra(SessionWatchWorker.EXTRA_SESSION)
                 removeExtra(SessionWatchWorker.EXTRA_CHAT)
                 removeExtra(SessionWatchWorker.EXTRA_PROJECT)
+                removeExtra(SessionWatchWorker.EXTRA_STORAGE)
                 removeExtra(FleetWidget.EXTRA_NEW_CHAT)
                 removeExtra(Intent.EXTRA_TEXT)
                 removeExtra(Intent.EXTRA_SUBJECT)
@@ -481,6 +483,8 @@ internal fun backFrom(dest: Dest, tab: Int): Dest? = when (dest) {
     // went back to Settings would say it was a setting.
     is Dest.Projects -> Dest.Sessions
     is Dest.Apps -> Dest.Status
+    // A sub-page of Updates & diagnostics: up is that drawer.
+    is Dest.ServerStorage -> Dest.SettingsSection("updates")
     // Pages are reachable from four different places, so "up" cannot mean the
     // place they were opened from without a destination that carries it. The
     // section is the honest answer, and it is the trade Settings already made.
@@ -585,6 +589,8 @@ data class OpenTarget(
     val shareImage: Uri? = null,
     /** The widget's quick chat: land on Chats with the new-chat question open. */
     val newChat: Boolean = false,
+    /** The server-storage notice: land on Settings → Server storage. */
+    val storage: Boolean = false,
 )
 
 /**
@@ -608,6 +614,7 @@ internal fun destToKey(d: Dest): String = when (d) {
     is Dest.Projects -> "projects"
     is Dest.Project -> "project:${d.id}"
     is Dest.Apps -> "apps"
+    is Dest.ServerStorage -> "storage"
     is Dest.Settings -> "settings"
     is Dest.SettingsSection -> "settings:${d.id}"
 }
@@ -634,6 +641,7 @@ internal fun keyToDest(v: String): Dest = when {
     v.startsWith("project:") -> v.removePrefix("project:")
         .let { if (it.isEmpty()) Dest.Projects else Dest.Project(it) }
     v == "apps" -> Dest.Apps
+    v == "storage" -> Dest.ServerStorage
     // ⚠ THE OLD KEY STILL LANDS SOMEWHERE REAL. A saved destination written by
     // 3.5 says "consoles"; the page it means is this one, and a restored
     // instance state that resolved to the home screen would be the rename
@@ -723,6 +731,12 @@ internal sealed interface Dest {
      * place you act.
      */
     data object Apps : Dest
+    /**
+     * Settings → Updates & diagnostics → Server storage: the server's disk, what
+     * it cleaned on its own, and what waits for approval. A page of its own
+     * because the storage notice opens it directly.
+     */
+    data object ServerStorage : Dest
     /** The nine drawers, with the search field pinned above them. */
     data object Settings : Dest
     /**
@@ -845,6 +859,7 @@ fun HuginnApp(
         val t = target ?: return@LaunchedEffect
         when {
             t.session != null -> { tab = 1; dest = Dest.SessionView(t.session) }
+            t.storage -> { tab = 4; dest = Dest.ServerStorage }
             // Where a proposal notification lands, and where EDIT lives: the
             // shade carries Spawn and Discard only, so the third verb is the
             // tap on the body — see ProjectNotices.
@@ -1221,7 +1236,7 @@ fun HuginnApp(
     val isChild = dest is Dest.Chat || dest is Dest.SessionView || dest is Dest.Settings ||
         dest is Dest.SettingsSection || dest is Dest.Devices || dest is Dest.RoundEdit ||
         dest is Dest.Scratchpads || dest is Dest.Scratchpad ||
-        dest is Dest.Projects || dest is Dest.Project || dest is Dest.Apps ||
+        dest is Dest.Projects || dest is Dest.Project || dest is Dest.Apps || dest is Dest.ServerStorage ||
         dest is Dest.ArchiveTranscript
     // The system gesture, going where the arrow goes. Without this the commonest
     // gesture on the phone closed the app from every child screen.
@@ -1257,6 +1272,7 @@ fun HuginnApp(
             ?: projects.firstOrNull { it.id == d.id }?.name
             ?: "Project"
         is Dest.Apps -> "Apps"
+        is Dest.ServerStorage -> com.silencelen.huginn.ui.CleanupWords.TITLE
         is Dest.Settings -> "Settings"
         is Dest.SettingsSection ->
             com.silencelen.huginn.settings.SettingsCatalog.category(d.id)?.title ?: "Settings"
@@ -1456,6 +1472,8 @@ fun HuginnApp(
             is Dest.Projects, is Dest.Project -> 1
             // Status, for the same reason — the apps card is a Status card.
             is Dest.Apps -> 2
+            // Settings: it is a sub-page of one of its drawers.
+            is Dest.ServerStorage -> 4
             // FIVE, which matches no bar item and no rail item — deliberately.
             // Pages are opened from wherever you already are, so highlighting a
             // section would claim you had navigated somewhere you had not.
@@ -2185,6 +2203,22 @@ fun HuginnApp(
                 onRename = { name -> vm.renameScratchpad(id, name) },
             )
         }
+        val storagePane: @Composable () -> Unit = {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+                com.silencelen.huginn.ui.ServerStoragePage(
+                    controller = vm.cleanup,
+                    nowMs = nowMs,
+                    onReview = {
+                        vm.reviewStorage { made ->
+                            tab = 1
+                            sessionTab = sessionTabOnOpen(sessionTab, brandNew = true)
+                            dest = Dest.SessionView(made)
+                        }
+                    },
+                )
+            }
+        }
+
         val devicesPane: @Composable () -> Unit = {
             DevicesScreen(
                 devices = devices,
@@ -2236,6 +2270,7 @@ fun HuginnApp(
                 projectCount = projects.size,
                 // The second door into Apps (the first is the card on Status).
                 // Null against a daemon that answers 404 at BOTH names.
+                onOpenStorage = { dest = Dest.ServerStorage },
                 onOpenApps = if (appDoors.settingsRow) ({
                     vm.refreshApps(); tab = 2; dest = Dest.Apps
                 }) else null,
@@ -2576,6 +2611,7 @@ fun HuginnApp(
                             is Dest.Projects -> projectsPane()
                             is Dest.Project -> projectPane(d.id)
                             is Dest.Apps -> appsPane()
+                            is Dest.ServerStorage -> storagePane()
                             // ONE call site for both, deliberately. Two `when`
                             // branches are two composition groups, so opening a
                             // drawer from a search hit would DISCARD the frame's
@@ -2662,6 +2698,9 @@ fun HuginnApp(
                             // Status — it is Status's own card, full screen.
                             is Dest.Apps -> Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.TopCenter) {
                                 Box(Modifier.widthIn(max = 840.dp)) { appsPane() }
+                            }
+                            is Dest.ServerStorage -> Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.TopCenter) {
+                                Box(Modifier.widthIn(max = 840.dp)) { storagePane() }
                             }
                             // List and detail side by side, the shape Chats,
                             // Sessions and Pages already take when the fold

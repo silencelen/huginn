@@ -142,6 +142,12 @@ object CleanupWords {
 /** The sums and splits the page draws from. Pure. */
 object CleanupRules {
 
+    /** The push kind of the server-storage notice (the contract's `kind: "storage"`). */
+    const val PUSH_KIND: String = "storage"
+
+    /** A tap on this push opens Settings → Server storage. */
+    fun opensServerStorage(kind: String?): Boolean = kind == PUSH_KIND
+
     /** The ages the transcripts route accepts. */
     val AGES: List<Int> = listOf(7, 14, 30, 60, 90)
 

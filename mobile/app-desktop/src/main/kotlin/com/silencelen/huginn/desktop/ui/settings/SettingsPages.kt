@@ -1052,6 +1052,17 @@ fun ColumnScope.UpdatesPage(store: AppStore, mark: String?) {
 
     ScopeOf("updates.core", store)
     CoreRow(store, mark)
+
+    // The host's upkeep beside this computer's: one row, one sub-page.
+    ScopeOf("updates.server-storage", store)
+    SettingsNavRow(
+        id = "updates.server-storage",
+        title = "Server storage",
+        onOpen = { store.openStorage() },
+        summary = "How full huginn's disk is, what it cleaned on its own, and what you can choose to delete.",
+        highlighted = SettingsRowStyle.isHighlighted("updates.server-storage", mark),
+        modifier = revealMark("updates.server-storage").padding(top = 10.dp),
+    )
 }
 
 /**
