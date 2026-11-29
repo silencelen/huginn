@@ -223,6 +223,12 @@ data class Session(
      * never hold a send; the row only carries a quiet mark. 0 on an older daemon.
      */
     val agentRequests: Int = 0,
+    /**
+     * What Claude Code ITSELF still holds in its input queue — messages sent
+     * while it worked, waiting for its next prompt — replayed by the daemon from
+     * the transcript. Null without a transcript, or on an older daemon.
+     */
+    val ccQueue: CcQueue? = null,
     val project: SessionProject? = null,
     /**
      * What the session's own status line reports (appd 3.14.0): the context
@@ -550,6 +556,37 @@ data class Screen(
      * the compact card; see [SessionQuestion]. Empty on a daemon older than 3.15.
      */
     val questions: List<SessionQuestion> = emptyList(),
+    /** Claude Code's own input queue, as on the session row ([Session.ccQueue]). */
+    val ccQueue: CcQueue? = null,
+)
+
+/**
+ * The messages waiting in Claude Code's own input queue (`ccQueue` on the
+ * session row and on /screen). [certain] false means the daemon's replay may
+ * have missed a change (it began mid-transcript, a record did not fit, or the
+ * session sat idle with items still listed); nothing is [CcQueueItem.editable]
+ * then. Absent certainty decodes as NOT certain.
+ */
+@Serializable
+data class CcQueue(
+    val certain: Boolean = false,
+    val items: List<CcQueueItem> = emptyList(),
+)
+
+/**
+ * One queued message. [system] marks harness text that shares the queue (a
+ * task notification, a cross-session message), which is never [editable].
+ * [text] is cut to 4 KB on the wire, with [truncated] saying so.
+ */
+@Serializable
+data class CcQueueItem(
+    val id: String = "",
+    val text: String = "",
+    /** When Claude Code queued it, epoch milliseconds. */
+    val at: Long? = null,
+    val system: Boolean = false,
+    val editable: Boolean = false,
+    val truncated: Boolean = false,
 )
 
 // ---------------------------------------------------- the status-line record

@@ -1,0 +1,2 @@
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-21T21:07:28.719Z","sessionId":"00000000-0000-4000-8000-000000000002","content":"also check the tests"}
+{"type":"queue-operation","operation":"remove","timestamp":"2026-11-21T21:08:09.416Z","sessionId":"00000000-0000-4000-8000-000000000002","content":"also check the tests","reason":"absorbed_mid_turn","commandUuid":"00000000-0000-4000-8000-0000000000aa","deliveryId":"00000000-0000-4000-8000-0000000000bb"}

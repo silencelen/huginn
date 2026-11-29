@@ -79,6 +79,7 @@ const questionsLib = require('./lib/questions');
 const modelswitch = require('./lib/modelswitch');
 const statuslineLib = require('./lib/statusline');
 const contextusage = require('./lib/contextusage');
+const ccqueue = require('./lib/ccqueue');
 const { FIELDS: POLISH_FIELDS, buildPolishPrompt, parsePolish } = require('./lib/polish');
 // Only `agedLimits` is still called from here: the account-switch DECISION moved
 // inside lib/headroom's arbiter, which imports the rest of this module itself so
@@ -1893,6 +1894,10 @@ async function listSessions({ preview = false, shared = false } = {}) {
       // "queued" mark from this, so a send that is legitimately waiting reads
       // as waiting rather than as a send that silently did nothing.
       pendingSends: pendingSendCount(name),
+      // What Claude Code ITSELF still holds in its input queue (lib/ccqueue.js),
+      // replayed from the transcript's queue-operation records: {certain, items}
+      // or null without a transcript. A poll with no new bytes is one stat.
+      ccQueue: ccQueueFor(name, st),
       // What Claude Code's own status line last reported for this session
       // (lib/statusline.js, from `.status/<name>`): the context window, the
       // model's display name, effort, fast mode, the account's rate limits and
@@ -2635,6 +2640,21 @@ function contextBreakdownFor(name, st) {
     }
   }
   return c.breakdown;
+}
+
+/**
+ * Claude Code's own input queue for a session (lib/ccqueue.js), read forward
+ * from the transcript like the `/context` cache above. Keyed by tmux name; reset
+ * when the transcript or session id behind the name changes, and forgotten with
+ * the rest of a name's memory (forgetSessionMemory). Null without a transcript.
+ */
+const ccQueueTracker = new ccqueue.QueueTracker();
+function ccQueueFor(name, st) {
+  if (!st || !st.transcript) { ccQueueTracker.forget(name); return null; }
+  return ccQueueTracker.poll(name, {
+    transcript: st.transcript, sessionId: st.sessionId || null,
+    state: st.state || null, stateSinceMs: st.stateSinceMs ?? null,
+  });
 }
 
 /**
@@ -3606,6 +3626,8 @@ function forgetSessionMemory(name) {
   archiveIntents.delete(name);
   // The `/context` breakdown cached for the previous holder's transcript.
   contextCache.delete(name);
+  // And Claude Code's own queue as replayed from that transcript.
+  ccQueueTracker.forget(name);
 }
 
 function markLaunching(name) {
@@ -6642,6 +6664,9 @@ async function captureScreen(name, {
         contextPercent: live.context ? live.context.percent : st.contextPercent,
         ...live,
         model: live.model ?? st.model ?? null,
+        // Claude Code's own input queue, as on the session row (ccQueueFor).
+        // Not folded into the hash: a change to it repaints the pane anyway.
+        ccQueue: ccQueueFor(name, sess),
       };
     })(),
   };

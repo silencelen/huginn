@@ -159,3 +159,15 @@ render the first one as raw tags in the conversation), the `Context Usage` headi
 (`lib/contextusage.js` decodes only lines carrying it and `<local-command-stdout>`), the glyphs in
 front of the category rows (⛁/⛀ used, ⛶ free, ⛝ buffer), the `k`/`m` suffixes, `Free space` with no
 `tokens` word, and the `~N tokens` of the skills list. Both records are verbatim except `cwd`.
+
+---
+
+`queue-operations-2.1.322.jsonl` and `queue-remove-absorbed.jsonl` — the
+`queue-operation` records Claude Code 2.1.322 writes while a message waits in its
+own input queue (lib/ccqueue.js). The first: `queued two` enqueued then taken by
+`dequeue`; `queued three`, `queued four` and a `<task-notification>` enqueued;
+the two typed ones pulled back into the input with Up (one `popAll` record per
+message, same timestamp; the notification stays queued); then the notification
+taken by `dequeue`. The second: one message taken into the running turn
+(`remove`, `reason: "absorbed_mid_turn"`). Scrubbed: `sessionId`, `commandUuid`,
+`deliveryId` zeroed, the notification's output path replaced.
