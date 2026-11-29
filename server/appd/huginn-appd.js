@@ -13088,7 +13088,20 @@ function noteSessionModel(rec, read, now, settings) {
     const consentKey = `${Number(read.consent.at) || ''}|${read.consent.choice || ''}|${read.consent.to || ''}`;
     if (read.consent.persistedAsDefault && rec.consentRepairedKey !== consentKey) {
       const r = repairDefaultModel(settings.defaultModel);
-      if (r.ok) rec.consentRepairedKey = consentKey;
+      // ⚠ A NO-OP IS NOT A REPAIR WHEN THE SAVE HAS NOT LANDED YET (3.22.0).
+      // The consent record can reach the transcript before Claude Code writes
+      // settings.json; a pass in that gap found the old default still there,
+      // spent the record's one repair on nothing, and the dialog's model then
+      // became the default for every new session. A no-op uses the record up
+      // only once settings.json was written at or after the record (the save
+      // happened, and it already says the right model) — or when the record
+      // has no time to compare. Otherwise the next pass looks again.
+      const recordAt = Number(read.consent.at) || 0;
+      let savedSince = true;
+      if (r.ok && !r.changed && recordAt) {
+        try { savedSince = fs.statSync(claudeSettingsFile()).mtimeMs >= recordAt; } catch { savedSince = true; }
+      }
+      if (r.ok && (r.changed || savedSince)) rec.consentRepairedKey = consentKey;
       if (r.ok && r.changed) rec.ladder = { ...(rec.ladder || {}), repairedDefault: true };
       else if (!r.ok) log(`headroom: could not restore the host default model (${r.error})`);
     }

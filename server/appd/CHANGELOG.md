@@ -39,6 +39,11 @@ version number collided. Entries below are reconstructed from the shipping commi
   `modelWindow` and `windowSource` (`context`, `settings` or `model`), and `percent` and
   `contextPercent` follow the corrected window. A `/context` reading taken under another model is
   not used after a `/model` switch.
+- After Claude Code's Fable consent dialog saved another model as the default, appd could miss
+  putting the old default back: when it looked between the dialog's record reaching the transcript
+  and Claude Code saving its settings, it found nothing to change and did not look again, so the
+  dialog's model became the default for every new session. appd now looks again until the save has
+  happened.
 - Claude Code's "Press up to edit queued messages" hint was read as text in the input box, so a job
   waiting for an empty box was held for as long as anything was queued. It is now read as the
   placeholder it is.
