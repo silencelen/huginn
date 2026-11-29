@@ -481,20 +481,64 @@ fun SetupScaffold(
 /** Every step at a glance, with the one being answered marked. */
 @Composable
 private fun SetupRail(state: SetupState, onOpenStep: (SetupStep) -> Unit) {
-    Column(Modifier.fillMaxWidth()) {
-        for (step in SetupFlow.STEPS) {
+    SetupRailRows(
+        entries = SetupFlow.STEPS.map { step ->
             val status = state.statusOf(step)
-            val here = step == state.current
-            val tone = SetupScaffoldRules.toneOf(status)
+            SetupRailEntry(
+                key = step,
+                number = SetupFlow.number(step),
+                label = SetupScaffoldRules.railLabel(step),
+                words = SetupScaffoldRules.stateWords(status),
+                tone = SetupScaffoldRules.toneOf(status),
+                here = step == state.current,
+            )
+        },
+        onOpen = onOpenStep,
+    )
+}
+
+/**
+ * One row of a setup rail, decided before it is drawn.
+ *
+ * The rail is the same drawing for the desktop's steps and the phone's
+ * ([PhoneSetupScaffold]); only who decides the words and the tone differs.
+ */
+data class SetupRailEntry<K>(
+    val key: K,
+    val number: Int,
+    val label: String,
+    val words: String,
+    val tone: SetupTone,
+    val here: Boolean,
+)
+
+/**
+ * The rail's rows.
+ *
+ * @param compact a phone: the state words go UNDER the step's name rather than
+ *   trailing it, because at 390 dp a trailing reason of three lines leaves the
+ *   name a word wide.
+ */
+@Composable
+internal fun <K> SetupRailRows(
+    entries: List<SetupRailEntry<K>>,
+    onOpen: (K) -> Unit,
+    compact: Boolean = false,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        for (e in entries) {
+            val tone = e.tone
             // THE HOUSE ROW (UI-AUDIT section 3): the step's state dot, its
             // number and name, and the state words trailing. The step being
             // answered is the house selection (Low tier plus SemiBold), not an
             // accent tint.
             ListRow(
-                title = "${SetupFlow.number(step)}  ${SetupScaffoldRules.railLabel(step)}",
-                selected = here,
-                onClick = { onOpenStep(step) },
+                title = "${e.number}  ${e.label}",
+                selected = e.here,
+                onClick = { onOpen(e.key) },
                 modifier = Modifier.clip(RoundedCornerShape(Scale.radiusCard)),
+                meta = if (compact) e.words else null,
+                metaMaxLines = SetupScaffoldRules.RAIL_REASON_LINES,
                 leading = {
                     // One dot column: the live 8 dp mark, and the quiet 6 dp one
                     // for a step that is only waiting or was declined.
@@ -507,19 +551,21 @@ private fun SetupRail(state: SetupState, onOpenStep: (SetupStep) -> Unit) {
                         )
                     }
                 },
-                trailing = {
-                    // ⚠ IT WRAPS (D-16). Right-aligned so the column of state lines
-                    // still reads as one edge, and capped in width so a long reason
-                    // cannot push the step's own name off the other side.
-                    Text(
-                        SetupScaffoldRules.stateWords(status),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = SetupScaffoldRules.RAIL_REASON_LINES,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier.widthIn(max = 320.dp),
-                    )
+                trailing = if (compact) null else {
+                    {
+                        // ⚠ IT WRAPS (D-16). Right-aligned so the column of state lines
+                        // still reads as one edge, and capped in width so a long reason
+                        // cannot push the step's own name off the other side.
+                        Text(
+                            e.words,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = SetupScaffoldRules.RAIL_REASON_LINES,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.widthIn(max = 320.dp),
+                        )
+                    }
                 },
             )
         }
@@ -527,7 +573,7 @@ private fun SetupRail(state: SetupState, onOpenStep: (SetupStep) -> Unit) {
 }
 
 @Composable
-private fun toneColour(tone: SetupTone): Color = when (tone) {
+internal fun toneColour(tone: SetupTone): Color = when (tone) {
     SetupTone.WAITING -> MaterialTheme.colorScheme.onSurfaceVariant
     SetupTone.PROVEN -> LocalHuginnColors.current.stateSuccess
     SetupTone.REFUSED -> MaterialTheme.colorScheme.error

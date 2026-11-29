@@ -195,6 +195,8 @@ class SettingsStore(private val context: Context) : HuginnSettings {
         private val FONT_SCALE = floatPreferencesKey("terminal_font_sp")
         private val NOTIFY = booleanPreferencesKey("notify_attention")
         private val UPDATE_SILENCED = stringPreferencesKey("update_silenced_version")
+        /** The phone's first run, as [com.silencelen.huginn.settings.PhoneSetupFlow.encode] writes it. */
+        private val PHONE_SETUP = stringPreferencesKey("phone_setup")
         private val NOTIFIED = stringSetPreferencesKey("notified_sessions")
         private val RUNNING_CHATS = stringSetPreferencesKey("running_chats")
         private val WATCH = booleanPreferencesKey("watch_continuously")
@@ -518,6 +520,19 @@ class SettingsStore(private val context: Context) : HuginnSettings {
 
     override suspend fun setNotifyEnabled(value: Boolean) {
         context.dataStore.edit { it[NOTIFY] = value }
+    }
+
+    /**
+     * The phone's first-run progress, verbatim, or "" when it never ran.
+     *
+     * Persisted on every step because Android takes the process away while the
+     * reader is in system settings granting a permission — the one moment the
+     * flow most needs to come back where it was.
+     */
+    val phoneSetup: Flow<String> = prefs.map { it[PHONE_SETUP] ?: "" }
+
+    suspend fun setPhoneSetup(value: String) {
+        context.dataStore.edit { it[PHONE_SETUP] = value }
     }
 
     suspend fun setUpdateSilencedVersion(value: String?) {

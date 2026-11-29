@@ -75,6 +75,8 @@ fun SettingsPhoneScreen(
     onRequestNotifications: () -> Unit,
     onOpenSystemNotificationSettings: () -> Unit,
     openLink: (String) -> Boolean,
+    /** Opens the phone's first run again. */
+    onRunSetup: () -> Unit = {},
 ) {
     // Re-read on every visit rather than once: the Doze exemption is held by the
     // system and can be revoked outside this app, so a cached "granted" would go
@@ -170,22 +172,7 @@ fun SettingsPhoneScreen(
     // One bundle rather than eight lambdas threaded through HostPage, and
     // remembered on the view model so the list does not rebuild its callbacks on
     // every recomposition of a page it is not even on.
-    val routeActions = remember(vm) {
-        RouteListActions(
-            activate = { vm.activateRoute(it) },
-            rename = { id, name -> vm.renameRoute(id, name) },
-            setUrl = { id, url -> vm.setRouteUrl(id, url) },
-            move = { id, delta -> vm.moveRoute(id, delta) },
-            remove = { vm.removeRoute(it) },
-            add = { name, url -> vm.addRoute(name, url) },
-            setAutoSwitch = { vm.setAutoSwitch(it) },
-            findLive = { vm.resolveRoute(force = true) },
-            // One Save, one book operation, and a refusal that stays on the form (edge #64/#81).
-            editBoth = { id, name, url -> vm.editRoute(id, name, url) },
-            clearNote = { vm.clearRouteNote() },
-            useCandidate = { vm.useRouteCandidate(it) },
-        )
-    }
+    val routeActions = rememberRouteListActions(vm)
 
     // ⚠⚠ THE KEYBOARD AS WELL AS THE BAR, and the keyboard half is a fix. The
     // add-route form put Name last above the IME and the Address field and the
@@ -227,6 +214,7 @@ fun SettingsPhoneScreen(
                         openLink = openLink,
                         signedIn = account?.loggedIn == true,
                         onSignOut = { vm.logout() },
+                        onRunSetup = onRunSetup,
                         highlight = highlight,
                     )
 
