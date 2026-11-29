@@ -589,6 +589,7 @@ func (d *Daemon) routes(mux *http.ServeMux) {
 	mux.HandleFunc("/appd/", d.proxy)
 	d.routeHandlers(mux)
 	d.localHandlers(mux)
+	d.pairPhoneHandlers(mux)
 	mux.HandleFunc("GET /core/events", func(w http.ResponseWriter, r *http.Request) {
 		// A tray role identifies itself, so the core knows somebody can SEE a
 		// notification before it claims them from appd (D14).

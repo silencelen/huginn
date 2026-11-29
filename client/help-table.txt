@@ -35,6 +35,8 @@
   huginn skills install       put them in ~/.claude/skills (links to the
                               core's copy; Windows copies them)
   huginn skills remove        take them out again (only what huginn put there)
+  huginn pair-phone [--json]  a QR that pairs the Huginn app on a phone with
+                              the server this computer's core is paired with
   huginn main                 attach/create the live 'main' session
                               (Claude Code starts in a new one)
   huginn <name>               a separate named session
