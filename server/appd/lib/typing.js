@@ -1178,7 +1178,12 @@ function submitStalledLogLine(name, waitedMs, lines) {
  * "somebody is typing" would refuse to recover exactly the sends that arrived
  * earliest, which are the ones this exists for.
  */
-const COMPOSER_PLACEHOLDER_RE = /^(Try".*"|Press up to edit queued messages.*)$/i;
+// ⚠ Matched against the SQUASHED spelling (squashPane: no whitespace at all), so
+// the words of the queued-messages hint may not need their spaces. Spelled with
+// them, that half never matched, and Claude Code's own hint read as text in the
+// box: a job waiting for a bare caret was held by it for as long as anything was
+// queued.
+const COMPOSER_PLACEHOLDER_RE = /^(Try".*"|Press ?up ?to ?edit ?queued ?messages.*)$/i;
 
 /**
  * Is the composer drawn, and is it holding anything?

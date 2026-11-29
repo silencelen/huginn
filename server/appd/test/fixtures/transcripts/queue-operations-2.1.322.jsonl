@@ -1,0 +1,8 @@
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-29T02:40:00.450Z","sessionId":"00000000-0000-4000-8000-000000000002","content":"queued two: say banana"}
+{"type":"queue-operation","operation":"dequeue","timestamp":"2026-11-29T02:40:02.314Z","sessionId":"00000000-0000-4000-8000-000000000002"}
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-29T02:40:17.802Z","sessionId":"00000000-0000-4000-8000-000000000002","content":"queued three: say cherry"}
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-29T02:40:19.233Z","sessionId":"00000000-0000-4000-8000-000000000002","content":"queued four: say date"}
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-29T02:40:21.726Z","sessionId":"00000000-0000-4000-8000-000000000002","content":"<task-notification>\n<task-id>bxoytl249</task-id>\n<tool-use-id>toolu_01C2fX48b6MN48GbJHKdmFDc</tool-use-id>\n<output-file>/tmp/work/verify\n<status>completed</status>\n<summary>Background command \"Wait 25 seconds in the background\" completed (exit code 0)</summary>\n</task-notification>"}
+{"type":"queue-operation","operation":"popAll","timestamp":"2026-11-29T02:40:23.922Z","sessionId":"00000000-0000-4000-8000-000000000002","content":"queued three: say cherry"}
+{"type":"queue-operation","operation":"popAll","timestamp":"2026-11-29T02:40:23.922Z","sessionId":"00000000-0000-4000-8000-000000000002","content":"queued four: say date"}
+{"type":"queue-operation","operation":"dequeue","timestamp":"2026-11-29T02:40:37.586Z","sessionId":"00000000-0000-4000-8000-000000000002"}

@@ -47,7 +47,9 @@ const { formatModel, discoverModels, parseModelId, pendingModels, readUpdateStat
 const { createModelsApi } = require('./lib/modelsapi');
 const sessreg = require('./lib/session-registry');
 const seedstate = require('./lib/seedstate');
-const { pushPending, takePending, clearPending, drainPending, queuedEvents } = require('./lib/chatqueue');
+const {
+  pushPending, takePending, clearPending, drainPending, queuedEvents, removePending, editPending,
+} = require('./lib/chatqueue');
 const { digest } = require('./lib/watch');
 const { decideAlerts, routeAlerts, telegramText, pruneSent, carryRunStarts, projectSessions, carryProjectBursts } = require('./lib/alerts');
 const alertHoldLib = require('./lib/alerthold');
@@ -80,6 +82,8 @@ const modelswitch = require('./lib/modelswitch');
 const statuslineLib = require('./lib/statusline');
 const compactwindow = require('./lib/compactwindow');
 const contextusage = require('./lib/contextusage');
+const ccqueue = require('./lib/ccqueue');
+const queueEdit = require('./lib/queueedit');
 const { FIELDS: POLISH_FIELDS, buildPolishPrompt, parsePolish } = require('./lib/polish');
 // Only `agedLimits` is still called from here: the account-switch DECISION moved
 // inside lib/headroom's arbiter, which imports the rest of this module itself so
@@ -1894,6 +1898,10 @@ async function listSessions({ preview = false, shared = false } = {}) {
       // "queued" mark from this, so a send that is legitimately waiting reads
       // as waiting rather than as a send that silently did nothing.
       pendingSends: pendingSendCount(name),
+      // What Claude Code ITSELF still holds in its input queue (lib/ccqueue.js),
+      // replayed from the transcript's queue-operation records: {certain, items}
+      // or null without a transcript. A poll with no new bytes is one stat.
+      ccQueue: ccQueueFor(name, st),
       // What Claude Code's own status line last reported for this session
       // (lib/statusline.js, from `.status/<name>`): the context window, the
       // model's display name, effort, fast mode, the account's rate limits and
@@ -2663,6 +2671,124 @@ function contextWindowFor(name, st) {
       }),
     };
   };
+}
+
+/**
+ * Claude Code's own input queue for a session (lib/ccqueue.js), read forward
+ * from the transcript like the `/context` cache above. Keyed by tmux name; reset
+ * when the transcript or session id behind the name changes, and forgotten with
+ * the rest of a name's memory (forgetSessionMemory). Null without a transcript.
+ */
+const ccQueueTracker = new ccqueue.QueueTracker();
+function ccQueueFor(name, st) {
+  if (!st || !st.transcript) { ccQueueTracker.forget(name); return null; }
+  return ccQueueTracker.poll(name, {
+    transcript: st.transcript, sessionId: st.sessionId || null,
+    state: st.state || null, stateSinceMs: st.stateSinceMs ?? null,
+  });
+}
+
+/**
+ * After an edit types the survivors back, each is a NEW queue item with a new
+ * id. A client that asked for two edits at once holds the old ids; this maps
+ * them to the text they carried, so the second edit finds its message on the
+ * fresh queue (lib/queueedit.js `alias`). Per name, bounded, forgotten with it.
+ */
+const ccQueueAliases = new Map();   // name -> Map(old id -> text)
+const CC_QUEUE_ALIASES_MAX = 100;
+
+/**
+ * How long a queue edit waits to START before it answers `busy`: it is held by
+ * a dialog, a question or a box that is not bare (pumpQueue), and a person who
+ * pressed Delete wants an answer, not a wait with no end. Env-settable for the
+ * route test.
+ */
+const QUEUE_EDIT_WAIT_MS = (() => {
+  const n = Number(process.env.HUGINN_APPD_QUEUE_EDIT_WAIT_MS);
+  return Number.isFinite(n) && n > 0 ? n : 15_000;
+})();
+
+/**
+ * Delete or reword one message in Claude Code's OWN queue, through the pane
+ * (lib/queueedit.js editCcQueue), as ONE send-queue job: serialized with every
+ * other send for the session, run mid-turn (the queue only exists while a turn
+ * runs), and held by a dialog, a question or a box that is not bare. A job
+ * still waiting after QUEUE_EDIT_WAIT_MS is taken out and answered `busy`; one
+ * already running is waited for (it is bounded itself).
+ */
+async function editCcQueueFor(name, targetId, action, newText) {
+  const st0 = readSessionState(name);
+  if (!st0 || !st0.transcript) return { ok: false, result: 'unknown', error: 'no Claude Code transcript for this session' };
+  const born = sessionBorn.get(name) || null;
+  const file = st0.transcript;
+  const io = {
+    sameSession: async () => {
+      const here = await sessionExists(name);
+      if (here !== true) return here;
+      return !born || sessionBorn.get(name) === born;
+    },
+    queue: () => {
+      const st = readSessionState(name);
+      if (!st || st.transcript !== file) return null;
+      const w = ccQueueFor(name, st);
+      if (!w) return null;
+      const full = new Map((ccQueueTracker.items(name) || []).map((i) => [i.id, i.text]));
+      return {
+        certain: w.certain,
+        items: w.items.map((i) => ({ id: i.id, system: i.system, text: full.has(i.id) ? full.get(i.id) : i.text })),
+      };
+    },
+    departed: (id) => ccQueueTracker.departed(name, id),
+    alias: (id) => {
+      const m = ccQueueAliases.get(name);
+      return m && m.has(id) ? m.get(id) : null;
+    },
+    remember: (pairs) => {
+      let m = ccQueueAliases.get(name);
+      if (!m) { m = new Map(); ccQueueAliases.set(name, m); }
+      for (const [k, v] of pairs) { m.delete(k); m.set(k, v); }
+      while (m.size > CC_QUEUE_ALIASES_MAX) m.delete(m.keys().next().value);
+    },
+    capture: () => capturePaneLines(name, { escapes: true }),
+    keys: async (...keys) => !(await run('tmux', ['send-keys', '-t', `=${name}:`, ...keys])).err,
+    mark: () => transcriptSize(file),
+    opsSince: (mark) => {
+      const size = transcriptSize(file);
+      if (size == null || mark == null || size <= mark) return [];
+      return ccqueue.scanQueueOps(fs, file, mark, size).records;
+    },
+    sendText: (text) => sendTextToPane(name, text, { submit: true }),
+    sleep,
+    log: (line) => log(`queue-edit: ${name}: ${line}`),
+  };
+  // A refusal the queue alone can answer is answered NOW, not after waiting
+  // behind a dialog for a job that would only refuse.
+  const early = queueEdit.precheck(io, { targetId, action, newText });
+  if (early) return early;
+  let settled;
+  const done = new Promise((resolve) => { settled = resolve; });
+  const job = async () => {
+    const edit = await queueEdit.editCcQueue(io, { targetId, action, newText });
+    log(`queue-edit: ${name}: ${action} ${targetId}: ${edit.result}${edit.error ? ` (${edit.error})` : ''}`);
+    return { ok: true, edit };
+  };
+  const queued = await enqueueJob(name, job, { origin: 'queue-edit', midTurn: true, onSettle: (v) => settled(v) });
+  let v = await Promise.race([done, sleep(QUEUE_EDIT_WAIT_MS).then(() => null)]);
+  if (!v) {
+    const q = sendQueues.get(name);
+    const at = q ? q.entries.findIndex((e) => e.id === queued.id) : -1;
+    if (at >= 0) {
+      const blockedBy = q.blockedBy || null;
+      const [e] = q.entries.splice(at, 1);
+      if (!q.entries.length) q.blockedBy = null;
+      draftHeld.delete(name);
+      e.settle({ delivered: false, dropped: 'timeout' });
+      return { ok: false, result: 'busy', blockedBy, error: 'the session would not take the edit yet' };
+    }
+    v = await done;
+  }
+  if (v && v.result && v.result.edit) return v.result.edit;
+  return { ok: false, result: 'unknown', error: (v && v.result && v.result.message) || 'the edit did not run' };
 }
 
 /**
@@ -3634,6 +3760,11 @@ function forgetSessionMemory(name) {
   archiveIntents.delete(name);
   // The `/context` breakdown cached for the previous holder's transcript.
   contextCache.delete(name);
+  // And Claude Code's own queue as replayed from that transcript.
+  ccQueueTracker.forget(name);
+  // What an edit needs to answer truthfully about the previous holder's queue.
+  ccQueueAliases.delete(name);
+  typedSends.delete(name);
 }
 
 function markLaunching(name) {
@@ -3709,6 +3840,21 @@ function queueFor(name) {
     sendQueues.set(name, q);
   }
   return q;
+}
+
+/**
+ * The ids of a session's sends the pump has handed to the pane, newest last, so
+ * an edit that arrives after one was typed is answered `already_delivered`
+ * rather than `unknown` (lib/queueedit.js editHeld). Bounded; forgotten with the
+ * name's memory.
+ */
+const typedSends = new Map();   // name -> Set of entry ids
+const TYPED_SENDS_MAX = 100;
+function noteTypedSend(name, id) {
+  let set = typedSends.get(name);
+  if (!set) { set = new Set(); typedSends.set(name, set); }
+  set.add(id);
+  while (set.size > TYPED_SENDS_MAX) set.delete(set.values().next().value);
 }
 
 /** For the session list's `pendingSends` badge. Declaration, not const: listSessions is above. */
@@ -4176,6 +4322,12 @@ async function pumpQueue(name) {
       // a send taken off the queue here would be lost for a session that is
       // still running. The queue looks again on its next poll.
       if (here === null) return;
+      // ⚠ THE HEAD MAY HAVE GONE DURING THAT AWAIT. A person can delete or reword
+      // a waiting message (POST …/queued/<id>/…, lib/queueedit.js editHeld), and
+      // a queue-edit job that gave up is taken out the same way. Every
+      // `q.entries.shift()` below assumes the head is still `entry`; with it gone
+      // the shift would drop the next message unsent and type the deleted one.
+      if (q.entries[0] !== entry) continue;
       if (here && entry.born == null) entry.born = sessionBorn.get(name) || null;
       if (here && entry.born && sessionBorn.get(name) !== entry.born) {
         q.entries.shift();
@@ -4189,6 +4341,7 @@ async function pumpQueue(name) {
       // interjections (#10).
       const heldBefore = q.blockedBy;
       const gate = await checkGates(name);
+      if (q.entries[0] !== entry) continue;   // taken out while the gate was read (above)
       const now = Date.now();
       const reason = typing.dropReason(entry, {
         humanSpoke: entry.automated ? humanSpokeSince(entry, name) : false,
@@ -4226,6 +4379,12 @@ async function pumpQueue(name) {
       // about Claude not being there. `gate.starting` rides on both lanes below.
       const textEntry = typeof entry.run !== 'function';
       const humanText = !entry.automated && textEntry;
+      // A pane script that must run MID-TURN (enqueueJob `midTurn`): editing a
+      // message in Claude Code's own queue, which only exists while a turn runs.
+      // It rides the person's lane — never waits for the turn, still held by a
+      // dialog, a question and (below, as every job is) a box that is not bare.
+      const midTurnJob = !textEntry && entry.midTurn === true && !entry.automated;
+      const personLane = humanText || midTurnJob;
       // 3.0.4: the AUTOMATED lane gets a second boundary source — the title
       // hook's state file. `{state:"idle", ts}` stamped after the send was
       // queued is a turn that demonstrably ended, and it is the ONLY boundary a
@@ -4249,7 +4408,7 @@ async function pumpQueue(name) {
       // taller than its own window for three releases — was the only thing
       // holding a human send. Pane-BACKED, so a state file nobody will refresh
       // cannot hold it forever; see typing.humanAttentionHold.
-      const holdForQuestion = humanText && typing.humanAttentionHold({
+      const holdForQuestion = personLane && typing.humanAttentionHold({
         state: stateSays, composerEmpty: gate.composerEmpty, waitedMs: now - entry.at,
       });
       // #10: an entry marked below waits for a REAL boundary. The 10-minute
@@ -4320,7 +4479,7 @@ async function pumpQueue(name) {
       // The automated lane's view of the last delivery (deliveryShownUp), read on
       // every pass, not only when the tail looks idle.
       const shownUp = humanText || deliveryShownUp(name, gate.transcript, gate.sessionState);
-      const d = typing.releaseDecision(humanText
+      const d = typing.releaseDecision(personLane
         ? {
           ...gate,
           draft: holdForDraft || holdForBox,
@@ -4439,6 +4598,8 @@ async function pumpQueue(name) {
       } catch (e) {
         r = { ok: false, message: (e && e.message) || String(e) };
       } finally { q.delivering = false; q.inFlight = null; }
+      // Handed to the pane: from here an edit of it is `already_delivered`.
+      if (r && r.ok && !r.held && textEntry) noteTypedSend(name, entry.id);
       // ⚠ A DIALOG TOOK THE PANE BETWEEN THE PASTE AND ITS ENTER (enterAfterLook).
       // The message is in the box and nothing was submitted, so this is not a
       // delivery and not a failure: it is a send held by a dialog, exactly as if
@@ -4588,6 +4749,8 @@ function enqueueSend(name, text, opts = {}) {
     origin: opts.origin || null,
     kind: opts.kind || null,
     family: opts.family || null,
+    // A JOB that runs mid-turn on the person's lane (pumpQueue `midTurnJob`).
+    midTurn: opts.midTurn === true,
     // A ceiling of this entry's own on the wait for a turn boundary, in ms
     // (typing.dropReason); the lane's ten minutes without one. The restart
     // sweep's job carries a minute.
@@ -6671,6 +6834,9 @@ async function captureScreen(name, {
         contextPercent: live.context ? live.context.percent : st.contextPercent,
         ...live,
         model: live.model ?? st.model ?? null,
+        // Claude Code's own input queue, as on the session row (ccQueueFor).
+        // Not folded into the hash: a change to it repaints the pane anyway.
+        ccQueue: ccQueueFor(name, sess),
       };
     })(),
   };
@@ -16746,6 +16912,12 @@ async function handleRequest(req, res) {
        */
       let submitted = null;
       let unsentError = null;
+      /**
+       * This message's entry in appd's send queue: while it waits (behind a
+       * dialog, a question or a draft) `POST …/queued/<sendId>/delete|edit`
+       * removes or rewords it in place. Null for a key-only send.
+       */
+      let sendId = null;
       if (typedKeys.length > 0) {
         /**
          * Through the QUEUE, not straight at the pane.
@@ -16809,7 +16981,7 @@ async function handleRequest(req, res) {
           return sendJson(res, 200, {
             ok: true, queued: q ? q.entries.length : 0, position: at < 0 ? 0 : at + 1,
             delivered: false, blockedBy: (q && q.blockedBy) || null,
-            intoDraft: null, duplicate: true,
+            intoDraft: null, duplicate: true, sendId: dup.id,
           });
         }
         // `/model <id>` from a session's model menu: session-only, so the host
@@ -16838,6 +17010,7 @@ async function handleRequest(req, res) {
         position = out.position;
         queued = out.queued;
         blockedBy = out.blockedBy;
+        sendId = out.id || null;
         submitted = out.submitted === undefined ? null : out.submitted;
         if (out.submitted === false) unsentError = (sendQueues.get(name) || {}).lastError || null;
         if (delivered) intoDraft = typing.intoDraftView(intoDraftFor(name));
@@ -16863,7 +17036,7 @@ async function handleRequest(req, res) {
        */
       if (typedKeys.length === 0 && rawKeys.length > 0) delivered = true;
       return sendJson(res, 200, {
-        ok: true, queued, position, delivered, blockedBy, intoDraft, submitted,
+        ok: true, queued, position, delivered, blockedBy, intoDraft, submitted, sendId,
         ...(unsentError ? { lastError: unsentError } : {}),
       });
     }
@@ -16878,6 +17051,49 @@ async function handleRequest(req, res) {
      * minutes for a boundary), because two clients can watch one session, and
      * because nothing else about a tmux session streams.
      */
+    /**
+     * Delete or reword ONE queued message: `POST …/queued/<id>/delete`, or
+     * `…/edit` with `{text}` (empty text deletes). The id is either a send
+     * still held in appd's own queue (the send answer's `sendId`) — removed or
+     * replaced in place, nothing typed — or an item of Claude Code's own queue
+     * (`ccQueue.items[].id`), changed through the pane (lib/queueedit.js).
+     * Delivery timing does not change: a person's message is still typed at once.
+     *
+     * Answers 200 `{ok, result}` — deleted | edited | already_delivered |
+     * unknown | busy | not_editable, the truth and never a guess — plus the
+     * fresh `ccQueue` (not part of the /screen change hash, so a client need not
+     * wait for the pane to change to see the edit), and `unsent` when typing
+     * the queue back stopped part-way. 400/413 for a bad body, as the send route.
+     */
+    if ((m = p.match(/^\/v1\/sessions\/([A-Za-z0-9_][A-Za-z0-9_.-]{0,49})\/queued\/([0-9a-f]{12})\/(delete|edit)$/))
+        && req.method === 'POST') {
+      const [, name, qid, verb] = m;
+      if (!(await requireSession(res, name))) return;
+      let action = verb;
+      let newText = null;
+      if (verb === 'edit') {
+        const body = await readJsonBody(req, 512 * 1024);
+        if (typeof body.text !== 'string') return sendErr(res, 400, 'text required (empty text deletes)');
+        if (body.text.length > typing.SESSION_TEXT_MAX) return sendErr(res, 413, 'text too long');
+        newText = body.text;
+        if (!newText.trim()) { action = 'delete'; newText = null; }
+      }
+      const reply = (out) => sendJson(res, 200, {
+        ok: !!out.ok, result: out.result,
+        ...(out.error ? { error: out.error } : {}),
+        ...(out.blockedBy ? { blockedBy: out.blockedBy } : {}),
+        ...(Array.isArray(out.unsent) ? { unsent: out.unsent } : {}),
+        ccQueue: ccQueueFor(name, readSessionState(name)),
+      });
+      const held = queueEdit.editHeld(sendQueues.get(name), qid, { action, newText },
+        { delivered: typedSends.get(name) || null });
+      if (held.handled) {
+        if (held.ok) log(`queue-edit: ${name}: ${held.result} held send ${qid}`);
+        return reply(held);
+      }
+      return reply(await editCcQueueFor(name, qid, action, newText));
+    }
+
     if ((m = p.match(/^\/v1\/sessions\/([A-Za-z0-9_][A-Za-z0-9_.-]{0,49})\/typing$/)) && req.method === 'GET') {
       const name = m[1];
       if (!(await requireSession(res, name, null, { shared: true }))) return;
@@ -19535,7 +19751,8 @@ async function handleRequest(req, res) {
             return sendErr(res, 404, 'no such chat');
           }
           if (!q.ok) return sendErr(res, q.code, q.error);
-          return sendJson(res, 202, { ok: true, queued: true, position: q.position });
+          // `pendingId`: what POST …/pending/<pendingId>/delete|edit takes.
+          return sendJson(res, 202, { ok: true, queued: true, position: q.position, pendingId: q.id });
         }
         // Anywhere, not here: a chat pinned to a device must reach that device
         // whether the message came from a phone, a queue drain or a Round.
@@ -19571,6 +19788,30 @@ async function handleRequest(req, res) {
       // The same structured reader the sessions use. A headless run writes a
       // normal Claude Code transcript, so a chat gets thinking and subagent
       // output for free instead of only the digest this daemon persisted.
+      /**
+       * Delete or reword one message waiting in this chat's queue (the 202's
+       * `pendingId`, or `pendingId` on a queued transcript event). Through
+       * updateMeta, like the push: never a write-back of the snapshot above.
+       * Answers 200 `{ok, result}` — deleted | edited | already_delivered |
+       * unknown. Edit with empty text deletes; over the message cap is a 413.
+       */
+      const pm = req.method === 'POST' ? sub.match(/^\/pending\/([0-9a-f]{12})\/(delete|edit)$/) : null;
+      if (pm) {
+        const [, pid, verb] = pm;
+        let text = null;
+        if (verb === 'edit') {
+          const body = await readJsonBody(req);
+          if (typeof body.text !== 'string') return sendErr(res, 400, 'text required (empty text deletes)');
+          text = body.text;
+        }
+        const now = Math.floor(Date.now() / 1000);
+        let out;
+        if (!updateMeta(id, (fresh) => {
+          out = verb === 'edit' ? editPending(fresh, pid, text, now) : removePending(fresh, pid, now);
+        })) return sendErr(res, 404, 'no such chat');
+        if (out.code) return sendErr(res, out.code, out.error);
+        return sendJson(res, 200, { ok: out.ok, result: out.result });
+      }
       if (req.method === 'GET' && sub === '/transcript') {
         const remote = !!(meta.host && meta.host !== 'local');
         // Checked BEFORE claudeSessionId: a remote chat should show the message
