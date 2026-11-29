@@ -1158,7 +1158,31 @@ fun HuginnApp(
             notificationsAllowed = SessionWatchWorker.canNotify(context)
         }
     }
-    LaunchedEffect(notifyEnabled) {
+
+    // THE PHONE'S FIRST RUN (PhoneSetupFlow). "first" at launch, "rerun" from
+    // Settings, null when not shown. ⚠ DECIDED ONCE, AND ONLY AFTER THE STORE HAS
+    // ANSWERED: the token and the stored progress read "" until then, and
+    // deciding over that would put every existing install through it.
+    var setupOpen by rememberSaveable { mutableStateOf<String?>(null) }
+    var setupDecided by rememberSaveable { mutableStateOf(false) }
+    val settingsReady by vm.settingsReady.collectAsState()
+    LaunchedEffect(settingsReady) {
+        if (!settingsReady || setupDecided) return@LaunchedEffect
+        setupDecided = true
+        val configured = com.silencelen.huginn.ui.setup.PhoneSetupGlue.serverConfigured(
+            vm.token.value, vm.routeBook.value.activeUrl,
+        )
+        val stored = com.silencelen.huginn.settings.PhoneSetupFlow.decode(vm.phoneSetupRaw.value)
+        if (com.silencelen.huginn.settings.PhoneSetupFlow.shouldShow(stored, configured)) setupOpen = "first"
+    }
+    // The app's own launch-time ask, which predates setup: not while setup is on
+    // screen (it asks for itself), and not after setup recorded a "no".
+    LaunchedEffect(notifyEnabled, setupDecided, setupOpen) {
+        if (!setupDecided) return@LaunchedEffect
+        val stored = com.silencelen.huginn.settings.PhoneSetupFlow.decode(vm.phoneSetupRaw.value)
+        if (!com.silencelen.huginn.settings.PhoneSetupFlow.mayAutoAskNotifications(stored, showing = setupOpen != null)) {
+            return@LaunchedEffect
+        }
         if (notifyEnabled && !SessionWatchWorker.canNotify(context)) requestNotifications()
     }
 
@@ -1215,6 +1239,21 @@ fun HuginnApp(
         is Dest.Settings -> "Settings"
         is Dest.SettingsSection ->
             com.silencelen.huginn.settings.SettingsCatalog.category(d.id)?.title ?: "Settings"
+    }
+
+    setupOpen?.let { mode ->
+        com.silencelen.huginn.ui.setup.PhoneSetupDialog(
+            vm = vm,
+            rerun = mode == "rerun",
+            nowMs = nowMs,
+            onPermissionsChanged = {
+                notificationsAllowed = SessionWatchWorker.canNotify(context)
+                voiceReady = androidx.core.content.ContextCompat.checkSelfPermission(
+                    context, Manifest.permission.RECORD_AUDIO,
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            },
+            onDone = { setupOpen = null },
+        )
     }
 
     login?.let { st ->
@@ -2189,6 +2228,7 @@ fun HuginnApp(
                 // http(s) only: false for anything else, and the editor then
                 // shows the address instead of opening it.
                 openLink = { url -> openWebLink(context, url) },
+                onRunSetup = { setupOpen = "rerun" },
             )
         }
 

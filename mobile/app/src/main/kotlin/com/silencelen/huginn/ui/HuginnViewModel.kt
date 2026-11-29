@@ -534,6 +534,9 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
      */
     private val ready = MutableStateFlow(false)
 
+    /** [ready], for the one screen that must not decide before the store answers: the first run. */
+    val settingsReady: StateFlow<Boolean> = ready.asStateFlow()
+
     private suspend fun awaitReady() {
         if (!ready.value) ready.first { it }
     }
@@ -1284,6 +1287,10 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             // above the real daemon wins on every launch. See HuginnSettings.routeHealth.
             _routeHealth.value = settings.routeHealth.first()
             AppLock.enabledCache = _appLock.value
+            // ⚠ BEFORE [ready]: whether the first run shows is decided the moment
+            // ready opens, and deciding it over an unread "" would put an existing
+            // install through it.
+            _phoneSetupRaw.value = runCatching { settings.phoneSetup.first() }.getOrDefault("")
             // Opened even when no token is configured: a caller must unblock and
             // get a real "not configured" failure rather than hang forever.
             ready.value = true
@@ -1616,6 +1623,68 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     _toast.value = errText(it)
                 }
         }
+    }
+
+    // -------------------------------------------------- first run (phone)
+
+    private val _phoneSetupRaw = MutableStateFlow("")
+
+    /** The first run's stored progress ([com.silencelen.huginn.settings.PhoneSetupFlow.encode]); "" = never ran. */
+    val phoneSetupRaw: StateFlow<String> = _phoneSetupRaw.asStateFlow()
+
+    fun savePhoneSetup(raw: String) {
+        if (_phoneSetupRaw.value == raw) return
+        _phoneSetupRaw.value = raw
+        viewModelScope.launch { settings.setPhoneSetup(raw) }
+    }
+
+    /**
+     * The CONNECT step's proof: the token saved, then an AUTHENTICATED call.
+     *
+     * Not [saveSettings]'s ping — `/v1/ping` needs no token, so a wrong one
+     * "connected". Success is the daemon's own name and version; failure is the
+     * same sentence every other refused call shows ([errText]).
+     */
+    suspend fun setupConnect(tok: String): Result<String> {
+        awaitReady()
+        if (baseUrlNow.isBlank()) return Result.failure(IllegalStateException("Add huginn's address first."))
+        if (tok.isBlank()) return Result.failure(IllegalStateException("Paste huginn's token first."))
+        settings.setToken(tok)
+        HuginnMessagingService.syncToken(getApplication())
+        tokenNow = tok.trim()
+        _token.value = tokenNow
+        _connected.value = null
+        // An authenticated answer is the route working, so the witness records it
+        // as the status poll does (RouteWitnessTest).
+        return runCatching { client.status().also { noteRouteReached() } }.fold(
+            onSuccess = { st ->
+                _connected.value = true
+                _status.value = st
+                reportRoutesOnce()
+                refreshAll()
+                Result.success(
+                    "connected to ${st.host ?: "huginn"}" + (st.appdVersion?.let { ", appd $it" } ?: ""),
+                )
+            },
+            onFailure = {
+                _connected.value = false
+                Result.failure(IllegalStateException(errText(it)))
+            },
+        )
+    }
+
+    /**
+     * The CLAUDE step: what the daemon reports, never a probe of this phone.
+     * A daemon that does not answer is a problem for the server, like the rest.
+     */
+    suspend fun setupClaude(): com.silencelen.huginn.settings.PhoneStepStatus {
+        awaitReady()
+        return runCatching {
+            val st = client.status()
+            val acct = runCatching { client.account() }.getOrNull()
+            acct?.let { _account.value = it }
+            com.silencelen.huginn.settings.PhoneSetupFlow.claudeVerdict(st.claude, acct)
+        }.getOrElse { com.silencelen.huginn.settings.PhoneStepStatus.Problem(errText(it)) }
     }
 
     // -------------------------------------------------- account + usage

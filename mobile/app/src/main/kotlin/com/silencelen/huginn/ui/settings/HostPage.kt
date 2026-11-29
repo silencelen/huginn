@@ -2,13 +2,7 @@ package com.silencelen.huginn.ui.settings
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -17,7 +11,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.HuginnSettings
 import com.silencelen.huginn.data.RouteBook
@@ -61,10 +54,11 @@ fun HostPage(
     openLink: (String) -> Boolean,
     signedIn: Boolean,
     onSignOut: () -> Unit,
+    /** Opens the phone's first run again ([com.silencelen.huginn.settings.PhoneSetupFlow.rerun]). */
+    onRunSetup: () -> Unit,
     highlight: String?,
 ) {
     var tok by remember(token) { mutableStateOf(token) }
-    var reveal by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
 
     // This phone's own way in: its routes, its token. (Captioned "Connection"
@@ -76,8 +70,7 @@ fun HostPage(
         actions = routeActions,
         health = routeHealth,
         nowMs = nowMs,
-        summary = "Android runs one VPN at a time, so which address reaches huginn depends on " +
-            "which tunnel is up. These are tried in order.",
+        summary = HOST_ROUTE_SUMMARY,
         highlighted = SettingsRowStyle.isHighlighted("host.route", highlight),
         finding = resolvingRoute,
         note = routeNote,
@@ -87,29 +80,12 @@ fun HostPage(
         candidate = routeCandidate,
     )
 
-    SettingsFieldRow(
+    // The same field the first run's CONNECT step draws (HostConnect.kt).
+    HostTokenField(
         id = "host.token",
-        title = "Token",
         value = tok,
         onValueChange = { tok = it },
-        summary = "The bearer this app sends with every request.",
-        secret = !reveal,
         highlighted = SettingsRowStyle.isHighlighted("host.token", highlight),
-        trailing = {
-            IconButton(onClick = { reveal = !reveal }) {
-                Icon(
-                    if (reveal) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                    contentDescription = if (reveal) "Hide token" else "Show token",
-                )
-            }
-        },
-    )
-    Text(
-        "On huginn: cat /etc/huginn-appd/token",
-        style = MaterialTheme.typography.bodySmall,
-        fontFamily = com.silencelen.huginn.ui.theme.LocalMonoStyle.current.fontFamily,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 8.dp, top = 2.dp),
     )
     // The outcome is the summary rather than a fourth line below it: "did it
     // work" is what the button is asking. The address is NOT here — editing a
@@ -126,6 +102,18 @@ fun HostPage(
         onAction = { onSave(tok) },
         enabled = tok.isNotBlank(),
         highlighted = SettingsRowStyle.isHighlighted("host.connect", highlight),
+    )
+
+    // This phone's setup, walked again: every step re-read against the phone and
+    // the server, and nothing that already works asked again.
+    SettingsActionRow(
+        id = "host.run-setup-phone",
+        title = "Run setup again",
+        summary = "Connecting, Claude on the server, notifications, background and microphone, " +
+            "each showing how it stands now.",
+        actionLabel = "Run",
+        onAction = onRunSetup,
+        highlighted = SettingsRowStyle.isHighlighted("host.run-setup-phone", highlight),
     )
 
     // The logins are huginn's, shared by every app: the editor's own first line
