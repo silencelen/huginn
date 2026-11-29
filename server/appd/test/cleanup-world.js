@@ -34,14 +34,25 @@ const MUTATORS = ['unlinkSync', 'rmdirSync', 'rmSync', 'renameSync', 'writeFileS
 
 /** node:fs, with every mutation outside [root] refused (see the header). */
 function guardFs(root, calls = []) {
+  // The lib names entries through folder descriptors (/proc/self/fd/<n>/<name>):
+  // the guard judges the folder the descriptor really holds.
+  const resolveFd = (p) => {
+    const m = /^\/proc\/self\/fd\/(\d+)(\/.*)?$/.exec(String(p));
+    if (!m) return path.resolve(String(p));
+    let dir;
+    try { dir = fs.readlinkSync(`/proc/self/fd/${m[1]}`); } catch { return '/nonexistent-fd'; }
+    return path.resolve(dir + (m[2] || ''));
+  };
   const inside = (p) => {
-    const r = path.resolve(String(p));
+    const r = resolveFd(p);
     return r === root || r.startsWith(root + '/');
   };
   const g = Object.create(fs);
   for (const m of MUTATORS) {
     g[m] = (...args) => {
       const p = args[0];
+      // A descriptor (a number, or a stream over one) was opened through this guard.
+      if (typeof p === 'number' || (m === 'createWriteStream' && p == null)) return fs[m](...args);
       // openSync is a mutation only when it writes.
       const flags = m === 'openSync' ? String(args[1] || 'r') : 'w';
       if (m === 'createWriteStream' || m !== 'openSync' || /[wa+]/.test(flags)) {

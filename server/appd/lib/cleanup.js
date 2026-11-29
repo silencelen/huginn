@@ -199,8 +199,9 @@ function defaultWhich(fs, env) {
 
 function defaultExec(home) {
   return (cmd, args = [], opts = {}) => {
+    const as = Number.isInteger(opts.uid) ? { uid: opts.uid, gid: opts.gid } : {};
     const r = spawnSync(cmd, args, {
-      encoding: 'utf8', cwd: opts.cwd, timeout: opts.timeoutMs || 10 * 60_000, maxBuffer: 64 * MiB,
+      ...as, encoding: 'utf8', cwd: opts.cwd, timeout: opts.timeoutMs || 10 * 60_000, maxBuffer: 64 * MiB,
       env: { ...process.env, HOME: home, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'pipe'],
     });
     return { status: r.status, signal: r.signal, stdout: r.stdout || '', stderr: r.stderr || '', error: r.error };
@@ -515,33 +516,99 @@ function readdirOr(c, d) {
   try { return c.fs.readdirSync(d); } catch { return []; }
 }
 
+// Every delete and every write below a folder goes through a descriptor of that
+// folder, never through its path string again. A folder is opened one component
+// at a time, each relative to the last and never through a symlink, and an entry
+// is then named as `/proc/self/fd/<fd>/<name>`, which the kernel resolves through
+// the descriptor (Node has no unlinkat/openat). Root deletes in /tmp, /var/tmp and
+// folders other accounts own, so a folder swapped for a symlink between the check
+// and the delete must be refused, not followed. Without /proc nothing is deleted.
+const FD_DIR = '/proc/self/fd';
+
+function dirFlags(c) {
+  const k = c.fs.constants || nodeFs.constants;
+  return k.O_RDONLY | k.O_DIRECTORY | k.O_NOFOLLOW;
+}
+
+/**
+ * Opens the absolute folder [dir] without following a symlink anywhere along it
+ * → an fd, or null (a component is a symlink, is gone, or /proc is missing).
+ */
+function openDirNoFollow(c, dir) {
+  let fd;
+  try { fd = c.fs.openSync('/', dirFlags(c)); } catch { return null; }
+  for (const name of String(dir).split('/').filter(Boolean)) {
+    let next = null;
+    try { next = c.fs.openSync(`${FD_DIR}/${fd}/${name}`, dirFlags(c)); } catch { next = null; }
+    try { c.fs.closeSync(fd); } catch { /* closed */ }
+    if (next === null) return null;
+    fd = next;
+  }
+  return fd;
+}
+
+/**
+ * Runs [fn](at) with [real]'s folder held open, where at(name) names an entry
+ * of exactly that folder → fn's answer, or [onFail] when the folder cannot be
+ * opened without following a link.
+ */
+async function inParentAsync(c, real, onFail, fn) {
+  const fd = openDirNoFollow(c, P.dirname(real));
+  if (fd === null) return onFail;
+  try { return await fn((name) => `${FD_DIR}/${fd}/${name}`); } finally { try { c.fs.closeSync(fd); } catch { /* closed */ } }
+}
+
+function inParent(c, real, onFail, fn) {
+  const fd = openDirNoFollow(c, P.dirname(real));
+  if (fd === null) return onFail;
+  try { return fn((name) => `${FD_DIR}/${fd}/${name}`); } finally { try { c.fs.closeSync(fd); } catch { /* closed */ } }
+}
+
+function sameFile(a, b) {
+  return !!(a && b && a.dev === b.dev && a.ino === b.ino);
+}
+
 /**
  * Removes [real] (already validated by the caller) without following anything.
  * Below it: a symlink is unlinked as itself; an entry [isProtected] names (a
  * credential by name, a kept or live path) is left; a folder holding `.git` with
- * uncommitted work is left whole; a folder whose realpath is no longer where the
- * walk thinks it is (swapped for a link mid-walk) is left. What could not go
- * keeps its parents.
+ * uncommitted work is left whole; a folder that is not the one just looked at
+ * (swapped mid-walk) or is on another filesystem is left. What could not go
+ * keeps its parents. Every step is through descriptors (see FD_DIR).
  */
 function removeTree(real, c, acc = { bytes: 0, count: 0, kept: 0 }) {
-  const st = lstatOr(c, real);
-  if (!st) return acc;
+  const r = safeReal(c.fs, real);
+  if (!r) return acc;
+  const fd = openDirNoFollow(c, P.dirname(r));
+  if (fd === null) { acc.kept++; return acc; }
+  try { removeAt(fd, P.basename(r), r, c, acc, null); } finally { try { c.fs.closeSync(fd); } catch { /* closed */ } }
+  return acc;
+}
+
+function removeAt(pfd, name, logical, c, acc, dev) {
+  const at = `${FD_DIR}/${pfd}/${name}`;
+  const st = lstatOr(c, at);
+  if (!st) return;
   if (!st.isDirectory()) {
     try {
-      c.fs.unlinkSync(real);
+      c.fs.unlinkSync(at);
       if (st.nlink <= 1 && !st.isSymbolicLink()) acc.bytes += (st.blocks || 0) * 512;
     } catch { acc.kept++; }
-    return acc;
+    return;
   }
-  if (safeReal(c.fs, real) !== real) { acc.kept++; return acc; }
-  if (lstatOr(c, P.join(real, '.git')) && treeDirtyReason(real, c)) { acc.kept++; return acc; }
-  for (const n of readdirOr(c, real)) {
-    const child = P.join(real, n);
-    if (protectedReason(child, c, { holds: false, git: false })) { acc.kept++; continue; }
-    removeTree(child, c, acc);
-  }
-  try { c.fs.rmdirSync(real); acc.bytes += (st.blocks || 0) * 512; } catch { /* not empty: something was kept */ }
-  return acc;
+  if (dev !== null && st.dev !== dev) { acc.kept++; return; }
+  if (lstatOr(c, P.join(logical, '.git')) && treeDirtyReason(logical, c)) { acc.kept++; return; }
+  let dfd;
+  try { dfd = c.fs.openSync(at, dirFlags(c)); } catch { acc.kept++; return; }
+  try {
+    if (!sameFile(c.fs.fstatSync(dfd), st)) { acc.kept++; return; }
+    for (const n of readdirOr(c, `${FD_DIR}/${dfd}`)) {
+      const child = P.join(logical, n);
+      if (protectedReason(child, c, { holds: false, git: false })) { acc.kept++; continue; }
+      removeAt(dfd, n, child, c, acc, st.dev);
+    }
+  } finally { try { c.fs.closeSync(dfd); } catch { /* closed */ } }
+  try { c.fs.rmdirSync(at); acc.bytes += (st.blocks || 0) * 512; } catch { /* not empty: something was kept */ }
 }
 
 // ---------------------------------------------------------------- safe rules
@@ -599,8 +666,15 @@ function removeIfAllowed(p, c, acc) {
   return true;
 }
 
-function ruleScratchpads(c, t, acc) {
+function ruleScratchpads(c, t, acc, errors = []) {
   const base = P.join(c.roots.claudeTmp, `claude-${c.uid}`);
+  const bst = lstatOr(c, base);
+  if (!bst) return;
+  // Another account may have made this folder first in a shared /tmp: then it is not ours to clean.
+  if (!bst.isDirectory() || bst.uid !== c.uid || (bst.mode & 0o022)) {
+    errors.push(`${base} is not a private folder of this account, so its scratch folders were left.`);
+    return;
+  }
   for (const proj of readdirOr(c, base)) {
     const pd = P.join(base, proj);
     const pst = lstatOr(c, pd);
@@ -841,21 +915,56 @@ function tmpName(p) {
   return `${p}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
 }
 
-/** Writes [src] through [transform] to [dst], never over an existing file; keeps mode, owner and times. */
+/** Opens the file [at] for reading, never through a symlink, and only if it is still [st] → an fd, or null. */
+function openSame(c, at, st) {
+  const k = c.fs.constants || nodeFs.constants;
+  let fd;
+  try { fd = c.fs.openSync(at, k.O_RDONLY | k.O_NOFOLLOW); } catch { return null; }
+  if (sameFile(c.fs.fstatSync(fd), st)) return fd;
+  try { c.fs.closeSync(fd); } catch { /* closed */ }
+  return null;
+}
+
+/**
+ * The written [wfd] (named [tmp]) given [st]'s owner, mode and times through its
+ * descriptor, then linked as [dst] (never over an existing file) and checked to
+ * be the same file.
+ */
+function finishTmp(c, wfd, tmp, dst, st) {
+  c.fs.fsyncSync(wfd);
+  try { c.fs.fchownSync(wfd, st.uid, st.gid); } catch { /* not root: it is ours already */ }
+  c.fs.fchmodSync(wfd, st.mode & 0o777);
+  c.fs.futimesSync(wfd, st.atime, st.mtime);
+  c.fs.linkSync(tmp, dst);                   // fails when dst exists: never clobbers
+  if (!sameFile(lstatOr(c, dst), c.fs.fstatSync(wfd))) {
+    try { c.fs.unlinkSync(dst); } catch { /* gone */ }
+    throw new Error('the folder changed while the file was written');
+  }
+}
+
+/**
+ * Writes [src] (which must still be [st]) through [transform] to [dst], never
+ * over an existing file; keeps mode, owner and times. [src] and [dst] are
+ * descriptor-anchored names (inParent).
+ */
 async function streamTo(c, src, dst, transform, st) {
+  const rfd = openSame(c, src, st);
+  if (rfd === null) throw new Error('it changed since it was checked');
   const tmp = tmpName(dst);
+  let wfd = null;
   try {
-    await pipeline(c.fs.createReadStream(src), transform, c.fs.createWriteStream(tmp, { flags: 'wx', mode: 0o600 }));
-    const fd = c.fs.openSync(tmp, 'r+');
-    try { c.fs.fsyncSync(fd); } finally { c.fs.closeSync(fd); }
-    try { c.fs.chownSync(tmp, st.uid, st.gid); } catch { /* not root: it is ours already */ }
-    c.fs.chmodSync(tmp, st.mode & 0o777);
-    c.fs.utimesSync(tmp, st.atime, st.mtime);
-    c.fs.linkSync(tmp, dst);                 // fails when dst exists: never clobbers
+    wfd = c.fs.openSync(tmp, 'wx', 0o600);
+    await pipeline(c.fs.createReadStream(null, { fd: rfd, autoClose: false }), transform,
+      c.fs.createWriteStream(null, { fd: wfd, autoClose: false }));
+    finishTmp(c, wfd, tmp, dst, st);
   } finally {
+    try { c.fs.closeSync(rfd); } catch { /* closed */ }
+    if (wfd !== null) { try { c.fs.closeSync(wfd); } catch { /* closed */ } }
     try { c.fs.unlinkSync(tmp); } catch { /* gone */ }
   }
 }
+
+const FOLDER_CHANGED = 'refused: its folder changed since it was checked (a link where a folder was)';
 
 function transcriptPathProblem(real, c) {
   if (!under(real, c.projectsDir) || real === c.projectsDir) return 'only a transcript under ~/.claude/projects can be compressed or restored';
@@ -872,20 +981,25 @@ async function compressTranscript(file, ctx) {
   const bad = transcriptPathProblem(real, c) || isProtected(real, c, { holds: false });
   if (bad) return { ok: false, error: `refused: ${bad}` };
   if (st.mtimeMs > c.now() - c.s.liveGraceMinutes * 60_000) return { ok: false, error: 'refused: it was written in the last hour, so its session may be live' };
-  const gz = `${real}.gz`;
-  if (lstatOr(c, gz)) return { ok: false, error: `${P.basename(gz)} already exists` };
-  try {
-    await streamTo(c, real, gz, zlib.createGzip({ level: 6 }), st);
-  } catch (e) { return { ok: false, error: `could not compress it: ${oneLine(e && e.message)}` }; }
-  const gst = lstatOr(c, gz);
-  // The session may have resumed while the copy was written: then the copy is stale and goes.
-  const now = lstatOr(c, real);
-  if (!now || now.size !== st.size || now.mtimeMs !== st.mtimeMs) {
-    try { c.fs.unlinkSync(gz); } catch { /* gone */ }
-    return { ok: false, error: 'it changed while it was being compressed; left as it was' };
-  }
-  c.fs.unlinkSync(real);
-  return { ok: true, path: gz, freedBytes: Math.max(0, (st.blocks || 0) * 512 - ((gst && gst.blocks) || 0) * 512) };
+  const name = P.basename(real);
+  return inParentAsync(c, real, { ok: false, error: FOLDER_CHANGED }, async (at) => {
+    const src = at(name);
+    const gz = at(`${name}.gz`);
+    if (!sameFile(lstatOr(c, src), st)) return { ok: false, error: 'it changed since it was checked; left as it was' };
+    if (lstatOr(c, gz)) return { ok: false, error: `${name}.gz already exists` };
+    try {
+      await streamTo(c, src, gz, zlib.createGzip({ level: 6 }), st);
+    } catch (e) { return { ok: false, error: `could not compress it: ${oneLine(e && e.message)}` }; }
+    const gst = lstatOr(c, gz);
+    // The session may have resumed while the copy was written: then the copy is stale and goes.
+    const now = lstatOr(c, src);
+    if (!sameFile(now, st) || now.size !== st.size || now.mtimeMs !== st.mtimeMs) {
+      try { c.fs.unlinkSync(gz); } catch { /* gone */ }
+      return { ok: false, error: 'it changed while it was being compressed; left as it was' };
+    }
+    c.fs.unlinkSync(src);
+    return { ok: true, path: `${real}.gz`, freedBytes: Math.max(0, (st.blocks || 0) * 512 - ((gst && gst.blocks) || 0) * 512) };
+  });
 }
 
 /** What restore and restoreSync check first: → `{c, real, st, target}` or `{error}`. */
@@ -907,11 +1021,14 @@ async function restore(gzPath, ctx) {
   const k = restoreCheck(gzPath, ctx);
   if (k.error) return { ok: false, error: k.error };
   const { c, real, st, target } = k;
-  try {
-    await streamTo(c, real, target, zlib.createGunzip(), st);
-  } catch (e) { return { ok: false, error: `could not restore it: ${oneLine(e && e.message)}` }; }
-  c.fs.unlinkSync(real);
-  return { ok: true, path: target };
+  return inParentAsync(c, real, { ok: false, error: FOLDER_CHANGED }, async (at) => {
+    const src = at(P.basename(real));
+    try {
+      await streamTo(c, src, at(P.basename(target)), zlib.createGunzip(), st);
+    } catch (e) { return { ok: false, error: `could not restore it: ${oneLine(e && e.message)}` }; }
+    c.fs.unlinkSync(src);
+    return { ok: true, path: target };
+  });
 }
 
 /**
@@ -924,20 +1041,28 @@ function restoreSync(gzPath, ctx, { maxBytes = 64 * MiB } = {}) {
   if (k.error) return { ok: false, error: k.error };
   const { c, real, st, target } = k;
   if (st.size > maxBytes) return { ok: false, error: 'it is too large to restore here; run huginn-cleanup restore' };
-  const tmp = tmpName(target);
-  try {
-    c.fs.writeFileSync(tmp, zlib.gunzipSync(c.fs.readFileSync(real)), { mode: 0o600, flag: 'wx' });
-    try { c.fs.chownSync(tmp, st.uid, st.gid); } catch { /* not root */ }
-    c.fs.chmodSync(tmp, st.mode & 0o777);
-    c.fs.utimesSync(tmp, st.atime, st.mtime);
-    c.fs.linkSync(tmp, target);
-  } catch (e) {
-    return { ok: false, error: `could not restore it: ${oneLine(e && e.message)}` };
-  } finally {
-    try { c.fs.unlinkSync(tmp); } catch { /* gone */ }
-  }
-  c.fs.unlinkSync(real);
-  return { ok: true, path: target };
+  return inParent(c, real, { ok: false, error: FOLDER_CHANGED }, (at) => {
+    const src = at(P.basename(real));
+    const dst = at(P.basename(target));
+    const tmp = tmpName(dst);
+    const rfd = openSame(c, src, st);
+    if (rfd === null) return { ok: false, error: 'could not restore it: it changed since it was checked' };
+    let wfd = null;
+    try {
+      const data = zlib.gunzipSync(c.fs.readFileSync(rfd));
+      wfd = c.fs.openSync(tmp, 'wx', 0o600);
+      c.fs.writeFileSync(wfd, data);
+      finishTmp(c, wfd, tmp, dst, st);
+    } catch (e) {
+      return { ok: false, error: `could not restore it: ${oneLine(e && e.message)}` };
+    } finally {
+      try { c.fs.closeSync(rfd); } catch { /* closed */ }
+      if (wfd !== null) { try { c.fs.closeSync(wfd); } catch { /* closed */ } }
+      try { c.fs.unlinkSync(tmp); } catch { /* gone */ }
+    }
+    c.fs.unlinkSync(src);
+    return { ok: true, path: target };
+  });
 }
 
 // ---------------------------------------------------------------- the scan
@@ -1132,6 +1257,15 @@ function findRepos(c) {
 
 function git(c, dir, ...args) {
   return c.exec('git', gitArgs(dir, ...args), { timeoutMs: timeoutFor(c, 60_000) });
+}
+
+/**
+ * [git] as the account that owns [st] when we are root and it is not: what git
+ * then removes, it removes with that account's rights, never root's.
+ */
+function gitAs(c, st, dir, ...args) {
+  const asOwner = (typeof process.getuid === 'function' && process.getuid() === 0) && st && st.uid !== 0 ? { uid: st.uid, gid: st.gid } : {};
+  return c.exec('git', gitArgs(dir, ...args), { timeoutMs: timeoutFor(c, 60_000), ...asOwner });
 }
 
 function defaultBranch(c, repo) {
@@ -1479,7 +1613,7 @@ function deleteOne(item, c) {
     const common = cd.status === 0 ? String(cd.stdout).trim() : '';
     if (!common.startsWith('/') || P.basename(common) !== '.git') return fail('its repository could not be found');
     const repo = P.dirname(common);
-    const r = git(c, repo, 'worktree', 'remove', real);
+    const r = gitAs(c, st, repo, 'worktree', 'remove', real);
     if (r.error || r.status !== 0) return fail(`git worktree remove refused: ${oneLine(r.stderr)}`);
     return { ok: true, freedBytes: sz.bytes };
   }
@@ -1561,4 +1695,5 @@ module.exports = {
   scan, run, applySafeRules, deleteItems, transcripts, compressTranscript, restore, restoreSync,
   isProtected, writeReport, readReport, gatherLive, prepare, itemId, parseSize,
   RULES, DEFAULTS, KINDS, RULE_LABELS, BY_AGE_DAYS, human,
+  _removeTree: removeTree,   // for the swap tests only
 };

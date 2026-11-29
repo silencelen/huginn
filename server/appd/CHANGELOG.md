@@ -20,7 +20,9 @@ version number collided. Entries below are reconstructed from the shipping commi
   Every deletion checks the item again first and refuses anything protected: credentials, system
   folders, appd's own data, a running session's files, git trees with uncommitted work, and the
   paths on the server's keep list. Archived sessions are listed too and are removed through appd's
-  own archive code.
+  own archive code. Deleting and compressing work through open folder handles, so a folder swapped
+  for a symbolic link while the cleanup runs is refused, never followed; scratch folders are cleaned
+  only when they belong to the account, and a worktree is removed with its owner's rights.
 - A `storage` push, at most once a day, when the disk is 85% full or more than 10 GB could be
   freed.
 - A transcript compressed by the cleanup is restored before a session is revived, restarted or
