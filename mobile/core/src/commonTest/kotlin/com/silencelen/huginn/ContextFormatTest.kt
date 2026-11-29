@@ -73,6 +73,27 @@ class ContextFormatTest {
         assertNull(ContextFormat.totalLine(null, null))
     }
 
+    /**
+     * The window is the one the session compacts at (the daemon's `windowSource`, 2026-11-28):
+     * the total line counts against it, and one plain line says so when it is
+     * smaller than the model's. Claude Code 2.1.322: `/context` reads 30.5k/500k.
+     */
+    @Test
+    fun `an auto-compact window is the total's window, with one line naming the model's`() {
+        val compacting = ContextUsage(used = 120_000, window = 500_000, percent = 24, modelWindow = 1_000_000, windowSource = "context")
+        assertEquals("120k / 500k tokens · 24%", ContextFormat.totalLine(compacting, null))
+        assertEquals(24, ContextFormat.percentOf(compacting))
+        assertEquals("Compacts at 500k · model window 1m", ContextFormat.windowNote(compacting))
+        // An older daemon: no model window on the wire, no extra line.
+        assertNull(ContextFormat.windowNote(ContextUsage(used = 28_700, window = 1_000_000, percent = 3)))
+        // The model window itself, or a window larger than it: nothing to explain.
+        assertNull(ContextFormat.windowNote(ContextUsage(used = 1, window = 1_000_000, modelWindow = 1_000_000, windowSource = "model")))
+        assertNull(ContextFormat.windowNote(ContextUsage(used = 1, window = 2_000_000, modelWindow = 1_000_000, windowSource = "context")))
+        // No window known at all: no claim about one.
+        assertNull(ContextFormat.windowNote(ContextUsage(percent = 47, modelWindow = 1_000_000)))
+        assertNull(ContextFormat.windowNote(null))
+    }
+
     @Test
     fun `rows keep the table's order with free space last and share the window`() {
         val b = ContextBreakdown(

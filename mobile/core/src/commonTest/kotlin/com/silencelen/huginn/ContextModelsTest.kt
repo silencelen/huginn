@@ -82,6 +82,30 @@ class ContextModelsTest {
         assertEquals(47, screen.contextPercent)
     }
 
+    /** Since 2026-11-28 the window is the auto-compact one; the model's is beside it, with where the window came from. */
+    @Test
+    fun `the context block carries the model window and the window's source, and decodes without them`() {
+        val s = json.decodeFromString<Session>(
+            """{"name":"alex","contextPercent":24,"context":{"used":120000,"window":500000,"modelWindow":1000000,
+                "windowSource":"context","percent":24,"exceeds200k":false}}""",
+        )
+        assertEquals(500_000L, s.context?.window)
+        assertEquals(1_000_000L, s.context?.modelWindow)
+        assertEquals("context", s.context?.windowSource)
+        assertEquals(24, s.context?.percent)
+        // An older daemon's block: the new fields take their defaults.
+        val old = json.decodeFromString<Session>(row).context
+        assertEquals(0L, old?.modelWindow)
+        assertNull(old?.windowSource)
+        // A daemon that knew no window sends nulls: they read as the defaults, not a failed decode.
+        val nulls = json.decodeFromString<Screen>(
+            """{"context":{"used":1000,"window":null,"modelWindow":null,"windowSource":null,"percent":3}}""",
+        ).context
+        assertEquals(0L, nulls?.window)
+        assertEquals(0L, nulls?.modelWindow)
+        assertNull(nulls?.windowSource)
+    }
+
     /**
      * ⚠ THE ONE FIELD THE CONTRACT LEFT OPEN. The status line writes `resets_at`
      * as epoch seconds; everything else a reader sees on this wire is an ISO

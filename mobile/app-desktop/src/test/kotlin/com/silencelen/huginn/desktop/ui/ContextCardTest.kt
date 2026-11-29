@@ -86,6 +86,26 @@ class ContextCardTest {
         onNodeWithTag("context.none").assertDoesNotExist()
     }
 
+    /** A session that compacts before the model window: the total is of its window, and one line says which. */
+    @Test
+    fun `an auto-compact window is the total's window, with the model's named under it`() = runComposeUiTest {
+        val compacting = facts.copy(usage = ContextUsage(used = 120_000, window = 500_000, percent = 24, modelWindow = 1_000_000, windowSource = "context"))
+        var shown by mutableStateOf(compacting)
+        setContent {
+            HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop, rootSurface = true) {
+                Box(Modifier.width(380.dp)) { ContextCard(shown, table, now, refreshNote = null, onRefresh = {}) }
+            }
+        }
+        waitForIdle()
+        onNodeWithTag("context.total", useUnmergedTree = true).assertTextEquals("120k / 500k tokens · 24%")
+        onNodeWithTag("context.window", useUnmergedTree = true).assertTextEquals("Compacts at 500k · model window 1m")
+        // The model window itself (or an older daemon): no extra line.
+        shown = facts
+        waitForIdle()
+        onNodeWithTag("context.total", useUnmergedTree = true).assertTextEquals("28.7k / 1m tokens · 3%")
+        onNodeWithTag("context.window", useUnmergedTree = true).assertDoesNotExist()
+    }
+
     /** An older daemon, or a session that never ran /context: totals only, and the way to ask. */
     @Test
     fun `without a table the card shows the reading it has and offers Refresh`() = runComposeUiTest {

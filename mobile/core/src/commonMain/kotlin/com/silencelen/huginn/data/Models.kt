@@ -560,6 +560,14 @@ data class Screen(
  * whole percentage, and whether the conversation has grown past the 200k
  * boundary. Replaces `contextPercent`, which stays on the wire for older
  * clients and is the fallback for older daemons.
+ *
+ * [window] is the window the session COMPACTS at, which is what Claude Code
+ * itself counts against, and [percent] is of it: the daemon decides (2026-11-28;
+ * Claude Code 2.1.322's `/context` reads `30.5k/500k` with an auto-compact
+ * window set, while its status line still says 1m). [modelWindow] is the
+ * model's window the status line reports — 0 from an older daemon, or when
+ * unknown — and [windowSource] where [window] came from: `context` (the
+ * session's `/context` table), `settings`, `model`, or null.
  */
 @Serializable
 data class ContextUsage(
@@ -567,6 +575,8 @@ data class ContextUsage(
     val window: Long = 0,
     val percent: Int = 0,
     val exceeds200k: Boolean = false,
+    val modelWindow: Long = 0,
+    val windowSource: String? = null,
 )
 
 /**
