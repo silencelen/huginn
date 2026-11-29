@@ -1454,6 +1454,89 @@ class HuginnClient(
             put("fastModeDefault", JsonPrimitive(fastModeDefault))
         }))
 
+    // ---- server storage (appd 3.23.0): the cleanup report and its approvals
+
+    /**
+     * One cleanup route. A 404 is handed back rather than thrown, because it is
+     * two different answers — see [cleanupLoad] — and every other failure
+     * (a 409 on a scan already running among them) throws as usual.
+     */
+    private suspend fun cleanupCall(path: String, method: HttpMethod, tier: Tier, body: JsonObject? = null): Pair<Int, String> {
+        val resp = http().request { build(path, method, tier, body) }
+        val text = resp.bodyAsText()
+        val code = resp.status.value
+        if (code != 404 && !resp.status.isSuccess()) throw errorFrom(code, text)
+        return code to text
+    }
+
+    /**
+     * ⚠ TWO 404s. `{"error":"no_report"}` is a daemon that has the feature and
+     * has not scanned yet — an empty state with a Scan button. Any other 404 is
+     * a daemon without the route, whose page says which version it needs.
+     */
+    private fun cleanupLoad(code: Int, text: String): CleanupLoad {
+        if (code == 404) {
+            val body = runCatching { json.decodeFromString<CleanupNoReportBody>(text) }.getOrNull()
+            return if (body?.error == "no_report") {
+                CleanupLoad.NoReport(body.settings ?: CleanupSettings(), body.scanning, body.scanStartedAt)
+            } else {
+                CleanupLoad.Unsupported
+            }
+        }
+        val report = decode<CleanupReport>(text)
+        return CleanupLoad.Ready(report, report.settings ?: CleanupSettings())
+    }
+
+    /** `GET /v1/cleanup`: the last report and the settings beside it. */
+    suspend fun cleanup(): CleanupLoad =
+        cleanupCall("/v1/cleanup", HttpMethod.Get, Tier.NORMAL).let { (c, t) -> cleanupLoad(c, t) }
+
+    /**
+     * `POST /v1/cleanup/scan`: STARTS a scan in the background (no rules applied)
+     * and answers 202 at once; the scan itself takes minutes on a real host, and
+     * `GET /v1/cleanup` says `scanning` until it is done. One at a time: a second
+     * one is a [HuginnException] with code 409. Null: no such route.
+     */
+    suspend fun cleanupScan(): CleanupScanStart? {
+        val (code, text) = cleanupCall("/v1/cleanup/scan", HttpMethod.Post, Tier.NORMAL)
+        return if (code == 404) null else decode<CleanupScanStart>(text.ifBlank { "{}" })
+    }
+
+    /** `POST /v1/cleanup/delete`: one result per id, each re-validated by the server. Null: no such route. */
+    suspend fun cleanupDelete(ids: List<String>): CleanupDeleteAnswer? {
+        val (code, text) = cleanupCall("/v1/cleanup/delete", HttpMethod.Post, Tier.STREAM, buildJsonObject {
+            put("ids", JsonArray(ids.map { JsonPrimitive(it) }))
+        })
+        return if (code == 404) null else decode<CleanupDeleteAnswer>(text)
+    }
+
+    /**
+     * `POST /v1/cleanup/transcripts`: delete or compress the transcripts of ended
+     * sessions older than [olderThanDays]. Live ones are skipped by the server and
+     * counted in `skippedLive`. Null: no such route.
+     */
+    suspend fun cleanupTranscripts(olderThanDays: Int, action: String): CleanupTranscriptsAnswer? {
+        val (code, text) = cleanupCall("/v1/cleanup/transcripts", HttpMethod.Post, Tier.STREAM, buildJsonObject {
+            put("olderThanDays", JsonPrimitive(olderThanDays))
+            put("action", JsonPrimitive(action))
+        })
+        return if (code == 404) null else decode<CleanupTranscriptsAnswer>(text)
+    }
+
+    /**
+     * `PATCH /v1/cleanup/settings` with only the fields given. The answer is read
+     * as `{"settings":{…}}` or as the settings themselves; either way the page
+     * shows the daemon's values, never a local flip. Null: no such route.
+     */
+    suspend fun setCleanupSettings(autoEnabled: Boolean? = null, compressTranscripts: Boolean? = null): CleanupSettings? {
+        val (code, text) = cleanupCall("/v1/cleanup/settings", HttpMethod.Patch, Tier.NORMAL, buildJsonObject {
+            autoEnabled?.let { put("autoEnabled", JsonPrimitive(it)) }
+            compressTranscripts?.let { put("compressTranscripts", JsonPrimitive(it)) }
+        })
+        if (code == 404) return null
+        return decode<CleanupSettingsAnswer>(text).settings ?: decode<CleanupSettings>(text)
+    }
+
     // ---- archive: sessions ended on purpose, and the way back into them
 
     /**
