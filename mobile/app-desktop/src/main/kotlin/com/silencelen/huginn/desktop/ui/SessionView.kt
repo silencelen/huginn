@@ -172,6 +172,10 @@ import com.silencelen.huginn.ui.SuggestionCue
 import com.silencelen.huginn.ui.TerminalCanvas
 import com.silencelen.huginn.ui.TerminalGrid
 import com.silencelen.huginn.ui.TranscriptGroups
+import com.silencelen.huginn.ui.LocalQueuedMessages
+import com.silencelen.huginn.ui.QueuedEditNotes
+import com.silencelen.huginn.ui.QueuedEdits
+import com.silencelen.huginn.ui.rememberQueuedMessages
 import com.silencelen.huginn.ui.TranscriptRowItem
 import com.silencelen.huginn.ui.scrollToNewest
 import com.silencelen.huginn.ui.tailRevision
@@ -1059,8 +1063,19 @@ private fun ConversationTab(
     // indent and its "subagent" marker say nothing — exactly as the folded card
     // already does when it is opened. Flattened here rather than in `:ui` because
     // it is a property of WHICH stream is on screen, not of the row.
-    val events = remember(current.events, onAgent) {
-        if (onAgent) current.events.map { if (it.sidechain) it.copy(sidechain = false) else it } else current.events
+    // The session's queued messages, drawn after the last event until Claude
+    // Code takes them (QueuedEdits.withQueued); never on an agent's stream.
+    val screenNow by controller.screen.collectAsState()
+    val queuedMessages = rememberQueuedMessages(
+        controller.name, chat = false,
+        onDelete = { id -> controller.deleteQueued(id) },
+        onEdit = { id, text -> controller.editQueued(id, text) },
+    )
+    queuedMessages.polled = screenNow?.ccQueue
+    val shownQueue = queuedMessages.queue
+    val events = remember(current.events, onAgent, shownQueue) {
+        if (onAgent) current.events.map { if (it.sidechain) it.copy(sidechain = false) else it }
+        else QueuedEdits.withQueued(current.events, shownQueue)
     }
     val rows = remember(events) { TranscriptGroups.group(events) }
     val keys = remember(rows) { TranscriptGroups.keys(rows) }
@@ -1123,6 +1138,8 @@ private fun ConversationTab(
             // terminal whose copy path is ScreenCopy.
             WithTranscriptSelectionMenu(selectionVerbs, quickActions) {
                 SelectionContainer {
+                  // Edit / Delete on the queued bubbles (QueuedEdits decides when).
+                  CompositionLocalProvider(LocalQueuedMessages provides queuedMessages) {
                     LazyColumn(
                         Modifier.fillMaxSize().padding(horizontal = 16.dp).onScrollInput { scrolls.value++ },
                         state = listState,
@@ -1168,7 +1185,9 @@ private fun ConversationTab(
                         items(count = rows.size, key = { keys[it] }) { i ->
                             TranscriptColumn { TranscriptRowItem(rows[i], onCopy) }
                         }
+                        if (!onAgent) item("queued-notes") { TranscriptColumn { QueuedEditNotes(queuedMessages, onCopy) } }
                     }
+                  }
                 }
             }
             // Over the transcript, beside the SelectionContainer rather than

@@ -1,5 +1,8 @@
 package com.silencelen.huginn.desktop.ui
 
+import com.silencelen.huginn.ui.LocalQueuedMessages
+import com.silencelen.huginn.ui.QueuedEditNotes
+import com.silencelen.huginn.ui.rememberQueuedMessages
 import com.silencelen.huginn.ui.PromptGate
 import com.silencelen.huginn.ui.QuestionCard
 import com.silencelen.huginn.ui.QuestionDraft
@@ -37,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -390,7 +394,17 @@ fun ChatView(
                 // so wrapping any higher would put "Explain" in the right-click
                 // menu of the composer the text is being staged into.
                 else -> WithTranscriptSelectionMenu(selectionVerbs, quickActions) {
+                    // Edit / Delete on the queued bubbles, by pendingId; the
+                    // transcript is read again after every answer, since that is
+                    // where a chat's queued messages live.
+                    val pendingEdits = rememberQueuedMessages(
+                        chatId, chat = true,
+                        onDelete = { pid -> client.deleteChatPending(chatId, pid) },
+                        onEdit = { pid, text -> client.editChatPending(chatId, pid, text) },
+                        onAnswered = { controller.loadTranscript() },
+                    )
                     SelectionContainer {
+                      CompositionLocalProvider(LocalQueuedMessages provides pendingEdits) {
                         // The rows are the phone's rows and carry no outer margin of
                         // their own, so the gap between them belongs to whoever lists
                         // them — and that gap is a density decision the shell owns,
@@ -422,10 +436,12 @@ fun ChatView(
                                     }
                                 }
                             }
+                            item("queued-notes") { TranscriptColumn { QueuedEditNotes(pendingEdits, rememberCopy()) } }
                             if (streaming) {
                                 item("streaming") { TranscriptColumn { StreamingBlock(partial, activity) } }
                             }
                         }
+                      }
                     }
                 }
             }

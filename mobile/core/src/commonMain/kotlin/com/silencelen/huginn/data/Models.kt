@@ -589,6 +589,38 @@ data class CcQueueItem(
     val truncated: Boolean = false,
 )
 
+/**
+ * What one queue edit did (appd 3.22.0): `POST /v1/sessions/<name>/queued/<id>/delete|edit`
+ * and `POST /v1/chats/<id>/pending/<pid>/delete|edit` both answer 200 with this.
+ *
+ * [result] is the daemon's word — `deleted` · `edited` · `already_delivered` ·
+ * `unknown` · `busy` · `not_editable` — or [UNSUPPORTED], which the CLIENT sets
+ * when an older daemon has no such route. [ccQueue] is the session's queue as it
+ * stands after the edit (session routes only): apply it at once. [unsent] is
+ * what a retype could not put back — the person must be shown those words.
+ */
+@Serializable
+data class QueueEditResult(
+    val ok: Boolean = false,
+    val result: String = "",
+    val error: String? = null,
+    val blockedBy: String? = null,
+    val unsent: List<String>? = null,
+    val ccQueue: CcQueue? = null,
+) {
+    /** False only when the daemon had no such route at all. */
+    val supported: Boolean get() = result != UNSUPPORTED
+
+    companion object {
+        const val UNSUPPORTED: String = "unsupported"
+
+        fun unsupported(): QueueEditResult = QueueEditResult(
+            ok = false, result = UNSUPPORTED,
+            error = com.silencelen.huginn.ui.QueuedEdits.NEEDS_DAEMON,
+        )
+    }
+}
+
 // ---------------------------------------------------- the status-line record
 
 /**
@@ -796,6 +828,12 @@ data class TranscriptEvent(
     val ok: Boolean? = null,
     /** Typed while Claude was busy: sitting in the queue, not yet delivered. */
     val queued: Boolean = false,
+    /**
+     * On a [queued] chat event (appd 3.22.0): the id `POST /v1/chats/<id>/pending/<pendingId>/delete|edit`
+     * takes. The client also sets it on the bubbles it draws from a session's
+     * [CcQueue] (the item id). Null on an older daemon, which offers no actions.
+     */
+    val pendingId: String? = null,
     /** Present on AskUserQuestion tool events: the structured question card. */
     val ask: AskData? = null,
     /**
@@ -1946,6 +1984,12 @@ data class SendKeysResult(
      * that the ceiling stays and the silence does not.
      */
     val intoDraft: IntoDraft? = null,
+    /**
+     * The id of this send while appd still HOLDS it, not yet typed (appd 3.22.0):
+     * `POST /v1/sessions/<name>/queued/<sendId>/delete|edit` removes or rewords
+     * it in place. Null once typed, and on an older daemon.
+     */
+    val sendId: String? = null,
 ) {
     /** Nothing is waiting on this send — it landed, or there is no queue to wait in. */
     val landed: Boolean get() = delivered || queued <= 0

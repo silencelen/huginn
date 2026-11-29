@@ -98,6 +98,11 @@ fun SessionScreen(
     onForceResize: () -> Unit,
     onInterrupt: () -> Unit,
     onCopy: (String) -> Unit,
+    /** Delete / reword one queued message by its id (appd 3.22.0); see QueuedEdits. */
+    onDeleteQueued: suspend (String) -> com.silencelen.huginn.data.QueueEditResult =
+        { com.silencelen.huginn.data.QueueEditResult.unsupported() },
+    onEditQueued: suspend (String, String) -> com.silencelen.huginn.data.QueueEditResult =
+        { _, _ -> com.silencelen.huginn.data.QueueEditResult.unsupported() },
     /** The card behind the context meter and the fast chip (appd 3.14.0); each absent on an older daemon. */
     contextSource: ContextSource? = null,
     onFast: (Boolean) -> Unit = {},
@@ -322,6 +327,9 @@ fun SessionScreen(
                     onDismissDraftNotice = onDismissDraftNotice,
                     wrapUpNotice = wrapUpNotice,
                     onDismissWrapUpNotice = onDismissWrapUpNotice,
+                    ccQueue = screen?.ccQueue,
+                    onDeleteQueued = onDeleteQueued,
+                    onEditQueued = onEditQueued,
                     spinner = screen?.spinner,
                     statusLines = screen?.statusLines ?: emptyList(),
                     transientLine = screen?.transientLine,
@@ -414,6 +422,12 @@ private fun SessionConversation(
     agentRequestNotes: Map<String, String> = emptyMap(),
     agentRequestAnswering: Set<String> = emptySet(),
     onAnswerAgentRequest: (com.silencelen.huginn.data.AgentRequest, Boolean) -> Unit = { _, _ -> },
+    /** Claude Code's own input queue (the /screen poll's), drawn after the transcript. */
+    ccQueue: com.silencelen.huginn.data.CcQueue? = null,
+    onDeleteQueued: suspend (String) -> com.silencelen.huginn.data.QueueEditResult =
+        { com.silencelen.huginn.data.QueueEditResult.unsupported() },
+    onEditQueued: suspend (String, String) -> com.silencelen.huginn.data.QueueEditResult =
+        { _, _ -> com.silencelen.huginn.data.QueueEditResult.unsupported() },
     spinner: String?,
     statusLines: List<String>,
     transientLine: String?,
@@ -485,9 +499,15 @@ private fun SessionConversation(
     // sidechain indent and its "subagent" marker say nothing — exactly as the
     // folded card already does once it is opened. Flattened here rather than in
     // `:ui` because it is a property of WHICH stream is on screen, not of the row.
-    val events = remember(shown?.events, onAgent) {
+    // The session's queued messages, drawn after the last event until Claude
+    // Code takes them (QueuedEdits.withQueued); never on an agent's stream.
+    val queuedMessages = rememberQueuedMessages(name, chat = false, onDelete = onDeleteQueued, onEdit = onEditQueued)
+    queuedMessages.polled = ccQueue
+    val shownQueue = queuedMessages.queue
+    val events = remember(shown?.events, onAgent, shownQueue) {
         val raw = shown?.events ?: emptyList()
-        if (onAgent) raw.map { if (it.sidechain) it.copy(sidechain = false) else it } else raw
+        if (onAgent) raw.map { if (it.sidechain) it.copy(sidechain = false) else it }
+        else QueuedEdits.withQueued(raw, shownQueue)
     }
     // Grouped so a fan-out reads as delegated units instead of drowning the
     // main thread; recomputed only when the events actually change.
@@ -661,6 +681,8 @@ private fun SessionConversation(
                     LocalTranscriptSelection provides TranscriptSelectionHost { text, at ->
                         selection = SelectionMode.begin(text, rowTimeWords(at))
                     },
+                    // Edit / Delete on the queued bubbles (QueuedEdits decides when).
+                    LocalQueuedMessages provides queuedMessages,
                 ) {
               LazyColumn(
                 state = listState,
@@ -705,6 +727,7 @@ private fun SessionConversation(
                         TranscriptRowItem(rows[i], onCopy)
                     }
                 }
+                if (!onAgent) item(key = "queued-notes") { QueuedEditNotes(queuedMessages, onCopy) }
               }
                 }
               }

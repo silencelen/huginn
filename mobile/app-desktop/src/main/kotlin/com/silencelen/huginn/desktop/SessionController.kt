@@ -1170,6 +1170,12 @@ class SessionController(
         scope.launch { sendLineNow(text, thenEnter, scratchpadId, shell) }
     }
 
+    /** Deletes one queued message by its id (appd 3.22.0); the rules are `:ui`'s QueuedMessageController. */
+    suspend fun deleteQueued(id: String) = client.deleteQueued(name, id)
+
+    /** Rewords one queued message by its id; empty text deletes (the daemon's rule). */
+    suspend fun editQueued(id: String, text: String) = client.editQueued(name, id, text)
+
     /**
      * The same send, but the caller learns whether it LANDED. The composer path
      * needs the answer: its field was emptied on press, and a network refusal

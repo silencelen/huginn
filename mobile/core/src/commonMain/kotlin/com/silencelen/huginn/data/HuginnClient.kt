@@ -194,6 +194,9 @@ class HuginnClient(
      * one only against the behaviour described beside it.
      */
     companion object {
+        /** A queued message's id on the wire: twelve lowercase hex (appd 3.22.0). */
+        private val QUEUE_ID = Regex("^[0-9a-f]{12}$")
+
         /** What a call says when nothing is pinned yet. A first run, not a fault. */
         const val NO_ROUTE: String = "No route yet — add the address huginn answers on in Settings"
 
@@ -1815,6 +1818,56 @@ class HuginnClient(
      */
     suspend fun typingStatus(name: String): TypingState =
         decode(call("/v1/sessions/${seg(name)}/typing"))
+
+    // ---- queue edits (appd 3.22.0): one queued message, deleted or reworded
+
+    /**
+     * Deletes one queued message of a session: a send appd still holds (the send
+     * answer's [SendKeysResult.sendId]) or an item of Claude Code's own queue
+     * ([CcQueueItem.id]). The answer is the daemon's word for what happened, plus
+     * the fresh [CcQueue]; see [QueueEditResult]. An older daemon answers
+     * [QueueEditResult.unsupported] instead of throwing.
+     */
+    suspend fun deleteQueued(name: String, id: String): QueueEditResult =
+        queueEdit("/v1/sessions/${seg(name)}/queued/${queueId(id)}/delete", null)
+
+    /** Rewords one queued message of a session; empty [text] deletes it (the daemon's rule). */
+    suspend fun editQueued(name: String, id: String, text: String): QueueEditResult =
+        queueEdit("/v1/sessions/${seg(name)}/queued/${queueId(id)}/edit", text)
+
+    /** Deletes one message waiting in a chat's queue, by its [TranscriptEvent.pendingId]. */
+    suspend fun deleteChatPending(chatId: String, pendingId: String): QueueEditResult =
+        queueEdit("/v1/chats/${seg(chatId)}/pending/${queueId(pendingId)}/delete", null)
+
+    /** Rewords one message waiting in a chat's queue; empty [text] deletes it. */
+    suspend fun editChatPending(chatId: String, pendingId: String, text: String): QueueEditResult =
+        queueEdit("/v1/chats/${seg(chatId)}/pending/${queueId(pendingId)}/edit", text)
+
+    /** The daemon's ids are twelve lowercase hex; anything else is a bug here, never a path. */
+    private fun queueId(id: String): String {
+        require(QUEUE_ID.matches(id)) { "not a queue id: $id" }
+        return id
+    }
+
+    /**
+     * ⚠ A 404 MEANS TWO THINGS HERE. The route answers `no such session` /
+     * `no such chat` for a target that is gone — a real failure, thrown with the
+     * daemon's sentence. An older daemon has no route and falls through to its
+     * generic `not found`; that is [QueueEditResult.unsupported], so the caller
+     * can stop offering the actions for this server.
+     */
+    private suspend fun queueEdit(path: String, text: String?): QueueEditResult {
+        val body = buildJsonObject { if (text != null) put("text", JsonPrimitive(text)) }
+        val resp = http().request { build(path, HttpMethod.Post, Tier.NORMAL, body) }
+        val raw = resp.bodyAsText()
+        if (resp.status.value == 404) {
+            val err = errorFrom(404, raw)
+            if (err.message.startsWith("no such")) throw err
+            return QueueEditResult.unsupported()
+        }
+        if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, raw)
+        return decode(raw)
+    }
 
     // ⚠ NO `cancelTyping`. `/v1/sessions/:name/typing` is GET-only — there has
     // never been a DELETE — so the method that used to sit here 404'd on every
