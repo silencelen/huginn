@@ -41,6 +41,8 @@ func main() {
 		os.Exit(doctorCmd(os.Args[2:]))
 	case "skills":
 		os.Exit(skillsCmd(os.Args[2:]))
+	case "pair-phone":
+		os.Exit(pairPhone(os.Args[2:], os.Stdout, os.Stderr))
 	default:
 		if code, ok := forwardToClient(os.Args[1:]); ok {
 			os.Exit(code)
@@ -58,6 +60,7 @@ func usage() {
        huginn setup ssh [--host H] [--user U]   SSH to the huginn host, for attaching and the session verbs
        huginn doctor [--json]             a health report of this machine's huginn; exit 1 when a check fails
        huginn skills [status|install|remove]   the Huginn skills for Claude Code, in ~/.claude/skills
+       huginn pair-phone [--json]         a QR that pairs the Huginn app on a phone with this core's server
        huginn uninstall [--all] [--yes]   the whole stack: desktop, local AI, device, core, CLI
 Every other verb (sessions, attach, projects, usage, update) is the shell client's:
 install it with the one-liner in the README, and the core hands those verbs to it.`)

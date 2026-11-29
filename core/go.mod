@@ -9,6 +9,8 @@ require (
 
 require golang.org/x/term v0.45.0
 
+require rsc.io/qr v0.2.0
+
 require (
 	fyne.io/systray v1.12.2
 	github.com/charmbracelet/bubbles v0.21.0
