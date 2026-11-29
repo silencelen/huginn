@@ -1325,7 +1325,10 @@ function findRepos(c) {
 }
 
 function git(c, dir, ...args) {
-  return c.exec('git', gitArgs(dir, ...args), { timeoutMs: timeoutFor(c, 60_000), ...runAs(c, lstatOr(c, dir)) });
+  // As the owner of the folder git will really work in (-C follows a link).
+  let st = null;
+  try { st = c.fs.statSync(dir); } catch { /* gone: git will say so */ }
+  return c.exec('git', gitArgs(dir, ...args), { timeoutMs: timeoutFor(c, 60_000), ...runAs(c, st) });
 }
 
 /**
