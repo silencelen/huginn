@@ -194,4 +194,36 @@ class QueuedEditsTest {
         assertEquals(QueuedEdits.ALREADY_TOOK, st.note?.text)
         assertEquals("cccccccccccc", st.note?.id)
     }
+
+    // ------------------------------------------- following the tail (A3d)
+
+    private fun mark(vararg items: CcQueueItem) =
+        QueuedEdits.followMark(QueuedEdits.withQueued(base, CcQueue(certain = true, items = items.toList())))
+
+    @Test
+    fun `a queued bubble appearing changes the follow mark`() {
+        assertTrue(mark() != mark(item("aaaaaaaaaaaa", "one")), "the list must follow it")
+    }
+
+    @Test
+    fun `a swap that keeps the count still changes the follow mark`() {
+        // One bubble delivered, another queued: same number of rows, different tail.
+        assertTrue(mark(item("aaaaaaaaaaaa", "one")) != mark(item("bbbbbbbbbbbb", "one")))
+    }
+
+    @Test
+    fun `an edit that lengthens the last queued bubble changes the follow mark`() {
+        assertTrue(mark(item("aaaaaaaaaaaa", "one")) != mark(item("aaaaaaaaaaaa", "one, and a good deal more")))
+    }
+
+    @Test
+    fun `deleting a queued bubble changes the follow mark`() {
+        assertTrue(mark(item("aaaaaaaaaaaa", "one"), item("bbbbbbbbbbbb", "two")) != mark(item("aaaaaaaaaaaa", "one")))
+    }
+
+    @Test
+    fun `no queue and an unchanged queue give equal marks`() {
+        assertEquals(mark(), QueuedEdits.followMark(base))
+        assertEquals(mark(item("aaaaaaaaaaaa", "one")), mark(item("aaaaaaaaaaaa", "one")))
+    }
 }

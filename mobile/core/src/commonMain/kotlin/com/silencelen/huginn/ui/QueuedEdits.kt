@@ -100,6 +100,17 @@ object QueuedEdits {
     }
 
     /**
+     * What the queued bubbles at the tail look like to a follower: each one's id
+     * and text length, in order. The follow latch is keyed on the transcript's
+     * `nextOffset`, which a queued bubble (appended after the last event, never
+     * read from the transcript) does not move; the row count misses a bubble
+     * swapped for another, and the last event's text misses an edit. This is the
+     * part of the tail only the queue changes. Empty when nothing is queued.
+     */
+    fun followMark(events: List<TranscriptEvent>): List<Any?> =
+        events.filter { it.queued }.map { it.pendingId to it.text.orEmpty().length }
+
+    /**
      * The transcript with the session's queued messages drawn after it: every
      * non-system item, as a `user` event marked queued whose pendingId is the
      * item id, minus any item the transcript already shows (Claude took it and

@@ -319,4 +319,59 @@ class FollowNewestPinTest {
         waitForIdle()
         assertEquals(top, c.list.firstVisibleItemIndex to c.list.firstVisibleItemScrollOffset, "the page moved under the card they opened")
     }
+
+    /**
+     * A queued bubble is appended after the last event and moves neither the byte
+     * offset nor, when one is swapped for another or edited, the row count. Only
+     * the queue's own mark (QueuedEdits.followMark) tells the latch. Here the count
+     * is fixed and only the mark and the last row's height change.
+     */
+    private fun ComposeUiTest.queuedTail(): Triple<LazyListState, MutableState<Int>, () -> Follow.State> {
+        val mark = mutableStateOf(0)
+        var follow = Follow.State()
+        lateinit var list: LazyListState
+        setContent {
+            list = rememberLazyListState()
+            follow = FollowNewest(list, itemCount = 40, revision = listOf(7L, 40, mark.value), key = "queued")
+            Column(Modifier.size(420.dp, 600.dp)) {
+                Box(Modifier.weight(1f)) {
+                    LazyColumn(Modifier.fillMaxSize().testTag("transcript"), state = list) {
+                        items(40, key = { "row$it" }) { i ->
+                            Text("message $i", Modifier.height(if (i == 39 && mark.value > 0) 300.dp else 56.dp))
+                        }
+                    }
+                }
+            }
+        }
+        waitForIdle()
+        return Triple(list, mark) { follow }
+    }
+
+    @Test
+    fun `at the tail a queued change with the same count keeps the list at the tail`() = runComposeUiTest {
+        val (list, mark, _) = queuedTail()
+        assertFalse(list.canScrollForward, "opens at the newest")
+        mark.value = 1
+        waitForIdle()
+        assertFalse(list.canScrollForward, "the queued bubble changed under the fold and the list was left behind")
+        mark.value = 0 // a delete / delivery shrinks it again
+        waitForIdle()
+        assertFalse(list.canScrollForward, "deleting the bubble at the tail moved the list off it")
+    }
+
+    @Test
+    fun `scrolled up a queued change neither jumps nor lies about the pill`() = runComposeUiTest {
+        val (list, mark, follow) = queuedTail()
+        onNodeWithTag("transcript").performTouchInput { swipeDown() }
+        waitForIdle()
+        assertTrue(list.canScrollForward)
+        val reading = list.firstVisibleItemIndex
+        mark.value = 1
+        waitForIdle()
+        assertEquals(reading, list.firstVisibleItemIndex, "a queued bubble pulled a reader away from what they were reading")
+        assertFalse(follow().following)
+        mark.value = 0
+        waitForIdle()
+        assertEquals(reading, list.firstVisibleItemIndex, "a bubble going away moved the reader")
+    }
 }

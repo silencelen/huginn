@@ -1094,7 +1094,7 @@ private fun ConversationTab(
     val hasEarlier = if (onAgent) (current.windowStart > 0L) else mainHasEarlier
     val loadingHistory = if (onAgent) agentLoadingHistory else mainLoadingHistory
     val itemCount = rows.size + if (hasEarlier) 1 else 0
-    val revision = tailRevision(current.nextOffset, rows.size, current.events.lastOrNull()?.text?.length)
+    val revision = tailRevision(current.nextOffset, rows.size, current.events.lastOrNull()?.text?.length, QueuedEdits.followMark(events))
     // A wheel tick is the reader taking the list, exactly as a drag is — and it
     // emits no DragInteraction, so without this the latch could never be broken
     // on a desktop: scrolling up to read something in a live session snapped back

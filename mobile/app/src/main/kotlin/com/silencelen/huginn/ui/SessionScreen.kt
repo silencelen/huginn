@@ -526,7 +526,7 @@ private fun SessionConversation(
     val follow = FollowNewest(
         listState = listState,
         itemCount = rows.size + headerItems,
-        revision = tailRevision(shown?.nextOffset, events.size, events.lastOrNull()?.text?.length),
+        revision = tailRevision(shown?.nextOffset, events.size, events.lastOrNull()?.text?.length, QueuedEdits.followMark(events)),
         // Keyed by STREAM as well as session: switching streams is a different
         // conversation arriving, and following the old one's tail position into
         // it would land wherever the byte counts happened to line up.
