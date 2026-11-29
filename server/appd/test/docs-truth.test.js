@@ -77,15 +77,22 @@ test('the API reference says ping is authenticated and challenge is not (L1)', (
   assert.ok(challenge, '/v1/challenge must be documented — it is the probe that needs no token');
   assert.match(challenge, /unauthenticated/i,
     'the /v1/challenge row must say so, because that is what makes it the probe');
+
+  const redeem = readme.split('\n').find((l) => /\|\s*`\/v1\/pair\/redeem`\s*\|/.test(l));
+  assert.ok(redeem, '/v1/pair/redeem must be documented — it answers with the token and needs none');
+  assert.match(redeem, /unauthenticated/i, 'the /v1/pair/redeem row must say it needs no token');
+  assert.match(redeem, /https|TLS/i, 'and that it is TLS only');
 });
 
-test('the auth check has exactly one route above it, and it is /v1/challenge (L1)', () => {
+test('the auth check has exactly two routes above it: /v1/challenge and /v1/pair/redeem (L1)', () => {
   const src = fs.readFileSync(path.join(APPD, 'huginn-appd.js'), 'utf8');
   const at = src.indexOf("if (!authorized(req)) return sendErr(res, 401, 'unauthorized');");
   assert.ok(at > 0, 'the auth check is still one line, still spelled this way');
   // Everything from the request handler's first line down to the auth check.
   const head = src.slice(src.indexOf('res.setHeader(\'X-Huginn-Appd\', VERSION);'), at);
-  const routes = [...head.matchAll(/p === '(\/v1\/[a-z-]+)'/g)].map((m) => m[1]);
-  assert.deepEqual([...new Set(routes)], ['/v1/challenge'],
+  // `/` inside the class: a nested path like /v1/pair/redeem must be SEEN here,
+  // or a third unauthenticated route with a slash in it would pass unnoticed.
+  const routes = [...head.matchAll(/p === '(\/v1\/[a-z/-]+)'/g)].map((m) => m[1]);
+  assert.deepEqual([...new Set(routes)], ['/v1/challenge', '/v1/pair/redeem'],
     'a route answered before the token is checked is a route anybody on the LAN can call');
 });

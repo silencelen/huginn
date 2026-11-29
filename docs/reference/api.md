@@ -36,7 +36,7 @@ it can run commands on the server through sessions and act chats. See [Security]
 
 - A missing or wrong token gets `401 {"error": "unauthorized"}`. There is no rate limiting on
   authentication.
-- `GET /v1/challenge` is the only route that needs no token (see below).
+- `GET /v1/challenge` and `POST /v1/pair/redeem` are the only routes that need no token (see below).
 
 ```bash
 # on the server, as root
@@ -117,14 +117,16 @@ pin changes when the certificate is replaced.
 
 ## Routes
 
-All routes need the token except `GET /v1/challenge`.
+All routes need the token except `GET /v1/challenge` and `POST /v1/pair/redeem`.
 
 ### Daemon and server
 
 | Method | Path | What it does |
 |---|---|---|
 | GET | `/v1/challenge` | **Unauthenticated: no token.** `?nonce=<16-64 hex>` returns `{version, tls: {v, fp, proof}}` over HTTPS, and `{proof, version}` over plain HTTP (this host only, by default) for clients older than 3.11. Limited to 20 requests per second per address. |
-| GET | `/v1/ping` | `{ok, version, host, via: {addr, port}, secure}`: liveness, and which of the server's addresses you reached. Requires the bearer token, like every route except the challenge. |
+| POST | `/v1/pair/code` | `{routes?: [string]}`: mint a one-time pairing code for a phone's QR. `routes` is 1 to 4 `https://` origins (host an IP address or DNS name, optional port, at most 200 characters each; no user, path or query), else `400`; without it, the address you dialled and the server's own addresses. Answers `{code, expiresAt, fp, link}`: `code` is 24 Crockford base32 characters (show it grouped `XXXX-XXXX-...`), `expiresAt` epoch seconds 10 minutes out, `fp` the daemon's certificate fingerprint (as `tls.fp`), `link` the QR payload `huginn://pair?v=1&c=<code>&fp=<fp>&u=<route>...` (at most 400 characters; a `routes` list that would pass that is `400`). Single use; at most 3 outstanding, a 4th drops the oldest; kept in memory only, so a restart drops them. See [pairing](../dev/protocol-tls.md#pairing-a-phone). |
+| POST | `/v1/pair/redeem` | **Unauthenticated: no token. HTTPS only.** `{code}` (dashes and case ignored) returns `{token, fp}` and consumes the code. Unknown, used, expired and malformed codes all answer the same `404 {"error": "invalid_code"}`; a body that is not JSON (or over 1 KB) is `400`; plain HTTP is `403` and the code is not looked at. Limited to 5 requests a minute per address and 30 a minute overall (`429`, which consumes nothing). Every success sends the `device_paired` push (Telegram when push reaches no device). A client pins `fp` from the QR for this request. |
+| GET | `/v1/ping` | `{ok, version, host, via: {addr, port}, secure}`: liveness, and which of the server's addresses you reached. Requires the bearer token, like every route except the challenge and the pairing redeem. |
 | GET | `/v1/status` | Server health: uptime, load, disk, Claude Code version, the server's addresses, session and chat counts, usage summary, quick-action wording, `cycleOnDeploy` and the current runtime generation (`runtime: {gen, claude, since}`; see [Runtime generation and restart](#runtime-generation-and-restart)). |
 | PATCH | `/v1/quick-actions` | Change the wording behind the quick-reply buttons. Current values come with `/v1/status`. |
 | GET | `/v1/models` | The models the installed Claude Code offers, merged with those Anthropic's Models API lists for the signed-in account (cached 30 min). `?local=1` adds models served by local-AI devices. `pending` (present only when non-empty): `{id, display, family, needs}` rows a newer published Claude Code adds, from the host's update watcher. Never pickable; `needs` is the version that brings them. |
@@ -429,6 +431,10 @@ core. They are not meant for scripts.
 A session waiting on its own `start_session` request reads `attention` while the request waits, so it gets the ordinary `session_attention` push, once, and a `session_resolved` when the request is answered or expires. Built from a question of kind `session`, that push carries **no buttons**: `options` is empty, as for `project_change` below, and the text names the directory and who asked (`session <name> asks to start a session in <directory>`). The prompt Start would paste fits only on the card, so the notification opens the session and the card answers. A client must not draw Start or Decline from this push, whatever `options` a daemon sends; `POST .../answer` refuses a session request by row anyway.
 
 A chat has no `attention` state, so a request from a chat is its own push, `chat_attention`: `subject` is the chat id, `title` is `<chat title> needs you` (`A chat needs you` for an untitled chat), `text` the request's line (`a chat asks to start a session in <directory>`), `fingerprint` the request's content token, and `options` empty. It is sent once per request, through the same channels as `chat_finished` (Telegram carries it too when push reaches no device), and nothing is sent when the request is answered or expires. Like the session push it has **no buttons**: it opens the chat, whose card (`GET /v1/chats/<id>/questions`) answers.
+
+### Push: `device_paired`
+
+Sent once for every successful `POST /v1/pair/redeem`, never for a refused one. `title` is `A new device paired with Huginn`, `subject` the client address the redeem came from, `text` names that address and the time (UTC) and says to replace the token if the pairing was not yours; `options` is empty (**no buttons**). Telegram carries it when push reaches no device. It never contains the code or the token.
 
 ### Push: `project_change`
 

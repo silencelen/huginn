@@ -47,10 +47,15 @@ Android app.
   the server on standard input (`curl -K -`), and the examples in these docs send it as a header
   read from a file, so it never appears in another account's process list.
 - **No rate limiting on authentication.** A wrong token gets `401` immediately, with no delay or
-  lockout. Only the unauthenticated `/v1/challenge` route is limited (20 requests per second per
-  address). The token is 32 random bytes; it stays unguessable only while nobody can try at
+  lockout. Only the two unauthenticated routes are limited: `/v1/challenge` (20 requests per second
+  per address) and `/v1/pair/redeem` (5 a minute per address, 30 a minute overall). The token is 32 random bytes; it stays unguessable only while nobody can try at
   scale, which is one more reason to keep the port off the internet. Every request is logged with
   its method, path and status, so refused attempts show up as `401` lines in the daemon's log.
+- **Pairing codes stand in for the token, briefly.** `POST /v1/pair/redeem` hands the token to
+  whoever presents a live one-time code from `POST /v1/pair/code`, over TLS only. A code is 120
+  random bits, lives 10 minutes, works once, and at most 3 exist; every successful redeem sends the
+  `device_paired` notice, so a pairing you did not make does not go unseen. Treat a shown QR like
+  the token for those 10 minutes. See [pairing](dev/protocol-tls.md#pairing-a-phone).
 - **Uploads.** Attachments from the apps are accepted whatever their type, up to 128 MB each, into
   `/var/lib/huginn-appd/uploads/`.
 - **What sits behind the token.** `/var/lib/huginn-appd/accounts/` holds the full OAuth
