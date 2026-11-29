@@ -144,4 +144,34 @@ function explain({ active, candidates, now, lastSwitchAt = 0,
   return `freshest alternative is ${best.email || best.slug} at ${bp}%, not below the ${threshold - margin}% a switch is worth`;
 }
 
-module.exports = { decideSwitch, worstLimit, agedLimits, explain, THRESHOLD, MARGIN, COOLDOWN_MS };
+/**
+ * The plan fields one /v1/accounts row carries, from a live reading (`pl`) or the
+ * stored one aged forward. A reset time is sent only when it is still in the
+ * future (epoch seconds) — a rolled window is percent 0 with no reset, and a
+ * missing or unparsable stamp is null, never a guess.
+ */
+function accountPlanFields({ pl, rec, now = Date.now() }) {
+  const limits = pl ? pl.limits : agedLimits(rec && rec.lastPlan, now);
+  const row = (kind) => (Array.isArray(limits) ? limits.find((l) => l && l.kind === kind) : null) || null;
+  const pct = (kind) => {
+    const v = row(kind) && row(kind).percent;
+    return typeof v === 'number' ? v : null;
+  };
+  const resets = (kind) => {
+    const r = row(kind);
+    if (!r || typeof r.resetsAt !== 'string' || !r.resetsAt) return null;
+    const ms = Date.parse(r.resetsAt);
+    return Number.isFinite(ms) && ms > now ? Math.floor(ms / 1000) : null;
+  };
+  return {
+    weeklyPercent: pct('weekly_all'),
+    sessionPercent: pct('session'),
+    weeklyResetsAt: resets('weekly_all'),
+    sessionResetsAt: resets('session'),
+    planLive: !!pl,
+    planAgeSec: pl ? 0
+      : (rec && rec.lastPlan && rec.lastPlan.at ? Math.floor(now / 1000) - rec.lastPlan.at : null),
+  };
+}
+
+module.exports = { accountPlanFields, decideSwitch, worstLimit, agedLimits, explain, THRESHOLD, MARGIN, COOLDOWN_MS };
