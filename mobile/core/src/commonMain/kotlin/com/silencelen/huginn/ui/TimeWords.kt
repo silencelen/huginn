@@ -202,6 +202,30 @@ object TimeWords {
         return "${DAY_LONG[at.dow]} ${at.day} ${MONTH_LONG[at.month - 1]} ${at.year}, ${clock(at, fmt)}"
     }
 
+    /**
+     * A FUTURE (or any) instant as the calendar says it, for a reset time:
+     * "4:10 pm" the same civil day, "Tue 2:00 pm" within the next six days,
+     * "Dec 5" from a week on. Past instants use the same bands (the caller drops
+     * a reset that has already happened). With [withClock] false the clock is
+     * left off the middle band: "Tue".
+     */
+    fun calendarWord(atMs: Long?, nowMs: Long, fmt: TimeFormat, withClock: Boolean = true): String {
+        if (atMs == null || atMs <= 0L) return ""
+        val at = civil(atMs, fmt)
+        val delta = at.days - civil(nowMs, fmt).days
+        val time = clock(at, fmt)
+        return when {
+            delta == 0L -> time
+            delta in 1L..6L || delta in -6L..-1L ->
+                if (withClock) "${DAY_SHORT[at.dow]} $time" else DAY_SHORT[at.dow]
+            else -> "${MONTH_SHORT[at.month - 1]} ${at.day}"
+        }
+    }
+
+    /** Civil days from [nowMs] to [atMs] in [fmt]'s zone: 0 same day, -1 the day before. */
+    fun dayDelta(atMs: Long, nowMs: Long, fmt: TimeFormat): Long =
+        civil(atMs, fmt).days - civil(nowMs, fmt).days
+
     // ------------------------------------------------------------- internals
 
     private class Civil(

@@ -1366,6 +1366,14 @@ data class SavedAccount(
     /** When the REFRESH token stops working: past this, only a re-login helps. */
     val refreshTokenExpiresAt: Long? = null,
     val refresh: AccountRefresh? = null,
+    /** When the weekly window resets. Epoch SECONDS; null when unknown or already rolled over. */
+    val weeklyResetsAt: Long? = null,
+    /** When the 5-hour session window resets. Epoch SECONDS; null as [weeklyResetsAt]. */
+    val sessionResetsAt: Long? = null,
+    /** When the stored access token expires. Epoch SECONDS (the time only, never the token). */
+    val tokenExpiresAt: Long? = null,
+    /** When this login was last the active one. Epoch SECONDS; "now" for the active row. */
+    val lastActiveAt: Long? = null,
 )
 
 /** What the daemon's background token refresh last did for one profile. */

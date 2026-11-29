@@ -83,7 +83,7 @@ const { FIELDS: POLISH_FIELDS, buildPolishPrompt, parsePolish } = require('./lib
 // Only `agedLimits` is still called from here: the account-switch DECISION moved
 // inside lib/headroom's arbiter, which imports the rest of this module itself so
 // its rules and its anti-flap guards stay exactly what they were.
-const { agedLimits } = require('./lib/autoswitch');
+const { agedLimits, accountPlanFields } = require('./lib/autoswitch');
 const pushLib = require('./lib/pushtokens');
 const { trySender } = require('./lib/fcm');
 const { createPending, stepSoftEnd } = require('./lib/softend');
@@ -15605,6 +15605,14 @@ async function handleRequest(req, res) {
       // profile under, but it is not a live proof that the login still works —
       // and in practice only the active account holds a token fresh enough to
       // answer at all.
+      // Persist "last active" for the login that is active now, so the stamp is
+      // there after it stops being active. At most once a minute per login.
+      for (const a of saved) {
+        if (!a.isActive) continue;
+        const stored = accounts.readProfile(a.slug);
+        const nowSec = Math.floor(Date.now() / 1000);
+        if (stored && !(typeof stored.lastActiveAt === 'number' && nowSec - stored.lastActiveAt < 60)) accounts.markActive(a.slug, nowSec);
+      }
       for (const a of saved) a.verified = answered.has(a.accountUuid || a.slug);
       // Only meaningful now for a profile the endpoint could never identify: with
       // a uuid in hand, one login is one record and cannot appear twice. Two rows
@@ -15625,15 +15633,7 @@ async function handleRequest(req, res) {
           // Only the ACTIVE account holds a token fresh enough to answer; for the
           // others fall back to the last reading taken while they were, aged
           // forward. Said plainly via planAgeSec rather than passed off as live.
-          const limits = pl ? pl.limits : agedLimits(rec && rec.lastPlan, Date.now());
-          const pick = (kind) => limits.find((l) => l.kind === kind)?.percent ?? null;
-          // The weekly all-models figure is the one that decides whether an
-          // account still has room.
-          a.weeklyPercent = pick('weekly_all');
-          a.sessionPercent = pick('session');
-          a.planLive = !!pl;
-          a.planAgeSec = pl ? 0
-            : (rec && rec.lastPlan && rec.lastPlan.at ? Math.floor(Date.now() / 1000) - rec.lastPlan.at : null);
+          Object.assign(a, accountPlanFields({ pl, rec, now: Date.now() }));
         }));
       }
       return sendJson(res, 200, { accounts: saved });

@@ -360,6 +360,8 @@ class AccountStore {
       // Headroom last seen for this login, kept across rotations — it is the only
       // thing the auto-switcher can read once the stored access token expires.
       lastPlan: (base && base.lastPlan) ?? null,
+      // When this login was last the active one (epoch seconds); see markActive.
+      lastActiveAt: (base && base.lastActiveAt) ?? null,
       // The refresher's own bookkeeping, carried across rewrites for the same
       // reason lastPlan is: every other writer of this record (the identity
       // sweep on /v1/accounts, a switch, consolidate) calls save() without it,
@@ -411,6 +413,19 @@ class AccountStore {
       at: Math.floor(Date.now() / 1000),
       limits: (plan && Array.isArray(plan.limits)) ? plan.limits : [],
     };
+    try { this._write(slug, rec); return true; } catch { return false; }
+  }
+
+  /**
+   * Stamps "this login was the active one at `atSec`" (epoch seconds, default
+   * now). Written without touching the credentials, like recordRefresh. Never
+   * moves the stamp backwards.
+   */
+  markActive(slug, atSec = Math.floor(Date.now() / 1000)) {
+    const rec = this.readProfile(slug);
+    if (!rec) return false;
+    if (typeof rec.lastActiveAt === 'number' && rec.lastActiveAt >= atSec) return true;
+    rec.lastActiveAt = atSec;
     try { this._write(slug, rec); return true; } catch { return false; }
   }
 
@@ -541,6 +556,7 @@ class AccountStore {
           firstSeen: Math.min(...members.map((m) => m.rec.firstSeen ?? m.rec.savedAt ?? 0).filter(Boolean)),
           savedAt: Math.max(...members.map((m) => m.rec.savedAt ?? 0)),
           lastPlan: ranked.map((m) => m.rec.lastPlan).find((v) => v != null) ?? null,
+          lastActiveAt: Math.max(0, ...members.map((m) => m.rec.lastActiveAt ?? 0)) || null,
           // From the freshest member that has one, as far as it still describes
           // the credentials kept: an older member's dead mark is about an older
           // token (see carryRefresh).
@@ -581,6 +597,13 @@ class AccountStore {
         firstSeen: rec.firstSeen ?? null,
         planSeenAt: (rec.lastPlan && rec.lastPlan.at) ?? null,
         isActive: sameAccount(rec.credentials, active),
+        // The access token's expiry, as a time only (epoch seconds). Nothing else
+        // of the credentials is ever copied into this row.
+        tokenExpiresAt: typeof (rec.credentials && rec.credentials.claudeAiOauth && rec.credentials.claudeAiOauth.expiresAt) === 'number'
+          ? Math.floor(rec.credentials.claudeAiOauth.expiresAt / 1000) : null,
+        // The active login is active right now; any other reports its stamp.
+        lastActiveAt: sameAccount(rec.credentials, active)
+          ? Math.floor(now / 1000) : (rec.lastActiveAt ?? null),
         ...describe(rec.credentials, { refresh: rec.refresh, now }),
       });
     }
@@ -630,11 +653,12 @@ class AccountStore {
 
   _activateLocked(slug, rec, activeEmail) {
     const current = this.readActive();
+    let outgoing = null;
     if (current && !sameAccount(current, rec.credentials)) {
       // Keyed by its own fingerprint, so this cannot overwrite the incoming one
       // even if the email we were handed belongs to somebody else. Saved while it
       // is still live, so its identity block is captured with it.
-      this.save(activeEmail || null, current);
+      outgoing = this.save(activeEmail || null, current);
     }
     const tmp = `${this.credentialsPath}.huginn-tmp`;
     fs.writeFileSync(tmp, JSON.stringify(rec.credentials), { mode: 0o600 });
@@ -643,6 +667,9 @@ class AccountStore {
     // account. No stored block means removing the stale one and letting the CLI
     // re-derive: wrong is worse than absent.
     const wroteIdentity = this.writeOauthAccount(rec.oauthAccount ?? null);
+    // The outgoing login was active until this moment; the incoming one is now.
+    if (outgoing) this.markActive(outgoing);
+    this.markActive(slug);
     return {
       ok: true, email: rec.email ?? null, slug,
       // Only claim the identity followed the tokens if the write actually landed.

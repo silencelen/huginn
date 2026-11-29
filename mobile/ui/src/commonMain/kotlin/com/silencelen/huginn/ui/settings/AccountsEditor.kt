@@ -33,9 +33,10 @@ import com.silencelen.huginn.data.Autoswitch
 import com.silencelen.huginn.data.LoginSession
 import com.silencelen.huginn.data.LoginState
 import com.silencelen.huginn.data.SavedAccount
+import com.silencelen.huginn.data.localTimeFormat
+import com.silencelen.huginn.ui.AccountNotes
 import com.silencelen.huginn.ui.HeadroomRules
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 /**
  * The saved Claude logins on the host, and the three-step flow that adds one.
@@ -160,17 +161,14 @@ fun AccountsEditor(
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = if (a.isActive) FontWeight.SemiBold else FontWeight.Normal,
                     )
-                    val bits = listOfNotNull(
-                        a.weeklyPercent?.let { "${it.roundToInt()}% of week" },
-                        a.subscriptionType,
-                        // `fresh` is omitted: it is the ordinary state, and a word
-                        // on every row for the case that needs no attention is how
-                        // the one row that DOES need it stops standing out. Null —
-                        // an older daemon — says nothing rather than guessing.
-                        a.freshness?.takeIf { it != "fresh" },
-                        if (a.isActive) "active" else null,
-                    )
-                    if (bits.isNotEmpty()) EditorNote(bits.joinToString(" · "))
+                    // The words live in core (AccountNotes) so both shells say the
+                    // same thing. `fresh` is omitted there: it is the ordinary
+                    // state, and a word on every row for the case that needs no
+                    // attention is how the one row that DOES need it stops
+                    // standing out. Each note wraps (maxLines = 3) — a reset time
+                    // cut by an ellipsis is the one thing this line is for.
+                    val nowMs = kotlin.time.Clock.System.now().toEpochMilliseconds()
+                    AccountNotes.lines(a, nowMs) { localTimeFormat(it) }.forEach { EditorNote(it, maxLines = 3) }
                 }
                 // A token that has expired but whose REFRESH token has not is one
                 // request away from working. Offered only for that state:
