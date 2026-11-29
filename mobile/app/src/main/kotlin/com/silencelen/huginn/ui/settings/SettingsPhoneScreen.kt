@@ -216,6 +216,7 @@ fun SettingsPhoneScreen(
                         onSignOut = { vm.logout() },
                         onRunSetup = onRunSetup,
                         highlight = highlight,
+                        pairEntry = { com.silencelen.huginn.ui.setup.PairEntry(vm) },
                     )
 
                     "usage" -> UsagePage(

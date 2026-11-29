@@ -13,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,6 +48,7 @@ import com.silencelen.huginn.settings.PhoneSetupStep
 import com.silencelen.huginn.settings.PhoneStepStatus
 import com.silencelen.huginn.ui.HuginnViewModel
 import com.silencelen.huginn.ui.imeAndSystemNavPadding
+import com.silencelen.huginn.ui.settings.HOST_PAIR_SUMMARY
 import com.silencelen.huginn.ui.settings.HOST_ROUTE_SUMMARY
 import com.silencelen.huginn.ui.settings.HostTokenField
 import com.silencelen.huginn.ui.settings.PhoneSetupRules
@@ -229,6 +231,22 @@ fun PhoneSetupDialog(
         }
     }
 
+    // A pairing link redeemed and proved from this step's confirm card: CONNECT
+    // checks it the way its own button does — an authenticated call with the token
+    // the pairing stored — so the step says "connected to …" from the daemon itself.
+    val pairOffer by vm.pairOffer.collectAsStateWithLifecycle()
+    LaunchedEffect(pairOffer?.stage) {
+        if (pairOffer?.stage != com.silencelen.huginn.data.PairStage.PAIRED || state.finished) return@LaunchedEffect
+        if (state.current != PhoneSetupStep.CONNECT) return@LaunchedEffect
+        tokenDraft = vm.token.value
+        busy = true
+        state = vm.setupConnect(tokenDraft).fold(
+            onSuccess = { PhoneSetupFlow.connected(state, it) },
+            onFailure = { PhoneSetupFlow.connectFailed(state, it.message ?: "huginn did not answer") },
+        )
+        busy = false
+    }
+
     fun close() {
         state = PhoneSetupFlow.close(state)
         vm.savePhoneSetup(PhoneSetupFlow.encode(state))
@@ -243,35 +261,45 @@ fun PhoneSetupDialog(
             dismissOnClickOutside = false,
         ),
     ) {
-        // The system Back walks the flow back; on the first step it does nothing
-        // rather than drop the reader into an app with no server.
-        BackHandler(enabled = PhoneSetupFlow.canGoBack(state) && !busy) { state = PhoneSetupFlow.back(state) }
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            PhoneSetupScaffold(
-                state = state,
-                onPrimary = ::primary,
-                onSkip = { state = PhoneSetupFlow.skip(state) },
-                onBack = { state = PhoneSetupFlow.back(state) },
-                onClose = ::close,
-                onOpenStep = { state = PhoneSetupFlow.open(state, it) },
-                onAsk = ::ask,
-                onSystemSettings = ::openSettingsPage,
-                modifier = Modifier.imeAndSystemNavPadding(),
-                busy = busy,
-            ) { step ->
-                when (step) {
-                    PhoneSetupStep.CONNECT -> ConnectBody(vm, nowMs, tokenDraft) { tokenDraft = it }
-                    PhoneSetupStep.CLAUDE -> if (state.statusOf(step) != PhoneStepStatus.Pending) {
-                        TextButton(onClick = ::checkClaude, enabled = !busy) { Text(PhoneSetupRules.CHECK_AGAIN) }
+        // A dialog is a separate layout root: text in it must not register with the
+        // app's selection container (OverlaysDisableSelectionTest).
+        DisableSelection {
+            // The system Back walks the flow back; on the first step it does nothing
+            // rather than drop the reader into an app with no server.
+            BackHandler(enabled = PhoneSetupFlow.canGoBack(state) && !busy) { state = PhoneSetupFlow.back(state) }
+            // The pairing confirm card, drawn HERE while the first run is up (the app
+            // root draws it otherwise), so it sits above this dialog, not under it.
+            PairConfirmDialog(vm)
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                PhoneSetupScaffold(
+                    state = state,
+                    onPrimary = ::primary,
+                    onSkip = { state = PhoneSetupFlow.skip(state) },
+                    onBack = { state = PhoneSetupFlow.back(state) },
+                    onClose = ::close,
+                    onOpenStep = { state = PhoneSetupFlow.open(state, it) },
+                    onAsk = ::ask,
+                    onSystemSettings = ::openSettingsPage,
+                    modifier = Modifier.imeAndSystemNavPadding(),
+                    busy = busy,
+                ) { step ->
+                    when (step) {
+                        PhoneSetupStep.CONNECT -> ConnectBody(vm, nowMs, tokenDraft) { tokenDraft = it }
+                        PhoneSetupStep.CLAUDE -> if (state.statusOf(step) != PhoneStepStatus.Pending) {
+                            TextButton(onClick = ::checkClaude, enabled = !busy) { Text(PhoneSetupRules.CHECK_AGAIN) }
+                        }
+                        else -> Unit
                     }
-                    else -> Unit
                 }
             }
         }
     }
 }
 
-/** CONNECT: the SAME route list and token field as Settings > Host & sign-in. */
+/**
+ * CONNECT: a QR code or a pasted pairing link (the quick way), then the SAME route list and
+ * token field as Settings > Host & sign-in (the manual way, which stays).
+ */
 @Composable
 private fun ConnectBody(vm: HuginnViewModel, nowMs: Long, token: String, onToken: (String) -> Unit) {
     val routeBook by vm.routeBook.collectAsStateWithLifecycle()
@@ -279,6 +307,12 @@ private fun ConnectBody(vm: HuginnViewModel, nowMs: Long, token: String, onToken
     val routeNote by vm.routeNote.collectAsStateWithLifecycle()
     val routeCandidate by vm.routeCandidate.collectAsStateWithLifecycle()
     val resolvingRoute by vm.resolvingRoute.collectAsStateWithLifecycle()
+    Text(
+        HOST_PAIR_SUMMARY,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    PairEntry(vm)
     SettingsRouteListRow(
         book = routeBook,
         actions = rememberRouteListActions(vm),

@@ -173,6 +173,12 @@ class MainActivity : FragmentActivity() {
     private val openTarget = mutableStateOf<OpenTarget?>(null)
     private var targetSeq = 0
 
+    /**
+     * A `huginn://pair` link from the system camera or another app, waiting for the app
+     * (behind the lock, if it is on) to hand it to the confirm card. Never redeemed here.
+     */
+    private val pendingPair = mutableStateOf<String?>(null)
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -180,6 +186,13 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun readTarget(intent: Intent?) {
+        // A pairing link: the confirm card, and only that (PairController). Consumed
+        // like the extras below, so a recreation does not offer it twice.
+        com.silencelen.huginn.ui.setup.PairGlue.deepLinkText(intent?.action, intent?.dataString)?.let { link ->
+            pendingPair.value = link
+            intent?.apply { data = null; action = null }
+            return
+        }
         // ⚠ ANY APP CAN SET THIS: the activity is exported. 2026-10-02 a crafted
         // `VICTIM?x=` opened a session view whose lease release went out as a
         // kill of VICTIM. The client encodes every segment now; a name the
@@ -293,6 +306,14 @@ class MainActivity : FragmentActivity() {
                     )
                 } else {
                     val vm: HuginnViewModel = viewModel(factory = HuginnViewModel.Factory)
+                    val pair = pendingPair.value
+                    LaunchedEffect(pair) {
+                        if (pair == null) return@LaunchedEffect
+                        pendingPair.value = null
+                        vm.offerPairText(pair)?.let {
+                            android.widget.Toast.makeText(this@MainActivity, it, android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
                     // Photo attachments render as real thumbnails in chat history;
                     // without this (or against an old daemon) rows fall back to the
                     // "photo attached" pill.
@@ -1240,6 +1261,10 @@ fun HuginnApp(
         is Dest.SettingsSection ->
             com.silencelen.huginn.settings.SettingsCatalog.category(d.id)?.title ?: "Settings"
     }
+
+    // The pairing confirm card (scan, paste or deep link). While the first run is up it
+    // is drawn inside that dialog instead, so it is never hidden under it.
+    if (setupOpen == null) com.silencelen.huginn.ui.setup.PairConfirmDialog(vm)
 
     setupOpen?.let { mode ->
         com.silencelen.huginn.ui.setup.PhoneSetupDialog(

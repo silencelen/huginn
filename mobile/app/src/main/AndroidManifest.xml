@@ -65,6 +65,12 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/Theme.Huginn">
 
+        <!-- Asks Play services to install the QR code scanner module with the app,
+             so the first "Scan QR code" does not wait on a download. -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="barcode_ui" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -86,6 +92,15 @@
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
+            </intent-filter>
+            <!-- A pairing link (huginn://pair?...) from the system camera or another
+                 app. It only ever opens the confirm card; nothing is redeemed until
+                 the person taps Connect (PairController). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="huginn" android:host="pair" />
             </intent-filter>
         </activity>
         <!-- Hands the camera app a write-target URI for "take a photo" attachments.

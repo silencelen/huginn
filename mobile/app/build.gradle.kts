@@ -199,6 +199,9 @@ dependencies {
 
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.messaging)
+    // QR pairing (PAIR-CONTRACT): the scan happens in Play services' UI, so the
+    // app holds no CAMERA permission. Without Play services the Paste path stays.
+    implementation(libs.play.services.code.scanner)
 
     debugImplementation(libs.compose.ui.tooling)
 
