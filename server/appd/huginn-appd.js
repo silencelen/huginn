@@ -78,6 +78,7 @@ const permhook = require('./lib/permhook');
 const questionsLib = require('./lib/questions');
 const modelswitch = require('./lib/modelswitch');
 const statuslineLib = require('./lib/statusline');
+const compactwindow = require('./lib/compactwindow');
 const contextusage = require('./lib/contextusage');
 const { FIELDS: POLISH_FIELDS, buildPolishPrompt, parsePolish } = require('./lib/polish');
 // Only `agedLimits` is still called from here: the account-switch DECISION moved
@@ -1899,7 +1900,9 @@ async function listSessions({ preview = false, shared = false } = {}) {
       // the run's cost. Every field null without a record. One small file read
       // per row; `fast.available` needs the pane and is decided on the preview
       // list and on /screen.
-      ...statuslineLib.statusFor(STATE_DIR, name, { sessionId: st.sessionId ?? null }),
+      // `context` is counted against the window the session compacts at, not
+      // the model's (contextWindowFor), and the older contextPercent with it.
+      ...statuslineLib.statusFor(STATE_DIR, name, { sessionId: st.sessionId ?? null, windowFor: contextWindowFor(name, st) }),
       // Context-window pressure for older clients: `context.percent` when there
       // is a record, else filled from the pane on a preview list. Whether this
       // session is compacting is a cheap marker check, so it works even on the
@@ -2635,6 +2638,31 @@ function contextBreakdownFor(name, st) {
     }
   }
   return c.breakdown;
+}
+
+/**
+ * The window a session's context is counted against, for statuslineLib.statusFor
+ * (see effectiveContext there): the newest `/context` table of the transcript
+ * this name is on, with that transcript so a table from an earlier run under
+ * the same name can be told apart, else the auto-compact window the settings
+ * configure (lib/compactwindow.js: the user file, then the session cwd's
+ * project files). Lazy: called only for a record with a reading, and the
+ * settings only when there is no table. The cost is the cache's: a stat of the
+ * transcript, and a stat per settings file.
+ */
+function contextWindowFor(name, st) {
+  return ({ modelId }) => {
+    const breakdown = contextBreakdownFor(name, st);
+    const c = contextCache.get(name);
+    return {
+      breakdown,
+      breakdownTranscript: c ? c.transcript : null,
+      transcript: st && st.transcript ? st.transcript : null,
+      settingsWindow: () => compactwindow.settingsWindowFor({
+        userFile: claudeSettingsFile(), cwd: st && st.cwd ? st.cwd : null, modelId,
+      }),
+    };
+  };
 }
 
 /**
@@ -6636,6 +6664,7 @@ async function captureScreen(name, {
       const sess = readSessionState(name);
       const live = statuslineLib.statusFor(STATE_DIR, name, {
         sessionId: sess && sess.sessionId ? sess.sessionId : null, paneLines: lines,
+        windowFor: contextWindowFor(name, sess),
       });
       return {
         liveModel: st.model, liveMode: st.mode, liveBranch: st.branch,
@@ -16977,7 +17006,9 @@ async function handleRequest(req, res) {
       const name = m[1];
       if (!(await requireSession(res, name))) return;
       const st = readSessionState(name);
-      const live = statuslineLib.statusFor(STATE_DIR, name, { sessionId: st && st.sessionId ? st.sessionId : null });
+      const live = statuslineLib.statusFor(STATE_DIR, name, {
+        sessionId: st && st.sessionId ? st.sessionId : null, windowFor: contextWindowFor(name, st),
+      });
       const breakdown = contextBreakdownFor(name, st);
       return sendJson(res, 200, {
         context: live.context,

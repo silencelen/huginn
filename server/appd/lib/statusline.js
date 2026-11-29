@@ -87,6 +87,64 @@ function contextOf(j) {
   };
 }
 
+/** A window figure: a positive whole number of tokens, or null. */
+function windowOf(v) { return typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : null; }
+
+/**
+ * The context reading against the window the session COMPACTS at, which is
+ * what Claude Code itself counts against: [contextOf] stays the raw reading.
+ *
+ * ⚠ The status line always reports the MODEL window (`context_window_size`
+ * 1000000) and `used_percentage` of it, even with an auto-compact window set —
+ * where Claude Code's own `/context` reads `30.5k/500k tokens (6%)` (2.1.322,
+ * test/fixtures/transcripts/context-500k-2.1.322.jsonl). The window, first
+ * source that has one:
+ *
+ *  - `context`:  the session's newest `/context` table — its `Auto-compact
+ *                window`, else its total line's window. Only a table read from
+ *                the transcript this record is on: `breakdownTranscript` and
+ *                `transcript` both known and different means the table belongs
+ *                to an earlier run under the same tmux name, and is ignored;
+ *  - `settings`: the window the settings configure (lib/compactwindow.js; a
+ *                number, or a function called only when it is needed), only
+ *                while `used` is at or under it — a session already past it
+ *                cannot be running under it (it started before the setting);
+ *  - `model`:    the status line's own window, and its own percentage.
+ *
+ * `modelWindow` is the status line's window (0 when it gave none), so a client
+ * can say "compacts at 500k · model window 1m". Null in, null out: the
+ * before-the-first-response rule of [contextOf] holds whatever the sources say.
+ */
+function effectiveContext(ctx, { breakdown = null, breakdownTranscript = null, transcript = null, settingsWindow = null } = {}) {
+  if (!ctx) return null;
+  const modelWindow = windowOf(ctx.window);
+  const used = Math.max(0, Number.isFinite(ctx.used) ? ctx.used : 0);
+  let window = null;
+  let source = null;
+  const b = obj(breakdown);
+  const sameTranscript = !(typeof breakdownTranscript === 'string' && typeof transcript === 'string'
+    && breakdownTranscript !== transcript);
+  if (b && sameTranscript) {
+    window = windowOf(b.autocompactWindow) ?? windowOf(b.maxTokens);
+    if (window !== null) source = 'context';
+  }
+  if (window === null) {
+    let s = null;
+    try { s = windowOf(typeof settingsWindow === 'function' ? settingsWindow() : settingsWindow); } catch { s = null; }
+    if (s !== null && used <= s) { window = s; source = 'settings'; }
+  }
+  if (window === null) {
+    return { ...ctx, window: modelWindow, modelWindow: modelWindow ?? 0, windowSource: modelWindow === null ? null : 'model' };
+  }
+  return {
+    ...ctx,
+    window,
+    modelWindow: modelWindow ?? 0,
+    windowSource: source,
+    percent: Math.max(0, Math.min(100, Math.round(used * 100 / window))),
+  };
+}
+
 /** One rate-limit window → {usedPercent, resetsAt (epoch seconds)}, or null. */
 function limitOf(l) {
   const o = obj(l);
@@ -146,15 +204,35 @@ function parseStatusRecord(json, { paneLines = null } = {}) {
  * same tmux name (`sessionId` is the state file's; a record a previous run left
  * behind says nothing about this one, the same rule the prompt sidecars follow).
  */
-function statusFor(stateDir, name, { sessionId = null, nowMs = Date.now(), paneLines = null } = {}) {
+function statusFor(stateDir, name, { sessionId = null, nowMs = Date.now(), paneLines = null, windowFor = null } = {}) {
   const rec = readRecord(stateDir, name);
   if (!rec) return empty();
   if (nowMs - rec.mtimeMs > MAX_AGE_MS) return empty();
   const sid = typeof rec.json.session_id === 'string' ? rec.json.session_id : null;
   if (sessionId && sid && sid !== sessionId) return empty();
-  return parseStatusRecord(rec.json, { paneLines });
+  const out = parseStatusRecord(rec.json, { paneLines });
+  out.context = effectiveContext(out.context, windowOpts(rec.json, out.context, windowFor));
+  return out;
+}
+
+/**
+ * What [effectiveContext] is given for one record: the caller's `windowFor`,
+ * asked with the record's model id, the transcript it is on and its usage, and
+ * the record's transcript as the one a `/context` table must come from. A
+ * resolver that throws costs the correction, never the row.
+ */
+function windowOpts(json, ctx, windowFor) {
+  if (!ctx || typeof windowFor !== 'function') return {};
+  const m = obj(json.model);
+  const modelId = m && typeof m.id === 'string' && m.id ? m.id : null;
+  const transcript = typeof json.transcript_path === 'string' && json.transcript_path ? json.transcript_path : null;
+  let got;
+  try { got = obj(windowFor({ modelId, transcript, used: ctx.used })); } catch { got = null; }
+  if (!got) return {};
+  return { ...got, transcript: transcript ?? (typeof got.transcript === 'string' ? got.transcript : null) };
 }
 
 module.exports = {
   DIRNAME, MAX_AGE_MS, statusFile, readRecord, clearStatus, empty, parseStatusRecord, statusFor,
+  effectiveContext,
 };

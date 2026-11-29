@@ -276,3 +276,26 @@ test('a planted row of 20,000 pipes costs its length, not seconds', () => {
   assert.ok(ms < 100, `took ${ms.toFixed(0)} ms`);
   assert.deepEqual(p.categories.map((c) => c.id), ['messages'], 'the long line is skipped, the real row read');
 });
+
+// ---- Claude Code 2.1.322 with an auto-compact window (2026-11-28)
+
+test('2.1.322 with a 500k auto-compact window: the table counts against 500k, not the model window', () => {
+  const file = path.join(__dirname, 'fixtures', 'transcripts', 'context-500k-2.1.322.jsonl');
+  const [cmd, table] = fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(cu.isContextRecord(cmd), false, 'the <command-name> record is not the table');
+  const b = cu.breakdownFromRecord(table);
+  assert.ok(b);
+  assert.equal(b.totalTokens, 30500);
+  assert.equal(b.maxTokens, 500000, 'the total line reads 30.5k/500k');
+  assert.equal(b.percent, 6);
+  assert.equal(b.autocompactWindow, 500000, 'Auto-compact window: 500k tokens');
+  assert.deepEqual(b.model, { display: 'Fable 5.2', id: 'claude-fable-5-2' });
+  assert.equal(b.categories.find((c) => c.id === 'free_space').tokens, 436500);
+  // And scanForward finds it in a transcript.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `cu-${process.pid}-`));
+  const t = path.join(dir, 't.jsonl');
+  fs.copyFileSync(file, t);
+  const r = cu.scanForward(t, 0, fs.statSync(t).size);
+  assert.equal(r.record && r.record.uuid, table.uuid);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

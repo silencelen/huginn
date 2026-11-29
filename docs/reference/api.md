@@ -188,15 +188,22 @@ All routes need the token except `GET /v1/challenge`.
 
 Every session row (`GET /v1/sessions`) and `GET /v1/sessions/<name>/screen` carry what Claude Code's
 own status line last reported for the session, when the server's status line is installed (it is,
-by `server/setup.sh`): `context: {used, window, percent, exceeds200k}` (tokens; `null` before the
-first response), `model` (the display name, for example `Fable 5.1`), `effort` (`low` to `max`),
+by `server/setup.sh`): `context: {used, window, modelWindow, windowSource, percent, exceeds200k}`
+(tokens; `null` before the first response), `model` (the display name, for example `Fable 5.1`), `effort` (`low` to `max`),
 `fast: {on, available, reason}` (`reason` is Claude Code's own sentence when fast mode cannot be
 used, read off the screen; `available` is decided on the preview list and the screen, and `true` on
 the plain list), `limits: {fiveHour, sevenDay, spend}` (each `{usedPercent, resetsAt}` in seconds,
 or `null`) and `cost: {usd, durationMs, apiMs, linesAdded, linesRemoved}`. Each is `null` without
 a record, and a record older than six hours or from another Claude session under the same name is
-ignored. `contextPercent` keeps being served for older clients, filled from `context.percent`,
-else from a status line drawn in the `[name] Model · ctx N%` shape.
+ignored. `context.window` is the window the session compacts at, which is what Claude Code itself
+counts against, and `percent` is of it; `modelWindow` is the model window the status line reports (`0`
+when it gave none). `windowSource` says where `window` came from: `context` (the session's newest
+`/context` table on its current transcript, its auto-compact window), `settings` (`autoCompactWindow`
+from `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `modelSettings.<model id>` or the top level of the user and
+project settings files, applied only while the session is still under it), `model` (the status
+line's own window), or `null` (no window known). `contextPercent` keeps being served for older
+clients, filled from `context.percent`, else from a status line drawn in the `[name] Model · ctx N%`
+shape.
 
 ### Runtime generation and restart
 
