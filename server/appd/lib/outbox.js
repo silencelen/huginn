@@ -166,4 +166,7 @@ const SEND_FILE_TOOL = 'mcp__huginn__send_file';
 module.exports = {
   deposit, refusal, mintId, contentTypeFor, isImage, safeDownloadName, metaOf, fileFromResult,
   ID_RE, MAX_BYTES, SEND_FILE_TOOL,
+  // The credential denylists, shared with lib/cleanup: what is never sent is
+  // never deleted either. One copy, so the two cannot drift apart.
+  DENY_DIRS, DENY_SEGMENTS, DENY_HOME_FILES, DENY_NAME_RES,
 };

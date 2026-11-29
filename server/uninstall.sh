@@ -4,7 +4,8 @@
 #   sudo bash /usr/local/src/huginn/server/uninstall.sh            keep data and token
 #   sudo bash /usr/local/src/huginn/server/uninstall.sh --purge    remove those too
 #
-# Removes the huginn-appd service, its files and drop-ins, the Claude Code hooks
+# Removes the huginn-appd service, its files and drop-ins, the storage cleanup
+# timer, the Claude Code hooks
 # status line and huginn-server skill link setup.sh added (the status line that
 # was configured before Huginn's is put back), the host tools in /usr/local/bin
 # and the tmux server service when no session is running. It leaves alone:
@@ -20,7 +21,7 @@ PURGE=""
 case "${1:-}" in
   --purge) PURGE=1 ;;
   "") ;;
-  -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "usage: $0 [--purge]" >&2; exit 2 ;;
 esac
 [ "$(id -u)" -eq 0 ] || { echo "[huginn] run as root: sudo bash $0" >&2; exit 1; }
@@ -31,6 +32,10 @@ SETTINGS="$TARGET_HOME/.claude/settings.json"
 if systemctl list-unit-files huginn-appd.service >/dev/null 2>&1; then
   systemctl disable --now huginn-appd >/dev/null 2>&1 && say "stopped and disabled huginn-appd"
 fi
+if systemctl list-unit-files huginn-cleanup.timer >/dev/null 2>&1; then
+  systemctl disable --now huginn-cleanup.timer >/dev/null 2>&1 && say "stopped and disabled the daily storage cleanup"
+fi
+rm -f /etc/systemd/system/huginn-cleanup.service /etc/systemd/system/huginn-cleanup.timer
 
 # BEGIN huginn-home-writes - the hooks this takes back out of HUGINN_HOME, under
 # server/setup.sh's rule and with its helpers, which scripts/test-home-writes.sh
@@ -162,7 +167,7 @@ if systemctl is-active --quiet huginn-tmux.service; then
 fi
 
 for t in cc huginn-status huginn-rounds huginn-devices huginn-headroom huginn-archive \
-         huginn-projects huginn-claude-title huginn-statusline huginn-llm huginn-ask; do
+         huginn-projects huginn-claude-title huginn-statusline huginn-llm huginn-ask huginn-cleanup; do
   rm -f "/usr/local/bin/$t"
 done
 rm -rf /usr/local/lib/huginn /usr/local/share/huginn/skills

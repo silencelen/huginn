@@ -101,6 +101,9 @@ install_script "$HERE/bin/huginn-claude-title" /usr/local/bin/huginn-claude-titl
 install_script "$HERE/bin/huginn-statusline"   /usr/local/bin/huginn-statusline
 install_script "$HERE/bin/huginn-llm"          /usr/local/bin/huginn-llm
 install_script "$HERE/bin/huginn-ask"          /usr/local/bin/huginn-ask
+# Server storage: the scanner and its safe rules (node, over huginn-appd's
+# lib/cleanup.js). Its daily timer is installed with the daemon below.
+install_script "$HERE/bin/huginn-cleanup"      /usr/local/bin/huginn-cleanup
 # The state table every renderer above reads its marks, words and colour slots
 # from: server/lib/state-table.json and the readers generated from it (bash,
 # python, node). Beside the renderers in the tree; here on a host, where they
@@ -322,6 +325,14 @@ fi
 if [ "${HUGINN_NO_DAEMON:-}" != 1 ]; then
   echo "[huginn] installing huginn-appd..."
   HUGINN_WORKDIR="${HUGINN_WORKDIR:-}" bash "$HERE/appd/install.sh"
+  # The storage cleanup's daily run (04:30, idle CPU and I/O). It needs the
+  # daemon's library, so it comes with the daemon and not without it.
+  # HUGINN_CLEANUP=off in huginn-appd's environment keeps it to reports only.
+  install -m 0644 "$HERE/systemd/huginn-cleanup.service" /etc/systemd/system/huginn-cleanup.service
+  install -m 0644 "$HERE/systemd/huginn-cleanup.timer" /etc/systemd/system/huginn-cleanup.timer
+  systemctl daemon-reload
+  systemctl enable --now --quiet huginn-cleanup.timer \
+    || echo "[huginn] could not enable huginn-cleanup.timer - the daily storage cleanup will not run" >&2
 fi
 
 echo

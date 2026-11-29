@@ -1,0 +1,198 @@
+#!/usr/bin/env node
+// huginn-cleanup — what is filling this server's disk, the safe part cleaned on a
+// timer, the rest listed for a person to approve.
+//
+// HOST-SIDE, like huginn-projects and huginn-archive beside it, and a thin shell
+// over the daemon's own library (lib/cleanup.js in huginn-appd): the rules, the
+// protected-path check and the deleter exist ONCE, and the daemon's routes and
+// this command cannot disagree about what is safe. The timer runs `run` at 04:30
+// under the idle I/O class (huginn-cleanup.timer); nothing here costs a token.
+//
+// It reads huginn-appd's environment (systemctl show huginn-appd) for the same
+// DATA_DIR, state dir, HOME and switches the daemon uses, so a host that set
+// HUGINN_CLEANUP=off in the daemon's drop-in gets reports and no deletions from
+// the timer too. This process's own environment wins, key by key.
+//
+// Exit codes: 0 did it (a scan that ran out of time still answers 0 - its report
+// says so); 1 refused or failed, with one plain sentence; 2 usage error.
+//
+// TEST KNOBS (empty in production): HUGINN_CLEANUP_HOME, HUGINN_CLEANUP_TMP_DIRS
+// (colon-separated; the first holds Claude Code's claude-<uid> scratch folders),
+// HUGINN_CLEANUP_LOG_DIR, HUGINN_CLEANUP_COREDUMP_DIR, HUGINN_CLEANUP_PROC_DIR
+// point the command at a temp-dir world, the way HUGINN_APPD_DATA and
+// HUGINN_APPD_STATE_DIR already do for the daemon. They only ever narrow where it
+// looks; the protected-path rules apply in full whatever they say.
+
+'use strict';
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const HELP = `(o> huginn - server storage
+
+  huginn-cleanup scan [--json]
+    Look at what fills the disk and write the report. Deletes nothing.
+  huginn-cleanup run [--json]
+    The timer's job: the safe rules, then a scan and the report.
+  huginn-cleanup list [--json]
+    What the last report lists for approval, with ids.
+  huginn-cleanup delete <id>... [--json]
+    Delete listed items by id, each checked again first.
+  huginn-cleanup transcripts --older-than <days> --delete|--compress [--json]
+    Transcripts of ended sessions older than that. Live ones are skipped.
+  huginn-cleanup restore <file.jsonl.gz> [--json]
+    Put a compressed transcript back as it was.
+`;
+
+function die(msg, code = 1) {
+  process.stderr.write(`huginn-cleanup: ${msg}\n`);
+  process.exit(code);
+}
+
+const lib = (() => {
+  const here = path.dirname(fs.realpathSync(__filename));
+  for (const f of [path.join(here, '..', 'appd', 'lib', 'cleanup.js'), '/opt/huginn-appd/lib/cleanup.js']) {
+    if (fs.existsSync(f)) return require(f);
+  }
+  return null;
+})();
+
+/** huginn-appd's Environment= lines, as KEY -> value. Empty when there is no unit. */
+function appdEnv() {
+  const r = spawnSync('systemctl', ['show', 'huginn-appd', '-p', 'Environment', '--value'], { encoding: 'utf8', timeout: 10_000 });
+  const out = {};
+  if (r.status !== 0 || !r.stdout) return out;
+  for (const tok of r.stdout.trim().split(/\s+/)) {
+    const eq = tok.indexOf('=');
+    if (eq > 0) out[tok.slice(0, eq)] = tok.slice(eq + 1).replace(/^"(.*)"$/, '$1');
+  }
+  return out;
+}
+
+function makeCtx() {
+  const a = appdEnv();
+  const get = (k) => (process.env[k] !== undefined && process.env[k] !== '' ? process.env[k] : a[k]);
+  const home = get('HUGINN_CLEANUP_HOME') || a.HOME || os.homedir();
+  const tmp = (get('HUGINN_CLEANUP_TMP_DIRS') || '').split(':').filter((d) => d.startsWith('/'));
+  const roots = {};
+  if (tmp.length) { roots.tmp = tmp; roots.claudeTmp = tmp[0]; }
+  if (get('HUGINN_CLEANUP_LOG_DIR')) roots.varLog = get('HUGINN_CLEANUP_LOG_DIR');
+  if (get('HUGINN_CLEANUP_COREDUMP_DIR')) roots.coredump = get('HUGINN_CLEANUP_COREDUMP_DIR');
+  const stateDir = get('HUGINN_APPD_STATE_DIR') || '/run/huginn-claude-state';
+  const procDir = get('HUGINN_CLEANUP_PROC_DIR') || '/proc';
+  return {
+    home,
+    dataDir: get('HUGINN_APPD_DATA') || '/var/lib/huginn-appd',
+    roots,
+    env: {
+      HUGINN_CLEANUP: get('HUGINN_CLEANUP') || '',
+      HUGINN_APPD_UPLOAD_KEEP_DAYS: get('HUGINN_APPD_UPLOAD_KEEP_DAYS') || '',
+      PATH: process.env.PATH || '',
+    },
+    getLive: () => lib.gatherLive({ stateDir, procDir }),
+  };
+}
+
+const h = (n) => lib.human(n);
+
+function printReport(r) {
+  const d = r.disk || {};
+  const lines = [];
+  if (d.totalBytes) lines.push(`Disk ${d.percent}% full: ${h(d.usedBytes)} used of ${h(d.totalBytes)} (${d.path}).`);
+  if (r.auto && r.auto.ranAt) {
+    lines.push(`Cleaned automatically: ${h(r.auto.freedBytes)}.`);
+    for (const a of r.auto.actions || []) lines.push(`  ${a.label}: ${h(a.bytes)} (${a.count})`);
+  } else if (r.auto && !r.auto.enabled) {
+    lines.push('Automatic cleaning is off.');
+  }
+  const n = r.items.length;
+  lines.push(n ? `Can be freed with your approval: ${h(r.reclaimableBytes)} in ${n} item${n === 1 ? '' : 's'} (huginn-cleanup list).`
+    : 'Nothing is listed for approval.');
+  if (r.transcripts && r.transcripts.count) {
+    lines.push(`Transcripts of ended sessions: ${h(r.transcripts.totalBytes)} in ${r.transcripts.count}.`);
+  }
+  for (const e of r.errors || []) lines.push(`Note: ${e}`);
+  process.stdout.write(`${lines.join('\n')}\n`);
+}
+
+function flag(args, name) {
+  const i = args.indexOf(name);
+  if (i < 0) return false;
+  args.splice(i, 1);
+  return true;
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const cmd = args.shift();
+  if (!cmd || cmd === '-h' || cmd === '--help' || cmd === 'help') {
+    process.stdout.write(HELP);
+    return cmd ? 0 : 2;
+  }
+  if (!lib) die('the cleanup library is missing (lib/cleanup.js of huginn-appd); re-run server/setup.sh.');
+  const json = flag(args, '--json');
+  const out = (o) => process.stdout.write(`${JSON.stringify(o, null, json ? 0 : 2)}\n`);
+  const ctx = makeCtx();
+  switch (cmd) {
+    case 'scan': {
+      if (args.length) die(`'scan' takes no arguments (got ${args[0]}).`, 2);
+      const r = await lib.scan(ctx);
+      lib.writeReport(r, ctx);
+      if (json) out(r); else printReport(r);
+      return 0;
+    }
+    case 'run': {
+      if (args.length) die(`'run' takes no arguments (got ${args[0]}).`, 2);
+      const r = await lib.run(ctx);
+      if (json) out(r); else printReport(r);
+      return 0;
+    }
+    case 'list': {
+      const r = lib.readReport(ctx);
+      if (!r) die('there is no report yet; run huginn-cleanup scan first.');
+      if (json) { out({ scannedAt: r.scannedAt, items: r.items, reclaimableBytes: r.reclaimableBytes }); return 0; }
+      if (!r.items.length) { process.stdout.write('Nothing is listed for approval.\n'); return 0; }
+      for (const i of r.items) process.stdout.write(`${i.id}  ${h(i.bytes).padStart(7)}  ${i.title}\n    ${i.path}\n`);
+      return 0;
+    }
+    case 'delete': {
+      if (!args.length) die('give the id of at least one item (huginn-cleanup list shows them).', 2);
+      const bad = args.find((a) => !/^[0-9a-f]{12}$/.test(a));
+      if (bad) die(`${bad} is not an item id (12 hex characters, from huginn-cleanup list).`, 2);
+      const { results } = await lib.deleteItems(args, ctx);
+      if (json) out({ results });
+      else for (const r of results) process.stdout.write(r.ok ? `${r.id}: freed ${h(r.freedBytes)}\n` : `${r.id}: not deleted - ${r.error}\n`);
+      return results.every((r) => r.ok) ? 0 : 1;
+    }
+    case 'transcripts': {
+      const i = args.indexOf('--older-than');
+      const days = i >= 0 ? Number(args[i + 1]) : NaN;
+      if (i >= 0) args.splice(i, 2);
+      const del = flag(args, '--delete'); const gz = flag(args, '--compress');
+      if (!Number.isInteger(days) || days < 1) die('give --older-than <days>, a whole number of days.', 2);
+      if (del === gz) die('choose one of --delete or --compress.', 2);
+      if (args.length) die(`unexpected argument ${args[0]}.`, 2);
+      const r = await lib.transcripts(days, del ? 'delete' : 'compress', ctx);
+      if (json) out(r);
+      else {
+        process.stdout.write(`${del ? 'Deleted' : 'Compressed'} ${r.count} transcript${r.count === 1 ? '' : 's'}, freed ${h(r.freedBytes)}; ${r.skippedLive} of live sessions left alone.\n`);
+        for (const e of r.errors) process.stdout.write(`Note: ${e}\n`);
+      }
+      return r.ok ? 0 : 1;
+    }
+    case 'restore': {
+      if (args.length !== 1) die('give the one .jsonl.gz file to restore.', 2);
+      const r = await lib.restore(path.resolve(args[0]), ctx);
+      if (json) out(r); else process.stdout.write(r.ok ? `Restored ${r.path}\n` : '');
+      if (!r.ok && !json) die(`${args[0]} was not restored: ${r.error}.`);
+      return r.ok ? 0 : 1;
+    }
+    default:
+      die(`'${cmd}' is not a command; huginn-cleanup --help lists them.`, 2);
+  }
+  return 2;
+}
+
+main().then((code) => process.exit(code), (e) => die(`it failed: ${String((e && e.message) || e).split('\n')[0]}`));

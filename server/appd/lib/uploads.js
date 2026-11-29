@@ -140,6 +140,17 @@ function contentTypeForUpload(name) {
  * @returns {() => boolean} true when this call actually swept.
  */
 const PRUNE_MIN_INTERVAL_MS = 60_000;
+
+/**
+ * THE keep rule, on its own: whether the stored upload [name], last modified at
+ * [mtimeMs], goes in a sweep whose cutoff is [cutoffMs]. Images never go. The
+ * pruner below and lib/cleanup's `uploads` rule both call this, so the server
+ * storage cleanup can never delete an upload the daemon itself would keep.
+ */
+function uploadPrunable(name, mtimeMs, cutoffMs) {
+  if (isImageUpload(name)) return false;
+  return Number.isFinite(mtimeMs) && mtimeMs < cutoffMs;
+}
 function createUploadPruner(opts = {}) {
   const dir = opts.dir;
   const fsImpl = opts.fs || require('node:fs');
@@ -160,9 +171,9 @@ function createUploadPruner(opts = {}) {
     try { names = fsImpl.readdirSync(dir); } catch { return false; }
     const cutoff = t - maxAgeMs;
     for (const n of names) {
-      if (isImageUpload(n)) continue;                 // kept until manually deleted
+      if (isImageUpload(n)) continue;                 // kept until manually deleted (no stat)
       const f = pathImpl.join(dir, n);
-      try { if (fsImpl.statSync(f).mtimeMs < cutoff) fsImpl.unlinkSync(f); } catch { /* raced; fine */ }
+      try { if (uploadPrunable(n, fsImpl.statSync(f).mtimeMs, cutoff)) fsImpl.unlinkSync(f); } catch { /* raced; fine */ }
     }
     return true;
   };
@@ -170,6 +181,6 @@ function createUploadPruner(opts = {}) {
 
 module.exports = {
   uploadExtFor, safeExt, isReadable, isImageUpload, contentTypeForUpload,
-  createUploadPruner, PRUNE_MIN_INTERVAL_MS,
+  createUploadPruner, uploadPrunable, PRUNE_MIN_INTERVAL_MS,
   MIME_EXTS, READABLE_EXTS, IMAGE_EXTS,
 };
