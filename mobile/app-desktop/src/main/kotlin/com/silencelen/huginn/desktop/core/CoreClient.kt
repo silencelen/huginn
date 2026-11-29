@@ -80,6 +80,31 @@ data class CoreRoutes(val autoSwitch: Boolean = true, val routes: List<CoreRoute
 @Serializable
 data class CoreLocalSeed(val url: String, val dir: String = "", val tokenFile: String = "")
 
+/** The link's QR from huginn core: [size] rows of [size] '0'/'1', the 4-module quiet zone included. */
+@Serializable
+data class CorePairQr(val size: Int = 0, val rows: List<String> = emptyList())
+
+/**
+ * `POST /core/pair-phone`: a one-time code a phone redeems for the token (the
+ * pairing contract). Defaults everywhere, so a short answer decodes and is then
+ * refused by the dialog's own check rather than by a parser quoting it.
+ *
+ * ⚠ [toString] leaves out the code and the link: either one, within ten
+ * minutes, is a phone's way in, and a data class prints both into any log line
+ * it is interpolated into.
+ */
+@Serializable
+data class PairPhone(
+    val code: String = "",
+    val expiresAt: Long = 0,
+    val fp: String = "",
+    val link: String = "",
+    val hosts: List<String> = emptyList(),
+    val qr: CorePairQr = CorePairQr(),
+) {
+    override fun toString(): String = "PairPhone(expiresAt=$expiresAt, hosts=$hosts, qr=${qr.size})"
+}
+
 /**
  * HTTP to `huginn core` over its AF_UNIX socket (docs/design/core.md §5):
  * the core's own routes (`/core/…`). Everything this app asks appd goes through the
@@ -160,6 +185,13 @@ internal class CoreClient(private val socket: Path) {
     suspend fun pair(url: String, token: String) {
         call("POST", "/core/pair", json.encodeToString(mapOf("url" to url, "token" to token)))
     }
+
+    /**
+     * A pairing code for a phone, minted by huginn through the core. 409 = this
+     * core is not paired with a server; 502 = the core's sentence about why the
+     * server did not mint one ([CoreError.status] says which).
+     */
+    suspend fun pairPhone(): PairPhone = json.decodeFromString(call("POST", "/core/pair-phone", "{}"))
 
     suspend fun routes(): CoreRoutes = json.decodeFromString(call("GET", "/core/routes"))
 

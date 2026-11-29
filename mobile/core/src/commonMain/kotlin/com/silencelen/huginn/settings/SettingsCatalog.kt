@@ -120,6 +120,8 @@ fun SettingScope.heading(surface: Surface): String = when (this) {
  * @param workScope … and it may Work: the folder for Work runs is that scope's.
  * @param coreInstalled huginn core is installed here (desktop): its tray icon's
  *   switch is drawn only then.
+ * @param viaCore huginn core carries this desktop's link: Pair a phone asks the
+ *   core for the code, so it is drawn only then.
  * @param apps the host serves its Apps page (`/v1/apps` or `/v1/consoles`).
  * @param projects the host serves projects (`/v1/projects`).
  * @param signedIn the host is signed in to a Claude login now (phone: Sign out).
@@ -152,6 +154,7 @@ data class SettingsProbe(
     val deviceOn: Boolean = false,
     val workScope: Boolean = false,
     val coreInstalled: Boolean = false,
+    val viaCore: Boolean = false,
     val apps: Boolean = false,
     val projects: Boolean = false,
     val signedIn: Boolean = false,
@@ -293,6 +296,18 @@ object SettingsCatalog {
                 // logins only suggested: a host can keep logins and serve none.
                 availability = { it.signedIn },
                 inventory = listOf(18),
+                scope = SettingScope.SERVER,
+            ),
+            // QR pairing (2026-11-28): the code is minted on huginn and joins a
+            // phone to it, so it is kept there; the desktop asks through its core.
+            SettingsItem(
+                id = "host.pair-phone",
+                title = "Pair a phone",
+                summary = "A one-time QR code the Huginn app on a phone scans to connect to this huginn, " +
+                    "good for ten minutes and for one phone.",
+                keywords = listOf("phone", "qr", "qr code", "pair", "pairing", "android", "mobile", "scan", "code", "connect"),
+                surface = Surface.DESKTOP,
+                availability = { it.viaCore },
                 scope = SettingScope.SERVER,
             ),
             // NO INVENTORY NUMBER, and that is the honest reading: the Part 1

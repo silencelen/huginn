@@ -337,6 +337,8 @@ object SetupScaffoldRules {
  *   Held by the shell OUTSIDE its composition, so navigating away cannot
  *   cancel an install in flight — the property `LocalServeSection` already has
  *   and the one thing a flow like this must inherit.
+ * @param finishedExtra drawn under the finish line only (the desktop's "Pair a
+ *   phone"): something to do next, never a step of the flow.
  */
 @Composable
 fun SetupScaffold(
@@ -350,6 +352,7 @@ fun SetupScaffold(
     modifier: Modifier = Modifier,
     busy: Boolean = false,
     note: String? = null,
+    finishedExtra: @Composable ColumnScope.() -> Unit = {},
     stepBody: @Composable ColumnScope.(SetupStep) -> Unit,
 ) {
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -405,6 +408,7 @@ fun SetupScaffold(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 6.dp),
                         )
+                        finishedExtra()
                         return@Column
                     }
 

@@ -123,7 +123,11 @@ class SettingsPagesTest {
     @Test
     fun `on the old direct link every row is drawn too`() {
         val seen = check(World("the direct link", viaCore = false))
-        assertEquals(desktopItems.map { it.id }.toSet(), seen.offered, "search did not offer: ${seen.notOffered}")
+        // Pair a phone asks huginn core for the code: with no core link there is
+        // nobody to ask, so it is neither offered nor drawn.
+        val coreOnly = setOf("host.pair-phone")
+        assertEquals(desktopItems.map { it.id }.toSet() - coreOnly, seen.offered, "search did not offer: ${seen.notOffered}")
+        assertTrue(coreOnly.none { it in seen.offered }, "offered with no core to ask: ${seen.offered}")
     }
 
     /**

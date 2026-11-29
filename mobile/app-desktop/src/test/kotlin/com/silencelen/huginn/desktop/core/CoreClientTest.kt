@@ -88,6 +88,16 @@ class CoreClientTest {
         assertTrue(err.message!!.contains("huginn local"), err.message)
     }
 
+    /** An unpaired real core refuses Pair a phone with 409 and sends nothing on. */
+    @Test
+    fun `pair-phone on an unpaired core is a 409 the dialog turns into its sentence`() = runBlocking {
+        if (core == null) return@runBlocking
+        val e = runCatching { CoreClient(sock).pairPhone() }.exceptionOrNull()
+        val err = e as? CoreClient.CoreError ?: fail("expected a CoreError, got $e")
+        assertEquals(409, err.status)
+        assertEquals("Pair this computer with the server first", com.silencelen.huginn.desktop.pair.PairPhoneFlow.describe(err))
+    }
+
     @Test
     fun `the socket path matches the Go side`() {
         assertEquals(Path.of("/run/x/huginn/core.sock"), CorePaths.socket({ if (it == "XDG_RUNTIME_DIR") "/run/x" else null }, "Linux"))
