@@ -94,6 +94,13 @@ fun ChatScreen(
     fastSupported: Boolean = false,
     onFast: (com.silencelen.huginn.data.ChatFast) -> Unit = {},
     chatId: String,
+    /** Delete / reword one queued message by its pendingId (appd 3.22.0); see QueuedEdits. */
+    onDeletePending: suspend (String) -> com.silencelen.huginn.data.QueueEditResult =
+        { com.silencelen.huginn.data.QueueEditResult.unsupported() },
+    onEditPending: suspend (String, String) -> com.silencelen.huginn.data.QueueEditResult =
+        { _, _ -> com.silencelen.huginn.data.QueueEditResult.unsupported() },
+    /** After any answer: the queued events live in the transcript, so it is read again. */
+    onPendingAnswered: () -> Unit = {},
     suggestions: List<String>,
     voiceReady: Boolean,
     onVoicePermission: () -> Unit,
@@ -259,11 +266,17 @@ fun ChatScreen(
               // deliberate dismissal.
               androidx.compose.runtime.key(selectionReset.value) {
               androidx.compose.foundation.text.selection.SelectionContainer {
+                val pendingEdits = rememberQueuedMessages(
+                    chatId, chat = true,
+                    onDelete = onDeletePending, onEdit = onEditPending, onAnswered = onPendingAnswered,
+                )
                 androidx.compose.runtime.CompositionLocalProvider(
                     // Around the transcript ONLY: the composer is not a row.
                     LocalTranscriptSelection provides TranscriptSelectionHost { text, at ->
                         selection = SelectionMode.begin(text, rowTimeWords(at))
                     },
+                    // Edit / Delete on the queued bubbles, by pendingId.
+                    LocalQueuedMessages provides pendingEdits,
                 ) {
                   LazyColumn(
                       state = listState,
@@ -274,6 +287,7 @@ fun ChatScreen(
                       verticalArrangement = Arrangement.spacedBy(9.dp),
                   ) {
                       items(rows.size, key = { rowKeys[it] }) { i -> TranscriptRowItem(rows[i], onCopy) }
+                      item(key = "queued-notes") { QueuedEditNotes(pendingEdits, onCopy) }
                       if (streaming) {
                           item { StreamingItem(streamingText, activeTool, waking, onCopy) }
                       }

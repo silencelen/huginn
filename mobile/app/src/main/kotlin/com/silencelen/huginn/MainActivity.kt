@@ -1546,6 +1546,9 @@ fun HuginnApp(
                     vm.escalateLocalChat { newId -> vm.openChat(newId); dest = Dest.Chat(newId) }
                 }) else null,
                 chatId = id,
+                onDeletePending = { pid -> vm.deleteChatPending(id, pid) },
+                onEditPending = { pid, text -> vm.editChatPending(id, pid, text) },
+                onPendingAnswered = { vm.reloadChatTranscript(id) },
                 suggestions = suggestions,
                 voiceReady = voiceReady,
                 onVoicePermission = { voicePermission.launch(Manifest.permission.RECORD_AUDIO) },
@@ -1808,6 +1811,8 @@ fun HuginnApp(
                 onRemoveAttachment = { vm.removeAttachment(it) },
                 onPasteImage = { vm.pasteImage(HuginnViewModel.sessionDraftKey(name)) },
                 onCopy = { vm.copy(it) },
+                onDeleteQueued = { qid -> vm.deleteQueued(name, qid) },
+                onEditQueued = { qid, text -> vm.editQueued(name, qid, text) },
                 // The card behind the context meter reads through the view model,
                 // so `:ui` holds no client; fast mode is queued like /compact.
                 contextSource = remember(name) {

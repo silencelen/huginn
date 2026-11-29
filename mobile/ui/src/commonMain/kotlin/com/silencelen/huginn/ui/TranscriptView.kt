@@ -291,7 +291,7 @@ fun TranscriptEventItem(
                 } else if (shell is ShellRecords.Output) {
                     ShellOutputBlock(shell, key = ev.seq)
                 } else {
-                    reveal.Wrap(ev.ts) { UserBubble(ev.text.orEmpty(), ev.queued) }
+                    reveal.Wrap(ev.ts) { UserBubble(ev.text.orEmpty(), ev.queued, ev) }
                 }
             }
             // A usage limit arrives AS an assistant record — Claude Code writes its
@@ -431,8 +431,10 @@ private fun SubagentsCard(group: TranscriptGroups.Row.Subagents, onCopy: (String
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun UserBubble(text: String, queued: Boolean = false) {
+private fun UserBubble(text: String, queued: Boolean = false, ev: TranscriptEvent? = null) {
     val metrics = LocalTranscriptMetrics.current
+    // A queued bubble being edited in place: the words as they will be saved.
+    var editing by remember(ev?.pendingId) { mutableStateOf<String?>(null) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -511,18 +513,24 @@ private fun UserBubble(text: String, queued: Boolean = false) {
                         Spacer(Modifier.height(6.dp))
                         UserWords(remainder)
                     }
-                } else {
+                } else if (editing == null) {
                     UserWords(text.trim())
                 }
                 // Sent while Claude was mid-turn: it is waiting its turn, which is
-                // worth saying so the message does not look ignored.
+                // worth saying so the message does not look ignored. Edit and
+                // Delete ride beside the label when the shell's host offers them
+                // (QueuedEdits decides when); otherwise it is the label alone.
                 if (queued) {
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        "queued",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (ev != null) {
+                        QueuedBubbleFooter(ev, editing) { editing = it }
+                    } else {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            "queued",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }

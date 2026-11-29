@@ -3761,6 +3761,17 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The card's two calls, handed to `:ui`'s ContextMeterCard so it holds no client of its own. */
     suspend fun sessionContext(name: String): com.silencelen.huginn.data.SessionContext = client.sessionContext(name)
+
+    // Queue edits (appd 3.22.0): the shared controller in `:ui` owns the rules,
+    // these only reach the client. See QueuedEdits.
+    suspend fun deleteQueued(name: String, id: String) = client.deleteQueued(name, id)
+    suspend fun editQueued(name: String, id: String, text: String) = client.editQueued(name, id, text)
+    suspend fun deleteChatPending(chatId: String, pendingId: String) = client.deleteChatPending(chatId, pendingId)
+    suspend fun editChatPending(chatId: String, pendingId: String, text: String) =
+        client.editChatPending(chatId, pendingId, text)
+
+    /** The chat's transcript read again, after a queue edit changed what is pending. */
+    fun reloadChatTranscript(id: String) { if (openChatId == id) loadChatTranscript(id) }
     suspend fun refreshSessionContext(name: String): com.silencelen.huginn.data.Queued = client.refreshSessionContext(name)
 
     /**
