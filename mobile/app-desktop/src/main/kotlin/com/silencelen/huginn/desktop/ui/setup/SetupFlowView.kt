@@ -40,6 +40,7 @@ import com.silencelen.huginn.desktop.ui.settings.ClaudePathField
 import com.silencelen.huginn.desktop.ui.settings.DeviceSection
 import com.silencelen.huginn.desktop.ui.settings.LocalServeFlow
 import com.silencelen.huginn.desktop.ui.settings.LocalServeSection
+import com.silencelen.huginn.desktop.ui.settings.PairPhoneButton
 import com.silencelen.huginn.desktop.ui.settings.StartupRow
 import com.silencelen.huginn.settings.SetupStep
 import com.silencelen.huginn.ui.settings.RouteListActions
@@ -93,6 +94,8 @@ fun SetupOverlay(store: AppStore) {
             onOpenStep = { controller.goTo(it) },
             busy = busy,
             note = note,
+            // The next thing to do once this computer works: put the phone on it too.
+            finishedExtra = { PairPhoneButton(store) },
         ) { step ->
             StepBody(store, step)
             if (step == SetupStep.NOTIFY && awaiting) {

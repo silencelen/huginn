@@ -27,6 +27,7 @@ class SettingsAvailabilityTest {
         accountSwitchOn = true, deviceOn = true, workScope = true, coreInstalled = true,
         apps = true, projects = true, signedIn = true, alertsRelayOn = true,
         deviceNotify = true, pushKnown = true, appLockOn = true, terminalChoice = true, claudeSettings = true,
+        viaCore = true,
     )
 
     /**
@@ -255,6 +256,14 @@ class SettingsAvailabilityTest {
      * Apps and Projects were gated on the status shelf while both shells draw
      * them only when their own route answers — and the desktop not at all.
      */
+    /** Pair a phone asks huginn core for the code, so it exists only on a desktop the core carries. */
+    @Test
+    fun pairAPhoneNeedsTheCoreLink() {
+        assertTrue("host.pair-phone" in shown("host", all, Surface.DESKTOP))
+        assertTrue("host.pair-phone" !in shown("host", all.copy(viaCore = false), Surface.DESKTOP))
+        assertTrue("host.pair-phone" !in shown("host", all, Surface.PHONE), "a phone does not pair a phone")
+    }
+
     @Test
     fun appsAndProjectsFollowTheirOwnRoutes() {
         for (surface in listOf(Surface.PHONE, Surface.DESKTOP)) {

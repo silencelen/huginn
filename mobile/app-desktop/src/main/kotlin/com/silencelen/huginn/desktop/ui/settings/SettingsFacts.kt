@@ -114,6 +114,8 @@ fun desktopProbe(f: SettingsFacts): SettingsProbe {
         deviceOn = f.deviceEnabled,
         workScope = f.deviceScope == "work",
         coreInstalled = f.coreInstalled,
+        // The Host page draws Pair a phone only through huginn core.
+        viaCore = f.viaCore,
         apps = f.appsAvailable,
         projects = f.projectsAvailable,
         // The Appearance page draws the Terminal row under the same fact.

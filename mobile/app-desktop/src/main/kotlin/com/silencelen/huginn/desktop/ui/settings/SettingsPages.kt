@@ -178,6 +178,10 @@ fun ColumnScope.HostPage(store: AppStore, mark: String?) {
         // takes no mark of its own.
         modifier = revealSection { it == "host.saved-logins" || it == "host.sign-in" }.padding(top = 10.dp),
     )
+    // A phone joins huginn with a one-time code the core asks huginn for: kept
+    // on huginn, so it sits under the same heading as the logins. Through huginn
+    // core only — the old direct link has no core to ask.
+    PairPhoneRow(store, mark)
 
     // The door back into the first-run flow. It lives HERE, under the address
     // and the token, because those two are the steps somebody comes to this
