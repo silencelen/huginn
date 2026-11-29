@@ -24,6 +24,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { baseModelId } = require('./compactwindow');
 const { fastModeUnavailable } = require('./pane');
 
 const DIRNAME = '.status';
@@ -115,7 +116,7 @@ function windowOf(v) { return typeof v === 'number' && Number.isFinite(v) && v >
  * can say "compacts at 500k · model window 1m". Null in, null out: the
  * before-the-first-response rule of [contextOf] holds whatever the sources say.
  */
-function effectiveContext(ctx, { breakdown = null, breakdownTranscript = null, transcript = null, settingsWindow = null } = {}) {
+function effectiveContext(ctx, { breakdown = null, breakdownTranscript = null, transcript = null, settingsWindow = null, modelId = null } = {}) {
   if (!ctx) return null;
   const modelWindow = windowOf(ctx.window);
   const used = Math.max(0, Number.isFinite(ctx.used) ? ctx.used : 0);
@@ -124,7 +125,13 @@ function effectiveContext(ctx, { breakdown = null, breakdownTranscript = null, t
   const b = obj(breakdown);
   const sameTranscript = !(typeof breakdownTranscript === 'string' && typeof transcript === 'string'
     && breakdownTranscript !== transcript);
-  if (b && sameTranscript) {
+  // A table taken under another model says nothing about this one: after a
+  // `/model` switch the session compacts at the NEW model's window. Judged only
+  // when both ids are known.
+  const tableModel = (b && obj(b.model) && baseModelId(b.model.id)) || null;
+  const liveModel = baseModelId(modelId) || null;
+  const sameModel = !(tableModel && liveModel && tableModel !== liveModel);
+  if (b && sameTranscript && sameModel) {
     window = windowOf(b.autocompactWindow) ?? windowOf(b.maxTokens);
     if (window !== null) source = 'context';
   }
@@ -229,7 +236,7 @@ function windowOpts(json, ctx, windowFor) {
   let got;
   try { got = obj(windowFor({ modelId, transcript, used: ctx.used })); } catch { got = null; }
   if (!got) return {};
-  return { ...got, transcript: transcript ?? (typeof got.transcript === 'string' ? got.transcript : null) };
+  return { ...got, modelId, transcript: transcript ?? (typeof got.transcript === 'string' ? got.transcript : null) };
 }
 
 module.exports = {

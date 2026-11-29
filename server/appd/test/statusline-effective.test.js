@@ -268,3 +268,52 @@ test('statusFor applies the window the caller resolves, with the model id and tr
   assert.equal(r3.model, 'Fable 5.2');
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// ---- a /context table taken under another model (after a /model switch) ------
+
+test('a /context table from another model is not applied after a /model switch', () => {
+  const ctx = { used: 120000, window: 1000000, percent: 12 };
+  const breakdown = { autocompactWindow: 500000, maxTokens: 500000, model: { display: 'Fable 5.2', id: 'claude-fable-5-2' } };
+  const out = sl.effectiveContext(ctx, { breakdown, modelId: 'claude-opus-5-5' });
+  assert.strictEqual(out.window, 1000000);
+  assert.strictEqual(out.windowSource, 'model');
+});
+
+test('a /context table from the same model applies, a [1m] suffix on either side ignored', () => {
+  const ctx = { used: 120000, window: 1000000, percent: 12 };
+  const breakdown = { autocompactWindow: 500000, model: { display: 'Fable 5.2', id: 'claude-fable-5-2' } };
+  assert.strictEqual(sl.effectiveContext(ctx, { breakdown, modelId: 'claude-fable-5-2[1m]' }).window, 500000);
+  assert.strictEqual(sl.effectiveContext(ctx, { breakdown, modelId: 'claude-fable-5-2' }).windowSource, 'context');
+});
+
+test('a table or a reading with no model id is not judged on the model', () => {
+  const ctx = { used: 120000, window: 1000000, percent: 12 };
+  const noId = { autocompactWindow: 500000, model: { display: 'Fable 5.2', id: null } };
+  assert.strictEqual(sl.effectiveContext(ctx, { breakdown: noId, modelId: 'claude-opus-5-5' }).window, 500000);
+  const withId = { autocompactWindow: 500000, model: { display: 'Fable 5.2', id: 'claude-fable-5-2' } };
+  assert.strictEqual(sl.effectiveContext(ctx, { breakdown: withId, modelId: null }).window, 500000);
+});
+
+test('a switched-away table falls through to the settings of the NEW model', () => {
+  const ctx = { used: 120000, window: 1000000, percent: 12 };
+  const breakdown = { autocompactWindow: 500000, model: { id: 'claude-fable-5-2' } };
+  const out = sl.effectiveContext(ctx, { breakdown, modelId: 'claude-opus-5-5', settingsWindow: 400000 });
+  assert.strictEqual(out.window, 400000);
+  assert.strictEqual(out.windowSource, 'settings');
+});
+
+test('statusFor passes the record model id through to the table check', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sl-model-'));
+  fs.mkdirSync(path.join(dir, sl.DIRNAME));
+  const rec = {
+    session_id: 's1', transcript_path: '/tmp/t.jsonl', model: { id: 'claude-opus-5-5', display_name: 'Opus 5.5' },
+    context_window: { context_window_size: 1000000, used_percentage: 12, current_usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 120000 } },
+  };
+  fs.writeFileSync(path.join(dir, sl.DIRNAME, 'n1'), JSON.stringify(rec));
+  const out = sl.statusFor(dir, 'n1', {
+    sessionId: 's1',
+    windowFor: () => ({ breakdown: { autocompactWindow: 500000, model: { id: 'claude-fable-5-2' } }, breakdownTranscript: '/tmp/t.jsonl' }),
+  });
+  assert.strictEqual(out.context.window, 1000000);
+  assert.strictEqual(out.context.windowSource, 'model');
+});
