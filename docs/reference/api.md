@@ -333,6 +333,20 @@ and whose requests it surfaces to you:
 | GET | `/v1/archive/<id>/transcript` | Its conversation. |
 | POST | `/v1/archive/<id>/revive` | Start it again in a new session. `409` if it is already running. |
 
+### Server storage
+
+The daemon's side of `huginn-cleanup` (see the `huginn-server` skill's `cleanup.md`). Scans, deletes and transcript jobs run the CLI as a child process, one at a time; a route that needs the cleanup while a job runs answers `409 {error: "scan_running"}` (a scan) or `409 {error: "cleanup_running"}` (a delete or transcripts job). Every item is re-checked before it is deleted; a refusal names its reason.
+
+| Method | Path | What it does |
+|---|---|---|
+| GET | `/v1/cleanup` | The last report (`v`, `scannedAt`, `disk`, `auto`, `items`, `transcripts` with `byAge` buckets for 7, 14, 30, 60 and 90 days, `reclaimableBytes`, `errors`) plus `settings: {autoEnabled, autoDisabledByEnv, compressTranscripts, notifyPercent, notifyReclaimableBytes}`, `scanning` (bool), `scanStartedAt` (ms or null) and `scanError` (the last background scan's failure, or null). `404 {error: "no_report", settings, scanning, scanStartedAt, scanError}` before the first scan. An item's `kind` is `transcripts`, `worktree`, `big_file`, `cache`, `docker`, `coredump` or `archive` (an archived session; deleting it forgets it from `/v1/archive`). |
+| POST | `/v1/cleanup/scan` | Starts a scan in the background and answers `202 {scanning: true, startedAt}`. Poll `GET /v1/cleanup` until `scanning` is false; a scan can take minutes. |
+| POST | `/v1/cleanup/delete` | `{ids: [..]}` (item ids from the report): `{results: [{id, ok, freedBytes, error?}], report}`, results in the order asked. `503` when tmux cannot say which sessions are live. |
+| POST | `/v1/cleanup/transcripts` | `{olderThanDays: 7\|14\|30\|60\|90, action: "delete"\|"compress"}`: transcripts of ended sessions older than that. `{ok, count, freedBytes, skippedLive, errors, report, scanning}`; a fresh scan starts afterwards. |
+| PATCH | `/v1/cleanup/settings` | `{autoEnabled?, compressTranscripts?}` (booleans): `{ok, settings}`. `409` for `autoEnabled: true` while `HUGINN_CLEANUP=off` is set in the daemon's environment, which wins. |
+
+A transcript the cleanup compressed (`<id>.jsonl.gz`) is gunzipped back before the daemon resumes it (revive, restart, reboot restore, a chat's next turn).
+
 ### Projects
 
 | Method | Path | What it does |
@@ -431,6 +445,10 @@ core. They are not meant for scripts.
 A session waiting on its own `start_session` request reads `attention` while the request waits, so it gets the ordinary `session_attention` push, once, and a `session_resolved` when the request is answered or expires. Built from a question of kind `session`, that push carries **no buttons**: `options` is empty, as for `project_change` below, and the text names the directory and who asked (`session <name> asks to start a session in <directory>`). The prompt Start would paste fits only on the card, so the notification opens the session and the card answers. A client must not draw Start or Decline from this push, whatever `options` a daemon sends; `POST .../answer` refuses a session request by row anyway.
 
 A chat has no `attention` state, so a request from a chat is its own push, `chat_attention`: `subject` is the chat id, `title` is `<chat title> needs you` (`A chat needs you` for an untitled chat), `text` the request's line (`a chat asks to start a session in <directory>`), `fingerprint` the request's content token, and `options` empty. It is sent once per request, through the same channels as `chat_finished` (Telegram carries it too when push reaches no device), and nothing is sent when the request is answered or expires. Like the session push it has **no buttons**: it opens the chat, whose card (`GET /v1/chats/<id>/questions`) answers.
+
+### Push: `storage`
+
+Sent when a new cleanup report shows the disk at or over `notifyPercent`, or at least `notifyReclaimableBytes` that can be freed, at most once every 24 hours (a restart does not send it again). `title` is `Huginn server storage`, `text` e.g. `Disk 92% full. 38 GB can be freed — open Server storage to choose.`; no buttons. It opens Settings, Server storage.
 
 ### Push: `device_paired`
 

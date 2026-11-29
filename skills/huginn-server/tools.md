@@ -16,10 +16,11 @@ and exits 0 for it.
 | `huginn-projects [list\|show\|new\|spawn\|msg\|end]` | projects: list, members, start, approve, message, end | all but list/show write |
 | `huginn-llm [--model ROW] [--timeout S] "prompt"` / `huginn-llm -` | one question to the local AI tier; exit 1 with the reason when no machine serves | makes and removes a chat |
 | `huginn-ask ask\|act` (prompt on stdin) | one headless Claude Code turn with the chats' tool fence; what `huginn -p` / `-y` run | `act` can change files |
+| `huginn-cleanup scan\|list\|delete\|transcripts\|restore [--json]` | what fills the disk: the report, the items listed for approval, deleting by id, transcripts of ended sessions, putting a compressed one back; the daily timer runs `run`. See [cleanup.md](cleanup.md) | all but scan/list write |
 | `huginn-claude-title` | the hook; not for running by hand | the state dir |
 
 `huginn-status` and `tmux ls` are the health reads. `huginn-ask act`, `huginn-archive <name>`,
-`huginn-projects new|spawn|msg|end` and `huginn-devices watch` change things: ask first.
+`huginn-projects new|spawn|msg|end`, `huginn-devices watch` and `huginn-cleanup delete|transcripts|restore` change things: ask first.
 
 ## The API, when a tool does not cover it
 

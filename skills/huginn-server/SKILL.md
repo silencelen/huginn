@@ -21,11 +21,12 @@ machines attach to this tmux session over SSH, or watch it through the daemon on
 | the sessions | tmux, in `huginn-tmux.service` when the daemon started the server | `tmux ls`; `huginn-status` |
 | per-session state the hooks write | `/run/huginn-claude-state/<session>` and the dot dirs `.ask`, `.plan`, `.perm`, `.compacting`, `.modelswitch`, `.status` | `cat` (read-only) |
 | the hooks | `/usr/local/bin/huginn-claude-title`, `/opt/huginn-appd/hooks/*`, wired in `~/.claude/settings.json` | `jq .hooks ~/.claude/settings.json` |
-| host tools | `/usr/local/bin/cc`, `huginn-status`, `huginn-ask`, `huginn-rounds`, `huginn-devices`, `huginn-headroom`, `huginn-archive`, `huginn-projects`, `huginn-llm`; the state table in `/usr/local/lib/huginn/` | run them; `--help` on each |
+| host tools | `/usr/local/bin/cc`, `huginn-status`, `huginn-ask`, `huginn-rounds`, `huginn-devices`, `huginn-headroom`, `huginn-archive`, `huginn-projects`, `huginn-llm`, `huginn-cleanup`; the state table in `/usr/local/lib/huginn/` | run them; `--help` on each |
 | the release that was installed | `/usr/local/src/huginn` | `cat /usr/local/src/huginn/.huginn-ref` |
 | this skill | `/usr/local/share/huginn/skills/huginn-server`, linked from `~/.claude/skills/huginn-server` | |
 
 Details: [layout.md](layout.md). The tools and what they read: [tools.md](tools.md).
+What fills the disk, and what may be proposed for deletion: [cleanup.md](cleanup.md).
 
 ## Is huginn healthy?
 

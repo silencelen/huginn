@@ -1,0 +1,12 @@
+# Runs huginn-cleanup.service once a day, early in the morning, and catches up
+# after a night the machine was off (Persistent).
+[Unit]
+Description=Daily Huginn server storage cleanup
+
+[Timer]
+OnCalendar=*-*-* 04:30
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

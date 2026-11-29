@@ -1,0 +1,20 @@
+# Huginn server storage cleanup: the safe rules, then a scan and the report
+# (huginn-cleanup run). Started by huginn-cleanup.timer; installed by
+# server/setup.sh. Nothing here costs a token.
+#
+# Idle CPU and I/O on purpose: the scan walks the home, /tmp and /var/tmp with
+# lstat only, but on a slow disk even that should yield to everything else.
+# No PrivateTmp: /tmp and /var/tmp are two of the places it cleans.
+# A host that wants reports and no deletions sets HUGINN_CLEANUP=off in
+# huginn-appd's environment; this command reads it from there.
+[Unit]
+Description=Huginn server storage cleanup
+After=huginn-appd.service
+
+[Service]
+Type=oneshot
+# 20 minutes: a slow RAID needs minutes just to stat a large Gradle cache.
+ExecStart=/usr/local/bin/huginn-cleanup run --budget 1200
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=1h
