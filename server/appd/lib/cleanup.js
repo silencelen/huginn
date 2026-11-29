@@ -575,20 +575,25 @@ function sameFile(a, b) {
  * uncommitted work is left whole; a folder that is not the one just looked at
  * (swapped mid-walk) or is on another filesystem is left. What could not go
  * keeps its parents. Every step is through descriptors (see FD_DIR).
+ *
+ * [real] is the very path the caller checked, resolved: it is never resolved
+ * again here (that would follow a last component swapped for a link since the
+ * check). A symlink anywhere above it makes the delete refuse; [expect], the
+ * caller's lstat of it, must still be what is there, or nothing goes.
  */
-function removeTree(real, c, acc = { bytes: 0, count: 0, kept: 0 }) {
-  const r = safeReal(c.fs, real);
-  if (!r) return acc;
-  const fd = openDirNoFollow(c, P.dirname(r));
-  if (fd === null) { acc.kept++; return acc; }
-  try { removeAt(fd, P.basename(r), r, c, acc, null); } finally { try { c.fs.closeSync(fd); } catch { /* closed */ } }
+function removeTree(real, c, expect = null) {
+  const acc = { bytes: 0, count: 0, kept: 0 };
+  const fd = openDirNoFollow(c, P.dirname(real));
+  if (fd === null) { if (lstatOr(c, real)) acc.kept++; return acc; }
+  try { removeAt(fd, P.basename(real), real, c, acc, null, expect); } finally { try { c.fs.closeSync(fd); } catch { /* closed */ } }
   return acc;
 }
 
-function removeAt(pfd, name, logical, c, acc, dev) {
+function removeAt(pfd, name, logical, c, acc, dev, expect = null) {
   const at = `${FD_DIR}/${pfd}/${name}`;
   const st = lstatOr(c, at);
   if (!st) return;
+  if (expect && !sameFile(st, expect)) { acc.kept++; return; }
   if (!st.isDirectory()) {
     try {
       c.fs.unlinkSync(at);
@@ -660,8 +665,9 @@ function oneLine(s) {
 /** Deletes [real] when nothing protects it; adds what went to [acc]. */
 function removeIfAllowed(p, c, acc) {
   const real = safeReal(c.fs, p);
-  if (!real || isProtected(real, c)) return false;
-  const a = removeTree(real, c);
+  const st = real && lstatOr(c, real);
+  if (!st || isProtected(real, c)) return false;
+  const a = removeTree(real, c, st);
   if (a.bytes > 0 || !lstatOr(c, real)) { acc.bytes += a.bytes; acc.count++; }
   return true;
 }
@@ -848,9 +854,12 @@ function projectDirs(c) {
 function removeGroup(g, c) {
   let bytes = 0; let refused = null;
   for (const p of g.paths) {
-    const why = isProtected(p, c, { holds: false });
+    const real = safeReal(c.fs, p);
+    const st = real && lstatOr(c, real);
+    if (!st) continue;
+    const why = isProtected(p, c, { holds: false }) || isProtected(real, c, { holds: false });
     if (why) { refused = why; continue; }
-    bytes += removeTree(p, c).bytes;
+    bytes += removeTree(real, c, st).bytes;
   }
   return { bytes, refused };
 }
@@ -1621,7 +1630,7 @@ function deleteOne(item, c) {
     if (!st.isFile()) return fail('it is not a regular file any more');
     const g1 = grew((st.blocks || 0) * 512);
     if (g1) return g1;
-    const a = removeTree(real, c);
+    const a = removeTree(real, c, st);
     return lstatOr(c, real) ? fail('it could not be removed') : { ok: true, freedBytes: a.bytes };
   }
   // cache
@@ -1630,7 +1639,7 @@ function deleteOne(item, c) {
   if (!sz) return fail('it could not be sized again in time; scan again');
   const g1 = grew(sz.bytes);
   if (g1) return g1;
-  const a = removeTree(real, c);
+  const a = removeTree(real, c, st);
   return lstatOr(c, real) ? { ok: false, freedBytes: a.bytes, error: `part was kept (${a.kept} entr${a.kept === 1 ? 'y' : 'ies'} protected or in use)` }
     : { ok: true, freedBytes: a.bytes };
 }

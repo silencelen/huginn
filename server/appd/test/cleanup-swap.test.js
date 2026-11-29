@@ -69,6 +69,35 @@ test('a big file in /tmp whose folder is swapped for a link before the delete: t
   assert.ok(fs.existsSync(path.join(`${path.dirname(big)}.moved`, 'big.bin')), 'and the moved file was not deleted in its new place either');
 });
 
+test('a big file itself swapped for a link to another file after the last check: the other file stays', async (t) => {
+  const w = world('swap-last'); t.after(w.cleanup);
+  const big = mkfile(path.join(w.tmp, 'm', 'x', 'big.bin'), 80 * 1024, 10, w.now);
+  const target = mkfile(path.join(w.root, 'victim6', 'shadow'), 'precious');
+  const ctx0 = w.ctx();
+  const r = await cleanup.scan(ctx0);
+  cleanup.writeReport(r, ctx0);
+  const it = r.items.find((i) => i.kind === 'big_file' && i.path === big);
+  assert.ok(it, 'the big file is listed');
+  // deleteOne looks at the path by name three times (it exists; the git check;
+  // its stat for the size check), then hands it to removeTree. Right after the
+  // third look, the file becomes a link to the target.
+  const lf = Object.create(w.fs);
+  let looks = 0; let fired = false;
+  lf.lstatSync = (...args) => {
+    const out = w.fs.lstatSync(...args);
+    if (String(args[0]) === big && ++looks === 3) {
+      fired = true;
+      fs.renameSync(big, `${big}.moved`);
+      fs.symlinkSync(target, big);
+    }
+    return out;
+  };
+  const { results } = await cleanup.deleteItems([it.id], w.ctx({ fs: lf }));
+  assert.ok(fired, 'the swap happened after the checks');
+  assert.equal(fs.readFileSync(target, 'utf8'), 'precious', 'the file the link reaches is untouched');
+  assert.equal(results[0].ok, false, JSON.stringify(results[0]));
+});
+
 test('a folder below a cache swapped for a link mid-walk: nothing behind the link is deleted', (t) => {
   const w = world('swap-tree'); t.after(w.cleanup);
   const cache = path.join(w.home, '.cache', 'tool');
