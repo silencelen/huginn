@@ -14,6 +14,7 @@
  *
  * The decisions, all pure:
  *   * causeFromJournal: why the unit's server stopped, off the unit's journal;
+ *   * keepCause: a cause the journal said outlives a later reading that says nothing;
  *   * autoRestorable: which causes bring the sessions back by themselves;
  *   * memFloor / parseMeminfo: the memory each resume waits for;
  *   * restoreOrder: smallest transcript first, a missing one last;
@@ -159,13 +160,22 @@ function aliveAtLoss(row, watch) {
 
 /**
  * One conversation is resumed at most once in a run: of the rows sharing a
- * claudeSessionId only the one seen most recently (updatedAt, then the later
- * session) is kept; the others are `{ name, kept }` in `ended`. Rows with no
- * id are all kept. → `{ keep, ended }`, keep in the order given.
+ * claudeSessionId only one is kept — a project's lead or member
+ * ([inProject](row) true) before any plain row, then the one seen most
+ * recently (updatedAt, then the later session); the others are `{ name, kept }`
+ * in `ended`. Rows with no id are all kept. → `{ keep, ended }`, keep in the
+ * order given.
+ *
+ * ⚠ NEVER A PROJECT ROW ENDED FOR A PLAIN ONE. An ended row is dropped, and a
+ * project whose lead or member has no row left is ended by the projects
+ * reconcile: the 2026-11-29 harm. A project row that loses to another project
+ * row on the same conversation comes back as `{ name, kept, project: true }`:
+ * held — not brought back, never dropped.
  */
-function onePerConversation(rows) {
+function onePerConversation(rows, inProject = () => false) {
   const best = new Map();
-  const newer = (a, b) => (Number(a.updatedAt) || 0) - (Number(b.updatedAt) || 0)
+  const rank = (r) => (inProject(r) ? 1 : 0);
+  const newer = (a, b) => rank(a) - rank(b) || (Number(a.updatedAt) || 0) - (Number(b.updatedAt) || 0)
     || (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0) || String(a.name).localeCompare(String(b.name));
   for (const r of rows || []) {
     const id = r && r.claudeSessionId;
@@ -177,9 +187,26 @@ function onePerConversation(rows) {
   for (const r of rows || []) {
     const id = r && r.claudeSessionId;
     if (!id || best.get(id) === r) keep.push(r);
-    else ended.push({ name: r.name, kept: best.get(id).name });
+    else ended.push({ name: r.name, kept: best.get(id).name, ...(inProject(r) ? { project: true } : {}) });
   }
   return { keep, ended };
+}
+
+/** The causes that say nothing about the stop: what a later look never writes over one that does. */
+const SAYS_NOTHING = new Set(['no-unit', 'unknown']);
+
+/**
+ * The cause a row keeps when a later look reads [read] for it and it carries
+ * [recorded]: a cause the journal said (oom, signal, exit-code, normal) is
+ * never replaced by one that says nothing (no-unit, unknown) — a daemon
+ * restarted after the loss may no longer know the unit, or read a journal that
+ * has moved on, and that is no reason to forget why the sessions were lost.
+ * Any other reading replaces it; no reading keeps it.
+ */
+function keepCause(recorded, read) {
+  if (!read) return recorded || null;
+  if (recorded && !SAYS_NOTHING.has(recorded) && SAYS_NOTHING.has(read)) return recorded;
+  return read;
 }
 
 /** `{ ok: true }`, or `{ ok: false, sinceMs }` while the last automatic run STARTED less than [windowMs] ago. */
@@ -252,6 +279,19 @@ function endText({ total, back, fresh = [], live = [], failed = [], kept = [], k
 }
 
 /**
+ * A REBOOT run ended with sessions still down: how many of the run's [total]
+ * are [back], and the ones [kept] (lost, for the restore route: memory stayed
+ * under the floor, or they could not be recreated). null when none is kept: a
+ * reboot run that brought every session back says nothing, as the reboot
+ * restore never did.
+ */
+function rebootText({ total, back, kept = [] }) {
+  if (!kept.length) return null;
+  return `After the restart, ${back} of ${sessions(total)} ${isAre(total === 1 ? 1 : back)} back; `
+    + `${kept.length} ${isAre(kept.length)} kept and can be brought back: ${list(kept)}.`;
+}
+
+/**
  * The sessions are kept, not brought back by themselves, and why: `normal` (a
  * person's stop), `storm` (the last automatic run began less than [stormMin]
  * minutes ago), `busy` (a run is still going), `refused` (no server could be
@@ -300,5 +340,5 @@ function restoreRequest(body, lostNames) {
 
 module.exports = {
   autoRestorable, waitsForPerson, causeFromJournal, memFloor, parseMeminfo, restoreOrder, stormGuard, aliveAtLoss, onePerConversation,
-  clock, causeWords, startText, endText, keptText, restoreRequest, GiB,
+  keepCause, clock, causeWords, startText, endText, rebootText, keptText, restoreRequest, GiB,
 };

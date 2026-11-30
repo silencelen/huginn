@@ -69,6 +69,7 @@ function world({ listProjects } = {}) {
   w.box = lift(['reconcileSessionRegistryPass', 'probeSessionEnded', 'sawTmuxServer', 'tmuxServerRuns', 'reconcileProjectsPass'], {
     // lost-restore's loss watch rides the same pass; these tests judge rows only.
     watchServerLoss: async () => {},
+    currentBootId: () => null,   // a lost mark says its boot (lostBoot): no boot id here
     run: (...a) => w.run(...a),
     sessreg, tmuxSockLib, fs, path,
     projectsLib: projects,

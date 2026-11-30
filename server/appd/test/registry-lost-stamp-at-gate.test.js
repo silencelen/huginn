@@ -78,6 +78,7 @@ function world(initial) {
     'registryAdd', 'reconcileSessionRegistryPass', 'probeSessionEnded'], {
     // lost-restore's loss watch rides the same pass; these tests judge rows only.
     watchServerLoss: async () => {},
+    currentBootId: () => null,   // a lost mark says its boot (lostBoot): no boot id here
     run: (...a) => w.run(...a),
     sessreg, tmuxSockLib, projectsLib, fs, path,
     CGROUP_PROC: NO_PROC,
