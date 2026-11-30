@@ -103,6 +103,9 @@ const typing = require('./lib/typing');
 // Whose journal this unit's really is — see lib/cgroup.js (M5).
 const cgroupLib = require('./lib/cgroup');
 const tmuxSockLib = require('./lib/tmux-socket');
+// Which systemd unit holds the tmux server, and which one a new server gets
+// (lib/tmux-unit.js, 2026-11-29).
+const tmuxUnitLib = require('./lib/tmux-unit');
 // "Absent since", per thing a reconcile might write off: nothing destructive on
 // one look (lib/absence.js, 2026-11-06).
 const absenceLib = require('./lib/absence');
@@ -241,6 +244,14 @@ const TMUX_SOCKET = process.env.HUGINN_APPD_TMUX_SOCKET || '';
 // would answer for the LIVE unit, and a "socket lost" verdict would then signal
 // the live tmux server.
 const TMUX_UNIT_SYSTEMCTL = process.env.HUGINN_APPD_SYSTEMCTL || (TMUX_SOCKET ? '' : 'systemctl');
+// What starts the tmux server as a unit of its own (ensureTmuxServer):
+// systemd-run. TEST-ONLY override, on the same terms as the systemctl above:
+// a private test socket gets a plain private server unless the suite hands the
+// daemon a stand-in here, and then it takes the systemd path, stand-ins only.
+const TMUX_SYSTEMD_RUN = process.env.HUGINN_APPD_SYSTEMD_RUN || (TMUX_SOCKET ? '' : 'systemd-run');
+// Where the tmux-unit reads (learnTmuxServerUnit) find `<pid>/cgroup` and
+// `self/cgroup`. TEST-ONLY: production reads /proc, and no other read uses it.
+const CGROUP_PROC = process.env.HUGINN_APPD_CGROUP_PROC || '/proc';
 /**
  * An optional operator persona, appended to the system prompt of every chat and
  * round: HUGINN_APPD_PERSONA_FILE when set, else /etc/huginn/persona.md, else the
@@ -2506,10 +2517,128 @@ async function capturePanes(names, per = 16) {
 }
 
 /**
- * The systemd unit the tmux server runs in when this daemon starts it, so that a
- * session's lifetime and filesystem are not this daemon's.
+ * ⚠⚠ WHICH UNIT HOLDS THE TMUX SERVER: ONE ANSWER, USED EVERYWHERE (2026-11-29).
+ *
+ * The server runs in a systemd unit of its own when this daemon starts it, so
+ * that a session's lifetime and filesystem are not this daemon's. Every
+ * unit-aware path — tmuxUnitAnswer (systemd's half of every empty-host
+ * verdict), the SIGUSR1 socket recovery, the cgroup note, the log lines — used
+ * to ask about huginn-tmux.service by name, so a server in huginn-tmux-2.service
+ * (started by hand that night, or by ensureTmuxServer when the first name is
+ * held) was invisible to all of them: its swept socket would have read as an
+ * empty host.
+ *
+ * Now the answer is learned from the running server — its pid (`#{pid}`) →
+ * /proc/<pid>/cgroup → the unit, kept only when systemd says the server IS
+ * that unit's main process (lib/tmux-unit.js learned) — and remembered, in
+ * memory and in DATA_DIR/tmux-unit.json, because the moment it is needed is the
+ * moment tmux cannot be asked: the socket is gone, maybe across a restart of
+ * this daemon. huginn-tmux.service only while nothing better is known. A server
+ * outside any service (a `cc` over SSH: a login scope) has no unit, and the
+ * default is what gets asked, as it always was.
+ *
+ * Every name kept here passed validUnit first — the cgroup's and the file's —
+ * so none reaches an argv as a path or an option.
  */
-const TMUX_UNIT = 'huginn-tmux';
+const TMUX_UNIT_FILE = path.join(DATA_DIR, 'tmux-unit.json');
+const tmuxServer = {
+  unit: undefined,   // the unit known to hold the server, or null; undefined until the file is read
+  pid: null,         // the server pid the last complete look was at
+  inDaemon: null,    // that server shares this daemon's cgroup; null = not known
+  error: null,       // why the last start was refused (ensureTmuxServer); null once a server answers
+};
+let tmuxUnitRejectSaid = false;
+
+/** The unit known to hold the server, or null. Read from the file once, on first use. */
+function knownTmuxUnit() {
+  if (tmuxServer.unit === undefined) {
+    let text = null;
+    try { text = fs.readFileSync(TMUX_UNIT_FILE, 'utf8'); } catch { /* none yet */ }
+    tmuxServer.unit = tmuxUnitLib.rememberedUnit(text);
+    if (text !== null && !tmuxServer.unit && !/"unit"\s*:\s*null/.test(text)) {
+      log(`tmux: ignored ${TMUX_UNIT_FILE}: it names no plain unit`);
+    }
+  }
+  return tmuxServer.unit;
+}
+
+/** The unit to ask systemd about: the one known to hold the server, else huginn-tmux.service. */
+function tmuxServerUnit() {
+  const u = knownTmuxUnit();
+  return tmuxUnitLib.validUnit(u) ? u : tmuxUnitLib.DEFAULT_UNIT;
+}
+
+/** Keep [unit] (null: no unit holds the server) in memory and on disk. True when it changed. */
+function rememberTmuxUnit(unit, pid) {
+  const before = knownTmuxUnit();
+  const next = tmuxUnitLib.validUnit(unit) ? unit : null;
+  if (before === next) return false;
+  tmuxServer.unit = next;
+  try {
+    fs.writeFileSync(`${TMUX_UNIT_FILE}.tmp`,
+      JSON.stringify({ unit: next, pid: pid || null, at: new Date().toISOString() }), { mode: 0o600 });
+    fs.renameSync(`${TMUX_UNIT_FILE}.tmp`, TMUX_UNIT_FILE);
+  } catch (e) { log(`tmux: could not remember the server's unit (${e.message})`); }
+  return true;
+}
+
+/** Whether any systemd unit can hold this daemon's server (see tmuxUnitAnswer). */
+function unitsCanHoldServer() {
+  if (!TMUX_UNIT_SYSTEMCTL) return false;
+  return Boolean(process.env.HUGINN_APPD_SYSTEMCTL) || systemdBooted();
+}
+
+function readCgroupOf(who) {
+  try { return fs.readFileSync(path.join(CGROUP_PROC, String(who), 'cgroup'), 'utf8'); } catch { return null; }
+}
+
+/**
+ * Look at the running server and learn which unit holds it, and whether it
+ * shares this daemon's cgroup. Cheap when nothing changed — one
+ * `display-message`, because a server's unit is fixed for its lifetime and the
+ * rest is done once per server pid. Silent and harmless when no server
+ * answers: what is remembered stays for the moment it is needed. Run at
+ * startup, before every session start, and every RECONCILE_MS, so the
+ * remembered name follows a server somebody else replaced.
+ */
+async function learnTmuxServerUnit(why) {
+  const r = await run('tmux', ['display-message', '-p', '#{pid}']);
+  const pid = Number(String(r.stdout || '').trim());
+  if (r.err || !Number.isInteger(pid) || pid <= 0 || pid === tmuxServer.pid) return;
+  const ours = readCgroupOf('self');
+  const theirs = readCgroupOf(pid);
+  tmuxServer.inDaemon = ours && theirs ? cgroupLib.sameCgroup(ours, theirs) : null;
+  if (tmuxServer.inDaemon) noteTmuxServerCgroup(ours);
+  if (!unitsCanHoldServer()) {
+    if (tmuxServer.inDaemon !== null) tmuxServer.pid = pid;   // done with this server, unless /proc would not say
+    return;
+  }
+  const cg = tmuxUnitLib.unitFromCgroup(theirs);
+  if (cg.kind === 'rejected' && !tmuxUnitRejectSaid) {
+    tmuxUnitRejectSaid = true;
+    log(`tmux: the server's cgroup (pid ${pid}) names no unit this daemon will use (${cg.why}); asking about ${tmuxServerUnit()}`);
+  }
+  let mainPid = null;
+  // The one argv a cgroup's name reaches, and only after validUnit (unitFromCgroup's 'service').
+  if (cg.kind === 'service' && tmuxUnitLib.validUnit(cg.unit)) {
+    mainPid = tmuxSockLib.unitAnswer(await run(TMUX_UNIT_SYSTEMCTL, ['show', cg.unit, '-p', 'MainPID', '--value'])).pid;
+  }
+  const l = tmuxUnitLib.learned(cg, mainPid, pid);
+  if (l.keep) return;   // nothing learned: looked at again next time
+  tmuxServer.pid = pid;
+  if (rememberTmuxUnit(l.unit, pid)) {
+    log(`tmux: the server (pid ${pid}) ${l.unit ? `runs in ${l.unit}` : 'is in no service unit of its own'} — read off its cgroup (${why})`);
+  }
+}
+
+/** `/v1/status` `tmux`: where the server runs, and why the last start was refused. */
+function tmuxHealth() {
+  return {
+    unit: unitsCanHoldServer() ? knownTmuxUnit() : null,
+    inDaemon: tmuxServer.inDaemon,
+    error: tmuxServer.error,
+  };
+}
 
 /**
  * Make sure a tmux server exists, started OUTSIDE this daemon, before a session is
@@ -2538,8 +2667,17 @@ const TMUX_UNIT = 'huginn-tmux';
  * A running server is left where it is: moving one would strand its sessions.
  * One started by `cc` over SSH is already outside this daemon, so it is fine.
  *
- * Best effort by design: without systemd-run (a container without systemd, a
- * test), the server starts the old way. Degraded is better than no sessions.
+ * ⚠⚠ ON A SYSTEMD HOST, A UNIT OR NOTHING (2026-11-29). The name is the first
+ * FREE one of huginn-tmux, huginn-tmux-2 … huginn-tmux-9: after an OOM kill,
+ * processes stuck in D state kept huginn-tmux.service loaded with no main
+ * process for ~45 minutes, systemd-run refused the name ("already loaded or
+ * has a fragment file"), and the old fallback ran the server INSIDE this
+ * daemon — every session in its cgroup and its read-only namespace, the very
+ * thing the unit exists to prevent. Every name held, or systemd-run failing any
+ * other way, is now `{ ok: false, error }`: one log line, the create's 503, and
+ * `/v1/status` `tmux.error`. Only where no unit can hold a server at all — a
+ * host not booted with systemd (a plain container), a private test socket —
+ * does the server start the plain way, as it always did there.
  *
  * ⚠⚠ BUT NEVER A SECOND SERVER. Returns `{ ok: true }` when a server answers
  * (or was just started on a host OBSERVED to have none), and `{ ok: false,
@@ -2570,15 +2708,20 @@ function noTmuxServer(stderr) {
  * Zero without asking where no unit CAN hold the server: a private test socket
  * (its server is the suite's, and the real systemctl would answer for the live
  * unit), and a host that was not booted with systemd at all.
+ *
+ * The unit asked about is tmuxServerUnit()'s — the one the running server was
+ * last seen in, remembered across a lost socket and a restart — and comes back
+ * as `unit`, for the log lines and the recovery that follow.
  */
 async function tmuxUnitAnswer() {
-  if (!TMUX_UNIT_SYSTEMCTL) return { pid: 0, why: 'the socket is private, so no unit can hold its server' };
+  if (!TMUX_UNIT_SYSTEMCTL) return { pid: 0, unit: null, why: 'the socket is private, so no unit can hold its server' };
   if (!process.env.HUGINN_APPD_SYSTEMCTL && !systemdBooted()) {
-    return { pid: 0, why: 'this host was not booted with systemd, so no unit can hold a server' };
+    return { pid: 0, unit: null, why: 'this host was not booted with systemd, so no unit can hold a server' };
   }
-  const r = await run(TMUX_UNIT_SYSTEMCTL, ['show', `${TMUX_UNIT}.service`, '-p', 'MainPID', '--value']);
+  const unit = tmuxServerUnit();
+  const r = await run(TMUX_UNIT_SYSTEMCTL, ['show', unit, '-p', 'MainPID', '--value']);
   const a = tmuxSockLib.unitAnswer(r);
-  return { pid: a.pid, why: a.pid === null ? a.why : `${TMUX_UNIT}.service ${a.why}` };
+  return { pid: a.pid, unit, why: a.pid === null ? a.why : `${unit} ${a.why}` };
 }
 
 /**
@@ -2640,7 +2783,7 @@ function noteListing(verdict, { err = null, stderr = '', unit = null } = {}) {
   if (kind === 'empty') {
     log(`tmux: no server (${said}), and ${unit ? unit.why : 'no unit'} — the host has no sessions`);
   } else if (kind === 'unit-unknown') {
-    log(`tmux: no server answered (${said}), and systemd could not say whether ${TMUX_UNIT}.service holds one`
+    log(`tmux: no server answered (${said}), and systemd could not say whether ${(unit && unit.unit) || tmuxServerUnit()} holds one`
       + ` (${unit ? unit.why : 'not asked'}) — the session list is UNKNOWN, not empty; nothing is dropped or archived on it`);
   } else if (kind === 'failed') {
     const how = err && (err.killed || err.signal) ? `timed out (${err.signal || 'killed'})` : said;
@@ -2718,17 +2861,30 @@ function lostSessions() { return sessreg.lostRows(loadRegistry()); }
  * a listing loop does not signal the server every few milliseconds.
  */
 let tmuxSocketAskedAt = 0;
+let tmuxSelfSignalSaid = false;
 async function recreateTmuxSocket(stderr, why, unit = null) {
   // `unit`: systemd's answer when the caller has just asked (tmuxFailureVerdict).
-  const { pid } = unit || await tmuxUnitAnswer();
+  const ans = unit || await tmuxUnitAnswer();
+  const { pid } = ans;
+  const name = ans.unit || tmuxServerUnit();
   if (!tmuxSockLib.socketLost(stderr, pid)) return false;
+  // ⚠ Never this daemon, never PID 1. SIGUSR1 to a Node process opens its
+  // inspector; a unit whose main process is not a tmux server (a hand-written
+  // tmux-unit.json naming huginn-appd.service) must not get that far.
+  if (pid === process.pid || pid <= 1) {
+    if (!tmuxSelfSignalSaid) {
+      tmuxSelfSignalSaid = true;
+      log(`tmux: ${name}'s main process is pid ${pid}, which is not a tmux server — not signalling it`);
+    }
+    return false;
+  }
   if (Date.now() - tmuxSocketAskedAt < 5_000) return true;
   tmuxSocketAskedAt = Date.now();
   try { process.kill(pid, 'SIGUSR1'); } catch (e) {
-    log(`tmux: socket gone and ${TMUX_UNIT}.service pid ${pid} would not take SIGUSR1 (${e.code || e.message})`);
+    log(`tmux: socket gone and ${name} pid ${pid} would not take SIGUSR1 (${e.code || e.message})`);
     return false;
   }
-  log(`tmux: the socket is gone but ${TMUX_UNIT}.service (pid ${pid}) is alive with its sessions — asked it to recreate the socket (SIGUSR1); ${why}`);
+  log(`tmux: the socket is gone but ${name} (pid ${pid}) is alive with its sessions — asked it to recreate the socket (SIGUSR1); ${why}`);
   for (let i = 0; i < 30; i++) {
     await new Promise((r) => setTimeout(r, 100));
     const probe = await run('tmux', ['ls']);
@@ -2742,6 +2898,7 @@ async function recreateTmuxSocket(stderr, why, unit = null) {
   return true;
 }
 
+let tmuxNoSystemdSaid = false;
 async function ensureTmuxServer() {
   const probe = await run('tmux', ['ls']);
   // Only "there is no server" means there is nothing there, and tmux says it two
@@ -2751,7 +2908,8 @@ async function ensureTmuxServer() {
   // failure is a failure to OBSERVE, and starting a second server on a bad read
   // is worse than doing nothing.
   if (!probe.err || !noTmuxServer(probe.stderr)) {
-    await noteTmuxServerCgroup();
+    tmuxServer.error = null;
+    await learnTmuxServerUnit('a session start');
     return { ok: true };
   }
 
@@ -2763,48 +2921,90 @@ async function ensureTmuxServer() {
   // And when systemd cannot say whether the unit has a server at all
   // (2026-11-06), nothing here may start one either.
   const { verdict, unit } = await tmuxFailureVerdict(probe.stderr, 'ensureTmuxServer');
+  const held = (unit && unit.unit) || tmuxServerUnit();
   if (verdict === 'lost') {
     const again = await run('tmux', ['ls']);
     if (!again.err || !noTmuxServer(again.stderr)) return { ok: true };
     return {
       ok: false,
-      error: `tmux: the running ${TMUX_UNIT}.service server's socket is gone and has not come back yet — `
+      error: `tmux: the running ${held} server's socket is gone and has not come back yet — `
         + 'not starting a second server; try again in a moment',
     };
   }
   if (verdict !== 'empty') {
-    log(`tmux: no server answered, and systemd could not say whether ${TMUX_UNIT}.service holds one`
+    log(`tmux: no server answered, and systemd could not say whether ${held} holds one`
       + ` (${unit ? unit.why : 'not asked'}) — not starting a second server`);
     return {
       ok: false,
-      error: `tmux is not answering, and systemd could not say whether ${TMUX_UNIT}.service is running a server — `
+      error: `tmux is not answering, and systemd could not say whether ${held} is running a server — `
         + 'not starting a second one',
     };
   }
+  // Observed: no server, so nothing for one to be inside.
+  tmuxServer.pid = null;
+  tmuxServer.inDaemon = null;
 
+  // Where no unit can hold a server, the plain start, as it always was there.
   // An isolated test socket wants a plain private server, NOT the shared unit:
   // its name is global, so a per-pid test server in it would collide with the
-  // live daemon's.
-  if (TMUX_SOCKET) { await run('tmux', ['start-server']); return { ok: true }; }
-
-  const r = await run('systemd-run', [
-    `--unit=${TMUX_UNIT}`, '--collect', '--quiet', '--service-type=forking',
-    // ⚠⚠ OOMPolicy=continue + a MemoryMax under the host's RAM. The default
-    // (stop) turned ONE kernel OOM kill into the end of every session on
-    // 2026-11-29 (lib/hostguard; HUGINN_TMUX_MEMORY_MAX sets the cap).
-    ...hostGuard.tmuxUnitProperties(),
-    `--setenv=HOME=${process.env.HOME || '/root'}`,
-    `--setenv=PATH=${process.env.PATH || '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'}`,
-    // Sessions inherit this. LANG=C (a stock container) would run them without UTF-8.
-    `--setenv=LANG=${/utf-?8/i.test(process.env.LANG || '') ? process.env.LANG : 'C.UTF-8'}`,
-    'tmux', 'start-server', ';', 'set-option', '-g', 'exit-empty', 'off',
-  ]);
-  if (r.err) {
-    log(`tmux: could not start the server as ${TMUX_UNIT}.service (${(r.stderr || r.err.message || '').trim().slice(0, 120)}); it will run inside this daemon`);
+  // live daemon's (a suite that hands in a systemd-run stand-in takes the
+  // systemd path below instead, against its stand-ins).
+  if (!TMUX_SYSTEMD_RUN) { tmuxServer.error = null; await run('tmux', ['start-server']); return { ok: true }; }
+  // A host not booted with systemd (a plain container) has no unit to offer:
+  // the server starts with the session, inside this daemon, and says so once.
+  if (!process.env.HUGINN_APPD_SYSTEMD_RUN && !systemdBooted()) {
+    tmuxServer.error = null;
+    if (!tmuxNoSystemdSaid) {
+      tmuxNoSystemdSaid = true;
+      log('tmux: this host was not booted with systemd, so the server runs inside this daemon — no unit can hold it');
+    }
     return { ok: true };
   }
-  log(`tmux: server started as ${TMUX_UNIT}.service, independent of this daemon`);
-  return { ok: true };
+  return startTmuxUnit();
+}
+
+/**
+ * Start the server as the first free huginn-tmux unit (lib/tmux-unit.js
+ * pickUnit), or refuse. Never a fallback into this daemon on a systemd host:
+ * every refusal is one log line, `{ ok: false, error }` (the create's 503) and
+ * `/v1/status` `tmux.error`, until a server answers.
+ */
+async function startTmuxUnit() {
+  const refuse = (error) => { tmuxServer.error = error; log(error); return { ok: false, error }; };
+  if (!TMUX_UNIT_SYSTEMCTL) return refuse(tmuxUnitLib.refusal({ reason: 'unknown' }, 'no systemctl to ask'));
+  const names = tmuxUnitLib.candidates();
+  const asked = await run(TMUX_UNIT_SYSTEMCTL,
+    ['show', ...names, '-p', 'Id', '-p', 'LoadState', '-p', 'ActiveState', '-p', 'MainPID']);
+  const pick = asked.err
+    ? { ok: false, reason: 'unknown' }
+    : tmuxUnitLib.pickUnit(tmuxUnitLib.parseShow(asked.stdout), names);
+  if (!pick.ok) return refuse(tmuxUnitLib.refusal(pick, asked.err ? tmuxSockLib.unitAnswer(asked).why : 'no answer for every name'));
+  for (const unit of pick.units) {
+    const r = await run(TMUX_SYSTEMD_RUN, [
+      `--unit=${tmuxUnitLib.runName(unit)}`, '--collect', '--quiet', '--service-type=forking',
+      // ⚠⚠ OOMPolicy=continue + a MemoryMax under the host's RAM. The default
+      // (stop) turned ONE kernel OOM kill into the end of every session on
+      // 2026-11-29 (lib/hostguard; HUGINN_TMUX_MEMORY_MAX sets the cap).
+      ...hostGuard.tmuxUnitProperties(),
+      `--setenv=HOME=${process.env.HOME || '/root'}`,
+      `--setenv=PATH=${process.env.PATH || '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'}`,
+      // Sessions inherit this. LANG=C (a stock container) would run them without UTF-8.
+      `--setenv=LANG=${/utf-?8/i.test(process.env.LANG || '') ? process.env.LANG : 'C.UTF-8'}`,
+      // `-L` only under a test socket, whose stand-in systemd-run starts it.
+      'tmux', ...(TMUX_SOCKET ? ['-L', TMUX_SOCKET] : []), 'start-server', ';', 'set-option', '-g', 'exit-empty', 'off',
+    ]);
+    if (!r.err) {
+      tmuxServer.error = null;
+      tmuxServer.inDaemon = false;
+      rememberTmuxUnit(unit, null);
+      log(`tmux: server started as ${unit}, independent of this daemon`);
+      return { ok: true };
+    }
+    // Taken between the look and the start: the next free name, nothing else.
+    if (!tmuxUnitLib.runHeld(r.stderr)) return refuse(tmuxUnitLib.runFailure(unit, r.stderr || r.err.message));
+    log(`tmux: ${unit} was taken as it was started (${tmuxSockLib.firstLine(r.stderr)}) — trying the next name`);
+  }
+  return refuse(tmuxUnitLib.refusal({ reason: 'held' }));
 }
 
 /**
@@ -2816,20 +3016,15 @@ async function ensureTmuxServer() {
  * to be told where they come from and what reads cleanly instead. Once per
  * process, and silent when the answer is "they are in different cgroups" or
  * "I could not tell": a diagnostic that fires on a guess is worse than none.
+ *
+ * Called by learnTmuxServerUnit, which has just read both cgroups (`ours` is
+ * this daemon's) and found them the same.
  */
 let cgroupNoted = false;
-async function noteTmuxServerCgroup() {
+function noteTmuxServerCgroup(ours) {
   if (cgroupNoted) return;
   cgroupNoted = true;
-  const pid = await run('tmux', ['display-message', '-p', '#{pid}']);
-  const theirs = Number(String(pid.stdout || '').trim());
-  if (pid.err || !Number.isInteger(theirs) || theirs <= 0) return;
-  let ours = null;
-  let them = null;
-  try { ours = fs.readFileSync('/proc/self/cgroup', 'utf8'); } catch { return; }
-  try { them = fs.readFileSync(`/proc/${theirs}/cgroup`, 'utf8'); } catch { return; }
-  if (!cgroupLib.sameCgroup(ours, them)) return;
-  log(cgroupLib.foreignJournalLogLine(cgroupLib.unitOf(ours), TMUX_UNIT));
+  log(cgroupLib.foreignJournalLogLine(cgroupLib.unitOf(ours), tmuxServerUnit()));
 }
 
 /**
@@ -5602,7 +5797,7 @@ async function restoreSessionsAfterReboot() {
   const { verdict, unit } = await tmuxFailureVerdict(probe.stderr, 'session restore');
   if (verdict !== 'empty') {
     if (verdict === 'unknown' && tmuxSockLib.noServer(probe.stderr)) {
-      log(`session restore: tmux has no server, but systemd could not say whether ${TMUX_UNIT}.service holds one`
+      log(`session restore: tmux has no server, but systemd could not say whether ${(unit && unit.unit) || tmuxServerUnit()} holds one`
         + ` (${unit ? unit.why : 'not asked'}) — restoring nothing; restart huginn-appd once it answers`);
     }
     return;
@@ -11354,6 +11549,11 @@ async function statusPayload() {
     // headroom.json and the sentinel directory only — no network, so the status
     // poll stays as cheap as it was.
     headroom: headroomStatus(),
+    // Where the tmux server runs: `unit` (the systemd unit holding it, or null
+    // for none known), `inDaemon` (it shares this daemon's cgroup, so sessions
+    // get the daemon's sandbox; null = not known) and `error` (why the last
+    // server start was refused, null once one answers). In memory: no calls.
+    tmux: tmuxHealth(),
   };
 }
 
@@ -20882,6 +21082,11 @@ resolveBind().then(async (bind) => {
   // Before listen, like the sweep above, so the session list is whole by the time a
   // client can ask for it.
   await restoreSessionsAfterReboot().catch((e) => log(`session restore failed: ${e.message}`));
+  // Which unit holds the tmux server, read off the server itself while its
+  // socket answers, so a socket lost later is recovered in the right unit — and
+  // looked at again every RECONCILE_MS, in case somebody replaced the server.
+  await learnTmuxServerUnit('startup').catch((e) => log(`tmux: could not read the server's unit: ${e.message}`));
+  setInterval(() => { learnTmuxServerUnit('a periodic look').catch(() => { }); }, RECONCILE_MS).unref();
   // ⚠ AFTER THE RESTORE, NEVER BEFORE IT. A session this daemon is about to
   // bring back is not live yet, and the sweep's whole safety argument is that it
   // only takes what tmux says is gone. Daily after that — the leak is measured in

@@ -24,7 +24,8 @@
  *     be read on their own with `journalctl -u huginn-appd -t huginn-appd`. A
  *     child's genuine errors are still in the unit's journal, under its own
  *     identifier, which is where they belong — nothing is filtered away.
- *   * `ensureTmuxServer` starts a NEW server as `huginn-tmux.service` for exactly
+ *   * `ensureTmuxServer` starts a NEW server as `huginn-tmux.service` (or the
+ *     next free `huginn-tmux-<n>`, lib/tmux-unit.js) for exactly
  *     this family of reasons (a restart's SIGTERM, the daemon's sandbox leaking
  *     into sessions). It deliberately leaves a RUNNING server where it is,
  *     because moving one strands its children — so a server inherited before that
@@ -89,15 +90,16 @@ function sameCgroup(oursText, theirsText) {
 
 /**
  * The one line an operator needs when the unit's journal is full of other
- * people's programs.
+ * people's programs. `tmuxUnit` is a unit name, with or without `.service`.
  */
 function foreignJournalLogLine(unit, tmuxUnit) {
+  const tmuxService = String(tmuxUnit).replace(/\.service$/, '');
   return `tmux: the server shares this daemon's cgroup (${unit || 'this unit'}), so everything `
     + `running in a session — Claude Code, and anything it starts — files its syslog under `
     + `\`journalctl -u huginn-appd\`, and sessions started from the apps share the daemon's `
     + `read-only view of /usr, /etc and /opt. Read this daemon's own lines with `
     + `\`journalctl -u huginn-appd -t huginn-appd\`; the durable fix is to let the tmux server `
-    + `restart as ${tmuxUnit}.service once no sessions are left.`;
+    + `restart as ${tmuxService}.service once no sessions are left.`;
 }
 
 module.exports = { cgroupPath, unitOf, sameCgroup, foreignJournalLogLine };

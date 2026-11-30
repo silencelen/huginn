@@ -14,7 +14,9 @@
  *
  * The tell is the unit: `systemctl show huginn-tmux.service -p MainPID --value`
  * is non-zero while the server lives. tmux(1) recreates its socket on SIGUSR1,
- * so the remedy is one signal to that pid, never a new server.
+ * so the remedy is one signal to that pid, never a new server. (Which unit is
+ * asked is the daemon's tmuxServerUnit(): the one the server was last seen in,
+ * huginn-tmux.service only by default — lib/tmux-unit.js, 2026-11-29.)
  *
  * ⚠⚠ 2026-11-06: AND SYSTEMD MAY NOT ANSWER EITHER. On a host under a backup's
  * load, with swap nearly full, one listing failed the no-server way while the
