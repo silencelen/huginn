@@ -2072,6 +2072,13 @@ function registryAdd(name, fields) {
   const s = loadRegistry();
   const now = Math.floor(Date.now() / 1000);
   if (!s[name]) s[name] = { name, createdAt: now, claudeSessionId: null, cwd: null };
+  // Every caller has just launched this session in the CURRENT server, so a
+  // row lost with its old server is not lost any more — and the server it
+  // names is not this session's (the next reconcile stamps the current one).
+  if (sessreg.isLost(s[name])) {
+    for (const k of ['lostAt', 'lostServer', 'serverPid', 'serverStart']) delete s[name][k];
+    log(`session registry: ${name} runs again — no longer marked lost`);
+  }
   Object.assign(s[name], fields || {}, { updatedAt: now });
   saveRegistry(s);
 }
@@ -2638,6 +2645,40 @@ function noteListing(verdict, { err = null, stderr = '', unit = null } = {}) {
 async function probeSessionGone(name) {
   return tmuxSockLib.probeVerdict(await run('tmux', ['has-session', '-t', `=${name}`]));
 }
+
+/**
+ * [probeSessionGone], believed only from the server the session lived in: the
+ * probe both reconciles (registry and projects) write on.
+ *
+ * ⚠⚠ 2026-11-29. The tmux server was OOM-killed with every session in it, and
+ * the next server that answered was a new one. Asked about each recorded name,
+ * that server said "can't find session" — true, and no evidence of anything:
+ * the sessions had never been in it. The registry pruned every row and two
+ * projects were archived for a lead that was "gone".
+ *
+ * So the server that answers names itself in the same call — `display-message`
+ * prints its `#{pid}` and `#{start_time}`, then `has-session` asks (in that
+ * order: a sequence stops at a failed command) — and the answer is read
+ * against the server the registry row was last seen in (sessreg endedVerdict):
+ * the same server's "no such session" is an end, as before; another server's
+ * answer, whatever it is, is `{ gone: null, lost: true, why: 'it was in the
+ * tmux server that stopped at <local time> — kept for restore' }`, which every
+ * caller holds on. A row already marked lost gets that hold without a tmux
+ * call. A row with no server recorded (an older daemon's) keeps today's rule.
+ */
+async function probeSessionEnded(name) {
+  const row = loadRegistry()[name] || null;
+  if (sessreg.isLost(row)) return sessreg.endedVerdict(null, null, row);
+  const r = await run('tmux', ['display-message', '-p', '#{pid}\t#{start_time}', ';', 'has-session', '-t', `=${name}`]);
+  return sessreg.endedVerdict(tmuxSockLib.probeVerdict(r), sessreg.parseServer(r.stdout), row);
+}
+
+/**
+ * The registry rows lost with their tmux server, `{ name, claudeSessionId, cwd,
+ * lostAt, lostServer }` — what a restore after the loss has to bring back. No
+ * route reads it yet; restore-after-loss builds on it.
+ */
+function lostSessions() { return sessreg.lostRows(loadRegistry()); }
 
 /**
  * ⚠ THE SWEPT SOCKET (2026-10-27). `systemd-tmpfiles --remove` (Debian's
@@ -5389,6 +5430,18 @@ const ABSENT_CONFIRM_MS = Math.max(200, Math.min(600_000,
  * projects reconcile follows (lib/absence.js), for the store a reboot restores
  * from. A row dropped on a bad look would come back on the next good one, but
  * without its restore stamp, and a reboot in between would not bring it back.
+ *
+ * ⚠⚠ AND "GONE" ONLY FROM THE SERVER IT LIVED IN (2026-11-29). The tmux server
+ * was OOM-killed with every session in it; the next server that answered was a
+ * new one, which had none of them, so every name was missing for the window
+ * AND "can't find session" — and every row was pruned. Each live row now
+ * carries the server it was seen in (pid + start time, from this listing), and
+ * the probe is probeSessionEnded: the same server's "no such session" still
+ * prunes; another server's answer marks the row lost with its server
+ * (`lostAt`, `lostServer`) and keeps it for a restore. A lost row in the
+ * listing again loses its marks; one that has not come back within
+ * sessreg.LOST_KEEP_S is pruned with a line of its own. A row with no server
+ * recorded (an older daemon's) keeps the rule above.
  */
 const registryAbsence = absenceLib.absenceLedger(ABSENT_CONFIRM_MS);
 let registryReconcileBusy = false;
@@ -5401,8 +5454,11 @@ async function reconcileSessionRegistry() {
 }
 
 async function reconcileSessionRegistryPass() {
+  // `#{pid}` and `#{start_time}` are SERVER formats: every row of this one
+  // listing names the server that gave it, so a live row's server identity and
+  // the listing it came in are one look at one server.
   const { err, stdout } = await run('tmux',
-    ['list-sessions', '-F', '#{session_name}\t#{session_created}']);
+    ['list-sessions', '-F', '#{session_name}\t#{session_created}\t#{pid}\t#{start_time}']);
   if (err) return;
   const now = Math.floor(Date.now() / 1000);
   const nowMs = Date.now();
@@ -5410,7 +5466,7 @@ async function reconcileSessionRegistryPass() {
   const liveNames = new Set();
   for (const line of stdout.trim().split('\n')) {
     if (!line) continue;
-    const [name, created] = line.split('\t');
+    const [name, created, serverPid, serverStart] = line.split('\t');
     if (!name) continue;
     liveNames.add(name);
     rememberBorn(name, created);
@@ -5420,13 +5476,18 @@ async function reconcileSessionRegistryPass() {
       createdAt: Number(created) || now,
       claudeSessionId: st.sessionId || null,
       cwd: st.cwd || null,
+      serverPid,
+      serverStart,
     });
   }
-  // Which recorded sessions are confirmed gone. Decided BEFORE the registry is
-  // read for the write below, because the probes await: a row added or removed
-  // while they ran must come through untouched.
+  // Which recorded sessions are confirmed gone, and which were lost with the
+  // server they lived in. Decided BEFORE the registry is read for the write
+  // below, because the probes await: a row added or removed while they ran
+  // must come through untouched.
   const gone = new Set();
-  const recorded = Object.keys(loadRegistry());
+  const lost = new Map();   // name -> the server it was last seen in
+  const recordedRows = loadRegistry();
+  const recorded = Object.keys(recordedRows);
   for (const name of recorded) {
     // A session mid-restart (its Claude quit, the next not yet up) is live
     // however a listing read it: its row is what the relaunch stamps.
@@ -5435,10 +5496,15 @@ async function reconcileSessionRegistryPass() {
       if (was && was.said) log(`session registry: ${name} is back in the session list — kept`);
       continue;
     }
+    // Lost with its server already: kept for a restore. Never probed again —
+    // no server that answers now is the one it lived in — and dropped only once
+    // it has waited out sessreg.LOST_KEEP_S (below).
+    if (sessreg.isLost(recordedRows[name])) { registryAbsence.forget(name); continue; }
     const step = registryAbsence.missing(name, nowMs);
     if (step !== 'due') continue;
-    const p = await probeSessionGone(name);
+    const p = await probeSessionEnded(name);
     if (p.gone === true) { gone.add(name); registryAbsence.forget(name); continue; }
+    if (p.lost) { lost.set(name, p.lostServer); registryAbsence.forget(name); continue; }
     const row = registryAbsence.row(name);
     const said = p.gone === false ? 'tmux still has it' : `tmux would not confirm it is gone (${p.why})`;
     if (row && row.said !== said) {
@@ -5447,7 +5513,13 @@ async function reconcileSessionRegistryPass() {
     }
   }
   registryAbsence.retain(new Set(recorded));
-  const merged = sessreg.mergeLive(loadRegistry(), live, now);
+  const current = loadRegistry();
+  // A lost name in the listing again (restored, or made again): mergeLive does
+  // not carry the marks, so this pass is where they go.
+  for (const name of liveNames) {
+    if (sessreg.isLost(current[name])) log(`session registry: ${name} is in the session list again — no longer marked lost`);
+  }
+  let merged = sessreg.mergeLive(current, live, now);
   // A session nobody recorded a runtime generation for — one `cc` made, or one
   // that was running when this daemon first learned generations — gets the one
   // its birth time puts it under (lib/runtime assignGen), or stays unrecorded
@@ -5457,10 +5529,29 @@ async function reconcileSessionRegistryPass() {
     const g = runtimeLib.assignGen({ createdAt: e.createdAt, current: currentRuntime() });
     if (g) { e.runtimeGen = g.gen; e.runtimeClaude = g.claude; }
   }
-  const keep = new Set(Object.keys(merged).filter((name) => !gone.has(name)));
+  // Lost with its server: kept, and marked, for a restore. Said once: the mark
+  // is the record that it was said. Not a row a launch rewrote while the probes
+  // ran (registryAdd moved its updatedAt): that session runs in this server now.
+  for (const [name, server] of lost) {
+    if (liveNames.has(name) || !merged[name] || sessreg.isLost(merged[name])) continue;
+    if (merged[name].updatedAt !== recordedRows[name].updatedAt) continue;
+    merged = sessreg.markLost(merged, name, server, now);
+    log(`session registry: ${name} was in the tmux server that stopped`
+      + `${server ? ` (pid ${server.pid}, started ${sessreg.localTime(server.start)})` : ''} — kept for restore`);
+  }
+  // A lost row that has not come back in a week goes — on its own line, never
+  // counted as a session that ended.
+  const expired = new Set(Object.keys(merged)
+    .filter((name) => !liveNames.has(name) && sessreg.lostExpired(merged[name], now)));
+  const keep = new Set(Object.keys(merged).filter((name) => !gone.has(name) && !expired.has(name)));
   const { next, removed } = sessreg.pruneDead(merged, keep);
   saveRegistry(next);
-  if (removed.length) log(`session registry: dropped ${removed.length} ended session(s): ${removed.join(', ')}`);
+  const ended = removed.filter((name) => !expired.has(name));
+  if (ended.length) log(`session registry: dropped ${ended.length} ended session(s): ${ended.join(', ')}`);
+  for (const name of removed.filter((n) => expired.has(n))) {
+    log(`session registry: ${name} was lost with its tmux server on ${sessreg.localTime(merged[name].lostAt)}`
+      + ` and never came back (kept ${Math.round(sessreg.LOST_KEEP_S / 86_400)} days) — dropped`);
+  }
 }
 
 /**
@@ -10551,6 +10642,13 @@ function detectRosterChange(project) {
  * before the write, says it is gone (projectsLib.confirmPlan). A probe that
  * cannot reach tmux holds the change. Re-binds stay immediate: they rewrite an
  * id and remove nothing.
+ *
+ * ⚠⚠ 2026-11-29: AND ONLY ON THE WORD OF THE SERVER THE SESSION LIVED IN. The
+ * tmux server died with every session, a new one answered "can't find
+ * session" for each, and two projects were archived — `archived` is terminal,
+ * the records were rebuilt by hand. The probe is probeSessionEnded: for a
+ * session lost with its server it answers `gone: null` ("kept for restore"),
+ * which confirmPlan holds like any probe that cannot confirm an end.
  */
 const projectAbsence = absenceLib.absenceLedger(ABSENT_CONFIRM_MS);
 let projectsReconcileBusy = false;
@@ -10578,7 +10676,7 @@ async function reconcileProjectsPass() {
     project = detectManifest(project);
     const plan = projectsLib.reconcilePlan(project, live);
     const ok = await projectsLib.confirmPlan(project, plan, {
-      ledger: projectAbsence, now: nowMs, windowMs: ABSENT_CONFIRM_MS, probe: probeSessionGone,
+      ledger: projectAbsence, now: nowMs, windowMs: ABSENT_CONFIRM_MS, probe: probeSessionEnded,
     });
     for (const key of ok.touched) touched.add(key);
     for (const note of ok.notes) log(`project ${project.slug}: ${note}`);
