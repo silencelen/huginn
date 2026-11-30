@@ -11951,7 +11951,7 @@ function readNativeRegistry(now = Date.now(), { force = false } = {}) {
  */
 function nativeRegistryEntry(claudeSessionId) {
   if (!claudeSessionId) return null;
-  const hit = readNativeRegistry().find((r) => r.sessionId === claudeSessionId);
+  const hit = projectsLib.pickNativeRows(readNativeRegistry()).get(claudeSessionId);
   if (hit) return hit;
   // ⚠ A MISS RE-READS, AND THAT IS NOT BELT-AND-BRACES. The memo is there so a
   // twelve-member dashboard costs one directory scan, and a two-second-old row
@@ -11962,8 +11962,8 @@ function nativeRegistryEntry(claudeSessionId) {
   // after a stall is seen. A stale "no row" there makes appd type its
   // continuation while the CLI is about to send its own, and the task runs
   // twice. Caught by routes-resume.test.js the day the memo was added.
-  return readNativeRegistry(Date.now(), { force: true })
-    .find((r) => r.sessionId === claudeSessionId) || null;
+  return projectsLib.pickNativeRows(readNativeRegistry(Date.now(), { force: true }))
+    .get(claudeSessionId) || null;
 }
 
 /**
