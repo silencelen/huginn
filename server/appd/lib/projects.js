@@ -85,6 +85,15 @@ const STATUSES = ['drafting', 'proposed', 'active', 'paused', 'archived'];
  * here by [reconcilePlan] with an `endedReason`, rather than to a sixth status:
  * "the lead is gone" and "the owner filed it" produce the same row for every
  * reader, and a status nobody can leave is better described once than twice.
+ *
+ * ⚠ TERMINAL FOR THIS TABLE, NOT FOR THE RECORD (2026-11-29). POST
+ * /v1/projects/:id/reopen brings an archived project back, and it is NOT a move
+ * in this table on purpose: a status change is one field, and a reopen is a
+ * roster rebuilt from `formerMembers` [reopenPlan] plus the lead and every
+ * member brought back on its own conversation. A PATCH that could flip
+ * `archived` to `active` would make exactly the record the 11-29 hand edit had
+ * to repair — "active", with no members and nothing running. So the table stays
+ * as it is, and reopen is its own checked path with its own refusals.
  */
 const TRANSITIONS = {
   drafting: ['proposed', 'archived'],
@@ -1342,6 +1351,125 @@ function memberRow(m) {
   };
 }
 
+// ------------------------------------------------------ the former members
+//
+// ⚠⚠ 2026-11-29. Two projects (12 and 4 members) were archived by mistake after
+// a crash, and the reconcile had already filtered every member out of the
+// record: the only copy of each member's conversation id left was a per-session
+// state file, which a reboot wipes. Recovery was a hand edit. So every path that
+// takes a member off the roster now keeps its whole row here, with when and why,
+// and a reopen rebuilds the roster from these rows [reopenPlan].
+
+/** How many dropped member rows one project keeps: the newest, oldest out first. */
+const MAX_FORMER_MEMBERS = 50;
+
+/**
+ * Why a row left the roster (`formerMembers[].reason`):
+ *
+ *   gone           the reconcile dropped it: its session was confirmed gone and
+ *                  nobody had asked it to end (a crash looks like this)
+ *   ended          it had been asked to wrap up (`endedAt`) — by the owner or by
+ *                  an approved roster change — before its row went
+ *   removed        the owner's record-only remove; the session ran on outside
+ *   replaced       a new member took its role
+ *   project-ended  the owner ended the whole project (DELETE ?end=graceful|now)
+ */
+const FORMER_REASONS = ['gone', 'ended', 'removed', 'replaced', 'project-ended'];
+
+/** A member that LEFT on purpose: a reopen restores the project as it was, without it. */
+const LEFT_ON_PURPOSE = new Set(['ended', 'removed']);
+
+/** A row a roster can be rebuilt from: a member role (never the lead's) and a tmux name. */
+function isMemberRow(r) {
+  return !!r && typeof r === 'object' && !Array.isArray(r)
+    && typeof r.role === 'string' && r.role !== '' && r.role !== LEAD_ROLE
+    && typeof r.name === 'string' && r.name !== '';
+}
+
+/** The record's formerMembers, oldest first, junk left out. A record from before the field has none. */
+function formerMembers(project) {
+  const rows = project && Array.isArray(project.formerMembers) ? project.formerMembers : [];
+  return rows.filter(isMemberRow);
+}
+
+/**
+ * Take the members [which] picks off [project]'s roster, keeping each one's
+ * whole row in `formerMembers` with `droppedAt` ([now], unix seconds) and
+ * `reason` (FORMER_REASONS). Mutates [project] — call it inside updateProject,
+ * on the record as it is now — and returns the rows it removed.
+ *
+ * A member that had been asked to wrap up is recorded as `ended` when its
+ * session goes or its project ends: it was leaving, whatever took the row.
+ */
+function dropMembers(project, which, reason, now) {
+  const removed = [];
+  const stay = [];
+  for (const m of project.members || []) {
+    if (m && typeof m === 'object' && which(m)) removed.push(m);
+    else stay.push(m);
+  }
+  if (!removed.length) return removed;
+  const kept = formerMembers(project);
+  for (const m of removed) {
+    const why = m.endedAt && (reason === 'gone' || reason === 'project-ended') ? 'ended' : reason;
+    const row = { ...memberRow(m), droppedAt: now, reason: why };
+    if (isMemberRow(row)) kept.push(row);
+  }
+  project.members = stay;
+  project.formerMembers = kept.slice(-MAX_FORMER_MEMBERS);
+  return removed;
+}
+
+/**
+ * The roster a reopen rebuilds: `{ members, missing, left, overflow }`.
+ *
+ * Every role the project had — its manifest's, its former members', and any
+ * member still on the record — gets the NEWEST row recorded for it: a member
+ * still on the record beats every former row, and a later former row beats an
+ * earlier one. Rows come back as member rows (memberRow: no droppedAt, no
+ * reason), with their ORIGINAL `sessionId`, which is what the restore resumes.
+ *
+ *   missing   roles with nothing recorded anywhere — named, never invented
+ *             (every member role of a record written before formerMembers)
+ *   left      roles whose newest row says the member LEFT on purpose (ended,
+ *             removed): the project as it was did not have them, so they are
+ *             neither rebuilt nor missing
+ *   overflow  rebuildable roles past the member limit, the longest gone first
+ *
+ * The lead is not here: it is never taken off a record, and comes back as
+ * `project.lead`.
+ */
+function reopenPlan(project) {
+  const former = formerMembers(project);
+  const current = ((project && project.members) || []).filter(isMemberRow);
+  const newest = new Map();
+  former.forEach((r, i) => newest.set(r.role, { row: r, rank: i, left: LEFT_ON_PURPOSE.has(r.reason) }));
+  for (const m of current) newest.set(m.role, { row: m, rank: Number.MAX_SAFE_INTEGER, left: !!m.endedAt });
+
+  const roles = [];
+  const add = (role) => { if (typeof role === 'string' && role && role !== LEAD_ROLE && !roles.includes(role)) roles.push(role); };
+  for (const s of (project && project.manifest && project.manifest.sessions) || []) add(s && s.role);
+  for (const r of former) add(r.role);
+  for (const m of current) add(m.role);
+
+  const want = [];
+  const missing = [];
+  const left = [];
+  for (const role of roles) {
+    const hit = newest.get(role);
+    if (!hit) missing.push(role);
+    else if (hit.left) left.push(role);
+    else want.push({ role, ...hit });
+  }
+  const keep = new Set([...want].sort((a, b) => b.rank - a.rank).slice(0, MAX_MEMBERS).map((w) => w.role));
+  return {
+    members: want.filter((w) => keep.has(w.role)).map((w) => ({ ...memberRow(w.row), endedAt: null })),
+    missing,
+    left,
+    overflow: want.filter((w) => !keep.has(w.role)).map((w) => w.role),
+  };
+}
+
 /**
  * The stored project as it is allowed to leave this daemon.
  *
@@ -1436,4 +1564,5 @@ module.exports = {
   memberList, pickNativeRows, membershipIndex, sessionProjectTag, joinMembers, reconcilePlan, confirmPlan, absenceKey,
   aggregateDashboard, rollupMembers, rollupMembersAsync, rollupMembersConcurrent, dashboardMemberRow,
   memberRow, projectRow, publicProject, sortProjects,
+  MAX_FORMER_MEMBERS, FORMER_REASONS, LEFT_ON_PURPOSE, formerMembers, dropMembers, reopenPlan,
 };
