@@ -118,12 +118,23 @@ function windowLines(win, s, e) {
  */
 const WINDOW_RESERVE = 16;
 
+/**
+ * The most bytes one read window ever holds, and so the largest single
+ * allocation a read makes. Real transcripts reach about 1 GB and a request's
+ * `offset`/`until` can span all of it; past this a read keeps only the NEWEST
+ * WINDOW_MAX_BYTES before its end and reports `truncated`. 64 MiB covers
+ * thousands of turns, far more than any page asks for.
+ */
+const WINDOW_MAX_BYTES = 64 * 1024 * 1024;
+
 /** win's bytes [start, end), reading only what it does not hold yet. */
 function windowBytes(win, start, end) {
   if (start < win.lo) {
     if (start < win.capLo) {
       // Out of room: a bigger buffer, the bytes held so far copied to its end.
-      const want = Math.min(win.end, Math.max(win.end - start, (win.end - win.lo) * WINDOW_RESERVE));
+      let want = Math.min(win.end, Math.max(win.end - start, (win.end - win.lo) * WINDOW_RESERVE));
+      if (want > WINDOW_MAX_BYTES) want = WINDOW_MAX_BYTES;
+      if (win.end - start > want) throw new RangeError('transcript window over cap');
       const next = Buffer.allocUnsafe(want);
       const nextLo = win.end - want;
       win.cap.copy(next, win.lo - nextLo, win.lo - win.capLo);
@@ -1009,6 +1020,7 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
     // of events or spans the whole file.
     let size = TAIL_BYTES;
     for (;;) {
+      if (size > WINDOW_MAX_BYTES) size = WINDOW_MAX_BYTES;
       start = Math.max(0, end - size);
       truncated = start > 0;
       if (start === 0) break;
@@ -1019,9 +1031,18 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
       // opposite: it was asked for explicitly, and stopping at twelve events
       // would make walking back through a long session a hundred round trips.
       const want = until == null ? Math.min(limit, MIN_TAIL_EVENTS) : limit;
-      if (probe.events.length >= want) break;
+      if (probe.events.length >= want || size >= WINDOW_MAX_BYTES) break;
       size *= 2;
     }
+  }
+
+  // A window never spans more than WINDOW_MAX_BYTES: a request whose offset
+  // reaches further back gets the newest bytes instead, as a tail would.
+  let clamped = false;
+  if (end - start > WINDOW_MAX_BYTES) {
+    start = end - WINDOW_MAX_BYTES;
+    truncated = true;
+    clamped = true;
   }
 
   const buf = end > start ? windowBytes(win, start, end) : Buffer.alloc(0);
@@ -1065,7 +1086,7 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
   // whole, and dropping it unconditionally lost a real message from the top of
   // the view. Ask the file instead of assuming: the byte before the window is a
   // newline exactly when the window starts at a boundary.
-  if (truncated && lines.length && offset == null && !startsAtBoundary(path, start)) {
+  if (truncated && lines.length && (offset == null || clamped) && !startsAtBoundary(path, start)) {
     // Where the fragment ends, in bytes — decoded length lies here for exactly
     // the reason it lies above, and this number is what a reader pages BACKWARDS
     // with, so a wrong one leaves a gap or an overlap between two pages.
