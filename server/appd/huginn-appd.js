@@ -1899,7 +1899,11 @@ async function cleanupDelete(ids, live) {
     const results = r.json && Array.isArray(r.json.results) ? r.json.results : null;
     for (const id of otherIds) {
       const hit = results && results.find((x) => x.id === id);
-      got.set(id, hit || { id, ok: false, freedBytes: 0, error: `the cleanup could not run: ${r.err || `exit ${r.code}`}` });
+      // Cut off by this daemon stopping, the CLI never wrote its answer: some of
+      // these may be gone already, so nothing is claimed either way.
+      got.set(id, hit || (kids.closing
+        ? { id, ok: false, unknown: true, freedBytes: 0, error: 'the daemon stopped during the delete; the next scan shows whether it went' }
+        : { id, ok: false, freedBytes: 0, error: `the cleanup could not run: ${r.err || `exit ${r.code}`}` }));
     }
   }
   if (archiveIds.length) {
@@ -1918,7 +1922,8 @@ async function cleanupDelete(ids, live) {
   for (const x of results) {
     const it = byId.get(x.id);
     const what = it ? `${it.kind} ${it.path}` : x.id;
-    log(x.ok ? `cleanup: deleted ${what} (${cleanupLib.human(x.freedBytes)})` : `cleanup: did not delete ${what}: ${x.error}`);
+    log(x.ok ? `cleanup: deleted ${what} (${cleanupLib.human(x.freedBytes)})`
+      : x.unknown ? `cleanup: ${what} may or may not be deleted: ${x.error}` : `cleanup: did not delete ${what}: ${x.error}`);
   }
   return { results, report: cleanupLib.readReport(cleanupCtx()) };
 }
@@ -11309,10 +11314,11 @@ const USAGE_CCUSAGE_ENABLED = hostGuard.ccusageEnabled({ dataDir: DATA_DIR, defa
 // its files with, so a suite can put it on a Sunday morning on any day of the
 // week; and the lock, so a suite's stub ccusage runs under a lock of its own and
 // a test never holds — or waits on — the host's (lib/hostguard).
+const knobMs = (v, dflt) => (Number(v) > 0 ? Number(v) : dflt);
 const USAGE_CORRELATION_TICK_MS = Math.max(200, Math.min(10 * 60 * 1000,
-  Number(process.env.HUGINN_APPD_USAGE_TICK_MS) || 10 * 60 * 1000));
+  knobMs(process.env.HUGINN_APPD_USAGE_TICK_MS, 10 * 60 * 1000)));
 const USAGE_CCUSAGE_TIMEOUT_MS = Math.max(1_000, Math.min(20 * 60 * 1000,
-  Number(process.env.HUGINN_APPD_USAGE_CCUSAGE_TIMEOUT_MS) || 20 * 60 * 1000));
+  knobMs(process.env.HUGINN_APPD_USAGE_CCUSAGE_TIMEOUT_MS, 20 * 60 * 1000)));
 const USAGE_CLOCK_OFFSET_MS = Math.max(-14 * 86_400_000, Math.min(14 * 86_400_000,
   Number(process.env.HUGINN_APPD_USAGE_CLOCK_OFFSET_MS) || 0));
 const CCUSAGE_LOCK_FILE = process.env.HUGINN_APPD_CCUSAGE_LOCK_FILE || hostGuard.ccusageLockFile();
@@ -11486,11 +11492,13 @@ async function correlateUsage() {
     log(`usage: weekly ccusage correlation written (${drift || 'no overlap'})`);
   } catch (e) {
     settle('failed');
-    // Whether this Sunday has a try left: asked of the rule itself, two hours on.
-    const again = startedAt && usageLedgerLib.correlationDue(usageNow() + usageLedgerLib.CORRELATION_RETRY_MS,
+    // Whether this Sunday has a try left: asked of the rule itself, at the moment
+    // it allows one — two hours after this try STARTED, which is how the rule
+    // spaces them (a 20-minute timeout leaves 1 h 40 m, not two hours).
+    const again = startedAt && usageLedgerLib.correlationDue(startedAt + usageLedgerLib.CORRELATION_RETRY_MS,
       (usageState.correlation && usageState.correlation.at) || 0, correlationAttempts());
     log(`usage: weekly ccusage correlation failed: ${String((e && e.message) || e).slice(0, 200)}`
-      + (!startedAt ? '' : again ? '; one more try in two hours' : '; no more tries this Sunday'));
+      + (!startedAt ? '' : again ? '; one more try two hours after this one started' : '; no more tries this Sunday'));
   } finally {
     usageState.correlating = false;
   }
