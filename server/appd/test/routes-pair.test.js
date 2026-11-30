@@ -103,8 +103,23 @@ function call(d, { method = 'POST', path: p, body, auth = true, secure = true, f
   const mod = secure ? https : http;
   const payload = raw !== undefined ? raw : (body === undefined ? '' : JSON.stringify(body));
   return new Promise((resolve, reject) => {
+    // Pin the daemon's own certificate (the PEM it wrote to its data dir) instead of
+    // switching validation off: it is the only CA, and the handshake must present
+    // exactly that certificate. The certificate carries no 127.0.0.1 name, so the
+    // hostname check is replaced by a fingerprint comparison.
+    let tlsOpts = {};
+    if (secure) {
+      let pem;
+      try { pem = fs.readFileSync(path.join(d.tmp, 'data', 'tls', 'cert.pem')); } catch (e) { reject(e); return; }
+      const want = new crypto.X509Certificate(pem).fingerprint256;
+      tlsOpts = {
+        ca: pem,
+        checkServerIdentity: (_host, peer) => (peer.fingerprint256 === want
+          ? undefined : new Error('daemon presented a certificate other than its own')),
+      };
+    }
     const r = mod.request({
-      host: '127.0.0.1', port: d.port, path: p, method, agent: false, rejectUnauthorized: false,
+      host: '127.0.0.1', port: d.port, path: p, method, agent: false, ...tlsOpts,
       localAddress: from,
       headers: {
         ...(auth ? { authorization: `Bearer ${d.token}` } : {}),
