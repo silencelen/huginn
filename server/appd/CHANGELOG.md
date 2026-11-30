@@ -9,6 +9,61 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.24.0 — 2026-11-30
+
+### Added
+- Sessions come back by themselves after the terminal server stops unexpectedly while the daemon
+  runs. When the tmux server's systemd unit shows an abnormal end (an out-of-memory kill, a signal,
+  a failed exit) or nothing readable, every session that was in it is resumed on its own
+  conversation, as after a reboot: project sessions with their project's launch settings, smallest
+  conversation first, one at a time, waiting while the machine is short of memory. A push says when
+  this starts and how many came back. Only sessions that were alive in that server are brought back,
+  each conversation once, and an appd restart in the middle neither forgets the stop nor skips the
+  pacing. A server that was ended on purpose (`tmux kill-server`) and a second stop within 30 minutes
+  are not restored automatically: those sessions are kept, `GET /v1/sessions/lost` lists them and
+  `POST /v1/sessions/restore` brings them back. `GET /v1/status` shows `tmux.lost`; `HUGINN_APPD_LOST_RESTORE=0` turns the automatic restore
+  off.
+- `POST /v1/projects/:id/reopen` reopens an archived project, whether the daemon archived it or a
+  person did: its lead and members come back on their own conversations, each member's last row is
+  kept in `formerMembers` for this, and members that left on purpose stay out. A reopen whose lead's
+  conversation already runs elsewhere is refused; a member whose conversation does is left out and
+  named in `elsewhere`. Ending a project still deletes it.
+
+### Fixed
+- A session is no longer counted as ended because a different tmux server has no session of that
+  name. A session lost with its server is kept for restore, and a project is no longer archived for
+  it; a project's lost members are kept until the project is restored, reopened or ended. A session
+  in a server that still runs but no longer answers is held, never resumed a second time, and the
+  end of the last session on a server is recognised as an end.
+- On a systemd host the terminal server is never started inside the daemon. When the unit's name is
+  still held by a server that died, a numbered unit is used; if none can start, the request is
+  refused with the reason. The daemon finds the server's unit from the server itself. `GET
+  /v1/status` shows `tmux.unit`, `tmux.inDaemon` and `tmux.error`. Every tmux server the daemon uses
+  keeps running when its last session ends.
+- Long jobs the daemon starts (the weekly usage comparison, storage cleanup runs, chat and Round
+  runs, polish, keep-awake) run in their own process group and end with their job and with the
+  daemon; after a daemon crash, the next start ends what is left. A weekly comparison that fails is
+  tried at most twice that Sunday, two hours apart, instead of every ten minutes (#43).
+- The weekly ccusage comparison runs in its own memory-capped scope (6 GiB by default,
+  `HUGINN_CCUSAGE_MEMORY_MAX`) and says so when the cap stopped it. It runs by default only for the
+  installed daemon (`HUGINN_USAGE_CCUSAGE=1` turns it on elsewhere).
+- The terminal server's memory cap is the machine's memory minus a reserve (15 %, between 1 and
+  8 GiB), not 90 % of it.
+- A resumed session no longer shows as stopped because Claude Code's session registry still holds a
+  row from an earlier process with the same session id.
+- `huginn-cleanup list | head` ends quietly instead of printing an error.
+- A change to an archived project other than reopening it is refused; a manifest change used to move
+  it back to proposed without the status check.
+
+### Changed
+- The test suite never reads or writes the Claude folder of the machine it runs on, and a guard test
+  keeps it that way.
+
+### Security
+- A single transcript read holds at most 64 MiB, so a request's offset can no longer make the daemon
+  allocate a whole transcript at once. A reader catching up on a long gap gets it in steps, with
+  nothing skipped.
+
 ## 3.23.0 — 2026-11-29
 
 ### Added
