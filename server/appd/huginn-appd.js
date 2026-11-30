@@ -11343,7 +11343,9 @@ async function spawnMembers(project, sessions) {
     member.name = launched.name;
     member.spawnedAt = Math.floor(Date.now() / 1000);
     updateProject(project.id, (p) => {
-      p.members = [...(p.members || []).filter((x) => x.role !== s.role), projectsLib.memberRow(member)];
+      // A row this role still had (one winding down) is kept in formerMembers, not overwritten.
+      projectsLib.dropMembers(p, (x) => x.role === s.role, 'replaced', member.spawnedAt);
+      p.members = [...(p.members || []), projectsLib.memberRow(member)];
     });
     spawned.push(member);
     // The first prompt rides the ORDINARY queue, with the startup hold from
@@ -11713,7 +11715,9 @@ async function reconcileProjectsPass() {
         const m = (p.members || []).find((x) => x.role === r.role);
         if (m) m.sessionId = r.sessionId;
       }
-      if (ok.drop.length) p.members = (p.members || []).filter((m) => !ok.drop.includes(m.role));
+      // Off the roster, and KEPT: each dropped row goes to formerMembers whole —
+      // its conversation id included — which is what a reopen rebuilds from.
+      if (ok.drop.length) projectsLib.dropMembers(p, (m) => ok.drop.includes(m.role), 'gone', now);
       if (ok.endProject && p.status !== 'archived') {
         p.status = 'archived';
         p.endedReason = 'the lead session is gone';
@@ -11731,6 +11735,141 @@ async function reconcileProjectsPass() {
   // What this pass did not look at has left the store some other way: an
   // archived or deleted project, a member removed through a route.
   projectAbsence.retain(touched);
+}
+
+/**
+ * Bring an ARCHIVED project back: POST /v1/projects/:id/reopen (2026-11-29).
+ *
+ * ⚠⚠ THE NIGHT THIS IS FOR. After a crash two projects (12 and 4 members) were
+ * archived by mistake, `archived` was terminal, and the recovery was a hand
+ * edit of each project file: status to active, endedAt and endedReason
+ * cleared, rev + 1, the members rebuilt from the manifest with the ORIGINAL
+ * conversation ids dug out of per-session state files, and then every session
+ * resumed by hand. This is that edit and those resumes, as one checked path.
+ *
+ *   1. Only an archived project, one reopen at a time per project; a name
+ *      another open project holds now is refused (two projects would claim one
+ *      session), and so is a tmux server that cannot be had. Every refusal
+ *      leaves the record exactly as it was.
+ *   2. ONE write: active, endedAt/endedReason cleared, rev + 1 (updateProject),
+ *      the roster rebuilt by projectsLib.reopenPlan — the newest recorded row
+ *      of each role, a role with nothing recorded named as `missing` and never
+ *      invented, a member that left on purpose not brought back.
+ *   3. The lead and every member whose tmux session is not running come back
+ *      through restoreEntries, the loop every restore runs: their ORIGINAL
+ *      conversation ids, the project's launch shape (projectRestoreCommand,
+ *      which is why the write comes first — an archived project claims no
+ *      session), a fresh start in the right place where nothing is left to
+ *      resume. One already running is not made twice.
+ *
+ * Unpaced, like a spawn of the same roster: one owner action for one project.
+ * Never a `tmux new-session` without the server ensured here answering first,
+ * since that call is what starts a server where it cannot reach one.
+ */
+const projectReopens = new Set();   // project ids being reopened
+
+/** Why [project] cannot get [names] back: another open project holds one of them now. */
+function reopenConflict(project, names) {
+  const claims = projectsLib.membershipIndex(listProjects());
+  for (const name of names) {
+    const hit = claims.get(name);
+    if (hit && hit.project.id !== project.id) {
+      return `'${name}' is the ${hit.member.role} session of the project "${hit.project.name}" now — `
+        + 'that project would have to let it go first';
+    }
+  }
+  return null;
+}
+
+async function reopenProject(projectId) {
+  const project = loadProject(projectId);
+  if (!project) return { status: 404, error: 'no such project' };
+  if (project.status !== 'archived') return { status: 409, error: `this project is ${project.status}, not archived` };
+  // Checked and taken in one step, before any await: the second of two taps is refused.
+  if (projectReopens.has(projectId)) return { status: 409, error: 'this project is being reopened already' };
+  projectReopens.add(projectId);
+  try {
+    return await reopenProjectHeld(projectId, project);
+  } finally {
+    projectReopens.delete(projectId);
+  }
+}
+
+async function reopenProjectHeld(projectId, project) {
+  const rosterNames = (p, plan) => [p.lead, ...plan.members].filter((m) => m && m.name).map((m) => m.name);
+  const early = reopenConflict(project, rosterNames(project, projectsLib.reopenPlan(project)));
+  if (early) return { status: 409, error: early };
+  // A server first: the gate every session creation passes. A refusal changes nothing.
+  const server = await ensureTmuxServer();
+  if (!server.ok) return { status: 503, error: server.error };
+  const look = await tmuxLookNow();
+  if (!look.here) return { status: 503, error: 'tmux is not answering right now' };
+
+  // Re-read and decided in one synchronous step with the write: the record as it is now.
+  const fresh = loadProject(projectId);
+  if (!fresh) return { status: 404, error: 'no such project' };
+  if (fresh.status !== 'archived') return { status: 409, error: `this project is ${fresh.status}, not archived` };
+  const plan = projectsLib.reopenPlan(fresh);
+  const conflict = reopenConflict(fresh, rosterNames(fresh, plan));
+  if (conflict) return { status: 409, error: conflict };
+  const saved = updateProject(projectId, (p) => {
+    // A member still on the record that is not coming back (it was winding
+    // down when the project was archived) is a drop like any other: kept.
+    const back = new Set(plan.members.map((m) => m.role));
+    projectsLib.dropMembers(p, (m) => !back.has(m.role), 'gone', Math.floor(Date.now() / 1000));
+    p.status = 'active';
+    p.endedAt = null;
+    p.endedReason = null;
+    p.members = plan.members;
+  });
+  if (!saved) return { status: 404, error: 'no such project' };
+
+  const roster = [saved.lead, ...(saved.members || [])].filter((m) => m && m.name);
+  const running = roster.filter((m) => look.live.has(m.name)).map((m) => m.name);
+  const entries = roster.filter((m) => !look.live.has(m.name)).map((m) => ({
+    name: m.name,
+    cwd: m.cwd || saved.cwd,
+    claudeSessionId: m.sessionId || null,
+  }));
+  const out = await restoreEntries(entries, {
+    reason: 'reopen',
+    gate: async () => {
+      const now = await tmuxLookNow();
+      if (now.here && sessreg.sameServer(now.here, look.here)) return true;
+      log(`project ${saved.slug}: reopen: the tmux server its sessions go into is gone — stopping`);
+      return 'stopped';
+    },
+  });
+  // Restored rows know their conversation and folder at once, not only after
+  // the next reconcile: a reboot or a lost server before then resumes them too.
+  for (const e of entries) {
+    if (!out.restored.includes(e.name)) continue;
+    const reg = loadRegistry()[e.name] || {};
+    const resumed = !out.fresh.includes(e.name);
+    registryAdd(e.name, {
+      cwd: reg.cwd || e.cwd,
+      claudeSessionId: reg.claudeSessionId || (resumed ? e.claudeSessionId : null),
+    });
+  }
+  const failed = [...out.failed, ...out.stopped];
+  const kept = [...running, ...out.live];
+  log(`project ${saved.slug}: reopened (rev ${saved.rev}) — ${out.restored.length} brought back`
+    + `${out.fresh.length ? ` (${out.fresh.join(', ')} with nothing to resume: started fresh)` : ''}`
+    + `${kept.length ? `, ${kept.join(', ')} running already` : ''}`
+    + `${plan.missing.length ? `, nothing recorded for ${plan.missing.join(', ')}` : ''}`
+    + `${plan.left.length ? `, not brought back (they had left the project): ${plan.left.join(', ')}` : ''}`
+    + `${plan.overflow.length ? `, past the member limit: ${plan.overflow.join(', ')}` : ''}`
+    + `${failed.length ? `, could not be recreated: ${failed.join(', ')}` : ''}`);
+  return {
+    status: 200,
+    body: {
+      project: projectsLib.publicProject(saved),
+      restored: out.restored,
+      missing: plan.missing,
+      notResumable: out.fresh,
+      failed,
+    },
+  };
 }
 
 /**
@@ -20539,7 +20678,8 @@ async function handleRequest(req, res) {
           spawnedAt: Math.floor(Date.now() / 1000),
         });
         const saved = updateProject(projectId, (proj) => {
-          proj.members = [...(proj.members || []).filter((x) => x.role !== role), member];
+          projectsLib.dropMembers(proj, (x) => x.role === role, 'replaced', member.spawnedAt);
+          proj.members = [...(proj.members || []), member];
         });
         if (!saved) return sendErr(res, 404, 'no such project');
         log(`project ${project.slug}: adopted ${name} as ${role}`);
@@ -20590,7 +20730,8 @@ async function handleRequest(req, res) {
         }
 
         const saved = updateProject(projectId, (proj) => {
-          proj.members = (proj.members || []).filter((x) => x.role !== roleInPath);
+          // Kept in formerMembers as `removed`: a reopen knows it left on purpose.
+          projectsLib.dropMembers(proj, (x) => x.role === roleInPath, 'removed', Math.floor(Date.now() / 1000));
         });
         if (!saved) return sendErr(res, 404, 'no such project');
         // The persona is the member's copy of its instructions; a readable path
@@ -20700,6 +20841,12 @@ async function handleRequest(req, res) {
         const rev = Number(body.rev);
         if (!Number.isInteger(rev)) return sendErr(res, 400, 'rev is required — it is what makes a save safe');
         if (rev !== (Number(current.rev) || 0)) return sendJson(res, 409, projectsLib.publicProject(current));
+        // An ARCHIVED project is history: the one way out is POST /reopen, which
+        // is checked on its own. A PATCH here (a manifest moves a project to
+        // `proposed`, skipping the transition table) would be a second, unchecked way.
+        if (current.status === 'archived') {
+          return sendErr(res, 409, 'this project is archived — reopen it first (POST /v1/projects/<id>/reopen)');
+        }
 
         let name = null;
         if (typeof body.name === 'string') {
@@ -20800,6 +20947,18 @@ async function handleRequest(req, res) {
             { automated: true, origin: 'project', kind: 'discard' }).catch(() => { });
         }
         return sendJson(res, 200, projectsLib.publicProject(saved));
+      }
+
+      /**
+       * Reopen an ARCHIVED project, its members on their own conversations
+       * (reopenProject). `409` for any other status and while a reopen of it
+       * runs; `503` when no tmux server can be had. Not a PATCH of `status`:
+       * the transition table keeps `archived` terminal (lib/projects.js says why).
+       */
+      if (req.method === 'POST' && sub === '/reopen') {
+        const out = await reopenProject(projectId);
+        if (out.error) return sendErr(res, out.status, out.error);
+        return sendJson(res, 200, out.body);
       }
 
       /**
