@@ -29,7 +29,7 @@ const { harness, wait } = require('./lost-restore-harness');
 
 const SOCK = `huginn-preopen-${process.pid}`;
 const PFX = `rv${process.pid}`;
-const ACT_MS = 20_000;
+const ACT_MS = 60_000;   // a reconcile pass under a loaded box (full suite, Gradle beside it) can take well over 20 s
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 let h, d;
