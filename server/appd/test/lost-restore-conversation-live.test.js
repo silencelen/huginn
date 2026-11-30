@@ -8,6 +8,8 @@
 // run waited on memory, or before asking the route) got a second Claude on it
 // from the restore. restoreEntries now asks conversationRunning — the archive
 // revive's 409 test — before each creation; the lost row is not brought back.
+// It is HELD, never dropped: lost, for the route, once the other one has ended
+// (the run looks once more after its other sessions first).
 //
 // SAFETY: test/lost-restore-harness.js.
 
@@ -65,10 +67,11 @@ test('the restore route does not put a second Claude on a conversation already r
   const onC = h.claudeCalls().filter((c) => c.args.split(' ').includes(ID_C));
   assert.equal(onC.length, 0,
     `${H} runs conversation C, and the restore (${r.status}) resumed C again as ${L}: ${JSON.stringify(onC)}`);
-  // Not brought back, and an end: its row goes, its line says where C runs.
+  // Not brought back, and held: its row stays lost, its line says where C runs.
   assert.equal(r.status, 202, JSON.stringify(r.body));
-  assert.match(h.log(), new RegExp(`${esc(L)} is not brought back — its conversation runs in the session ${esc(H)} already: ended, dropped`));
-  assert.equal(h.registry()[L], undefined, `${L}'s row is dropped as ended`);
+  await h.until(() => new RegExp(`${esc(L)} is not brought back — its conversation runs in the session ${esc(H)} already: held, lost, for the restore route`)
+    .test(h.log()), ACT_MS, 'the line naming where C runs');
+  assert.ok(h.registry()[L] && h.registry()[L].lostAt > 0 && h.registry()[L].restorePending === undefined, `${L} is held, lost: ${JSON.stringify(h.registry()[L])}`);
   assert.ok(h.hasSession(H), 'the person\'s own session is untouched');
 });
 
@@ -99,5 +102,5 @@ test('nor on one a Claude outside tmux runs (Claude Code\'s own registry): the r
   await wait(500);
   assert.equal(h.claudeCalls().filter((c) => c.args.split(' ').includes(ID_D)).length, 0, 'no second Claude on D');
   assert.ok(!h.hasSession(L2), `${L2} is not recreated`);
-  assert.equal(h.registry()[L2], undefined, `${L2}'s row is dropped as ended`);
+  assert.ok(h.registry()[L2] && h.registry()[L2].lostAt > 0, `${L2} is held, lost: ${JSON.stringify(h.registry()[L2])}`);
 });

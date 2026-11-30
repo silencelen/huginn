@@ -19,7 +19,9 @@
  *   * memFloor / parseMeminfo: the memory each resume waits for;
  *   * restoreOrder: smallest transcript first, a missing one last;
  *   * stormGuard: never two automatic runs within the window;
- *   * the push texts, and the restore route's body.
+ *   * the push texts (a session held because its conversation runs elsewhere
+ *     named as such, never as one that can be brought back), and the restore
+ *     route's body.
  */
 
 const GiB = 1024 ** 3;
@@ -257,12 +259,33 @@ function duration(ms) {
   return `${m} ${m === 1 ? 'minute' : 'minutes'}`;
 }
 
+/** Where a held session's conversation still runs, in words: `{ session }`, `{ pid }`, or neither. */
+function whereText(h) {
+  if (h && h.session) return `in the session ${h.session}`;
+  if (h && Number(h.pid) > 0) return `in pid ${Number(h.pid)}`;
+  return 'in a Claude process outside tmux';
+}
+
+/**
+ * The sessions HELD — not brought back because their conversation still runs
+ * elsewhere (`[{ name, session } | { name, pid } | { name }]`), and where:
+ * "a is held: its conversation still runs in pid 4242". Never offered as ones
+ * that can be brought back: they stay lost, for the restore route once the
+ * other one has ended.
+ */
+function heldText(held) {
+  const all = [...(held || [])];
+  if (all.length === 1) return `${all[0].name} is held: its conversation still runs ${whereText(all[0])}`;
+  return `${all.length} are held, their conversations still running elsewhere: ${list(all.map((x) => `${x.name} (${whereText(x)})`))}`;
+}
+
 /**
  * A run ended: how many THIS run recreated ([back]: a name a person made again
  * meanwhile is not back), who came back without a conversation, who was running
- * again already, who could not, who is still kept.
+ * again already, who is held (its conversation runs elsewhere), who could not,
+ * who is still kept.
  */
-function endText({ total, back, fresh = [], live = [], failed = [], kept = [], keptWhy = 'memory', waitMs = 30 * 60_000 }) {
+function endText({ total, back, fresh = [], live = [], held = [], failed = [], kept = [], keptWhy = 'memory', waitMs = 30 * 60_000 }) {
   const parts = [back === total
     ? `${total} of ${total} ${total === 1 ? 'session is' : 'sessions are'} back`
     : `${back} of ${total} ${isAre(back)} back`];
@@ -270,6 +293,7 @@ function endText({ total, back, fresh = [], live = [], failed = [], kept = [], k
     parts.push(`${list(fresh)} started without ${fresh.length === 1 ? 'its' : 'their'} conversation (nothing on disk to resume)`);
   }
   if (live.length) parts.push(`${list(live)} ${live.length === 1 ? 'was' : 'were'} running again already`);
+  if (held.length) parts.push(heldText(held));
   if (failed.length) parts.push(`${failed.length} could not be recreated: ${list(failed)}`);
   if (kept.length) {
     const why = keptWhy === 'memory' ? `memory stayed low for ${duration(waitMs)}` : 'the terminal server stopped again';
@@ -279,16 +303,26 @@ function endText({ total, back, fresh = [], live = [], failed = [], kept = [], k
 }
 
 /**
- * A REBOOT run ended with sessions still down: how many of the run's [total]
- * are [back], and the ones [kept] (lost, for the restore route: memory stayed
- * under the floor, or they could not be recreated). null when none is kept: a
- * reboot run that brought every session back says nothing, as the reboot
- * restore never did.
+ * A REBOOT run ended with sessions still down: every one of the run's [total]
+ * named — the ones [back] (names; a bare count names none), the ones of them
+ * that came back without their conversation ([fresh]), the ones [kept] (lost,
+ * for the restore route: memory stayed under the floor, or they could not be
+ * recreated), and the ones [held] (heldText: their conversation runs elsewhere
+ * — never offered as ones that can be brought back). null when none is kept or
+ * held: a reboot run that brought every session back says nothing, as the
+ * reboot restore never did.
  */
-function rebootText({ total, back, kept = [] }) {
-  if (!kept.length) return null;
-  return `After the restart, ${back} of ${sessions(total)} ${isAre(total === 1 ? 1 : back)} back; `
-    + `${kept.length} ${isAre(kept.length)} kept and can be brought back: ${list(kept)}.`;
+function rebootText({ total, back, fresh = [], kept = [], held = [] }) {
+  if (!kept.length && !held.length) return null;
+  const names = Array.isArray(back) ? back : null;
+  const n = names ? names.length : Number(back) || 0;
+  const parts = [`After the restart, ${n} of ${sessions(total)} ${isAre(total === 1 ? 1 : n)} back${names && names.length ? `: ${list(names)}` : ''}`];
+  if (fresh.length) {
+    parts.push(`${list(fresh)} came back without ${fresh.length === 1 ? 'its' : 'their'} conversation (nothing on disk to resume)`);
+  }
+  if (kept.length) parts.push(`${kept.length} ${isAre(kept.length)} kept and can be brought back: ${list(kept)}`);
+  if (held.length) parts.push(heldText(held));
+  return `${parts.join('; ')}.`;
 }
 
 /**
@@ -340,5 +374,5 @@ function restoreRequest(body, lostNames) {
 
 module.exports = {
   autoRestorable, waitsForPerson, causeFromJournal, memFloor, parseMeminfo, restoreOrder, stormGuard, aliveAtLoss, onePerConversation,
-  keepCause, clock, causeWords, startText, endText, rebootText, keptText, restoreRequest, GiB,
+  keepCause, clock, causeWords, startText, endText, heldText, rebootText, keptText, restoreRequest, GiB,
 };

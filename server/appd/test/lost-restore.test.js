@@ -179,6 +179,24 @@ test('push: a reboot run that leaves sessions down says so; one that brought eve
   assert.match(lib.rebootText({ total: 12, back: 0, kept: many }), /: s0, s1, s2, s3, s4, s5, s6, s7 and 4 more\.$/);
 });
 
+test('push: the reboot push names every session — back, back without its conversation, kept, held — and a held one is never "can be brought back"', () => {
+  assert.equal(lib.rebootText({ total: 4, back: ['a', 'f'], fresh: ['f'], kept: ['k'], held: [{ name: 'h', pid: 4242 }] }),
+    'After the restart, 2 of 4 sessions are back: a, f; f came back without its conversation (nothing on disk to resume);'
+    + ' 1 is kept and can be brought back: k; h is held: its conversation still runs in pid 4242.');
+  assert.equal(lib.rebootText({ total: 3, back: ['a'], held: [{ name: 'h', session: 'x' }, { name: 'g' }] }),
+    'After the restart, 1 of 3 sessions is back: a; 2 are held, their conversations still running elsewhere:'
+    + ' h (in the session x), g (in a Claude process outside tmux).');
+  assert.equal(lib.rebootText({ total: 2, back: ['a', 'b'], fresh: ['b'] }), null, 'nothing down: no push');
+  assert.equal(lib.rebootText({ total: 1, back: [], held: [{ name: 'h', pid: 7 }] }),
+    'After the restart, 0 of 1 session is back; h is held: its conversation still runs in pid 7.');
+});
+
+test('push: the end of a run names a held session and where its conversation still runs', () => {
+  assert.equal(lib.endText({ total: 2, back: 1, held: [{ name: 'a', pid: 4242 }] }), '1 of 2 is back; a is held: its conversation still runs in pid 4242.');
+  assert.equal(lib.endText({ total: 3, back: 1, live: ['c'], held: [{ name: 'a', session: 'x' }, { name: 'b', pid: 9 }] }),
+    '1 of 3 is back; c was running again already; 2 are held, their conversations still running elsewhere: a (in the session x), b (in pid 9).');
+});
+
 test('meminfo: MemTotal and MemAvailable in bytes, or null when either is missing', () => {
   const text = 'MemTotal:       16777216 kB\nMemFree:          262144 kB\nMemAvailable:    1048576 kB\nBuffers: 0 kB\n';
   assert.deepEqual(lib.parseMeminfo(text), { total: 16 * GiB, available: GiB });
