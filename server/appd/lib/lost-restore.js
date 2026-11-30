@@ -1,0 +1,245 @@
+'use strict';
+/**
+ * Bringing back the sessions lost with their tmux server, by itself — the pure
+ * half. The daemon owns the tmux, journal, /proc and registry I/O around it
+ * (huginn-appd.js, "restore after a lost tmux server").
+ *
+ * ⚠⚠ 2026-11-29. The tmux server was OOM-killed while the daemon kept running.
+ * After a REBOOT the daemon brings every recorded session back on its own
+ * conversation (restoreSessionsAfterReboot), but that runs only at start-up, so
+ * 21 sessions stayed down until an operator resumed them by hand — smallest
+ * transcript first, waiting whenever memory was short. The owner's rule: after
+ * a crash, EVERY session comes back on its ORIGINAL conversation, projects as
+ * they were; never a fresh replacement, never a subset.
+ *
+ * The decisions, all pure:
+ *   * causeFromJournal: why the unit's server stopped, off the unit's journal;
+ *   * autoRestorable: which causes bring the sessions back by themselves;
+ *   * memFloor / parseMeminfo: the memory each resume waits for;
+ *   * restoreOrder: smallest transcript first, a missing one last;
+ *   * stormGuard: never two automatic runs within the window;
+ *   * the push texts, and the restore route's body.
+ */
+
+const GiB = 1024 ** 3;
+
+/**
+ * The causes that bring the sessions back by themselves. `normal` (a clean stop:
+ * a person ran `tmux kill-server` or stopped the unit) and `no-unit` (the server
+ * was in no service unit — a `cc` over SSH — and such a server exits by itself
+ * when its last session ends, so its going proves nothing) never do: those wait
+ * for the restore route. `unknown` does: a unit holds the daemon's server with
+ * exit-empty off, so it never ends by itself, and a journal that says nothing
+ * readable is no reason to leave the sessions down.
+ */
+const AUTO = new Set(['oom', 'signal', 'exit-code', 'unknown']);
+const WAITS_FOR_PERSON = new Set(['normal', 'no-unit']);
+
+function autoRestorable(cause) { return AUTO.has(cause); }
+function waitsForPerson(cause) { return WAITS_FOR_PERSON.has(cause); }
+
+// ---- the cause ---------------------------------------------------------------
+
+/** A line that starts a server in the unit: the stop before it belongs to an older server. */
+const STARTED_RE = /\bStart(?:ed|ing)\b/;
+const OOM_RE = /killed by the OOM killer/i;
+
+/**
+ * What one journal line says about a stop: 'oom' | 'signal' | 'exit-code' |
+ * 'normal' | 'other' (a stop that names no cause here), or null for a line
+ * that is not about a stop at all. systemd's own words (`-o cat` drops the
+ * timestamps but keeps the `<unit>: ` prefix).
+ */
+function stopOf(line) {
+  let m;
+  if ((m = /Failed with result '([a-z-]+)'/.exec(line))) {
+    if (m[1] === 'oom-kill') return 'oom';
+    if (['signal', 'core-dump', 'watchdog'].includes(m[1])) return 'signal';
+    if (m[1] === 'exit-code') return 'exit-code';
+    return m[1] === 'success' ? 'normal' : 'other';
+  }
+  if (/\bDeactivated successfully\b/.test(line) || /(^|: )Succeeded\.?$/.test(line)) return 'normal';
+  if ((m = /Main process exited, code=(\w+), status=(\d+)/.exec(line))) {
+    if (m[1] === 'killed' || m[1] === 'dumped') return 'signal';
+    if (m[1] === 'exited') return m[2] === '0' ? 'normal' : 'exit-code';
+    return 'other';
+  }
+  if (OOM_RE.test(line)) return 'oom';
+  return null;
+}
+
+/**
+ * Why the unit's server stopped, from `journalctl -u <unit> -o cat` text:
+ * `{ cause, line }`, cause one of oom, signal, exit-code, normal, unknown, and
+ * the line that decided it (for the log).
+ *
+ * ⚠ THE LAST STOP DECIDES, AND ONLY ITS OWN LINES. Walking back from the end
+ * to the last line about a stop: that line is the verdict. A clean stop is
+ * `normal` whatever came before it — with OOMPolicy=continue a CHILD killed by
+ * the OOM killer leaves the unit running, and a person's `kill-server` after
+ * that is still a person's stop. A kill by a signal is `oom` only when the OOM
+ * killer's line is in the same stop (after the server's own start line, if the
+ * window holds one): the kernel's SIGKILL. A new server already started in the
+ * same name after the loss puts its start line last — the stop before it is
+ * the one asked about. Nothing readable is `unknown`, never a guess.
+ */
+function causeFromJournal(text) {
+  const lines = String(text == null ? '' : text).split('\n').map((l) => l.trim()).filter(Boolean);
+  let end = lines.length - 1;
+  while (end >= 0 && !stopOf(lines[end])) end -= 1;
+  if (end < 0) return { cause: 'unknown', line: null };
+  let from = end;
+  while (from > 0 && !STARTED_RE.test(lines[from - 1])) from -= 1;
+  const verdict = stopOf(lines[end]);
+  const line = lines[end];
+  if (verdict === 'signal' && lines.slice(from, end).some((l) => OOM_RE.test(l))) return { cause: 'oom', line };
+  if (verdict === 'other') return { cause: 'unknown', line };
+  return { cause: verdict, line };
+}
+
+// ---- memory and order --------------------------------------------------------
+
+/** The MemAvailable a resume waits for: max(4 GiB, 20% of the total), in bytes. */
+function memFloor(totalBytes) {
+  const t = Number(totalBytes);
+  return Math.max(4 * GiB, Number.isFinite(t) && t > 0 ? Math.ceil(0.2 * t) : 0);
+}
+
+/** /proc/meminfo's MemTotal and MemAvailable in bytes, or null when either is missing. */
+function parseMeminfo(text) {
+  const kb = (key) => {
+    const m = new RegExp(`^${key}:\\s+(\\d+)\\s*kB\\s*$`, 'm').exec(String(text == null ? '' : text));
+    return m ? Number(m[1]) * 1024 : null;
+  };
+  const total = kb('MemTotal');
+  const available = kb('MemAvailable');
+  return total !== null && available !== null ? { total, available } : null;
+}
+
+/**
+ * The order a run brings sessions back in: the smallest transcript first (the
+ * cheapest resume, so the most sessions are back soonest while memory is
+ * short), a session with no transcript last, ties by when the session was made.
+ * `sizeOf(entry)` is the transcript's size in bytes, or null/undefined.
+ */
+function restoreOrder(entries, sizeOf) {
+  const size = (e) => { const s = Number(sizeOf(e)); return sizeOf(e) == null || !Number.isFinite(s) ? null : s; };
+  return [...(entries || [])].map((e) => ({ e, s: size(e) })).sort((a, b) => {
+    if ((a.s === null) !== (b.s === null)) return a.s === null ? 1 : -1;
+    if (a.s !== null && a.s !== b.s) return a.s - b.s;
+    return (Number(a.e.createdAt) || 0) - (Number(b.e.createdAt) || 0) || String(a.e.name).localeCompare(String(b.e.name));
+  }).map(({ e }) => e);
+}
+
+/** `{ ok: true }`, or `{ ok: false, sinceMs }` while the last automatic run STARTED less than [windowMs] ago. */
+function stormGuard({ lastAutoAt, now, windowMs }) {
+  const last = Number(lastAutoAt);
+  if (!Number.isFinite(last) || last <= 0) return { ok: true };
+  const since = Number(now) - last;
+  return since < windowMs ? { ok: false, sinceMs: since } : { ok: true };
+}
+
+// ---- the push texts ----------------------------------------------------------
+
+/** 3:07 PM: the local wall clock, built by hand (ICU's en-US puts a narrow no-break space before PM). */
+function clock(ms) {
+  const d = new Date(Number(ms));
+  if (Number.isNaN(d.getTime())) return 'an unknown time';
+  const h = d.getHours() % 12 || 12;
+  return `${h}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? 'AM' : 'PM'}`;
+}
+
+const WORDS = { oom: 'out of memory', signal: 'killed by a signal', 'exit-code': 'exited with an error', unknown: 'cause unknown' };
+function causeWords(cause) { return WORDS[cause] || WORDS.unknown; }
+
+const sessions = (n) => `${n} ${n === 1 ? 'session' : 'sessions'}`;
+const isAre = (n) => (n === 1 ? 'is' : 'are');
+
+/** a, b and 3 more: a list that never runs past [max] names. */
+function list(names, max = 8) {
+  const all = [...(names || [])];
+  return all.length <= max ? all.join(', ') : `${all.slice(0, max).join(', ')} and ${all.length - max} more`;
+}
+
+/** An automatic run begins. */
+function startText({ at, cause, count }) {
+  const tail = count === 1 ? 'Bringing back 1 session on its own conversation.'
+    : `Bringing back ${count} sessions on their own conversations, smallest first.`;
+  return `The terminal server stopped at ${clock(at)} (${causeWords(cause)}). ${tail}`;
+}
+
+/** 30 minutes, 1 minute, 45 seconds. */
+function duration(ms) {
+  const s = Math.max(1, Math.round(Number(ms) / 1000) || 0);
+  if (s < 60) return `${s} ${s === 1 ? 'second' : 'seconds'}`;
+  const m = Math.round(s / 60);
+  return `${m} ${m === 1 ? 'minute' : 'minutes'}`;
+}
+
+/** A run ended: who is back, who came back without a conversation, who could not, who is still kept. */
+function endText({ total, back, fresh = [], failed = [], kept = [], keptWhy = 'memory', waitMs = 30 * 60_000 }) {
+  const parts = [back === total
+    ? `${total} of ${total} ${total === 1 ? 'session is' : 'sessions are'} back`
+    : `${back} of ${total} ${isAre(back)} back`];
+  if (fresh.length) {
+    parts.push(`${list(fresh)} started without ${fresh.length === 1 ? 'its' : 'their'} conversation (nothing on disk to resume)`);
+  }
+  if (failed.length) parts.push(`${failed.length} could not be recreated: ${list(failed)}`);
+  if (kept.length) {
+    const why = keptWhy === 'memory' ? `memory stayed low for ${duration(waitMs)}` : 'the terminal server stopped again';
+    parts.push(`${kept.length} ${isAre(kept.length)} kept and can be brought back (${why}): ${list(kept)}`);
+  }
+  return `${parts.join('; ')}.`;
+}
+
+/**
+ * The sessions are kept, not brought back by themselves, and why: `normal` (a
+ * person's stop), `storm` (the last automatic run began less than [stormMin]
+ * minutes ago), `busy` (a run is still going), `refused` (no server could be
+ * started for them).
+ */
+function keptText({ at, cause, count, why, stormMin = 30 }) {
+  const kept = `${sessions(count)} ${isAre(count)} kept and can be brought back.`;
+  const t = clock(at);
+  if (why === 'normal') return `The terminal server was shut down at ${t}. ${kept}`;
+  if (why === 'storm') {
+    return `The terminal server stopped again at ${t} (${causeWords(cause)}), less than ${stormMin} minutes after the last automatic restore began. ${kept}`;
+  }
+  if (why === 'busy') return `The terminal server stopped again at ${t} (${causeWords(cause)}) while sessions were still being brought back. ${kept}`;
+  return `The terminal server stopped at ${t} (${causeWords(cause)}), and a new one could not be started. ${kept}`;
+}
+
+// ---- the route -----------------------------------------------------------------
+
+const NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,49}$/;
+
+/**
+ * `POST /v1/sessions/restore`'s body against the names lost now: `{ names }` —
+ * every lost one when the body names none — or `{ error }` (the 400). Every
+ * name given must be lost; a name that is not even a session name is not
+ * echoed back.
+ */
+function restoreRequest(body, lostNames) {
+  const lost = new Set(lostNames || []);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'the body must be a JSON object' };
+  if (body.names === undefined || body.names === null) {
+    return lost.size ? { names: [...lost] } : { error: 'no session is lost with its tmux server' };
+  }
+  if (!Array.isArray(body.names) || !body.names.length || body.names.length > 500) {
+    return { error: 'names must be a list of 1 to 500 session names' };
+  }
+  const out = [];
+  for (const n of body.names) {
+    if (typeof n !== 'string' || !n) return { error: 'names must be a list of session names' };
+    if (!lost.has(n)) {
+      return { error: NAME_RE.test(n) ? `"${n}" is not a session lost with its tmux server` : 'a name in names is not a session lost with its tmux server' };
+    }
+    if (!out.includes(n)) out.push(n);
+  }
+  return { names: out };
+}
+
+module.exports = {
+  autoRestorable, waitsForPerson, causeFromJournal, memFloor, parseMeminfo, restoreOrder, stormGuard,
+  clock, causeWords, startText, endText, keptText, restoreRequest, GiB,
+};

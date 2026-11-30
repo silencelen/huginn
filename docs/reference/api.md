@@ -127,7 +127,7 @@ All routes need the token except `GET /v1/challenge` and `POST /v1/pair/redeem`.
 | POST | `/v1/pair/code` | `{routes?: [string]}`: mint a one-time pairing code for a phone's QR. `routes` is 1 to 4 `https://` origins (host an IP address or DNS name, optional port, at most 200 characters each; no user, path or query), else `400`; without it, the address you dialled and the server's own addresses. Answers `{code, expiresAt, fp, link}`: `code` is 24 Crockford base32 characters (show it grouped `XXXX-XXXX-...`), `expiresAt` epoch seconds 10 minutes out, `fp` the daemon's certificate fingerprint (as `tls.fp`), `link` the QR payload `huginn://pair?v=1&c=<code>&fp=<fp>&u=<route>...` (at most 400 characters; a `routes` list that would pass that is `400`). Single use; at most 3 outstanding, a 4th drops the oldest; kept in memory only, so a restart drops them. See [pairing](../dev/protocol-tls.md#pairing-a-phone). |
 | POST | `/v1/pair/redeem` | **Unauthenticated: no token. HTTPS only.** `{code}` (dashes and case ignored) returns `{token, fp}` and consumes the code. Unknown, used, expired and malformed codes all answer the same `404 {"error": "invalid_code"}`; a body that is not JSON (or over 1 KB) is `400`; plain HTTP is `403` and the code is not looked at. Limited to 5 requests a minute per address and 30 a minute overall (`429`, which consumes nothing). Every success sends the `device_paired` push (Telegram when push reaches no device). A client pins `fp` from the QR for this request. |
 | GET | `/v1/ping` | `{ok, version, host, via: {addr, port}, secure}`: liveness, and which of the server's addresses you reached. Requires the bearer token, like every route except the challenge and the pairing redeem. |
-| GET | `/v1/status` | Server health: uptime, load, disk, Claude Code version, the server's addresses, session and chat counts, usage summary, quick-action wording, `cycleOnDeploy` and the current runtime generation (`runtime: {gen, claude, since}`; see [Runtime generation and restart](#runtime-generation-and-restart)). |
+| GET | `/v1/status` | Server health: uptime, load, disk, Claude Code version, the server's addresses, session and chat counts, usage summary, quick-action wording, `cycleOnDeploy` and the current runtime generation (`runtime: {gen, claude, since}`; see [Runtime generation and restart](#runtime-generation-and-restart)). `tmux: {unit, inDaemon, error, lost}`: the systemd unit holding the tmux server (or `null`), whether it shares the daemon's cgroup (`null` = not known), why the last server start was refused (`null` once one answers), and `lost: {count, at, cause, restoring, auto}` — how many sessions are [lost with their tmux server](#sessions-lost-with-their-tmux-server), the newest `lostAt` (seconds, or `null`), that loss's cause (or `null`), whether a restore is running, and whether that restore is the automatic one. |
 | PATCH | `/v1/quick-actions` | Change the wording behind the quick-reply buttons. Current values come with `/v1/status`. |
 | GET | `/v1/models` | The models the installed Claude Code offers, merged with those Anthropic's Models API lists for the signed-in account (cached 30 min). `?local=1` adds models served by local-AI devices. `pending` (present only when non-empty): `{id, display, family, needs}` rows a newer published Claude Code adds, from the host's update watcher. Never pickable; `needs` is the version that brings them. |
 | GET | `/v1/watch` | Change signal. See [Streams](#streams). |
@@ -160,6 +160,8 @@ All routes need the token except `GET /v1/challenge` and `POST /v1/pair/redeem`.
 |---|---|---|
 | GET | `/v1/sessions` | Sessions and their states. A session whose Claude is waiting on its own `start_session` request reads `attention` here (and in `/v1/watch`) until the request is answered or expires; the send queue still treats it as working. Every row carries `runtime` (see [Runtime generation and restart](#runtime-generation-and-restart)). `?preview=1` adds titles, activity previews and the background work: `bgShells`, `bgAgents`, `bgMonitors` (Claude Code's own count off the pane, beside the tasks directory) and `bgTask`. `state`, `stateSince`, `claudeSessionId` and `hasTranscript` are read from the session's state file; for a live session that has none (the hook has had no event since the file was lost) they come from the session's own process — the Claude session id from its `--resume`/`--session-id` argument, else the registry, else its project record, else the one transcript in its working directory that is newer than the session and no other session's; the state from that transcript's turn boundary; the working directory from `/proc` — and the daemon then seeds the state file, so the row reads like any other from then on. A session whose id cannot be named with a transcript on disk stays `null`. |
 | GET | `/v1/sessions/recent-dirs` | The directories recent sessions started in (the server default first), for the create dialog. |
+| GET | `/v1/sessions/lost` | The sessions [lost with their tmux server](#sessions-lost-with-their-tmux-server) and not back yet: `{sessions: [{name, cwd, claudeSessionId, lostAt, cause, project}]}`, oldest session first. `lostAt` in seconds; `cause` one of `oom`, `signal`, `exit-code`, `normal`, `unknown`, `no-unit`, or `null` before the daemon has looked; `project` the slug of the project the session belongs to, or `null`. |
+| POST | `/v1/sessions/restore` | `{names?: [string]}`: bring back those lost sessions (all of them without `names`), each on its own conversation, paced as the automatic restore is. `202 {restoring: true, names}`, the run going on in the background; `400` for a name that is not lost (or a `names` that is not 1 to 500 names, or nothing lost); `409` while a restore is running, or when the tmux server a session was in still runs; `503` when no tmux server can be started (the reason, as for a create). Sends no push. |
 | POST | `/v1/sessions` | `{name, cwd?}`: create a session running Claude Code, in `cwd` (an existing directory on the server) or the server default. |
 | DELETE | `/v1/sessions/<name>` | End the session at once. |
 | POST | `/v1/sessions/<name>/rename` | `{name}`: rename it. Queued messages move with it; `409` if one is still being typed after 15 seconds. |
@@ -206,6 +208,36 @@ project settings files, applied only while the session is still under it), `mode
 line's own window), or `null` (no window known). `contextPercent` keeps being served for older
 clients, filled from `context.percent`, else from a status line drawn in the `[name] Model · ctx N%`
 shape.
+
+### Sessions lost with their tmux server
+
+Every tmux session runs inside one tmux server. When that server dies with the daemon still running
+(an OOM kill, a crash), every session dies with it. Such a session is **lost with its server**, not
+ended: its registry row is kept and marked (`lostAt`), and the next server's "no such session" is
+never taken as an end.
+
+The first look that finds the server gone (another server answering, or none while systemd says its
+unit has none) waits 20 seconds, then reads why it stopped from the journal of the unit that held it
+(read-only) and records it on each lost row as the cause:
+
+| Cause | What the unit's journal said | Brought back by itself? |
+|---|---|---|
+| `oom` | killed by the OOM killer (`Failed with result 'oom-kill'`) | yes |
+| `signal` | killed by a signal, or a core dump | yes |
+| `exit-code` | exited with an error status | yes |
+| `unknown` | a unit, but nothing readable about the stop | yes |
+| `normal` | a clean stop (`Deactivated successfully`: somebody ran `tmux kill-server` or stopped the unit) | no |
+| `no-unit` | — the server was in no service unit (a `cc` over SSH); such a server ends by itself with its last session | no |
+
+The automatic restore brings every lost session back on its own conversation (`claude --resume`,
+a project session in its project's launch shape), smallest transcript first and a session with no
+transcript last, one every 8 seconds, each only once `MemAvailable` is at least 4 GiB or 20% of the
+memory, whichever is more (re-read every 15 seconds; after 30 minutes of waiting the rest stay
+lost). It does not run when the previous automatic restore began less than 30 minutes earlier; the
+sessions then stay lost. `normal` and `no-unit` sessions are brought back only by
+`POST /v1/sessions/restore`: not at the next start of the daemon, not after a reboot either. A
+daemon stopped in the middle of a restore finishes it at its next start. `HUGINN_APPD_LOST_RESTORE=0`
+in `site.conf` turns the automatic restore off; the routes keep working.
 
 ### Runtime generation and restart
 
@@ -453,6 +485,10 @@ Sent when a new cleanup report shows the disk at or over `notifyPercent`, or at 
 ### Push: `device_paired`
 
 Sent once for every successful `POST /v1/pair/redeem`, never for a refused one. `title` is `A new device paired with Huginn`, `subject` the client address the redeem came from, `text` names that address and the time (UTC) and says to replace the token if the pairing was not yours; `options` is empty (**no buttons**). Telegram carries it when push reaches no device. It never contains the code or the token.
+
+### Push: `sessions_lost`
+
+Sent about the [sessions lost with their tmux server](#sessions-lost-with-their-tmux-server), push only; no buttons, no `subject`. An automatic restore sends two per loss: when it starts (`title` `Terminal server stopped`, `text` e.g. `The terminal server stopped at 3:07 PM (out of memory). Bringing back 21 sessions on their own conversations, smallest first.`) and when it ends (`title` `Sessions restored`, `text` e.g. `21 of 21 sessions are back.` or `19 of 21 are back; 2 could not be recreated: a, b.`, naming a session that came back without its conversation and the ones still kept). A loss that is not restored by itself sends one (`Terminal server stopped`): a clean stop (`The terminal server was shut down at 3:07 PM. 2 sessions are kept and can be brought back.`), a loss less than 30 minutes after the last automatic restore began, or one no server could be started for. A server that was in no unit sends none. A client that does not know the kind posts it as a plain notification.
 
 ### Push: `project_change`
 

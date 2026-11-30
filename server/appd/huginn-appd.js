@@ -49,6 +49,7 @@ const oauthlock = require('./lib/oauthlock');
 const { formatModel, discoverModels, parseModelId, pendingModels, readUpdateState, modelCommandArg } = require('./lib/models');
 const { createModelsApi } = require('./lib/modelsapi');
 const sessreg = require('./lib/session-registry');
+const lostRestoreLib = require('./lib/lost-restore');
 const seedstate = require('./lib/seedstate');
 const {
   pushPending, takePending, clearPending, drainPending, queuedEvents, removePending, editPending,
@@ -1321,13 +1322,17 @@ async function sweepStateDir(why = 'daily') {
 
   let entries = [];
   try { entries = fs.readdirSync(STATE_DIR, { withFileTypes: true }); } catch { return null; }
+  // A session lost with its tmux server keeps its state file until it is
+  // restored or pruned: the new server says "no such session", which is true
+  // and no evidence of an end (sessreg.endedVerdict).
+  const lost = new Set(sessreg.lostRows(loadRegistry()).map((r) => r.name));
   for (const ent of entries) {
     if (!ent.isFile()) continue;
     const p = path.join(STATE_DIR, ent.name);
     if (!stale(p)) continue;
     if (ent.name.endsWith('.tmp')) { if (drop(p)) took.partials += 1; continue; }
     // And never a session mid-restart: its files are the next Claude's to rewrite.
-    if (live.has(ent.name) || underRestart(ent.name)) continue;
+    if (live.has(ent.name) || underRestart(ent.name) || lost.has(ent.name)) continue;
     if (!(await gone(ent.name))) continue;
     if (drop(p)) took.states += 1;
   }
@@ -1797,6 +1802,22 @@ async function cleanupLiveFacts() {
     if (e && e.cwd) cwds.add(e.cwd);
     if (e && e.claudeSessionId) ids.add(e.claudeSessionId);
   }
+  // ⚠ AND EVERY SESSION LOST WITH ITS TMUX SERVER (2026-11-29). It is not live,
+  // but a restore is about to resume it — by itself, or when somebody asks —
+  // and a transcript compressed or deleted under it would bring the session
+  // back on a blank conversation. Live for the cleanup until it is restored or
+  // pruned: its conversation, its folder, and what its state file still says.
+  for (const r of sessreg.lostRows(reg)) {
+    if (r.claudeSessionId) ids.add(r.claudeSessionId);
+    if (r.cwd) cwds.add(r.cwd);
+    // The file itself, never derived from a process: the session's are gone.
+    let st = null;
+    if (!r.name.includes('/')) {
+      try { st = JSON.parse(fs.readFileSync(path.join(STATE_DIR, r.name), 'utf8')); } catch { /* none, or a bare word */ }
+    }
+    if (st && typeof st.sessionId === 'string' && st.sessionId) ids.add(st.sessionId);
+    if (st && typeof st.transcript === 'string' && st.transcript.startsWith('/')) trs.add(st.transcript);
+  }
   return { sessionIds: [...ids], cwds: [...cwds], transcripts: [...trs] };
 }
 
@@ -2196,6 +2217,8 @@ function registryAdd(name, fields) {
     for (const k of ['lostAt', 'lostServer', 'serverPid', 'serverStart']) delete s[name][k];
     log(`session registry: ${name} runs again — no longer marked lost`);
   }
+  // Nor waiting for a restore any more, whichever restore launched it.
+  for (const k of sessreg.LOST_MARKS) delete s[name][k];
   // Stamped NOW with the server last seen, not only at the next reconcile: a
   // session launched less than a pass before its server dies would otherwise
   // carry no server at all, and a row with none is judged by the old rule and
@@ -2729,12 +2752,13 @@ async function learnTmuxServerUnit(why) {
   }
 }
 
-/** `/v1/status` `tmux`: where the server runs, and why the last start was refused. */
+/** `/v1/status` `tmux`: where the server runs, why the last start was refused, and the sessions lost with a server. */
 function tmuxHealth() {
   return {
     unit: unitsCanHoldServer() ? knownTmuxUnit() : null,
     inDaemon: tmuxServer.inDaemon,
     error: tmuxServer.error,
+    lost: lostHealth(),
   };
 }
 
@@ -5829,9 +5853,11 @@ async function reconcileSessionRegistryPass() {
   // `#{pid}` and `#{start_time}` are SERVER formats: every row of this one
   // listing names the server that gave it, so a live row's server identity and
   // the listing it came in are one look at one server.
-  const { err, stdout } = await run('tmux',
+  const { err, stdout, stderr } = await run('tmux',
     ['list-sessions', '-F', '#{session_name}\t#{session_created}\t#{pid}\t#{start_time}']);
-  if (err) return;
+  // The listing is also the look that finds a server LOST (restore after a
+  // lost tmux server): it watches, and changes nothing here.
+  if (err) { await watchServerLoss({ stderr }); return; }
   const now = Math.floor(Date.now() / 1000);
   const nowMs = Date.now();
   const live = [];
@@ -5855,6 +5881,9 @@ async function reconcileSessionRegistryPass() {
     });
   }
   if (seen) await sawTmuxServer(seen);
+  // The same look feeds the loss watch (lost-restore): a server identity other
+  // than the last one seen is a lost server.
+  await watchServerLoss({ here: seen });
   // Which recorded sessions are confirmed gone, and which were lost with the
   // server they lived in. Decided BEFORE the registry is read for the write
   // below, because the probes await: a row added or removed while they ran
@@ -5956,11 +5985,27 @@ async function reconcileSessionRegistryPass() {
  * Each session is recreated exactly as the create route would, but running
  * `claude --resume <id>` so the conversation comes back rather than a blank prompt.
  * Best effort per session: one that cannot be recreated is logged and skipped, not
- * fatal to the rest.
+ * fatal to the rest (restoreEntries, the loop the restore after a lost server
+ * runs too).
+ *
+ * ⚠ TODAY'S SET, LESS THE SESSIONS THAT WAIT FOR A PERSON (2026-11-29). A row
+ * lost with its tmux server whose cause says a person stopped it (`normal`: a
+ * `tmux kill-server`, a clean stop of its unit) or proves nothing (`no-unit`:
+ * a server outside any unit exits by itself when its last session ends) comes
+ * back only through POST /v1/sessions/restore — not at the next start of this
+ * daemon, and not after a reboot either: a reboot does not turn a person's
+ * stop into a crash. Every other row comes back as before, lost or not.
+ *
+ * ⚠ AND A RESTORE THIS DAEMON WAS IN THE MIDDLE OF GOES ON. A server that
+ * answers is an appd-only restart, and nothing is recreated here — except the
+ * rows a restore after a lost server still had to bring back
+ * (`restorePending`): resumePendingRestore finishes those, and only those,
+ * paced, in the background.
  */
 async function restoreSessionsAfterReboot() {
   const probe = await run('tmux', ['ls']);
-  if (!probe.err) return;  // a server answered: an appd-only restart — leave live sessions be
+  // A server answered: an appd-only restart — leave live sessions be.
+  if (!probe.err) { resumePendingRestore(); return; }
   // ⚠ "No server" has to be OBSERVED here as everywhere (tmuxFailureVerdict).
   // Read off the stderr alone, a swept socket (2026-10-27) or a systemd that
   // would not answer (2026-11-06) made a host full of live sessions look
@@ -5975,18 +6020,53 @@ async function restoreSessionsAfterReboot() {
     return;
   }
 
-  const plan = sessreg.restorePlan(loadRegistry(), new Set());
-  if (!plan.length) return;
+  const all = sessreg.restorePlan(loadRegistry(), new Set());
+  const plan = all.filter((e) => !waitsForRoute(e));
+  if (plan.length < all.length) {
+    log(`session restore: ${all.length - plan.length} session(s) lost with a tmux server that a person stopped, or that was`
+      + ' in no unit, are kept for the restore route — not restored at start-up');
+  }
+  if (!plan.length) { endRestoreRun(); return; }
   log(`session restore: tmux server is gone (reboot?); ${plan.length} recorded session(s) to bring back`);
   const server = await ensureTmuxServer();
   if (!server.ok) { log(`session restore: ${server.error} — restoring nothing`); return; }
+  const out = await restoreEntries(plan, { reason: 'reboot' });
+  log(`session restore: ${out.restored.length}/${plan.length} back${out.fresh.length ? `, ${out.fresh.length} without a transcript` : ''}`);
+  // A run this daemon was in the middle of: the reboot restore brought its rows back with the rest.
+  endRestoreRun();
+}
 
-  // Which of them are project sessions, and as what: a project session comes
-  // back launched as it was (projectRestoreCommand). An archived project claims
-  // nothing, the same rule the session list uses.
-  const membership = projectsLib.membershipIndex(listProjects());
-  let restored = 0, fresh = 0;
-  for (const entry of plan) {
+/** A row lost with its server that only a person brings back (lostCause normal or no-unit). */
+function waitsForRoute(row) {
+  return sessreg.isLost(row) && lostRestoreLib.waitsForPerson(row.lostCause);
+}
+
+/**
+ * Recreate each entry's tmux session on its own conversation — the one loop
+ * every restore runs: the reboot restore (reason `reboot`), and the restore
+ * after a lost server (`lost`, `route`, `resume`). → `{ restored, fresh,
+ * failed, live, stopped, stoppedWhy }`, names: `fresh` came back without a
+ * conversation to resume, `live` was running again already, `stopped` was not
+ * reached.
+ *
+ * `gate(entry, i)`, when given, is awaited before each entry: `true` goes on,
+ * anything else stops the loop there and comes back as `stoppedWhy` — a run's
+ * pacing, its memory floor and its look at its own server live there.
+ */
+async function restoreEntries(entries, { reason = 'reboot', gate = null } = {}) {
+  const say = `session restore${reason === 'reboot' ? '' : ` (${reason})`}`;
+  const out = { restored: [], fresh: [], failed: [], live: [], stopped: [], stoppedWhy: null };
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (gate) {
+      const g = await gate(entry, i);
+      if (g !== true) { out.stopped = entries.slice(i).map((e) => e.name); out.stoppedWhy = g; break; }
+    }
+    // Which project session it is, and as what: a project session comes back
+    // launched as it was (projectRestoreCommand). An archived project claims
+    // nothing, the same rule the session list uses. Looked up per session: a
+    // paced run can take minutes.
+    const membership = projectsLib.membershipIndex(listProjects());
     const cwd = entry.cwd || WORKDIR;
     // A transcript the storage cleanup compressed while the box was down goes
     // back first: resuming with only the .gz opens a blank conversation.
@@ -5996,10 +6076,19 @@ async function restoreSessionsAfterReboot() {
       || sessreg.resumeCommand(entry, hasTranscript);
     const r = await run('tmux', ['new-session', '-d', '-s', entry.name, '-c', tmuxDir(cwd), command]);
     if (r.err) {
-      log(`session restore: ${entry.name} could not be recreated: ${(r.stderr || r.err.message || '').trim().slice(0, 120)}`);
+      // Running again already — made by hand, or by somebody's create — is
+      // not made twice, and is no longer lost.
+      if (/duplicate session/i.test(r.stderr || '')) {
+        registryUnmarkLost(entry.name);
+        out.live.push(entry.name);
+        log(`${say}: ${entry.name} is running already — not created twice`);
+        continue;
+      }
+      log(`${say}: ${entry.name} could not be recreated: ${(r.stderr || r.err.message || '').trim().slice(0, 120)}`);
+      out.failed.push(entry.name);
       continue;
     }
-    restored++;
+    out.restored.push(entry.name);
     // Same startup hold as the create route: a restored session is a `claude`
     // that has not come up yet either, and the phone reconnecting after a reboot
     // is exactly when somebody types into one straight away.
@@ -6012,10 +6101,525 @@ async function restoreSessionsAfterReboot() {
     // native wait was armed, and sit out its 90-second grace waiting for a
     // continuation that can never come — every time, on every restored session.
     registryAdd(entry.name, { restoredAt: Math.floor(Date.now() / 1000), ...launchGenFields() });
-    if (canResume) log(`session restore: ${entry.name} resumed (${entry.claudeSessionId})`);
-    else { fresh++; log(`session restore: ${entry.name} restarted fresh (nothing resumable on disk)`); }
+    if (canResume) log(`${say}: ${entry.name} resumed (${entry.claudeSessionId})`);
+    else { out.fresh.push(entry.name); log(`${say}: ${entry.name} restarted fresh (nothing resumable on disk)`); }
   }
-  log(`session restore: ${restored}/${plan.length} back${fresh ? `, ${fresh} without a transcript` : ''}`);
+  return out;
+}
+
+/** A row that runs again without a restore making it: no longer lost, nor pending. */
+function registryUnmarkLost(name) {
+  const s = loadRegistry();
+  if (!s[name]) return;
+  if (sessreg.isLost(s[name])) for (const k of ['serverPid', 'serverStart']) delete s[name][k];
+  for (const k of sessreg.LOST_MARKS) delete s[name][k];
+  saveRegistry(s);
+}
+
+// ---- restore after a lost tmux server (2026-11-29) --------------------------
+//
+// ⚠⚠ THE NIGHT THIS IS FOR. The tmux server was OOM-killed while this daemon
+// kept running. A reboot's sessions come back at start-up (above), but this
+// was no reboot: 21 sessions stayed down until an operator resumed them by
+// hand, smallest transcript first, waiting while memory was short. The
+// owner's rule: after a crash, EVERY session comes back on its ORIGINAL
+// conversation, projects as they were; never a fresh replacement, never a
+// subset.
+//
+// So the registry reconcile's listing watches the server's identity (pid +
+// start time, the R-lost rule). The first look that finds the server LOST —
+// another server answering, or none at all while systemd says its unit has
+// none (the 'empty' verdict) — schedules ONE check after RESTORE_SETTLE_MS.
+// The check:
+//
+//   1. takes the rows recorded in that server and not live now;
+//   2. reads, read-only, why it stopped: the journal of the unit that held it
+//      (tmuxServerHolder, R-unit's answer), as `lostCause` — oom, signal,
+//      exit-code, normal, unknown, or no-unit (lib/lost-restore.js);
+//   3. marks them lost with it (sessreg.markLost): through probeSessionEnded
+//      when a server answers, so the reconcile's own rule decides; directly
+//      when none does and systemd says none runs, and never while the old
+//      server's pid is still a tmux process;
+//   4. brings them back by itself only for oom, signal, exit-code and unknown,
+//      and not while the last automatic run STARTED less than RESTORE_STORM_MS
+//      ago (the storm guard). Otherwise they stay lost, and POST
+//      /v1/sessions/restore brings them back when somebody asks.
+//
+// A run is paced: smallest transcript first, MemAvailable at the floor before
+// each (lib/lost-restore memFloor, re-read every RESTORE_MEM_CHECK_MS, given up
+// after RESTORE_MEM_WAIT_MS), one session every RESTORE_GAP_MS — and never a
+// `tmux new-session` without first seeing the run's own server answer, since
+// that call is what starts a server where it cannot connect to one. Its rows
+// carry `restorePending` until each is back; a daemon stopped mid-run finishes
+// them at its next start (resumePendingRestore). At most two pushes
+// (`sessions_lost`) per incident: when an automatic run starts and when it
+// ends; one when the sessions are kept instead; none for a server in no unit.
+
+/**
+ * Whether a lost server's sessions come back by themselves. On by default;
+ * `HUGINN_APPD_LOST_RESTORE=0` in site.conf turns it off. Under a private test
+ * socket it is off unless the suite sets 1: the suites that kill servers to
+ * test the lost marks must see them stay put.
+ */
+const LOST_RESTORE = process.env.HUGINN_APPD_LOST_RESTORE
+  ? process.env.HUGINN_APPD_LOST_RESTORE !== '0'
+  : !TMUX_SOCKET;
+const restoreKnob = (name, min, max, dflt) => Math.max(min, Math.min(max, Number(process.env[name]) || dflt));
+/** The settle, the pace, the memory re-read, the give-up and the storm window. TEST-ONLY knobs, clamped like the other graces. */
+const RESTORE_SETTLE_MS = restoreKnob('HUGINN_APPD_RESTORE_SETTLE_MS', 100, 600_000, 20_000);
+const RESTORE_GAP_MS = restoreKnob('HUGINN_APPD_RESTORE_GAP_MS', 50, 600_000, 8_000);
+const RESTORE_MEM_CHECK_MS = restoreKnob('HUGINN_APPD_RESTORE_MEM_CHECK_MS', 50, 600_000, 15_000);
+const RESTORE_MEM_WAIT_MS = restoreKnob('HUGINN_APPD_RESTORE_MEM_WAIT_MS', 100, 4 * 3_600_000, 30 * 60_000);
+const RESTORE_STORM_MS = restoreKnob('HUGINN_APPD_RESTORE_STORM_MS', 100, 24 * 3_600_000, 30 * 60_000);
+/** How far before the last sighting the journal is read. */
+const RESTORE_JOURNAL_BACK_S = 15 * 60;
+/** TEST-ONLY override: production reads /proc/meminfo. */
+const MEMINFO_FILE = process.env.HUGINN_APPD_MEMINFO || '/proc/meminfo';
+/**
+ * What reads a unit's journal: journalctl. TEST-ONLY override, on the terms of
+ * HUGINN_APPD_SYSTEMCTL: a private test socket's daemon asks no journal unless
+ * the suite hands it a stand-in — the real one would answer for the live unit.
+ */
+const JOURNALCTL = process.env.HUGINN_APPD_JOURNALCTL || (TMUX_SOCKET ? '' : 'journalctl');
+const LOST_RESTORE_FILE = path.join(DATA_DIR, 'lost-restore.json');
+
+/** The server the registry's listings last saw: its identity, which unit held it then, and when. */
+const lossWatch = { server: null, holder: null, seenAt: 0 };
+/**
+ * `timer`/`incident`: a check waiting out its settle; `checking`: one deciding;
+ * `run`: a run going; `starting`: a run being started (the route, a resume);
+ * `lastAutoAt`: when the last automatic run began (ms; undefined until read
+ * from LOST_RESTORE_FILE, which keeps it across a restart for the storm guard).
+ */
+const lostRestore = { timer: null, incident: null, checking: false, run: null, starting: false, lastAutoAt: undefined };
+
+function loadLostRestoreState() {
+  try {
+    const o = JSON.parse(fs.readFileSync(LOST_RESTORE_FILE, 'utf8'));
+    return o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+  } catch { return {}; }
+}
+
+/** tmp+rename at 0600, like every other store here. */
+function saveLostRestoreState(patch) {
+  const next = { ...loadLostRestoreState(), ...patch, v: 1 };
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(`${LOST_RESTORE_FILE}.tmp`, JSON.stringify(next), { mode: 0o600 });
+    fs.renameSync(`${LOST_RESTORE_FILE}.tmp`, LOST_RESTORE_FILE);
+  } catch (e) { log(`session restore: could not save its state (${e.message})`); }
+}
+
+function lastAutoAt() {
+  if (lostRestore.lastAutoAt === undefined) {
+    const v = Number(loadLostRestoreState().lastAutoAt);
+    lostRestore.lastAutoAt = Number.isFinite(v) && v > 0 ? v : null;
+  }
+  return lostRestore.lastAutoAt;
+}
+
+/**
+ * Which unit holds the tmux server, as R-unit knows it (knownTmuxUnit):
+ * `{ unit }` — the one remembered, else huginn-tmux.service while nothing
+ * better is known — or `{ unit: null, why }` when the server is known to be
+ * in NO unit (learned off its cgroup: a `cc` over SSH), or no unit can hold
+ * one on this host at all.
+ */
+function tmuxServerHolder() {
+  if (!unitsCanHoldServer()) return { unit: null, why: 'no unit can hold a tmux server here' };
+  const u = knownTmuxUnit();
+  if (tmuxUnitLib.validUnit(u)) return { unit: u };
+  let text = null;
+  try { text = fs.readFileSync(TMUX_UNIT_FILE, 'utf8'); } catch { /* nothing learned yet */ }
+  if (text !== null && /"unit"\s*:\s*null/.test(text)) return { unit: null, why: 'it was in no service unit of its own' };
+  return { unit: tmuxUnitLib.DEFAULT_UNIT };
+}
+
+/**
+ * One look at whichever server answers now: `{ here, live }` — its identity
+ * and the names in it, from one tmux call — or `{ here: null, verdict }`
+ * (tmuxFailureVerdict's word) when none answers. The identity is also what
+ * registryAdd stamps the next launched session with.
+ */
+async function tmuxLookNow() {
+  const r = await run('tmux', ['display-message', '-p', '#{pid}\t#{start_time}', ';', 'list-sessions', '-F', '#{session_name}']);
+  if (r.err) {
+    const verdict = tmuxSockLib.noServer(r.stderr) ? (await tmuxFailureVerdict(r.stderr, 'session restore')).verdict : 'unknown';
+    return { here: null, verdict };
+  }
+  const lines = String(r.stdout || '').split('\n');
+  const here = sessreg.parseServer(lines[0] || '');
+  if (!here) return { here: null, verdict: 'unknown' };
+  tmuxServerSeen = here;
+  return { here, live: new Set(lines.slice(1).map((l) => l.trim()).filter(Boolean)) };
+}
+
+/**
+ * What one registry listing saw: `here`, the server that answered (null for
+ * an empty listing — then one look names it), or the listing's `stderr` when
+ * it failed. Schedules the check when the server last seen is gone; changes
+ * nothing itself.
+ */
+async function watchServerLoss({ here = null, stderr = null } = {}) {
+  if (!LOST_RESTORE) return;
+  if (stderr !== null) {
+    // Only tmux's no-server words with systemd agreeing the unit has none is an
+    // OBSERVED empty host; anything else is a failure to look.
+    if (!lossWatch.server || !tmuxSockLib.noServer(stderr)) return;
+    const { verdict } = await tmuxFailureVerdict(stderr, 'session registry');
+    if (verdict !== 'empty' || !lossWatch.server) return;
+    serverLost(lossWatch.server, lossWatch.holder, 'no tmux server answers, and systemd says its unit has none');
+    lossWatch.server = null;
+    return;
+  }
+  let seen = here;
+  if (!seen) {
+    const look = await tmuxLookNow();
+    if (!look.here) return;
+    seen = look.here;
+  }
+  if (lossWatch.server && !sessreg.sameServer(lossWatch.server, seen)) {
+    serverLost(lossWatch.server, lossWatch.holder, `another tmux server answers (pid ${seen.pid})`);
+  }
+  lossWatch.server = seen;
+  lossWatch.holder = tmuxServerHolder();
+  lossWatch.seenAt = Date.now();
+}
+
+/** [server] is gone: ONE check after the settle, however many looks see a server gone meanwhile. */
+function serverLost(server, holder, how) {
+  if (lostRestore.timer && lostRestore.incident) {
+    lostRestore.incident.servers.push(server);
+    log(`session restore: the tmux server (pid ${server.pid}) is gone too (${how}) — the check already waiting takes its sessions as well`);
+    return;
+  }
+  const incident = { servers: [server], holder, at: Date.now(), seenAt: lossWatch.seenAt || Date.now() };
+  lostRestore.incident = incident;
+  log(`session restore: the tmux server (pid ${server.pid}, started ${sessreg.localTime(server.start)}) is gone — ${how};`
+    + ` looking again in ${Math.round(RESTORE_SETTLE_MS / 1000)} s`);
+  lostRestore.timer = setTimeout(() => {
+    lostRestore.timer = null;
+    lostRestore.incident = null;
+    lostServerCheck(incident).catch((e) => log(`session restore: the check failed: ${e.message}`));
+  }, RESTORE_SETTLE_MS);
+}
+
+/** The rows recorded in one of [servers] (or lost with one), not live in [live]. */
+function lostCandidates(reg, servers, live) {
+  const ofThese = (s) => !!s && servers.some((x) => sessreg.sameServer(x, s));
+  return Object.values(reg)
+    .filter((r) => r && r.name && !sessreg.isReserved(r.name) && !live.has(r.name) && !underRestart(r.name)
+      && (sessreg.isLost(r) ? ofThese(r.lostServer) : ofThese(sessreg.serverOf(r))))
+    .map((r) => r.name);
+}
+
+/**
+ * Whether [pid] is still a tmux process (its command line, off CGROUP_PROC):
+ * then the server it was is alive, unreachable, with its sessions in it, and
+ * bringing them back beside it would put two Claudes on one conversation.
+ */
+function tmuxProcessRuns(pid) {
+  // ONE test of "that tmux server still runs" for the whole daemon: the probe's
+  // stranded-server hold (tmuxServerRuns) and this one must never disagree. A
+  // bare `tmux` basename is not enough — a `tmux attach` client holding the old
+  // number would pass it.
+  if (!Number.isInteger(pid) || pid === process.pid) return false;
+  return tmuxServerRuns(pid);
+}
+
+/** Why the server [holder] names stopped: `{ cause, why, unit }`, read-only. */
+async function lossCause(holder, sinceSec) {
+  if (!holder || !holder.unit) return { cause: 'no-unit', why: (holder && holder.why) || 'it was in no service unit', unit: null };
+  const unit = holder.unit;
+  // The one argv a unit name reaches here, after the same check as every other.
+  if (!tmuxUnitLib.validUnit(unit)) return { cause: 'unknown', why: 'the unit has no plain name', unit: null };
+  if (!JOURNALCTL) return { cause: 'unknown', why: 'no journal to read', unit };
+  const r = await run(JOURNALCTL, ['-u', unit, '--since', sessreg.localTime(sinceSec), '-o', 'cat', '--no-pager', '-n', '60']);
+  if (r.err) return { cause: 'unknown', why: `its journal could not be read (${tmuxSockLib.firstLine(r.stderr) || r.err.message})`, unit };
+  const c = lostRestoreLib.causeFromJournal(r.stdout);
+  return { cause: c.cause, why: c.line ? `"${c.line.slice(0, 160)}"` : 'nothing in its journal says why', unit };
+}
+
+/**
+ * Mark [lost] (name → the server it was in) lost with [cause], in ONE write —
+ * after every await, so a row a launch rewrote meanwhile (registryAdd moved its
+ * updatedAt) is left alone: it runs in the current server. → the names marked.
+ */
+function commitLost(lost, cause, before) {
+  const now = Math.floor(Date.now() / 1000);
+  let reg = loadRegistry();
+  const out = [];
+  for (const [name, server] of lost) {
+    const row = reg[name];
+    if (!row) continue;
+    if (!sessreg.isLost(row)) {
+      if (before[name] && row.updatedAt !== before[name].updatedAt) continue;
+      reg = sessreg.markLost(reg, name, server, now);
+      log(`session registry: ${name} was in the tmux server that stopped`
+        + `${server ? ` (pid ${server.pid}, started ${sessreg.localTime(server.start)})` : ''} — kept for restore`);
+    }
+    out.push(name);
+  }
+  saveRegistry(sessreg.setLostFields(reg, out, { lostCause: cause }));
+  return out;
+}
+
+/** Through the reconcile's own probe: lost only when it says so. */
+async function markLostByProbe(names, cause, before) {
+  const lost = new Map();
+  for (const name of names) {
+    if (sessreg.isLost(before[name])) { lost.set(name, null); continue; }
+    const p = await probeSessionEnded(name);
+    if (p.lost) lost.set(name, p.lostServer || null);
+    else log(`session restore: ${name} is not marked lost: ${p.gone === false ? 'tmux has it' : p.why}`);
+  }
+  return commitLost(lost, cause, before);
+}
+
+/** No server at all, and systemd says none runs: every one of them is lost with the server it was in. */
+function markLostNoServer(names, cause, before) {
+  return commitLost(new Map(names.map((n) => [n, sessreg.serverOf(before[n])])), cause, before);
+}
+
+/** One check at a time, in the order they were scheduled; one that fails does not stop the next. */
+let lostCheckChain = Promise.resolve();
+function lostServerCheck(incident) {
+  const next = lostCheckChain.then(() => lostServerCheckOnce(incident));
+  lostCheckChain = next.catch(() => { });
+  return next;
+}
+
+async function lostServerCheckOnce(incident) {
+  lostRestore.checking = true;
+  try {
+    const look = await tmuxLookNow();
+    if (look.here && incident.servers.some((s) => sessreg.sameServer(s, look.here))) {
+      log(`session restore: the tmux server (pid ${look.here.pid}) answers again — nothing was lost`);
+      return;
+    }
+    if (!look.here && look.verdict !== 'empty') {
+      log('session restore: no tmux server answers, and it cannot be shown that none runs — nothing is marked or'
+        + ' brought back; the next look that shows an empty host tries again');
+      if (!lossWatch.server) { lossWatch.server = incident.servers[0]; lossWatch.holder = incident.holder; }
+      return;
+    }
+    const before = loadRegistry();
+    const names = lostCandidates(before, incident.servers, look.here ? look.live : new Set());
+    if (!names.length) { log('session restore: no recorded session was in the tmux server that stopped — nothing to bring back'); return; }
+    const still = incident.servers.find((s) => tmuxProcessRuns(s.pid));
+    if (still) {
+      log(`session restore: the tmux server that stopped answering (pid ${still.pid}) still runs — not bringing`
+        + ` ${names.length} session(s) back beside it`);
+      return;
+    }
+    const { cause, why, unit } = await lossCause(incident.holder, Math.floor(incident.seenAt / 1000) - RESTORE_JOURNAL_BACK_S);
+    log(`session restore: ${names.length} session(s) were in the tmux server that stopped${unit ? ` (${unit})` : ''}: ${cause} — ${why}`);
+    const crash = lostRestoreLib.autoRestorable(cause);
+    const guard = lostRestoreLib.stormGuard({ lastAutoAt: lastAutoAt(), now: Date.now(), windowMs: RESTORE_STORM_MS });
+    const busy = !!lostRestore.run || lostRestore.starting;
+    const auto = crash && guard.ok && !busy;
+    // With no server, a run first gets one — the gate every session creation passes.
+    let here = look.here;
+    let refused = null;
+    if (auto && !here) {
+      const made = await ensureTmuxServer();
+      if (made.ok) here = (await tmuxLookNow()).here;
+      if (!here) refused = made.ok ? 'tmux did not say which server it started' : made.error;
+    }
+    const marked = here ? await markLostByProbe(names, cause, before) : markLostNoServer(names, cause, before);
+    if (!marked.length) { log('session restore: none of them could be marked lost — nothing to bring back'); return; }
+    const at = incident.at;
+    const count = marked.length;
+    if (refused) {
+      log(`session restore: no tmux server for the ${count} session(s) (${refused}) — kept for the restore route`);
+      await pushLost('Terminal server stopped', lostRestoreLib.keptText({ at, cause, count, why: 'refused' }));
+      return;
+    }
+    if (!auto) {
+      if (cause === 'no-unit') {
+        log(`session restore: the server was in no unit (${why}) — its going proves nothing; ${count} session(s) kept for the restore route, no push`);
+        return;
+      }
+      const reason = !crash ? 'normal' : busy ? 'busy' : 'storm';
+      log(`session restore: ${count} session(s) kept for the restore route — ${reason === 'normal' ? 'a person stopped the server'
+        : reason === 'busy' ? 'a restore is still running' : `the last automatic restore began ${Math.round(guard.sinceMs / 1000)} s ago`}`);
+      await pushLost('Terminal server stopped',
+        lostRestoreLib.keptText({ at, cause, count, why: reason, stormMin: Math.round(RESTORE_STORM_MS / 60_000) }));
+      return;
+    }
+    startRestoreRun({ reason: 'lost', auto: true, names: marked, server: here, incident: { at, cause } });
+  } finally {
+    lostRestore.checking = false;
+  }
+}
+
+/** One `sessions_lost` push (the apps post an unknown kind as a plain notification), and its line. */
+async function pushLost(title, text) {
+  log(`session restore: push: ${text}`);
+  try { await deliverPush({ kind: 'sessions_lost', title, text }); } catch (e) { log(`session restore: the push failed (${e.message})`); }
+}
+
+/** The transcript's size on disk, or null: the run's order. */
+function transcriptBytes(entry) {
+  const id = entry && entry.claudeSessionId;
+  if (!id || !sessreg.UUID_RE.test(id)) return null;
+  const f = findTranscriptFile(id) || findCompressedTranscript(id);
+  if (!f) return null;
+  try { return fs.statSync(f).size; } catch { return null; }
+}
+
+/** Until MemAvailable reaches the floor: true, or false after RESTORE_MEM_WAIT_MS of waiting. */
+let meminfoSaid = false;
+async function waitForMemory(name) {
+  const began = Date.now();
+  let said = false;
+  for (;;) {
+    let text = null;
+    try { text = fs.readFileSync(MEMINFO_FILE, 'utf8'); } catch { /* unread: no floor known */ }
+    const m = lostRestoreLib.parseMeminfo(text);
+    if (!m) {
+      if (!meminfoSaid) { meminfoSaid = true; log(`session restore: ${MEMINFO_FILE} gives no MemAvailable — not waiting for memory`); }
+      return true;
+    }
+    const floor = lostRestoreLib.memFloor(m.total);
+    if (m.available >= floor) {
+      if (said) log(`session restore: memory is back (${cleanupLib.human(m.available)} available) — going on with ${name}`);
+      return true;
+    }
+    if (Date.now() - began >= RESTORE_MEM_WAIT_MS) {
+      log(`session restore: memory stayed under ${cleanupLib.human(floor)} for ${Math.round(RESTORE_MEM_WAIT_MS / 60_000)} min — giving up`);
+      return false;
+    }
+    if (!said) {
+      said = true;
+      log(`session restore: waiting before ${name}: ${cleanupLib.human(m.available)} available, the floor is ${cleanupLib.human(floor)}`);
+    }
+    await sleep(RESTORE_MEM_CHECK_MS);
+  }
+}
+
+/** Set (or, with on false, clear) `restorePending` on the named lost rows, in one write. */
+function setRestorePending(names, on) {
+  if (!names.length) return;
+  saveRegistry(sessreg.setLostFields(loadRegistry(), names, { restorePending: on ? true : undefined }));
+}
+
+/** No run any more: what is still pending stays lost, for the route, and the record goes. */
+function endRestoreRun() {
+  const reg = loadRegistry();
+  const left = sessreg.pendingRows(reg).map((r) => r.name);
+  if (left.length) {
+    for (const n of left) delete reg[n].restorePending;
+    saveRegistry(reg);
+  }
+  if (loadLostRestoreState().run) saveLostRestoreState({ run: null });
+}
+
+/**
+ * Start a paced run over [todo] in the background: `restorePending` on each
+ * until it is back, the run in LOST_RESTORE_FILE (what the next start of this
+ * daemon finishes from), and an automatic run's two pushes. [names] is the
+ * whole run, for its count: a resumed run's earlier sessions included.
+ */
+function startRestoreRun({ reason, auto, names, todo = names, server, incident = null, resumed = false }) {
+  lastAutoAt();
+  const runRec = { reason, auto, names: [...new Set([...names, ...todo])], todo: [...todo], server, incident, resumed, startedAt: Date.now() };
+  lostRestore.run = runRec;
+  if (auto && !resumed) lostRestore.lastAutoAt = runRec.startedAt;
+  saveLostRestoreState({
+    lastAutoAt: lostRestore.lastAutoAt,
+    run: { reason, auto, names: runRec.names, startedAt: runRec.startedAt, incident },
+  });
+  setRestorePending(runRec.todo, true);
+  (async () => {
+    try { await restoreRunBody(runRec); } catch (e) { log(`session restore (${reason}): failed: ${e.message}`); } finally {
+      lostRestore.run = null;
+      endRestoreRun();
+    }
+  })();
+  return runRec;
+}
+
+async function restoreRunBody(runRec) {
+  const { reason } = runRec;
+  if (runRec.auto && !runRec.resumed && runRec.incident) {
+    await pushLost('Terminal server stopped',
+      lostRestoreLib.startText({ at: runRec.incident.at, cause: runRec.incident.cause, count: runRec.todo.length }));
+  }
+  const reg = loadRegistry();
+  const entries = lostRestoreLib.restoreOrder(runRec.todo.map((n) => reg[n]).filter(Boolean), transcriptBytes);
+  log(`session restore (${reason}): ${entries.length} session(s) to bring back, smallest transcript first,`
+    + ` one every ${Math.round(RESTORE_GAP_MS / 100) / 10} s`);
+  const out = await restoreEntries(entries, {
+    reason,
+    gate: async (entry, i) => {
+      if (i > 0) await sleep(RESTORE_GAP_MS);
+      if (!(await waitForMemory(entry.name))) return 'memory';
+      // Never a new-session without the run's own server answering first.
+      const look = await tmuxLookNow();
+      if (!look.here || !sessreg.sameServer(look.here, runRec.server)) {
+        log(`session restore (${reason}): the tmux server it brings sessions back into is gone — stopping`);
+        return 'stopped';
+      }
+      return true;
+    },
+  });
+  // What did not come back stays lost — no longer pending: the route brings it back.
+  setRestorePending([...out.failed, ...out.stopped], false);
+  const look = await tmuxLookNow();
+  const back = look.here && sessreg.sameServer(look.here, runRec.server)
+    ? runRec.names.filter((n) => look.live.has(n)).length
+    : (runRec.names.length - runRec.todo.length) + out.restored.length + out.live.length;
+  log(`session restore (${reason}): ${back}/${runRec.names.length} back`
+    + `${out.fresh.length ? `, ${out.fresh.length} without a transcript` : ''}`
+    + `${out.failed.length ? `, ${out.failed.length} could not be recreated` : ''}`
+    + `${out.stopped.length ? `, ${out.stopped.length} kept (${out.stoppedWhy})` : ''}`);
+  if (runRec.auto) {
+    await pushLost('Sessions restored', lostRestoreLib.endText({
+      total: runRec.names.length, back, fresh: out.fresh, failed: out.failed, kept: out.stopped,
+      keptWhy: out.stoppedWhy === 'memory' ? 'memory' : 'stopped', waitMs: RESTORE_MEM_WAIT_MS,
+    }));
+  }
+}
+
+/**
+ * At start-up, beside a server that answers: the rows a run of the previous
+ * process still had to bring back (`restorePending`) — those, and only those,
+ * paced, in the background. An automatic run's end push comes from here.
+ */
+function resumePendingRestore() {
+  const pending = sessreg.pendingRows(loadRegistry());
+  if (!pending.length) { if (loadLostRestoreState().run) saveLostRestoreState({ run: null }); return; }
+  const rec = loadLostRestoreState().run || null;
+  log(`session restore: ${pending.length} session(s) were still to be brought back when this daemon stopped — going on with them`);
+  lostRestore.starting = true;
+  (async () => {
+    try {
+      const look = await tmuxLookNow();
+      if (!look.here) { log('session restore: tmux did not say which server answers — the pending sessions stay lost'); endRestoreRun(); return; }
+      const todo = pending.map((r) => r.name);
+      const names = rec && Array.isArray(rec.names) ? rec.names.filter((n) => typeof n === 'string') : todo;
+      startRestoreRun({
+        reason: 'resume', auto: !!(rec && rec.auto), names, todo, server: look.here,
+        incident: rec && rec.incident ? rec.incident : null, resumed: true,
+      });
+    } catch (e) { log(`session restore (resume): failed: ${e.message}`); } finally { lostRestore.starting = false; }
+  })();
+}
+
+/** `/v1/status` `tmux.lost`: how many sessions are lost with a server, since when, why, and whether a restore is on it. */
+function lostHealth() {
+  const reg = registryCached();
+  const rows = sessreg.lostRows(reg);
+  let at = null; let cause = null;
+  for (const r of rows) if (at === null || Number(r.lostAt) > at) { at = Number(r.lostAt); cause = sessreg.lostCauseOf(reg[r.name]); }
+  return {
+    count: rows.length,
+    at,
+    cause,
+    restoring: !!lostRestore.run || lostRestore.starting,
+    auto: !!(lostRestore.run && lostRestore.run.auto),
+  };
 }
 
 // ---- runtime generation + session cycling (2026-11-07) ---------------------
@@ -17153,6 +17757,51 @@ async function handleRequest(req, res) {
     // and the archive's, newest first, only those that still exist.
     if (req.method === 'GET' && p === '/v1/sessions/recent-dirs') {
       return sendJson(res, 200, { dirs: recentDirs(), default: WORKDIR });
+    }
+
+    // --- the sessions lost with their tmux server (restore after a lost
+    // server): who they are, and bringing them back when somebody asks.
+    if (req.method === 'GET' && p === '/v1/sessions/lost') {
+      const membership = projectsLib.membershipIndex(listProjects());
+      const reg = loadRegistry();
+      const sessions = sessreg.lostRows(reg).map((r) => {
+        const hit = membership.get(r.name);
+        return {
+          name: r.name,
+          cwd: r.cwd,
+          claudeSessionId: r.claudeSessionId,
+          lostAt: r.lostAt,
+          cause: sessreg.lostCauseOf(reg[r.name]),
+          project: hit && hit.project.slug ? hit.project.slug : null,
+        };
+      });
+      return sendJson(res, 200, { sessions });
+    }
+    if (req.method === 'POST' && p === '/v1/sessions/restore') {
+      const body = await readJsonBody(req);
+      if (lostRestore.run || lostRestore.starting || lostRestore.checking) {
+        return sendErr(res, 409, 'sessions are being brought back already — try again when that has finished');
+      }
+      const lostNow = sessreg.lostRows(loadRegistry());
+      const pick = lostRestoreLib.restoreRequest(body, lostNow.map((r) => r.name));
+      if (pick.error) return sendErr(res, 400, pick.error);
+      const alive = lostNow.find((r) => pick.names.includes(r.name) && r.lostServer && tmuxProcessRuns(r.lostServer.pid));
+      if (alive) {
+        return sendErr(res, 409, `the tmux server ${alive.name} was in (pid ${alive.lostServer.pid}) still runs — `
+          + 'bringing it back beside it would run its conversation twice');
+      }
+      // A server first: the same gate every session creation passes (503 when it refuses).
+      lostRestore.starting = true;
+      try {
+        const made = await ensureTmuxServer();
+        if (!made.ok) return sendErr(res, 503, made.error);
+        const look = await tmuxLookNow();
+        if (!look.here) return sendErr(res, 503, 'tmux is not answering right now');
+        startRestoreRun({ reason: 'route', auto: false, names: pick.names, server: look.here });
+      } finally {
+        lostRestore.starting = false;
+      }
+      return sendJson(res, 202, { restoring: true, names: pick.names });
     }
 
     if ((m = p.match(/^\/v1\/sessions\/([A-Za-z0-9_][A-Za-z0-9_.-]{0,49})$/)) && req.method === 'DELETE') {
