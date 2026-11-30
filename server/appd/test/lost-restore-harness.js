@@ -15,7 +15,8 @@
 //     verdict can signal a pid the kernel has handed to something else;
 //   * the journalctl is a stand-in that prints a file; the /proc the daemon
 //     reads cgroups and command lines from is a scratch directory; the
-//     /proc/meminfo it paces on is a scratch file;
+//     /proc/meminfo it paces on and the boot id it tells a reboot by are
+//     scratch files;
 //   * FCM is recorded, never sent: a `--require`d fetch shim answers Google's
 //     two hosts and writes each send's body to a file (routes-headroom.test.js);
 //   * ports the kernel just handed out, scratch HOME / data / state / Claude
@@ -70,6 +71,9 @@ function harness(tag, sock) {
   const claudeLog = path.join(tmp, 'claude-calls.log');
   const pushLog = path.join(tmp, 'push-sends.jsonl');
   const meminfoFile = path.join(tmp, 'meminfo');
+  // The kernel's boot id as the daemon reads it: one per scratch host, until reboot() makes another.
+  const bootIdFile = path.join(tmp, 'boot_id');
+  fs.writeFileSync(bootIdFile, `${crypto.randomUUID()}\n`);
   fs.writeFileSync(claudeLog, '');
   fs.writeFileSync(pushLog, '');
   const token = crypto.randomBytes(32).toString('hex');
@@ -171,6 +175,8 @@ globalThis.fetch = async (input, init) => {
     rememberUnit(unit) {
       fs.writeFileSync(path.join(dataDir, 'tmux-unit.json'), JSON.stringify({ unit, pid: null, at: new Date().toISOString() }));
     },
+    /** The host rebooted: the next daemon reads a NEW boot id. */
+    reboot() { fs.writeFileSync(bootIdFile, `${crypto.randomUUID()}\n`); },
     journal(text) { fs.writeFileSync(path.join(journalDir, 'text'), `${text}\n`); fs.rmSync(path.join(journalDir, 'fail'), { force: true }); },
     journalFail() { fs.writeFileSync(path.join(journalDir, 'fail'), ''); },
     journalCalls() { try { return fs.readFileSync(path.join(journalDir, 'calls'), 'utf8').split('\n').filter(Boolean); } catch { return []; } },
@@ -292,6 +298,7 @@ globalThis.fetch = async (input, init) => {
         HUGINN_APPD_RESTORE_GAP_MS: '300',
         HUGINN_APPD_RESTORE_MEM_CHECK_MS: '100',
         HUGINN_APPD_MEMINFO: meminfoFile,
+        HUGINN_APPD_BOOT_ID_FILE: bootIdFile,
         HUGINN_APPD_JOURNALCTL: path.join(bin, 'journalctl'),
         HUGINN_APPD_CLEANUP_BIN: CLEANUP_CLI,
         HUGINN_CLEANUP: '',

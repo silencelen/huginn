@@ -85,16 +85,50 @@ test('cause: nothing readable is unknown, never a guess', () => {
   }
 });
 
-test('which causes come back by themselves: oom, signal, exit-code, unknown — never normal or no-unit', () => {
-  for (const c of ['oom', 'signal', 'exit-code', 'unknown']) assert.equal(lib.autoRestorable(c), true, c);
-  for (const c of ['normal', 'no-unit', '', null, undefined, 'OOM', 'other']) assert.equal(lib.autoRestorable(c), false, String(c));
+test('which causes come back by themselves: every one but normal — no-unit too, like unknown', () => {
+  for (const c of ['oom', 'signal', 'exit-code', 'unknown', 'no-unit']) assert.equal(lib.autoRestorable(c), true, c);
+  for (const c of ['normal', '', null, undefined, 'OOM', 'other']) assert.equal(lib.autoRestorable(c), false, String(c));
+  assert.equal(lib.waitsForPerson('normal'), true);
+  assert.equal(lib.waitsForPerson('no-unit'), false, 'a server outside any unit that is gone crashed or was killed');
 });
 
-test('the memory floor is max(4 GiB, 20% of the total)', () => {
+test('the memory floor is min(max(4 GiB, 20% of the total), 50% of the total): one a small machine can reach', () => {
   assert.equal(lib.memFloor(16 * GiB), 4 * GiB);
   assert.equal(lib.memFloor(20 * GiB), 4 * GiB);
   assert.equal(lib.memFloor(64 * GiB), Math.ceil(0.2 * 64 * GiB));
+  assert.equal(lib.memFloor(8 * GiB), 4 * GiB, 'half of 8 GiB is still the 4 GiB floor');
+  assert.equal(lib.memFloor(4 * GiB), 2 * GiB);
+  assert.equal(lib.memFloor(2 * GiB), 1 * GiB);
+  for (const t of [1 * GiB, 3 * GiB, 6 * GiB]) assert.ok(lib.memFloor(t) < t, `${t / GiB} GiB`);
   for (const bad of [0, -1, NaN, null, undefined, 'x']) assert.equal(lib.memFloor(bad), 4 * GiB, String(bad));
+});
+
+test('alive at the loss: in the server\'s last listing, or launched after it; with no listing known, every row', () => {
+  const watch = { names: ['a', 'b'], listedAt: 1000 };
+  assert.equal(lib.aliveAtLoss({ name: 'a', updatedAt: 1000 }, watch), true);
+  assert.equal(lib.aliveAtLoss({ name: 'e', updatedAt: 990 }, watch), false, 'ended before the listing');
+  assert.equal(lib.aliveAtLoss({ name: 'e', updatedAt: 999 }, watch), false, 'last seen a second before the listing');
+  assert.equal(lib.aliveAtLoss({ name: 'n', updatedAt: 1000 }, watch), true, 'launched in the listing\'s own second: never dropped');
+  assert.equal(lib.aliveAtLoss({ name: 'n', updatedAt: 1001 }, watch), true, 'launched after the listing');
+  assert.equal(lib.aliveAtLoss({ name: 'x', updatedAt: 5 }, { names: null, listedAt: 0 }), true);
+  assert.equal(lib.aliveAtLoss({ name: 'x', updatedAt: 5 }, null), true);
+  assert.equal(lib.aliveAtLoss({ name: 'x', updatedAt: 'junk' }, { names: [], listedAt: 1000 }), false);
+});
+
+test('one conversation once: the row seen most recently keeps it, the others are ended; no id, no match', () => {
+  const rows = [
+    { name: 'e', claudeSessionId: 'c1', updatedAt: 900, createdAt: 10 },
+    { name: 'b', claudeSessionId: 'c1', updatedAt: 1000, createdAt: 20 },
+    { name: 'a', claudeSessionId: 'c2', updatedAt: 1000, createdAt: 5 },
+    { name: 't1', claudeSessionId: 'c3', updatedAt: 1000, createdAt: 30 },
+    { name: 't2', claudeSessionId: 'c3', updatedAt: 1000, createdAt: 40 },
+    { name: 'n1', claudeSessionId: null, updatedAt: 1 },
+    { name: 'n2', updatedAt: 1 },
+  ];
+  const { keep, ended } = lib.onePerConversation(rows);
+  assert.deepEqual(keep.map((r) => r.name), ['b', 'a', 't2', 'n1', 'n2']);
+  assert.deepEqual(ended, [{ name: 'e', kept: 'b' }, { name: 't1', kept: 't2' }]);
+  assert.deepEqual(lib.onePerConversation([]), { keep: [], ended: [] });
 });
 
 test('meminfo: MemTotal and MemAvailable in bytes, or null when either is missing', () => {
@@ -137,17 +171,20 @@ test('the clock in a push is the 12-hour local time', () => {
 test('push: the start of an automatic run', () => {
   const at = new Date(2026, 10, 29, 15, 7, 0).getTime();
   assert.equal(lib.startText({ at, cause: 'oom', count: 21 }),
-    'The terminal server stopped at 3:07 PM (out of memory). Bringing back 21 sessions on their own conversations, smallest first.');
+    'The terminal server stopped (noticed at 3:07 PM, out of memory). Bringing back 21 sessions on their own conversations, smallest first.');
   assert.equal(lib.startText({ at, cause: 'unknown', count: 1 }),
-    'The terminal server stopped at 3:07 PM (cause unknown). Bringing back 1 session on its own conversation.');
-  assert.match(lib.startText({ at, cause: 'signal', count: 2 }), /\(killed by a signal\)/);
-  assert.match(lib.startText({ at, cause: 'exit-code', count: 2 }), /\(exited with an error\)/);
+    'The terminal server stopped (noticed at 3:07 PM, cause unknown). Bringing back 1 session on its own conversation.');
+  assert.match(lib.startText({ at, cause: 'no-unit', count: 2 }), /\(noticed at 3:07 PM, cause unknown\)/);
+  assert.match(lib.startText({ at, cause: 'signal', count: 2 }), /\(noticed at 3:07 PM, killed by a signal\)/);
+  assert.match(lib.startText({ at, cause: 'exit-code', count: 2 }), /\(noticed at 3:07 PM, exited with an error\)/);
 });
 
 test('push: the end of a run, in the owner\'s words', () => {
   assert.equal(lib.endText({ total: 21, back: 21 }), '21 of 21 sessions are back.');
   assert.equal(lib.endText({ total: 1, back: 1 }), '1 of 1 session is back.');
   assert.equal(lib.endText({ total: 21, back: 19, failed: ['a', 'b'] }), '19 of 21 are back; 2 could not be recreated: a, b.');
+  assert.equal(lib.endText({ total: 4, back: 3, live: ['a'] }), '3 of 4 are back; a was running again already.',
+    'a name a person made again is not counted as back');
   assert.equal(lib.endText({ total: 3, back: 3, fresh: ['f'] }),
     '3 of 3 sessions are back; f started without its conversation (nothing on disk to resume).');
   assert.equal(lib.endText({ total: 4, back: 1, kept: ['x', 'y', 'z'], keptWhy: 'memory', waitMs: 30 * 60_000 }),
@@ -164,15 +201,15 @@ test('push: the end of a run, in the owner\'s words', () => {
 test('push: kept, not restored — a person\'s stop, the storm guard, a run already going, a server that would not start', () => {
   const at = new Date(2026, 10, 29, 15, 7, 0).getTime();
   assert.equal(lib.keptText({ at, cause: 'normal', count: 2, why: 'normal' }),
-    'The terminal server was shut down at 3:07 PM. 2 sessions are kept and can be brought back.');
+    'The terminal server was shut down (noticed at 3:07 PM). 2 sessions are kept and can be brought back.');
   assert.equal(lib.keptText({ at, cause: 'oom', count: 21, why: 'storm', stormMin: 30 }),
-    'The terminal server stopped again at 3:07 PM (out of memory), less than 30 minutes after the last automatic restore began. '
+    'The terminal server stopped again (noticed at 3:07 PM, out of memory), less than 30 minutes after the last automatic restore began. '
     + '21 sessions are kept and can be brought back.');
   assert.equal(lib.keptText({ at, cause: 'signal', count: 1, why: 'busy' }),
-    'The terminal server stopped again at 3:07 PM (killed by a signal) while sessions were still being brought back. '
+    'The terminal server stopped again (noticed at 3:07 PM, killed by a signal) while sessions were still being brought back. '
     + '1 session is kept and can be brought back.');
   assert.equal(lib.keptText({ at, cause: 'unknown', count: 3, why: 'refused' }),
-    'The terminal server stopped at 3:07 PM (cause unknown), and a new one could not be started. '
+    'The terminal server stopped (noticed at 3:07 PM, cause unknown), and a new one could not be started. '
     + '3 sessions are kept and can be brought back.');
 });
 

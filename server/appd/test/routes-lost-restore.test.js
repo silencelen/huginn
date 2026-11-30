@@ -129,7 +129,7 @@ test('ATTACK 1 + 3 + 8: the server dies and a NEW EMPTY one answers — every se
   const pushes = h.pushes();
   assert.equal(pushes.length, 2, JSON.stringify(pushes));
   assert.equal(pushes[0].title, 'Terminal server stopped');
-  assert.match(pushes[0].text, /^The terminal server stopped at \d{1,2}:\d\d [AP]M \(out of memory\)\. Bringing back 4 sessions on their own conversations, smallest first\.$/);
+  assert.match(pushes[0].text, /^The terminal server stopped \(noticed at \d{1,2}:\d\d [AP]M, out of memory\)\. Bringing back 4 sessions on their own conversations, smallest first\.$/);
   assert.equal(pushes[1].title, 'Sessions restored');
   assert.equal(pushes[1].text, `4 of 4 sessions are back; ${F} started without its conversation (nothing on disk to resume).`);
   assert.doesNotMatch(daemonText(), /session registry: dropped|project [^:\n]+: (dropped|archived)/);
@@ -146,7 +146,7 @@ test('ATTACK 4 + 7 + 10: lost again minutes later — no automatic run, one push
   const pushes = h.pushes().slice(before4);
   assert.equal(pushes.length, 1, JSON.stringify(pushes));
   assert.equal(pushes[0].title, 'Terminal server stopped');
-  assert.match(pushes[0].text, /^The terminal server stopped again at \d{1,2}:\d\d [AP]M \(out of memory\), less than 30 minutes after the last automatic restore began\. 4 sessions are kept and can be brought back\.$/);
+  assert.match(pushes[0].text, /^The terminal server stopped again \(noticed at \d{1,2}:\d\d [AP]M, out of memory\), less than 30 minutes after the last automatic restore began\. 4 sessions are kept and can be brought back\.$/);
   assert.equal(h.claudeCalls().length, calls0, 'nothing was started');
   assert.deepEqual(h.units.runCalls(), [], 'and no server either');
   assert.equal(h.serverNow(), null);
