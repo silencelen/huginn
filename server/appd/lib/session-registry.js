@@ -52,12 +52,19 @@ function isReserved(name) { return RESERVED.has(name); }
 // So every live row carries the server it was last seen in: tmux's `#{pid}`
 // AND `#{start_time}` (the pid alone can be reused; the start time alone is one
 // second wide). "Gone" is believed only from that same server. A row whose
-// server is no longer the one answering is LOST WITH ITS SERVER: it is kept for
-// a restore (`lostAt`, `lostServer`), never pruned or archived for, and dropped
-// only once it has waited LOST_KEEP_S without coming back. A row with no server
-// recorded (written by an older daemon) keeps the old rule.
+// server is gone and another one answering is LOST WITH ITS SERVER: it is kept
+// for a restore (`lostAt`, `lostServer`), never pruned or archived for, and
+// dropped only once it has waited LOST_KEEP_S without coming back — and never
+// while an open project counts it (the daemon's reconcile decides that). A row
+// whose server STILL RUNS behind the one answering (a swept socket, a second
+// server on its path) is held, not lost: its session has not died. A row with
+// no server recorded (written by an older daemon) keeps the old rule.
 
-/** How long a row lost with its server is kept for a restore, in seconds. */
+/**
+ * How long a row lost with its server is kept for a restore, in seconds —
+ * unless it is the lead or a member of a project that is not archived, which
+ * keeps it until a person restores, reopens or ends that project.
+ */
 const LOST_KEEP_S = 7 * 24 * 60 * 60;
 
 function posInt(v) {
@@ -112,9 +119,10 @@ function localTime(sec) {
 
 /**
  * The hold a lost (or not yet marked, but foreign-server) row is probed to:
- * `{ gone: null, lost: true, why, lostServer }`. `why` names the row's last
- * sighting — updatedAt, which only a live listing moves, so it is within one
- * reconcile of the stop — and nothing that changes from pass to pass: the
+ * `{ gone: null, lost: true, why, lostServer }`. `why` names the row's LAST
+ * SIGHTING — updatedAt, which only a live listing moves — and says so: it is
+ * not the moment the server stopped, only the last time it was seen running
+ * (a pass or more before). Nothing in it changes from pass to pass: the
  * projects reconcile says a hold once per distinct reason.
  */
 function lostHold(row, server) {
@@ -122,10 +130,21 @@ function lostHold(row, server) {
   return {
     gone: null,
     lost: true,
-    why: at ? `it was in the tmux server that stopped at ${localTime(at)} — kept for restore`
-      : 'it was in a tmux server that has stopped — kept for restore',
+    why: at ? `it was in a tmux server that is gone (last seen ${localTime(at)}) — kept for restore`
+      : 'it was in a tmux server that is gone — kept for restore',
     lostServer: server || null,
   };
+}
+
+/**
+ * The hold for a row whose recorded server STILL RUNS while another one
+ * answers (a swept socket with a second server started on its path): its
+ * session has not died, so it is not lost — `{ gone: null, why }`, held, and
+ * nothing marks it. Its pid alone names it; nothing in it changes from pass to
+ * pass, so it is said once.
+ */
+function strandedHold(server) {
+  return { gone: null, why: `the tmux server it was in (pid ${server.pid}) still runs but is not the one answering` };
 }
 
 /**
@@ -141,9 +160,14 @@ function lostHold(row, server) {
  *   * the answering server unknown: a "gone" is held — it cannot be compared;
  *   * the SAME server: the verdict as it was — a real end is an end;
  *   * ANOTHER server, whatever it said ("can't find session", or an empty
- *     one's "no current target"): lost with its server, held for restore.
+ *     one's "no current target"): lost with its server, held for restore —
+ *     unless `serverRuns(pid)` (the daemon's look at /proc) says the recorded
+ *     server still runs, which is a hold that marks nothing ([strandedHold]).
+ *     "Another server answered" is not "its server is gone" (2026-10-27: the
+ *     socket was swept, a second server started on its path, and the first
+ *     ran on with every session in it).
  */
-function endedVerdict(v, here, row) {
+function endedVerdict(v, here, row, serverRuns = null) {
   if (isLost(row)) return lostHold(row, serverFrom(row.lostServer && row.lostServer.pid, row.lostServer && row.lostServer.start));
   const verdict = v && typeof v === 'object' ? v : { gone: null, why: 'not probed' };
   if (verdict.gone === false) return verdict;
@@ -164,6 +188,10 @@ function endedVerdict(v, here, row) {
     }
     return verdict;
   }
+  // Not asked when the ANSWERING server holds the recorded pid (reused, with
+  // another start time): one pid is one process, so the recorded server cannot
+  // run there, and the title found would be the new server's own.
+  if (typeof serverRuns === 'function' && here.pid !== was.pid && serverRuns(was.pid)) return strandedHold(was);
   return lostHold(row, was);
 }
 
