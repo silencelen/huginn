@@ -39,6 +39,12 @@ before(async () => {
   h.rememberUnit('huginn-tmux.service');
   const X = h.startServer();
   h.units.unit('huginn-tmux.service', 'loaded', 'active', X.pid);
+  // A session that belongs to no project and is never killed, so the server is never EMPTY. On an
+  // empty server tmux answers has-session with "no current target", which the daemon holds as "not
+  // proof" for a name whose registry row is already gone — the lead of ATTACK 1 (the last session
+  // killed) then stayed 'missing, holding' for good, 1 run in 4 under load. A real host always has
+  // other sessions; the test host must too.
+  h.newSession(`${PFX}-keeper`);
   h.meminfo(12);
   d = await h.boot();
 });
@@ -90,6 +96,10 @@ const reopen = (id) => d.post(`/v1/projects/${id}/reopen`, {});
 function callsFor(ids, from = 0) {
   return h.claudeCalls().slice(from).filter((c) => ids.some((id) => c.args.split(' ').includes(id)));
 }
+/** Waits (up to 5 s) until the stand-in has logged [n] starts since [from]: it writes its line a moment after tmux starts it. */
+async function started(n, from = 0) {
+  for (let i = 0; i < 100 && h.claudeCalls().length - from < n; i++) await wait(50);
+}
 function callOf(id, from = 0) {
   // The stand-in writes its log line a moment after tmux starts it: wait for it (up to 3 s).
   for (let i = 0; i < 60 && callsFor([id], from).length === 0; i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
@@ -111,9 +121,19 @@ test('ATTACK 1: the 11-29 shape — archived by the reconcile, reopened: active,
   const names = ['lead', 'api', 'web', 'db'].map((r) => `${slug}-${r}`);
   for (const n of names) h.newSession(n);
   await wait(800);   // a few reconcile passes see them all running
-  for (const n of names) h.tmux(['kill-session', '-t', `=${n}`]);
+  // ORDER. Each role's absence is confirmed on its own clock (1.5 s from the pass that first
+  // missed it), so killing all four at once lets the lead's clock run out before a member's: the
+  // project is archived with that member still on the roster, and an archived project is no
+  // longer reconciled, so the row would stay there for good (seen under load, 1 run in 4).
+  // The members go first; the lead goes once every one of them has been dropped.
+  for (const n of names.slice(1)) h.tmux(['kill-session', '-t', `=${n}`]);
+  await h.until(() => {
+    const r = readRecord(rec.id);
+    return !(r.members || []).length && (r.formerMembers || []).length === 3 ? r : null;
+  }, ACT_MS, 'the reconcile to drop the members');
+  h.tmux(['kill-session', '-t', `=${names[0]}`]);
 
-  // The reconcile drops the members and archives the project for its lead.
+  // The reconcile archives the project for its lead.
   const archived = await h.until(() => {
     const r = readRecord(rec.id);
     return r.status === 'archived' && !(r.members || []).length ? r : null;
@@ -242,6 +262,7 @@ test('ATTACK 4: a member whose transcript is gone comes back fresh in its own fo
   assert.deepEqual([...r.body.restored].sort(), [`${slug}-api`, `${slug}-lead`, `${slug}-web`], 'brought back all the same');
   assert.deepEqual(r.body.missing, []);
   // The restore rule: nothing to resume, so a fresh start — in ITS folder, launched as it first was.
+  await started(3, from);
   const calls = h.claudeCalls().slice(from);
   const fresh = calls.filter((c) => !c.args.includes('--resume'));
   assert.equal(fresh.length, 1, JSON.stringify(calls));
@@ -270,6 +291,7 @@ test('ATTACK 5: two reopens at once — one succeeds, the other is 409, and no s
   assert.match(no.body.error, /this project is being reopened already|this project is active, not archived/);
   t.diagnostic(`the second reopen was refused with: ${no.body.error}`);
   assert.equal(ok.body.restored.length, 3);
+  await started(3, from);
   await wait(500);
   for (const id of Object.values(ids)) assert.equal(callsFor([id], from).length, 1, `${id} started once`);
   assert.equal(h.claudeCalls().length - from, 3);
@@ -295,6 +317,7 @@ test('ATTACK 6: a member already running under its tmux name is kept, not create
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual([...r.body.restored].sort(), [`${slug}-api`, `${slug}-lead`]);
   assert.deepEqual(r.body.project.members.map((m) => m.role), ['api', 'web'], 'it is a member again');
+  await started(2, from);
   assert.equal(callsFor([ids.web], from).length, 0, 'web was not started');
   assert.match(h.startCommand(`${slug}-web`), /cat >\/dev\/null/, 'the session running is the one that was there');
   assert.equal(h.claudeCalls().length - from, 2);
