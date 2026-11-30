@@ -131,6 +131,54 @@ test('one conversation once: the row seen most recently keeps it, the others are
   assert.deepEqual(lib.onePerConversation([]), { keep: [], ended: [] });
 });
 
+test('one conversation once never ends a project row: a lead or member wins over a newer plain row; of two project rows the loser is held, not ended', () => {
+  const rows = [
+    { name: 'lead', claudeSessionId: 'c1', updatedAt: 900, createdAt: 10 },
+    { name: 'plain', claudeSessionId: 'c1', updatedAt: 1000, createdAt: 50 },
+    { name: 'm1', claudeSessionId: 'c2', updatedAt: 800, createdAt: 20 },
+    { name: 'm2', claudeSessionId: 'c2', updatedAt: 900, createdAt: 30 },
+    { name: 'p1', claudeSessionId: 'c3', updatedAt: 900, createdAt: 30 },
+    { name: 'p2', claudeSessionId: 'c3', updatedAt: 1000, createdAt: 40 },
+  ];
+  const inProject = new Set(['lead', 'm1', 'm2']);
+  const { keep, ended } = lib.onePerConversation(rows, (r) => inProject.has(r.name));
+  assert.deepEqual(keep.map((r) => r.name), ['lead', 'm2', 'p2']);
+  assert.deepEqual(ended, [
+    { name: 'plain', kept: 'lead' },
+    { name: 'm1', kept: 'm2', project: true },
+    { name: 'p1', kept: 'p2' },
+  ]);
+  // No predicate: as before, the newest row wins.
+  assert.deepEqual(lib.onePerConversation(rows).keep.map((r) => r.name), ['plain', 'm2', 'p2']);
+});
+
+test('a recorded cause is never replaced by a weaker one: no-unit and unknown never overwrite a cause the journal said', () => {
+  for (const strong of ['oom', 'signal', 'exit-code', 'normal']) {
+    for (const weak of ['no-unit', 'unknown']) assert.equal(lib.keepCause(strong, weak), strong, `${weak} over ${strong}`);
+  }
+  assert.equal(lib.keepCause('oom', 'normal'), 'normal', 'a cause the journal said replaces another');
+  assert.equal(lib.keepCause('signal', 'exit-code'), 'exit-code');
+  assert.equal(lib.keepCause('unknown', 'no-unit'), 'no-unit', 'between two that say nothing, the newer');
+  assert.equal(lib.keepCause(null, 'no-unit'), 'no-unit');
+  assert.equal(lib.keepCause(undefined, 'oom'), 'oom');
+  assert.equal(lib.keepCause('oom', null), 'oom', 'no reading keeps what there is');
+});
+
+test('push: a reboot run that leaves sessions down says so; one that brought every one back says nothing', () => {
+  assert.equal(lib.rebootText({ total: 21, back: 19, kept: ['a', 'b'] }),
+    'After the restart, 19 of 21 sessions are back; 2 are kept and can be brought back: a, b.');
+  assert.equal(lib.rebootText({ total: 2, back: 0, kept: ['a', 'b'] }),
+    'After the restart, 0 of 2 sessions are back; 2 are kept and can be brought back: a, b.');
+  assert.equal(lib.rebootText({ total: 1, back: 0, kept: ['a'] }),
+    'After the restart, 0 of 1 session is back; 1 is kept and can be brought back: a.');
+  assert.equal(lib.rebootText({ total: 3, back: 1, kept: ['b'] }),
+    'After the restart, 1 of 3 sessions is back; 1 is kept and can be brought back: b.');
+  assert.equal(lib.rebootText({ total: 21, back: 21, kept: [] }), null);
+  assert.equal(lib.rebootText({ total: 3, back: 2, kept: [] }), null, 'one running already elsewhere is not down');
+  const many = Array.from({ length: 12 }, (_, i) => `s${i}`);
+  assert.match(lib.rebootText({ total: 12, back: 0, kept: many }), /: s0, s1, s2, s3, s4, s5, s6, s7 and 4 more\.$/);
+});
+
 test('meminfo: MemTotal and MemAvailable in bytes, or null when either is missing', () => {
   const text = 'MemTotal:       16777216 kB\nMemFree:          262144 kB\nMemAvailable:    1048576 kB\nBuffers: 0 kB\n';
   assert.deepEqual(lib.parseMeminfo(text), { total: 16 * GiB, available: GiB });

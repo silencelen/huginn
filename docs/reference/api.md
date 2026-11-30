@@ -235,7 +235,14 @@ transcript last, one every 8 seconds, each only once `MemAvailable` is at least 
 memory, whichever is more, but never more than half of it (re-read every 15 seconds; after 30
 minutes of waiting the rest stay lost). Only sessions that were alive count: a session missing from
 the lost server's last listing had ended before it stopped and is dropped, and sessions sharing one
-conversation bring it back once (the one seen most recently). It does not run when the previous
+conversation bring it back once (a project's lead or member first, then the one seen most recently;
+the others are dropped, but a project session is never dropped: it stays lost). A conversation that
+already runs elsewhere — in another tmux session, or in a Claude process outside tmux — is never
+started a second time: that session is dropped as ended (a project session stays lost), and the end
+push counts it as running already. A loss the daemon noticed survives a restart of the daemon before
+its check (the lost server's last listing, its unit and when it was noticed are kept in
+`lost-restore.json`), and a cause the journal said is never replaced by a later `unknown` or
+`no-unit`. It does not run when the previous
 automatic restore began less than 30 minutes earlier; the sessions then stay lost. `normal`
 sessions are brought back only by `POST /v1/sessions/restore`: not at the next start of the daemon,
 not after a reboot either. A daemon stopped in the middle of a restore finishes it at its next start
@@ -369,7 +376,7 @@ and whose requests it surfaces to you:
 | GET | `/v1/archive` | Archived sessions, newest first, each with a `resumeCommand`. |
 | GET, DELETE | `/v1/archive/<id>` | View or forget one. |
 | GET | `/v1/archive/<id>/transcript` | Its conversation. |
-| POST | `/v1/archive/<id>/revive` | Start it again in a new session. `409` if it is already running. |
+| POST | `/v1/archive/<id>/revive` | Start it again in a new session. `409` if it is already running — in any tmux session, or in a Claude process outside tmux (Claude Code's own session registry). |
 
 ### Server storage
 
@@ -504,7 +511,7 @@ Sent once for every successful `POST /v1/pair/redeem`, never for a refused one. 
 
 ### Push: `sessions_lost`
 
-Sent about the [sessions lost with their tmux server](#sessions-lost-with-their-tmux-server), push only; no buttons, no `subject`. An automatic restore sends two per loss: when it starts (`title` `Terminal server stopped`, `text` e.g. `The terminal server stopped (noticed at 3:07 PM, out of memory). Bringing back 21 sessions on their own conversations, smallest first.`) and when it ends (`title` `Sessions restored`, `text` e.g. `21 of 21 sessions are back.` or `19 of 21 are back; 2 could not be recreated: a, b.`, naming a session that came back without its conversation and the ones still kept). A loss that is not restored by itself sends one (`Terminal server stopped`): a clean stop (`The terminal server was shut down (noticed at 3:07 PM). 2 sessions are kept and can be brought back.`), a loss less than 30 minutes after the last automatic restore began, or one no server could be started for. A server that was in no unit sends none. A client that does not know the kind posts it as a plain notification.
+Sent about the [sessions lost with their tmux server](#sessions-lost-with-their-tmux-server), push only; no buttons, no `subject`. An automatic restore sends two per loss: when it starts (`title` `Terminal server stopped`, `text` e.g. `The terminal server stopped (noticed at 3:07 PM, out of memory). Bringing back 21 sessions on their own conversations, smallest first.`) and when it ends (`title` `Sessions restored`, `text` e.g. `21 of 21 sessions are back.` or `19 of 21 are back; 2 could not be recreated: a, b.`, naming a session that came back without its conversation, the ones running already and the ones still kept). The restore after a reboot sends one only when it leaves sessions down (`title` `Sessions after the restart`, `text` e.g. `After the restart, 19 of 21 sessions are back; 2 are kept and can be brought back: a, b.`); one that brought every session back sends none. A loss that is not restored by itself sends one (`Terminal server stopped`): a clean stop (`The terminal server was shut down (noticed at 3:07 PM). 2 sessions are kept and can be brought back.`), a loss less than 30 minutes after the last automatic restore began, or one no server could be started for. A server that was in no unit sends none. A client that does not know the kind posts it as a plain notification.
 
 ### Push: `project_change`
 

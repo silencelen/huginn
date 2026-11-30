@@ -6026,10 +6026,12 @@ async function restoreSessionsAfterReboot() {
   if (boot) saveLostRestoreState({ bootId: boot });
   const rebooted = !boot || !prevBoot || prevBoot !== boot;
   // Before learnTmuxServerUnit: the unit file still names the old server's unit.
-  seedLossWatch(state);
+  // A loss the previous process noticed and had not yet checked comes back with
+  // it (`frozen`): every path below takes it up.
+  const frozen = seedLossWatch(state);
   const probe = await run('tmux', ['ls']);
   // A server answered: an appd-only restart — leave live sessions be.
-  if (!probe.err) { resumePendingRestore(); return; }
+  if (!probe.err) { resumeFrozenIncident(frozen); resumePendingRestore(); return; }
   // ⚠ "No server" has to be OBSERVED here as everywhere (tmuxFailureVerdict).
   // Read off the stderr alone, a swept socket (2026-10-27) or a systemd that
   // would not answer (2026-11-06) made a host full of live sessions look
@@ -6041,28 +6043,34 @@ async function restoreSessionsAfterReboot() {
       log(`session restore: tmux has no server, but systemd could not say whether ${(unit && unit.unit) || tmuxServerUnit()} holds one`
         + ` (${unit ? unit.why : 'not asked'}) — restoring nothing; restart huginn-appd once it answers`);
     }
+    // Its check cannot decide while nothing can be shown either, and says so;
+    // it hands the lost server back to the watch for the next look that can.
+    resumeFrozenIncident(frozen);
     return;
   }
-  if (rebooted || !LOST_RESTORE) { await rebootRestore(prevBoot || boot); return; }
-  restartAfterLoss();
+  if (rebooted || !LOST_RESTORE) { await rebootRestore(frozen); return; }
+  restartAfterLoss(frozen);
 }
 
 /** A reboot: today's set (restoreSessionsAfterReboot), in one paced run. */
-async function rebootRestore(boot) {
+async function rebootRestore(frozen = null) {
   const all = sessreg.restorePlan(loadRegistry(), new Set());
   let plan = all.filter((e) => !waitsForRoute(e) || e.restorePending === true);
   if (plan.length < all.length) {
     log(`session restore: ${all.length - plan.length} session(s) lost with a tmux server that a person stopped are kept for the`
       + ' restore route — not restored at start-up');
   }
-  // The rows of the server last watched that its last listing did not have ended before it went.
-  const w = lossWatch.server ? watchRecord() : null;
-  if (w) {
-    const found = lostCandidates(Object.fromEntries(plan.map((e) => [e.name, e])), { watches: [w] }, new Set());
+  // The rows of the servers last watched that their last listing did not have
+  // ended before they went: the server watched when the machine went down,
+  // and any loss noticed before it that was never checked (frozen).
+  const watches = [...(frozen ? frozen.watches : []), ...(lossWatch.server ? [watchRecord()] : [])];
+  if (watches.length) {
+    const found = lostCandidates(Object.fromEntries(plan.map((e) => [e.name, e])), { watches }, new Set());
     const ended = new Set(found.ended.filter((n) => plan.find((e) => e.name === n).restorePending !== true));
     dropEnded([...ended]);
     plan = plan.filter((e) => !ended.has(e.name));
   }
+  if (frozen) thawIncident(frozen);
   lossWatch.server = null;
   persistWatch();
   if (!plan.length) { endRestoreRun(); return; }
@@ -6076,33 +6084,45 @@ async function rebootRestore(boot) {
   if (!look.here && TMUX_SYSTEMD_RUN) { log('session restore: tmux did not say which server it started — restoring nothing'); return; }
   // Lost with the server they were in, which they were: what holds them for the
   // reconcile, the state sweep, the storage cleanup and the route while the run
-  // gets to them.
+  // gets to them. Marked in THIS boot (currentBootId), never the one before it:
+  // the mark is what tells a later start that the machine has not rebooted since.
   const now = Math.floor(Date.now() / 1000);
   let reg = loadRegistry();
-  for (const e of plan) reg = sessreg.markLost(reg, e.name, sessreg.serverOf(reg[e.name]), now, boot);
+  for (const e of plan) reg = sessreg.markLost(reg, e.name, sessreg.serverOf(reg[e.name]), now, currentBootId());
   saveRegistry(reg);
-  // An automatic run (the storm guard counts it), with no incident: no pushes.
-  startRestoreRun({ reason: 'reboot', auto: true, names: plan.map((e) => e.name), server: look.here });
+  // An automatic run (the storm guard counts it), with no incident: no start
+  // push; one at the end only when it leaves sessions down (restoreRunBody).
+  startRestoreRun({ reason: 'reboot', auto: true, names: plan.map((e) => e.name), server: look.here, reboot: true });
 }
 
 /**
  * The same boot, no server: this daemon restarted after its server was lost
  * (with it, or while it was down). The loss check decides, as if this daemon
- * had seen it go: the server the registry last saw (seedLossWatch), and the
- * rows the previous process's run still had to bring back — an automatic
- * run's judged with the rest (cause, storm guard), a person's request finished.
+ * had seen it go: the server the registry last saw (seedLossWatch), a loss
+ * the previous process noticed and never checked ([frozen]), and the rows the
+ * previous process's run still had to bring back — an automatic run's judged
+ * with the rest (cause, storm guard), a person's request finished.
+ *
+ * ⚠ THE UNIT THAT HELD IT, EVEN WITH NO SERVER WATCHED. With only a run's
+ * pending rows left (their rows lost with a cause, which the seed skips), the
+ * check was handed no holder, read `no-unit` — "in no service unit" — and
+ * wrote it over the rows' `oom`. The holder is the frozen incident's, else the
+ * watched server's, else R-unit's persisted unit (tmuxServerHolder, still the
+ * old server's at this point); a cause already recorded is kept against a
+ * weaker one anyway (commitLost).
  */
-function restartAfterLoss() {
+function restartAfterLoss(frozen = null) {
   const pending = sessreg.pendingRows(loadRegistry()).map((r) => r.name);
   const rec = loadLostRestoreState().run || null;
   const asked = rec && rec.auto === false ? pending : [];
   const extra = asked.length ? [] : pending;
-  if (!lossWatch.server && !pending.length) {
+  if (!lossWatch.server && !pending.length && !frozen) {
     log('session restore: no tmux server answers, the same boot — no session was alive in one when this daemon last looked');
     return;
   }
-  serverLost(lossWatch.server, lossWatch.holder, 'no tmux server answers at start-up, and systemd says its unit has none'
-    + ' (the same boot: this daemon restarted after the loss)', { extra, asked });
+  const holder = (frozen && frozen.holder) || (lossWatch.server && lossWatch.holder) || tmuxServerHolder();
+  serverLost(lossWatch.server, holder, 'no tmux server answers at start-up, and systemd says its unit has none'
+    + ' (the same boot: this daemon restarted after the loss)', { extra, asked, frozen });
   lossWatch.server = null;
   persistWatch();
 }
@@ -6115,18 +6135,31 @@ function waitsForRoute(row) {
 /**
  * Recreate each entry's tmux session on its own conversation — the one loop
  * every restore runs: the reboot restore (reason `reboot`), and the restore
- * after a lost server (`lost`, `route`, `resume`). → `{ restored, fresh,
- * failed, live, stopped, stoppedWhy }`, names: `fresh` came back without a
- * conversation to resume, `live` was running again already, `stopped` was not
- * reached.
+ * after a lost server (`lost`, `route`, `resume`), a project's reopen
+ * (`reopen`). → `{ restored, fresh, failed, live, elsewhere, stopped,
+ * stoppedWhy }`, names: `fresh` came back without a conversation to resume,
+ * `live` was running again already, `elsewhere` was not brought back because
+ * its conversation runs already under another name, `stopped` was not reached.
  *
  * `gate(entry, i)`, when given, is awaited before each entry: `true` goes on,
  * anything else stops the loop there and comes back as `stoppedWhy` — a run's
  * pacing, its memory floor and its look at its own server live there.
+ *
+ * ⚠⚠ ONE CONVERSATION RUNS ONCE, ANYWHERE (2026-11-29). A run deduped only its
+ * own rows (startRestoreRun): a person who had resumed a lost session's
+ * conversation in a session of their own — by hand while the run waited on
+ * memory, or before asking the route — got a second Claude on it, two
+ * processes appending to one transcript. Before each creation the
+ * conversation is looked for in every live session and in Claude Code's own
+ * registry (conversationRunning, the archive revive's 409 too). Running
+ * elsewhere, the entry is not brought back, and its row is an end
+ * (endedElsewhere); a tmux session under its OWN name is the `live` case
+ * below. tmux not saying which conversations run is "cannot tell", never
+ * "none": the entry fails, kept for the route.
  */
 async function restoreEntries(entries, { reason = 'reboot', gate = null } = {}) {
   const say = `session restore${reason === 'reboot' ? '' : ` (${reason})`}`;
-  const out = { restored: [], fresh: [], failed: [], live: [], stopped: [], stoppedWhy: null };
+  const out = { restored: [], fresh: [], failed: [], live: [], elsewhere: [], stopped: [], stoppedWhy: null };
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     if (gate) {
@@ -6138,6 +6171,20 @@ async function restoreEntries(entries, { reason = 'reboot', gate = null } = {}) 
     // nothing, the same rule the session list uses. Looked up per session: a
     // paced run can take minutes.
     const membership = projectsLib.membershipIndex(listProjects());
+    if (entry.claudeSessionId) {
+      const liveIds = await liveSessionIds();
+      if (liveIds === null) {
+        log(`${say}: ${entry.name} could not be recreated: tmux would not say which conversations run now`);
+        out.failed.push(entry.name);
+        continue;
+      }
+      const runs = liveIds.has(entry.name) ? null : conversationRunning(entry.claudeSessionId, liveIds, entry.name);
+      if (runs) {
+        endedElsewhere(entry.name, runs, membership.get(entry.name), say);
+        out.elsewhere.push(entry.name);
+        continue;
+      }
+    }
     const cwd = entry.cwd || WORKDIR;
     // A transcript the storage cleanup compressed while the box was down goes
     // back first: resuming with only the .gz opens a blank conversation.
@@ -6176,6 +6223,56 @@ async function restoreEntries(entries, { reason = 'reboot', gate = null } = {}) 
     else { out.fresh.push(entry.name); log(`${say}: ${entry.name} restarted fresh (nothing resumable on disk)`); }
   }
   return out;
+}
+
+/**
+ * Where the Claude conversation [id] runs now, other than in the tmux session
+ * [except]: `{ name }`, a live tmux session running it ([liveIds], from
+ * liveSessionIds: its state file, else its registry row), or `{ pid }`, a live
+ * Claude Code process on it in Claude Code's own registry (readNativeRegistry:
+ * one started outside tmux, or one that outlived its server) — else null.
+ *
+ * ⚠ THE ONE TEST OF "THAT CONVERSATION IS ALREADY RUNNING". A second Claude on
+ * one transcript makes a conversation unreadable to both: the archive revive
+ * answers 409 on it, and every restore (restoreEntries) leaves the entry down.
+ */
+function conversationRunning(id, liveIds, except = null) {
+  if (!id) return null;
+  for (const [name, liveId] of liveIds || []) {
+    if (liveId === id && name !== except) return { name };
+  }
+  const native = readNativeRegistry(Date.now(), { force: true }).find((r) => r && r.sessionId === id && r.alive !== false);
+  return native ? { pid: Number(native.pid) || null } : null;
+}
+
+/** conversationRunning's answer, in words: "in the session x", "in a Claude process (pid 4242)". */
+function runningWhere(runs) {
+  return runs.name ? `in the session ${runs.name}` : `in a Claude process${runs.pid ? ` (pid ${runs.pid})` : ''}`;
+}
+
+/**
+ * [name] is not brought back: its conversation runs [runs] already. A plain
+ * row is an end and goes (dropped, its line naming where the conversation
+ * runs). A project's lead or member ([hit], membershipIndex's) is HELD, never
+ * dropped — the projects reconcile ends a project whose lead has no row left —
+ * lost and no longer pending, for the route once the other session ends.
+ */
+function endedElsewhere(name, runs, hit, say = 'session restore') {
+  const where = runningWhere(runs);
+  if (hit) {
+    const lost = sessreg.isLost(loadRegistry()[name]);
+    if (lost) setRestorePending([name], false);
+    log(`${say}: ${name} is not brought back — its conversation runs ${where} already; the ${hit.member.role} session of`
+      + ` "${hit.project.name}" ${lost ? 'stays lost, held for the restore route' : 'is not started'}`);
+    return;
+  }
+  const reg = loadRegistry();
+  if (reg[name]) {
+    delete reg[name];
+    registryAbsence.forget(name);
+    saveRegistry(reg);
+  }
+  log(`${say}: ${name} is not brought back — its conversation runs ${where} already: ended, dropped`);
 }
 
 /** A row that runs again without a restore making it: no longer lost, nor pending. */
@@ -6227,9 +6324,12 @@ function registryUnmarkLost(name) {
 // carry `restorePending` until each is back; a daemon stopped mid-run finishes
 // them at its next start (resumePendingRestore). At most two pushes
 // (`sessions_lost`) per incident: when an automatic run starts and when it
-// ends; one when the sessions are kept instead. The watch outlives a restart
-// of this daemon (seedLossWatch), and a start with no server tells a reboot
-// from a restart by the kernel's boot id (restoreSessionsAfterReboot).
+// ends; one when the sessions are kept instead; a reboot's run one only when it
+// leaves sessions down. The watch outlives a restart of this daemon, and so
+// does a loss noticed and not yet checked (seedLossWatch, freezeIncident); a
+// start with no server tells a reboot from a restart by the kernel's boot id
+// (restoreSessionsAfterReboot). Nothing ever puts a second Claude on a
+// conversation that runs already, anywhere (restoreEntries).
 
 /**
  * Whether a lost server's sessions come back by themselves. On by default;
@@ -6301,13 +6401,113 @@ function watchRecord() {
   return { server: lossWatch.server, names: lossWatch.names ? [...lossWatch.names] : null, listedAt: lossWatch.listedAt };
 }
 
-/** The watch into LOST_RESTORE_FILE, when its server or its names changed. */
+/**
+ * The watch into LOST_RESTORE_FILE — the server's last good listing, with the
+ * unit that held it (`holder`) — when its server, its names or its unit changed.
+ */
 function persistWatch() {
-  const w = lossWatch.server ? watchRecord() : null;
-  const key = JSON.stringify(w && { s: w.server, n: w.names && [...w.names].sort() });
+  const w = lossWatch.server ? { ...watchRecord(), holder: lossWatch.holder || null } : null;
+  const key = JSON.stringify(w && { s: w.server, n: w.names && [...w.names].sort(), u: w.holder && w.holder.unit });
   if (key === lossWatch.savedKey) return;
   lossWatch.savedKey = key;
   saveLostRestoreState({ watch: w });
+}
+
+/** A server identity as LOST_RESTORE_FILE keeps it (`{ pid, start }`), checked, or null. */
+function storedServer(s) {
+  return s && typeof s === 'object' ? sessreg.serverOf({ serverPid: s.pid, serverStart: s.start }) : null;
+}
+
+/** A holder as LOST_RESTORE_FILE keeps it (`{ unit, why }`), checked, or null when it is not one. */
+function storedHolder(h) {
+  if (!h || typeof h !== 'object') return null;
+  if (h.unit === null) return { unit: null, why: typeof h.why === 'string' ? h.why.slice(0, 200) : 'it was in no service unit' };
+  return tmuxUnitLib.validUnit(h.unit) ? { unit: h.unit } : null;
+}
+
+/** A watch as an incident keeps it, checked: `{ server, names: [..] | null, listedAt }`, or null. */
+function storedWatch(w) {
+  const server = w && storedServer(w.server);
+  if (!server) return null;
+  const names = Array.isArray(w.names) ? w.names.filter((n) => typeof n === 'string').slice(0, 2000) : null;
+  return { server, names, listedAt: Number(w.listedAt) || 0 };
+}
+
+// ⚠⚠ A LOSS SURVIVES A RESTART OF THIS DAEMON (2026-11-29). The incident a
+// loss opens — which servers went, the names their last listing had (only
+// those were alive), the unit that held them, when it was noticed — lived only
+// in memory until its check ran, and the watch on disk was already the NEXT
+// server's listing. A daemon restarted inside the settle read "no listing of
+// that server known", counted every row recorded in it as alive, and brought
+// back a session that had ended in it before it stopped. So the incident is
+// FROZEN into LOST_RESTORE_FILE (`incidents`) the moment it is opened — before
+// the next listing replaces the watch — and goes only once its check has
+// decided; a start finds it there (seedLossWatch) and takes it up.
+
+/** The incidents frozen in [state], checked; at most a few are ever kept. */
+function frozenIncidents(state) {
+  const list = state && Array.isArray(state.incidents) ? state.incidents : [];
+  const out = [];
+  for (const x of list.slice(-8)) {
+    if (!x || typeof x !== 'object' || typeof x.id !== 'string') continue;
+    const servers = (Array.isArray(x.servers) ? x.servers : []).map(storedServer).filter(Boolean);
+    const watches = (Array.isArray(x.watches) ? x.watches : []).map(storedWatch).filter(Boolean);
+    if (!servers.length) continue;
+    const at = Number(x.at);
+    out.push({
+      id: x.id, servers, watches, holder: storedHolder(x.holder),
+      at: Number.isFinite(at) && at > 0 ? at : Date.now(), seenAt: Number(x.seenAt) > 0 ? Number(x.seenAt) : (at > 0 ? at : Date.now()),
+    });
+  }
+  return out;
+}
+
+/**
+ * The frozen incidents as ONE (a start takes them up together): every server
+ * and its watch once, the first one's holder, the earliest noticed-at; `ids`
+ * names the records it stands for. null when there are none.
+ */
+function mergeFrozen(list) {
+  if (!list.length) return null;
+  const servers = [];
+  const watches = [];
+  for (const x of list) {
+    for (const s of x.servers) if (!servers.some((t) => sessreg.sameServer(t, s))) servers.push(s);
+    for (const w of x.watches) if (!watches.some((t) => sessreg.sameServer(t.server, w.server))) watches.push(w);
+  }
+  return {
+    id: list[0].id, ids: list.map((x) => x.id), servers, watches,
+    holder: (list.find((x) => x.holder) || {}).holder || null,
+    at: Math.min(...list.map((x) => x.at)), seenAt: Math.min(...list.map((x) => x.seenAt)),
+  };
+}
+
+/** [incident] into LOST_RESTORE_FILE, in place of its own record and the ones it took up (`replaces`). */
+function freezeIncident(incident) {
+  const gone = new Set([incident.id, ...(incident.replaces || [])]);
+  const list = frozenIncidents(loadLostRestoreState()).filter((x) => !gone.has(x.id));
+  list.push({
+    id: incident.id, servers: incident.servers, watches: incident.watches.filter(Boolean), holder: incident.holder || null,
+    at: incident.at, seenAt: incident.seenAt,
+  });
+  saveLostRestoreState({ incidents: list.slice(-8) });
+}
+
+/** [incident] (and the records it took up) out of LOST_RESTORE_FILE: its check has decided. */
+function thawIncident(incident) {
+  const gone = new Set([incident.id, ...(incident.ids || []), ...(incident.replaces || [])]);
+  const list = frozenIncidents(loadLostRestoreState());
+  if (list.some((x) => gone.has(x.id))) saveLostRestoreState({ incidents: list.filter((x) => !gone.has(x.id)) });
+}
+
+/**
+ * At a start where no path below takes it up otherwise (a server answers, or
+ * none can be shown either way): the frozen incident's check is scheduled
+ * again, as the previous process would have run it.
+ */
+function resumeFrozenIncident(frozen) {
+  if (!frozen) return;
+  serverLost(null, frozen.holder, 'noticed before this daemon restarted', { frozen });
 }
 
 /**
@@ -6318,10 +6518,23 @@ function persistWatch() {
  * last listing when the saved watch is of that same server. Then a first
  * listing with another identity, or none, after a restart is the loss it is,
  * with its cause from the OLD unit's journal: a restart between the loss and
- * the check no longer forgets the incident.
+ * the check no longer forgets the incident. The saved watch's unit, when it is
+ * of that server, wins over the unit file: it is the one seen holding it.
+ *
+ * → the FROZEN incident (freezeIncident: a loss the previous process noticed
+ * and never finished checking), merged into one, or null. Its servers are not
+ * watched again — their loss is already the incident's, with the names their
+ * last listing had — and the caller takes it up on every start path
+ * (resumeFrozenIncident, rebootRestore, restartAfterLoss).
  */
 function seedLossWatch(state) {
-  if (!LOST_RESTORE) return;
+  if (!LOST_RESTORE) return null;
+  const frozen = mergeFrozen(frozenIncidents(state));
+  if (frozen) {
+    log(`session restore: the loss of the tmux server ${frozen.servers.map((s) => `pid ${s.pid}`).join(', ')}`
+      + ` (noticed at ${sessreg.localTime(Math.floor(frozen.at / 1000))}) was never checked before this daemon stopped — taking it up`);
+  }
+  const inIncident = (srv) => !!frozen && frozen.servers.some((s) => sessreg.sameServer(s, srv));
   const lostServerOf = (r) => sessreg.serverOf({ serverPid: r.lostServer && r.lostServer.pid, serverStart: r.lostServer && r.lostServer.start });
   let best = null;
   for (const r of Object.values(loadRegistry())) {
@@ -6329,18 +6542,19 @@ function seedLossWatch(state) {
     const lost = sessreg.isLost(r);
     if (lost && (r.lostCause || r.restorePending === true)) continue;
     const srv = lost ? lostServerOf(r) : sessreg.serverOf(r);
-    if (srv && (!best || Number(r.updatedAt) > best.at)) best = { server: srv, at: Number(r.updatedAt) || 0 };
+    if (srv && !inIncident(srv) && (!best || Number(r.updatedAt) > best.at)) best = { server: srv, at: Number(r.updatedAt) || 0 };
   }
-  if (!best) return;
+  if (!best) return frozen;
   const w = state && state.watch && typeof state.watch === 'object' ? state.watch : null;
-  const same = !!w && sessreg.sameServer(sessreg.serverOf({ serverPid: w.server && w.server.pid, serverStart: w.server && w.server.start }), best.server);
+  const same = !!w && sessreg.sameServer(storedServer(w.server), best.server);
   lossWatch.server = best.server;
   lossWatch.names = same && Array.isArray(w.names) ? new Set(w.names.filter((n) => typeof n === 'string')) : null;
   lossWatch.listedAt = same ? Number(w.listedAt) || 0 : 0;
-  lossWatch.holder = tmuxServerHolder();
+  lossWatch.holder = (same && storedHolder(w.holder)) || tmuxServerHolder();
   lossWatch.seenAt = best.at * 1000;
   log(`session restore: the tmux server the registry last saw is pid ${best.server.pid} (started ${sessreg.localTime(best.server.start)})`
     + `${lossWatch.holder.unit ? `, in ${lossWatch.holder.unit}` : ''}${lossWatch.names ? `, ${lossWatch.names.size} session(s) in its last listing` : ''} — watched for its loss`);
+  return frozen;
 }
 /**
  * `timer`/`incident`: a check waiting out its settle; `checking`: one deciding;
@@ -6461,23 +6675,50 @@ async function watchServerLoss({ here = null, stderr = null, names = null, at = 
  * goes with the incident). [more]: at a start-up after a loss, the rows of the
  * run the previous process was in the middle of — `extra` (an automatic run's:
  * judged with the rest) and `asked` (a person's request: finished whatever the
- * cause). [server] is null when only those are left.
+ * cause); `frozen`, the incident the previous process froze and never checked
+ * (seedLossWatch) — its servers, their last listings, the unit that held them
+ * and when it was noticed are this incident's. [server] is null when only
+ * those are left.
+ *
+ * The incident is frozen into LOST_RESTORE_FILE here, synchronously — before
+ * the caller lets the next server's listing replace the watch.
  */
 function serverLost(server, holder, how, more = {}) {
   const watch = server ? { ...watchRecord(), server } : null;
-  if (lostRestore.timer && lostRestore.incident && server) {
-    lostRestore.incident.servers.push(server);
-    lostRestore.incident.watches.push(watch);
-    log(`session restore: the tmux server (pid ${server.pid}) is gone too (${how}) — the check already waiting takes its sessions as well`);
+  const frozen = more.frozen || null;
+  const add = (inc, s, w) => {
+    if (!s || inc.servers.some((t) => sessreg.sameServer(t, s))) return false;
+    inc.servers.push(s);
+    if (w) inc.watches.push(w);
+    return true;
+  };
+  if (lostRestore.timer && lostRestore.incident) {
+    const inc = lostRestore.incident;
+    if (frozen) {
+      frozen.servers.forEach((s) => add(inc, s, frozen.watches.find((w) => sessreg.sameServer(w.server, s))));
+      inc.replaces = [...(inc.replaces || []), ...(frozen.ids || [frozen.id])];
+    }
+    const joined = add(inc, server, watch);
+    for (const n of more.extra || []) if (!inc.extra.includes(n)) inc.extra.push(n);
+    for (const n of more.asked || []) if (!inc.asked.includes(n)) inc.asked.push(n);
+    freezeIncident(inc);
+    if (joined) log(`session restore: the tmux server (pid ${server.pid}) is gone too (${how}) — the check already waiting takes its sessions as well`);
     return;
   }
   const incident = {
-    servers: server ? [server] : [], watches: watch ? [watch] : [], holder, at: Date.now(), seenAt: lossWatch.seenAt || Date.now(),
+    id: frozen ? frozen.id : crypto.randomUUID(), replaces: frozen ? frozen.ids || [] : [],
+    servers: [], watches: [], holder: (frozen && frozen.holder) || holder,
+    at: frozen ? frozen.at : Date.now(), seenAt: frozen ? frozen.seenAt : lossWatch.seenAt || Date.now(),
     extra: more.extra || [], asked: more.asked || [],
   };
+  if (frozen) frozen.servers.forEach((s) => add(incident, s, frozen.watches.find((w) => sessreg.sameServer(w.server, s))));
+  add(incident, server, watch);
+  if (incident.servers.length) freezeIncident(incident);
   lostRestore.incident = incident;
-  log(`session restore: ${server ? `the tmux server (pid ${server.pid}, started ${sessreg.localTime(server.start)}) is gone` : 'the run in progress lost its tmux server'} — ${how};`
-    + ` looking again in ${Math.round(RESTORE_SETTLE_MS / 1000)} s`);
+  const what = server ? `the tmux server (pid ${server.pid}, started ${sessreg.localTime(server.start)}) is gone`
+    : frozen ? `the tmux server ${frozen.servers.map((s) => `(pid ${s.pid})`).join(', ')} is gone`
+      : 'the run in progress lost its tmux server';
+  log(`session restore: ${what} — ${how}; looking again in ${Math.round(RESTORE_SETTLE_MS / 1000)} s`);
   lostRestore.timer = setTimeout(() => {
     lostRestore.timer = null;
     lostRestore.incident = null;
@@ -6496,10 +6737,13 @@ function serverLost(server, holder, how, more = {}) {
  * in that server's LAST listing, or it was launched after that listing
  * (lib/lost-restore aliveAtLoss); any other row recorded in it ended before the
  * stop: `ended`, an end and not a loss. The incident's `extra` rows (the run a
- * restarted daemon was in the middle of) count as they are.
+ * restarted daemon was in the middle of) count as they are. A row an earlier
+ * look already decided — lost with a cause, or pending in a run — is not this
+ * check's: a frozen incident checked again after a restart leaves the rows its
+ * first check got to as that check left them.
  */
 function lostCandidates(reg, incident, live) {
-  const watches = incident.watches || [];
+  const watches = (incident.watches || []).filter(Boolean);
   const extra = new Set(incident.extra || []);
   const asked = new Set(incident.asked || []);
   const lostServerOf = (r) => sessreg.serverOf({ serverPid: r.lostServer && r.lostServer.pid, serverStart: r.lostServer && r.lostServer.start });
@@ -6508,6 +6752,7 @@ function lostCandidates(reg, incident, live) {
   for (const r of Object.values(reg)) {
     if (!r || !r.name || sessreg.isReserved(r.name) || live.has(r.name) || underRestart(r.name) || asked.has(r.name)) continue;
     if (extra.has(r.name)) { names.push(r.name); continue; }
+    if (sessreg.isLost(r) && (r.lostCause || r.restorePending === true)) continue;
     const srv = sessreg.isLost(r) ? lostServerOf(r) : sessreg.serverOf(r);
     const w = srv && watches.find((x) => x && sessreg.sameServer(x.server, srv));
     if (!w) continue;
@@ -6566,6 +6811,8 @@ async function lossCause(holder, sinceSec) {
  * Mark [lost] (name → the server it was in) lost with [cause], in ONE write —
  * after every await, so a row a launch rewrote meanwhile (registryAdd moved its
  * updatedAt) is left alone: it runs in the current server. → the names marked.
+ * A row lost already keeps a cause the journal said against one that says
+ * nothing (lib/lost-restore keepCause).
  */
 function commitLost(lost, cause, before) {
   const now = Math.floor(Date.now() / 1000);
@@ -6582,8 +6829,22 @@ function commitLost(lost, cause, before) {
     }
     out.push(name);
   }
-  saveRegistry(sessreg.setLostFields(reg, out, { lostCause: cause }));
+  for (const name of out) {
+    reg = sessreg.setLostFields(reg, [name], inThisBoot({ lostCause: lostRestoreLib.keepCause(sessreg.lostCauseOf(reg[name]), cause) }));
+  }
+  saveRegistry(reg);
   return out;
+}
+
+/**
+ * [fields] for a lost row's marks, with this boot's id as `lostBoot`: EVERY
+ * write of the marks says which boot wrote them (sessreg.markLost's doc), so a
+ * row lost before a reboot and taken up after it reads as of this boot. An
+ * unreadable boot id leaves the one there.
+ */
+function inThisBoot(fields) {
+  const boot = currentBootId();
+  return boot ? { ...fields, lostBoot: boot } : fields;
 }
 
 /** Through the reconcile's own probe: lost only when it says so. */
@@ -6623,11 +6884,15 @@ async function lostServerCheckOnce(incident) {
       log('session restore: no tmux server answers, and it cannot be shown that none runs — nothing is marked or'
         + ' brought back; the next look that shows an empty host tries again');
       if (!lossWatch.server && incident.servers[0]) {
-        const w = incident.watches[0] || {};
+        const w = incident.watches.find((x) => x && sessreg.sameServer(x.server, incident.servers[0])) || {};
         lossWatch.server = incident.servers[0];
         lossWatch.holder = incident.holder;
         lossWatch.names = Array.isArray(w.names) ? new Set(w.names) : null;
         lossWatch.listedAt = Number(w.listedAt) || 0;
+        lossWatch.seenAt = incident.seenAt;
+        // On disk too: the incident goes (below), and the watch is now where
+        // its server's last listing is kept.
+        persistWatch();
       }
       return;
     }
@@ -6652,6 +6917,16 @@ async function lostServerCheckOnce(incident) {
     if (names.length) {
       ({ cause, why, unit } = await lossCause(incident.holder, Math.floor(incident.seenAt / 1000) - RESTORE_JOURNAL_BACK_S));
       log(`session restore: ${names.length} session(s) were in the tmux server that stopped${unit ? ` (${unit})` : ''}: ${cause} — ${why}`);
+      // Rows lost already, all with one cause the journal said (a run the
+      // previous process was in the middle of): a reading that says nothing
+      // does not change why they were lost — not on the rows (commitLost), not
+      // in the decision or the push.
+      const recorded = [...new Set(names.map((n) => sessreg.lostCauseOf(before[n])))];
+      const keep = recorded.length === 1 && recorded[0] ? lostRestoreLib.keepCause(recorded[0], cause) : cause;
+      if (keep !== cause) {
+        log(`session restore: they were lost with ${keep} already — ${cause} says nothing more, ${keep} stays`);
+        cause = keep;
+      }
     }
     if (asked.length) log(`session restore: ${asked.length} session(s) somebody asked for were still to be brought back: ${asked.join(', ')}`);
     const crash = names.length > 0 && lostRestoreLib.autoRestorable(cause);
@@ -6694,6 +6969,11 @@ async function lostServerCheckOnce(incident) {
     if (runAsked) startRestoreRun({ reason: 'resume', auto: false, names: asked, server: here });
     else if (!busy) { setRestorePending(asked, false); clearRunRecord(); }
   } finally {
+    // Decided, one way or the other: the registry (and a run's record) is the
+    // record now. A daemon stopped before this point takes the incident up again
+    // at its next start; the rows this check had already decided are skipped
+    // then (lostCandidates).
+    thawIncident(incident);
     lostRestore.checking = false;
   }
 }
@@ -6751,7 +7031,7 @@ async function waitForMemory(name) {
 /** Set (or, with on false, clear) `restorePending` on the named lost rows, in one write. */
 function setRestorePending(names, on) {
   if (!names.length) return;
-  saveRegistry(sessreg.setLostFields(loadRegistry(), names, { restorePending: on ? true : undefined }));
+  saveRegistry(sessreg.setLostFields(loadRegistry(), names, inThisBoot({ restorePending: on ? true : undefined })));
 }
 
 /** No run any more: what is still pending stays lost, for the route, and the record goes. */
@@ -6759,7 +7039,11 @@ function endRestoreRun() {
   const reg = loadRegistry();
   const left = sessreg.pendingRows(reg).map((r) => r.name);
   if (left.length) {
-    for (const n of left) delete reg[n].restorePending;
+    const boot = currentBootId();
+    for (const n of left) {
+      delete reg[n].restorePending;
+      if (boot && sessreg.isLost(reg[n])) reg[n].lostBoot = boot;
+    }
     saveRegistry(reg);
   }
   if (loadLostRestoreState().run) saveLostRestoreState({ run: null });
@@ -6770,27 +7054,42 @@ function endRestoreRun() {
  * until it is back, the run in LOST_RESTORE_FILE (what the next start of this
  * daemon finishes from), and an automatic run's two pushes. [names] is the
  * whole run, for its count: a resumed run's earlier sessions included.
+ * [reboot]: the run brings back what a reboot left (kept with the run, so a
+ * resumed one is still that run): it pushes only when it leaves sessions down.
  */
-function startRestoreRun({ reason, auto, names, todo = names, server, incident = null, resumed = false, since = null }) {
+function startRestoreRun({ reason, auto, names, todo = names, server, incident = null, resumed = false, since = null, reboot = false }) {
   lastAutoAt();
   // ⚠ ONE CONVERSATION COMES BACK ONCE. Rows sharing a claudeSessionId (one
-  // carried on another's conversation) would put two Claudes on it: only the one
-  // seen most recently comes back; the others are ended.
+  // carried on another's conversation) would put two Claudes on it: only one
+  // comes back — a project's lead or member before a plain row, then the one
+  // seen most recently. A plain loser is ended; a project row is never dropped
+  // (the projects reconcile would end its project): held, lost, for the route.
+  // Projects that cannot be read make every loser held: which rows are a
+  // project's is then unknown.
   const reg0 = loadRegistry();
-  const one = lostRestoreLib.onePerConversation(todo.map((n) => reg0[n]).filter(Boolean));
+  let membership = null;
+  try { membership = projectsLib.membershipIndex(listProjects()); } catch { membership = null; }
+  const one = lostRestoreLib.onePerConversation(todo.map((n) => reg0[n]).filter(Boolean),
+    (r) => !!membership && !!membership.get(r.name));
   const dupes = new Set(one.ended.map((d) => d.name));
-  dropEnded([], one.ended);
+  const held = one.ended.filter((d) => d.project || !membership);
+  dropEnded([], one.ended.filter((d) => !held.includes(d)));
+  if (held.length) {
+    setRestorePending(held.map((d) => d.name), false);
+    log(`session restore: one conversation comes back once — ${held.map((d) => `${d.name} (the same conversation as ${d.kept})`).join(', ')}`
+      + ` not brought back; ${membership ? 'a project\'s session is never dropped' : 'the projects could not be read'}: held, lost, for the restore route`);
+  }
   todo = todo.filter((n) => !dupes.has(n));
   const startedAt = Date.now();
   const runRec = {
     reason, auto, names: [...new Set([...names, ...todo])].filter((n) => !dupes.has(n)), todo: [...todo], server, incident, resumed,
-    startedAt, since: Number(since) > 0 ? Number(since) : startedAt,
+    startedAt, since: Number(since) > 0 ? Number(since) : startedAt, reboot: !!reboot,
   };
   lostRestore.run = runRec;
   if (auto && !resumed) lostRestore.lastAutoAt = runRec.startedAt;
   saveLostRestoreState({
     lastAutoAt: lostRestore.lastAutoAt,
-    run: { reason, auto, names: runRec.names, startedAt: runRec.since, incident },
+    run: { reason, auto, names: runRec.names, startedAt: runRec.since, incident, ...(reboot ? { reboot: true } : {}) },
   });
   setRestorePending(runRec.todo, true);
   (async () => {
@@ -6843,13 +7142,23 @@ async function restoreRunBody(runRec) {
   const back = runRec.names.filter((n) => regNow[n] && Number(regNow[n].restoredAt) >= sinceSec && (!here || look.live.has(n))).length;
   log(`session restore (${reason}): ${back}/${runRec.names.length} back`
     + `${out.fresh.length ? `, ${out.fresh.length} without a transcript` : ''}`
+    + `${out.elsewhere.length ? `, ${out.elsewhere.length} running already under another name` : ''}`
     + `${out.failed.length ? `, ${out.failed.length} could not be recreated` : ''}`
     + `${out.stopped.length ? `, ${out.stopped.length} kept (${out.stoppedWhy})` : ''}`);
   if (runRec.auto && runRec.incident) {
     await pushLost('Sessions restored', lostRestoreLib.endText({
-      total: runRec.names.length, back, fresh: out.fresh, live: out.live, failed: out.failed, kept: out.stopped,
+      total: runRec.names.length, back, fresh: out.fresh, live: [...out.live, ...out.elsewhere], failed: out.failed, kept: out.stopped,
       keptWhy: out.stoppedWhy === 'memory' ? 'memory' : 'stopped', waitMs: RESTORE_MEM_WAIT_MS,
     }));
+  } else if (runRec.reboot) {
+    // ⚠ A REBOOT RUN THAT LEAVES SESSIONS DOWN SAYS SO (2026-11-29). The old
+    // reboot restore had no memory gate and never left anyone behind, so its
+    // silence was harmless; the paced one gives up on memory and keeps the rest
+    // lost. Kept = the run's sessions still lost now, by either process of it.
+    // One that brought every session back still says nothing.
+    const kept = runRec.names.filter((n) => regNow[n] && sessreg.isLost(regNow[n]));
+    const text = lostRestoreLib.rebootText({ total: runRec.names.length, back, kept });
+    if (text) await pushLost('Sessions after the restart', text);
   }
 }
 
@@ -6873,6 +7182,7 @@ function resumePendingRestore() {
       startRestoreRun({
         reason: 'resume', auto: !!(rec && rec.auto), names, todo, server: look.here,
         incident: rec && rec.incident ? rec.incident : null, resumed: true, since: rec && Number(rec.startedAt),
+        reboot: !!(rec && (rec.reboot === true || rec.reason === 'reboot')),
       });
     } catch (e) { log(`session restore (resume): failed: ${e.message}`); } finally { lostRestore.starting = false; }
   })();
@@ -12102,6 +12412,11 @@ async function reopenProjectHeld(projectId, project) {
     cwd: m.cwd || saved.cwd,
     claudeSessionId: m.sessionId || null,
   }));
+  // ⚠ UNPACED ON PURPOSE (not an oversight beside the paced restore runs): a
+  // reopen is a person's explicit request for one project, like spawning that
+  // roster — no memory floor, no spacing, no storm guard. restoreEntries still
+  // refuses a second Claude on a conversation running elsewhere, and the gate
+  // below still never creates a session without this server answering.
   const out = await restoreEntries(entries, {
     reason: 'reopen',
     gate: async () => {
@@ -12127,6 +12442,7 @@ async function reopenProjectHeld(projectId, project) {
   log(`project ${saved.slug}: reopened (rev ${saved.rev}) — ${out.restored.length} brought back`
     + `${out.fresh.length ? ` (${out.fresh.join(', ')} with nothing to resume: started fresh)` : ''}`
     + `${kept.length ? `, ${kept.join(', ')} running already` : ''}`
+    + `${out.elsewhere.length ? `, ${out.elsewhere.join(', ')} not brought back (the conversation runs under another name)` : ''}`
     + `${plan.missing.length ? `, nothing recorded for ${plan.missing.join(', ')}` : ''}`
     + `${plan.left.length ? `, not brought back (they had left the project): ${plan.left.join(', ')}` : ''}`
     + `${plan.overflow.length ? `, past the member limit: ${plan.overflow.join(', ')}` : ''}`
@@ -20556,9 +20872,12 @@ async function handleRequest(req, res) {
       if (liveIds === null) return sendErr(res, 503, 'tmux is not answering right now');
       // Already back. Reviving again would put a SECOND Claude on one transcript,
       // and two processes appending to one jsonl is how a conversation becomes
-      // unreadable to both of them.
-      for (const [liveName, liveId] of liveIds) {
-        if (liveId === id) return sendErr(res, 409, `that conversation is already running as '${liveName}'`);
+      // unreadable to both of them. The same test every restore runs
+      // (conversationRunning): any live session, and Claude Code's own registry.
+      const runs = conversationRunning(id, liveIds);
+      if (runs) {
+        return sendErr(res, 409, runs.name ? `that conversation is already running as '${runs.name}'`
+          : `that conversation is already running ${runningWhere(runs)}`);
       }
 
       let asked = null;
