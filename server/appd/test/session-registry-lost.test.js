@@ -102,7 +102,14 @@ test('ATTACK 1: a NEW server saying "no such session" about a row from another s
 
 test('ATTACK 2: the SAME server saying "no such session": ended, exactly as today', () => {
   assert.deepStrictEqual(reg.endedVerdict(GONE, { ...X }, row('a')), GONE);
-  assert.deepStrictEqual(reg.endedVerdict(EMPTY, { ...X }, row('a')), EMPTY, 'and a hold stays a hold');
+  // "no current target" from the SAME server: it is alive and has no sessions
+  // at all, so this one really ended (the host's last session). Held, its row
+  // stayed forever and a later restore would bring an ended session back.
+  assert.deepStrictEqual(reg.endedVerdict(EMPTY, { ...X }, row('a')),
+    { gone: true, why: 'the tmux server it lived in has no sessions left' });
+  // Any other failure to answer from the same server is still a hold.
+  const SLOW = { gone: null, why: 'timed out (SIGTERM)' };
+  assert.deepStrictEqual(reg.endedVerdict(SLOW, { ...X }, row('a')), SLOW, 'a timeout stays a hold');
 });
 
 test('ATTACK 5: a row from an older daemon (no serverStart) keeps today\'s rule, and nothing throws', () => {

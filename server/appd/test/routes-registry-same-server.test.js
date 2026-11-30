@@ -290,3 +290,18 @@ test('ATTACK 9: the swept socket (same pid, same start time after SIGUSR1): noth
     }
   }
 });
+
+test('the LAST session in the same server ends: confirmed gone ("no current target" from that server) and pruned, not held', async () => {
+  // The daemon's own server runs with exit-empty off (ensureTmuxServer), so it
+  // outlives its last session; this file's private one must too, or it would
+  // exit with that session and there would be no server left to ask.
+  tmux(['set-option', '-g', 'exit-empty', 'off']);
+  newSession('last-one');
+  await until(() => stampedWith(registry()['last-one'], X), ACT_MS, 'last-one recorded in this server');
+  const names = tmux(['list-sessions', '-F', '#{session_name}']).trim().split('\n').filter(Boolean);
+  for (const n of names) killSession(n);
+  assert.strictEqual(tmux(['list-sessions', '-F', '#{session_name}']).trim(), '', 'the server is empty');
+  assert.deepEqual(serverNow(), X, 'and it is still the same server');
+  await until(() => names.every((n) => !registry()[n]), ACT_MS, 'every ended row pruned');
+  assertNoneMarkedLost();
+});

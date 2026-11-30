@@ -152,7 +152,18 @@ function endedVerdict(v, here, row) {
   if (!here) {
     return verdict.gone === true ? { gone: null, why: 'tmux did not say which server answered' } : verdict;
   }
-  if (sameServer(was, here)) return verdict;
+  if (sameServer(was, here)) {
+    // The server this row lived in is alive and has NO sessions left: tmux then
+    // answers has-session with "no current target" instead of "can't find
+    // session", and on its own that is no proof (a new, empty server says the
+    // same to every name). From the SAME server it is: the session really
+    // ended. Held instead, the row of a host's last session stayed forever, and
+    // the next restore would bring back a session somebody had ended.
+    if (verdict.gone === null && /^no current target/i.test(String(verdict.why || ''))) {
+      return { gone: true, why: 'the tmux server it lived in has no sessions left' };
+    }
+    return verdict;
+  }
   return lostHold(row, was);
 }
 

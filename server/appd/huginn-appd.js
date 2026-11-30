@@ -2067,6 +2067,13 @@ function recentDirs() {
   return out;
 }
 
+/**
+ * The tmux server last seen answering (`{pid, start}`), from a registry listing
+ * or a probe (probeSessionEnded), or null before the first one. registryAdd
+ * stamps a freshly launched session with it (see there).
+ */
+let tmuxServerSeen = null;
+
 function registryAdd(name, fields) {
   if (!name || sessreg.isReserved(name)) return;
   const s = loadRegistry();
@@ -2078,6 +2085,17 @@ function registryAdd(name, fields) {
   if (sessreg.isLost(s[name])) {
     for (const k of ['lostAt', 'lostServer', 'serverPid', 'serverStart']) delete s[name][k];
     log(`session registry: ${name} runs again — no longer marked lost`);
+  }
+  // Stamped NOW with the server last seen, not only at the next reconcile: a
+  // session launched less than a pass before its server dies would otherwise
+  // carry no server at all, and a row with none is judged by the old rule and
+  // pruned, which is exactly the session a restore during a crash has just
+  // brought back. If the server was replaced since that sighting, the row is
+  // live in the new one at the next pass and restamped; if it dies first, it
+  // reads as lost with the server it names, which keeps it.
+  if (!sessreg.serverOf(s[name]) && tmuxServerSeen) {
+    s[name].serverPid = tmuxServerSeen.pid;
+    s[name].serverStart = tmuxServerSeen.start;
   }
   Object.assign(s[name], fields || {}, { updatedAt: now });
   saveRegistry(s);
@@ -2670,7 +2688,9 @@ async function probeSessionEnded(name) {
   const row = loadRegistry()[name] || null;
   if (sessreg.isLost(row)) return sessreg.endedVerdict(null, null, row);
   const r = await run('tmux', ['display-message', '-p', '#{pid}\t#{start_time}', ';', 'has-session', '-t', `=${name}`]);
-  return sessreg.endedVerdict(tmuxSockLib.probeVerdict(r), sessreg.parseServer(r.stdout), row);
+  const here = sessreg.parseServer(r.stdout);
+  if (here) tmuxServerSeen = here;
+  return sessreg.endedVerdict(tmuxSockLib.probeVerdict(r), here, row);
 }
 
 /**
@@ -5468,6 +5488,8 @@ async function reconcileSessionRegistryPass() {
     if (!line) continue;
     const [name, created, serverPid, serverStart] = line.split('\t');
     if (!name) continue;
+    const seen = sessreg.parseServer(`${serverPid}\t${serverStart}`);
+    if (seen) tmuxServerSeen = seen;
     liveNames.add(name);
     rememberBorn(name, created);
     const st = readSessionState(name) || {};
