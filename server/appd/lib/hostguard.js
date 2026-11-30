@@ -63,9 +63,12 @@ function humanSize(bytes) {
  *
  * scope = { memoryMax } (from ccusageMemoryCap) puts the whole thing in its own
  * transient systemd scope: `systemd-run --scope --quiet --collect -p
- * MemoryMax=<cap> -p MemorySwapMax=0 -- flock ...`. A giant transcript made one
- * run take 3-4 GB (2026-11-29); the scope makes the kernel kill THAT run at the
- * cap, not whatever else is on the box. A memoryMax that is not a plain size is
+ * MemoryMax=<cap> -p MemorySwapMax=0 -p OOMPolicy=continue -- flock ...`. A giant
+ * transcript made one run take 3-4 GB (2026-11-29); the scope makes the kernel kill
+ * THAT run at the cap, not whatever else is on the box. OOMPolicy=continue: with the
+ * default (stop) systemd would SIGTERM flock as soon as the kernel killed ccusage, and
+ * the run would read as an ordinary failure; this way flock lives to exit 137 and the
+ * correlation says the cap was the reason. A memoryMax that is not a plain size is
  * never put into an argv: the run goes without a scope and scopeRefused says why.
  */
 function ccusageInvocation({ claudeDir, since, until, env = process.env, lockFile = ccusageLockFile(), scope }) {
@@ -84,7 +87,7 @@ function ccusageInvocation({ claudeDir, since, until, env = process.env, lockFil
   }
   return {
     cmd: 'systemd-run',
-    args: ['--scope', '--quiet', '--collect', '-p', `MemoryMax=${cap}`, '-p', 'MemorySwapMax=0', '--',
+    args: ['--scope', '--quiet', '--collect', '-p', `MemoryMax=${cap}`, '-p', 'MemorySwapMax=0', '-p', 'OOMPolicy=continue', '--',
       inner.cmd, ...inner.args],
     env: inner.env,
     memoryMax: cap,

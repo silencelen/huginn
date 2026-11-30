@@ -135,8 +135,8 @@ test('ccusageInvocation with a scope: systemd-run ... -- then the unchanged floc
   const base = G.ccusageInvocation({ claudeDir: '/c', since: 'S', until: 'U', lockFile: '/l' });
   const sc = G.ccusageInvocation({ claudeDir: '/c', since: 'S', until: 'U', lockFile: '/l', scope: { memoryMax: '6144M' } });
   assert.strictEqual(sc.cmd, 'systemd-run');
-  assert.deepStrictEqual(sc.args.slice(0, 8), ['--scope', '--quiet', '--collect', '-p', 'MemoryMax=6144M', '-p', 'MemorySwapMax=0', '--']);
-  assert.deepStrictEqual(sc.args.slice(8), [base.cmd, ...base.args]);
+  assert.deepStrictEqual(sc.args.slice(0, 10), ['--scope', '--quiet', '--collect', '-p', 'MemoryMax=6144M', '-p', 'MemorySwapMax=0', '-p', 'OOMPolicy=continue', '--']);
+  assert.deepStrictEqual(sc.args.slice(10), [base.cmd, ...base.args]);
   assert.deepStrictEqual(sc.env, base.env);
   assert.strictEqual(sc.memoryMax, '6144M');
   // Without a scope: today's argv exactly.
