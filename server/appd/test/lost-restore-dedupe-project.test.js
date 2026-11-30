@@ -70,7 +70,7 @@ test('a lead and a later plain session on one conversation: the lead comes back,
   await h.until(() => h.pushes().length >= 2, ACT_MS, 'the automatic run\'s end push');
   await wait(1500);
 
-  const calls = h.claudeCalls();
+  const calls = await h.settledCalls();
   const onC = calls.filter((c) => c.args.split(' ').includes(ID_C));
   assert.equal(onC.length, 1, `conversation C resumed ${onC.length} times: ${JSON.stringify(calls)}`);
   assert.match(onC[0].args, new RegExp(`^--resume ${ID_C} --name ${esc(SLUG)}/lead `), 'C came back as the project\'s lead');

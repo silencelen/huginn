@@ -31,6 +31,7 @@ const crypto = require('node:crypto');
 const PORT = 11700 + (process.pid % 25);
 const BASE = `http://127.0.0.1:${PORT}`;
 require('./retry-fetch');
+const { stopDaemon } = require('./stop-daemon');
 const PFX = `nam-${process.pid}`;
 // `-L`, not TMUX_TMPDIR: an inherited $TMUX from the launching pane overrides
 // the latter but never the former.
@@ -120,8 +121,8 @@ before(async () => {
   }
 });
 
-after(() => {
-  if (daemon) daemon.kill('SIGTERM');
+after(async () => {
+  await stopDaemon(daemon);
   for (const s of madeSessions) { try { sh('tmux', ['kill-session', '-t', `=${s}`]); } catch { /* gone */ } }
   try { sh('tmux', ['kill-server']); } catch { /* no server */ }
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });

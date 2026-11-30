@@ -69,6 +69,7 @@ const crypto = require('node:crypto');
 const PORT = 10250 + (process.pid % 50);
 const BASE = `http://127.0.0.1:${PORT}`;
 require('./retry-fetch');
+const { stopDaemon } = require('./stop-daemon');
 // Pin this test daemon's tmux to a private `-L` socket even though this file
 // never creates a session itself — so no code path can ever leak one onto the
 // default socket the live `cc` sessions share. See HUGINN_APPD_TMUX_SOCKET.
@@ -232,8 +233,8 @@ before(async () => {
   }
 });
 
-after(() => {
-  if (daemon) daemon.kill('SIGTERM');
+after(async () => {
+  await stopDaemon(daemon);
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 

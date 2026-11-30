@@ -26,6 +26,7 @@ const L = require('../lib/usageledger');
 const PORT = 11850 + (process.pid % 50);
 const BASE = `http://127.0.0.1:${PORT}`;
 require('./retry-fetch');
+const { stopDaemon } = require('./stop-daemon');
 const TMUX_SOCK = `huginn-test-usage-${process.pid}`;
 
 const CCUSAGE_STUB = `#!/bin/sh
@@ -123,8 +124,8 @@ before(async () => {
   }
 });
 
-after(() => {
-  if (daemon) daemon.kill('SIGTERM');
+after(async () => {
+  await stopDaemon(daemon);
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 

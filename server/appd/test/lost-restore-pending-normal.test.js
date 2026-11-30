@@ -68,10 +68,10 @@ test('the same boot, no server — a person\'s pending restore of normal rows is
   h.meminfo(1);   // 1 GiB of 16: under the floor
   d = await h.boot();
   await wait(3000);
-  assert.equal(h.claudeCalls().length, 0, 'nothing recreated under the memory floor');
+  assert.equal((await h.settledCalls()).length, 0, 'nothing recreated under the memory floor');
   h.meminfo(12);
   await h.until(() => N.every((n) => h.hasSession(n)), ACT_MS, 'the pending normal rows back after a same-boot no-server start');
-  checkBack(N, h.claudeCalls());
+  checkBack(N, await h.settledCalls());
   assert.match(h.log(), /the same boot: this daemon restarted after the loss/, 'the same-boot path');
   assert.match(h.log(), /3 session\(s\) somebody asked for were still to be brought back/);
   assert.equal(h.pushes().length, 0, 'a person\'s run pushes nothing');
@@ -83,10 +83,10 @@ test('a server that answers — a person\'s pending restore of normal rows is fi
   h.startServer();
   const N = SET('b');
   seedPending(N);
-  const calls0 = h.claudeCalls().length;
+  const calls0 = (await h.settledCalls()).length;
   d = await h.boot();
   await h.until(() => N.every((n) => h.hasSession(n)), ACT_MS, 'the pending normal rows back beside a server that answers');
-  checkBack(N, h.claudeCalls().slice(calls0));
+  checkBack(N, (await h.settledCalls()).slice(calls0));
   assert.match(h.log(), /3 session\(s\) were still to be brought back when this daemon stopped/, 'the resume path');
 });
 
@@ -96,9 +96,9 @@ test('a reboot — a person\'s pending restore of normal rows is finished', asyn
   const N = SET('c');
   seedPending(N);
   h.reboot();
-  const calls0 = h.claudeCalls().length;
+  const calls0 = (await h.settledCalls()).length;
   d = await h.boot();
   await h.until(() => N.every((n) => h.hasSession(n)), ACT_MS, 'the pending normal rows back after a reboot');
-  checkBack(N, h.claudeCalls().slice(calls0));
+  checkBack(N, (await h.settledCalls()).slice(calls0));
   assert.match(h.log(), /tmux server is gone \(reboot\?\); 3 recorded session\(s\) to bring back/, 'the reboot path');
 });

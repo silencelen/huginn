@@ -15,6 +15,7 @@ const crypto = require('node:crypto');
 const PORT = 12800 + (process.pid % 300); // 12800-13099 (port-blocks.test.js checks for overlaps)
 const BASE = `http://127.0.0.1:${PORT}`;
 require('./retry-fetch');
+const { stopDaemon } = require('./stop-daemon');
 const TMUX_SOCK = `huginn-test-qs-${process.pid}`;
 let tmp, token, daemon, stateDir;
 
@@ -80,9 +81,9 @@ before(async () => {
   }
   if ((await api('/v1/rounds')).status === 401) throw new Error(`port ${PORT} is held by another huginn-appd`);
 });
-after(() => {
+after(async () => {
   try { sh('tmux', ['kill-server']); } catch { /* none */ }
-  if (daemon) daemon.kill('SIGTERM');
+  await stopDaemon(daemon);
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 

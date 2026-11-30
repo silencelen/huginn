@@ -53,6 +53,7 @@ const TMUX_SOCK = `huginn-test-${process.pid}`;
 // session read `attention` no matter what the flat state file says (the 3.0.6
 // promotion, pinned by routes-session-state.test.js).
 const ASK_INPUT = require('./fixtures/prompts/ask-simple-80.input.json');
+const { stopDaemon } = require('./stop-daemon');
 
 let tmp, stateDir, dataDir, home, claudeDir, token, daemon;
 const madeSessions = new Set();
@@ -260,8 +261,8 @@ before(async () => {
   }
 });
 
-after(() => {
-  if (daemon) daemon.kill('SIGTERM');
+after(async () => {
+  await stopDaemon(daemon);
   for (const s of madeSessions) { try { sh('tmux', ['kill-session', '-t', `=${s}`]); } catch { /* gone */ } }
   // Reap the private server outright (-L targets only OUR socket, never default).
   try { sh('tmux', ['kill-server']); } catch { /* no server */ }

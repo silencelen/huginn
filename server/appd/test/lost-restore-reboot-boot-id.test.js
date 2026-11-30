@@ -62,7 +62,7 @@ async function secondStartIsAReboot(h, names, ids) {
     .catch((e) => { throw new Error(`${e.message}\n--- second start ---\n${d.log()}`); });
   assert.match(d.log(), /tmux server is gone \(reboot\?\)/, 'read as a reboot');
   assert.doesNotMatch(d.log(), /the same boot: this daemon restarted after the loss/);
-  assert.deepEqual(h.claudeCalls().map((c) => c.args).sort(), ids.map((id) => `--resume ${id}`).sort());
+  assert.deepEqual((await h.settledCalls()).map((c) => c.args).sort(), ids.map((id) => `--resume ${id}`).sort());
   await wait(500);
   const reg = h.registry();
   assert.ok(names.every((n) => !reg[n] || reg[n].lostCause !== 'normal'), `no row reads normal: ${JSON.stringify(reg)}`);
@@ -79,7 +79,7 @@ test('a reboot start that could not tell whether a server runs (systemd silent) 
     let d = await h.boot();
     await h.until(() => /systemd could not say whether/.test(d.log()), ACT_MS, 'the first start restoring nothing');
     await d.stop();
-    assert.equal(h.claudeCalls().length, 0);
+    assert.equal((await h.settledCalls()).length, 0);
     fs.rmSync(path.join(ctl, 'systemctl-fail'), { force: true });
     await secondStartIsAReboot(h, names, ids);
   } finally { await h.cleanup(); }
@@ -92,7 +92,7 @@ test('a reboot start that could not get a tmux server is still a reboot at the n
     const d = await h.boot();
     await h.until(() => /— restoring nothing/.test(d.log()), ACT_MS, 'the first start restoring nothing');
     await d.stop();
-    assert.equal(h.claudeCalls().length, 0);
+    assert.equal((await h.settledCalls()).length, 0);
     h.units.runWorks();
     await secondStartIsAReboot(h, names, ids);
   } finally { await h.cleanup(); }

@@ -37,6 +37,7 @@ const https = require('node:https');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const T = require('../lib/tls');
+const { stopDaemon } = require('./stop-daemon');
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -191,8 +192,8 @@ before(async () => {
   }, budget(18_000), { answered: /"bytes":\d+/ });
 });
 
-after(() => {
-  if (daemon) daemon.kill('SIGTERM');
+after(async () => {
+  await stopDaemon(daemon);
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 

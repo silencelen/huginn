@@ -91,26 +91,28 @@ test('ATTACK 2 + 6 + 9: an unreadable journal is still a crash: the run waits fo
 
   // ATTACK 2: under the floor (1 GiB of 16; the floor is 4 GiB), nothing is made.
   await wait(1500);
-  assert.equal(h.claudeCalls().length, 0, 'nothing restored under the memory floor');
+  assert.equal((await h.settledCalls()).length, 0, 'nothing restored under the memory floor');
   assert.ok(U.every((n) => !h.hasSession(n)));
   h.meminfo(12);
-  await h.until(() => h.claudeCalls().length >= 1, ACT_MS, 'the first session once memory is back');
+  // The daemon's own record, not the stand-in's log, which lags it: stopped on the log, the daemon
+  // could be making the second session already.
+  await h.until(() => back([U[0]]), ACT_MS, 'the first session back once memory is');
 
   // ATTACK 9: stopped between two sessions (one every GAP_MS).
   await d.stop();
-  assert.equal(h.claudeCalls().length, 1, 'stopped before the second');
-  assert.ok(h.claudeCalls()[0].args.split(' ').includes(ID[U[0]]), 'the smallest first');
+  assert.equal((await h.settledCalls()).length, 1, 'stopped before the second');
+  assert.ok((await h.settledCalls())[0].args.split(' ').includes(ID[U[0]]), 'the smallest first');
   assert.ok(back([U[0]]));
   assert.ok(U.slice(1).every((n) => h.registry()[n].restorePending === true), 'the rest still pending');
 
   d = await h.boot({ HUGINN_APPD_RESTORE_GAP_MS: String(GAP_MS) });
   await h.until(() => h.claudeCalls().length >= 3, ACT_MS, 'the next start to finish the pending two');
   await h.until(() => back(U), ACT_MS, 'all three back and unmarked');
-  const calls = h.claudeCalls();
+  const calls = await h.settledCalls();
   for (const n of U) assert.equal(calls.filter((c) => c.args === `--resume ${ID[n]}`).length, 1, `${n} once, on its own conversation`);
   await h.until(() => h.pushes().length >= 2, ACT_MS, 'the end push');
   await wait(1000);
-  assert.equal(h.claudeCalls().length, 3, 'only the pending rows');
+  assert.equal((await h.settledCalls()).length, 3, 'only the pending rows');
   assert.equal(h.registry()[N0].lostCause, 'normal', 'the row a person stopped stays lost');
   assert.ok(!h.hasSession(N0));
   const pushes = h.pushes();
@@ -136,7 +138,7 @@ test('ATTACK 6: a server in NO service unit stops — read like unknown: inside 
   const pushes = h.pushes().slice(pushes0);
   assert.equal(pushes.length, 1, JSON.stringify(pushes));
   assert.match(pushes[0].text, /^The terminal server stopped again \(noticed at \d{1,2}:\d\d [AP]M, cause unknown\), less than 30 minutes after the last automatic restore began\. 3 sessions are kept and can be brought back\.$/);
-  assert.equal(h.claudeCalls().length, 3, 'nothing started');
+  assert.equal((await h.settledCalls()).length, 3, 'nothing started');
   assert.equal(h.units.runCalls().length, runs0, 'no server started');
   assert.equal(h.journalCalls().length, asked0, 'no unit, no journal to ask');
   assert.ok(U.every((n) => h.registry()[n].restorePending !== true));
@@ -168,7 +170,7 @@ test('ATTACK 5: a clean stop of the unit (somebody ran kill-server) — no run, 
   assert.equal(pushes[0].title, 'Terminal server stopped');
   assert.match(pushes[0].text, /^The terminal server was shut down \(noticed at \d{1,2}:\d\d [AP]M\)\. 2 sessions are kept and can be brought back\.$/);
   assert.match(h.journalCalls().slice(-1)[0], /^-u huginn-tmux-3\.service /, 'the journal of the unit that held it');
-  assert.equal(h.claudeCalls().length, 3);
+  assert.equal((await h.settledCalls()).length, 3);
   assert.equal(h.units.runCalls().length, runs0);
   const lost = await d.api('/v1/sessions/lost');
   assert.equal(lost.status, 200);
@@ -182,7 +184,7 @@ test('ATTACK 5: neither an appd restart nor a same-boot start brings a person\'s
   await d.stop();
   d = await h.boot();
   await wait(2000);
-  assert.equal(h.claudeCalls().length, 3, 'a restart restored nothing');
+  assert.equal((await h.settledCalls()).length, 3, 'a restart restored nothing');
   assert.ok(lostWith([N0, ...N], 'normal') && lostWith(U, 'no-unit'));
   // The same boot, no server at all (systemd says the unit has none): this
   // daemon restarted after losses it had already judged — nothing more.
@@ -191,7 +193,7 @@ test('ATTACK 5: neither an appd restart nor a same-boot start brings a person\'s
   const runs0 = h.units.runCalls().length;
   d = await h.boot();
   await wait(2000);
-  assert.equal(h.claudeCalls().length, 3, 'a same-boot restart restored nothing');
+  assert.equal((await h.settledCalls()).length, 3, 'a same-boot restart restored nothing');
   assert.equal(h.units.runCalls().length, runs0, 'and started no server for it');
   assert.equal(h.serverNow(), null);
   assert.ok(lostWith([N0, ...N], 'normal') && lostWith(U, 'no-unit'));
@@ -202,7 +204,7 @@ test('ATTACK 5: neither an appd restart nor a same-boot start brings a person\'s
   d = await h.boot({ HUGINN_APPD_RESTORE_GAP_MS: String(GAP_MS) });
   await h.until(() => back(U), ACT_MS, 'the no-unit sessions back after the reboot');
   await wait(1000);
-  const calls = h.claudeCalls().slice(3);
+  const calls = (await h.settledCalls()).slice(3);
   assert.equal(calls.length, 3, JSON.stringify(calls));
   for (const n of U) assert.ok(calls.some((c) => c.args === `--resume ${ID[n]}`), `${n} on its own conversation`);
   assert.deepEqual(h.restoreOrder().slice(-3), U, 'smallest first');
@@ -216,7 +218,7 @@ test('ATTACK 5: POST /v1/sessions/restore brings back the ones named', async () 
   const r = await d.post('/v1/sessions/restore', { names: N });
   assert.equal(r.status, 202, JSON.stringify(r.body));
   await h.until(() => back(N), ACT_MS, 'the two back');
-  const calls = h.claudeCalls().slice(6);
+  const calls = (await h.settledCalls()).slice(6);
   for (const n of N) assert.ok(calls.some((c) => c.args === `--resume ${ID[n]}`), `${n} on its own conversation`);
   assert.equal(calls.length, 2);
   assert.ok(lostWith([N0], 'normal'), 'the one not named is still kept');

@@ -58,7 +58,7 @@ test('a session whose id is only the newest-transcript guess does not hold a los
   assert.equal(r.status, 202, JSON.stringify(r.body));
   await h.until(() => h.claudeCalls().some((c) => c.args.split(' ').includes(ID_X))
     || /is not brought back — its conversation runs/.test(h.log()), ACT_MS, 'the run deciding about L');
-  assert.ok(h.claudeCalls().some((c) => c.args === `--resume ${ID_X}`),
+  assert.ok((await h.settledCalls()).some((c) => c.args === `--resume ${ID_X}`),
     `${L} was not brought back: S's guessed id counted as X running there\n`
     + `${h.log().split('\n').filter((l) => l.includes(L) || l.includes(S)).join('\n')}`);
   assert.ok(h.hasSession(L), `${L} is back`);

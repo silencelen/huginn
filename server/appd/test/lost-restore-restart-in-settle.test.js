@@ -68,7 +68,7 @@ test('a restart inside the settle still knows what was alive: the session that e
   await h.registerPush(d);
   await h.until(() => h.hasSession(A), ACT_MS, 'A back after the restart');
   await wait(2000);
-  const calls = h.claudeCalls();
+  const calls = await h.settledCalls();
   assert.ok(!h.hasSession(E) && !calls.some((c) => c.args.split(' ').includes(ID_E)),
     `E had ENDED in the old server before it died, and the restarted daemon brought it back: ${JSON.stringify(calls)}`
     + ` — its seed: "${(h.log().match(/the tmux server the registry last saw[^\n]*/) || [''])[0]}"`);

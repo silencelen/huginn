@@ -54,7 +54,7 @@ after(async () => { if (h) await h.cleanup(); });
 
 test('a no-server start in the middle of an automatic run never recreates sessions while memory is under the floor', async () => {
   await wait(3000);
-  const calls = h.claudeCalls();
+  const calls = await h.settledCalls();
   assert.equal(calls.length, 0,
     `recreated ${calls.length} session(s) at once with MemAvailable 1 GiB (floor 4 GiB), 5 min after the last automatic run began: ${JSON.stringify(calls)}`);
 });

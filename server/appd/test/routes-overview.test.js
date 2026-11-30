@@ -57,6 +57,7 @@ const crypto = require('node:crypto');
 const PORT = 10200 + (process.pid % 50);
 const BASE = `http://127.0.0.1:${PORT}`;
 require('./retry-fetch');
+const { stopDaemon } = require('./stop-daemon');
 
 const SESS = `ovtest_${process.pid}`;
 const BARE = `ovbare_${process.pid}`;
@@ -180,8 +181,8 @@ before(async () => {
   }
 });
 
-after(() => {
-  if (daemon) daemon.kill('SIGTERM');
+after(async () => {
+  await stopDaemon(daemon);
   for (const name of [SESS, BARE, EMPTY]) {
     try { sh('tmux', ['kill-session', '-t', `=${name}`]); } catch { /* gone */ }
   }

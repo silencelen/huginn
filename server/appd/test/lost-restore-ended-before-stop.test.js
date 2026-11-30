@@ -81,8 +81,8 @@ test('a row that ended in the old server before the stop is dropped as ended, no
   assert.equal(h.registry()[E], undefined, 'E\'s row is dropped');
   assert.match(h.allLogs(), new RegExp(`${E} ended in the tmux server before it stopped \\(not in its last listing\\)`));
   assert.ok(!h.hasSession(E), 'E is not brought back');
-  assert.ok(!h.claudeCalls().some((c) => c.args.split(' ').includes(ID_E)), 'E\'s conversation is not resumed');
-  assert.ok(h.hasSession(A) && h.claudeCalls().some((c) => c.args === `--resume ${ID_A}`), 'A is back on its own conversation');
+  assert.ok(!(await h.settledCalls()).some((c) => c.args.split(' ').includes(ID_E)), 'E\'s conversation is not resumed');
+  assert.ok(h.hasSession(A) && (await h.settledCalls()).some((c) => c.args === `--resume ${ID_A}`), 'A is back on its own conversation');
   const pushes = h.pushes();
   assert.equal(pushes.length, 2, JSON.stringify(pushes));
   assert.match(pushes[0].text, /Bringing back 1 session on its own conversation\.$/);

@@ -31,6 +31,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { appdEnv } = require('./appd-env');
 const { unitStubs, REAL_TMUX } = require('./tmux-shim');
+const { budget } = require('./load-budget');
 
 const DAEMON = path.join(__dirname, '..', 'huginn-appd.js');
 const CLEANUP_CLI = path.join(__dirname, '..', '..', 'bin', 'huginn-cleanup');
@@ -79,17 +80,21 @@ function harness(tag, sock) {
   const token = crypto.randomBytes(32).toString('hex');
   fs.writeFileSync(path.join(tmp, 'token'), token, { mode: 0o600 });
 
-  // The stand-in `claude`: a session's launch records where it was started and
-  // with what, then holds its pane open and runs nothing. The daemon's own
-  // questions (`--version` for the status, `auth …`) get an answer and are not
-  // launches.
+  // The stand-in `claude`: a session's launch records the pane it runs in, where
+  // it was started and with what, then holds its pane open and runs nothing. The
+  // daemon's own questions (`--version` for the status, `auth …`) get an answer
+  // and are not launches (QUESTION below). The pane is `<server pid>:<pane id>`
+  // ($TMUX is `<socket>,<server pid>,<session>`), with the stand-in's parent and
+  // own pid — one of them is the pane's process, which a respawn changes — so
+  // settledCalls() can tell which launches have logged.
   fs.writeFileSync(path.join(bin, 'claude'), [
     '#!/bin/sh',
     'case "$1" in',
     "  --version|-v) echo '2.0.0 (Claude Code)'; exit 0 ;;",
     '  auth|-p|--print|mcp|config|doctor|update) exit 1 ;;',
     'esac',
-    'printf \'%s\\t%s\\n\' "$(pwd)" "$*" >> "$HG_CLAUDE_LOG"',
+    'srv=${TMUX#*,}; srv=${srv%%,*}',
+    'printf \'%s:%s\\t%s %s\\t%s\\t%s\\n\' "$srv" "$TMUX_PANE" "$PPID" "$$" "$(pwd)" "$*" >> "$HG_CLAUDE_LOG"',
     'exec cat >/dev/null',
     '',
   ].join('\n'), { mode: 0o755 });
@@ -133,6 +138,36 @@ globalThis.fetch = async (input, init) => {
   const tmuxEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: home, HG_CLAUDE_LOG: claudeLog };
   delete tmuxEnv.TMUX;
   const tmux = (args) => execFileSync(REAL_TMUX, ['-L', sock, ...args], { encoding: 'utf8', env: tmuxEnv });
+  // The panes on the private server that were started on a `claude` launch — the daemon's
+  // `claude …; exec "$SHELL" -l`, which tmux hands back quoted — and not on one of the
+  // questions the stand-in answers without logging: `{ key: '<server pid>:<pane id>', pid, cmd }`.
+  // No server at all (none started, or the test killed it) and an empty one (tmux 3.6 answers
+  // `list-panes -a` there with "no current target") have no panes; any other failure of tmux is
+  // no answer (null), and the caller asks again.
+  const LAUNCH = /^"?claude(\s|;|"|$)/;
+  const QUESTION = /^"?claude (--version|-v|auth|-p|--print|mcp|config|doctor|update)(\s|;|"|$)/;
+  let tmuxSaid = '';   // the last failure of `list-panes` that was no answer, for the error below
+  const claudePanes = () => {
+    let out = '';
+    try {
+      out = execFileSync(REAL_TMUX, ['-L', sock, 'list-panes', '-a', '-F', '#{pid}:#{pane_id}\t#{pane_pid}\t#{pane_start_command}'],
+        { encoding: 'utf8', env: tmuxEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      tmuxSaid = String(e.stderr || e.message || '').trim();
+      return /no server running|error connecting to|server exited unexpectedly|lost server|no current (target|session|window)|no sessions/.test(tmuxSaid) ? [] : null;
+    }
+    return out.split('\n').filter(Boolean).map((l) => { const [key, pid, cmd = ''] = l.split('\t'); return { key, pid, cmd }; })
+      .filter((p) => LAUNCH.test(p.cmd) && !QUESTION.test(p.cmd));
+  };
+  // The stand-in's log, every field: `{ pane, pids, cwd, args }`. Tests see `{ cwd, args }`
+  // (claudeCalls, settledCalls), as they always did; the pane and pids are for settledCalls.
+  const launches = () => fs.readFileSync(claudeLog, 'utf8').split('\n').filter(Boolean).map((l) => {
+    const a = l.indexOf('\t');
+    const b = l.indexOf('\t', a + 1);
+    const c = l.indexOf('\t', b + 1);
+    return { pane: l.slice(0, a), pids: l.slice(a + 1, b).split(' '), cwd: l.slice(b + 1, c), args: l.slice(c + 1) };
+  });
+  const shown = (all) => all.map(({ cwd, args }) => ({ cwd, args }));
   const logs = [];
   let current = null;
 
@@ -242,12 +277,32 @@ globalThis.fetch = async (input, init) => {
     registry() { try { return JSON.parse(fs.readFileSync(path.join(dataDir, 'active-sessions.json'), 'utf8')).sessions || {}; } catch { return {}; } },
     stampedWith(r, s) { return !!r && !!s && r.serverPid === s.pid && r.serverStart === s.start; },
     marked(r) { return !!r && ['lostAt', 'lostServer', 'lostCause', 'restorePending'].some((k) => k in r); },
-    /** Every start of the stand-in claude: `{ cwd, args }`, in the order they ran. */
-    claudeCalls() {
-      return fs.readFileSync(claudeLog, 'utf8').split('\n').filter(Boolean).map((l) => {
-        const tab = l.indexOf('\t');
-        return { cwd: l.slice(0, tab), args: l.slice(tab + 1) };
-      });
+    /**
+     * Every start of the stand-in claude logged so far: `{ cwd, args }`, in the order they
+     * ran. A wait's own condition reads this; a check of what was started reads settledCalls().
+     */
+    claudeCalls() { return shown(launches()); },
+    /**
+     * The same, once every launch of `claude` in a pane on the private server has logged its
+     * start. The stand-in writes its line a moment after tmux starts the pane, and on a slow
+     * machine (a hosted CI runner) that moment outlasted checks that read the log as soon as
+     * the session showed up, and counts that the previous test's last line then landed in.
+     * A launch that has still not logged after [ms] (a wait budget, scaled for load) fails
+     * the test, with its pane: the stand-in always logs, so that is a fault in this harness,
+     * not a wait to sit out.
+     */
+    async settledCalls(ms = budget(15_000)) {
+      const deadline = Date.now() + ms;
+      for (;;) {
+        const all = launches();
+        const panes = claudePanes();
+        const waiting = panes && panes.filter((p) => !all.some((c) => c.pane === p.key && c.pids.includes(p.pid)));
+        if (waiting && !waiting.length) return shown(all);
+        if (Date.now() > deadline) {
+          throw new Error(`no start logged within ${ms} ms for a claude launch: ${waiting ? JSON.stringify(waiting) : `tmux gave no pane list: ${tmuxSaid}`}`);
+        }
+        await wait(50);
+      }
     },
     /** The `sessions_lost` pushes sent so far: `{ title, text }`. */
     pushes() {

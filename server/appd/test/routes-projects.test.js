@@ -29,6 +29,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { paneDirectory } = require('./pane-directory');
 const sentinels = require('../lib/sentinels');
 const projectsLib = require('../lib/projects');
 
@@ -38,6 +39,7 @@ const projectsLib = require('../lib/projects');
 const PORT = 10650 + (process.pid % 50);
 const BASE = `http://127.0.0.1:${PORT}`;
 require('./retry-fetch');
+const { stopDaemon } = require('./stop-daemon');
 
 const TMUX_SOCK = `huginn-test-${process.pid}`;
 /** The stand-in's phases: empty pane, then caret-free console text, then the TUI. */
@@ -266,8 +268,8 @@ before(async () => {
   }
 });
 
-after(() => {
-  if (daemon) daemon.kill('SIGTERM');
+after(async () => {
+  await stopDaemon(daemon);
   for (const name of [...madeSessions, ...liveNames()]) {
     try { sh('tmux', ['kill-session', '-t', `=${name}`]); } catch { /* gone */ }
   }
@@ -873,7 +875,7 @@ test('A MEMBER DIRECTORY IS A DIRECTORY INSIDE THE PROJECT, NEVER A TMUX FORMAT'
   assert.match(why.gone || '', /not a directory/);
 
   const member = s.body.spawned[0].name;
-  assert.equal(odd, sh('tmux', ['display-message', '-p', '-t', `=${member}:`, '#{pane_current_path}']).trim(),
+  assert.equal(odd, await paneDirectory(() => sh('tmux', ['display-message', '-p', '-t', `=${member}:`, '#{pane_current_path}']), odd),
     'the member starts in the directory as named');
   // Gone again, so the tests below count only their own projects (its sessions
   // are in madeSessions, which after() ends).

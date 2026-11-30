@@ -51,7 +51,7 @@ test('a crash, and no server can be started: kept for the route, one push, nothi
   const pushes = h.pushes();
   assert.equal(pushes.length, 1, JSON.stringify(pushes));
   assert.match(pushes[0].text, /^The terminal server stopped \(noticed at \d{1,2}:\d\d [AP]M, out of memory\), and a new one could not be started\. 2 sessions are kept and can be brought back\.$/);
-  assert.equal(h.claudeCalls().length, 0);
+  assert.equal((await h.settledCalls()).length, 0);
   assert.equal(h.serverNow(), null, 'no server was started inside the daemon instead');
   assert.match(h.units.runCalls()[0] || '', /--unit=huginn-tmux /);
   const st = await d.api('/v1/status');
@@ -66,7 +66,7 @@ test('a crash, and memory never comes back: the run gives up, the sessions are k
   await h.until(() => NAMES.every((n) => { const r = h.registry()[n]; return r && r.restoredAt > 0 && !h.marked(r); }), ACT_MS, 'the two back');
   const Y = h.serverNow();
   await h.until(() => NAMES.every((n) => h.stampedWith(h.registry()[n], Y)), ACT_MS, 'the two recorded in the new server');
-  const calls0 = h.claudeCalls().length;
+  const calls0 = (await h.settledCalls()).length;
   h.meminfo(1);
   h.killServer();
   await h.until(() => h.pushes().length >= 3, ACT_MS, 'the start and the end push');
@@ -76,7 +76,7 @@ test('a crash, and memory never comes back: the run gives up, the sessions are k
   assert.equal(pushes.length, 2, JSON.stringify(pushes));
   assert.match(pushes[0].text, /^The terminal server stopped \(noticed at .*, out of memory\)\. Bringing back 2 sessions/);
   assert.equal(pushes[1].text, `0 of 2 are back; 2 are kept and can be brought back (memory stayed low for 2 seconds): ${NAMES.join(', ')}.`);
-  assert.equal(h.claudeCalls().length, calls0, 'nothing restored under the floor');
+  assert.equal((await h.settledCalls()).length, calls0, 'nothing restored under the floor');
   assert.ok(NAMES.every((n) => !h.hasSession(n)));
   const st = await d.api('/v1/status');
   assert.equal(st.body.tmux.lost.restoring, false);

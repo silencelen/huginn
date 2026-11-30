@@ -58,7 +58,7 @@ test('no systemd: a crashed server\'s sessions are brought back by themselves, a
   const back = NAMES.filter((n) => h.hasSession(n));
   assert.equal(back.length, NAMES.length,
     `the loss was read as ${JSON.stringify(Object.values(h.registry()).map((r) => r.lostCause))}: ${back.length} of ${NAMES.length} back`);
-  for (const n of NAMES) assert.ok(h.claudeCalls().some((c) => c.args === `--resume ${ID[n]}`), `${n} on its own conversation`);
+  for (const n of NAMES) assert.ok((await h.settledCalls()).some((c) => c.args === `--resume ${ID[n]}`), `${n} on its own conversation`);
   const pushes = h.pushes();
   assert.equal(pushes.length, 2, JSON.stringify(pushes));
   assert.match(pushes[0].text, /^The terminal server stopped \(noticed at \d{1,2}:\d\d [AP]M, cause unknown\)\. Bringing back 2 sessions/);

@@ -46,6 +46,7 @@ const projectsLib = require('../lib/projects');
 const PORT = 11725 + (process.pid % 25);
 const BASE = `http://127.0.0.1:${PORT}`;
 require('./retry-fetch');
+const { stopDaemon } = require('./stop-daemon');
 
 const TMUX_SOCK = `huginn-pchg-${process.pid}`;
 const BOOT_MS = 900;
@@ -237,9 +238,9 @@ before(async () => {
   }
 });
 
-after(() => {
+after(async () => {
   if (heartbeat) clearInterval(heartbeat);
-  if (daemon) daemon.kill('SIGTERM');
+  await stopDaemon(daemon);
   for (const name of [...madeSessions, ...liveNames()]) {
     try { sh('tmux', ['kill-session', '-t', `=${name}`]); } catch { /* gone */ }
   }

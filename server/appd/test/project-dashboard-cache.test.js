@@ -29,6 +29,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const graph = require('../lib/sessiongraph');
 const projectsLib = require('../lib/projects');
+const { stopDaemon } = require('./stop-daemon');
 
 const L = (o) => `${JSON.stringify(o)}\n`;
 const iso = (ms) => new Date(ms).toISOString();
@@ -191,8 +192,8 @@ before(async () => {
   }
 });
 
-after(() => {
-  if (daemon) daemon.kill('SIGTERM');
+after(async () => {
+  await stopDaemon(daemon);
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 

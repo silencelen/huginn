@@ -19,6 +19,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { stopDaemon } = require('./stop-daemon');
 
 // PORT ALLOCATION — every file here binds a real socket and `node --test` runs
 // the files CONCURRENTLY, so these ranges must not overlap. They did: two files
@@ -199,8 +200,8 @@ before(async () => {
   }
 });
 
-after(() => {
-  if (daemon) daemon.kill('SIGTERM');
+after(async () => {
+  await stopDaemon(daemon);
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 

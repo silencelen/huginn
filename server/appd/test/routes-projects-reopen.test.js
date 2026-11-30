@@ -96,13 +96,19 @@ const reopen = (id) => d.post(`/v1/projects/${id}/reopen`, {});
 function callsFor(ids, from = 0) {
   return h.claudeCalls().slice(from).filter((c) => ids.some((id) => c.args.split(' ').includes(id)));
 }
-/** Waits (up to 5 s) until the stand-in has logged [n] starts since [from]: it writes its line a moment after tmux starts it. */
+/**
+ * Waits (up to 30 s) until the stand-in has logged [n] starts since [from] — it writes its line a
+ * moment after tmux starts it, and on a hosted CI runner that moment ran past a 5 s wait — and
+ * then until every pane started on it has logged, so no late line lands in the next test's count.
+ */
 async function started(n, from = 0) {
-  for (let i = 0; i < 100 && h.claudeCalls().length - from < n; i++) await wait(50);
+  for (let i = 0; i < 600 && h.claudeCalls().length - from < n; i++) await wait(50);
+  await h.settledCalls();
 }
-function callOf(id, from = 0) {
-  // The stand-in writes its log line a moment after tmux starts it: wait for it (up to 3 s).
-  for (let i = 0; i < 60 && callsFor([id], from).length === 0; i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+/** The one start since [from] that names [id], waited for the same way. */
+async function callOf(id, from = 0) {
+  for (let i = 0; i < 600 && callsFor([id], from).length === 0; i++) await wait(50);
+  await h.settledCalls();
   const hits = callsFor([id], from);
   assert.equal(hits.length, 1, `exactly one start resumes ${id}: ${JSON.stringify(h.claudeCalls().slice(from))}`);
   return hits[0];
@@ -149,7 +155,7 @@ test('ATTACK 1: the 11-29 shape — archived by the reconcile, reopened: active,
     assert.equal(kept[role].firstPrompt, `the ${role} part`);
   }
 
-  const from = h.claudeCalls().length;
+  const from = (await h.settledCalls()).length;
   const r = await reopen(rec.id);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const p = r.body.project;
@@ -167,19 +173,19 @@ test('ATTACK 1: the 11-29 shape — archived by the reconcile, reopened: active,
   assert.deepEqual(r.body.failed, []);
 
   // Each one created with --resume <its id>, in the project's launch shape.
-  const lead = callOf(ids.lead, from).args;
+  const lead = (await callOf(ids.lead, from)).args;
   assert.match(lead, new RegExp(`^--resume ${ids.lead} --name ${esc(slug)}/lead `), lead);
   assert.ok(lead.includes(`--append-system-prompt-file ${h.persona(rec.id, 'lead')}`), lead);
   assert.match(fs.readFileSync(h.persona(rec.id, 'lead'), 'utf8'), /LEAD session of the Huginn project/);
   for (const role of ['api', 'web', 'db']) {
-    const c = callOf(ids[role], from);
+    const c = await callOf(ids[role], from);
     const effort = role === 'web' ? 'high' : 'low';
     assert.match(c.args, new RegExp(`^--resume ${ids[role]} --name ${esc(slug)}/${role} --effort ${effort} `), c.args);
     assert.ok(c.args.includes(`--append-system-prompt-file ${h.persona(rec.id, role)}`), c.args);
     assert.doesNotMatch(c.args, /--model/, 'a resume keeps the model it was on');
     assert.equal(c.cwd, h.tmp);
   }
-  assert.equal(h.claudeCalls().length - from, 4, 'nothing else was started');
+  assert.equal((await h.settledCalls()).length - from, 4, 'nothing else was started');
   for (const n of names) assert.ok(h.hasSession(n), `${n} runs`);
 
   // On disk too, and it stays open: every session is there for the reconcile to see.
@@ -200,7 +206,7 @@ test('ATTACK 1: the 11-29 shape — archived by the reconcile, reopened: active,
 // ---- ATTACK 2 --------------------------------------------------------------------
 
 test('ATTACK 2: an active, paused, drafting or proposed project is not reopened — 409, the record untouched', async () => {
-  const from = h.claudeCalls().length;
+  const from = (await h.settledCalls()).length;
   for (const status of ['active', 'paused', 'drafting', 'proposed']) {
     const slug = `${PFX}s${status.slice(0, 3)}`;
     const rec = seed({ slug, status, leadId: null });
@@ -212,7 +218,7 @@ test('ATTACK 2: an active, paused, drafting or proposed project is not reopened 
     await wait(300);
     assert.equal(fs.readFileSync(projectFile(rec.id), 'utf8'), before2, `${status}: the record is unchanged`);
   }
-  assert.equal(h.claudeCalls().length, from, 'nothing was started');
+  assert.equal((await h.settledCalls()).length, from, 'nothing was started');
   // The same auth and routing as every project route.
   const any = seed({ slug: `${PFX}auth`, status: 'archived', leadId: null });
   assert.equal((await d.noAuth(`/v1/projects/${any.id}/reopen`, { method: 'POST', body: '{}' })).status, 401);
@@ -232,14 +238,15 @@ test('ATTACK 3: a role with no row anywhere is MISSING — named in the answer, 
   const ids = { lead: crypto.randomUUID(), api: crypto.randomUUID() };
   for (const id of Object.values(ids)) h.transcript(id, h.tmp, 1500);
   const rec = seed({ slug, status: 'archived', leadId: ids.lead, roles: ['api', 'docs'], formerMembers: [former(row(slug, 'api', ids.api))] });
-  const from = h.claudeCalls().length;
+  const from = (await h.settledCalls()).length;
   const r = await reopen(rec.id);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual(r.body.missing, ['docs']);
   assert.deepEqual(r.body.project.members.map((m) => m.role), ['api'], 'no docs member was made up');
   assert.deepEqual([...r.body.restored].sort(), [`${slug}-api`, `${slug}-lead`]);
   assert.equal(h.hasSession(`${slug}-docs`), false);
-  assert.equal(h.claudeCalls().length - from, 2);
+  await started(2, from);
+  assert.equal((await h.settledCalls()).length - from, 2);
 });
 
 // ---- ATTACK 4 --------------------------------------------------------------------
@@ -255,7 +262,7 @@ test('ATTACK 4: a member whose transcript is gone comes back fresh in its own fo
     slug, status: 'archived', leadId: ids.lead, roles: ['api', 'web'],
     formerMembers: [former(row(slug, 'api', ids.api)), former(row(slug, 'web', ids.web, { cwd: placeW, model: 'haiku', effort: 'high' }))],
   });
-  const from = h.claudeCalls().length;
+  const from = (await h.settledCalls()).length;
   const r = await reopen(rec.id);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual(r.body.notResumable, [`${slug}-web`]);
@@ -263,13 +270,13 @@ test('ATTACK 4: a member whose transcript is gone comes back fresh in its own fo
   assert.deepEqual(r.body.missing, []);
   // The restore rule: nothing to resume, so a fresh start — in ITS folder, launched as it first was.
   await started(3, from);
-  const calls = h.claudeCalls().slice(from);
+  const calls = (await h.settledCalls()).slice(from);
   const fresh = calls.filter((c) => !c.args.includes('--resume'));
   assert.equal(fresh.length, 1, JSON.stringify(calls));
   assert.equal(fresh[0].cwd, placeW);
   assert.match(fresh[0].args, new RegExp(`^--name ${esc(slug)}/web --model haiku --effort high --append-system-prompt-file `), fresh[0].args);
   assert.ok(h.hasSession(`${slug}-web`));
-  assert.match(callOf(ids.api, from).args, new RegExp(`^--resume ${ids.api} `));
+  assert.match((await callOf(ids.api, from)).args, new RegExp(`^--resume ${ids.api} `));
 });
 
 // ---- ATTACK 5 --------------------------------------------------------------------
@@ -282,7 +289,7 @@ test('ATTACK 5: two reopens at once — one succeeds, the other is 409, and no s
     slug, status: 'archived', leadId: ids.lead, roles: ['api', 'web'],
     formerMembers: [former(row(slug, 'api', ids.api)), former(row(slug, 'web', ids.web))],
   });
-  const from = h.claudeCalls().length;
+  const from = (await h.settledCalls()).length;
   const [a, b] = await Promise.all([reopen(rec.id), reopen(rec.id)]);
   assert.deepEqual([a.status, b.status].sort(), [200, 409], `${JSON.stringify(a.body)} / ${JSON.stringify(b.body)}`);
   const ok = a.status === 200 ? a : b;
@@ -294,11 +301,11 @@ test('ATTACK 5: two reopens at once — one succeeds, the other is 409, and no s
   await started(3, from);
   await wait(500);
   for (const id of Object.values(ids)) assert.equal(callsFor([id], from).length, 1, `${id} started once`);
-  assert.equal(h.claudeCalls().length - from, 3);
+  assert.equal((await h.settledCalls()).length - from, 3);
   assert.equal(readRecord(rec.id).rev, 6, 'one write');
   // And once it is open, it is not archived any more.
   assert.equal((await reopen(rec.id)).status, 409);
-  assert.equal(h.claudeCalls().length - from, 3);
+  assert.equal((await h.settledCalls()).length - from, 3);
 });
 
 // ---- ATTACK 6 --------------------------------------------------------------------
@@ -312,7 +319,7 @@ test('ATTACK 6: a member already running under its tmux name is kept, not create
     formerMembers: [former(row(slug, 'api', ids.api)), former(row(slug, 'web', ids.web))],
   });
   h.newSession(`${slug}-web`);
-  const from = h.claudeCalls().length;
+  const from = (await h.settledCalls()).length;
   const r = await reopen(rec.id);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual([...r.body.restored].sort(), [`${slug}-api`, `${slug}-lead`]);
@@ -320,7 +327,7 @@ test('ATTACK 6: a member already running under its tmux name is kept, not create
   await started(2, from);
   assert.equal(callsFor([ids.web], from).length, 0, 'web was not started');
   assert.match(h.startCommand(`${slug}-web`), /cat >\/dev\/null/, 'the session running is the one that was there');
-  assert.equal(h.claudeCalls().length - from, 2);
+  assert.equal((await h.settledCalls()).length - from, 2);
 });
 
 // ---- ATTACK 7 --------------------------------------------------------------------
@@ -360,7 +367,7 @@ test('ATTACK 7b: a project the person ARCHIVED through PATCH reopens, its member
   assert.equal(readRecord(rec.id).status, 'archived');
   for (const n of names) h.tmux(['kill-session', '-t', `=${n}`]);
 
-  const from = h.claudeCalls().length;
+  const from = (await h.settledCalls()).length;
   const r = await reopen(rec.id);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.project.status, 'active');
@@ -368,7 +375,7 @@ test('ATTACK 7b: a project the person ARCHIVED through PATCH reopens, its member
   assert.deepEqual(r.body.missing, []);
   assert.deepEqual([...r.body.restored].sort(), [...names].sort());
   for (const [role, id] of Object.entries(ids)) {
-    assert.match(callOf(id, from).args, new RegExp(`^--resume ${id} --name ${esc(slug)}/${role} `));
+    assert.match((await callOf(id, from)).args, new RegExp(`^--resume ${id} --name ${esc(slug)}/${role} `));
   }
   for (const n of names) assert.ok(h.hasSession(n));
 });
@@ -431,11 +438,12 @@ test('point 1: the owner\'s record-only remove keeps the row too, and a reopen d
   assert.equal(arch.status, 200, JSON.stringify(arch.body));
   for (const x of ['lead', 'api']) h.tmux(['kill-session', '-t', `=${slug}-${x}`]);
   h.tmux(['kill-session', '-t', `=${slug}-web`]);
-  const from = h.claudeCalls().length;
+  const from = (await h.settledCalls()).length;
   const r = await reopen(rec.id);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual(r.body.project.members.map((m) => m.role), ['api']);
   assert.deepEqual(r.body.missing, [], 'it left on purpose: not missing either');
+  await h.settledCalls();   // a start that should not have happened has logged by now, if there was one
   assert.equal(callsFor([ids.web], from).length, 0);
   assert.equal(h.hasSession(`${slug}-web`), false);
 });
@@ -452,12 +460,13 @@ test('a member that was winding down when the project was archived stays out of 
     members: [row(slug, 'ops', ids.ops, { endedAt: nowS() - 120 })],
     formerMembers: [former(row(slug, 'api', ids.api))],
   });
-  const from = h.claudeCalls().length;
+  const from = (await h.settledCalls()).length;
   const r = await reopen(rec.id);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual(r.body.project.members.map((m) => m.role), ['api']);
   assert.deepEqual(r.body.missing, []);
   assert.deepEqual([...r.body.restored].sort(), [`${slug}-api`, `${slug}-lead`]);
+  await h.settledCalls();   // a start that should not have happened has logged by now, if there was one
   assert.equal(callsFor([ids.ops], from).length, 0);
   const ops = readRecord(rec.id).formerMembers.filter((m) => m.role === 'ops');
   assert.deepEqual(ops.map((m) => [m.sessionId, m.reason]), [[ids.ops, 'ended']], 'its row is kept, as one that left');
@@ -478,12 +487,12 @@ test('a reopen that would give a session to two projects is refused, and changes
   h.newSession(shared);
   await wait(400);
   const before2 = fs.readFileSync(projectFile(rec.id), 'utf8');
-  const from = h.claudeCalls().length;
+  const from = (await h.settledCalls()).length;
   const r = await reopen(rec.id);
   assert.equal(r.status, 409, JSON.stringify(r.body));
   assert.match(r.body.error, new RegExp(`'${esc(shared)}' is the notes session of the project "Reopen ${esc(other.slug)}"`));
   assert.equal(fs.readFileSync(projectFile(rec.id), 'utf8'), before2);
-  assert.equal(h.claudeCalls().length, from);
+  assert.equal((await h.settledCalls()).length, from);
 });
 
 // ---- ATTACK 8 --------------------------------------------------------------------
@@ -494,7 +503,7 @@ test('ATTACK 8: a record from before this change (no formerMembers) — the lead
   h.transcript(leadId, h.tmp, 1500);
   const rec = seed({ slug, status: 'archived', leadId, roles: ['api', 'web'] });
   assert.equal('formerMembers' in readRecord(rec.id), false);
-  const from = h.claudeCalls().length;
+  const from = (await h.settledCalls()).length;
   const r = await reopen(rec.id);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.project.status, 'active');
@@ -502,6 +511,6 @@ test('ATTACK 8: a record from before this change (no formerMembers) — the lead
   assert.deepEqual(r.body.missing, ['api', 'web']);
   assert.deepEqual(r.body.notResumable, []);
   assert.deepEqual(r.body.project.members, []);
-  assert.match(callOf(leadId, from).args, new RegExp(`^--resume ${leadId} --name ${esc(slug)}/lead `));
-  assert.equal(h.claudeCalls().length - from, 1);
+  assert.match((await callOf(leadId, from)).args, new RegExp(`^--resume ${leadId} --name ${esc(slug)}/lead `));
+  assert.equal((await h.settledCalls()).length - from, 1);
 });

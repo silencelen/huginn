@@ -16,6 +16,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { paneDirectory } = require('./pane-directory');
 
 const PORT = 11900 + (process.pid % 50);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -78,7 +79,7 @@ test('a session opens in the directory asked for, the default when none is, and 
   const made = await api('/v1/sessions', { method: 'POST', body: JSON.stringify({ name: `${PFX}-b`, cwd: projectDir }) });
   assert.equal(made.status, 201, JSON.stringify(made.body));
   assert.equal(made.body.cwd, projectDir);
-  assert.equal(sh('tmux', ['display-message', '-p', '-t', `=${PFX}-b:`, '#{pane_current_path}']).trim(), projectDir);
+  assert.equal(await paneDirectory(() => sh('tmux', ['display-message', '-p', '-t', `=${PFX}-b:`, '#{pane_current_path}']), projectDir), projectDir);
   const dflt = await api('/v1/sessions', { method: 'POST', body: JSON.stringify({ name: `${PFX}-c` }) });
   assert.equal(dflt.status, 201);
   assert.equal(fs.realpathSync(dflt.body.cwd), fs.realpathSync(tmp), 'no cwd: the server default');

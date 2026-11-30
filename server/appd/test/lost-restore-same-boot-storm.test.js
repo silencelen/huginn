@@ -60,7 +60,7 @@ test('a same-boot start with no server, 5 min after an automatic run began — o
     /^The terminal server stopped again \(noticed at \d{1,2}:\d\d [AP]M, [^)]+\), less than 30 minutes after the last automatic restore began\. 3 sessions are kept and can be brought back\.$/);
   assert.deepEqual(h.units.runCalls(), [], 'no server was started');
   assert.equal(h.serverNow(), null, 'and none runs');
-  assert.equal(h.claudeCalls().length, 0, 'nothing recreated');
+  assert.equal((await h.settledCalls()).length, 0, 'nothing recreated');
   const reg = h.registry();
   for (const n of P) {
     assert.ok(reg[n] && reg[n].lostAt > 0, `${n} still kept as lost`);

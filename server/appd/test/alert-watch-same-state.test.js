@@ -15,6 +15,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { stopDaemon } = require('./stop-daemon');
 
 const TMUX_SOCK = `huginn-awatch-${process.pid}`;
 let tmp, daemon, port, logFile;
@@ -94,8 +95,7 @@ before(async () => {
 });
 
 after(async () => {
-  if (daemon) daemon.kill('SIGTERM');
-  await wait(200);
+  await stopDaemon(daemon);
   tmux('kill-server');
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });

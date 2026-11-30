@@ -48,7 +48,7 @@ after(async () => { if (h) await h.cleanup(); });
 test('a reboot restore that gives up on memory says so', async () => {
   await h.until(() => /memory stayed under .* — giving up/.test(h.log()), ACT_MS, 'the run giving up');
   await wait(1500);
-  assert.equal(h.claudeCalls().length, 0, 'nothing recreated under the floor');
+  assert.equal((await h.settledCalls()).length, 0, 'nothing recreated under the floor');
   const reg = h.registry();
   assert.ok(P.every((n) => reg[n] && reg[n].lostAt > 0), 'the sessions are kept, lost');
   const pushes = h.pushes();

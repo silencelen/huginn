@@ -35,6 +35,7 @@ const PORT = 11420 + (process.pid % 20);
 const SPARE_PORT = 11440 + (process.pid % 9);
 const BASE = `http://127.0.0.1:${PORT}`;
 require('./retry-fetch');
+const { stopDaemon } = require('./stop-daemon');
 const PFX = `hlth-${process.pid}`;
 const TMUX_SOCK = `huginn-test-${process.pid}`;
 
@@ -133,9 +134,9 @@ before(async () => {
   }
 });
 
-after(() => {
+after(async () => {
   fixTmux();
-  if (daemon) daemon.kill('SIGTERM');
+  await stopDaemon(daemon);
   for (const s of madeSessions) { try { sh('tmux', ['kill-session', '-t', `=${s}`]); } catch { /* gone */ } }
   try { sh('tmux', ['kill-server']); } catch { /* no server */ }
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });

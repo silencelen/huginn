@@ -56,6 +56,7 @@ const crypto = require('node:crypto');
 const PORT = 10400 + (process.pid % 50);
 const BASE = `http://127.0.0.1:${PORT}`;
 require('./retry-fetch');
+const { stopDaemon } = require('./stop-daemon');
 
 const SESS = `agtr_${process.pid}`;
 // A session the hook has never reported a Claude id for — the shape a plain
@@ -158,8 +159,8 @@ before(async () => {
   }
 });
 
-after(() => {
-  if (daemon) daemon.kill('SIGTERM');
+after(async () => {
+  await stopDaemon(daemon);
   for (const name of [SESS, BARE]) {
     try { sh('tmux', ['kill-session', '-t', `=${name}`]); } catch { /* gone */ }
   }

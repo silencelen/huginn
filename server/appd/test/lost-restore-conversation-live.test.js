@@ -64,7 +64,7 @@ test('the restore route does not put a second Claude on a conversation already r
   const r = await d.post('/v1/sessions/restore', { names: [L] });
   // Either answer is fine — a refusal, or a run that leaves L for later — but not a second Claude on C.
   await wait(3000);
-  const onC = h.claudeCalls().filter((c) => c.args.split(' ').includes(ID_C));
+  const onC = (await h.settledCalls()).filter((c) => c.args.split(' ').includes(ID_C));
   assert.equal(onC.length, 0,
     `${H} runs conversation C, and the restore (${r.status}) resumed C again as ${L}: ${JSON.stringify(onC)}`);
   // Not brought back, and held: its row stays lost, its line says where C runs.
@@ -100,7 +100,7 @@ test('nor on one a Claude outside tmux runs (Claude Code\'s own registry): the r
   await h.until(() => new RegExp(`${esc(L2)} is not brought back — its conversation runs in a Claude process \\(pid ${sleeper.pid}\\) already`).test(h.log()),
     ACT_MS, 'the line naming where D runs');
   await wait(500);
-  assert.equal(h.claudeCalls().filter((c) => c.args.split(' ').includes(ID_D)).length, 0, 'no second Claude on D');
+  assert.equal((await h.settledCalls()).filter((c) => c.args.split(' ').includes(ID_D)).length, 0, 'no second Claude on D');
   assert.ok(!h.hasSession(L2), `${L2} is not recreated`);
   assert.ok(h.registry()[L2] && h.registry()[L2].lostAt > 0, `${L2} is held, lost: ${JSON.stringify(h.registry()[L2])}`);
 });

@@ -68,6 +68,7 @@ const PORT = 10350 + (process.pid % 50);
 const BASE = `http://127.0.0.1:${PORT}`;
 require('./retry-fetch');
 const { budget } = require('./load-budget');
+const { stopDaemon } = require('./stop-daemon');
 const PFX = `hr-${process.pid}`;
 // `-L`, not TMUX_TMPDIR: an inherited $TMUX from the launching pane overrides
 // the latter but never the former.
@@ -458,12 +459,12 @@ globalThis.fetch = async (input, init) => {
   }
 });
 
-after(() => {
+after(async () => {
   for (const name of madeSessions) {
     try { sh('tmux', ['kill-session', '-t', `=${name}`]); } catch { /* gone */ }
   }
   try { sh('tmux', ['kill-server']); } catch { /* no server */ }
-  if (daemon) daemon.kill('SIGTERM');
+  await stopDaemon(daemon);
   if (usageServer) usageServer.close();
   if (acctServer) acctServer.close();
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });

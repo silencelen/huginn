@@ -20,6 +20,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { paneDirectory } = require('./pane-directory');
 const sr = require('../lib/sessionreq');
 
 const PORT = 11950 + (process.pid % 50);
@@ -201,7 +202,7 @@ test("a session's request shows on its card, is approved, and the new session op
     assert.equal(ok.body.name, newName.toLowerCase());
     assert.equal(ok.body.cwd, projectDir);
     assert.ok(sessionAlive(newName), 'the session exists');
-    assert.equal(sh('tmux', ['display-message', '-p', '-t', `=${newName}:`, '#{pane_current_path}']).trim(), projectDir);
+    assert.equal(await paneDirectory(() => sh('tmux', ['display-message', '-p', '-t', `=${newName}:`, '#{pane_current_path}']), projectDir), projectDir);
     // The tool learns exactly what the daemon did.
     assert.deepEqual(await result, { started: true, name: newName.toLowerCase(), cwd: projectDir });
     // The prompt reaches the new session through the queue once its composer paints.

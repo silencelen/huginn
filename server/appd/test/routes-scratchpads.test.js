@@ -18,6 +18,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { stopDaemon } = require('./stop-daemon');
 
 // PORT ALLOCATION — every file here binds a real socket and `node --test` runs
 // the files CONCURRENTLY, so these ranges must not overlap. They did: two files
@@ -225,8 +226,8 @@ before(async () => {
   }
 });
 
-after(() => {
-  if (daemon) daemon.kill('SIGTERM');
+after(async () => {
+  await stopDaemon(daemon);
   try { sh('tmux', ['kill-session', '-t', `=${SESS}`]); } catch { /* gone */ }
   // Reap the private server outright (-L targets only OUR socket, never default).
   try { sh('tmux', ['kill-server']); } catch { /* no server */ }

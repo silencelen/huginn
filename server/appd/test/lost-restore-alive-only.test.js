@@ -74,7 +74,7 @@ test('a session that ended in the old server before it died is not brought back,
   await h.until(() => h.pushes().length >= 2, ACT_MS, 'the automatic run\'s end push');
   await wait(500);
 
-  const calls = h.claudeCalls();
+  const calls = await h.settledCalls();
   assert.ok(calls.some((c) => c.args === `--resume ${ID_A}`), `A came back: ${JSON.stringify(calls)}`);
   assert.ok(!h.hasSession(E), `E had ENDED in the old server before it died, and was brought back: ${JSON.stringify(calls)}`);
   const twice = calls.filter((c) => c.args.split(' ').includes(ID_E));

@@ -56,7 +56,7 @@ test('the end push does not count a session a person remade by hand', async () =
   await h.until(() => h.pushes().length >= 2, ACT_MS, 'the end push');
   await wait(500);
 
-  const calls = h.claudeCalls();
+  const calls = await h.settledCalls();
   for (const n of [A, B]) assert.ok(calls.some((c) => c.args === `--resume ${ID[n]}`), `${n} back on its own conversation`);
   assert.ok(!calls.some((c) => c.args.split(' ').includes(ID[C])), 'C was not made twice');
   assert.match(h.allLogs(), new RegExp(`${C} is running already — not created twice`));

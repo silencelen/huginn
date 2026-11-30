@@ -19,6 +19,7 @@ const assert = require('node:assert');
 const { spawn, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
+const { stopDaemon } = require('./stop-daemon');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const cleanupLib = require('../lib/cleanup');
@@ -153,8 +154,8 @@ process.exit(r.status === null ? 1 : r.status);
   await startDaemon(PORT, { env: {} }, 'main');
 });
 
-after(() => {
-  for (const d of daemons) d.kill('SIGTERM');
+after(async () => {
+  for (const d of daemons) await stopDaemon(d);
   try { sh(['kill-server']); } catch { /* none */ }
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });

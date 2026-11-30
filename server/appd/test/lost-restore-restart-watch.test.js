@@ -56,5 +56,5 @@ test('a daemon restarted inside the settle still brings the lost sessions back',
   await h.registerPush(d);
   await h.until(() => NAMES.every((n) => h.hasSession(n)), 15_000,
     'both sessions back after the restart (the incident was forgotten: no run, no push)');
-  for (const n of NAMES) assert.ok(h.claudeCalls().some((c) => c.args === `--resume ${ID[n]}`), `${n} on its own conversation`);
+  for (const n of NAMES) assert.ok((await h.settledCalls()).some((c) => c.args === `--resume ${ID[n]}`), `${n} on its own conversation`);
 });

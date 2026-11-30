@@ -88,7 +88,7 @@ test('a lost session whose own Claude is still exiting is held for the route, no
   h.killServer({ unit: 'failed' });
   h.startServer();
   await h.until(() => h.pushes().length >= 2, ACT_MS, 'the automatic run\'s end push');
-  assert.ok(!h.claudeCalls().some((c) => c.args.split(' ').includes(ID_A)), 'no second Claude on A while its own still runs (holds)');
+  assert.ok(!(await h.settledCalls()).some((c) => c.args.split(' ').includes(ID_A)), 'no second Claude on A while its own still runs (holds)');
 
   // Looked at twice — once in its turn, once after B — and held, its line naming where.
   const log = h.log();
@@ -121,6 +121,6 @@ test('one whose own Claude is gone by the second look comes back on its own conv
   await dead(orphan);
   await h.until(() => h.claudeCalls().some((c) => c.args.split(' ').includes(ID_A)), ACT_MS, 'A resumed at the second look');
   assert.ok(h.hasSession(A), `${A} is back`);
-  assert.equal(h.claudeCalls().filter((c) => c.args.split(' ').includes(ID_A)).length, 1, 'once');
+  assert.equal((await h.settledCalls()).filter((c) => c.args.split(' ').includes(ID_A)).length, 1, 'once');
   await h.until(() => h.registry()[A] && !h.marked(h.registry()[A]), ACT_MS, 'A no longer lost');
 });

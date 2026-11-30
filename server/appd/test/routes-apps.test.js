@@ -68,6 +68,7 @@ const SEED_PORT = 8088;
 // and it is the same stand-in apps.test.js uses for "nothing is there".
 const DEAD_PORT = 9;
 require('./retry-fetch');
+const { stopDaemon } = require('./stop-daemon');
 
 // Private tmux socket shared with the daemon under test, so nothing it does at
 // startup surfaces in the operator's desktop. `-L`, not TMUX_TMPDIR: an
@@ -200,8 +201,8 @@ before(async () => {
   }
 });
 
-after(() => {
-  if (daemon) daemon.kill('SIGTERM');
+after(async () => {
+  await stopDaemon(daemon);
   if (okServer) okServer.close();
   if (hangServer) hangServer.close();
   if (seedServer) seedServer.close();

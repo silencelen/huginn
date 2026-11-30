@@ -90,7 +90,7 @@ test('ATTACK 1 + 3 + 8: the server dies and a NEW EMPTY one answers — every se
   assert.deepEqual(h.units.runCalls(), [], 'a server answered: no second one was started');
 
   // Each on its ORIGINAL conversation; the project's two in the project's launch shape.
-  const calls = h.claudeCalls();
+  const calls = await h.settledCalls();
   assert.equal(calls.length, 4, JSON.stringify(calls));
   const resumed = (id) => calls.find((c) => c.args.split(' ').includes(id));
   assert.equal(resumed(ID[A]).args, `--resume ${ID[A]}`);
@@ -137,7 +137,7 @@ test('ATTACK 1 + 3 + 8: the server dies and a NEW EMPTY one answers — every se
 
 test('ATTACK 4 + 7 + 10: lost again minutes later — no automatic run, one push; the route lists, refuses, and brings them back', async () => {
   const before4 = h.pushes().length;
-  const calls0 = h.claudeCalls().length;
+  const calls0 = (await h.settledCalls()).length;
   h.meminfo(1);   // under the floor: the route's run will wait, and the test can look at it waiting
   h.killServer();
   await h.until(() => h.pushes().length > before4, ACT_MS, 'the push that says why nothing came back');
@@ -147,7 +147,7 @@ test('ATTACK 4 + 7 + 10: lost again minutes later — no automatic run, one push
   assert.equal(pushes.length, 1, JSON.stringify(pushes));
   assert.equal(pushes[0].title, 'Terminal server stopped');
   assert.match(pushes[0].text, /^The terminal server stopped again \(noticed at \d{1,2}:\d\d [AP]M, out of memory\), less than 30 minutes after the last automatic restore began\. 4 sessions are kept and can be brought back\.$/);
-  assert.equal(h.claudeCalls().length, calls0, 'nothing was started');
+  assert.equal((await h.settledCalls()).length, calls0, 'nothing was started');
   assert.deepEqual(h.units.runCalls(), [], 'and no server either');
   assert.equal(h.serverNow(), null);
 
@@ -180,7 +180,7 @@ test('ATTACK 4 + 7 + 10: lost again minutes later — no automatic run, one push
   assert.match(mixed.body.error, /"nope-x" is not a session lost with its tmux server/);
   assert.equal((await d.post('/v1/sessions/restore', { names: [] })).status, 400);
   assert.equal((await d.post('/v1/sessions/restore', { names: 'all' })).status, 400);
-  assert.equal(h.claudeCalls().length, calls0);
+  assert.equal((await h.settledCalls()).length, calls0);
   assert.deepEqual(h.units.runCalls(), [], 'a refused request started nothing');
 
   // POST brings them back — through a server started as a unit, never inside the daemon.
@@ -196,7 +196,7 @@ test('ATTACK 4 + 7 + 10: lost again minutes later — no automatic run, one push
   assert.equal(st2.body.tmux.lost.restoring, true);
   assert.equal(st2.body.tmux.lost.auto, false);
   await wait(800);
-  assert.equal(h.claudeCalls().length, calls0, 'the memory floor holds the run');
+  assert.equal((await h.settledCalls()).length, calls0, 'the memory floor holds the run');
 
   // ATTACK 7: A runs again before the run gets to it — made by hand in the new server.
   h.newSession(A);
@@ -204,7 +204,7 @@ test('ATTACK 4 + 7 + 10: lost again minutes later — no automatic run, one push
   await h.until(() => h.claudeCalls().length >= calls0 + 3, ACT_MS, 'the other three back');
   await h.until(() => NAMES.every((n) => h.registry()[n] && !h.marked(h.registry()[n])), ACT_MS, 'every row unmarked');
   await wait(1500);
-  const again = h.claudeCalls().slice(calls0);
+  const again = (await h.settledCalls()).slice(calls0);
   assert.equal(again.length, 3, JSON.stringify(again));
   assert.ok(!again.some((c) => c.args.includes(ID[A])), 'A was not made twice');
   assert.match(h.startCommand(A), /cat >\/dev\/null/, 'A is the one made by hand');

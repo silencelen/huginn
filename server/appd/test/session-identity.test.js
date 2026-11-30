@@ -60,6 +60,7 @@ const crypto = require('node:crypto');
 const PORT = 9930 + (process.pid % 40);
 const BASE = `http://127.0.0.1:${PORT}`;
 require('./retry-fetch');
+const { stopDaemon } = require('./stop-daemon');
 const PFX = `ident-${process.pid}`;
 // Every tmux session this file makes lives on a PRIVATE `-L` server, shared with
 // the daemon under test via HUGINN_APPD_TMUX_SOCKET, never the default socket the
@@ -171,14 +172,14 @@ before(async () => {
   }
 });
 
-after(() => {
+after(async () => {
   for (const name of madeSessions) {
     try { sh('tmux', ['kill-session', '-t', `=${name}`]); } catch { /* gone */ }
   }
   // Reap the whole private server (safe: -L targets only OUR socket, never the
   // default one), so nothing survives even if a session name was missed.
   try { sh('tmux', ['kill-server']); } catch { /* no server */ }
-  if (daemon) daemon.kill('SIGTERM');
+  await stopDaemon(daemon);
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 

@@ -68,7 +68,7 @@ test('the reboot run marks every row it brings back with the current boot id, th
 
   h.meminfo(12);
   await h.until(() => [R1, R2].every((n) => h.hasSession(n)) && h.claudeCalls().length >= 2, ACT_MS, 'both back once memory is');
-  const calls = h.claudeCalls().map((c) => c.args).sort();
+  const calls = (await h.settledCalls()).map((c) => c.args).sort();
   assert.deepEqual(calls, [`--resume ${ID1}`, `--resume ${ID2}`].sort());
   // A reboot run that brought every session back says nothing.
   await h.until(() => /session restore \(reboot\): 2\/2 back/.test(h.log()), ACT_MS, 'the run\'s end');

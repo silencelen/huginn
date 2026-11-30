@@ -57,7 +57,7 @@ test('two live rows sharing a conversation — only the newest is restored, the 
   await h.until(() => h.pushes().length >= 2, ACT_MS, 'the automatic run\'s end push');
   await wait(1000);
 
-  const calls = h.claudeCalls();
+  const calls = await h.settledCalls();
   const onC = calls.filter((c) => c.args.split(' ').includes(ID_C));
   assert.equal(onC.length, 1, `conversation C resumed ${onC.length} times: ${JSON.stringify(calls)}`);
   assert.ok(h.hasSession(NEW), 'the newest row on C is back');

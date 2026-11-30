@@ -26,6 +26,7 @@ const net = require('node:net');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const projectsLib = require('../lib/projects');
+const { stopDaemon } = require('./stop-daemon');
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const totalsOf = (turns) => ({
@@ -255,8 +256,8 @@ before(async () => {
   }
 });
 
-after(() => {
-  if (daemon) daemon.kill('SIGTERM');
+after(async () => {
+  await stopDaemon(daemon);
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 

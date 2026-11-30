@@ -29,6 +29,7 @@ const PORT = 8788 + (process.pid % 900);          // avoid the live daemon's 878
 const SESSION = `audit-fp-${process.pid}`;
 const BASE = `http://127.0.0.1:${PORT}`;
 require('./retry-fetch');
+const { stopDaemon } = require('./stop-daemon');
 // Private tmux socket shared with the daemon under test (HUGINN_APPD_TMUX_SOCKET),
 // so a session leaked by a SIGKILL never surfaces in the operator's desktop.
 // `-L`, not TMUX_TMPDIR: an inherited $TMUX overrides the latter but never -L.
@@ -115,11 +116,11 @@ before(async () => {
   await new Promise((r) => setTimeout(r, 700));
 });
 
-after(() => {
+after(async () => {
   try { sh('tmux', ['kill-session', '-t', `=${SESSION}`]); } catch { /* already gone */ }
   // Reap the private server outright (-L targets only OUR socket, never default).
   try { sh('tmux', ['kill-server']); } catch { /* no server */ }
-  if (daemon) daemon.kill('SIGTERM');
+  await stopDaemon(daemon);
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 

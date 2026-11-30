@@ -12,13 +12,13 @@ const http = require('node:http');
 const https = require('node:https');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { stopDaemon } = require('./stop-daemon');
 
 const daemons = [];
-after(() => {
-  for (const d of daemons) {
-    try { d.proc.kill('SIGTERM'); } catch { /* gone */ }
-    fs.rmSync(d.tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-  }
+after(async () => {
+  // Every daemon first: a later one can run on an earlier one's folder.
+  for (const d of daemons) await stopDaemon(d.proc);
+  for (const d of daemons) fs.rmSync(d.tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 /** A port the kernel just handed out — never a computed one, which collides with

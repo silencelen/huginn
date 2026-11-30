@@ -36,6 +36,7 @@ const appsLib = require('../lib/apps');
 const PORT = 11500 + (process.pid % 25);
 const BASE = `http://127.0.0.1:${PORT}`;
 require('./retry-fetch');
+const { stopDaemon } = require('./stop-daemon');
 
 // Private tmux socket shared with the daemon under test, so nothing it does at
 // startup surfaces in the operator's desktop. `-L`, not TMUX_TMPDIR: an
@@ -201,8 +202,8 @@ before(async () => {
   }
 });
 
-after(() => {
-  if (daemon) daemon.kill('SIGTERM');
+after(async () => {
+  await stopDaemon(daemon);
   for (const s of [wellKnown, linked, sneaky, huge, prefers]) { if (s) s.close(); }
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });

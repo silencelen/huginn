@@ -92,7 +92,7 @@ test('reopening a project whose lead\'s conversation runs elsewhere: 409, naming
   assert.equal(r.status, 409, JSON.stringify(r.body));
   assert.match(r.body.error, new RegExp(`lead's conversation runs in the session ${HAND} already`));
   await wait(1000);
-  assert.ok(!h.claudeCalls().some((c) => c.args.split(' ').includes(ID_LEAD)), 'no second Claude on the lead\'s conversation');
+  assert.ok(!(await h.settledCalls()).some((c) => c.args.split(' ').includes(ID_LEAD)), 'no second Claude on the lead\'s conversation');
   assert.deepEqual(readRecord(rec.id), rec, 'a refusal leaves the record exactly as it was');
   assert.ok(!h.hasSession(`${SLUG}-lead`) && !h.hasSession(`${SLUG}-api`), 'nothing of it was started');
 });
@@ -106,8 +106,8 @@ test('a MEMBER whose conversation runs elsewhere is not brought back and is name
   assert.deepEqual(r.body.failed, []);
   // Past the confirm window (1.5 s here) and a few reconcile passes.
   await wait(5000);
-  assert.ok(!h.claudeCalls().some((c) => c.args.split(' ').includes(ID_API2)), 'no second Claude on the member\'s conversation');
-  assert.ok(h.claudeCalls().some((c) => c.args.split(' ').includes(ID_LEAD2)), 'the lead resumed');
+  assert.ok(!(await h.settledCalls()).some((c) => c.args.split(' ').includes(ID_API2)), 'no second Claude on the member\'s conversation');
+  assert.ok((await h.settledCalls()).some((c) => c.args.split(' ').includes(ID_LEAD2)), 'the lead resumed');
   const after = readRecord(rec2.id);
   assert.equal(after.status, 'active', `${after.status} (${after.endedReason})`);
   assert.ok(!(after.members || []).some((m) => m.role === 'api'), 'the member is not on the roster');

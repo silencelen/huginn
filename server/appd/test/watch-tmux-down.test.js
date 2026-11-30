@@ -26,6 +26,7 @@ const os = require('node:os');
 const net = require('node:net');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { stopDaemon } = require('./stop-daemon');
 
 const TMUX_SOCK = `huginn-test-watchdown-${process.pid}`;
 const NAME = `wd-${process.pid}-build`;
@@ -115,9 +116,9 @@ before(async () => {
   }
 });
 
-after(() => {
+after(async () => {
   try { fs.rmSync(breakFile, { force: true }); } catch { /* gone */ }
-  if (daemon) daemon.kill('SIGTERM');
+  await stopDaemon(daemon);
   try { tmux(['kill-server']); } catch { /* no server */ }
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });

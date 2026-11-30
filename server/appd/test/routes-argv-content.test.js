@@ -25,6 +25,7 @@ const os = require('node:os');
 const net = require('node:net');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { stopDaemon } = require('./stop-daemon');
 
 const MARK = crypto.randomBytes(4).toString('hex');
 const PERSONA = `PERSONA-${MARK}: answer like a lighthouse keeper.`;
@@ -195,8 +196,8 @@ before(async () => {
   }, 30_000);
 });
 
-after(() => {
-  if (daemon) daemon.kill('SIGTERM');
+after(async () => {
+  await stopDaemon(daemon);
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 

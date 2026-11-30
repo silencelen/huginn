@@ -79,7 +79,7 @@ test('the reboot push names who is back, who came back without a conversation, w
   assert.ok(text.includes(`${HELD} is held: its conversation still runs in pid ${outside.pid}`), text);
   assert.ok(!new RegExp(`can be brought back: [^;]*${HELD}`).test(text), `the held member is not offered as one to bring back: ${text}`);
 
-  assert.ok(!h.claudeCalls().some((c) => c.args.split(' ').includes(ID[HELD])), 'no second Claude on the held conversation');
+  assert.ok(!(await h.settledCalls()).some((c) => c.args.split(' ').includes(ID[HELD])), 'no second Claude on the held conversation');
   const reg = h.registry();
   for (const n of [HELD, KEPT]) assert.ok(reg[n] && reg[n].lostAt > 0 && reg[n].restorePending === undefined, `${n} kept, lost: ${JSON.stringify(reg[n])}`);
 });
