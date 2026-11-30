@@ -197,7 +197,7 @@ before(async () => {
     HOME: home,
     HUGINN_APPD_PORT: String(PORT),
     HUGINN_APPD_BIND: '127.0.0.1',
-    HUGINN_APPD_CLAUDE_DIR: path.join(tmp, 'claude'),
+    HUGINN_APPD_CLAUDE_DIR: path.join(home, '.claude'),
     HUGINN_USAGE_CCUSAGE: '0',
     HUGINN_APPD_DATA: dataDir,
     HUGINN_APPD_TOKEN_FILE: path.join(tmp, 'token'),
