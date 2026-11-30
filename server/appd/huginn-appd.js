@@ -10991,13 +10991,22 @@ async function correlateUsage() {
     // ⚠⚠ CLAUDE_DIR, never HOME's: a test daemon's ccusage read the owner's whole
     // tree, and one host-wide lock, so eight of them never run at once again
     // (2026-11-29; see lib/hostguard).
-    const inv = hostGuard.ccusageInvocation({ claudeDir: CLAUDE_DIR, since: ymd(weekAgo), until: ymd(now) });
+    // On a systemd host the run gets its own memory-capped scope (HUGINN_CCUSAGE_MEMORY_MAX);
+    // one run took 3-4 GB on giant transcripts. Never a scope without systemd.
+    let scope = null;
+    if (systemdBooted()) {
+      const cap = hostGuard.ccusageMemoryCap(process.env.HUGINN_CCUSAGE_MEMORY_MAX);
+      if (cap.refused) log(`usage: ${cap.refused}`);
+      else if (cap.memoryMax) scope = { memoryMax: cap.memoryMax };
+    }
+    const inv = hostGuard.ccusageInvocation({ claudeDir: CLAUDE_DIR, since: ymd(weekAgo), until: ymd(now), scope });
     const { err, stdout, stderr } = await run(
       inv.cmd, inv.args,
       { timeout: USAGE_CCUSAGE_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, env: inv.env },
     );
-    if (err && err.code === hostGuard.CCUSAGE_BUSY_EXIT) {
-      log('usage: weekly ccusage correlation skipped: another ccusage run on this host holds the lock; the next tick tries again');
+    const verdict = hostGuard.classifyCcusageFailure(err, inv.memoryMax);
+    if (verdict.message) {
+      log(verdict.message);
       return;
     }
     if (err) throw new Error((stderr || err.message || 'ccusage failed').trim().slice(0, 200));
