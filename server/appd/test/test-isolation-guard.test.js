@@ -5,6 +5,9 @@
 // where it builds the daemon's env. Without them the daemon reads the real
 // ~/.claude (see appd-env.js for the 2026-11-29 outage this prevents).
 
+// This file starts no daemon; its sample sources only LOOK like spawns to the
+// no-owner-contact guard, which is satisfied the honest way.
+require('./no-owner-contact');
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
