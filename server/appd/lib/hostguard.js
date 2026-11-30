@@ -23,6 +23,7 @@
 //     host's RAM so the OOM kill lands on one session's process instead of on
 //     huginn-appd, sshd or the box.
 
+const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -167,6 +168,24 @@ function tmuxUnitProperties({ memoryMax = process.env.HUGINN_TMUX_MEMORY_MAX, to
   return props;
 }
 
+/**
+ * Whether the weekly ccusage correlation runs. ON by default only for the
+ * installed daemon (its data folder is the built-in default); a daemon started
+ * anywhere else (a test, a trial copy) is off unless HUGINN_USAGE_CCUSAGE=1.
+ * "0" is off anywhere. Paths are compared resolved (symlinks, trailing slashes).
+ */
+function ccusageEnabled({ setting = process.env.HUGINN_USAGE_CCUSAGE, dataDir, defaultDataDir } = {}) {
+  const s = setting == null ? '' : String(setting).trim();
+  if (s === '0') return false;
+  if (s === '1') return true;
+  const real = (p) => {
+    const abs = path.resolve(String(p));
+    try { return fs.realpathSync(abs); } catch { return abs; }
+  };
+  return real(dataDir) === real(defaultDataDir);
+}
+
 module.exports = {
+  ccusageEnabled,
   CCUSAGE_BUSY_EXIT, ccusageLockFile, ccusageInvocation, ccusageMemoryCap, classifyCcusageFailure, tmuxMemoryMax, tmuxUnitProperties,
 };

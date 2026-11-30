@@ -174,3 +174,33 @@ test('classifier: an out-of-memory kill, a busy lock and a plain failure are tol
   assert.strictEqual(nocap.kind, 'killed');
   assert.ok(!/more than/.test(nocap.message));
 });
+
+// ---- ccusageEnabled: the weekly correlation is ON by default only for the installed daemon.
+
+test('ccusageEnabled: the installed DATA_DIR is on, any other is off', () => {
+  const D = '/var/lib/huginn-appd';
+  assert.strictEqual(G.ccusageEnabled({ setting: null, dataDir: D, defaultDataDir: D }), true);
+  assert.strictEqual(G.ccusageEnabled({ setting: '', dataDir: D, defaultDataDir: D }), true);
+  assert.strictEqual(G.ccusageEnabled({ setting: null, dataDir: '/tmp/scratch/data', defaultDataDir: D }), false);
+  assert.strictEqual(G.ccusageEnabled({ setting: null, dataDir: '/var/lib/huginn-appd2', defaultDataDir: D }), false);
+});
+
+test('ccusageEnabled: 1 turns it on anywhere, 0 off anywhere', () => {
+  const D = '/var/lib/huginn-appd';
+  assert.strictEqual(G.ccusageEnabled({ setting: '1', dataDir: '/tmp/x', defaultDataDir: D }), true);
+  assert.strictEqual(G.ccusageEnabled({ setting: '0', dataDir: D, defaultDataDir: D }), false);
+});
+
+test('ccusageEnabled: a trailing slash or a symlink to the default is judged by the resolved path', () => {
+  const D = '/var/lib/huginn-appd';
+  assert.strictEqual(G.ccusageEnabled({ setting: null, dataDir: D + '/', defaultDataDir: D }), true);
+  assert.strictEqual(G.ccusageEnabled({ setting: null, dataDir: '/var/lib/../lib/huginn-appd//', defaultDataDir: D }), true);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-ccu-'));
+  try {
+    const real = path.join(tmp, 'real'); fs.mkdirSync(real);
+    const link = path.join(tmp, 'link'); fs.symlinkSync(real, link);
+    assert.strictEqual(G.ccusageEnabled({ setting: null, dataDir: link, defaultDataDir: real }), true);
+    assert.strictEqual(G.ccusageEnabled({ setting: null, dataDir: link + '/', defaultDataDir: real }), true);
+    assert.strictEqual(G.ccusageEnabled({ setting: null, dataDir: path.join(tmp, 'other'), defaultDataDir: real }), false);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
