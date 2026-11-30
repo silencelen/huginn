@@ -22,8 +22,10 @@ version number collided. Entries below are reconstructed from the shipping commi
   paths on the server's keep list. Archived sessions are listed too and are removed through appd's
   own archive code. Deleting and compressing work through open folder handles, so a folder swapped
   for a symbolic link while the cleanup runs is refused, never followed; scratch folders are cleaned
-  only when they belong to the account, and a worktree is removed through the same safe delete and
-  then pruned. Nothing reached through a link is deleted. The tools the cleanup runs for a folder
+  only when they belong to the account, and only a proven linked worktree of the repository that
+  lists it is removed, through the same safe delete, then pruned; a nested repository inside it
+  keeps its history. Inside anything it deletes, files that belong to another account are left
+  alone. Nothing reached through a link is deleted. The tools the cleanup runs for a folder
   another account owns (git, go, npm, pip) run as that account, with its own group, and not at all
   when it has no account here; what runs as root gets root's own home and no inherited environment,
   so nobody's config files run as root. A compressed transcript that would restore larger than 8 GB

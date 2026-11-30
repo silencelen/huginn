@@ -524,8 +524,14 @@ function gitDirty(p, c) {
   return null;
 }
 
-function treeDirtyReason(top, c) {
-  const r = git(c, top, 'status', '--porcelain');
+function treeDirtyReason(top, c, st = null) {
+  // Flags, not the repo's own config: status.showUntrackedFiles=no or a
+  // submodule ignore setting must not make a tree look clean.
+  const args = ['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none'];
+  // With [st] (what a descriptor walk holds), git runs as THAT folder's owner,
+  // whatever the path leads to now: a repo swapped in by someone else is then
+  // refused as of dubious ownership, never judged by its planter.
+  const r = st ? gitAs(c, st, top, ...args) : git(c, top, ...args);
   if (r.error || r.status !== 0) return `it is inside a git working tree whose state could not be checked (${top})`;
   if (String(r.stdout).trim()) return `it is inside a git working tree with uncommitted changes (${top})`;
   return null;
@@ -672,21 +678,36 @@ function sameFile(a, b) {
  * again here (that would follow a last component swapped for a link since the
  * check). A symlink anywhere above it makes the delete refuse; [expect], the
  * caller's lstat of it, must still be what is there, or nothing goes.
+ *
+ * opts.keepGitDirs: a git directory below is left whole.
+ * Whatever the opts: an entry owned by another account than [real]'s owner is
+ * left whole. Root then never deletes more than the item's own owner could:
+ * another account's files placed inside it (a shared 0777 subfolder, say) are
+ * not the item.
  */
 function removeTree(real, c, expect = null, opts = {}) {
   const acc = { bytes: 0, count: 0, kept: 0 };
   const fd = openDirNoFollow(c, P.dirname(real));
   if (fd === null) { if (lstatOr(c, real)) acc.kept++; return acc; }
-  try { removeAt(fd, P.basename(real), real, c, acc, null, expect, opts); } finally { try { c.fs.closeSync(fd); } catch { /* closed */ } }
+  try {
+    removeAt(fd, P.basename(real), real, c, acc, null, expect, { ...opts, ownerUid: null });
+  } finally { try { c.fs.closeSync(fd); } catch { /* closed */ } }
   return acc;
 }
 
-/** opts.keepGitDirs: a `.git` FOLDER below is left whole (a nested repository's history is never the item). */
+/** A folder that holds a git repository's data, whatever its name (HEAD, objects/, refs/). */
+function looksLikeGitDir(c, at) {
+  const h = lstatOr(c, `${at}/HEAD`); const o = lstatOr(c, `${at}/objects`); const r = lstatOr(c, `${at}/refs`);
+  return !!(h && h.isFile() && o && o.isDirectory() && r && r.isDirectory());
+}
+
 function removeAt(pfd, name, logical, c, acc, dev, expect = null, opts = {}) {
   const at = `${FD_DIR}/${pfd}/${name}`;
   const st = lstatOr(c, at);
   if (!st) return;
   if (expect && !sameFile(st, expect)) { acc.kept++; return; }
+  if (opts.ownerUid === null) opts = { ...opts, ownerUid: st.uid };   // the item's owner
+  else if (st.uid !== opts.ownerUid) { acc.kept++; return; }           // another account's: not the item
   if (!st.isDirectory()) {
     try {
       c.fs.unlinkSync(at);
@@ -695,11 +716,12 @@ function removeAt(pfd, name, logical, c, acc, dev, expect = null, opts = {}) {
     return;
   }
   if (dev !== null && st.dev !== dev) { acc.kept++; return; }
-  if (opts.keepGitDirs && dev !== null && name === '.git') { acc.kept++; return; }
+  if (opts.keepGitDirs && dev !== null && (name === '.git' || looksLikeGitDir(c, at))) { acc.kept++; return; }
   if (lstatOr(c, P.join(logical, '.git'))) {
-    // git looks by path; the walk goes by descriptor. Only when the path still
-    // leads to the folder being walked does git's answer describe it.
-    if (treeDirtyReason(logical, c) || !sameFile(lstatOr(c, logical), st)) { acc.kept++; return; }
+    // git looks by path; the walk goes by descriptor. git runs as the owner of
+    // the folder being walked, and only when the path leads to that folder
+    // before and after does its answer describe it.
+    if (!sameFile(lstatOr(c, logical), st) || treeDirtyReason(logical, c, st) || !sameFile(lstatOr(c, logical), st)) { acc.kept++; return; }
   }
   let dfd;
   try { dfd = c.fs.openSync(at, dirFlags(c)); } catch { acc.kept++; return; }
@@ -1418,6 +1440,14 @@ function parseWorktrees(text) {
   return out;
 }
 
+/** Why [repo], the repository a worktree item names, is not one the scan could have found, or null. */
+function listingRepoProblem(c, repo) {
+  const st = lstatOr(c, repo); const g = lstatOr(c, P.join(repo, '.git'));
+  if (!st || !st.isDirectory() || safeReal(c.fs, repo) !== repo || !under(repo, c.home) || repo === c.home) return 'its repository is not a folder in the home';
+  if (!g || !g.isDirectory()) return 'its repository has no .git folder';
+  return null;
+}
+
 /**
  * Why [real] is NOT a linked worktree of [repo] that may be removed, or null.
  * `git worktree list` is the listing repo owner's word (it runs as them), so its
@@ -1427,6 +1457,8 @@ function parseWorktrees(text) {
  * submodules (whose history lives only in it).
  */
 function linkedWorktreeProblem(c, real, repo) {
+  const rp = listingRepoProblem(c, repo);
+  if (rp) return rp;
   const gst = lstatOr(c, P.join(real, '.git'));
   if (!gst || !gst.isFile()) return 'it is not a linked worktree (its .git is not a file)';
   let wst = null; let rst = null;
@@ -1456,6 +1488,8 @@ function scanWorktrees(c, t, items, worktreePaths) {
       if (wt.bare || wt.locked || wt.prunable || !wt.path.startsWith('/')) continue;
       const real = safeReal(c.fs, wt.path);
       if (!real) continue;
+      // Proven first: a forged entry must not hide a folder from the big-file scan either.
+      if (linkedWorktreeProblem(c, real, repo)) continue;
       worktreePaths.push(real);
       if (overBudget(c)) return;
       const branch = typeof wt.branch === 'string' ? wt.branch.replace(/^refs\/heads\//, '') : null;
@@ -1471,7 +1505,6 @@ function scanWorktrees(c, t, items, worktreePaths) {
       // git status last, only for what the ref checks kept: it reads the whole
       // tree, the slow part on a big checkout. Its answer is cached, so the
       // protection check before listing does not ask again.
-      if (linkedWorktreeProblem(c, real, repo)) continue;
       if (!c.gitCache.has(real)) c.gitCache.set(real, treeDirtyReason(real, c));
       if (c.gitCache.get(real)) continue;
       const sz = sizeTree(real, c);
