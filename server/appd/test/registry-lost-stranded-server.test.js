@@ -29,6 +29,8 @@
 // tmux 3.6b prints. No daemon; the one real tmux is a private socket.
 
 const { test, after } = require('node:test');
+// Its private tmux server (the real-title case) is swept by the shared cleanup.
+require('./tmux-cleanup');
 const assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -85,6 +87,8 @@ function world(proc) {
   let reg = {};
   w.reg = () => reg;
   w.box = lift(['reconcileSessionRegistryPass', 'probeSessionEnded', 'sawTmuxServer', 'tmuxServerRuns'], {
+    // lost-restore's loss watch rides the same pass; these tests judge rows only.
+    watchServerLoss: async () => {},
     run: (...a) => w.run(...a), sessreg, tmuxSockLib, fs, path,
     projectsLib: projects, listProjects: () => [],
     CGROUP_PROC: proc.dir, TMUX_SOCKET: '',

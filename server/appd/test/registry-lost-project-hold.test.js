@@ -67,6 +67,8 @@ function world({ listProjects } = {}) {
   w.seed = (rows) => { reg = JSON.parse(JSON.stringify(rows)); };
   const copy = () => JSON.parse(JSON.stringify(w.project));
   w.box = lift(['reconcileSessionRegistryPass', 'probeSessionEnded', 'sawTmuxServer', 'tmuxServerRuns', 'reconcileProjectsPass'], {
+    // lost-restore's loss watch rides the same pass; these tests judge rows only.
+    watchServerLoss: async () => {},
     run: (...a) => w.run(...a),
     sessreg, tmuxSockLib, fs, path,
     projectsLib: projects,

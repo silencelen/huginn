@@ -76,6 +76,8 @@ function world(initial) {
   w.reg = () => reg;
   w.box = lift(['ensureTmuxServer', 'tmuxServerReady', 'sawTmuxServer', 'noTmuxServer', 'tmuxServerRuns',
     'registryAdd', 'reconcileSessionRegistryPass', 'probeSessionEnded'], {
+    // lost-restore's loss watch rides the same pass; these tests judge rows only.
+    watchServerLoss: async () => {},
     run: (...a) => w.run(...a),
     sessreg, tmuxSockLib, projectsLib, fs, path,
     CGROUP_PROC: NO_PROC,

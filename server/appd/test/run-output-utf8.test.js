@@ -75,8 +75,15 @@ function runWith(env) {
       ranOnLabel: () => null,
       WORKDIR: tmp,
       // The stand-in runs where `claude` would, with the argv startRun built.
-      spawn: (cmd, args, opts) => childProcess.spawn(process.execPath, [script, ...args],
-        { ...opts, env: { ...process.env, ...env } }),
+      // Since 3.24.0 a run is a lib/children.js job: startRun asks `kids` for its
+      // process (its own group, stopped with the daemon). The stand-in hands back
+      // the same child the bare spawn did, so the decoding is what is tested.
+      kids: {
+        spawn: (cmd, args, opts) => childProcess.spawn(process.execPath, [script, ...args],
+          { ...opts, env: { ...process.env, ...env } }),
+        stop: async () => {},
+        closing: false,
+      },
       settleRun: (run_, { failureText }) => resolve({ messages, failureText }),
       process: { env: {} },
     }, { constants: ['MAX_CONCURRENT_RUNS', 'RUN_HARD_CAP_MS', 'EXTRA_TOOLS', 'TOOLS', 'DISALLOWED', 'isLocalFamily'] });
