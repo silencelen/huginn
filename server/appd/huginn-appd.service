@@ -23,9 +23,12 @@ Environment=NODE_ENV=production
 # Restarting the daemon must never end your sessions. When the daemon starts the
 # first tmux session, the tmux server daemonises into this unit's cgroup; the
 # default KillMode=control-group would then kill tmux and every Claude Code
-# session in it on each restart or update. `process` stops only the daemon. An
-# in-flight headless chat survives a restart as an orphan, which the daemon
-# records as interrupted on its next start.
+# session in it on each restart or update. `process` stops only the daemon, so
+# the daemon ends what it started itself - an in-flight headless chat, the weekly
+# ccusage, a storage cleanup, each in a process group of its own - on its way
+# out, and a daemon that was killed outright has them stopped by its next start
+# (children.json in its data directory). A stopped chat is recorded as
+# interrupted.
 KillMode=process
 # Child processes (tmux, Claude Code, PowerShell) log to syslog under this unit.
 # Tagging the daemon's own output lets `journalctl -u huginn-appd -t huginn-appd`

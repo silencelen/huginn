@@ -67,6 +67,7 @@ const crypto = require('node:crypto');
 //   routes-session-cwd  11900 + pid%50   -> 11900-11949
 //   routes-session-request 11950 + pid%50 -> 11950-11999
 //   routes-usage        11850 + pid%50   -> 11850-11899
+//   children-daemon     13450 + pid%50   -> 13450-13499
 //
 // Also spoken for, outside this directory: scripts/test-llm-shim.js holds
 // 18790-18799, and scripts/test-client.sh's stub daemons hold 18787 (headroom)

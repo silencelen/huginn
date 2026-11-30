@@ -25,7 +25,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { execFile, spawn } = require('node:child_process');
+const { execFile } = require('node:child_process');
 const {
   screenHash, previewLines, detectPrompt, promptFingerprint, multiToggleDigits,
   parseSpinner, parseStatusExtras, spinnerIsCompacting,
@@ -38,6 +38,7 @@ const tlsLib = require('./lib/tls');
 const pairLib = require('./lib/paircodes');
 const usageLedgerLib = require('./lib/usageledger');
 const hostGuard = require('./lib/hostguard');
+const childrenLib = require('./lib/children');
 const { normalizePlan } = require('./lib/plan');
 // The brand state table (server/lib/state-table.json, generated into lib/): every
 // Telegram message leads with one of its glyphs, never an emoji (BRAND.md s. 8).
@@ -373,6 +374,19 @@ const DISALLOWED = {
 // ---------------------------------------------------------------- utilities
 
 function log(...args) { console.log(new Date().toISOString(), ...args); }
+
+// The jobs this daemon starts that can run a minute or more — the weekly ccusage,
+// the cleanup CLI, chat and Round runs, polish and keep-awake (#43). Each leads a
+// process group of its own (lib/children.js), ended WHOLE on its timeout, on a
+// stop, and with the daemon: the SIGTERM/SIGINT handler at the bottom of this
+// file, this exit handler as the last resort, and — for a daemon that was
+// SIGKILLed, which runs neither — the next start, from children.json. Short
+// tmux/git calls stay on run().
+const CHILDREN_FILE = path.join(DATA_DIR, 'children.json');
+const kids = childrenLib.create({ file: CHILDREN_FILE, log });
+process.on('exit', () => {
+  try { kids.killAllSync(); } catch { /* exiting anyway */ }
+});
 
 // The scratchpad frames, same argument as the attachment markers below: a chat
 // list entry titled with the first line of an attached page is about the page,
@@ -829,6 +843,17 @@ function runStdin(cmd, args, input, opts = {}) {
       child.stdin.end(input);
     }
   });
+}
+
+/**
+ * run(), or runStdin() with opts.input, for a job that can run a minute or more:
+ * the same {err, stdout, stderr}, but the child leads a process group of its own
+ * (lib/children.js), so its timeout and this daemon's shutdown end everything it
+ * started, not only its first process (#43). [what] names it in the journal and
+ * in children.json. Never for tmux: those calls stay on run().
+ */
+function runJob(what, cmd, args, opts = {}) {
+  return kids.exec(cmd, args, { maxBuffer: 4 * 1024 * 1024, ...opts, what });
 }
 
 // Only the aliases and levels the CLI documents; anything else is dropped rather
@@ -1680,6 +1705,13 @@ const CLEANUP_BIN = process.env.HUGINN_APPD_CLEANUP_BIN
   || '/usr/local/bin/huginn-cleanup';
 /** A background scan's budget: measured, a real host's read-only scan needs minutes. */
 const CLEANUP_SCAN_BUDGET_S = 1200;
+/**
+ * TEST-ONLY knob, clamped like the others: a cap on every CLI timeout below (ms),
+ * so a suite can drive the timeout path in seconds. Unset, each job keeps its own.
+ */
+const CLEANUP_TIMEOUT_CAP_MS = Number(process.env.HUGINN_APPD_CLEANUP_TIMEOUT_MS) > 0
+  ? Math.max(1_000, Math.min(2 * 3_600_000, Number(process.env.HUGINN_APPD_CLEANUP_TIMEOUT_MS)))
+  : 0;
 /** The running job, or null: {kind: 'scan'|'delete'|'transcripts', startedAt}. */
 let cleanupJob = null;
 /** The last background scan's failure, in one sentence, or null. */
@@ -1759,14 +1791,21 @@ async function cleanupLiveFacts() {
  * in its environment (never the unit's: HUGINN_CLEANUP_NO_UNIT). → {code, out,
  * json, err}. Output is never logged: it holds paths, which is fine, but the
  * caller decides what is said.
+ *
+ * ⚠ THE WHOLE GROUP, NOT THE NODE CHILD (#43). The CLI runs du, find and git as
+ * children of its own; the timeout used to SIGKILL only node and leave those
+ * running, reparented to PID 1. It is a lib/children.js job: the timeout, and
+ * this daemon's shutdown, end the CLI and every tool it started.
  */
 function cleanupCli(args, { live = null, timeoutMs = 10 * 60_000 } = {}) {
   let liveFile = '';
   if (live) {
     try { writeCleanupJson('live.json', live); liveFile = path.join(CLEANUP_DIR, 'live.json'); } catch (e) { log(`cleanup: could not write the live list: ${e.message}`); }
   }
+  const ms = CLEANUP_TIMEOUT_CAP_MS ? Math.min(timeoutMs, CLEANUP_TIMEOUT_CAP_MS) : timeoutMs;
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [CLEANUP_BIN, ...args, '--json'], {
+    const child = kids.spawn(process.execPath, [CLEANUP_BIN, ...args, '--json'], {
+      what: `cleanup ${args[0] || ''}`.trim(),
       env: {
         ...process.env,
         HUGINN_CLEANUP_NO_UNIT: '1',
@@ -1781,13 +1820,18 @@ function cleanupCli(args, { live = null, timeoutMs = 10 * 60_000 } = {}) {
     let out = ''; let err = '';
     child.stdout.on('data', (b) => { if (out.length < 64 * 1024 * 1024) out += b; });
     child.stderr.on('data', (b) => { if (err.length < 64 * 1024) err += b; });
-    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { } }, timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      kids.stop(child, `timed out after ${Math.round(ms / 1000)} s`).catch(() => { });
+    }, ms);
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out: '', json: null, err: e.message }); });
     child.on('close', (code) => {
       clearTimeout(timer);
       let json = null;
       try { json = JSON.parse(out); } catch { }
-      resolve({ code, out, json, err: String(err).trim().split('\n')[0] || '' });
+      const why = String(err).trim().split('\n')[0] || (timedOut ? `it ran past its ${Math.round(ms / 1000)} s limit` : '');
+      resolve({ code, out, json, err: why });
     });
   });
 }
@@ -1816,7 +1860,8 @@ function startCleanupScan() {
     } finally {
       cleanupJob = null;
     }
-    cleanupNoticeTick().catch((e) => log(`cleanup: notice failed: ${e.message}`));
+    // A scan the daemon's own shutdown stopped is no news for anybody.
+    if (!kids.closing) cleanupNoticeTick().catch((e) => log(`cleanup: notice failed: ${e.message}`));
   })();
   return { startedAt };
 }
@@ -7670,7 +7715,17 @@ function startRun(meta, userText) {
   // reconcileInterruptedRuns.
   updateMeta(chatId, (m) => { m.runStartedAt = now; });
 
-  const proc = spawn('claude', args, {
+  // A lib/children.js job (#43): the hard cap, a cancel and this daemon's
+  // shutdown end the run's whole process group — Claude Code and the tools it
+  // has running — where they used to signal claude alone. After a restart
+  // nothing reads this run's output any more (reconcileInterruptedRuns records it
+  // as interrupted, and the next message --resumes the same conversation), so a
+  // run that outlived its daemon was only ever a second writer to that
+  // transcript. reapOnExit off: what a run that ENDED leaves behind is Claude
+  // Code's business, and a chat may have been asked to start it.
+  const proc = kids.spawn('claude', args, {
+    what: `chat ${chatId}`,
+    reapOnExit: false,
     cwd: WORKDIR,
     env: { ...process.env, TERM: 'dumb' },
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -7704,7 +7759,7 @@ function startRun(meta, userText) {
   proc.stdin.on('error', () => { /* EPIPE when the child never started */ });
   proc.stdin.end(userText);
 
-  const killer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch { } }, RUN_HARD_CAP_MS);
+  const killer = setTimeout(() => { kids.stop(proc, 'passed the run hard cap').catch(() => { }); }, RUN_HARD_CAP_MS);
 
   run_.emit('started', { chatId, ts: now });
 
@@ -7743,6 +7798,16 @@ function startRun(meta, userText) {
 
   proc.on('close', (code) => {
     clearTimeout(killer);
+    // ⚠ NOT WHILE THE DAEMON IS STOPPING. Its shutdown has just ended this run's
+    // group, and settling it here would drain the chat's queue into a NEW run —
+    // started by a daemon on its way out, then killed by its exit handler — and
+    // announce "stopped before it answered" for a run nobody stopped. Left as a
+    // daemon that died outright leaves it: runStartedAt on disk, recorded as
+    // interrupted by the next start, the queue delivered then.
+    if (kids.closing) {
+      log(`chat ${chatId}: run stopped with the daemon; the next start records it as interrupted`);
+      return;
+    }
     // Same reasoning: a 'close' handler that throws is unhandled. settleRun now
     // releases the run slot in a finally, so the worst case here is a chat whose
     // ending was not written — not a daemon that stops existing.
@@ -8392,8 +8457,9 @@ function cancelRun(run_) {
     // batch and posts its own terminal frame, so the ending still comes from it.
     return;
   }
-  try { run_.proc.kill('SIGTERM'); } catch { }
-  setTimeout(() => { try { run_.proc.kill('SIGKILL'); } catch { } }, 5000).unref();
+  // The run's whole process group: SIGTERM, then SIGKILL after five seconds if
+  // anything in it is left (lib/children.js).
+  kids.stop(run_.proc, 'cancelled').catch(() => { });
 }
 
 // ------------------------------------------------------------------- rounds
@@ -9182,11 +9248,14 @@ function startQueuedRun(meta, text) {
  * Records runs that a restart killed, which otherwise reported themselves as
  * successful answers.
  *
- * SIGTERM exits immediately and systemd kills the `claude` child along with the
- * cgroup, so the 'close' handler never runs: no error record, no finishedRuns
- * bump, and meta.lastSnippet still holds the humanized USER text written at
- * startRun. The alert watcher then sees running -> not-running on the next tick
- * and announces a finished chat QUOTING THE OWNER'S OWN QUESTION as the answer.
+ * On SIGTERM the daemon ends the run's process group on its way out and its
+ * 'close' handler deliberately settles nothing (lib/children.js; the unit's
+ * KillMode=process means systemd stops the daemon alone); a SIGKILLed daemon
+ * runs no handler at all, and the next start ends the orphaned run from
+ * children.json. Either way: no error record, no finishedRuns bump, and
+ * meta.lastSnippet still holds the humanized USER text written at startRun.
+ * The alert watcher then sees running -> not-running on the next tick and
+ * announces a finished chat QUOTING THE OWNER'S OWN QUESTION as the answer.
  * Deploys here are frequent, so this fired in ordinary use.
  *
  * The prompt is deliberately NOT re-run. Re-spawning would be a guess about what
@@ -10915,14 +10984,57 @@ const USAGE_LEDGER_FILE = path.join(USAGE_DIR, 'ledger.json');
 const USAGE_SWEEP_TTL_MS = 60_000;
 /** The first sweep after a start fills in the week; later sweeps read only what changed. */
 const USAGE_BACKFILL_MS = 7 * 86_400_000;
-const USAGE_CORRELATION_TICK_MS = 10 * 60 * 1000;
-const USAGE_CCUSAGE_TIMEOUT_MS = 20 * 60 * 1000;
 const USAGE_CCUSAGE_ENABLED = process.env.HUGINN_USAGE_CCUSAGE !== '0';
+// The weekly job's clock and limits. All four overrides are TEST-ONLY knobs,
+// clamped like the others: the tick; ccusage's timeout, so a suite can drive the
+// timeout path in seconds; an OFFSET on the clock the job decides by and dates
+// its files with, so a suite can put it on a Sunday morning on any day of the
+// week; and the lock, so a suite's stub ccusage runs under a lock of its own and
+// a test never holds — or waits on — the host's (lib/hostguard).
+const USAGE_CORRELATION_TICK_MS = Math.max(200, Math.min(10 * 60 * 1000,
+  Number(process.env.HUGINN_APPD_USAGE_TICK_MS) || 10 * 60 * 1000));
+const USAGE_CCUSAGE_TIMEOUT_MS = Math.max(1_000, Math.min(20 * 60 * 1000,
+  Number(process.env.HUGINN_APPD_USAGE_CCUSAGE_TIMEOUT_MS) || 20 * 60 * 1000));
+const USAGE_CLOCK_OFFSET_MS = Math.max(-14 * 86_400_000, Math.min(14 * 86_400_000,
+  Number(process.env.HUGINN_APPD_USAGE_CLOCK_OFFSET_MS) || 0));
+const CCUSAGE_LOCK_FILE = process.env.HUGINN_APPD_CCUSAGE_LOCK_FILE || hostGuard.ccusageLockFile();
+/** The weekly runs that wrote nothing, beside the ledger: a restart must not hand out fresh tries (#43). */
+const USAGE_ATTEMPTS_FILE = path.join(USAGE_DIR, 'correlation-attempts.json');
 
 const usageState = {
   ledger: null, sweptAt: 0, running: false, error: null, sweep: null, backfilled: false,
-  correlation: null, correlating: false,
+  correlation: null, correlating: false, attempts: null,
 };
+
+/** The clock the weekly correlation decides by: the wall clock, unless a test moved it. */
+function usageNow() {
+  return Date.now() + USAGE_CLOCK_OFFSET_MS;
+}
+
+/** The recorded tries ({at, outcome}), read once; [] when there is no file or it will not parse. */
+function correlationAttempts() {
+  if (usageState.attempts === null) {
+    try {
+      const o = JSON.parse(fs.readFileSync(USAGE_ATTEMPTS_FILE, 'utf8'));
+      usageState.attempts = Array.isArray(o && o.attempts) ? o.attempts : [];
+    } catch {
+      usageState.attempts = [];
+    }
+  }
+  return usageState.attempts;
+}
+
+/** Keeps [list] as the tries, on disk too. A write that fails is logged; this daemon still holds the list. */
+function noteCorrelationAttempts(list) {
+  usageState.attempts = list;
+  try {
+    fs.mkdirSync(USAGE_DIR, { recursive: true });
+    fs.writeFileSync(`${USAGE_ATTEMPTS_FILE}.tmp`, JSON.stringify({ v: 1, attempts: list }), { mode: 0o600 });
+    fs.renameSync(`${USAGE_ATTEMPTS_FILE}.tmp`, USAGE_ATTEMPTS_FILE);
+  } catch (e) {
+    log(`usage: could not record the weekly correlation's tries: ${e.message}`);
+  }
+}
 
 function ymd(d) {
   return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
@@ -10976,52 +11088,82 @@ function loadUsageCorrelation() {
  * The weekly correlation: ccusage at the lowest CPU and I/O priority, with a long
  * timeout, over the same seven days the ledger serves — written as
  * usage/ccusage-<date>.json = {at, days, ledger, driftPercent}. Sundays from
- * 05:00 host time, once; HUGINN_USAGE_CCUSAGE=0 turns it off.
+ * 05:00 host time; a run that writes nothing gets one more try two hours later
+ * (usageledger correlationDue); HUGINN_USAGE_CCUSAGE=0 turns it off.
  */
 async function correlateUsage() {
-  if (usageState.correlating) return;
+  if (usageState.correlating || kids.closing) return;
   usageState.correlating = true;
+  let startedAt = 0;
+  let settled = false;
+  const settle = (outcome) => {
+    if (!startedAt || settled) return;
+    settled = true;
+    noteCorrelationAttempts(usageLedgerLib.settleCorrelationAttempt(correlationAttempts(), startedAt, outcome));
+  };
   try {
-    const now = new Date();
+    const nowMs = usageNow();
+    const now = new Date(nowMs);
     const today = usageLedgerLib.localDay(now);
     const dates = usageLedgerLib.dayWindow(today, 7);
-    const weekAgo = new Date(now.getTime() - 6 * 86_400_000);
+    const weekAgo = new Date(nowMs - 6 * 86_400_000);
     // The ledger first, so both sides describe the same moment.
     await sweepUsage('correlation');
     // ⚠⚠ CLAUDE_DIR, never HOME's: a test daemon's ccusage read the owner's whole
     // tree, and one host-wide lock, so eight of them never run at once again
     // (2026-11-29; see lib/hostguard).
-    const inv = hostGuard.ccusageInvocation({ claudeDir: CLAUDE_DIR, since: ymd(weekAgo), until: ymd(now) });
-    const { err, stdout, stderr } = await run(
-      inv.cmd, inv.args,
-      { timeout: USAGE_CCUSAGE_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, env: inv.env },
-    );
+    const inv = hostGuard.ccusageInvocation({ claudeDir: CLAUDE_DIR, since: ymd(weekAgo), until: ymd(now), lockFile: CCUSAGE_LOCK_FILE });
+    // The sweep above takes a while: a daemon told to stop meanwhile starts nothing.
+    if (kids.closing) return;
+    // ⚠ THE TRY IS ON DISK BEFORE ccusage STARTS (#43): a daemon killed mid-run
+    // (the OOM kill is exactly that case) has still spent it.
+    startedAt = usageNow();
+    noteCorrelationAttempts(usageLedgerLib.beginCorrelationAttempt(correlationAttempts(), startedAt));
+    // A lib/children.js job: the timeout ends flock, nice, ionice, ccusage and
+    // the native binary together — it used to signal flock alone, and the rest
+    // ran on, reparented to PID 1, holding the lock and gigabytes of memory.
+    const { err, stdout, stderr } = await kids.exec(inv.cmd, inv.args, {
+      what: 'ccusage', timeout: USAGE_CCUSAGE_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, env: inv.env,
+    });
     if (err && err.code === hostGuard.CCUSAGE_BUSY_EXIT) {
+      settle('busy');
       log('usage: weekly ccusage correlation skipped: another ccusage run on this host holds the lock; the next tick tries again');
       return;
     }
-    if (err) throw new Error((stderr || err.message || 'ccusage failed').trim().slice(0, 200));
+    if (err) {
+      const timedOut = err.killed && err.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+      settle(timedOut ? 'timeout' : kids.closing ? 'killed' : 'failed');
+      throw new Error(timedOut
+        ? `ccusage ran past its ${Math.round(USAGE_CCUSAGE_TIMEOUT_MS / 1000)} s limit`
+        : (stderr || err.message || 'ccusage failed').trim().slice(0, 200));
+    }
     const parsed = JSON.parse(stdout);
-    const rec = usageLedgerLib.correlate(usageLedger(), parsed, dates, Date.now());
+    const rec = usageLedgerLib.correlate(usageLedger(), parsed, dates, usageNow());
     fs.mkdirSync(USAGE_DIR, { recursive: true });
     const file = path.join(USAGE_DIR, `ccusage-${today}.json`);
     fs.writeFileSync(`${file}.tmp`, JSON.stringify(rec, null, 1), { mode: 0o600 });
     fs.renameSync(`${file}.tmp`, file);
     usageState.correlation = rec;
+    settle('ok');
     const drift = Object.entries(rec.driftPercent).filter(([, v]) => v != null).map(([d, v]) => `${d}:${v}%`).join(' ');
     log(`usage: weekly ccusage correlation written (${drift || 'no overlap'})`);
   } catch (e) {
-    log(`usage: weekly ccusage correlation failed: ${String((e && e.message) || e).slice(0, 200)}`);
+    settle('failed');
+    // Whether this Sunday has a try left: asked of the rule itself, two hours on.
+    const again = startedAt && usageLedgerLib.correlationDue(usageNow() + usageLedgerLib.CORRELATION_RETRY_MS,
+      (usageState.correlation && usageState.correlation.at) || 0, correlationAttempts());
+    log(`usage: weekly ccusage correlation failed: ${String((e && e.message) || e).slice(0, 200)}`
+      + (!startedAt ? '' : again ? '; one more try in two hours' : '; no more tries this Sunday'));
   } finally {
     usageState.correlating = false;
   }
 }
 
 function usageCorrelationTick() {
-  if (!USAGE_CCUSAGE_ENABLED) return;
+  if (!USAGE_CCUSAGE_ENABLED || kids.closing) return;
   if (usageState.correlation === null) usageState.correlation = loadUsageCorrelation();
   const lastAt = (usageState.correlation && usageState.correlation.at) || 0;
-  if (usageLedgerLib.correlationDue(Date.now(), lastAt)) correlateUsage().catch(() => { });
+  if (usageLedgerLib.correlationDue(usageNow(), lastAt, correlationAttempts())) correlateUsage().catch(() => { });
 }
 
 // The first sweep fills in the week from the transcripts that changed in it, a
@@ -11032,7 +11174,7 @@ setTimeout(() => {
   usageState.correlation = loadUsageCorrelation();
   usageCorrelationTick();
   setInterval(usageCorrelationTick, USAGE_CORRELATION_TICK_MS).unref();
-}, 90_000).unref();
+}, Math.min(90_000, USAGE_CORRELATION_TICK_MS)).unref();
 
 // ---------------------------------------------------------------- status
 
@@ -11639,8 +11781,9 @@ async function polishFor(field, draft, cap) {
   const entry = { at: Date.now(), promise: null, result: null };
   entry.promise = (async () => {
     // The draft goes in on STDIN, like the suggestion call's prompt: a child's
-    // argv is readable by every account on the host.
-    const r = await runStdin('claude', [
+    // argv is readable by every account on the host. A runJob, not a runStdin:
+    // ninety seconds is long enough to outlive a restart (#43).
+    const r = await runJob('polish', 'claude', [
       '-p',
       // Caged exactly as the suggestion call is: no CLAUDE.md (global or
       // project), no tools, one turn, scratch cwd. This must never inherit
@@ -11654,7 +11797,7 @@ async function polishFor(field, draft, cap) {
       '--model', 'sonnet',
       '--max-turns', '1',
       '--tools', '',
-    ], buildPolishPrompt(field, draft, cap), { timeout: 90_000, cwd: DATA_DIR });
+    ], { input: buildPolishPrompt(field, draft, cap), timeout: 90_000, cwd: DATA_DIR });
     if (r.err) {
       log(`polish: ${field} failed: ${(r.stderr || r.err.message || '').slice(0, 120)}`);
       return { error: 'polish is unavailable right now' };
@@ -13696,7 +13839,9 @@ async function maybeKeepAwake({ state, settings, activeWindows, worst, verdict, 
   const argv = keepAwakeLib.argvFor(model);
   const started = Date.now();
   try {
-    const r = await run('claude', argv, { timeout: keepAwakeLib.TIMEOUT_MS, cwd: DATA_DIR });
+    // A runJob (lib/children.js): its minute-long timeout, and a restart, end the
+    // ping's whole process group (#43).
+    const r = await runJob('keep-awake', 'claude', argv, { timeout: keepAwakeLib.TIMEOUT_MS, cwd: DATA_DIR });
     const outcome = keepAwakeLib.classifyOutcome(r);
     state.keepAwake = keepAwakeLib.afterSpawn(state.keepAwake, outcome, now);
     const ms = Date.now() - started;
@@ -20728,6 +20873,12 @@ if (process.argv.includes('--seed-headroom-defaults')) {
 }
 
 resolveBind().then(async (bind) => {
+  // FIRST: the jobs a predecessor that was SIGKILLed (OOM, a stop timeout) left
+  // running — the weekly ccusage, a cleanup, a chat run — get SIGTERM now, from
+  // children.json, wherever their leader is still the very process it recorded
+  // (lib/children.js). Awaited only before the chat queues drain below, so a
+  // queued message never --resumes a conversation its old run still writes to.
+  const reaped = kids.reapPrevious().catch((e) => log(`children: the previous run's jobs: ${e.message}`));
   // Where the apps seed points. The bind first, because a daemon bound to a
   // real address is already answering the question; then this host's own first
   // address; `tailscale ip -4` last, and never fatally.
@@ -20782,6 +20933,7 @@ resolveBind().then(async (bind) => {
   // restart would sit on disk unanswered forever.
   // Before the queue drain, so an interrupted run is recorded as interrupted
   // rather than being overwritten by the next run's bookkeeping.
+  await reaped;
   reconcileInterruptedRuns();
   deliverOrphanedQueues();
   if (loadAlertState().enabled) { startAlertWatcher(); log('alerts: watcher resumed'); }
@@ -20822,14 +20974,24 @@ resolveBind().then(async (bind) => {
   });
 }).catch((e) => { console.error('FATAL:', e.message); process.exit(1); });
 
-// Ordinary shutdown: hand every leased pane size back before exiting.
+// Ordinary shutdown: hand every leased pane size back, and end every job this
+// daemon started, before exiting.
+//
+// ⚠ THE JOBS ARE OURS TO END. The unit's KillMode=process makes systemd stop the
+// daemon alone (the tmux server must survive it), so a ccusage, a cleanup or a
+// chat run left running here is never stopped by anyone (#43). Each is a process
+// group (lib/children.js): SIGTERM now, SIGKILL five seconds on for whatever is
+// left, alongside the lease sweep — and the exit handler near the top SIGKILLs
+// anything still recorded as the process goes.
 let shuttingDown = false;
 for (const sig of ['SIGTERM', 'SIGINT']) {
   process.on(sig, async () => {
     if (shuttingDown) return;
     shuttingDown = true;
     log(`${sig}: releasing ${leases.size} pane size lease(s)`);
+    const stopping = kids.stopAll(sig);
     try { await sweepStrandedSizes('shutdown'); } catch { }
+    try { await stopping; } catch { }
     process.exit(0);
   });
 }
