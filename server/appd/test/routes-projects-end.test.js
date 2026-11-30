@@ -219,17 +219,8 @@ test('a member sitting on a dialog is REFUSED, not typed at, by a graceful delet
   for (let i = 0; i < 60 && !readOr(outFor(plain)).includes('prepare to end'); i++) await wait(100);
   assert.match(readOr(outFor(plain)), /Finish outstanding items/, 'the ordinary member got the phrase');
 
-  // An END keeps the record, archived, with every member's row in formerMembers
-  // (2026-11-29): POST /reopen can bring it back. Only a delete that ends
-  // nothing still forgets the record outright.
-  assert.equal(true, r.body.archived);
-  const kept = await api(`/v1/projects/${id}`);
-  assert.equal(200, kept.status);
-  assert.equal('archived', kept.body.project.status);
-  assert.equal('ended by the owner', kept.body.project.endedReason);
-  assert.deepEqual([], kept.body.project.members);
-  assert.deepEqual([['dialog', 'project-ended'], ['plain', 'project-ended']],
-    kept.body.project.formerMembers.map((m) => [m.role, m.reason]));
+  // The record is gone either way: DELETE deletes.
+  assert.equal(404, (await api(`/v1/projects/${id}`)).status);
 });
 
 test('the wrap-up phrase rides the send queue, so a person\'s draft still holds it', async () => {

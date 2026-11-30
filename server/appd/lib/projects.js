@@ -1372,7 +1372,7 @@ const MAX_FORMER_MEMBERS = 50;
  *                  an approved roster change — before its row went
  *   removed        the owner's record-only remove; the session ran on outside
  *   replaced       a new member took its role
- *   project-ended  the owner ended the whole project (DELETE ?end=graceful|now)
+ *   project-ended  (kept for records of that shape; nothing writes it now)
  */
 const FORMER_REASONS = ['gone', 'ended', 'removed', 'replaced', 'project-ended'];
 

@@ -20841,6 +20841,12 @@ async function handleRequest(req, res) {
         const rev = Number(body.rev);
         if (!Number.isInteger(rev)) return sendErr(res, 400, 'rev is required — it is what makes a save safe');
         if (rev !== (Number(current.rev) || 0)) return sendJson(res, 409, projectsLib.publicProject(current));
+        // An ARCHIVED project is history: the one way out is POST /reopen, which
+        // is checked on its own. A PATCH here (a manifest moves a project to
+        // `proposed`, skipping the transition table) would be a second, unchecked way.
+        if (current.status === 'archived') {
+          return sendErr(res, 409, 'this project is archived — reopen it first (POST /v1/projects/<id>/reopen)');
+        }
 
         let name = null;
         if (typeof body.name === 'string') {
@@ -21146,37 +21152,15 @@ async function handleRequest(req, res) {
             }
           }
         }
-        // ⚠ AN END KEEPS THE RECORD, ARCHIVED (2026-11-29). Ending a project is
-        // the one owner action that stops every session it has, and it was the
-        // one with no way back: the record went, and with it every member's
-        // conversation id. Now `end` (graceful or now) archives the project
-        // instead — status, endedAt, endedReason, and every member's row in
-        // formerMembers (`project-ended`) — so POST /reopen can bring it back
-        // as it was. The lead stays as `lead`. A delete that ends nothing still
-        // only deletes the record (the sessions run on and nothing is lost), and
-        // so does any delete of a project that is archived already: that is
-        // the owner clearing history.
-        let archived = false;
-        if (end && project.status !== 'archived') {
-          const now = Math.floor(Date.now() / 1000);
-          archived = !!updateProject(projectId, (proj) => {
-            projectsLib.dropMembers(proj, () => true, 'project-ended', now);
-            proj.status = 'archived';
-            proj.endedAt = now;
-            proj.endedReason = 'ended by the owner';
-          });
-        }
-        if (!archived) { try { fs.unlinkSync(projectPath(projectId)); } catch { /* already gone */ } }
+        try { fs.unlinkSync(projectPath(projectId)); } catch { /* already gone */ }
         unlinkPersonas(projectId);
-        log(`project ${project.slug}: ${archived ? 'ended and archived (POST /reopen brings it back)' : 'deleted'}`
-          + `${ended.length ? `, ended ${ended.join(', ')}` : ''}`
+        log(`project ${project.slug}: deleted${ended.length ? `, ended ${ended.join(', ')}` : ''}`
           + `${refused.length ? `, ${refused.length} refused` : ''}`);
         // `refused` is a NEW key and always present: a member whose dialog was in
         // the way is still running with no project behind it, and the one client
         // that can say so is the one that asked for the delete. An older client
-        // ignores the key and behaves exactly as it did. `archived` says the
-        // record was kept (an end) rather than deleted.
-        return sendJson(res, 200, { ok: true, ended, refused, mode: end || 'none', archived });
+        // ignores the key and behaves exactly as it did.
+        return sendJson(res, 200, { ok: true, ended, refused, mode: end || 'none' });
       }
 
       return sendErr(res, 404, 'no such project route');

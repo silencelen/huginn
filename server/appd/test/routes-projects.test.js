@@ -923,16 +923,9 @@ test('deleting a project ends its sessions and leaves no readable persona behind
   assert.equal(names.length, r.body.ended.length);
   const live = liveNames();
   for (const n of names) assert.equal(false, live.includes(n), `${n} is gone`);
-  // An END keeps the record, archived, for POST /reopen (2026-11-29); its
-  // members' rows are in formerMembers. Only a delete that ends nothing forgets it.
-  assert.equal(true, r.body.archived);
-  const kept = await api(`/v1/projects/${stick.id}`);
-  assert.equal(200, kept.status);
-  assert.equal('archived', kept.body.project.status);
-  assert.deepEqual([], kept.body.project.members);
-  assert.equal(before.members.length, kept.body.project.formerMembers.length);
-  // A readable path to an ended project's instructions is a session taking
-  // orders from a ghost; a reopen writes them afresh.
+  assert.equal(404, (await api(`/v1/projects/${stick.id}`)).status);
+  // A readable path to a deleted project's instructions is a session taking
+  // orders from a ghost.
   const renders = fs.readdirSync(path.join(dataDir, 'projects', 'render'));
   assert.equal(false, renders.some((n) => n.startsWith(stick.id)));
 });

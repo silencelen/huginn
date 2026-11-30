@@ -91,6 +91,8 @@ function callsFor(ids, from = 0) {
   return h.claudeCalls().slice(from).filter((c) => ids.some((id) => c.args.split(' ').includes(id)));
 }
 function callOf(id, from = 0) {
+  // The stand-in writes its log line a moment after tmux starts it: wait for it (up to 3 s).
+  for (let i = 0; i < 60 && callsFor([id], from).length === 0; i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   const hits = callsFor([id], from);
   assert.equal(hits.length, 1, `exactly one start resumes ${id}: ${JSON.stringify(h.claudeCalls().slice(from))}`);
   return hits[0];
@@ -300,8 +302,28 @@ test('ATTACK 6: a member already running under its tmux name is kept, not create
 
 // ---- ATTACK 7 --------------------------------------------------------------------
 
-test('ATTACK 7: a project the owner ended is kept, archived, with formerMembers from the end route — and reopens the same way', async () => {
+const patchProject = (id, body) => d.api(`/v1/projects/${id}`, { method: 'PATCH', body: JSON.stringify(body) });
+
+test('ATTACK 7a: a project ended with DELETE ?end=now is GONE, as before: GET 404, reopen 404', async () => {
   const slug = `${PFX}g`;
+  const ids = { lead: crypto.randomUUID(), api: crypto.randomUUID() };
+  for (const id of Object.values(ids)) h.transcript(id, h.tmp, 1500);
+  const rec = seed({ slug, status: 'active', leadId: ids.lead, roles: ['api'], members: [row(slug, 'api', ids.api)] });
+  const names = ['lead', 'api'].map((x) => `${slug}-${x}`);
+  for (const n of names) h.newSession(n);
+  await wait(600);
+  const end = await d.api(`/v1/projects/${rec.id}?end=now`, { method: 'DELETE', body: '{}' });
+  assert.equal(end.status, 200, JSON.stringify(end.body));
+  assert.equal(end.body.mode, 'now');
+  assert.deepEqual([...end.body.ended].sort(), [...names].sort());
+  assert.equal('archived' in end.body, false, 'the answer is the old one');
+  assert.equal(fs.existsSync(projectFile(rec.id)), false, 'the record is deleted');
+  assert.equal((await d.api(`/v1/projects/${rec.id}`)).status, 404);
+  assert.equal((await reopen(rec.id)).status, 404);
+});
+
+test('ATTACK 7b: a project the person ARCHIVED through PATCH reopens, its members rebuilt from the record', async () => {
+  const slug = `${PFX}g2`;
   const ids = { lead: crypto.randomUUID(), api: crypto.randomUUID(), web: crypto.randomUUID() };
   for (const id of Object.values(ids)) h.transcript(id, h.tmp, 1500);
   const rec = seed({
@@ -310,40 +332,43 @@ test('ATTACK 7: a project the owner ended is kept, archived, with formerMembers 
   });
   const names = ['lead', 'api', 'web'].map((x) => `${slug}-${x}`);
   for (const n of names) h.newSession(n);
-  await wait(600);
-
-  const end = await d.api(`/v1/projects/${rec.id}?end=now`, { method: 'DELETE', body: '{}' });
-  assert.equal(end.status, 200, JSON.stringify(end.body));
-  assert.equal(end.body.mode, 'now');
-  assert.deepEqual([...end.body.ended].sort(), [...names].sort());
-  assert.equal(end.body.archived, true);
-  for (const n of names) assert.equal(h.hasSession(n), false, `${n} was ended`);
-
-  const got = await d.api(`/v1/projects/${rec.id}`);
-  assert.equal(got.status, 200, 'an ended project is kept, archived');
-  const ended = readRecord(rec.id);
-  assert.equal(ended.status, 'archived');
-  assert.equal(ended.endedReason, 'ended by the owner');
-  assert.ok(ended.endedAt > 0);
-  assert.deepEqual(ended.members, []);
-  assert.deepEqual(ended.formerMembers.map((m) => [m.role, m.sessionId, m.reason]),
-    [['api', ids.api, 'project-ended'], ['web', ids.web, 'project-ended']]);
-  assert.equal(ended.lead.sessionId, ids.lead);
-  // Out of the default list, in the full one.
-  assert.ok(!(await d.api('/v1/projects')).body.projects.some((x) => x.id === rec.id));
-  assert.ok((await d.api('/v1/projects?all=1')).body.projects.some((x) => x.id === rec.id && x.status === 'archived'));
+  const arch = await patchProject(rec.id, { rev: rec.rev, status: 'archived' });
+  assert.equal(arch.status, 200, JSON.stringify(arch.body));
+  assert.equal(readRecord(rec.id).status, 'archived');
+  for (const n of names) h.tmux(['kill-session', '-t', `=${n}`]);
 
   const from = h.claudeCalls().length;
   const r = await reopen(rec.id);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.project.status, 'active');
-  assert.equal(r.body.project.rev, ended.rev + 1);
   assert.deepEqual(r.body.project.members.map((m) => [m.role, m.sessionId]), [['api', ids.api], ['web', ids.web]]);
+  assert.deepEqual(r.body.missing, []);
   assert.deepEqual([...r.body.restored].sort(), [...names].sort());
   for (const [role, id] of Object.entries(ids)) {
     assert.match(callOf(id, from).args, new RegExp(`^--resume ${id} --name ${esc(slug)}/${role} `));
   }
   for (const n of names) assert.ok(h.hasSession(n));
+});
+
+// ---- the old hole: a PATCH on an archived project --------------------------------
+
+test('an archived project refuses a manifest PATCH, and any other change: 409, the record untouched', async () => {
+  const slug = `${PFX}k`;
+  const rec = seed({ slug, status: 'archived', leadId: null, roles: ['api'] });
+  const before = fs.readFileSync(projectFile(rec.id), 'utf8');
+  const manifest = { type: 'software', scope: '', summary: null, sessions: [{ role: 'web', firstPrompt: 'the web part' }] };
+  for (const body of [
+    { rev: rec.rev, manifest },
+    { rev: rec.rev, manifest, status: 'archived' },
+    { rev: rec.rev, brief: 'a new brief' },
+    { rev: rec.rev, name: 'Another name' },
+    { rev: rec.rev, status: 'active' },
+  ]) {
+    const r = await patchProject(rec.id, body);
+    assert.equal(r.status, 409, JSON.stringify(body) + ' -> ' + JSON.stringify(r.body));
+    assert.equal(fs.readFileSync(projectFile(rec.id), 'utf8'), before, 'the record is untouched');
+  }
+  assert.equal((await d.api(`/v1/projects/${rec.id}`)).body.project.status, 'archived');
 });
 
 test('a DELETE that ends nothing still deletes the record, and so does any DELETE of an archived one', async () => {
@@ -352,14 +377,12 @@ test('a DELETE that ends nothing still deletes the record, and so does any DELET
   const r1 = await d.api(`/v1/projects/${keep.id}`, { method: 'DELETE', body: '{}' });
   assert.equal(r1.status, 200, JSON.stringify(r1.body));
   assert.equal(r1.body.mode, 'none');
-  assert.equal(r1.body.archived, false);
   assert.equal((await d.api(`/v1/projects/${keep.id}`)).status, 404, 'only the record goes, as before');
   assert.ok(h.hasSession(`${PFX}h-lead`), 'and the session runs on');
 
   const old = seed({ slug: `${PFX}i`, status: 'archived', leadId: null });
   const r2 = await d.api(`/v1/projects/${old.id}?end=now`, { method: 'DELETE', body: '{}' });
   assert.equal(r2.status, 200, JSON.stringify(r2.body));
-  assert.equal(r2.body.archived, false);
   assert.equal((await d.api(`/v1/projects/${old.id}`)).status, 404, 'an archived record is history: ending it again deletes it');
 });
 
@@ -380,10 +403,10 @@ test('point 1: the owner\'s record-only remove keeps the row too, and a reopen d
   assert.deepEqual(r1.formerMembers.map((m) => [m.role, m.sessionId, m.reason]), [['web', ids.web, 'removed']]);
   assert.ok(Number.isInteger(r1.formerMembers[0].droppedAt));
 
-  // The owner ends the project; the removed member was not part of it any more.
-  const end = await d.api(`/v1/projects/${rec.id}?end=now`, { method: 'DELETE', body: '{}' });
-  assert.equal(end.status, 200, JSON.stringify(end.body));
-  assert.deepEqual([...end.body.ended].sort(), [`${slug}-api`, `${slug}-lead`]);
+  // The person archives the project (PATCH); the removed member was not part of it any more.
+  const arch = await patchProject(rec.id, { rev: r1.rev, status: 'archived' });
+  assert.equal(arch.status, 200, JSON.stringify(arch.body));
+  for (const x of ['lead', 'api']) h.tmux(['kill-session', '-t', `=${slug}-${x}`]);
   h.tmux(['kill-session', '-t', `=${slug}-web`]);
   const from = h.claudeCalls().length;
   const r = await reopen(rec.id);
