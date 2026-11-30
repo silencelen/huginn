@@ -17,9 +17,18 @@
 //                   file's lines, and succeeds: a listing that is wrong.
 //   has-refuse      `has-session` whose arguments contain one of the file's lines
 //                   fails the way an unreachable server does (Connection refused).
+//   list-hang       `list-sessions` hangs past the daemon's 10 s timeout (and
+//                   touches `list-hung` in the control dir when it starts to).
+//   start-time      every `#{start_time}` in a format reads as the number in the
+//                   file: two servers started at different times look as if they
+//                   started in the same second, and only their pids differ.
 //   unit            what the systemctl stand-in (HUGINN_APPD_SYSTEMCTL) answers
 //                   for the tmux unit's MainPID: a pid, `0`, or `fail` (and by
 //                   default) a systemd that will not answer.
+//
+// A call can be a command SEQUENCE (`display-message … ; has-session …`, one
+// look at one server): every subcommand in it counts, so `noserver` and
+// `has-refuse` reach a `has-session` that is not the first command.
 //
 // ⚠ The only pid a suite may ever put in `unit` is its OWN private tmux
 // server's: a "socket lost" verdict makes the daemon send that pid SIGUSR1.
@@ -46,31 +55,57 @@ function lyingTmux(dir, { sock }) {
   fs.writeFileSync(path.join(dir, 'tmux'), [
     '#!/bin/sh',
     `real='${REAL_TMUX}'`,
+    // start-time: the arguments rebuilt with the pinned number in every format.
+    'if [ -s "$HG_SHIM/start-time" ]; then',
+    '  pin=$(cat "$HG_SHIM/start-time")',
+    '  for a in "$@"; do',
+    '    shift',
+    '    case "$a" in',
+    "      *'#{start_time}'*) a=$(printf '%s' \"$a\" | sed \"s/#{start_time}/$pin/g\") ;;",
+    '    esac',
+    '    set -- "$@" "$a"',
+    '  done',
+    'fi',
     // The subcommand is the first argument that is not an option: the daemon
-    // runs `tmux -u -L <socket> <subcommand> …`.
+    // runs `tmux -u -L <socket> <subcommand> …`. `subs` is every subcommand of
+    // the call: that one, and the first argument after each `;`.
     'sub=',
+    'subs=" "',
     'skip=',
+    'want=1',
     'for a in "$@"; do',
     '  if [ -n "$skip" ]; then skip=; continue; fi',
+    '  if [ "$a" = ";" ]; then want=1; continue; fi',
+    '  [ -n "$want" ] || continue',
     '  case "$a" in',
     '    -L|-S|-f) skip=1 ;;',
     '    -*) ;;',
-    '    *) sub=$a; break ;;',
+    '    *) [ -n "$sub" ] || sub=$a; subs="$subs$a "; want= ;;',
     '  esac',
     'done',
-    'if [ -n "$sub" ] && [ -s "$HG_SHIM/noserver" ] && grep -qx -- "$sub" "$HG_SHIM/noserver"; then',
-    `  echo 'error connecting to ${sockPath} (No such file or directory)' >&2`,
-    '  exit 1',
+    'if [ -s "$HG_SHIM/noserver" ]; then',
+    '  for s in $subs; do',
+    '    if grep -qx -- "$s" "$HG_SHIM/noserver"; then',
+    `      echo 'error connecting to ${sockPath} (No such file or directory)' >&2`,
+    '      exit 1',
+    '    fi',
+    '  done',
     'fi',
     'if [ "$sub" = list-sessions ] && [ -f "$HG_SHIM/list-noserver" ]; then',
     `  echo 'error connecting to ${sockPath} (No such file or directory)' >&2`,
     '  exit 1',
     'fi',
-    'if [ "$sub" = has-session ] && [ -s "$HG_SHIM/has-refuse" ] \\',
-    '    && printf \'%s\\n\' "$*" | grep -q -F -f "$HG_SHIM/has-refuse"; then',
-    `  echo 'error connecting to ${sockPath} (Connection refused)' >&2`,
-    '  exit 1',
+    'if [ "$sub" = list-sessions ] && [ -f "$HG_SHIM/list-hang" ]; then',
+    '  : > "$HG_SHIM/list-hung"',
+    '  exec sleep 30',
     'fi',
+    'case "$subs" in',
+    '  *" has-session "*)',
+    '    if [ -s "$HG_SHIM/has-refuse" ] && printf \'%s\\n\' "$*" | grep -q -F -f "$HG_SHIM/has-refuse"; then',
+    `      echo 'error connecting to ${sockPath} (Connection refused)' >&2`,
+    '      exit 1',
+    '    fi ;;',
+    'esac',
     'if [ "$sub" = list-sessions ] && [ -s "$HG_SHIM/list-hide" ]; then',
     '  out=$("$real" "$@"); st=$?',
     '  printf \'%s\\n\' "$out" | grep -v -F -f "$HG_SHIM/list-hide"',

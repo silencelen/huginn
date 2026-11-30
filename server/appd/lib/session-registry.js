@@ -39,6 +39,149 @@ const UUID_RE = /^[0-9a-f-]{36}$/;
 
 function isReserved(name) { return RESERVED.has(name); }
 
+// ---- the server a session lived in (2026-11-29) ---------------------------
+//
+// ⚠⚠ A SESSION LOST WITH ITS SERVER IS NOT A SESSION THAT ENDED. The tmux
+// server was OOM-killed and every session died with it; the next server that
+// answered was a NEW one, and to it every recorded name was "no such session".
+// That is tmux's own word from a living server, after the confirm window — the
+// rule the reconciles wait on — so within a minute every row here was pruned
+// and two projects were archived for a lead that was "gone". A server that a
+// session never lived in cannot say it ended.
+//
+// So every live row carries the server it was last seen in: tmux's `#{pid}`
+// AND `#{start_time}` (the pid alone can be reused; the start time alone is one
+// second wide). "Gone" is believed only from that same server. A row whose
+// server is no longer the one answering is LOST WITH ITS SERVER: it is kept for
+// a restore (`lostAt`, `lostServer`), never pruned or archived for, and dropped
+// only once it has waited LOST_KEEP_S without coming back. A row with no server
+// recorded (written by an older daemon) keeps the old rule.
+
+/** How long a row lost with its server is kept for a restore, in seconds. */
+const LOST_KEEP_S = 7 * 24 * 60 * 60;
+
+function posInt(v) {
+  if ((typeof v !== 'number' && typeof v !== 'string') || v === '') return null;
+  const n = Number(v);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/** `{ pid, start }` from a server's two parts, or null unless both are whole and positive. */
+function serverFrom(pid, start) {
+  const p = posInt(pid);
+  const s = posInt(start);
+  return p && s ? { pid: p, start: s } : null;
+}
+
+/** The server a row was last seen alive in, or null (an older daemon's row, or nothing usable). */
+function serverOf(row) {
+  return row && typeof row === 'object' ? serverFrom(row.serverPid, row.serverStart) : null;
+}
+
+/** One server is the same pid AND the same start time. Two unknowns are not a match. */
+function sameServer(a, b) {
+  return !!a && !!b && a.pid === b.pid && a.start === b.start;
+}
+
+/** The identity a probe printed (`#{pid}\t#{start_time}`, its first non-empty line), or null. */
+function parseServer(text) {
+  const line = String(text || '').split('\n').map((l) => l.trim()).find(Boolean);
+  if (!line) return null;
+  const parts = line.split('\t');
+  return parts.length === 2 ? serverFrom(parts[0], parts[1]) : null;
+}
+
+/** Whether a row is marked lost with its server. */
+function isLost(row) {
+  return !!row && typeof row === 'object' && posInt(row.lostAt) !== null;
+}
+
+/** Whether a lost row has waited out LOST_KEEP_S (strictly older than it). */
+function lostExpired(row, now, keepS = LOST_KEEP_S) {
+  return isLost(row) && Number(now) - Number(row.lostAt) > keepS;
+}
+
+/** A unix-seconds stamp as local wall-clock time, `YYYY-MM-DD HH:MM:SS`, for a log line. */
+function localTime(sec) {
+  const d = new Date(Number(sec) * 1000);
+  if (Number.isNaN(d.getTime())) return String(sec);
+  const two = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} `
+    + `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+}
+
+/**
+ * The hold a lost (or not yet marked, but foreign-server) row is probed to:
+ * `{ gone: null, lost: true, why, lostServer }`. `why` names the row's last
+ * sighting — updatedAt, which only a live listing moves, so it is within one
+ * reconcile of the stop — and nothing that changes from pass to pass: the
+ * projects reconcile says a hold once per distinct reason.
+ */
+function lostHold(row, server) {
+  const at = posInt(row && row.updatedAt);
+  return {
+    gone: null,
+    lost: true,
+    why: at ? `it was in the tmux server that stopped at ${localTime(at)} — kept for restore`
+      : 'it was in a tmux server that has stopped — kept for restore',
+    lostServer: server || null,
+  };
+}
+
+/**
+ * A probe's `{ gone, why }` (lib/tmux-socket.js probeVerdict), read against the
+ * server the row was last seen in. `here` is the identity of the server that
+ * answered the probe, printed in the same tmux call ([parseServer]); `row` is
+ * the registry row, or null.
+ *
+ *   * a row marked lost: held for restore, whatever a probe said (the daemon
+ *     does not even ask);
+ *   * tmux has the session: kept, in whichever server;
+ *   * no server recorded (an older daemon's row): the verdict as it was;
+ *   * the answering server unknown: a "gone" is held — it cannot be compared;
+ *   * the SAME server: the verdict as it was — a real end is an end;
+ *   * ANOTHER server, whatever it said ("can't find session", or an empty
+ *     one's "no current target"): lost with its server, held for restore.
+ */
+function endedVerdict(v, here, row) {
+  if (isLost(row)) return lostHold(row, serverFrom(row.lostServer && row.lostServer.pid, row.lostServer && row.lostServer.start));
+  const verdict = v && typeof v === 'object' ? v : { gone: null, why: 'not probed' };
+  if (verdict.gone === false) return verdict;
+  const was = serverOf(row);
+  if (!was) return verdict;
+  if (!here) {
+    return verdict.gone === true ? { gone: null, why: 'tmux did not say which server answered' } : verdict;
+  }
+  if (sameServer(was, here)) return verdict;
+  return lostHold(row, was);
+}
+
+/** The registry with [name] marked lost with [server] at [now] — once; updatedAt is left as the last sighting. */
+function markLost(registry, name, server, now) {
+  const prev = registry && registry[name];
+  if (!prev || typeof prev !== 'object' || isLost(prev)) return registry;
+  const srv = server ? serverFrom(server.pid, server.start) : null;
+  return { ...registry, [name]: { ...prev, lostAt: now, lostServer: srv } };
+}
+
+/**
+ * The rows lost with their server, as a restore after the loss needs them:
+ * `{ name, claudeSessionId, cwd, lostAt, lostServer }`, oldest session first
+ * (restorePlan's order).
+ */
+function lostRows(registry) {
+  return Object.values(registry && typeof registry === 'object' ? registry : {})
+    .filter((e) => isLost(e) && e.name)
+    .sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0))
+    .map((e) => ({
+      name: e.name,
+      claudeSessionId: e.claudeSessionId || null,
+      cwd: e.cwd || null,
+      lostAt: e.lostAt,
+      lostServer: e.lostServer || null,
+    }));
+}
+
 /**
  * Folds the live tmux sessions into the stored registry: records ones not seen
  * before, fills in a claudeSessionId/cwd once the title hook has written it, and
@@ -59,6 +202,8 @@ function mergeLive(registry, live, now) {
   for (const s of live || []) {
     if (!s || !s.name || isReserved(s.name)) continue;
     const prev = next[s.name];
+    // The server this listing saw it in, whole, or the one recorded before.
+    const server = serverFrom(s.serverPid, s.serverStart) || serverOf(prev);
     next[s.name] = {
       name: s.name,
       createdAt: (prev && prev.createdAt) || s.createdAt || now,
@@ -78,6 +223,14 @@ function mergeLive(registry, live, now) {
       // whose generation evaporated would read stale and be cycled for nothing.
       runtimeGen: (prev && prev.runtimeGen) || null,
       runtimeClaude: (prev && prev.runtimeClaude) || null,
+      // The tmux server it was last seen alive in (pid + start time), stamped on
+      // every pass and carried like `restoredAt` when a listing has none: what
+      // lets a later "no such session" be believed only from that same server.
+      serverPid: server ? server.pid : null,
+      serverStart: server ? server.start : null,
+      // ⚠ `lostAt` / `lostServer` are deliberately NOT carried: a row that is
+      // live is not lost, so a lost name back in a listing (restored, or made
+      // again) comes out of this merge with its marks cleared.
       updatedAt: now,
     };
   }
@@ -173,4 +326,7 @@ function resumeCommand(entry, hasTranscript) {
   return { canResume, command: `${launch}; exec "$SHELL" -l` };
 }
 
-module.exports = { mergeLive, pruneDead, restorePlan, newestFirst, resumeCommand, isReserved, RESERVED, UUID_RE };
+module.exports = {
+  mergeLive, pruneDead, restorePlan, newestFirst, resumeCommand, isReserved, RESERVED, UUID_RE,
+  LOST_KEEP_S, serverOf, sameServer, parseServer, isLost, lostExpired, localTime, endedVerdict, markLost, lostRows,
+};
