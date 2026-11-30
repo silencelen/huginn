@@ -341,3 +341,68 @@ test('correlationDue: Sundays from 05:00 host time, once per Sunday', () => {
   assert.strictEqual(L.correlationDue(new Date(2026, 10, 8, 23, 0).getTime(), sundayStart + 5 * 3_600_000), false, 'already ran today');
   assert.strictEqual(L.correlationDue(new Date(2026, 10, 8, 23, 0).getTime(), sundayStart - 86_400_000), true, 'last run was a week ago');
 });
+
+// #43: a correlation that failed wrote no file, so correlationDue stayed true and
+// the job started again on every 10-minute tick all Sunday. Two tries per Sunday
+// now, the second at least two hours after the first; a run that found the host
+// lock held (flock's exit 75) never started, so it is not a try.
+const tick = (h, m = 0, day = 8) => new Date(2026, 10, day, h, m).getTime(); // 2026-11-08 is a Sunday
+
+test('correlation retry: a failure at 05:00 is not retried on the next ticks, once at 07:00, never a third time', () => {
+  let a = [];
+  assert.strictEqual(L.correlationDue(tick(5), 0, a), true);
+  a = L.beginCorrelationAttempt(a, tick(5));
+  a = L.settleCorrelationAttempt(a, tick(5), 'failed');
+  for (let m = 10; m < 120; m += 10) {
+    assert.strictEqual(L.correlationDue(tick(5) + m * 60_000, 0, a), false, `retried ${m} min after the failure`);
+  }
+  assert.strictEqual(L.correlationDue(tick(6, 59), 0, a), false, 'one minute short of two hours');
+  assert.strictEqual(L.correlationDue(tick(7), 0, a), true, 'the second try, two hours after the first');
+  a = L.beginCorrelationAttempt(a, tick(7));
+  a = L.settleCorrelationAttempt(a, tick(7), 'timeout');
+  for (let h = 7; h < 24; h += 1) {
+    assert.strictEqual(L.correlationDue(tick(h, 30), 0, a), false, `a third try at ${h}:30`);
+  }
+  assert.strictEqual(L.correlationDue(tick(5, 0, 9), 0, a), false, 'none on Monday');
+  assert.strictEqual(L.correlationDue(tick(12, 0, 9), 0, a), false, 'none on Monday');
+  assert.strictEqual(L.correlationDue(tick(5, 0, 15), 0, a), true, 'the next Sunday runs');
+});
+
+test('correlation retry: a run the daemon died in (still "running") is a try; the record survives a restart', () => {
+  let a = L.beginCorrelationAttempt([], tick(5));
+  // The daemon was SIGKILLed mid-run: the attempt was never settled.
+  const reloaded = JSON.parse(JSON.stringify(a));
+  assert.strictEqual(reloaded.length, 1);
+  assert.strictEqual(reloaded[0].outcome, 'running');
+  assert.strictEqual(L.correlationDue(tick(5, 40), 0, reloaded), false, 'a restart 40 min later does not start it again');
+  assert.strictEqual(L.correlationDue(tick(7), 0, reloaded), true);
+  a = L.settleCorrelationAttempt(L.beginCorrelationAttempt(reloaded, tick(7)), tick(7), 'killed');
+  assert.strictEqual(L.correlationDue(tick(9), 0, JSON.parse(JSON.stringify(a))), false);
+});
+
+test('correlation retry: exit 75 (another ccusage holds the host lock) is not a try, and is tried on the next tick', () => {
+  let a = [];
+  for (let m = 0; m < 100; m += 10) {
+    assert.strictEqual(L.correlationDue(tick(5) + m * 60_000, 0, a), true, `tick ${m}: still due`);
+    a = L.beginCorrelationAttempt(a, tick(5) + m * 60_000);
+    a = L.settleCorrelationAttempt(a, tick(5) + m * 60_000, 'busy');
+    assert.deepStrictEqual(a, [], 'a busy run leaves no attempt behind');
+  }
+  // A real failure after all those busy ticks is still the FIRST try.
+  a = L.settleCorrelationAttempt(L.beginCorrelationAttempt(a, tick(6, 40)), tick(6, 40), 'failed');
+  assert.strictEqual(L.correlationDue(tick(8, 40), 0, a), true);
+});
+
+test('correlation retry: a success ends the day whatever the attempts say; old attempts are pruned', () => {
+  let a = L.settleCorrelationAttempt(L.beginCorrelationAttempt([], tick(5)), tick(5), 'failed');
+  a = L.settleCorrelationAttempt(L.beginCorrelationAttempt(a, tick(7)), tick(7), 'ok');
+  assert.strictEqual(L.correlationDue(tick(9), tick(7, 20), a), false, 'written today');
+  // Attempts from three weeks ago are dropped when a new one is noted.
+  const old = [{ at: tick(5, 0, 8) - 21 * 86_400_000, outcome: 'failed' }];
+  assert.strictEqual(L.beginCorrelationAttempt(old, tick(5)).length, 1);
+  // Garbage in the file is ignored, never thrown on.
+  assert.strictEqual(L.correlationDue(tick(5), 0, [null, 'x', { at: 'soon' }, 42]), true);
+  assert.strictEqual(L.correlationDue(tick(5), 0, null), true);
+  assert.strictEqual(L.CORRELATION_TRIES, 2);
+  assert.strictEqual(L.CORRELATION_RETRY_MS, 2 * 3_600_000);
+});

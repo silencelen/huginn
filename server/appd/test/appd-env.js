@@ -27,6 +27,8 @@ function appdEnv(tmpRoot, extra = {}) {
     HUGINN_APPD_STATE_DIR: path.join(tmpRoot, 'state'),
     HUGINN_APPD_CLAUDE_DIR: claudeDir,
     HUGINN_USAGE_CCUSAGE: '0',
+    // A test that turns the weekly job on must not get a real systemd scope either.
+    HUGINN_CCUSAGE_MEMORY_MAX: 'off',
     ...extra,
   };
 }

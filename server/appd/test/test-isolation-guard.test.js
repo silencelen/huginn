@@ -22,6 +22,11 @@ function isolationProblems(src) {
   const out = [];
   if (!/\bHUGINN_APPD_CLAUDE_DIR\s*:/.test(src)) out.push('no HUGINN_APPD_CLAUDE_DIR');
   if (!/\bHUGINN_USAGE_CCUSAGE\s*:/.test(src)) out.push('no HUGINN_USAGE_CCUSAGE');
+  // A daemon with the weekly job ON would put it in a REAL systemd scope on a
+  // systemd host (lib/hostguard ccusageInvocation): such a test switches it off.
+  if (/\bHUGINN_USAGE_CCUSAGE\s*:\s*['"]1['"]/.test(src) && !/\bHUGINN_CCUSAGE_MEMORY_MAX\s*:\s*['"]off['"]/.test(src)) {
+    out.push("HUGINN_USAGE_CCUSAGE '1' without HUGINN_CCUSAGE_MEMORY_MAX 'off'");
+  }
   return out;
 }
 
@@ -45,6 +50,9 @@ test('the guard rejects a file that lacks either key, and accepts the helper or 
   assert.deepEqual(isolationProblems(spawn + "HUGINN_APPD_CLAUDE_DIR: c,\n"), ['no HUGINN_USAGE_CCUSAGE']);
   assert.deepEqual(isolationProblems(spawn + "HUGINN_USAGE_CCUSAGE: '0',\n"), ['no HUGINN_APPD_CLAUDE_DIR']);
   assert.deepEqual(isolationProblems(spawn + "HUGINN_APPD_CLAUDE_DIR: c, HUGINN_USAGE_CCUSAGE: '0'"), []);
+  assert.deepEqual(isolationProblems(spawn + "HUGINN_APPD_CLAUDE_DIR: c, HUGINN_USAGE_CCUSAGE: '1'"),
+    ["HUGINN_USAGE_CCUSAGE '1' without HUGINN_CCUSAGE_MEMORY_MAX 'off'"]);
+  assert.deepEqual(isolationProblems(spawn + "HUGINN_APPD_CLAUDE_DIR: c, HUGINN_USAGE_CCUSAGE: '1', HUGINN_CCUSAGE_MEMORY_MAX: 'off'"), []);
   assert.deepEqual(isolationProblems("const { appdEnv } = require('./appd-env');\n" + spawn), []);
   // A comment naming the key is not setting it.
   assert.deepEqual(isolationProblems(spawn + '// HUGINN_APPD_CLAUDE_DIR HUGINN_USAGE_CCUSAGE\n'), ['no HUGINN_APPD_CLAUDE_DIR', 'no HUGINN_USAGE_CCUSAGE']);

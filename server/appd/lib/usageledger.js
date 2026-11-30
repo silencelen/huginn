@@ -398,17 +398,65 @@ function correlate(ledger, parsed, dates, at = Date.now()) {
   return out;
 }
 
+/** At most this many ccusage runs per Sunday that did not write a result (#43). */
+const CORRELATION_TRIES = 2;
+/** And the second no sooner than this after the first one started. */
+const CORRELATION_RETRY_MS = 2 * 3_600_000;
+/** Attempts older than this are dropped when a new one is noted. */
+const CORRELATION_ATTEMPTS_KEEP_MS = 8 * 86_400_000;
+
+/** The start times of [attempts] (a list of {at, outcome}) inside [from, to); anything malformed is ignored. */
+function attemptTimes(attempts, from, to) {
+  if (!Array.isArray(attempts)) return [];
+  return attempts
+    .map((a) => (a && typeof a === 'object' ? Number(a.at) : NaN))
+    .filter((at) => Number.isFinite(at) && at >= from && at < to);
+}
+
 /**
- * Is the weekly ccusage correlation due? Sunday at or after 05:00 host time, and
- * not already run since the start of that Sunday (so a restart later in the day
+ * Is the weekly ccusage correlation due? Sunday at or after 05:00 host time, not
+ * already written since the start of that Sunday (so a restart later in the day
  * does not run it twice, and a missed Sunday catches up as soon as the daemon is
- * up on one).
+ * up on one), and fewer than CORRELATION_TRIES tries made that Sunday, the next
+ * one CORRELATION_RETRY_MS after the last.
+ *
+ * ⚠ A FAILED RUN IS A TRY (#43). It writes no file, so lastAt alone said "due"
+ * again on every ten-minute tick all Sunday — each tick another ccusage reading
+ * the whole transcript tree. [attempts] is the list kept beside the ledger
+ * (beginCorrelationAttempt / settleCorrelationAttempt), so a restart does not
+ * reset it; a run the daemon died in is still in it, as 'running'.
  */
-function correlationDue(now, lastAt) {
+function correlationDue(now, lastAt, attempts = []) {
   const t = new Date(now);
   if (t.getDay() !== 0 || t.getHours() < 5) return false;
   const sundayStart = new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime();
-  return !(lastAt >= sundayStart);
+  if (lastAt >= sundayStart) return false;
+  const sundayEnd = new Date(t.getFullYear(), t.getMonth(), t.getDate() + 1).getTime();
+  const tries = attemptTimes(attempts, sundayStart, sundayEnd);
+  if (tries.length >= CORRELATION_TRIES) return false;
+  return !tries.length || now - Math.max(...tries) >= CORRELATION_RETRY_MS;
+}
+
+/**
+ * The attempt list with a run that starts at [at] added, as 'running' — written
+ * BEFORE ccusage starts, so a daemon killed mid-run (the OOM case) has still
+ * spent the try. Entries older than eight days go.
+ */
+function beginCorrelationAttempt(attempts, at) {
+  const kept = (Array.isArray(attempts) ? attempts : [])
+    .filter((a) => a && typeof a === 'object' && Number.isFinite(Number(a.at)) && at - Number(a.at) < CORRELATION_ATTEMPTS_KEEP_MS);
+  return [...kept, { at, outcome: 'running' }];
+}
+
+/**
+ * The attempt list once the run that started at [at] has ended: 'ok', 'failed',
+ * 'timeout', 'killed' — or 'busy', another ccusage held the host lock (flock's
+ * exit 75), which never started, so it is taken back out: not a try.
+ */
+function settleCorrelationAttempt(attempts, at, outcome) {
+  const list = Array.isArray(attempts) ? attempts : [];
+  if (outcome === 'busy') return list.filter((a) => !(a && Number(a.at) === at));
+  return list.map((a) => (a && Number(a.at) === at ? { ...a, outcome } : a));
 }
 
 /** Model ids present in a ledger day, era keys folded back to the id (for the tests and the correlation). */
@@ -420,5 +468,6 @@ function modelsOf(ledger, date) {
 module.exports = {
   emptyLedger, load, save, localDay, ingestRecord, wantLine, scanFile, listTranscripts, sweep,
   summarize, dayRow, dayWindow, dayTotals, correlate, correlationDue, modelsOf,
+  beginCorrelationAttempt, settleCorrelationAttempt, CORRELATION_TRIES, CORRELATION_RETRY_MS,
   LEDGER_VERSION, SEEN_RING, KEEP_DAYS, DEFAULT_SINCE_MS, MAX_DEPTH,
 };
