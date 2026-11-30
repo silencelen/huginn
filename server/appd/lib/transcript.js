@@ -996,7 +996,7 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
   // tail cut off. Pass the PREVIOUS window's `windowStart` and the two abut
   // exactly — no overlap to dedupe, no gap to notice — because a windowStart is
   // always a record boundary.
-  const end = until == null ? st.size : Math.max(0, Math.min(until, st.size));
+  let end = until == null ? st.size : Math.max(0, Math.min(until, st.size));
   let start = offset;
   let truncated = false;
   // Is the caller RESUMING a tail it has already read, or opening cold?
@@ -1008,6 +1008,17 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
   const resuming = _resuming != null
     ? _resuming
     : (offset != null && offset >= 0 && offset <= st.size);
+  // A RESUMING read (a valid offset) is a continuation: the reader appends what it
+  // gets after what it holds, so skipping ahead would leave a silent hole. Cap the
+  // window's END instead; the partial-final-line rule below then hands back the
+  // last newline inside it as nextOffset, and the reader catches up over a few
+  // polls. (The tail and `until` paths clamp the START instead, see below.)
+  let forwardCapped = false;
+  if (!_win && resuming && start != null && start >= 0 && start <= st.size
+    && end - start > WINDOW_MAX_BYTES) {
+    end = start + WINDOW_MAX_BYTES;
+    forwardCapped = true;
+  }
   const win = _win || openWindow(path, st, end);
   if (start == null || start < 0 || start > st.size) {
     // Tail by EVENTS, not by a fixed byte count. A transcript row that Read an
@@ -1055,11 +1066,19 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
   // A concurrent writer can leave a partial final line; leave it for next time.
   // Only at the LIVE end of the file — a window that stops at `until` ends on a
   // record boundary we chose, so there is nothing half-written down there.
-  if (until != null) {
+  if (until != null && !forwardCapped) {
     if (buf.length === 0 && offset != null) return emptyResult(start, truncated);
   } else {
     const lastNl = buf.lastIndexOf(0x0a);
     if (lastNl === -1) {
+      if (forwardCapped) {
+        // One record longer than the whole window. It is SKIPPED, the way a cold
+        // open never shows one either: find its newline in bounded chunks (never one
+        // big allocation), put nextOffset past it and carry on with what follows.
+        const nl = nextNewlineAfter(path, end);
+        if (nl === -1) return emptyResult(start, truncated);   // still being written
+        return readTranscript(path, { offset: nl + 1, limit, until, peerIds, _resuming: true });
+      }
       if (offset != null) return emptyResult(start, truncated);
     } else if (lastNl !== buf.length - 1) {
       // In BYTES, off the buffer — never `Buffer.byteLength` of the decoded text.
@@ -1837,6 +1856,21 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
   // seq is a per-response ordinal, not an identity that outlives the request.
   out.events.forEach((e, i) => { e.seq = i + 1; });
   return out;
+}
+
+/** The position of the first newline at or after `from`, read in 1 MiB chunks; -1 if none. */
+function nextNewlineAfter(path, from) {
+  const chunk = Buffer.alloc(1024 * 1024);
+  const fd = fs.openSync(path, 'r');
+  try {
+    for (let pos = from; ;) {
+      const n = fs.readSync(fd, chunk, 0, chunk.length, pos);
+      if (n <= 0) return -1;
+      const i = chunk.subarray(0, n).indexOf(0x0a);
+      if (i !== -1) return pos + i;
+      pos += n;
+    }
+  } finally { fs.closeSync(fd); }
 }
 
 function emptyResult(offset, truncated) {

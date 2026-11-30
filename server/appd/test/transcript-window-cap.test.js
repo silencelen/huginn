@@ -60,9 +60,53 @@ test('hostile offsets/until: past the end, negative, huge, offset 0 on a big fil
   }
 });
 
-test('resuming from offset 0 on a big file still returns the newest records', () => {
+function putAt(fd, pos, text) { fs.writeSync(fd, Buffer.from(text), 0, Buffer.byteLength(text), pos); }
+const rec = (t) => '\n' + JSON.stringify({ type: 'user', message: { content: t }, timestamp: T, isSidechain: false }) + '\n';
+
+function drain(p, first) {
+  const texts = []; const sizes = []; let offset = first, reads = 0;
+  const size = fs.statSync(p).size;
+  while (offset < size && reads < 40) {
+    const { result: r, sizes: s } = recordAllocs(() => tr.readTranscript(p, { offset }));
+    sizes.push(...s); reads += 1;
+    assert.strictEqual(r.truncated, false);
+    for (const e of r.events) texts.push(e.text);
+    assert.ok(r.nextOffset > offset, 'the reader must advance');
+    offset = r.nextOffset;
+  }
+  return { texts, sizes, reads, offset, size };
+}
+
+test('resume from 150 MB behind: every record once, in order, no hole, allocations capped', () => {
+  const p = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'trcap-')), 's.jsonl');
+  const fd = fs.openSync(p, 'w');
+  const want = [];
+  for (let i = 0; i < 6; i++) { putAt(fd, 30 * 1024 * 1024 * i + 10, rec('r' + i)); want.push('r' + i); }
+  putAt(fd, 160 * 1024 * 1024, rec('last')); want.push('last');
+  fs.closeSync(fd);
+  const d = drain(p, 0);
+  assert.deepStrictEqual(d.texts, want);
+  assert.strictEqual(d.offset, d.size);
+  assert.ok(d.sizes.length && Math.max(...d.sizes) <= CAP, 'largest allocation ' + Math.max(...d.sizes));
+});
+
+test('a 70 MiB single record on the forward path is skipped; the one after it arrives', () => {
+  const p = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'trcap-')), 's.jsonl');
+  const fd = fs.openSync(p, 'w');
+  putAt(fd, 0, rec('before').slice(1));
+  const afterAt = 70 * 1024 * 1024 + 4096;
+  putAt(fd, afterAt, rec('after'));
+  fs.closeSync(fd);
+  const d = drain(p, 0);
+  assert.deepStrictEqual(d.texts, ['before', 'after']);
+  assert.ok(d.reads <= 6, 'reads ' + d.reads);
+  assert.strictEqual(d.offset, d.size);
+  assert.ok(Math.max(...d.sizes) <= CAP, 'largest allocation ' + Math.max(...d.sizes));
+});
+
+test('offset 0 on a big file reads forward in chunks and loses nothing', () => {
   const p = sparse(150 * 1024 * 1024, recs(5));
-  const r = tr.readTranscript(p, { offset: 0 });
-  assert.strictEqual(r.events[r.events.length - 1].text, 'msg 4');
-  assert.strictEqual(r.nextOffset, fs.statSync(p).size);
+  const d = drain(p, 0);
+  assert.deepStrictEqual(d.texts, ['msg 0', 'msg 1', 'msg 2', 'msg 3', 'msg 4']);
+  assert.strictEqual(d.offset, d.size);
 });
