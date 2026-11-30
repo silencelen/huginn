@@ -186,3 +186,18 @@ test('list shows a file name with control characters escaped, never raw to the t
   assert.ok(r.out.includes('big\\x1b[2J\\x0affff'), r.out);
   assert.equal(r.out.split('\n').filter((l) => /^ffffffffffff /.test(l)).length, 0, 'no forged item line');
 });
+
+test('a reader that closes the pipe early (list | head) ends the command quietly, exit 0', async () => {
+  // The parent drops its end of stdout before the command writes a byte, so the
+  // command's first write fails with EPIPE - what `huginn-cleanup list | head`
+  // does once head has its lines. That is the reader's choice, not a failure:
+  // no Node stack trace on stderr, and the command's own exit code.
+  const { spawn } = require('node:child_process');
+  const child = spawn(process.execPath, [CLI, '--help'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  child.stdout.destroy();
+  let err = '';
+  child.stderr.on('data', (b) => { err += b; });
+  const code = await new Promise((resolve) => child.on('close', (c) => resolve(c)));
+  assert.strictEqual(err, '', `stderr should be empty, got: ${err.slice(0, 300)}`);
+  assert.strictEqual(code, 0);
+});

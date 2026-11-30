@@ -147,6 +147,15 @@ function printReport(r) {
   process.stdout.write(`${lines.map(safe).join("\n")}\n`);
 }
 
+// A reader that stops early (`huginn-cleanup list | head`) closes the pipe, and
+// the next write fails with EPIPE. That is the reader's choice, not a failure of
+// this command: the rest of the output is dropped, the command still finishes
+// what it was doing (a run never stops between deletes because nobody reads
+// it), and it exits with its own code. Without a handler Node prints a stack
+// trace and exits 1.
+process.stdout.on('error', (e) => { if (!e || e.code !== 'EPIPE') process.exitCode = 1; });
+process.stderr.on('error', () => { });
+
 function flag(args, name) {
   const i = args.indexOf(name);
   if (i < 0) return false;
