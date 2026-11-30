@@ -84,6 +84,7 @@ async function boot({ systemd = true } = {}) {
     HUGINN_APPD_TOKEN_FILE: path.join(tmp, 'token'),
     HUGINN_APPD_STATE_DIR: stateDir,
     HUGINN_APPD_CLAUDE_DIR: path.join(tmp, 'claude'),
+    HUGINN_USAGE_CCUSAGE: '0',
     HUGINN_APPD_WORKDIR: tmp,
     HUGINN_APPD_TMUX_SOCKET: SOCK,
     HUGINN_APPD_TELEGRAM_SCRIPT: '',
