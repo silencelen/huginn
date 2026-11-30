@@ -153,7 +153,9 @@ function create({ file = null, log = () => { }, graceMs = GRACE_MS, pollMs = POL
    */
   function spawn(cmd, args = [], opts = {}) {
     const { what = path.basename(String(cmd)), reapOnExit = true, ...rest } = opts;
-    const child = spawnChild(cmd, args, { ...rest, detached: true });
+    // Never a shell, whatever a caller passes: the argv reaches the program as
+    // given (shell: false after the spread, so no option can turn one on).
+    const child = spawnChild(cmd, args, { ...rest, detached: true, shell: false });
     if (!child.pid) return child; // never started: its 'error' says why, and there is nothing to record
     const rec = {
       pid: child.pid, procStart: procStart(child.pid), boot, what: String(what).slice(0, 120), startedAt: Date.now(),

@@ -135,6 +135,9 @@ function windowBytes(win, start, end) {
       let want = Math.min(win.end, Math.max(win.end - start, (win.end - win.lo) * WINDOW_RESERVE));
       if (want > WINDOW_MAX_BYTES) want = WINDOW_MAX_BYTES;
       if (win.end - start > want) throw new RangeError('transcript window over cap');
+      // The bound the allocation itself sits behind. The clamp above already
+      // holds it; this check is the one a reader (and the code scanner) sees.
+      if (!(want >= 0 && want <= WINDOW_MAX_BYTES)) throw new RangeError('transcript window over cap');
       const next = Buffer.allocUnsafe(want);
       const nextLo = win.end - want;
       win.cap.copy(next, win.lo - nextLo, win.lo - win.capLo);
