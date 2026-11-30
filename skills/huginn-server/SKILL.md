@@ -39,6 +39,12 @@ The clients reach the API through these host tools (they ssh here and the tool r
 locally), so the token never leaves this machine. Keep it that way: use the tools, not `curl`
 with the token.
 
+After the terminal server was lost (every session gone at once), appd brings the sessions back by
+itself on their own conversations, smallest first and as memory allows:
+`journalctl -u huginn-appd -t huginn-appd | grep 'session restore'` shows what it did. When it kept
+them instead (someone ran `tmux kill-server`, or the server stopped twice within 30 minutes), say so;
+bringing them back is the person's call.
+
 ## Safe without asking
 
 - Reading: `huginn-status`, `huginn-rounds`, `huginn-devices`, `huginn-headroom`,
@@ -58,6 +64,8 @@ with the token.
 - Re-running `server/setup.sh`, `huginn-appd/install.sh`, `claude update`, or anything that
   changes the daemon or Claude Code versions.
 - `huginn-ask act`, `huginn-projects new|spawn|msg`, `huginn-devices watch`, rotating the token.
+- Bringing back sessions appd kept after a terminal server loss (`POST /v1/sessions/restore`), or
+  reopening an archived project (`POST /v1/projects/:id/reopen`).
 
 When one of those is the right fix, say so with the exact command and what it interrupts, and
 let the person run it (or confirm first).
