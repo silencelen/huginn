@@ -152,10 +152,10 @@ function create({ file = null, log = () => { }, graceMs = GRACE_MS, pollMs = POL
    * it exits.
    */
   function spawn(cmd, args = [], opts = {}) {
-    const { what = path.basename(String(cmd)), reapOnExit = true, ...rest } = opts;
-    // Never a shell, whatever a caller passes: the argv reaches the program as
-    // given (shell: false after the spread, so no option can turn one on).
-    const child = spawnChild(cmd, args, { ...rest, detached: true, shell: false });
+    const { what = path.basename(String(cmd)), reapOnExit = true, env, cwd, stdio } = opts;
+    // Only the options a job uses are passed on — never a caller's whole object —
+    // and never a shell: the argv reaches the program exactly as given.
+    const child = spawnChild(cmd, args, { env, cwd, stdio, detached: true, shell: false });
     if (!child.pid) return child; // never started: its 'error' says why, and there is nothing to record
     const rec = {
       pid: child.pid, procStart: procStart(child.pid), boot, what: String(what).slice(0, 120), startedAt: Date.now(),
