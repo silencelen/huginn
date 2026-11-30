@@ -194,6 +194,46 @@ function lostRows(registry) {
 }
 
 /**
+ * Why a lost row's server stopped, as a restore after the loss recorded it
+ * (`lostCause`, lib/lost-restore.js), or null: not lost, or no restore has
+ * looked yet.
+ */
+function lostCauseOf(row) {
+  return isLost(row) && typeof row.lostCause === 'string' ? row.lostCause : null;
+}
+
+/**
+ * The registry with [fields] set on each named row that is LOST — a restore's
+ * `lostCause`, its `restorePending` (a field given as undefined is removed).
+ * Any other row, and a name with no row, is left alone: a row that came back
+ * (live again, its marks cleared) must not be marked by a restore that looked
+ * before it did.
+ */
+function setLostFields(registry, names, fields) {
+  const next = { ...(registry || {}) };
+  for (const name of names || []) {
+    const row = next[name];
+    if (!isLost(row)) continue;
+    const r = { ...row };
+    for (const [k, v] of Object.entries(fields || {})) {
+      if (v === undefined) delete r[k]; else r[k] = v;
+    }
+    next[name] = r;
+  }
+  return next;
+}
+
+/** The rows a restore run still has to bring back (`restorePending`), oldest first. */
+function pendingRows(registry) {
+  return Object.values(registry && typeof registry === 'object' ? registry : {})
+    .filter((e) => e && e.name && !isReserved(e.name) && e.restorePending === true)
+    .sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
+}
+
+/** The marks a restore after the loss leaves on a row, all of them: what a row that runs again loses. */
+const LOST_MARKS = ['lostAt', 'lostServer', 'lostCause', 'restorePending'];
+
+/**
  * Folds the live tmux sessions into the stored registry: records ones not seen
  * before, fills in a claudeSessionId/cwd once the title hook has written it, and
  * moves updatedAt. Sessions created outside the daemon (`cc`, the interactive
@@ -241,7 +281,8 @@ function mergeLive(registry, live, now) {
       serverStart: server ? server.start : null,
       // ⚠ `lostAt` / `lostServer` are deliberately NOT carried: a row that is
       // live is not lost, so a lost name back in a listing (restored, or made
-      // again) comes out of this merge with its marks cleared.
+      // again) comes out of this merge with its marks cleared — and so do a
+      // restore's `lostCause` and `restorePending` (LOST_MARKS).
       updatedAt: now,
     };
   }
@@ -340,4 +381,5 @@ function resumeCommand(entry, hasTranscript) {
 module.exports = {
   mergeLive, pruneDead, restorePlan, newestFirst, resumeCommand, isReserved, RESERVED, UUID_RE,
   LOST_KEEP_S, serverOf, sameServer, parseServer, isLost, lostExpired, localTime, endedVerdict, markLost, lostRows,
+  setLostFields, pendingRows, lostCauseOf, LOST_MARKS,
 };
