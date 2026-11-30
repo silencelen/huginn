@@ -95,6 +95,8 @@ before(async () => {
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`,
       HUGINN_APPD_PORT: String(PORT), HUGINN_APPD_BIND: '127.0.0.1',
+      HUGINN_APPD_CLAUDE_DIR: path.join(tmp, 'claude'),
+      HUGINN_USAGE_CCUSAGE: '0',
       HUGINN_APPD_DATA: path.join(tmp, 'data'), HUGINN_APPD_TOKEN_FILE: path.join(tmp, 'token'),
       HUGINN_APPD_STATE_DIR: path.join(tmp, 'state'), HUGINN_APPD_WORKDIR: tmp,
       HUGINN_APPD_TMUX_SOCKET: TMUX_SOCK },

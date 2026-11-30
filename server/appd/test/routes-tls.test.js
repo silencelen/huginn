@@ -41,6 +41,8 @@ async function startDaemon({ bind = '127.0.0.1', env = {} } = {}) {
       ...process.env,
       HUGINN_APPD_PORT: String(port),
       HUGINN_APPD_BIND: bind,
+      HUGINN_APPD_CLAUDE_DIR: path.join(tmp, 'claude'),
+      HUGINN_USAGE_CCUSAGE: '0',
       HUGINN_APPD_DATA: path.join(tmp, 'data'),
       HUGINN_APPD_TOKEN_FILE: path.join(tmp, 'token'),
       HUGINN_APPD_TMUX_SOCKET: `huginn-test-rtls-${process.pid}-${port}`,

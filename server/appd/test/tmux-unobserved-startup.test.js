@@ -73,6 +73,7 @@ async function boot() {
       HOME: path.join(tmp, 'home'),
       HUGINN_APPD_PORT: '0',
       HUGINN_APPD_BIND: '127.0.0.1',
+      HUGINN_USAGE_CCUSAGE: '0',
       HUGINN_APPD_DATA: dataDir,
       HUGINN_APPD_TOKEN_FILE: path.join(tmp, 'token'),
       HUGINN_APPD_STATE_DIR: stateDir,

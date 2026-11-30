@@ -133,7 +133,8 @@ const quickLib = require('./lib/quickactions');
 
 const VERSION = '3.23.0';
 const PORT = Number(process.env.HUGINN_APPD_PORT || 8787);
-const DATA_DIR = process.env.HUGINN_APPD_DATA || '/var/lib/huginn-appd';
+const DEFAULT_DATA_DIR = '/var/lib/huginn-appd';
+const DATA_DIR = process.env.HUGINN_APPD_DATA || DEFAULT_DATA_DIR;
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 // Files Claude SENT the person through the send_file tool (mcp/huginn-mcp.js,
 // lib/outbox.js): copies under minted ids, served by GET /v1/outbox/<id>.
@@ -10917,7 +10918,9 @@ const USAGE_SWEEP_TTL_MS = 60_000;
 const USAGE_BACKFILL_MS = 7 * 86_400_000;
 const USAGE_CORRELATION_TICK_MS = 10 * 60 * 1000;
 const USAGE_CCUSAGE_TIMEOUT_MS = 20 * 60 * 1000;
-const USAGE_CCUSAGE_ENABLED = process.env.HUGINN_USAGE_CCUSAGE !== '0';
+// On by default only for the installed daemon (DATA_DIR is the built-in default);
+// a test or trial daemon elsewhere never walks the Claude folder unless =1.
+const USAGE_CCUSAGE_ENABLED = hostGuard.ccusageEnabled({ dataDir: DATA_DIR, defaultDataDir: DEFAULT_DATA_DIR });
 
 const usageState = {
   ledger: null, sweptAt: 0, running: false, error: null, sweep: null, backfilled: false,
