@@ -148,7 +148,15 @@ globalThis.fetch = async (input, init) => {
     },
     /** A NEW, EMPTY server on the socket, started with the stand-in PATH. */
     startServer() {
-      tmux(['start-server', ';', 'set-option', '-g', 'exit-empty', 'off']);
+      // Right after a kill-server the old server can still be exiting, and the client
+      // starting the next one then hears "server exited unexpectedly" (seen under a
+      // loaded full run). Only that answer is retried, briefly; anything else throws.
+      for (let i = 0; ; i++) {
+        try { tmux(['start-server', ';', 'set-option', '-g', 'exit-empty', 'off']); break; } catch (e) {
+          if (i >= 20 || !/server exited unexpectedly/.test(`${e.stderr || ''}${e.message || ''}`)) throw e;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+        }
+      }
       return h.serverNow();
     },
     newSession(name, cwd = tmp) { tmux(['new-session', '-d', '-s', name, '-c', cwd, 'cat >/dev/null']); },
