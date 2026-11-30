@@ -24,16 +24,17 @@
 const GiB = 1024 ** 3;
 
 /**
- * The causes that bring the sessions back by themselves. `normal` (a clean stop:
- * a person ran `tmux kill-server` or stopped the unit) and `no-unit` (the server
- * was in no service unit — a `cc` over SSH — and such a server exits by itself
- * when its last session ends, so its going proves nothing) never do: those wait
- * for the restore route. `unknown` does: a unit holds the daemon's server with
- * exit-empty off, so it never ends by itself, and a journal that says nothing
- * readable is no reason to leave the sessions down.
+ * The causes that bring the sessions back by themselves. Only `normal` (a clean
+ * stop: a person ran `tmux kill-server` or stopped the unit) never does: those
+ * wait for the restore route. `unknown` does: a journal that says nothing
+ * readable is no reason to leave the sessions down. And so does `no-unit` (a
+ * server in no service unit): every default-socket server runs with exit-empty
+ * off since R-lost2, so no server here ends by itself when its last session
+ * does — one outside any unit that is gone crashed or was killed, which cannot
+ * be told apart, exactly the `unknown` case.
  */
-const AUTO = new Set(['oom', 'signal', 'exit-code', 'unknown']);
-const WAITS_FOR_PERSON = new Set(['normal', 'no-unit']);
+const AUTO = new Set(['oom', 'signal', 'exit-code', 'unknown', 'no-unit']);
+const WAITS_FOR_PERSON = new Set(['normal']);
 
 function autoRestorable(cause) { return AUTO.has(cause); }
 function waitsForPerson(cause) { return WAITS_FOR_PERSON.has(cause); }
@@ -99,10 +100,17 @@ function causeFromJournal(text) {
 
 // ---- memory and order --------------------------------------------------------
 
-/** The MemAvailable a resume waits for: max(4 GiB, 20% of the total), in bytes. */
+/**
+ * The MemAvailable a resume waits for, in bytes: min(max(4 GiB, 20% of the
+ * total), 50% of the total). The cap is what a small machine can reach:
+ * MemAvailable is always under MemTotal, so a bare 4 GiB floor on a host of
+ * 4 GiB or less was never met, and nothing lost could ever come back there.
+ * An unknown total is the 4 GiB floor.
+ */
 function memFloor(totalBytes) {
   const t = Number(totalBytes);
-  return Math.max(4 * GiB, Number.isFinite(t) && t > 0 ? Math.ceil(0.2 * t) : 0);
+  if (!Number.isFinite(t) || t <= 0) return 4 * GiB;
+  return Math.min(Math.max(4 * GiB, Math.ceil(0.2 * t)), Math.floor(0.5 * t));
 }
 
 /** /proc/meminfo's MemTotal and MemAvailable in bytes, or null when either is missing. */
@@ -129,6 +137,49 @@ function restoreOrder(entries, sizeOf) {
     if (a.s !== null && a.s !== b.s) return a.s - b.s;
     return (Number(a.e.createdAt) || 0) - (Number(b.e.createdAt) || 0) || String(a.e.name).localeCompare(String(b.e.name));
   }).map(({ e }) => e);
+}
+
+/**
+ * Whether a row recorded in a lost server was ALIVE when the server went: its
+ * name was in that server's last listing ([watch] = `{ names, listedAt }`, the
+ * loss watch's record of it), or it was launched after that listing (its
+ * updatedAt, which a launch moves, is later). A row neither was ended in that
+ * server before it stopped — inside the confirm window, its row not yet pruned
+ * — and is an end, not a loss. With no listing known (names null), every row
+ * counts: dropping a live session is the worse mistake. For the same reason a
+ * row moved in the listing's own second counts (the stamps are whole seconds:
+ * a launch right after the listing reads the same second as it).
+ */
+function aliveAtLoss(row, watch) {
+  if (!watch || !Array.isArray(watch.names)) return true;
+  if (watch.names.includes(row && row.name)) return true;
+  const at = Number(watch.listedAt);
+  return Number.isFinite(at) && Number(row && row.updatedAt) >= at;
+}
+
+/**
+ * One conversation is resumed at most once in a run: of the rows sharing a
+ * claudeSessionId only the one seen most recently (updatedAt, then the later
+ * session) is kept; the others are `{ name, kept }` in `ended`. Rows with no
+ * id are all kept. → `{ keep, ended }`, keep in the order given.
+ */
+function onePerConversation(rows) {
+  const best = new Map();
+  const newer = (a, b) => (Number(a.updatedAt) || 0) - (Number(b.updatedAt) || 0)
+    || (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0) || String(a.name).localeCompare(String(b.name));
+  for (const r of rows || []) {
+    const id = r && r.claudeSessionId;
+    if (!id) continue;
+    if (!best.has(id) || newer(r, best.get(id)) > 0) best.set(id, r);
+  }
+  const keep = [];
+  const ended = [];
+  for (const r of rows || []) {
+    const id = r && r.claudeSessionId;
+    if (!id || best.get(id) === r) keep.push(r);
+    else ended.push({ name: r.name, kept: best.get(id).name });
+  }
+  return { keep, ended };
 }
 
 /** `{ ok: true }`, or `{ ok: false, sinceMs }` while the last automatic run STARTED less than [windowMs] ago. */
@@ -161,11 +212,14 @@ function list(names, max = 8) {
   return all.length <= max ? all.join(', ') : `${all.slice(0, max).join(', ')} and ${all.length - max} more`;
 }
 
-/** An automatic run begins. */
+/**
+ * An automatic run begins. [at] is when the daemon NOTICED the stop (a listing
+ * comes once a minute), never claimed as the moment it stopped.
+ */
 function startText({ at, cause, count }) {
   const tail = count === 1 ? 'Bringing back 1 session on its own conversation.'
     : `Bringing back ${count} sessions on their own conversations, smallest first.`;
-  return `The terminal server stopped at ${clock(at)} (${causeWords(cause)}). ${tail}`;
+  return `The terminal server stopped (noticed at ${clock(at)}, ${causeWords(cause)}). ${tail}`;
 }
 
 /** 30 minutes, 1 minute, 45 seconds. */
@@ -176,14 +230,19 @@ function duration(ms) {
   return `${m} ${m === 1 ? 'minute' : 'minutes'}`;
 }
 
-/** A run ended: who is back, who came back without a conversation, who could not, who is still kept. */
-function endText({ total, back, fresh = [], failed = [], kept = [], keptWhy = 'memory', waitMs = 30 * 60_000 }) {
+/**
+ * A run ended: how many THIS run recreated ([back]: a name a person made again
+ * meanwhile is not back), who came back without a conversation, who was running
+ * again already, who could not, who is still kept.
+ */
+function endText({ total, back, fresh = [], live = [], failed = [], kept = [], keptWhy = 'memory', waitMs = 30 * 60_000 }) {
   const parts = [back === total
     ? `${total} of ${total} ${total === 1 ? 'session is' : 'sessions are'} back`
     : `${back} of ${total} ${isAre(back)} back`];
   if (fresh.length) {
     parts.push(`${list(fresh)} started without ${fresh.length === 1 ? 'its' : 'their'} conversation (nothing on disk to resume)`);
   }
+  if (live.length) parts.push(`${list(live)} ${live.length === 1 ? 'was' : 'were'} running again already`);
   if (failed.length) parts.push(`${failed.length} could not be recreated: ${list(failed)}`);
   if (kept.length) {
     const why = keptWhy === 'memory' ? `memory stayed low for ${duration(waitMs)}` : 'the terminal server stopped again';
@@ -200,13 +259,13 @@ function endText({ total, back, fresh = [], failed = [], kept = [], keptWhy = 'm
  */
 function keptText({ at, cause, count, why, stormMin = 30 }) {
   const kept = `${sessions(count)} ${isAre(count)} kept and can be brought back.`;
-  const t = clock(at);
-  if (why === 'normal') return `The terminal server was shut down at ${t}. ${kept}`;
+  const t = `noticed at ${clock(at)}`;
+  if (why === 'normal') return `The terminal server was shut down (${t}). ${kept}`;
   if (why === 'storm') {
-    return `The terminal server stopped again at ${t} (${causeWords(cause)}), less than ${stormMin} minutes after the last automatic restore began. ${kept}`;
+    return `The terminal server stopped again (${t}, ${causeWords(cause)}), less than ${stormMin} minutes after the last automatic restore began. ${kept}`;
   }
-  if (why === 'busy') return `The terminal server stopped again at ${t} (${causeWords(cause)}) while sessions were still being brought back. ${kept}`;
-  return `The terminal server stopped at ${t} (${causeWords(cause)}), and a new one could not be started. ${kept}`;
+  if (why === 'busy') return `The terminal server stopped again (${t}, ${causeWords(cause)}) while sessions were still being brought back. ${kept}`;
+  return `The terminal server stopped (${t}, ${causeWords(cause)}), and a new one could not be started. ${kept}`;
 }
 
 // ---- the route -----------------------------------------------------------------
@@ -240,6 +299,6 @@ function restoreRequest(body, lostNames) {
 }
 
 module.exports = {
-  autoRestorable, waitsForPerson, causeFromJournal, memFloor, parseMeminfo, restoreOrder, stormGuard,
+  autoRestorable, waitsForPerson, causeFromJournal, memFloor, parseMeminfo, restoreOrder, stormGuard, aliveAtLoss, onePerConversation,
   clock, causeWords, startText, endText, keptText, restoreRequest, GiB,
 };

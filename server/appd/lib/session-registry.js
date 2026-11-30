@@ -195,12 +195,17 @@ function endedVerdict(v, here, row, serverRuns = null) {
   return lostHold(row, was);
 }
 
-/** The registry with [name] marked lost with [server] at [now] — once; updatedAt is left as the last sighting. */
-function markLost(registry, name, server, now) {
+/**
+ * The registry with [name] marked lost with [server] at [now] — once; updatedAt
+ * is left as the last sighting. [boot], the kernel's boot id when the mark is
+ * made, goes on as `lostBoot`: what tells a later start of the daemon whether
+ * the machine has rebooted since.
+ */
+function markLost(registry, name, server, now, boot = null) {
   const prev = registry && registry[name];
   if (!prev || typeof prev !== 'object' || isLost(prev)) return registry;
   const srv = server ? serverFrom(server.pid, server.start) : null;
-  return { ...registry, [name]: { ...prev, lostAt: now, lostServer: srv } };
+  return { ...registry, [name]: { ...prev, lostAt: now, lostServer: srv, ...(boot ? { lostBoot: boot } : {}) } };
 }
 
 /**
@@ -259,7 +264,7 @@ function pendingRows(registry) {
 }
 
 /** The marks a restore after the loss leaves on a row, all of them: what a row that runs again loses. */
-const LOST_MARKS = ['lostAt', 'lostServer', 'lostCause', 'restorePending'];
+const LOST_MARKS = ['lostAt', 'lostServer', 'lostCause', 'restorePending', 'lostBoot'];
 
 /**
  * Folds the live tmux sessions into the stored registry: records ones not seen

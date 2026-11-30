@@ -227,16 +227,22 @@ unit has none) waits 20 seconds, then reads why it stopped from the journal of t
 | `exit-code` | exited with an error status | yes |
 | `unknown` | a unit, but nothing readable about the stop | yes |
 | `normal` | a clean stop (`Deactivated successfully`: somebody ran `tmux kill-server` or stopped the unit) | no |
-| `no-unit` | — the server was in no service unit (a `cc` over SSH); such a server ends by itself with its last session | no |
+| `no-unit` | — the server was in no service unit (a `cc` over SSH). Every server runs with `exit-empty off`, so none ends by itself: it crashed or was killed, read like `unknown` | yes |
 
 The automatic restore brings every lost session back on its own conversation (`claude --resume`,
 a project session in its project's launch shape), smallest transcript first and a session with no
 transcript last, one every 8 seconds, each only once `MemAvailable` is at least 4 GiB or 20% of the
-memory, whichever is more (re-read every 15 seconds; after 30 minutes of waiting the rest stay
-lost). It does not run when the previous automatic restore began less than 30 minutes earlier; the
-sessions then stay lost. `normal` and `no-unit` sessions are brought back only by
-`POST /v1/sessions/restore`: not at the next start of the daemon, not after a reboot either. A
-daemon stopped in the middle of a restore finishes it at its next start. `HUGINN_APPD_LOST_RESTORE=0`
+memory, whichever is more, but never more than half of it (re-read every 15 seconds; after 30
+minutes of waiting the rest stay lost). Only sessions that were alive count: a session missing from
+the lost server's last listing had ended before it stopped and is dropped, and sessions sharing one
+conversation bring it back once (the one seen most recently). It does not run when the previous
+automatic restore began less than 30 minutes earlier; the sessions then stay lost. `normal`
+sessions are brought back only by `POST /v1/sessions/restore`: not at the next start of the daemon,
+not after a reboot either. A daemon stopped in the middle of a restore finishes it at its next start
+(a restore somebody asked for whatever the cause). A start with no tmux server tells a reboot from
+a restart of the daemon by the kernel's boot id: a reboot brings back every recorded session but
+the `normal` ones, a restart after a loss is judged as the loss (cause, the 30 minutes); either way
+through the same pacing. `HUGINN_APPD_LOST_RESTORE=0`
 in `site.conf` turns the automatic restore off; the routes keep working.
 
 ### Runtime generation and restart
@@ -488,7 +494,7 @@ Sent once for every successful `POST /v1/pair/redeem`, never for a refused one. 
 
 ### Push: `sessions_lost`
 
-Sent about the [sessions lost with their tmux server](#sessions-lost-with-their-tmux-server), push only; no buttons, no `subject`. An automatic restore sends two per loss: when it starts (`title` `Terminal server stopped`, `text` e.g. `The terminal server stopped at 3:07 PM (out of memory). Bringing back 21 sessions on their own conversations, smallest first.`) and when it ends (`title` `Sessions restored`, `text` e.g. `21 of 21 sessions are back.` or `19 of 21 are back; 2 could not be recreated: a, b.`, naming a session that came back without its conversation and the ones still kept). A loss that is not restored by itself sends one (`Terminal server stopped`): a clean stop (`The terminal server was shut down at 3:07 PM. 2 sessions are kept and can be brought back.`), a loss less than 30 minutes after the last automatic restore began, or one no server could be started for. A server that was in no unit sends none. A client that does not know the kind posts it as a plain notification.
+Sent about the [sessions lost with their tmux server](#sessions-lost-with-their-tmux-server), push only; no buttons, no `subject`. An automatic restore sends two per loss: when it starts (`title` `Terminal server stopped`, `text` e.g. `The terminal server stopped (noticed at 3:07 PM, out of memory). Bringing back 21 sessions on their own conversations, smallest first.`) and when it ends (`title` `Sessions restored`, `text` e.g. `21 of 21 sessions are back.` or `19 of 21 are back; 2 could not be recreated: a, b.`, naming a session that came back without its conversation and the ones still kept). A loss that is not restored by itself sends one (`Terminal server stopped`): a clean stop (`The terminal server was shut down (noticed at 3:07 PM). 2 sessions are kept and can be brought back.`), a loss less than 30 minutes after the last automatic restore began, or one no server could be started for. A server that was in no unit sends none. A client that does not know the kind posts it as a plain notification.
 
 ### Push: `project_change`
 

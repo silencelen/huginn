@@ -6,19 +6,18 @@
 // The cause is read, read-only, from the journal of the unit that held the
 // server: an OOM kill, a signal, an exit code or a unit whose journal says
 // nothing readable bring the sessions back by themselves; a clean stop (a
-// person ran `tmux kill-server`) and a server in no unit at all (a `cc` over
-// SSH, which exits by itself when its last session ends — its going proves
-// nothing) keep them lost, for the restore route only: not at the next start,
-// not at a reboot.
+// person ran `tmux kill-server`) keeps them lost, for the restore route only:
+// not at the next start, not at a reboot. A server in no unit at all is read
+// like an unreadable journal (R-restore2: no server here exits by itself).
 //
 // Against a real daemon on a private tmux server, in order (each test starts
 // where the last one left the host):
 //   1. ATTACK 2 + 6 + 9: a unit, an unreadable journal: an automatic run; under
 //      the memory floor nothing is made, raised the run goes on; the daemon is
 //      stopped mid-run and the next start finishes the rest — only those;
-//   2. ATTACK 6: a server in no service unit: no run, no push;
+//   2. ATTACK 6: a server in no service unit: like unknown — here inside the storm window: kept, one push;
 //   3. ATTACK 5: a clean stop: no run, one push; GET lists them;
-//   4. ATTACK 5: neither a restart nor a reboot-shaped start brings them back;
+//   4. ATTACK 5: neither a restart nor a same-boot start brings them back; a reboot brings back the no-unit ones only;
 //   5. ATTACK 5: POST does;
 //   6. ATTACK 11: a lost session's transcript is live for the cleanup.
 // SAFETY: see test/lost-restore-harness.js.
@@ -80,7 +79,7 @@ test('ATTACK 2 + 6 + 9: an unreadable journal is still a crash: the run waits fo
   await h.until(() => U.every((n) => h.stampedWith(h.registry()[n], X)), ACT_MS, 'the sessions recorded in their server');
   h.killServer();
   await h.until(() => h.pushes().length >= 1, ACT_MS, 'the start push');
-  assert.match(h.pushes()[0].text, /^The terminal server stopped at \d{1,2}:\d\d [AP]M \(cause unknown\)\. Bringing back 3 sessions on their own conversations, smallest first\.$/);
+  assert.match(h.pushes()[0].text, /^The terminal server stopped \(noticed at \d{1,2}:\d\d [AP]M, cause unknown\)\. Bringing back 3 sessions on their own conversations, smallest first\.$/);
   assert.equal(h.units.runCalls().length, 1, 'no server was left: one started, as a unit');
   await h.until(() => U.every((n) => h.registry()[n] && h.registry()[n].restorePending === true), ACT_MS, 'the run\'s rows pending');
   assert.ok(lostWith(U, 'unknown'));
@@ -120,7 +119,7 @@ test('ATTACK 2 + 6 + 9: an unreadable journal is still a crash: the run waits fo
   assert.equal(h.units.runCalls().length, 1, 'the next start found the server the run had started');
 });
 
-test('ATTACK 6: a server in NO service unit stops — no run, no push; the sessions are kept for the route', async () => {
+test('ATTACK 6: a server in NO service unit stops — read like unknown: inside the storm window, kept with one push', async () => {
   const Y = h.serverNow();
   assert.ok(Y, 'the run\'s server');
   h.cgroup('self', '0::/system.slice/huginn-appd.service\n');
@@ -132,8 +131,11 @@ test('ATTACK 6: a server in NO service unit stops — no run, no push; the sessi
   const asked0 = h.journalCalls().length;
   h.killServer();
   await h.until(() => lostWith(U, 'no-unit'), ACT_MS, 'the sessions marked lost, no unit');
-  await wait(2000);
-  assert.equal(h.pushes().length, pushes0, 'no push');
+  await h.until(() => h.pushes().length > pushes0, ACT_MS, 'the push');
+  await wait(1500);
+  const pushes = h.pushes().slice(pushes0);
+  assert.equal(pushes.length, 1, JSON.stringify(pushes));
+  assert.match(pushes[0].text, /^The terminal server stopped again \(noticed at \d{1,2}:\d\d [AP]M, cause unknown\), less than 30 minutes after the last automatic restore began\. 3 sessions are kept and can be brought back\.$/);
   assert.equal(h.claudeCalls().length, 3, 'nothing started');
   assert.equal(h.units.runCalls().length, runs0, 'no server started');
   assert.equal(h.journalCalls().length, asked0, 'no unit, no journal to ask');
@@ -164,7 +166,7 @@ test('ATTACK 5: a clean stop of the unit (somebody ran kill-server) — no run, 
   const pushes = h.pushes().slice(pushes0);
   assert.equal(pushes.length, 1, JSON.stringify(pushes));
   assert.equal(pushes[0].title, 'Terminal server stopped');
-  assert.match(pushes[0].text, /^The terminal server was shut down at \d{1,2}:\d\d [AP]M\. 2 sessions are kept and can be brought back\.$/);
+  assert.match(pushes[0].text, /^The terminal server was shut down \(noticed at \d{1,2}:\d\d [AP]M\)\. 2 sessions are kept and can be brought back\.$/);
   assert.match(h.journalCalls().slice(-1)[0], /^-u huginn-tmux-3\.service /, 'the journal of the unit that held it');
   assert.equal(h.claudeCalls().length, 3);
   assert.equal(h.units.runCalls().length, runs0);
@@ -174,7 +176,7 @@ test('ATTACK 5: a clean stop of the unit (somebody ran kill-server) — no run, 
   assert.deepEqual(causes, { [N0]: 'normal', [N[0]]: 'normal', [N[1]]: 'normal', [U[0]]: 'no-unit', [U[1]]: 'no-unit', [U[2]]: 'no-unit' });
 });
 
-test('ATTACK 5: neither an appd restart nor a reboot-shaped start brings them back', async () => {
+test('ATTACK 5: neither an appd restart nor a same-boot start brings a person\'s stop back; a reboot brings back only the rest', async () => {
   // A restart beside a living server.
   h.startServer();
   await d.stop();
@@ -182,27 +184,42 @@ test('ATTACK 5: neither an appd restart nor a reboot-shaped start brings them ba
   await wait(2000);
   assert.equal(h.claudeCalls().length, 3, 'a restart restored nothing');
   assert.ok(lostWith([N0, ...N], 'normal') && lostWith(U, 'no-unit'));
-  // A reboot: no server at all, systemd says the unit has none.
+  // The same boot, no server at all (systemd says the unit has none): this
+  // daemon restarted after losses it had already judged — nothing more.
   await d.stop();
   h.killServer();
   const runs0 = h.units.runCalls().length;
   d = await h.boot();
   await wait(2000);
-  assert.equal(h.claudeCalls().length, 3, 'a reboot restored nothing');
+  assert.equal(h.claudeCalls().length, 3, 'a same-boot restart restored nothing');
   assert.equal(h.units.runCalls().length, runs0, 'and started no server for it');
   assert.equal(h.serverNow(), null);
   assert.ok(lostWith([N0, ...N], 'normal') && lostWith(U, 'no-unit'));
+  // A reboot (a new boot id): the sessions a crash lost (no-unit) come back,
+  // paced, smallest first; a person's stop stays kept.
+  await d.stop();
+  h.reboot();
+  d = await h.boot({ HUGINN_APPD_RESTORE_GAP_MS: String(GAP_MS) });
+  await h.until(() => back(U), ACT_MS, 'the no-unit sessions back after the reboot');
+  await wait(1000);
+  const calls = h.claudeCalls().slice(3);
+  assert.equal(calls.length, 3, JSON.stringify(calls));
+  for (const n of U) assert.ok(calls.some((c) => c.args === `--resume ${ID[n]}`), `${n} on its own conversation`);
+  assert.deepEqual(h.restoreOrder().slice(-3), U, 'smallest first');
+  assert.ok(lostWith([N0, ...N], 'normal'), 'a person\'s stop is still kept');
   assert.match(h.log(), /waits? for (a person|the restore route)|kept for the restore route/);
+  // Running sessions: their hook writes their state files.
+  for (const n of U) h.stateFile(n, ID[n], h.tmp);
 });
 
 test('ATTACK 5: POST /v1/sessions/restore brings back the ones named', async () => {
   const r = await d.post('/v1/sessions/restore', { names: N });
   assert.equal(r.status, 202, JSON.stringify(r.body));
   await h.until(() => back(N), ACT_MS, 'the two back');
-  const calls = h.claudeCalls().slice(3);
+  const calls = h.claudeCalls().slice(6);
   for (const n of N) assert.ok(calls.some((c) => c.args === `--resume ${ID[n]}`), `${n} on its own conversation`);
   assert.equal(calls.length, 2);
-  assert.ok(lostWith([N0], 'normal') && lostWith(U, 'no-unit'), 'the others are still kept');
+  assert.ok(lostWith([N0], 'normal'), 'the one not named is still kept');
 });
 
 test('ATTACK 11: a lost session\'s transcript is live for the cleanup: never compressed or offered', async () => {

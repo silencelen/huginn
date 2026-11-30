@@ -129,6 +129,8 @@ before(async () => {
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\nexec cat >/dev/null\n', { mode: 0o755 });
 
+  const meminfo = path.join(tmp, 'meminfo');
+  fs.writeFileSync(meminfo, 'MemTotal:       67108864 kB\nMemAvailable:   50331648 kB\n');
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -144,15 +146,21 @@ before(async () => {
       HUGINN_APPD_WORKDIR: tmp,
       HUGINN_APPD_TMUX_SOCKET: TMUX_SOCK,
       HUGINN_APPD_PROJECTS_DIR: path.join(tmp, 'projects'),
+      // The reboot restore is a paced run (lost-restore): memory to spare on a
+      // scratch meminfo, never this host's, and a short spacing.
+      HUGINN_APPD_MEMINFO: meminfo,
+      HUGINN_APPD_RESTORE_GAP_MS: '50',
     },
     stdio: 'ignore',
   });
   daemon.on('error', (e) => { throw e; });
-  // The restore runs before the daemon listens, so a ping that answers means it is done.
   for (let i = 0; i < 300; i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  // The restore is a paced run in the background now: until every session is back.
+  const names = ['rst-lead', 'rst-api', 'rst-web', 'scratch-notes', 'plain-one'];
+  for (let i = 0; i < 300 && !names.every((n) => { try { sh('tmux', ['has-session', '-t', `=${n}`]); return true; } catch { return false; } }); i++) await wait(100);
   const own = await api('/v1/sessions');
   if (own.status === 401) {
     throw new Error(`port ${PORT} is held by another huginn-appd, probably one leaked by an earlier `
