@@ -838,6 +838,36 @@ function nativeStatus(row) {
 }
 
 /**
+ * Rows of Claude Code's native session registry -> Map(sessionId -> ONE row).
+ *
+ * Claude Code never removes a row whose process died, and a resumed session
+ * keeps its sessionId in a NEW process, so one id can have a stale dead row from
+ * an older boot beside the live one. The live row wins whatever order readdir
+ * returned them; among live rows the newest; only with no live row, the newest
+ * dead one. `alive` is the caller's pidLive(pid, procStart); a row without the
+ * field counts as alive, as nativeStatus does.
+ */
+function nativeRowStamp(r) {
+  for (const k of ['startedAt', 'procStart', 'updatedAt']) {
+    const n = Number(r[k]);
+    if (Number.isFinite(n)) return n;
+  }
+  return 0;
+}
+function pickNativeRows(rows) {
+  const best = new Map();
+  for (const r of rows || []) {
+    if (!r || !r.sessionId) continue;
+    const cur = best.get(r.sessionId);
+    if (!cur) { best.set(r.sessionId, r); continue; }
+    const ra = r.alive !== false;
+    const ca = cur.alive !== false;
+    if (ra !== ca ? ra : nativeRowStamp(r) >= nativeRowStamp(cur)) best.set(r.sessionId, r);
+  }
+  return best;
+}
+
+/**
  * The live truth about every member of a project.
  *
  * @param liveSessions rows from the daemon's listSessions() — tmux name, the
@@ -860,12 +890,8 @@ function joinMembers(project, liveSessions, nativeRows, now = Math.floor(Date.no
   const byName = new Map();
   for (const s of liveSessions || []) if (s && s.name) byName.set(s.name, s);
 
-  const bySessionId = new Map();
-  for (const r of nativeRows || []) {
-    if (!r || !r.sessionId) continue;
-    if (r.entrypoint != null && r.entrypoint !== 'cli') continue;
-    bySessionId.set(r.sessionId, r);
-  }
+  const bySessionId = pickNativeRows((nativeRows || []).filter(
+    (r) => r && r.sessionId && (r.entrypoint == null || r.entrypoint === 'cli')));
 
   const rows = [];
   for (const m of memberList(project)) {
@@ -1407,7 +1433,7 @@ module.exports = {
   briefFrame, firstPromptFrame, spawnedFrame, peerMessageFrame,
   changeAppliedFrame, changeDeclinedFrame, reroleFrame, changePush, LEAD_TEXT_RULE,
   liveRoster, manifestDiff, diffIsEmpty, memberCapProblem, pendingChangeFor, pendingChangeRow, changeToken, canonicalJson,
-  memberList, membershipIndex, sessionProjectTag, joinMembers, reconcilePlan, confirmPlan, absenceKey,
+  memberList, pickNativeRows, membershipIndex, sessionProjectTag, joinMembers, reconcilePlan, confirmPlan, absenceKey,
   aggregateDashboard, rollupMembers, rollupMembersAsync, rollupMembersConcurrent, dashboardMemberRow,
   memberRow, projectRow, publicProject, sortProjects,
 };
