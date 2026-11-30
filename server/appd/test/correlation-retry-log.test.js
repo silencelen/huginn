@@ -14,6 +14,7 @@
 // PORT: 13500 + pid%50 -> 13500-13549 (free in routes-lifecycle.test.js's table).
 
 const { test, before, after } = require('node:test');
+require('./no-owner-contact');
 const assert = require('node:assert');
 const { spawn, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
