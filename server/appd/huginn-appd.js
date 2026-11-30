@@ -6023,15 +6023,27 @@ async function restoreSessionsAfterReboot() {
   const state = loadLostRestoreState();
   const boot = currentBootId();
   const prevBoot = typeof state.bootId === 'string' && state.bootId ? state.bootId : newestLostBoot(loadRegistry());
-  if (boot) saveLostRestoreState({ bootId: boot });
   const rebooted = !boot || !prevBoot || prevBoot !== boot;
+  // ⚠ A REBOOT STAYS ONE UNTIL ITS RESTORE HAS TAKEN THE SESSIONS UP
+  // (2026-11-29). The new boot id was kept first thing, so a daemon stopped
+  // before the reboot restore had marked its rows — systemd not answering
+  // ("restart huginn-appd once it answers"), no tmux server to be had, a stop
+  // in between — read the SAME boot at its next start: a restart after a
+  // loss, judged as one, with the old server's clean stop at the shutdown in
+  // its unit's journal (`normal`: the sessions wait for a person), or with no
+  // server watched any more (nothing comes back). Kept now only once this
+  // start has settled it: the same boot, a server that answers, or a reboot
+  // restore that has marked its rows and recorded its run (or had nothing to
+  // bring back).
+  const keepBoot = () => { if (boot) saveLostRestoreState({ bootId: boot }); };
+  if (!rebooted) keepBoot();
   // Before learnTmuxServerUnit: the unit file still names the old server's unit.
   // A loss the previous process noticed and had not yet checked comes back with
   // it (`frozen`): every path below takes it up.
   const frozen = seedLossWatch(state);
   const probe = await run('tmux', ['ls']);
   // A server answered: an appd-only restart — leave live sessions be.
-  if (!probe.err) { resumeFrozenIncident(frozen); resumePendingRestore(); return; }
+  if (!probe.err) { keepBoot(); resumeFrozenIncident(frozen); resumePendingRestore(); return; }
   // ⚠ "No server" has to be OBSERVED here as everywhere (tmuxFailureVerdict).
   // Read off the stderr alone, a swept socket (2026-10-27) or a systemd that
   // would not answer (2026-11-06) made a host full of live sessions look
@@ -6048,12 +6060,16 @@ async function restoreSessionsAfterReboot() {
     resumeFrozenIncident(frozen);
     return;
   }
-  if (rebooted || !LOST_RESTORE) { await rebootRestore(frozen); return; }
+  if (rebooted || !LOST_RESTORE) { await rebootRestore(frozen, keepBoot); return; }
   restartAfterLoss(frozen);
 }
 
-/** A reboot: today's set (restoreSessionsAfterReboot), in one paced run. */
-async function rebootRestore(frozen = null) {
+/**
+ * A reboot: today's set (restoreSessionsAfterReboot), in one paced run.
+ * [settled] keeps the boot id: called once the run is recorded (or there was
+ * nothing to bring back), never when no server could be had for it.
+ */
+async function rebootRestore(frozen = null, settled = () => { }) {
   const all = sessreg.restorePlan(loadRegistry(), new Set());
   let plan = all.filter((e) => !waitsForRoute(e) || e.restorePending === true);
   if (plan.length < all.length) {
@@ -6073,7 +6089,7 @@ async function rebootRestore(frozen = null) {
   if (frozen) thawIncident(frozen);
   lossWatch.server = null;
   persistWatch();
-  if (!plan.length) { endRestoreRun(); return; }
+  if (!plan.length) { endRestoreRun(); settled(); return; }
   log(`session restore: tmux server is gone (reboot?); ${plan.length} recorded session(s) to bring back, paced like every restore`);
   const server = await ensureTmuxServer();
   if (!server.ok) { log(`session restore: ${server.error} — restoring nothing`); return; }
@@ -6093,6 +6109,9 @@ async function rebootRestore(frozen = null) {
   // An automatic run (the storm guard counts it), with no incident: no start
   // push; one at the end only when it leaves sessions down (restoreRunBody).
   startRestoreRun({ reason: 'reboot', auto: true, names: plan.map((e) => e.name), server: look.here, reboot: true });
+  // Marked and recorded: a restart from here is of this boot — its run goes on
+  // (resumePendingRestore), or the loss of the run's own server is judged as one.
+  settled();
 }
 
 /**
@@ -6136,10 +6155,11 @@ function waitsForRoute(row) {
  * Recreate each entry's tmux session on its own conversation — the one loop
  * every restore runs: the reboot restore (reason `reboot`), and the restore
  * after a lost server (`lost`, `route`, `resume`), a project's reopen
- * (`reopen`). → `{ restored, fresh, failed, live, elsewhere, stopped,
+ * (`reopen`). → `{ restored, fresh, failed, live, elsewhere, held, stopped,
  * stoppedWhy }`, names: `fresh` came back without a conversation to resume,
  * `live` was running again already, `elsewhere` was not brought back because
- * its conversation runs already under another name, `stopped` was not reached.
+ * its conversation runs already under another name (`held`: the same, as `{
+ * name, session } | { name, pid }`, where it runs), `stopped` was not reached.
  *
  * `gate(entry, i)`, when given, is awaited before each entry: `true` goes on,
  * anything else stops the loop there and comes back as `stoppedWhy` — a run's
@@ -6151,20 +6171,42 @@ function waitsForRoute(row) {
  * memory, or before asking the route — got a second Claude on it, two
  * processes appending to one transcript. Before each creation the
  * conversation is looked for in every live session and in Claude Code's own
- * registry (conversationRunning, the archive revive's 409 too). Running
- * elsewhere, the entry is not brought back, and its row is an end
- * (endedElsewhere); a tmux session under its OWN name is the `live` case
- * below. tmux not saying which conversations run is "cannot tell", never
- * "none": the entry fails, kept for the route.
+ * registry (conversationRunning over knownSessionIds); a tmux session under
+ * its OWN name is the `live` case below. tmux not saying which conversations
+ * run is "cannot tell", never "none": the entry fails, kept for the route.
+ *
+ * ⚠⚠ AND "RUNS ELSEWHERE" NEVER DROPS A ROW (2026-11-29). The "elsewhere" can
+ * be the lost session's OWN Claude, still exiting when the run gets to it (a
+ * slow exit under memory pressure, one that outlived its pty): ended and
+ * dropped, the session was gone for good seconds later, its conversation
+ * running nowhere. Such an entry is looked at once more after the other
+ * entries (behind the gate, so with the run's spacing) and restored if its
+ * conversation is no longer running then; else it is HELD (holdElsewhere):
+ * lost, for the route, its line naming where. An entry the gate stopped before
+ * that second look is held as the first look found it.
  */
 async function restoreEntries(entries, { reason = 'reboot', gate = null } = {}) {
   const say = `session restore${reason === 'reboot' ? '' : ` (${reason})`}`;
-  const out = { restored: [], fresh: [], failed: [], live: [], elsewhere: [], stopped: [], stoppedWhy: null };
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i];
+  const out = { restored: [], fresh: [], failed: [], live: [], elsewhere: [], held: [], stopped: [], stoppedWhy: null };
+  // The entries in order, then each one found running elsewhere again (`again`, with where it ran).
+  const queue = entries.map((entry) => ({ entry, again: false, runs: null }));
+  const hold = (entry, runs, membership) => {
+    holdElsewhere(entry.name, runs, membership.get(entry.name), say);
+    out.elsewhere.push(entry.name);
+    out.held.push({ ...heldWhere(runs), name: entry.name });
+  };
+  for (let i = 0; i < queue.length; i++) {
+    const { entry, again } = queue[i];
     if (gate) {
       const g = await gate(entry, i);
-      if (g !== true) { out.stopped = entries.slice(i).map((e) => e.name); out.stoppedWhy = g; break; }
+      if (g !== true) {
+        const rest = queue.slice(i);
+        out.stopped = rest.filter((q) => !q.again).map((q) => q.entry.name);
+        out.stoppedWhy = g;
+        const membership = projectsLib.membershipIndex(listProjects());
+        for (const q of rest.filter((x) => x.again)) hold(q.entry, q.runs, membership);
+        break;
+      }
     }
     // Which project session it is, and as what: a project session comes back
     // launched as it was (projectRestoreCommand). An archived project claims
@@ -6172,18 +6214,19 @@ async function restoreEntries(entries, { reason = 'reboot', gate = null } = {}) 
     // paced run can take minutes.
     const membership = projectsLib.membershipIndex(listProjects());
     if (entry.claudeSessionId) {
-      const liveIds = await liveSessionIds();
-      if (liveIds === null) {
+      const ids = await knownSessionIds();
+      if (ids === null) {
         log(`${say}: ${entry.name} could not be recreated: tmux would not say which conversations run now`);
         out.failed.push(entry.name);
         continue;
       }
-      const runs = liveIds.has(entry.name) ? null : conversationRunning(entry.claudeSessionId, liveIds, entry.name);
-      if (runs) {
-        endedElsewhere(entry.name, runs, membership.get(entry.name), say);
-        out.elsewhere.push(entry.name);
+      const runs = ids.has(entry.name) ? null : conversationRunning(entry.claudeSessionId, ids, entry.name);
+      if (runs && !again) {
+        log(`${say}: ${entry.name}: its conversation runs ${runningWhere(runs)} — tried again after the other sessions`);
+        queue.push({ entry, again: true, runs });
         continue;
       }
+      if (runs) { hold(entry, runs, membership); continue; }
     }
     const cwd = entry.cwd || WORKDIR;
     // A transcript the storage cleanup compressed while the box was down goes
@@ -6227,14 +6270,18 @@ async function restoreEntries(entries, { reason = 'reboot', gate = null } = {}) 
 
 /**
  * Where the Claude conversation [id] runs now, other than in the tmux session
- * [except]: `{ name }`, a live tmux session running it ([liveIds], from
- * liveSessionIds: its state file, else its registry row), or `{ pid }`, a live
- * Claude Code process on it in Claude Code's own registry (readNativeRegistry:
- * one started outside tmux, or one that outlived its server) — else null.
+ * [except]: `{ name }`, a live tmux session running it ([liveIds]: name → the
+ * conversation it runs, or null), or `{ pid }`, a live Claude Code process on
+ * it in Claude Code's own registry (readNativeRegistry: one started outside
+ * tmux, or one that outlived its server) — else null.
  *
  * ⚠ THE ONE TEST OF "THAT CONVERSATION IS ALREADY RUNNING". A second Claude on
  * one transcript makes a conversation unreadable to both: the archive revive
- * answers 409 on it, and every restore (restoreEntries) leaves the entry down.
+ * answers 409 on it, every restore (restoreEntries) leaves the entry down, and
+ * a reopen refuses a lead on it. The restores and the reopen hand it
+ * knownSessionIds — only what somebody said; the archive revive its own
+ * liveSessionIds, a guess included: a 409 on a guess there waits only for the
+ * title hook's first write.
  */
 function conversationRunning(id, liveIds, except = null) {
   if (!id) return null;
@@ -6250,29 +6297,78 @@ function runningWhere(runs) {
   return runs.name ? `in the session ${runs.name}` : `in a Claude process${runs.pid ? ` (pid ${runs.pid})` : ''}`;
 }
 
+/** conversationRunning's answer as a held session's push names it (lib/lost-restore heldText): `{ session }` or `{ pid }`. */
+function heldWhere(runs) {
+  return runs && runs.name ? { session: runs.name } : { pid: (runs && runs.pid) || null };
+}
+
 /**
- * [name] is not brought back: its conversation runs [runs] already. A plain
- * row is an end and goes (dropped, its line naming where the conversation
- * runs). A project's lead or member ([hit], membershipIndex's) is HELD, never
- * dropped — the projects reconcile ends a project whose lead has no row left —
- * lost and no longer pending, for the route once the other session ends.
+ * Every live tmux session mapped to the conversation it is KNOWN to run
+ * (knownConversation), or to null — the map conversationRunning reads for the
+ * restores and the reopen. Null on a tmux read failure, never an empty map,
+ * as liveSessionIds.
  */
-function endedElsewhere(name, runs, hit, say = 'session restore') {
-  const where = runningWhere(runs);
-  if (hit) {
-    const lost = sessreg.isLost(loadRegistry()[name]);
-    if (lost) setRestorePending([name], false);
-    log(`${say}: ${name} is not brought back — its conversation runs ${where} already; the ${hit.member.role} session of`
-      + ` "${hit.project.name}" ${lost ? 'stays lost, held for the restore route' : 'is not started'}`);
-    return;
-  }
+async function knownSessionIds() {
+  const live = await liveSessionIds();
+  if (live === null) return null;
   const reg = loadRegistry();
-  if (reg[name]) {
-    delete reg[name];
-    registryAbsence.forget(name);
-    saveRegistry(reg);
+  const out = new Map();
+  for (const name of live.keys()) out.set(name, knownConversation(name, reg[name]));
+  return out;
+}
+
+/**
+ * The conversation the live session [name] is known to run, or null.
+ *
+ * ⚠ ONLY WHAT SOMEBODY SAID (2026-11-29). A session with no state file gets an
+ * identity derived for it (deriveIdentity), and the last of its sources is a
+ * GUESS: the one transcript in its folder newer than the session and nobody
+ * else's. A fresh `claude` — a restore with nothing to resume, a session made
+ * by hand — has no id in its argv, and the newest transcript in its folder can
+ * be a LOST session's, written up to the crash: that guess made the lost
+ * session's conversation "run elsewhere", and the run held it down (dropped
+ * it, before). So an id counts when Claude Code said it — the title hook's
+ * state file, Claude Code's own registry (conversationRunning) — or the
+ * session was launched on it: its Claude's own `--resume` (deriveIdentity's
+ * argv source), or the registry row of a session this daemon brought back or
+ * is relaunching (`restoredAt`, a restart under way) while nothing better is
+ * known. Never a file the daemon seeded from the guess, the guess itself, nor
+ * an id the reconcile only copied into the registry from either.
+ */
+function knownConversation(name, entry) {
+  const st = readSessionState(name);
+  const launched = !!entry && !!entry.claudeSessionId && (Number(entry.restoredAt) > 0 || underRestart(name));
+  if (st && st.sessionId) {
+    if (!st.source) return seededFromGuess(name) ? null : st.sessionId;   // a state file
+    // Derived: its Claude's own argv, or the id this daemon brought it back on.
+    if (st.source === 'argv' || (st.source === 'registry' && launched && st.sessionId === entry.claudeSessionId)) return st.sessionId;
+    return null;
   }
-  log(`${say}: ${name} is not brought back — its conversation runs ${where} already: ended, dropped`);
+  return launched ? entry.claudeSessionId : null;
+}
+
+/** Whether [name]'s state file is one the daemon seeded from the newest-transcript guess (lib/seedstate seedRecord). */
+function seededFromGuess(name) {
+  try {
+    const o = JSON.parse(fs.readFileSync(path.join(STATE_DIR, name), 'utf8'));
+    return !!o && o.seeded === true && o.source === 'transcript';
+  } catch { return false; }
+}
+
+/**
+ * [name] is not brought back: its conversation runs [runs] already, at its
+ * second look too (restoreEntries). HELD, never dropped (2026-11-29): a lost
+ * row stays lost and is no longer pending — for the route, once the other one
+ * has ended — and a project's lead or member ([hit], membershipIndex's) keeps
+ * its project, whose reconcile ends a project whose lead has no row left. Its
+ * line names where the conversation runs.
+ */
+function holdElsewhere(name, runs, hit, say = 'session restore') {
+  const lost = sessreg.isLost(loadRegistry()[name]);
+  if (lost) setRestorePending([name], false);
+  log(`${say}: ${name} is not brought back — its conversation runs ${runningWhere(runs)} already`
+    + `${lost ? ': held, lost, for the restore route' : ': not started'}`
+    + `${hit ? `; the ${hit.member.role} session of "${hit.project.name}"` : ''}`);
 }
 
 /** A row that runs again without a restore making it: no longer lost, nor pending. */
@@ -7131,7 +7227,7 @@ async function restoreRunBody(runRec) {
     },
   });
   // What did not come back stays lost — no longer pending: the route brings it back.
-  setRestorePending([...out.failed, ...out.stopped], false);
+  setRestorePending([...out.failed, ...out.stopped, ...out.elsewhere], false);
   // ⚠ BACK = RECREATED BY THIS RUN (its restoredAt, by either process of it),
   // and still there while its server answers. A name a person made again
   // meanwhile is running, but this run did not bring it back.
@@ -7139,15 +7235,16 @@ async function restoreRunBody(runRec) {
   const here = !!look.here && sessreg.sameServer(look.here, runRec.server);
   const sinceSec = Math.floor(runRec.since / 1000);
   const regNow = loadRegistry();
-  const back = runRec.names.filter((n) => regNow[n] && Number(regNow[n].restoredAt) >= sinceSec && (!here || look.live.has(n))).length;
+  const backNames = runRec.names.filter((n) => regNow[n] && Number(regNow[n].restoredAt) >= sinceSec && (!here || look.live.has(n)));
+  const back = backNames.length;
   log(`session restore (${reason}): ${back}/${runRec.names.length} back`
     + `${out.fresh.length ? `, ${out.fresh.length} without a transcript` : ''}`
-    + `${out.elsewhere.length ? `, ${out.elsewhere.length} running already under another name` : ''}`
+    + `${out.elsewhere.length ? `, ${out.elsewhere.length} held (the conversation runs under another name)` : ''}`
     + `${out.failed.length ? `, ${out.failed.length} could not be recreated` : ''}`
     + `${out.stopped.length ? `, ${out.stopped.length} kept (${out.stoppedWhy})` : ''}`);
   if (runRec.auto && runRec.incident) {
     await pushLost('Sessions restored', lostRestoreLib.endText({
-      total: runRec.names.length, back, fresh: out.fresh, live: [...out.live, ...out.elsewhere], failed: out.failed, kept: out.stopped,
+      total: runRec.names.length, back, fresh: out.fresh, live: out.live, held: out.held, failed: out.failed, kept: out.stopped,
       keptWhy: out.stoppedWhy === 'memory' ? 'memory' : 'stopped', waitMs: RESTORE_MEM_WAIT_MS,
     }));
   } else if (runRec.reboot) {
@@ -7156,8 +7253,25 @@ async function restoreRunBody(runRec) {
     // silence was harmless; the paced one gives up on memory and keeps the rest
     // lost. Kept = the run's sessions still lost now, by either process of it.
     // One that brought every session back still says nothing.
-    const kept = runRec.names.filter((n) => regNow[n] && sessreg.isLost(regNow[n]));
-    const text = lostRestoreLib.rebootText({ total: runRec.names.length, back, kept });
+    //
+    // ⚠ AND IT NAMES EVERY SESSION (2026-11-29): back, back without its
+    // conversation, kept (can be brought back), and HELD — still lost because
+    // its conversation runs elsewhere, as conversationRunning says NOW (a row a
+    // first process of the run held included; one whose other Claude has ended
+    // since can be brought back, and says so). A held session, a project's
+    // lead or member too, is never offered as one that can be brought back.
+    const down = runRec.names.filter((n) => regNow[n] && sessreg.isLost(regNow[n]));
+    const ids = down.length ? await knownSessionIds() : null;
+    const kept = [];
+    const held = [];
+    for (const n of down) {
+      const runs = ids ? (ids.has(n) ? null : conversationRunning(regNow[n].claudeSessionId, ids, n)) : null;
+      const mine = ids ? null : out.held.find((x) => x.name === n);   // tmux would not say: what this run saw
+      if (runs || mine) held.push(runs ? { ...heldWhere(runs), name: n } : mine); else kept.push(n);
+    }
+    const text = lostRestoreLib.rebootText({
+      total: runRec.names.length, back: backNames, fresh: out.fresh.filter((n) => backNames.includes(n)), kept, held,
+    });
     if (text) await pushLost('Sessions after the restart', text);
   }
 }
@@ -12336,7 +12450,10 @@ async function reconcileProjectsPass() {
  *      the roster rebuilt by projectsLib.reopenPlan — the newest recorded row
  *      of each role, a role with nothing recorded named as `missing` and never
  *      invented, a member that left on purpose not brought back.
- *   3. The lead and every member whose tmux session is not running come back
+ *   3. Before the write, the conversations: the lead's running elsewhere
+ *      already (conversationRunning) is a 409 that changes nothing; a member's
+ *      keeps that member off the roster, named in `elsewhere`.
+ *   4. The lead and every member whose tmux session is not running come back
  *      through restoreEntries, the loop every restore runs: their ORIGINAL
  *      conversation ids, the project's launch shape (projectRestoreCommand,
  *      which is why the write comes first — an archived project claims no
@@ -12385,6 +12502,9 @@ async function reopenProjectHeld(projectId, project) {
   if (!server.ok) return { status: 503, error: server.error };
   const look = await tmuxLookNow();
   if (!look.here) return { status: 503, error: 'tmux is not answering right now' };
+  // Which conversations run now, for the look below (the test every restore runs).
+  const ids = await knownSessionIds();
+  if (ids === null) return { status: 503, error: 'tmux would not say which conversations run now' };
 
   // Re-read and decided in one synchronous step with the write: the record as it is now.
   const fresh = loadProject(projectId);
@@ -12393,15 +12513,40 @@ async function reopenProjectHeld(projectId, project) {
   const plan = projectsLib.reopenPlan(fresh);
   const conflict = reopenConflict(fresh, rosterNames(fresh, plan));
   if (conflict) return { status: 409, error: conflict };
+  // ⚠ LOOKED AT BEFORE THE WRITE (2026-11-29). restoreEntries refuses a second
+  // Claude on a conversation that runs elsewhere, but the reopen had already
+  // written the project `active`: a lead left down that way had no row, and
+  // the projects reconcile archived the project again moments later — a 200
+  // "reopened" that ended "archived". So the LEAD's conversation running
+  // elsewhere refuses the reopen (409, naming where; the record untouched), and
+  // a MEMBER's keeps that member out of the roster — kept whole in
+  // formerMembers, its conversation id included — and is named in `elsewhere`.
+  // One running under its own name is the `running already` case, as before.
+  const runsElsewhere = (m) => (m && m.sessionId && !ids.has(m.name) ? conversationRunning(m.sessionId, ids, m.name) : null);
+  const leadRuns = runsElsewhere(fresh.lead);
+  if (leadRuns) {
+    log(`project ${fresh.slug}: reopen refused — the lead's conversation runs ${runningWhere(leadRuns)} already`);
+    return {
+      status: 409,
+      error: `the lead's conversation runs ${runningWhere(leadRuns)} already — reopening would start it a second time; reopen once that has ended`,
+    };
+  }
+  const away = plan.members.filter((m) => {
+    const runs = runsElsewhere(m);
+    if (runs) log(`project ${fresh.slug}: reopen: ${m.name} is not brought back — its conversation runs ${runningWhere(runs)} already`);
+    return !!runs;
+  });
+  const members = plan.members.filter((m) => !away.includes(m));
   const saved = updateProject(projectId, (p) => {
     // A member still on the record that is not coming back (it was winding
-    // down when the project was archived) is a drop like any other: kept.
-    const back = new Set(plan.members.map((m) => m.role));
+    // down when the project was archived, or its conversation runs elsewhere)
+    // is a drop like any other: kept.
+    const back = new Set(members.map((m) => m.role));
     projectsLib.dropMembers(p, (m) => !back.has(m.role), 'gone', Math.floor(Date.now() / 1000));
     p.status = 'active';
     p.endedAt = null;
     p.endedReason = null;
-    p.members = plan.members;
+    p.members = members;
   });
   if (!saved) return { status: 404, error: 'no such project' };
 
@@ -12439,10 +12584,12 @@ async function reopenProjectHeld(projectId, project) {
   }
   const failed = [...out.failed, ...out.stopped];
   const kept = [...running, ...out.live];
+  // Running elsewhere: looked at before the write, or (a race) by restoreEntries since.
+  const elsewhere = [...away.map((m) => m.name), ...out.elsewhere];
   log(`project ${saved.slug}: reopened (rev ${saved.rev}) — ${out.restored.length} brought back`
     + `${out.fresh.length ? ` (${out.fresh.join(', ')} with nothing to resume: started fresh)` : ''}`
     + `${kept.length ? `, ${kept.join(', ')} running already` : ''}`
-    + `${out.elsewhere.length ? `, ${out.elsewhere.join(', ')} not brought back (the conversation runs under another name)` : ''}`
+    + `${elsewhere.length ? `, ${elsewhere.join(', ')} not brought back (the conversation runs under another name)` : ''}`
     + `${plan.missing.length ? `, nothing recorded for ${plan.missing.join(', ')}` : ''}`
     + `${plan.left.length ? `, not brought back (they had left the project): ${plan.left.join(', ')}` : ''}`
     + `${plan.overflow.length ? `, past the member limit: ${plan.overflow.join(', ')}` : ''}`
@@ -12455,6 +12602,7 @@ async function reopenProjectHeld(projectId, project) {
       missing: plan.missing,
       notResumable: out.fresh,
       failed,
+      elsewhere,
     },
   };
 }
