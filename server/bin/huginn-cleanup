@@ -54,9 +54,10 @@ const HELP = `(o> huginn - server storage
     Put a compressed transcript back as it was.
 `;
 
-/** [s] with every control character (C0, DEL, C1) shown as \\xNN. */
+/** [s] with every control character (C0, DEL, C1) shown as \\xNN, and the bidi controls as \\uNNNN. */
 function safe(s) {
-  return String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f-\u009f]/g, (ch) => `\\x${ch.charCodeAt(0).toString(16).padStart(2, '0')}`);
+  return String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,
+    (ch) => { const n = ch.charCodeAt(0); return n > 0xff ? `\\u${n.toString(16).padStart(4, '0')}` : `\\x${n.toString(16).padStart(2, '0')}`; });
 }
 
 function die(msg, code = 1) {
