@@ -92,7 +92,7 @@ test('ATTACK 1: a NEW server saying "no such session" about a row from another s
   assert.strictEqual(v.gone, null, 'the 11-29 prune');
   assert.strictEqual(v.lost, true);
   assert.deepStrictEqual(v.lostServer, X);
-  assert.match(v.why, /^it was in the tmux server that stopped at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d — kept for restore$/);
+  assert.match(v.why, /^it was in a tmux server that is gone \(last seen \d{4}-\d\d-\d\d \d\d:\d\d:\d\d\) — kept for restore$/);
   // An EMPTY new server answers has-session with "no current target": the same.
   const e = reg.endedVerdict(EMPTY, Y, row('a'));
   assert.strictEqual(e.gone, null);
@@ -152,7 +152,8 @@ test('the reason names the last sighting in local time, as the log says it', () 
   const at = new Date(2026, 10, 29, 15, 7, 9).getTime() / 1000;
   assert.strictEqual(reg.localTime(at), '2026-11-29 15:07:09');
   const v = reg.endedVerdict(GONE, { pid: 1, start: 1 }, row('a', { updatedAt: at }));
-  assert.strictEqual(v.why, 'it was in the tmux server that stopped at 2026-11-29 15:07:09 — kept for restore');
+  // The time is the row's LAST SIGHTING (updatedAt), not when the server stopped.
+  assert.strictEqual(v.why, 'it was in a tmux server that is gone (last seen 2026-11-29 15:07:09) — kept for restore');
 });
 
 // ---- 3. marking, reviving, expiring ---------------------------------------
@@ -243,7 +244,7 @@ test('ATTACK 10: a member whose row is lost reads gone:null "kept for restore"; 
   assert.deepStrictEqual(due.drop, [], 'the 11-29 drop');
   assert.strictEqual(due.endProject, false, 'the 11-29 archive');
   assert.deepStrictEqual(asked.sort(), ['web-docs', 'web-lead']);
-  const held = due.notes.filter((n) => /would not confirm it is gone \(it was in the tmux server that stopped at .* — kept for restore\) — holding/.test(n));
+  const held = due.notes.filter((n) => /would not confirm it is gone \(it was in a tmux server that is gone \(last seen .*\) — kept for restore\) — holding/.test(n));
   assert.strictEqual(held.length, 2, due.notes.join('\n'));
   const later = await projects.confirmPlan(p, plan, { ledger, now: T0 + WINDOW + 60_000, windowMs: WINDOW, probe });
   assert.deepStrictEqual(later.drop, []);

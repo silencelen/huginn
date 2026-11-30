@@ -251,7 +251,9 @@ const TMUX_UNIT_SYSTEMCTL = process.env.HUGINN_APPD_SYSTEMCTL || (TMUX_SOCKET ? 
 // daemon a stand-in here, and then it takes the systemd path, stand-ins only.
 const TMUX_SYSTEMD_RUN = process.env.HUGINN_APPD_SYSTEMD_RUN || (TMUX_SOCKET ? '' : 'systemd-run');
 // Where the tmux-unit reads (learnTmuxServerUnit) find `<pid>/cgroup` and
-// `self/cgroup`. TEST-ONLY: production reads /proc, and no other read uses it.
+// `self/cgroup`, and the stranded-server look (tmuxServerRuns) a recorded
+// server's `<pid>/stat` and `<pid>/cmdline`. TEST-ONLY: production reads
+// /proc, and no other read uses it.
 const CGROUP_PROC = process.env.HUGINN_APPD_CGROUP_PROC || '/proc';
 /**
  * An optional operator persona, appended to the system prompt of every chat and
@@ -2125,11 +2127,57 @@ function recentDirs() {
 }
 
 /**
- * The tmux server last seen answering (`{pid, start}`), from a registry listing
- * or a probe (probeSessionEnded), or null before the first one. registryAdd
- * stamps a freshly launched session with it (see there).
+ * The tmux server last seen answering (`{pid, start}`), from a registry
+ * listing, a probe (probeSessionEnded) or the session-start gate
+ * (ensureTmuxServer), or null before the first one. registryAdd stamps a
+ * freshly launched session with it (see there).
  */
 let tmuxServerSeen = null;
+/** The server last set to outlive its last session ([sawTmuxServer]), and the one whose refusal was last said. */
+let tmuxServerKept = null;
+let tmuxKeepFailSaid = null;
+
+/**
+ * Note the tmux server that has just answered (`{pid, start}`, or null for
+ * nothing read): it becomes tmuxServerSeen, and on the default socket a server
+ * this daemon has not seen before is set to outlive its last session, once.
+ *
+ * ⚠⚠ A SERVER THAT EXITS WHEN EMPTY TURNS A REAL END INTO "LOST". tmux's
+ * default is `exit-empty on`: the server goes with its last session. One
+ * started by `cc` over SSH, by a terminal, or by a plain `new-session` runs
+ * with it, so when the host's last session ended in it the server went too,
+ * and the next server to answer (a new one, for the next session) was not the
+ * one the session lived in: the ended session's row read as "lost with its
+ * server" and was kept for a restore nobody wanted. With `exit-empty off` the
+ * server stays up, empty, and the end is confirmed by that same server ("no
+ * current target", sessreg endedVerdict).
+ *
+ * Every server this daemon starts has the option from its first command
+ * (`startedHere`: told nothing more); one it did not start is told
+ * `set-option -g exit-empty off` the first time its identity is seen. Kept in
+ * memory only: after a restart the running server is told once more, which
+ * changes nothing. A refusal is said once and tried again at the next
+ * sighting. A private test socket (TMUX_SOCKET) is left as it is.
+ */
+async function sawTmuxServer(server, startedHere = false) {
+  if (!server) return;
+  tmuxServerSeen = server;
+  if (TMUX_SOCKET || sessreg.sameServer(server, tmuxServerKept)) return;
+  if (!startedHere) {
+    const r = await run('tmux', ['set-option', '-g', 'exit-empty', 'off']);
+    if (r.err) {
+      if (!sessreg.sameServer(server, tmuxKeepFailSaid)) {
+        tmuxKeepFailSaid = server;
+        const why = r.err.killed || r.err.signal ? `timed out (${r.err.signal || 'killed'})`
+          : (tmuxSockLib.firstLine(r.stderr) || r.err.message);
+        log(`tmux: could not set the server (pid ${server.pid}) to outlive its last session (${why}) — will try again`);
+      }
+      return;
+    }
+    log(`tmux: the server (pid ${server.pid}, started ${sessreg.localTime(server.start)}) now outlives its last session (exit-empty off)`);
+  }
+  tmuxServerKept = server;
+}
 
 function registryAdd(name, fields) {
   if (!name || sessreg.isReserved(name)) return;
@@ -2725,7 +2773,9 @@ function tmuxHealth() {
  * does the server start the plain way, as it always did there.
  *
  * ⚠⚠ BUT NEVER A SECOND SERVER. Returns `{ ok: true }` when a server answers
- * (or was just started on a host OBSERVED to have none), and `{ ok: false,
+ * (or was just started on a host OBSERVED to have none) — always after that
+ * server has named itself, so the row the launch writes carries it
+ * ([tmuxServerReady]) — and `{ ok: false,
  * error }` when tmux says there is no server and that cannot be shown: the
  * unit's server is alive with its socket gone and the socket has not come back
  * yet, or systemd would not say whether the unit has one (2026-11-06). The
@@ -2868,18 +2918,43 @@ async function probeSessionGone(name) {
  * order: a sequence stops at a failed command) — and the answer is read
  * against the server the registry row was last seen in (sessreg endedVerdict):
  * the same server's "no such session" is an end, as before; another server's
- * answer, whatever it is, is `{ gone: null, lost: true, why: 'it was in the
- * tmux server that stopped at <local time> — kept for restore' }`, which every
- * caller holds on. A row already marked lost gets that hold without a tmux
- * call. A row with no server recorded (an older daemon's) keeps today's rule.
+ * answer, whatever it is, is `{ gone: null, lost: true, why: 'it was in a tmux
+ * server that is gone (last seen <local time>) — kept for restore' }`, which
+ * every caller holds on. A row already marked lost gets that hold without a
+ * tmux call. A row with no server recorded (an older daemon's) keeps today's
+ * rule.
+ *
+ * ⚠ AND "ANOTHER SERVER ANSWERED" IS NOT "ITS SERVER IS GONE". Before a row
+ * is read as lost, its recorded server's pid is looked at (tmuxServerRuns): a
+ * tmux server still running there (a swept socket, a second server started on
+ * its path, 2026-10-27) is `{ gone: null, why: 'the tmux server it was in
+ * (pid N) still runs but is not the one answering' }` — held, and nothing
+ * marks it lost, because its session has not died and a restore would run its
+ * conversation a second time.
  */
 async function probeSessionEnded(name) {
   const row = loadRegistry()[name] || null;
   if (sessreg.isLost(row)) return sessreg.endedVerdict(null, null, row);
   const r = await run('tmux', ['display-message', '-p', '#{pid}\t#{start_time}', ';', 'has-session', '-t', `=${name}`]);
   const here = sessreg.parseServer(r.stdout);
-  if (here) tmuxServerSeen = here;
-  return sessreg.endedVerdict(tmuxSockLib.probeVerdict(r), here, row);
+  if (here) await sawTmuxServer(here);
+  return sessreg.endedVerdict(tmuxSockLib.probeVerdict(r), here, row, tmuxServerRuns);
+}
+
+/**
+ * Whether a tmux server still runs as [pid]: tmux's own process title, `tmux:
+ * server`, on a process that has not exited (lib/tmux-socket.js
+ * runningServerProc, which says where the title is). A pid that is gone, a
+ * zombie, or another program now holding the number is not one. Two small
+ * /proc reads, made only when a server other than the recorded one answers.
+ */
+function tmuxServerRuns(pid) {
+  const p = Number(pid);
+  if (!Number.isSafeInteger(p) || p <= 1) return false;
+  const read = (file) => {
+    try { return fs.readFileSync(path.join(CGROUP_PROC, String(p), file), 'utf8'); } catch { return null; }
+  };
+  return tmuxSockLib.runningServerProc(read('stat'), read('cmdline'));
 }
 
 /**
@@ -2955,7 +3030,7 @@ async function ensureTmuxServer() {
   if (!probe.err || !noTmuxServer(probe.stderr)) {
     tmuxServer.error = null;
     await learnTmuxServerUnit('a session start');
-    return { ok: true };
+    return tmuxServerReady(false);
   }
 
   // The server may be alive in its unit with only the socket gone (a /tmp
@@ -2969,7 +3044,7 @@ async function ensureTmuxServer() {
   const held = (unit && unit.unit) || tmuxServerUnit();
   if (verdict === 'lost') {
     const again = await run('tmux', ['ls']);
-    if (!again.err || !noTmuxServer(again.stderr)) return { ok: true };
+    if (!again.err || !noTmuxServer(again.stderr)) return tmuxServerReady(false);
     return {
       ok: false,
       error: `tmux: the running ${held} server's socket is gone and has not come back yet — `
@@ -2994,18 +3069,46 @@ async function ensureTmuxServer() {
   // its name is global, so a per-pid test server in it would collide with the
   // live daemon's (a suite that hands in a systemd-run stand-in takes the
   // systemd path below instead, against its stand-ins).
-  if (!TMUX_SYSTEMD_RUN) { tmuxServer.error = null; await run('tmux', ['start-server']); return { ok: true }; }
+  if (!TMUX_SYSTEMD_RUN) { tmuxServer.error = null; await run('tmux', ['start-server']); return tmuxServerReady(false); }
   // A host not booted with systemd (a plain container) has no unit to offer:
-  // the server starts with the session, inside this daemon, and says so once.
+  // the server starts inside this daemon, and says so once. Started here, not
+  // by the session's own `new-session`, and with `exit-empty off` in the same
+  // command, as the unit's is: a server on tmux's default goes with its last
+  // session, and the host's last session ending would then read as "lost with
+  // its server" to the next one (sawTmuxServer).
   if (!process.env.HUGINN_APPD_SYSTEMD_RUN && !systemdBooted()) {
     tmuxServer.error = null;
     if (!tmuxNoSystemdSaid) {
       tmuxNoSystemdSaid = true;
       log('tmux: this host was not booted with systemd, so the server runs inside this daemon — no unit can hold it');
     }
-    return { ok: true };
+    await run('tmux', ['start-server', ';', 'set-option', '-g', 'exit-empty', 'off']);
+    return tmuxServerReady(true);
   }
-  return startTmuxUnit();
+  const started = await startTmuxUnit();
+  return started.ok ? tmuxServerReady(true) : started;
+}
+
+/**
+ * ensureTmuxServer's `{ ok: true }`, once the server it has just verified or
+ * started has named itself: one `display-message` for `#{pid}` and
+ * `#{start_time}`, noted as the server last seen ([sawTmuxServer];
+ * `startedHere` when this daemon has just started it, with `exit-empty off`).
+ *
+ * ⚠⚠ THE GATE EVERY SESSION CREATION PASSES, SO EVERY ROW IT WRITES HAS A
+ * SERVER (2026-11-29). registryAdd stamps a launched session with
+ * tmuxServerSeen, which was null after a daemon restart, at the boot restore,
+ * and while a new server was still EMPTY (every row lost: no listing line and
+ * no probe ever names it). A lost row restored then carried no server at all,
+ * was judged by the old rule, and if its server died again before the next
+ * listing — the OOM loop a mass restore invites — the next server's "can't
+ * find session" pruned it. A read that fails leaves the last sighting as it
+ * was: a launch is never refused for it.
+ */
+async function tmuxServerReady(startedHere) {
+  const r = await run('tmux', ['display-message', '-p', '#{pid}\t#{start_time}']);
+  await sawTmuxServer(sessreg.parseServer(r.stdout), startedHere);
+  return { ok: true };
 }
 
 /**
@@ -5699,10 +5802,13 @@ const ABSENT_CONFIRM_MS = Math.max(200, Math.min(600_000,
  * carries the server it was seen in (pid + start time, from this listing), and
  * the probe is probeSessionEnded: the same server's "no such session" still
  * prunes; another server's answer marks the row lost with its server
- * (`lostAt`, `lostServer`) and keeps it for a restore. A lost row in the
- * listing again loses its marks; one that has not come back within
- * sessreg.LOST_KEEP_S is pruned with a line of its own. A row with no server
- * recorded (an older daemon's) keeps the rule above.
+ * (`lostAt`, `lostServer`) and keeps it for a restore — unless that server
+ * still runs behind the one answering, which holds the row unmarked. A lost
+ * row in the listing again loses its marks; one that has not come back within
+ * sessreg.LOST_KEEP_S is pruned with a line of its own, unless an open project
+ * counts it. A row with no server recorded (an older daemon's) keeps the rule
+ * above. The listing's server is noted (sawTmuxServer), which on the default
+ * socket also sets a server first seen here to outlive its last session.
  */
 const registryAbsence = absenceLib.absenceLedger(ABSENT_CONFIRM_MS);
 let registryReconcileBusy = false;
@@ -5725,12 +5831,12 @@ async function reconcileSessionRegistryPass() {
   const nowMs = Date.now();
   const live = [];
   const liveNames = new Set();
+  let seen = null;
   for (const line of stdout.trim().split('\n')) {
     if (!line) continue;
     const [name, created, serverPid, serverStart] = line.split('\t');
     if (!name) continue;
-    const seen = sessreg.parseServer(`${serverPid}\t${serverStart}`);
-    if (seen) tmuxServerSeen = seen;
+    seen = sessreg.parseServer(`${serverPid}\t${serverStart}`) || seen;
     liveNames.add(name);
     rememberBorn(name, created);
     const st = readSessionState(name) || {};
@@ -5743,6 +5849,7 @@ async function reconcileSessionRegistryPass() {
       serverStart,
     });
   }
+  if (seen) await sawTmuxServer(seen);
   // Which recorded sessions are confirmed gone, and which were lost with the
   // server they lived in. Decided BEFORE the registry is read for the write
   // below, because the probes await: a row added or removed while they ran
@@ -5804,8 +5911,23 @@ async function reconcileSessionRegistryPass() {
   }
   // A lost row that has not come back in a week goes — on its own line, never
   // counted as a session that ended.
-  const expired = new Set(Object.keys(merged)
-    .filter((name) => !liveNames.has(name) && sessreg.lostExpired(merged[name], now)));
+  //
+  // ⚠⚠ BUT NOT ONE AN OPEN PROJECT COUNTS. The projects reconcile holds a
+  // project only while its lead's row reads lost (probeSessionEnded); with the
+  // row gone it fell back to the old rule, and on day 7 the new server's
+  // "can't find session" — a server the lead never lived in — archived the
+  // project (terminal) as "the lead session is gone": the 2026-11-29 harm, a
+  // week late. So the lead's and every member's lost row of a project that is
+  // not archived stays until a person restores, reopens or ends the project
+  // (membershipIndex over listProjects, as the boot restore reads it). When the
+  // projects cannot be read, nothing expires this pass.
+  let expired = new Set();
+  const overdue = Object.keys(merged).filter((name) => !liveNames.has(name) && sessreg.lostExpired(merged[name], now));
+  if (overdue.length) {
+    let open = null;
+    try { open = projectsLib.membershipIndex(listProjects()); } catch { open = null; }
+    if (open) expired = new Set(overdue.filter((name) => !open.has(name)));
+  }
   const keep = new Set(Object.keys(merged).filter((name) => !gone.has(name) && !expired.has(name)));
   const { next, removed } = sessreg.pruneDead(merged, keep);
   saveRegistry(next);

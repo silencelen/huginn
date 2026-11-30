@@ -234,7 +234,7 @@ test('ATTACK 1 + 10: the server dies and a NEW EMPTY one answers: every row kept
   }
   // ATTACK 10: the projects reconcile probed both, read the reason, and held.
   const held = (who) => new RegExp(`project ${esc(SLUG)}: ${esc(who)} has been missing for [0-9]+ s, but tmux would not `
-    + 'confirm it is gone \\(it was in the tmux server that stopped at [0-9: -]+ — kept for restore\\) — holding');
+    + 'confirm it is gone \\(it was in a tmux server that is gone \\(last seen [0-9: -]+\\) — kept for restore\\) — holding');
   await until(() => count(held(`the lead (${L})`)) && count(held(`docs (${M})`)), ACT_MS, 'the project to hold both');
   await wait(4 * RECONCILE_MS);
   assertNothingEnded();

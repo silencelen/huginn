@@ -133,4 +133,36 @@ function probeVerdict(r) {
   return { gone: null, why: whyFailed(err, text) };
 }
 
-module.exports = { noServer, unitMainPid, unitAnswer, socketLost, listingVerdict, probeVerdict, firstLine };
+/** tmux's own title for its server process (proc_start → setproctitle). */
+const SERVER_TITLE = 'tmux: server';
+
+/**
+ * Whether a process's /proc entry — its `stat` and `cmdline` text, null when
+ * unreadable — is a tmux server that still RUNS.
+ *
+ * ⚠ THE TITLE IS NOT IN `cmdline` HERE. tmux titles its server `tmux:
+ * server`, and where that title lands depends on the build. Built without
+ * libbsd (the tmux 3.6b this was checked on, on a private socket),
+ * setproctitle is prctl(PR_SET_NAME): the kernel's process name — `comm`, and
+ * `stat`'s second field `(tmux: server)` — while `cmdline` keeps the argv the
+ * server was forked with (`tmux new-session …`, `tmux start-server ; …`).
+ * With libbsd's setproctitle the title is written over the argv, and
+ * `cmdline` starts with it. Either is a tmux server; a `tmux: client` is not.
+ *
+ * A zombie (`Z`) or a dead task (`X`) has exited, whatever its name still says.
+ * No `stat` at all is no process.
+ */
+function runningServerProc(stat, cmdline) {
+  const s = typeof stat === 'string' ? stat : '';
+  const open = s.indexOf('(');
+  const close = s.lastIndexOf(')');
+  if (open < 0 || close < open) return false;
+  const state = s.slice(close + 1).trim().charAt(0);
+  if (!state || state === 'Z' || state === 'X' || state === 'x') return false;
+  if (s.slice(open + 1, close) === SERVER_TITLE) return true;
+  return typeof cmdline === 'string' && cmdline.startsWith(SERVER_TITLE);
+}
+
+module.exports = {
+  noServer, unitMainPid, unitAnswer, socketLost, listingVerdict, probeVerdict, firstLine, runningServerProc,
+};
