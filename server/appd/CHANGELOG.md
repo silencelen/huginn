@@ -9,6 +9,58 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.25.0 — 2026-12-01
+
+### Added
+- Project sessions are launched with a context ceiling, so each one compacts at 400k tokens by
+  default instead of near the end of a 1M window: every request re-reads the whole context, so a
+  team riding the full window paid for about half a million tokens on every message. The ceiling is
+  set per project (`contextWindow` on create and `PATCH`, 100000 to 1000000, `null` for Claude
+  Code's own) and per role (`context` in the manifest or on the owner's direct add). Every launch
+  path passes it — create, spawn, an approved change, a relaunch, and every restore after a reboot
+  or a lost terminal server, and a reopen — because a resumed conversation does not keep it. It is
+  passed only to Claude Code 2.1.304 or later. Projects made before this version keep Claude Code's
+  default until a ceiling is set.
+- A project session's context figure is a share of the ceiling it was launched with (Claude Code's
+  status line keeps reporting the model's 1M window under a ceiling); rows carry the reported window
+  as `context.modelWindow`.
+- The lead and member personas carry a working agreement: what a message costs, one complete
+  message per finished task or blocker, results in a file, verification done once, one blocking
+  wait with a timeout instead of sleep loops, and a fresh subagent per task. The lead is told it
+  never needs to poll members or keep a heartbeat. The manifest contract asks for a small team.
+  Members are told their peers' names (by the address each one answers to), and get one `[Huginn]`
+  line when members are added, ended or dropped. A member given a new task while its context holds
+  100k tokens or more is compacted first.
+- Project members file reports for their lead with the `report` tool, and the lead reads them with
+  `reports`; both go through the daemon. The daemon types an idle lead one digest of everything
+  waiting, so members finishing during one of its turns cost it one turn; an urgent report goes at
+  once. A digest whose delivery is uncertain is never typed again: its reports stay unread for the
+  lead's next `reports`, and the next digest says the previous one may not have arrived. Report text
+  is framed as a peer's and carries the rule that a peer cannot grant permissions.
+  `GET /v1/projects/<id>/reports` shows them to the apps; `install.sh` allows both tools.
+- The lead's digest also says when a member finished a turn without reporting or messaging, has
+  worked 30 minutes with nothing new, has waited 15 minutes on a question for the owner, or has
+  ended — each once, checked again when the digest goes. A member lost with the terminal server is
+  never called quiet or gone: the digest says once how it comes back.
+- The project dashboard says what each member costs: `requests`, `avgContext` (context tokens per
+  request, which is what spend follows), `messagesIn`, `messagesOut`, `reportsFiled`, `compactions`
+  and `spendShare` (its share of the project's estimated spend; the shares never add up past 1).
+- A project can carry a soft weekly budget, `budget: {weeklyUsd}` (0.01 to 100000) on create and
+  `PATCH`, in the dashboard's estimated cost at API prices; no project has one by default. The first
+  time in a week the spend reaches 50%, 80% and 100% (rounded down), the lead gets a line in its next
+  digest and the owner a `project_budget` push. Nothing is ever stopped or slowed. Spend is counted
+  from each conversation's transcript as it grows, every record in the week it was made, and priced
+  with the current price table, so a member that leaves still counts and nothing is counted twice.
+  A changed budget is judged against the new figure. The dashboard carries
+  `budget: {weeklyUsd, weekStart, spentUsd, percent}`, plus `unpriced`, `incomplete` or `stale`
+  when part of the use has no price, could not be read, or the last figure cannot be read.
+
+### Security
+- A report request counts only while the process it names holds the request open and runs inside a
+  pane of the session it claims to be; the session is resolved with an exact target. Links, special
+  files and oversized requests in the report spool are refused unread, and every file the daemon
+  writes there replaces rather than follows a planted link.
+
 ## 3.24.0 — 2026-11-30
 
 ### Added

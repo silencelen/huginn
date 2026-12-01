@@ -138,7 +138,7 @@ const resumeLib = require('./lib/resume');
 // disagree about them; the file and the route live here.
 const quickLib = require('./lib/quickactions');
 
-const VERSION = '3.24.0';
+const VERSION = '3.25.0';
 const PORT = Number(process.env.HUGINN_APPD_PORT || 8787);
 const DEFAULT_DATA_DIR = '/var/lib/huginn-appd';
 const DATA_DIR = process.env.HUGINN_APPD_DATA || DEFAULT_DATA_DIR;

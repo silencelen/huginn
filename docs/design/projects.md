@@ -234,3 +234,16 @@ the look's time; a ledger that cannot be read is called stale, not "not measured
 what the spend has not reached under it. The looks run after the reconcile pass, apart from it, one sweep at a
 time; the ledger, with what was said, is written before anything is said, so a restart says nothing
 twice. On a subscription the unit measures how heavy the work is, not a bill.
+
+### Known limits (3.25.0)
+
+- A member adopted before 3.25.0 from a session with no name of its own, and given a new role since,
+  is named to its peers by its role label, which may be the address of a dropped holder still running.
+  Nothing on the record tells such a row apart; adopting after 3.25.0 records it.
+- A report store holds the newest 300 reports; when all 300 are still unread, the oldest waiting one
+  makes room. A stamp kept in memory after a failed save is lost on a restart, so those reports may go
+  once more.
+- The budget's ledger follows a transcript by inode, size and a fingerprint of every record read. A
+  different file written at the same path that reuses the inode and is at least as long would be read
+  on from the old place. Transcripts are per conversation and only appended to, and a restore from the
+  cleanup's archive writes back the same bytes, so this does not arise from huginn's own handling.

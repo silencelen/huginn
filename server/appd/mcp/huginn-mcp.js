@@ -31,7 +31,7 @@ const OUTBOX_DIR = process.env.HUGINN_OUTBOX_DIR || path.join(DATA_DIR, 'outbox'
 // neither and the default is the daemon's default.
 const STATE_DIR = process.env.HUGINN_APPD_STATE_DIR || process.env.HUGINN_CLAUDE_STATE_DIR || '/run/huginn-claude-state';
 const POLL_MS = Number(process.env.HUGINN_START_POLL_MS || 250);
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 // How long a report waits for the daemon to say it was filed. The daemon looks
 // every second; past this the tool says it could not confirm, and withdraws it.
 const REPORT_WAIT_MS = Number(process.env.HUGINN_REPORT_WAIT_MS || 10_000);
