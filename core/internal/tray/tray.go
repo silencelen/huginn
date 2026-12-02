@@ -21,8 +21,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,6 +77,369 @@ type role struct {
 	gui     traystate.GUI
 
 	readyDone atomic.Bool // the icon and menu are set up (see watchdog)
+
+	// "Stop sharing with <session>": a fixed pool of rows at the top of the
+	// menu, one per live screen share (showShares). Under mu.
+	shareRows  []*systray.MenuItem
+	shareID    []string             // the share each row is bound to; "" while free
+	shareLast  []string             // the share each row last showed, kept once it is free
+	shareSess  []string             // the session each row last showed, for "… ended"
+	shareShown []bool               // each row is in the menu (it then has a title; a hidden one has none)
+	shareFreed []time.Time          // when each row was let go (zero: never used)
+	shareLive  []traystate.ShareRow // the newest connected summary's shares
+	shareKnown bool                 // the newest summary was a connected one
+	shareWait  bool                 // a redraw is due when a row's hold ends
+	stopSent   map[string]bool      // shares a Stop went out for, while they are still listed
+	// shareNote is the share-request notices up now, by key: when each one
+	// expires (zero: it does not).
+	shareNote map[string]time.Time
+
+	// now and after are the clock and the timer (a test moves its own).
+	now   func() time.Time
+	after func(time.Duration, func())
+}
+
+// shareHold: a row let go is not handed to a different share for this long,
+// so a click aimed at the share it showed cannot stop another one.
+const shareHold = 5 * time.Second
+
+func (r *role) clock() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
+}
+
+func (r *role) later(d time.Duration, f func()) {
+	if r.after != nil {
+		r.after(d, f)
+		return
+	}
+	time.AfterFunc(d, f)
+}
+
+// addShareRows adds the pool of "Stop sharing" rows, hidden.
+func (r *role) addShareRows() {
+	for i := 0; i < traystate.ShareCap; i++ {
+		it := systray.AddMenuItem("", "Stop this screen share")
+		it.Hide()
+		r.shareRows = append(r.shareRows, it)
+	}
+	r.shareID = make([]string, len(r.shareRows))
+	r.shareLast = make([]string, len(r.shareRows))
+	r.shareSess = make([]string, len(r.shareRows))
+	r.shareShown = make([]bool, len(r.shareRows))
+	r.shareFreed = make([]time.Time, len(r.shareRows))
+}
+
+// rowStop shows row i as the Stop of a live share of session; mu is held.
+func (r *role) rowStop(i int, session string) {
+	it := r.shareRows[i]
+	r.shareSess[i] = session
+	it.SetTitle("Stop sharing with " + session)
+	if it.Disabled() {
+		it.Enable()
+	}
+	if !r.shareShown[i] {
+		it.Show()
+		r.shareShown[i] = true
+	}
+}
+
+// rowEnded: the share of row i ended. A row in the menu stays where it is,
+// disabled, saying so, so the rows under the cursor do not move; one hidden
+// stays hidden. mu is held.
+func (r *role) rowEnded(i int) {
+	if !r.shareShown[i] {
+		return
+	}
+	it := r.shareRows[i]
+	it.SetTitle("Sharing with " + r.shareSess[i] + " ended")
+	it.Disable()
+}
+
+// rowHide takes row i out of the menu with no name left in it; mu is held.
+func (r *role) rowHide(i int) {
+	if !r.shareShown[i] {
+		return
+	}
+	it := r.shareRows[i]
+	it.SetTitle("")
+	it.Hide()
+	r.shareShown[i] = false
+}
+
+// hideWhenHeld hides row i, let go at freed, once its hold is up: unless a
+// share took it since, or it was let go again later (that hold hides it).
+// mu is held.
+func (r *role) hideWhenHeld(i int, freed time.Time) {
+	r.later(shareHold, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.shareID[i] == "" && r.shareFreed[i].Equal(freed) {
+			r.rowHide(i)
+		}
+	})
+}
+
+// showShares draws the "Stop sharing" rows for the core's live shares; mu is
+// held. A row is bound to its share, never to a place in the list, so a click
+// reaches the share that row showed, or nothing:
+//   - A summary that is not connected (the core lost huginn, or the tray lost
+//     the core) says nothing of the shares: every row is hidden with no name
+//     left in it, but stays bound to its share.
+//   - Only a connected summary that no longer lists a share frees its row.
+//     For shareHold the row stays where it is, disabled, reading "Sharing
+//     with <session> ended" (a click on it does nothing), so the rows under
+//     the cursor do not move; then it is hidden with no name left in it.
+//   - A share listed again takes the row it last had, if that row is free.
+//   - Any other share takes the row free the longest, but never one let go
+//     less than shareHold ago. With none, it waits: the rows are drawn again
+//     when that hold ends.
+func (r *role) showShares(live []traystate.ShareRow, connected bool) {
+	r.shareKnown = connected
+	if !connected {
+		for i := range r.shareRows {
+			r.rowHide(i)
+		}
+		return
+	}
+	if len(live) > len(r.shareRows) {
+		live = live[:len(r.shareRows)]
+	}
+	r.shareLive = live
+	now := r.clock()
+	want := make(map[string]bool, len(live))
+	for _, s := range live {
+		if s.ID != "" {
+			want[s.ID] = true
+		}
+	}
+	for id := range r.stopSent {
+		if !want[id] {
+			delete(r.stopSent, id)
+		}
+	}
+	row := map[string]int{}
+	for i, id := range r.shareID {
+		if id == "" {
+			continue
+		}
+		if want[id] {
+			row[id] = i
+			continue
+		}
+		r.shareID[i], r.shareFreed[i] = "", now
+		r.rowEnded(i)
+		r.hideWhenHeld(i, now)
+	}
+	waiting := false
+	for _, s := range live {
+		if !want[s.ID] {
+			continue
+		}
+		i, ok := row[s.ID]
+		if !ok {
+			if i = r.freeRow(s.ID, now); i < 0 {
+				waiting = true
+				continue
+			}
+			row[s.ID] = i
+			r.shareID[i], r.shareLast[i] = s.ID, s.ID
+		}
+		r.rowStop(i, s.Session)
+	}
+	if waiting {
+		r.redrawWhenFree(now)
+	}
+}
+
+// freeRow is the row share id may take now, or -1; mu is held.
+func (r *role) freeRow(id string, now time.Time) int {
+	best := -1
+	for j, b := range r.shareID {
+		switch {
+		case b != "":
+			continue
+		case r.shareLast[j] == id:
+			return j // its own row
+		case r.shareLast[j] != "" && now.Sub(r.shareFreed[j]) < shareHold:
+			continue // let go a moment ago
+		}
+		if best < 0 || r.shareFreed[j].Before(r.shareFreed[best]) {
+			best = j
+		}
+	}
+	return best
+}
+
+// redrawWhenFree draws the rows again when the first hold ends, for a share
+// still waiting for a row; mu is held. One at a time: the next is set then.
+func (r *role) redrawWhenFree(now time.Time) {
+	if r.shareWait {
+		return
+	}
+	var due time.Duration
+	for j, b := range r.shareID {
+		if b == "" && r.shareLast[j] != "" {
+			if d := shareHold - now.Sub(r.shareFreed[j]); due == 0 || d < due {
+				due = d
+			}
+		}
+	}
+	if due <= 0 {
+		return // every row is bound: a row is freed only by a summary, which draws them all
+	}
+	r.shareWait = true
+	r.later(due, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.shareWait = false
+		if r.shareKnown {
+			r.showShares(r.shareLive, true)
+		}
+	})
+}
+
+// shareClicked is a click on row i: one Stop for the share the row was last
+// drawn with. A row with no share (one whose share ended: disabled, then
+// hidden), or one whose Stop already went out, sends nothing; a Stop that did
+// not get through can be clicked again.
+func (r *role) shareClicked(i int) {
+	r.mu.Lock()
+	id := ""
+	if i >= 0 && i < len(r.shareID) {
+		id = r.shareID[i]
+	}
+	if id == "" || r.stopSent[id] {
+		r.mu.Unlock()
+		return
+	}
+	if r.stopSent == nil {
+		r.stopSent = map[string]bool{}
+	}
+	r.stopSent[id] = true
+	r.mu.Unlock()
+	if !r.stopShare(id) {
+		r.mu.Lock()
+		delete(r.stopSent, id)
+		r.mu.Unlock()
+	}
+}
+
+// stopShare asks the core to stop share id: POST /core/shares/stop, and the
+// core calls appd with its own token. This process never holds one. True when
+// the core said it was done.
+func (r *role) stopShare(id string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	resp, err := ipc.Do(ctx, ipc.Client(r.o.Socket), http.MethodPost, "/core/shares/stop", map[string]string{"id": id})
+	if err != nil {
+		r.o.Logger.Printf("tray: stop sharing %s: %v", id, err)
+		return false
+	}
+	resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		r.o.Logger.Printf("tray: stop sharing %s: the core answered %d", id, resp.StatusCode)
+		return false
+	}
+	return true
+}
+
+// sharePost says whether a share-request notice is to be posted, and keeps
+// track of it. One still up is not posted again (a core that restarted asks
+// again; a second post would sound again). It comes down when the core
+// withdraws it, at its expiry (also from here, for a notification server
+// that keeps a critical notice past its expire_timeout), or at exit.
+func (r *role) sharePost(n traystate.Notice) bool {
+	if !strings.HasPrefix(n.Key, traystate.ShareKeyPrefix) {
+		return true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.clock()
+	if end, up := r.shareNote[n.Key]; up && (end.IsZero() || now.Before(end)) {
+		return false
+	}
+	var end time.Time
+	if n.Expire > 0 {
+		life := time.Duration(n.Expire) * time.Second
+		end = now.Add(life)
+		r.later(life, func() { r.shareExpired(n.Key, end) })
+	}
+	if r.shareNote == nil {
+		r.shareNote = map[string]time.Time{}
+	}
+	r.shareNote[n.Key] = end
+	return true
+}
+
+// shareExpired takes a share notice down at its expiry, unless it is not
+// that post any more (withdrawn, and posted again since).
+func (r *role) shareExpired(key string, end time.Time) {
+	r.mu.Lock()
+	got, up := r.shareNote[key]
+	if !up || !got.Equal(end) {
+		r.mu.Unlock()
+		return
+	}
+	delete(r.shareNote, key)
+	r.mu.Unlock()
+	if err := r.notifier.Withdraw(key); err != nil {
+		r.o.Logger.Printf("tray: notification withdraw %s: %v", key, err)
+	}
+}
+
+// shareGone: the core withdrew a share notice.
+func (r *role) shareGone(key string) {
+	r.mu.Lock()
+	delete(r.shareNote, key)
+	r.mu.Unlock()
+}
+
+// dropShareNotices takes every share-request notice this tray has up down,
+// in key order. At exit: no later tray knows their ids, and the core does not
+// post one again for a request it has posted.
+func (r *role) dropShareNotices() {
+	r.mu.Lock()
+	keys := make([]string, 0, len(r.shareNote))
+	for k := range r.shareNote {
+		keys = append(keys, k)
+	}
+	r.shareNote = nil
+	r.mu.Unlock()
+	sort.Strings(keys)
+	for _, k := range keys {
+		if err := r.notifier.Withdraw(k); err != nil {
+			r.o.Logger.Printf("tray: notification withdraw %s: %v", k, err)
+		}
+	}
+}
+
+// exit is systray's onExit, for every way this tray ends (Hide this icon,
+// the app's switch, an update's handover).
+func (r *role) exit() {
+	r.dropShareNotices()
+}
+
+// quitOnSignal ends the tray when one of sigs comes (exitSignals: on Linux a
+// logout's or a service manager's SIGTERM, and SIGINT; none on Windows), the
+// way every other exit does: onExit's withdrawals (exit, which onExit running
+// again does not repeat), then quit (systray.Quit). A second signal has its
+// default action again, so a tray stuck in its exit can still be stopped.
+func (r *role) quitOnSignal(sigs []os.Signal, quit func()) {
+	if len(sigs) == 0 {
+		return
+	}
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, sigs...)
+	go func() {
+		sig := <-ch
+		signal.Stop(ch)
+		r.o.Logger.Printf("tray: %v - taking the share notices down and leaving", sig)
+		r.exit()
+		quit()
+	}()
 }
 
 // Run shows the tray until the person quits it from the menu. It never returns
@@ -110,13 +475,24 @@ func Run(o Options) {
 	r.notifier = newNotifier(o.Logger, r.openApp)
 	waitForTaskbar()
 	go r.watchdog()
-	systray.Run(r.ready, func() {})
+	r.quitOnSignal(exitSignals, systray.Quit)
+	systray.Run(r.ready, r.exit)
 }
 
 func (r *role) ready() {
 	systray.SetTitle("huginn")
 	r.setIcon(traystate.Idle)
 	systray.SetTooltip("Huginn — connecting to huginn core…")
+	// The Stop for a live screen share comes first: the one thing that must
+	// be found at once, with the Huginn window hidden or closed.
+	r.addShareRows()
+	for i, it := range r.shareRows {
+		go func(i int, it *systray.MenuItem) {
+			for range it.ClickedCh {
+				r.shareClicked(i)
+			}
+		}(i, it)
+	}
 	r.open = systray.AddMenuItem("Open Huginn", "Open the huginn window")
 	systray.AddSeparator()
 	for i := 0; i < traystate.MenuCap; i++ {
@@ -222,6 +598,16 @@ func (r *role) setIcon(state string) {
 	systray.SetIcon(b)
 }
 
+// lostCore: the tray lost the core (it restarts, or this tray reconnects).
+// Nobody here can say what is live: the summary says so, and the Stop rows
+// hide but keep their shares. Share-request notices stay up: the core keeps
+// its offers, so it withdraws each when a digest says it is no longer
+// offered, or it expires.
+func (r *role) lostCore() {
+	r.show(traystate.Summary{State: traystate.Idle, Tooltip: "Huginn — huginn core is not running"})
+	r.showGUI(traystate.GUI{}) // nothing to reach the app through
+}
+
 // follow reads /core/events for the life of the tray, reconnecting with a short
 // backoff when the core is down or restarts (an update restarts it).
 func (r *role) follow() {
@@ -229,8 +615,7 @@ func (r *role) follow() {
 	backoff := time.Second
 	for {
 		err := r.stream(c)
-		r.show(traystate.Summary{State: traystate.Idle, Tooltip: "Huginn — huginn core is not running"})
-		r.showGUI(traystate.GUI{}) // nothing to reach the app through
+		r.lostCore()
 		if err != nil {
 			r.o.Logger.Printf("tray: core events: %v (retrying in %s)", err, backoff)
 		}
@@ -414,9 +799,12 @@ func (r *role) handle(event string, data []byte) {
 		}
 		var err error
 		if n.Action == "withdraw" {
+			r.shareGone(n.Key)
 			err = r.notifier.Withdraw(n.Key)
-		} else {
-			err = r.notifier.Post(n)
+		} else if r.sharePost(n) {
+			if err = r.notifier.Post(n); err != nil {
+				r.shareGone(n.Key) // not up: a post that comes again is tried again
+			}
 		}
 		if err != nil {
 			r.o.Logger.Printf("tray: notification %s %s: %v", n.Action, n.Key, err)
@@ -449,6 +837,7 @@ func (r *role) show(s traystate.Summary) {
 	} else {
 		r.working.Hide()
 	}
+	r.showShares(s.Shares, s.Connected)
 }
 
 // icoFromPNG wraps a 64x64 PNG in a one-image ICO container: Windows' tray

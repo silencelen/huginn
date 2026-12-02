@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"sort"
@@ -33,27 +34,143 @@ type watcher struct {
 	keepTray atomic.Int32 // the app's "Close to tray": 1 on, 0 off (on until it says)
 	mu       sync.Mutex
 	baseline notify.Baseline // survives stream reconnects: a reconnect is not news
-	focused  string          // the GUI's current target key, while it is fresh
-	focusAt  time.Time
+	// offers is the share requests a notice was decided for (notify.PlanShares):
+	// true = posted, false = held while the app was in front. It survives a
+	// stream reconnect like baseline (a notice still up is not posted again),
+	// and a clean stop (the notices stay up); dropped, and its notices
+	// withdrawn, only when the core leaves that huginn (stopped).
+	offers map[string]bool
+	// last is the newest digest while the stream is up (live): a held request
+	// is posted from it when the app leaves the front, and the summary drawn
+	// again from it when the app's id is learned.
+	last    notify.Watch
+	live    bool
+	focused string // the GUI's presence: "", "app", "sess:<name>" or "chat:<id>", while it is fresh
+	focusAt time.Time
+	// focusSeq counts presence reports, so a report's lapse (focusLapsed)
+	// can tell whether a newer one came since.
+	focusSeq uint64
+	// app is the desktop app's X-Huginn-Client, learned from what the core
+	// forwards for it: a share bound to it is "your screen".
+	app string
+
+	// now and after are the clock and the timer (a test moves its own).
+	now   func() time.Time
+	after func(time.Duration, func())
 }
 
 // focusTTL: a presence report older than this is ignored, so a GUI that died
 // without saying so does not suppress notifications forever.
 const focusTTL = 45 * time.Second
 
+func (w *watcher) clock() time.Time {
+	if w.now != nil {
+		return w.now()
+	}
+	return time.Now()
+}
+
+func (w *watcher) later(d time.Duration, f func()) {
+	if w.after != nil {
+		w.after(d, f)
+		return
+	}
+	time.AfterFunc(d, f)
+}
+
 func (w *watcher) focus() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if time.Since(w.focusAt) > focusTTL {
-		return ""
-	}
-	return w.focused
+	return w.focusLocked()
 }
 
+// setFocus is a presence report (POST /core/presence). Any value but "" is
+// the window in front: "sess:<name>" or "chat:<id>" with that target on
+// screen, or "app" with none selected. Share requests are held while it is,
+// because the card is on every screen of the app; "app" matches no session
+// or chat, so the "needs you" rules do not change for it. A desktop older
+// than "app" sends "" for a window in front with nothing selected, and keeps
+// the behaviour it had.
+//
+// The window leaving the front ("") posts a request held while it was in
+// front, if the newest digest still offers it: a window in front is not a
+// card the person saw. So does a report that goes stale with no newer one
+// (focusLapsed): a window that hung, or went without a word.
 func (w *watcher) setFocus(key string) {
 	w.mu.Lock()
-	w.focused, w.focusAt = key, time.Now()
-	w.mu.Unlock()
+	defer w.mu.Unlock()
+	w.focused, w.focusAt = key, w.clock()
+	w.focusSeq++
+	if key == "" {
+		w.postHeldLocked()
+		return
+	}
+	seq := w.focusSeq
+	w.later(focusTTL+time.Millisecond, func() { w.focusLapsed(seq) })
+}
+
+// focusLapsed: report seq is past focusTTL. Unless a newer one came since,
+// the window is no longer taken to be in front.
+func (w *watcher) focusLapsed(seq uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.focusSeq != seq || w.focusLocked() != "" {
+		return
+	}
+	w.postHeldLocked()
+}
+
+// postHeldLocked posts the share requests held while the app was in front
+// that the newest digest still offers; mu is held. Nothing while the stream
+// is down: nobody can say a request still waits (the next digest does).
+func (w *watcher) postHeldLocked() {
+	if !w.live {
+		return
+	}
+	asks, offers := notify.PlanShares(w.offers, w.last, false)
+	w.offers = offers
+	w.sendLocked(asks)
+}
+
+// clientID: appd's form of a client id (lib/shares.js CLIENT_RE).
+func clientID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] < 0x21 || id[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// learnDesktop takes note of the X-Huginn-Client the desktop app sends
+// through the core's /appd proxy: never the core's own, never one appd would
+// refuse. A new id draws the summary again from the newest digest, so the
+// tooltip says "your screen" now rather than at appd's next digest (an idle
+// watch sends none for a long time).
+func (w *watcher) learnDesktop(raw string) {
+	id := strings.TrimSpace(raw)
+	if !clientID(id) || id == w.d.installID {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.app == id {
+		return
+	}
+	w.app = id
+	if w.live {
+		w.publishSummary(summarizeFor(w.last, id))
+	}
+}
+
+// desktop is the desktop app's client id, "" until it is known.
+func (w *watcher) desktop() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.app
 }
 
 // claim is the X-Huginn-Notify answer (D14): this core will show notifications
@@ -97,7 +214,12 @@ func (w *watcher) headers() map[string]string {
 // run streams until ctx ends, reconnecting with backoff. The claim is a header,
 // so when it changes (a tray attaches, the screen locks) the stream is
 // re-opened to carry the new answer.
+//
+// However it stops (an unpair or a re-pair cancels it, so does the core
+// shutting down) it leaves no Stop row or sharing tooltip behind; the share
+// notices too when ctx was cancelled for errLeft (stopped).
 func (w *watcher) run(ctx context.Context, api *appd.Client) {
+	defer func() { w.stopped(errors.Is(context.Cause(ctx), errLeft)) }()
 	backoff := time.Second
 	for ctx.Err() == nil {
 		claimed := w.claimFresh()
@@ -122,7 +244,7 @@ func (w *watcher) run(ctx context.Context, api *appd.Client) {
 		if ctx.Err() != nil {
 			return
 		}
-		w.publishSummary(traystate.Summary{State: traystate.Idle, Tooltip: "Huginn — not reaching huginn", Connected: false})
+		w.streamEnded()
 		if err != nil {
 			w.d.logf("watch: %v (retrying in %s)", err, backoff)
 		} else {
@@ -168,36 +290,98 @@ func (w *watcher) stream(ctx context.Context, api *appd.Client) error {
 	return nil
 }
 
+// digest turns one digest into the summary and the notices. All of it under
+// mu, sends included (they never block): a share request posted by a focus
+// change cannot overtake the withdrawal a newer digest decided for it.
 func (w *watcher) digest(wd notify.Watch) {
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	decisions, next := notify.Plan(w.baseline, wd, w.focusLocked(), true)
 	w.baseline = next
-	w.mu.Unlock()
-	w.publishSummary(summarize(wd))
-	for _, dc := range decisions {
+	// Share requests go out whatever else holds notices back: appd keeps the
+	// digest's `shares` live under an alert hold, as it pushes them to phones
+	// (a request lives 120 s; a held one would expire unseen).
+	asks, offers := notify.PlanShares(w.offers, wd, w.focusLocked() != "")
+	w.offers = offers
+	w.last, w.live = wd, true
+	w.publishSummary(summarizeFor(wd, w.app))
+	w.sendLocked(append(decisions, asks...))
+}
+
+// sendLocked sends decisions as notices; mu is held.
+func (w *watcher) sendLocked(dcs []notify.Decision) {
+	for _, dc := range dcs {
 		// ⚠ SENT, NEVER RETAINED. A notice is news of the moment it was
 		// decided. Retained, the newest one was replayed to every tray that
 		// connected later (the next sign-in, a reconnect): a toast hours after
 		// the fact, which appd had already sent to Telegram because no tray was
 		// there to show it. What is still true rides the summary above, which
 		// IS retained: the icon and menu name the sessions that need you.
-		w.d.hub.Send(ipc.Event{Name: traystate.EventNotice, Data: render(dc)})
+		w.send(render(dc))
+	}
+}
+
+// lostSummary is what the tray shows while the core cannot say what huginn is
+// doing: no rows, no sharing tooltip. The tray keeps each Stop row bound to
+// its share across it, hidden.
+var lostSummary = traystate.Summary{State: traystate.Idle, Tooltip: "Huginn — not reaching huginn", Connected: false}
+
+// streamEnded: the watch stream ended and is about to be opened again (a lock
+// or unlock flips the claim, a tray attaches, a network blip). Not news: a
+// request notice still up stays up and is not posted again when the stream
+// is back; it is withdrawn when a digest says the request is no longer
+// offered, or it expires on its own (renderShare).
+func (w *watcher) streamEnded() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.last, w.live = notify.Watch{}, false
+	w.publishSummary(lostSummary)
+}
+
+// stopped: the watcher is done. The rows and the sharing tooltip go with the
+// summary however it stopped. The request notices go only when left: the
+// core left that huginn (an unpair, a pairing with another), so nobody can
+// say any more when those requests end. A clean stop (shutdown, a service
+// restart, an update's handover) leaves them up: the next core knows them by
+// id and withdraws each when its digest says so, the tray does not post one
+// it still holds again (no second sound), and each expires with its request.
+func (w *watcher) stopped(left bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.last, w.live = notify.Watch{}, false
+	w.publishSummary(lostSummary)
+	if left {
+		w.dropSharesLocked()
 	}
 }
 
 func (w *watcher) focusLocked() string {
-	if time.Since(w.focusAt) > focusTTL {
+	if w.clock().Sub(w.focusAt) > focusTTL {
 		return ""
 	}
 	return w.focused
 }
 
 func (w *watcher) publishSummary(s traystate.Summary) {
-	w.d.hub.Publish(ipc.Event{Name: traystate.EventTray, Data: s})
+	if w.d.hub != nil {
+		w.d.hub.Publish(ipc.Event{Name: traystate.EventTray, Data: s})
+	}
 }
 
-// summarize is the tray's view of a digest (the desktop's TrayModel.summarize).
-func summarize(wd notify.Watch) traystate.Summary {
+// send sends one notice to the trays attached now (never retained).
+func (w *watcher) send(n traystate.Notice) {
+	if w.d.hub != nil {
+		w.d.hub.Send(ipc.Event{Name: traystate.EventNotice, Data: n})
+	}
+}
+
+// summarize is the tray's view of a digest (the desktop's TrayModel.summarize),
+// with the desktop app's client id not known.
+func summarize(wd notify.Watch) traystate.Summary { return summarizeFor(wd, "") }
+
+// summarizeFor is summarize where app is the desktop app's client id ("" while
+// it is not known): a share bound to it is "your screen".
+func summarizeFor(wd notify.Watch, app string) traystate.Summary {
 	var attention []string
 	working := 0
 	for name, st := range wd.Sessions {
@@ -231,6 +415,11 @@ func summarize(wd notify.Watch) traystate.Summary {
 		attention = attention[:traystate.MenuCap]
 	}
 	s.Attention = attention
+	// A live share says so first; the icon keeps its state (BRAND.md's ladder).
+	if rows, lead := shareRows(wd, app); len(rows) > 0 {
+		s.Shares = rows
+		s.Tooltip = fitTip(lead + " · " + s.Tooltip)
+	}
 	return s
 }
 
@@ -275,6 +464,8 @@ func render(dc notify.Decision) traystate.Notice {
 			Body: "Its Fable window ran out; it goes back when the window resets.", URL: openURL(notify.Sessions, dc.Session)}
 	case notify.LadderUp:
 		return traystate.Notice{Action: "post", Key: notify.SessionKey(dc.Session), Title: dc.Session + " is back on its own model", Body: "Its window reset.", URL: openURL(notify.Sessions, dc.Session)}
+	case notify.ShareRequest:
+		return renderShare(dc)
 	}
 	return traystate.Notice{}
 }

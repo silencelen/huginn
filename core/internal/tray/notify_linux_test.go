@@ -142,3 +142,37 @@ func TestNotificationClickMatchesByIdNotByActionKey(t *testing.T) {
 		t.Fatalf("OpenURL ran %v", *opened)
 	}
 }
+
+// L3: a notice's expiry reaches the notification server as its
+// expire_timeout (ms), urgent or not. A notice that expires is never
+// critical: a server keeps a critical notice until it is closed, whatever its
+// expire_timeout (FDO), so a share request nobody is left to withdraw would
+// outlive the request. It goes out with normal urgency and, urgent, asks for
+// the sound (the desktop app's sound-name for an urgent notice). An urgent
+// notice with no expiry stays critical and up (0); any other takes the
+// server's default (-1).
+func TestNoticeExpiryReachesTheNotificationServer(t *testing.T) {
+	share := traystate.Notice{Action: "post", Key: traystate.ShareKeyPrefix + shareA, Urgent: true, Expire: 120}
+	for _, c := range []struct {
+		n       traystate.Notice
+		urgency byte
+		timeout int32
+		sound   string
+	}{
+		{share, 1, 120000, "message-new-instant"},
+		{traystate.Notice{Urgent: true, Expire: 120}, 1, 120000, "message-new-instant"},
+		{traystate.Notice{Urgent: true}, 2, 0, ""},
+		{traystate.Notice{Expire: 120}, 1, 120000, ""},
+		{traystate.Notice{}, 1, -1, ""},
+	} {
+		h, to := fdoHints(c.n)
+		u, _ := h["urgency"].Value().(byte)
+		s, _ := h["sound-name"].Value().(string)
+		if u != c.urgency || to != c.timeout || s != c.sound {
+			t.Errorf("%+v: urgency %d timeout %d sound %q, want %d %d %q", c.n, u, to, s, c.urgency, c.timeout, c.sound)
+		}
+		if e, _ := h["desktop-entry"].Value().(string); e != "huginn-desktop-kt" {
+			t.Errorf("%+v: desktop-entry %q", c.n, e)
+		}
+	}
+}

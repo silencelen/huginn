@@ -52,6 +52,11 @@ func (d *Daemon) proxy(w http.ResponseWriter, r *http.Request) {
 	if r.URL.RawQuery != "" {
 		path += "?" + r.URL.RawQuery
 	}
+	// The desktop app is the front end that names itself: the tray's tooltip
+	// tells a share bound to it ("your screen") from another client's.
+	if d.watch != nil {
+		d.watch.learnDesktop(r.Header.Get("X-Huginn-Client"))
+	}
 	api := d.apiClient()
 	if api == nil {
 		ipc.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "huginn core is not paired with huginn: run `huginn core pair`", "kind": "unpaired"})

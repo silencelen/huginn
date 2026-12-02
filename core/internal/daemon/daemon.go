@@ -47,7 +47,7 @@ type Daemon struct {
 	mu      sync.Mutex
 	api     *appd.Client
 	run     *runner.Runner
-	stopRun context.CancelFunc
+	stopRun context.CancelCauseFunc // errLeft when the core leaves that huginn (haltRunner)
 	runDone chan struct{}
 	migrate string        // one line: what the first-start import did
 	last    runner.Status // newest status published, runner or not ("not paired" has no runner)
@@ -240,7 +240,7 @@ func (d *Daemon) restartRunnerLocked(ctx context.Context) {
 		Logf:     d.logf,
 		Home:     home,
 	})
-	rctx, cancel := context.WithCancel(ctx)
+	rctx, cancel := context.WithCancelCause(ctx)
 	done := make(chan struct{})
 	d.setRunner(api, r, cancel, done)
 	go func() {
@@ -284,15 +284,25 @@ func (d *Daemon) stopRunner(cancelJobs bool) {
 // runner and its client stay published until the caller replaces them, and
 // the client is returned for the caller to close after that. Without
 // cancelJobs a job it is running is left to finish, and this waits for it.
+//
+// cancelJobs is the core leaving that huginn (an unpair, a pairing with
+// another one): what belongs to it stops, a job and the share-request notices
+// (errLeft, watcher.stopped). Without it (the end of Run: a shutdown, a
+// service restart, an update's handover) the notices stay up for the next
+// core.
 func (d *Daemon) haltRunner(cancelJobs bool) *appd.Client {
 	d.mu.Lock()
 	stop, done, api, r := d.stopRun, d.runDone, d.api, d.run
 	d.mu.Unlock()
 	if stop != nil {
-		if cancelJobs && r != nil {
-			r.CancelJobs()
+		var why error
+		if cancelJobs {
+			why = errLeft
+			if r != nil {
+				r.CancelJobs()
+			}
 		}
-		stop()
+		stop(why)
 		<-done
 	}
 	return api
@@ -321,7 +331,7 @@ func (d *Daemon) reroute() {
 	d.restartRunnerLocked(d.ctx)
 }
 
-func (d *Daemon) setRunner(api *appd.Client, r *runner.Runner, stop context.CancelFunc, done chan struct{}) {
+func (d *Daemon) setRunner(api *appd.Client, r *runner.Runner, stop context.CancelCauseFunc, done chan struct{}) {
 	d.mu.Lock()
 	d.api, d.run, d.stopRun, d.runDone = api, r, stop, done
 	d.mu.Unlock()
@@ -590,6 +600,7 @@ func (d *Daemon) routes(mux *http.ServeMux) {
 	d.routeHandlers(mux)
 	d.localHandlers(mux)
 	d.pairPhoneHandlers(mux)
+	d.shareHandlers(mux)
 	mux.HandleFunc("GET /core/events", func(w http.ResponseWriter, r *http.Request) {
 		// A tray role identifies itself, so the core knows somebody can SEE a
 		// notification before it claims them from appd (D14).
@@ -631,10 +642,12 @@ func (d *Daemon) routes(mux *http.ServeMux) {
 		}
 		d.hub.ServeHTTP(w, r)
 	})
-	// POST /core/presence {"focused":"sess:<name>"|"chat:<id>"|"", "closeToTray":bool}:
+	// POST /core/presence {"focused":"sess:<name>"|"chat:<id>"|"app"|"", "closeToTray":bool}:
 	// what the GUI shows, so its question is not also a toast, and its "Close
-	// to tray" for the tray's menu. Repeated while visible; a focus older than
-	// focusTTL is ignored.
+	// to tray" for the tray's menu. "app" is the window in front and visible
+	// with no chat or session selected; "" is the window not in front
+	// (watcher.setFocus). Repeated while visible; a focus older than focusTTL
+	// is ignored.
 	mux.HandleFunc("POST /core/presence", func(w http.ResponseWriter, r *http.Request) {
 		var p struct {
 			Focused     *string `json:"focused"` // absent: focus unchanged (a Close-to-tray report alone)

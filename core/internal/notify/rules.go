@@ -63,6 +63,8 @@ type Decision struct {
 	ResetsAt string
 	Sessions []string
 	To       string
+	ShareID  string
+	Reason   string
 }
 
 // Plan is the notification router's decisions, with no OS, no network and no

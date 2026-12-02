@@ -182,6 +182,16 @@ func TestLookingAtOneSessionDoesNotSuppressAnother(t *testing.T) {
 	eq(t, []Decision{att("b")}, p.d)
 }
 
+// The desktop's "app" focus (its window in front and visible with nothing
+// selected) names no target: the "needs you" and "finished" rules do not
+// change for it, a session or a chat called "app" included. Only a share
+// request is held under it (PlanShares), like under any focus.
+func TestAppFocusSuppressesNoTarget(t *testing.T) {
+	base := seed(watch(sess("app", "idle", "main", "idle"), chats(map[string]Chat{"app": {FinishedRuns: 1}})))
+	p := step(base, watch(sess("app", "attention", "main", "attention"), chats(map[string]Chat{"app": {FinishedRuns: 2}})), "app", true)
+	eq(t, []Decision{att("app"), att("main"), {Kind: Finished, ChatID: "app"}}, p.d)
+}
+
 func TestDisabledSuppressesPostsButNeverWithdrawals(t *testing.T) {
 	base := seed(watch(sess("a", "attention", "b", "idle")))
 	p := step(base, watch(sess("a", "idle", "b", "attention")), "", false)

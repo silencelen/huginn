@@ -27,6 +27,10 @@ type Watch struct {
 	// Headroom is nil on a daemon older than 3.0.0, which leaves every
 	// headroom baseline empty and no headroom decision is ever reached.
 	Headroom *Headroom `json:"headroom"`
+	// Shares is the open screen shares (offered, accepted, live). Nil on a
+	// daemon without screen shares, which changes nothing; an entry or a list
+	// that does not decode is left out, never the digest (ShareList).
+	Shares ShareList `json:"shares"`
 }
 
 // Chat is one chat's entry in the digest.

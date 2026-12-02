@@ -59,7 +59,27 @@ type Summary struct {
 	Attention []string `json:"attention"` // sessions waiting on an answer, capped for a menu
 	Working   int      `json:"working"`
 	Connected bool     `json:"connected"` // false: the core cannot reach huginn right now
+	// Shares are the live screen shares (accepted, not ended), capped at
+	// ShareCap: one "Stop sharing with <session>" row each. Absent while none
+	// is live, and always from a daemon without screen shares.
+	Shares []ShareRow `json:"shares,omitempty"`
 }
+
+// ShareRow is one live screen share as the tray's menu carries it. The row is
+// bound to ID, never to its place in the list.
+type ShareRow struct {
+	ID      string `json:"id"`
+	Session string `json:"session"` // already cleaned by the core for showing
+}
+
+// ShareCap is how many "Stop sharing" rows the menu carries. One open share
+// per session: more than a few at once is not a menu any more.
+const ShareCap = 3
+
+// ShareKeyPrefix starts the key of every share-request notice ("share:<id>",
+// one per share). The tray takes those down when it exits (no later tray
+// knows their ids), and never posts one again while it is still up.
+const ShareKeyPrefix = "share:"
 
 // Notice is one OS notification to post or take down.
 type Notice struct {
@@ -69,6 +89,10 @@ type Notice struct {
 	Body   string `json:"body,omitempty"`
 	Urgent bool   `json:"urgent,omitempty"` // "needs you": sound, stays up
 	URL    string `json:"url,omitempty"`    // huginn://open?... opened on click
+	// Expire: seconds after which the notice takes itself down, whoever is
+	// left to withdraw it (0: it does not). A share request's notice lives as
+	// long as the request does.
+	Expire int `json:"expire,omitempty"`
 }
 
 // MenuCap is how many "needs you" rows the menu carries before it stops

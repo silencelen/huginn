@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/godbus/dbus/v5"
 
@@ -64,6 +65,39 @@ func newNotifier(l *log.Logger, open func(target string)) Notifier {
 func bodyText(s string) string {
 	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
 }
+
+// soundName is the sound an urgent notice asks for when it cannot be critical
+// (the desktop app's own urgent notices ask for the same).
+const soundName = "message-new-instant"
+
+// fdoHints is a notice's hints and expire_timeout (ms) for Notify.
+//   - Urgent with no Expire is critical: it stays until answered or withdrawn.
+//   - A notice with an Expire goes at its expire_timeout, so one nobody is
+//     left to withdraw (the tray died) still goes. Never critical, urgent or
+//     not: a server does not time a critical notice out (FDO), so it goes out
+//     with normal urgency and, urgent, asks for the sound critical would
+//     have made. A server that keeps it past its time anyway has the tray
+//     take it down (role.sharePost). A share request's notice is one.
+//   - Any other is normal, at the server's own timeout.
+func fdoHints(t traystate.Notice) (map[string]dbus.Variant, int32) {
+	urgency, timeout := byte(1), int32(-1)
+	hints := map[string]dbus.Variant{"desktop-entry": dbus.MakeVariant("huginn-desktop-kt")}
+	switch {
+	case t.Expire > 0:
+		timeout = int32(t.Expire) * 1000
+		if t.Urgent {
+			hints["sound-name"] = dbus.MakeVariant(soundName)
+		}
+	case t.Urgent:
+		urgency, timeout = 2, 0
+	}
+	hints["urgency"] = dbus.MakeVariant(urgency)
+	return hints, timeout
+}
+
+// exitSignals end the tray through onExit (role.quitOnSignal): SIGTERM from
+// a logout or the service manager, and SIGINT.
+var exitSignals = []os.Signal{syscall.SIGTERM, os.Interrupt}
 
 // CanDeliver: a notification server owns the name, or the bus can start one.
 func (n *dbusNotifier) CanDeliver() bool {
@@ -136,15 +170,7 @@ func (n *dbusNotifier) Post(t traystate.Notice) error {
 	if err != nil {
 		return err
 	}
-	urgency := byte(1)
-	timeout := int32(-1)
-	if t.Urgent {
-		urgency, timeout = 2, 0 // critical: stays until answered or withdrawn
-	}
-	hints := map[string]dbus.Variant{
-		"urgency":       dbus.MakeVariant(urgency),
-		"desktop-entry": dbus.MakeVariant("huginn-desktop-kt"),
-	}
+	hints, timeout := fdoHints(t)
 	actions := []string{}
 	if t.URL != "" {
 		actions = []string{"default", "Open"}
