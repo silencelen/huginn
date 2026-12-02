@@ -1,5 +1,21 @@
 # Huginn Desktop changelog
 
+## 2.16.0
+
+### Added
+- Projects: a project's dashboard says what each member costs to run: the context each request
+  carried on average, how many requests it made and its share of the project's spend, and how many
+  messages it received and sent, the reports it filed and its compactions. When the project has a
+  weekly budget, the dashboard shows what was spent this week against it, and says when part of the
+  use has no price, could not be read, or the last figure cannot be read. Both are estimates; the
+  budget is soft and never stops anything. Needs huginn-appd 3.25.0 or newer; an older daemon shows
+  the dashboard as before.
+
+### Changed
+- Dependency updates: Android Gradle Plugin 9.5.3, Ktor 3.6.2, Gradle 9.9.2 and the Firebase BOM 35.2.0.
+
+Carries huginn core 2.16.0.
+
 ## 2.15.0
 
 ### Added
