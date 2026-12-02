@@ -1,5 +1,28 @@
 # Huginn changelog
 
+## 3.24.0 — 2026-12-02
+
+### Added
+- Screen sharing with a session, see only. When a session asks to see your screen, a card at the
+  top of every screen says who asks and shows its reason as a labelled line of the session's
+  words; a notification says the same, and tapping it opens the app on the card (it never accepts
+  anything). Accept opens Android's own screen-capture dialog (where Android offers it, you can
+  pick one app instead of the whole screen); nothing is captured until you accept both. "Share
+  screen" in a session's menu starts a share of your own the same way. Needs huginn-appd 3.26.0 or
+  newer; with an older daemon nothing changes.
+- Sharing needs notifications, because the Stop lives in one: on Android 13 and later Accept asks
+  for them first. When they are refused, turned off for the app, or the screen-sharing channel is
+  blocked, nothing starts and the card says so, with Open settings.
+- While a share runs, a notification "Sharing your screen with <session>" with Stop stays up the
+  whole time, and a banner with Stop shows in the app. Android's own "Stop sharing" and the lock
+  screen end it the same way, and a Stop that does not reach huginn is sent again until it does.
+- A screenshot sends one frame; a watch sends a frame only when something on screen changed (every
+  pixel is compared), at most one every 3 s and at most 1568 px on the long edge. A frame whose
+  upload breaks off is not sent again as it was: the next one goes smaller. With the app lock on,
+  the app's own window stays black in every frame.
+- A share this phone was still running when the app was killed is stopped the next time the app
+  starts, even in the background, and never resumed.
+
 ## 3.23.0 — 2026-12-01
 
 ### Added

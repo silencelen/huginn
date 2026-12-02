@@ -1,8 +1,9 @@
 # Screen shares
 
-**Status:** the server half (appd and its MCP tools) is implemented (Train C, piece C1), and the desktop
-client on Windows and X11 (C2; a Wayland desktop refuses with the reason). Still to come: Android (C3),
-Wayland through xdg-desktop-portal (C4, if wanted), one window instead of the whole screen.
+**Status:** implemented in huginn-appd 3.26.0 (the daemon and its MCP tools), Huginn Desktop 2.17.0 on
+Windows and Linux X11 (a Wayland session is refused with the reason), the tray of huginn core 2.17.0, and
+the Android app 3.24.0. Still to come: Wayland through xdg-desktop-portal, if wanted, and one window
+instead of the whole screen on the desktop.
 
 A Claude Code session asks to see the person's screen; the person accepts on one of their clients; frames come
 up from that client, and the session receives them as image results. **See only**: a screenshot on request, or
@@ -61,6 +62,51 @@ in [api.md, Screen shares](../reference/api.md#screen-shares).
 9. **The `share_request` push ignores an alert hold, on purpose.** A card lives 120 s and a hold can last up to
    10 min: a held request would expire unseen. The digest's `shares` stay live under a hold as well.
 
+## Client rules
+
+Every client that captures holds to these:
+
+- **A Stop stays in view for the whole time this device captures**, whatever the app's window does
+  (hidden to a tray, minimized, covered by other apps). On the desktop that is an always-on-top bar,
+  "Sharing your screen with <session>" with Stop; on Android, the persistent notification with Stop.
+  Every tray, the app's own and huginn core's, also carries "Stop sharing with <session>", and its
+  tooltip says that sharing is on.
+- **The capturing client calls stop when the person ends the capture without pressing Stop**: Quit, an
+  update's install, or a capture that cannot go on (a look or an upload that throws). That stop withholds
+  like every other. After a crash, the app's next start stops every live share bound to its own id that
+  it is not capturing; it never resumes one.
+- **Who stops what.** The person's explicit Stop (a bar, a banner, a tray row, the notification, Android's
+  own "Stop sharing") is asked again on a backoff until it lands, for any share. The stops a client
+  originates (Quit, a capture that cannot go on, the start-up check) go only to shares bound to it:
+  captured there, or shown bound to its id by the newest word from appd.
+- **The picked screen is pinned at Accept** by its device id and its bounds. A look that cannot find that
+  same screen captures nothing (a pause) and never falls back to another screen.
+- **A press made while this client's Accept is on its way wins.** A Decline or a Stop pressed meanwhile
+  stops the share, and the capture never starts; a digest that says the share ended keeps it from
+  starting too. Otherwise the client confirms with appd that the share is open before its first capture.
+  The card's buttons are disabled while its Accept is pending.
+- **Frames are spaced from the end of the previous upload**, as appd's 2.5 s gap counts from the end of
+  the last body. A frame goes up only when the screen changed, by a hash of every pixel (a hash of a
+  thumbnail missed changes).
+
+## Accepted limits
+
+Known and accepted; none of them lets a frame reach a session without the person's Accept:
+
+- **A frame handed over while its share's record could not be saved** (a full disk) can be deleted at
+  the next daemon restart. The session already had it, and its transcript keeps it.
+- **A stored share written before the record of handed frames existed** reads as if no frame was handed,
+  so its frames are deleted. No released daemon wrote such a share.
+- **An older huginn core with a tray but no screen shares** posts no request notification while the
+  desktop window is hidden. The desktop installs its own core, so this lasts only until that core is
+  replaced, and it fails safe: nothing is captured without the card's Accept.
+- **A stop answered 404 counts as landed** (nothing is left to stop). A person's Stop that keeps getting
+  another 4xx is asked again every 15 s.
+- **huginn core's request notification** can stay up to two minutes after huginn core crashes, and a
+  rare error path of the tray withdraws it and posts it again, with a second sound.
+- **On Android, a failure of the start-up check** that stops this phone's leftover shares is only
+  logged; such a share's Stop on any client still ends it.
+
 ## Where it lives
 
 - `server/appd/lib/shares.js`: the state machine, the frame rules, the ring, retention, the store.
@@ -70,10 +116,15 @@ in [api.md, Screen shares](../reference/api.md#screen-shares).
 - `server/appd/lib/watch.js` `withShares`: the open shares on the watch digest.
 - `mobile/core/.../data/Shares.kt`: the share models, the words every client shows (the reason cleaned
   again on the client), and `ShareCapture`, the capture loop both apps run: look about once a second,
-  send only a changed frame (a thumbnail's hash), never two closer than 3 s (counted from the end of the
-  previous upload), one frame for a screenshot, and nothing while the share is not confirmed open; a look
-  or an upload that throws ends the capture, is logged, and makes one bounded stop call. `HuginnClient` makes the calls (`Watch.shares` is
-  null on a daemon without shares: no card, no "Share screen").
+  send only a changed frame (a 64-bit hash of every pixel), never two closer than 3 s (counted from the
+  end of the previous upload), one frame for a screenshot, and nothing while the share is not confirmed
+  open; a look or an upload that throws ends the capture, is logged, and stops the share.
+  `HuginnClient` makes the calls (`Watch.shares` is null on a daemon without shares: no card, no "Share
+  screen").
+- `mobile/core/.../data/ShareStops.kt`: the stop latch both apps share. The person's explicit Stop is asked
+  again on a backoff until it lands, for any share; the stops a client originates (Quit, a capture that
+  cannot go on, the start-up check) go only to shares bound to it. `OneShotFrames.kt`: OkHttp never sends a
+  frame twice by itself, so a frame whose upload broke off is re-encoded smaller instead.
 - `mobile/ui/.../ShareCards.kt`: the consent card and the sharing banner.
 - `mobile/app-desktop/.../share/`: `DesktopShares` (capture starts only from this computer's own Accept
   or "Share screen"; the digest can only stop one; while a digest leaves the share out, or the watch
@@ -83,8 +134,20 @@ in [api.md, Screen shares](../reference/api.md#screen-shares).
   install and the shutdown hook stop each captured share once, 2 s in all; the first digest of a run
   stops this id's live shares it does not capture), `ScreenFrames.kt` (the screen pinned at the press
   by its device id AND bounds, a look that cannot find it reads nothing; chips named by place and size;
-  an area-averaged thumbnail for the change hash; the JPEG at long edge 1568 and at most 1.5 MiB; the
-  Wayland refusal), `ShareBar.kt` (an always-on-top, never-focused bar with a Stop per captured share,
+  the change hash over every pixel, read where Robot's raster lies; the JPEG at long edge 1568 and at
+  most 1.5 MiB; the Wayland refusal, XWayland included), `ShareBar.kt` (an always-on-top, never-focused
+  bar with a Stop per captured share,
   at the top centre of the pinned screen, and the app's own tray rows) and `ShareStrip` (above every
   screen). Frames go up through huginn core's proxy, which passes the raw body and every `X-Huginn-*`
-  header; the desktop holds no token.
+  header; the desktop holds no token. `ShareNotices.kt`: the app's own request notification, used only
+  where huginn core's tray is not running.
+- `mobile/app/.../share/`: `PhoneShares` (the cards, the banners and the capture of the share accepted on
+  this phone: notifications first, then Android's own capture dialog, and only then the Accept to appd),
+  `ScreenProjection` (MediaProjection through a VirtualDisplay; Android draws a FLAG_SECURE window, the app
+  lock, black), `ShareCaptureService` (the foreground service of type mediaProjection and its notification
+  with Stop), `ShareRequestNotice` (the `share_request` push), `ShareRuntime` (the start-up check and the
+  notification gate), `PhoneShareStrip` (the card and banner above every screen) and `FrameFit` (the
+  frame's size and the change hash straight from the capture's pixels).
+- `core/internal/daemon/shares.go`, `core/internal/notify/shares.go` and `core/internal/tray/`: huginn
+  core's tray, its tooltip and "Stop sharing with <session>" rows (up to three, through the core; the
+  tray holds no token), and the request notification that only opens the app.

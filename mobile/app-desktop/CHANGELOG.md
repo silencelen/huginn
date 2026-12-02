@@ -1,5 +1,32 @@
 # Huginn Desktop changelog
 
+## 2.17.0
+
+### Added
+- Screen sharing with a session, see only. When a session asks to see your screen, a card says
+  which session asks and shows its reason as a labelled line of the session's words; nothing is
+  captured until you press Accept. With more than one screen, pick one on the card, each named by
+  its place and size ("Left · 1920×1080"). The picked screen stays pinned for the whole share: while
+  it is gone nothing is captured, and no other screen is ever taken instead. "Share screen" in a
+  session's menu starts a share yourself.
+- While this computer shares, an always-on-top bar "Sharing your screen with <session>" with Stop
+  stays in view whatever the window does (hidden to the tray, minimized or covered). The app's tray
+  and huginn core's tray carry "Stop sharing with <session>", and their tooltips say that sharing
+  is on. Above every view, a banner with Stop shows each share from any of your devices. A Stop
+  that does not reach huginn is sent again until it lands; a Decline or Stop pressed while an
+  Accept is on its way wins.
+- A watch sends the whole screen, downscaled to at most 1568 px, only when a pixel changed and at
+  most one frame every 3 s; a screenshot sends one frame. Frames go up through huginn core; the
+  desktop holds no token.
+- Quit, an update's install, or a capture that cannot go on stops the share. After a crash, the
+  next start stops a live share of this computer that it is not capturing, and never resumes one.
+- When huginn core's tray is not running, a request shows as the app's own notification while the
+  window is not in front. It opens the window and never accepts anything.
+- Windows and Linux X11. A Wayland session is refused with the reason on the card, also when apps
+  run through XWayland; with no screen to capture the card says "No screen to share".
+
+Needs huginn-appd 3.26.0 or newer; with an older daemon nothing changes. Carries huginn core 2.17.0.
+
 ## 2.16.0
 
 ### Added

@@ -8,6 +8,26 @@ and the daemon ([`server/appd/CHANGELOG.md`](server/appd/CHANGELOG.md)).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions use
 [SemVer](https://semver.org/).
 
+## [2.17.0] - 2026-12-02
+
+### Added
+- huginn core's tray shows screen shares. While one is live, its tooltip says "Sharing your screen
+  with <session>" when this computer's Huginn app is sharing, or "<device> is sharing its screen
+  with <session>" for another device, and its menu has "Stop sharing with <session>" for each share
+  (up to three). The Stop goes through huginn core; the tray holds no token. When a share ends, its
+  row stays in place for 5 s, greyed out, reading "Sharing with <session> ended".
+- A session asking to see your screen shows as a notification ("<session> asks to see your
+  screen", its reason on a line of its own) that opens Huginn. It never accepts anything, is not
+  posted while the Huginn window is in front (the card is there), and sounds once: a restart of
+  huginn core leaves it up and quiet. It comes down when the request is answered, expires or ends,
+  after two minutes at most, when the tray quits, or when huginn core is unpaired or paired with
+  another server.
+- Needs huginn-appd 3.26.0 or newer; with an older daemon nothing changes.
+
+### Changed
+- No terminal-client changes. The version moves with the desktop client 2.17.0, which carries this
+  core.
+
 ## [2.16.0] - 2026-12-01
 
 ### Changed

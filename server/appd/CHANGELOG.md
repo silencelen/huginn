@@ -9,6 +9,43 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.26.0 — 2026-12-02
+
+### Added
+- Screen shares, see only. A Claude Code session can ask to see your screen with five new huginn
+  MCP tools: `screen_share_request`, `screenshot`, `watch_start`, `watch_next` and `watch_stop`.
+  You accept on one of your clients, and that client sends frames the session receives as image
+  results: one screenshot, or a watch that sends a frame only when the screen changed, at most one
+  every 3 s. Nothing is captured before an Accept. The first Accept binds the share to that
+  client's `X-Huginn-Client` id, and frames are taken only from that client while the share is
+  open. The reason is the session's words: at most 200 characters, cleaned, and always shown as a
+  labelled line of them, never as huginn's own text. install-hooks allows the five tools without a
+  prompt: they only ask, and your Accept is the consent.
+- Every stop is your Stop, from any client or from the session: the share ends, and no frame the
+  session was not handed yet is ever handed over; those frames are deleted at once. One open share
+  per session (409); a request within 60 s of the same session's last Decline or expiry is refused
+  (429); an unanswered request expires after 120 s. A screenshot share ends once the session has
+  its frame.
+- Routes `GET`/`POST /v1/shares`, `POST /v1/shares/<id>/accept`, `decline`, `stop` and `frames`,
+  and `GET /v1/shares/<id>/frames/latest`. A client's own "Share screen" is a `POST /v1/shares`
+  with its `client`: accepted at once, with no card. A frame is a raw JPEG or PNG of at most
+  1.5 MiB and 1568 px on the long edge, one at a time and at most one per 2.5 s per share; its
+  magic bytes and real size are checked, and an upload that stalls is cut (408). The watch digest
+  carries the open `shares`. New push kind `share_request`, with no buttons and no frame data; it
+  goes out even under an alert hold, since a request lives only 120 s.
+- Frames are stored in `DATA/shares/<id>/` (0700, files 0600), the last
+  `HUGINN_APPD_SHARE_REPLAY_MIN` minutes of them (default 10). A share's folder is deleted 24 h
+  after it ended, and the storage cleanup has a `share_replays` rule for it. A daemon restart ends
+  every open share (`endedBy: "daemon"`), and a request still waiting is answered as ended, never
+  offered again.
+
+### Changed
+- The project reports spool also carries the screen-share requests, with the same check of which
+  session asks; reports behave as before.
+
+The card, the banner and the capture are in Huginn Desktop 2.17.0 (Windows, Linux X11) and the
+Android app 3.24.0.
+
 ## 3.25.0 — 2026-12-01
 
 ### Added
