@@ -179,6 +179,65 @@ class MainActivity : FragmentActivity() {
      */
     private val pendingPair = mutableStateOf<String?>(null)
 
+    /**
+     * Android's own screen-capture dialog, opened only by a card's Accept (or
+     * "Share screen"). Its yes is the second consent: only then does the share
+     * bind and the capture start ([com.silencelen.huginn.share.PhoneShares]). Its
+     * no leaves the card as it was.
+     */
+    private val shareConsent = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+    ) { res ->
+        val share = com.silencelen.huginn.share.ShareRuntime
+        val key = share.asking ?: return@registerForActivityResult
+        share.asking = null
+        val data = res.data
+        if (res.resultCode == RESULT_OK && data != null) {
+            share.get(this).consented(key, com.silencelen.huginn.share.Grant(res.resultCode, data))
+        } else {
+            share.get(this).refused(key)
+        }
+    }
+
+    private val shareAsker: (String) -> Unit = { key ->
+        try {
+            val mpm = getSystemService(android.media.projection.MediaProjectionManager::class.java)
+            shareConsent.launch(mpm.createScreenCaptureIntent())
+        } catch (e: Exception) {
+            com.silencelen.huginn.share.ShareRuntime.asking = null
+            com.silencelen.huginn.share.ShareRuntime.get(this).refused(key)
+        }
+    }
+
+    /**
+     * Android 13+'s notification permission, asked by a card's Accept (or "Share
+     * screen") BEFORE Android's capture dialog when it is missing: the Stop lives
+     * in the capture's notification for the whole share. A no starts nothing.
+     */
+    private val shareNotifications = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val share = com.silencelen.huginn.share.ShareRuntime
+        val key = share.askingNotifications ?: return@registerForActivityResult
+        share.askingNotifications = null
+        share.get(this).notificationsAnswered(key, granted)
+    }
+
+    private val shareNotifier: (String) -> Unit = { key ->
+        try {
+            shareNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } catch (e: Exception) {
+            com.silencelen.huginn.share.ShareRuntime.askingNotifications = null
+            com.silencelen.huginn.share.ShareRuntime.get(this).notificationsAnswered(key, false)
+        }
+    }
+
+    override fun onDestroy() {
+        if (com.silencelen.huginn.share.ShareRuntime.asker === shareAsker) com.silencelen.huginn.share.ShareRuntime.asker = null
+        if (com.silencelen.huginn.share.ShareRuntime.notifier === shareNotifier) com.silencelen.huginn.share.ShareRuntime.notifier = null
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -286,6 +345,9 @@ class MainActivity : FragmentActivity() {
         // re-navigated to a notification dealt with long before.
         if (savedInstanceState == null) readTarget(intent)
         else restoreTarget(savedInstanceState)
+        // This activity is the one that can open Android's screen-capture dialog (and ask for notifications) now.
+        com.silencelen.huginn.share.ShareRuntime.asker = shareAsker
+        com.silencelen.huginn.share.ShareRuntime.notifier = shareNotifier
         setContent {
             HuginnTheme {
                 // ⚠ THE APP'S PLACE OUTLIVES THE LOCK. The lock replaces the whole
@@ -344,6 +406,8 @@ class MainActivity : FragmentActivity() {
                         LocalWrapUpPhrase provides wrapUpPhrase,
                     ) {
                         appState.SaveableStateProvider(APP_STATE_KEY) {
+                            // Screen shares: the cards and the banner with Stop, above every screen.
+                            com.silencelen.huginn.share.WithShareStrip {
                             HuginnApp(
                                 target = openTarget.value,
                                 // Consumed once acted on (see the target effect in
@@ -355,6 +419,7 @@ class MainActivity : FragmentActivity() {
                                 onLockNow = { lockError.value = null; AppLock.lockedNow = true; locked.value = true },
                                 vm = vm,
                             )
+                            }
                         }
                     }
                 }
@@ -1125,6 +1190,8 @@ fun HuginnApp(
 
     // Per-surface action menu state (the top-bar slot).
     var surfaceMenu by remember { mutableStateOf(false) }
+    // "Share screen" in the session menu, offered while appd has screen shares.
+    val sharesSupported by remember { com.silencelen.huginn.share.ShareRuntime.get(ctx).supported }.collectAsState()
     var renameTarget by remember { mutableStateOf<String?>(null) }        // session name
     var renameChatTarget by remember { mutableStateOf<String?>(null) }    // chat id
     var renameText by remember { mutableStateOf("") }
@@ -2407,6 +2474,10 @@ fun HuginnApp(
                                             add(HouseMenuItem("Fit pane to phone") { vm.forceFit() })
                                             add(HouseMenuItem("Interrupt (Esc)") { vm.interruptSession(d.name) })
                                             add(HouseMenuItem("Compact context") { vm.compactSession(d.name) })
+                                            // This phone's screen, shared with the session at the person's own tap:
+                                            // notifications first (the Stop lives there), then Android's own dialog,
+                                            // then the start, like a card's Accept (PhoneShares.startOwn).
+                                            if (sharesSupported) add(HouseMenuItem("Share screen") { com.silencelen.huginn.share.ShareRuntime.get(ctx).startOwn(d.name) })
                                             // Restart to pick up what a launch loads (appd 3.19).
                                             // Offered only on a row the daemon has stamped with
                                             // a runtime cell — an older daemon has no route — and

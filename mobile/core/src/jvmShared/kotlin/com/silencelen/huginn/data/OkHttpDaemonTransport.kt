@@ -55,6 +55,8 @@ class OkHttpDaemonTransport(
             configure()
             // A screen frame's 408 reaches HuginnClient (send it again smaller); other routes are untouched.
             addNetworkInterceptor(HandBack408)
+            // ...and a frame whose connection resets mid-body is never sent again by OkHttp (Retry(slow) instead).
+            addInterceptor(OneShotFrames)
             config {
                 sslSocketFactory(ctx.socketFactory, tm)
                 // ⚠ OFF ON PURPOSE, AND ONLY HERE (TLS.md rule 4). The daemon's

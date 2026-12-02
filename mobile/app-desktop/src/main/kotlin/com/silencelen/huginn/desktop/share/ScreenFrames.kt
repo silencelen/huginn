@@ -14,6 +14,8 @@ import java.awt.RenderingHints
 import java.awt.Robot
 import java.awt.Window
 import java.awt.image.BufferedImage
+import java.awt.image.DataBufferInt
+import java.awt.image.SinglePixelPackedSampleModel
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -33,9 +35,6 @@ object ScreenFrames {
     /** Quality steps tried before the image is made smaller. */
     private val QUALITIES = floatArrayOf(Shares.QUALITY, 0.6f, 0.45f)
 
-    private const val THUMB_W = 32
-    private const val THUMB_H = 18
-
     fun encode(image: BufferedImage, longEdge: Int, maxBytes: Int): EncodedFrame? {
         var edge = minOf(longEdge, Shares.LONG_EDGE).coerceAtLeast(64)
         repeat(6) {
@@ -52,33 +51,28 @@ object ScreenFrames {
     }
 
     /**
-     * Whether the screen changed: a 32x18 grey thumbnail, hashed (FNV-1a over
-     * whole 64-bit words). Each thumbnail cell is the SUM of the grey of every
-     * screen pixel in its box (a box filter over the whole frame), hashed as it
-     * is: never cut to a few levels, which would hide a line of text whenever
-     * the cell's average did not happen to sit at a level's edge. Any changed
-     * pixel moves its cell's sum. A bilinear shrink reads only the 2x2 pixels
-     * under each thumbnail pixel and misses whatever falls between. Captures
-     * are pixel-exact, so the same screen always gives the same hash.
+     * Whether the screen changed: the change hash both clients take
+     * ([Shares.thumbHash]), a 64-bit hash of EVERY pixel exactly. Captures are
+     * pixel-exact, so the same screen always gives the same hash, and any changed
+     * pixel changes it.
+     *
+     * Robot's captures are int rasters: their pixels are hashed where they lie,
+     * with no copy of the whole screen every second. Any other image is read
+     * through getRGB.
      */
     fun thumbHash(image: BufferedImage): Long {
         val w = image.width
         val h = image.height
-        val sums = LongArray(THUMB_W * THUMB_H)
-        val column = IntArray(w) { x -> (x.toLong() * THUMB_W / w).toInt() }
-        val row = IntArray(w)
-        for (y in 0 until h) {
-            image.getRGB(0, y, w, 1, row, 0, w)
-            val base = (y.toLong() * THUMB_H / h).toInt() * THUMB_W
-            for (x in 0 until w) {
-                val p = row[x]
-                // Grey x10, kept whole: the cell's sum is hashed unquantized.
-                sums[base + column[x]] += (((p shr 16) and 0xFF) * 3 + ((p shr 8) and 0xFF) * 6 + (p and 0xFF)).toLong()
-            }
+        val raster = image.raster
+        val model = raster.sampleModel
+        val data = raster.dataBuffer
+        if ((image.type == BufferedImage.TYPE_INT_RGB || image.type == BufferedImage.TYPE_INT_ARGB) &&
+            data is DataBufferInt && data.numBanks == 1 && model is SinglePixelPackedSampleModel
+        ) {
+            val offset = data.offset + model.getOffset(-raster.sampleModelTranslateX, -raster.sampleModelTranslateY)
+            return Shares.thumbHash(data.data, w, h, offset, model.scanlineStride)
         }
-        var hash = -0x340d631b7bdddcdbL
-        for (s in sums) hash = (hash xor s) * 0x100000001b3L
-        return hash
+        return Shares.thumbHash(image.getRGB(0, 0, w, h, null, 0, w), w, h)
     }
 
     private fun scaled(src: BufferedImage, w: Int, h: Int): BufferedImage {

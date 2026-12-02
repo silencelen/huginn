@@ -68,7 +68,7 @@ class ScreenFramesTest {
     }
 
     @Test
-    fun `the change test is a hash of a small thumbnail`() {
+    fun `the change test is a hash of every pixel`() {
         val a = gradient(1920, 1080)
         val same = gradient(1920, 1080)
         assertEquals(ScreenFrames.thumbHash(a), ScreenFrames.thumbHash(same), "the same screen is not a change")

@@ -198,6 +198,51 @@ object Shares {
 
     /** The banners: shares whose frames may come up, from any client; each has a Stop. */
     fun banners(shares: List<Share>?): List<Share> = shares.orEmpty().filter { it.capturing }
+
+    /** FNV-1a, 64 bit: the offset basis 0xcbf29ce484222325 and the prime. */
+    private const val FNV_BASIS = -0x340d631b7bdddcdbL
+    private const val FNV_PRIME = 0x100000001b3L
+
+    /**
+     * Whether the screen changed: a 64-bit hash of EVERY pixel of a
+     * [width]x[height] frame of ARGB pixels in [argb], exactly, row y starting at
+     * `offset + y * stride` (the padding after a row is never read). Both clients
+     * hash every look with it; the phone's PlaneHash folds its RGBA plane into the
+     * same hash with [hashStart] and [hashPixels], so the same pixels give the
+     * same hash on either. (The name is older than this hash: it was once taken of
+     * a small thumbnail, which missed changes. There is no thumbnail any more.)
+     *
+     * FNV-1a over the frame's size, then over each pixel's colour in turn:
+     * - an identical screen keeps its hash: nothing but the pixels and the size
+     *   goes in;
+     * - any ONE changed pixel always changes it: for a given hash each step gives
+     *   a different result for a different colour, and every later step is a
+     *   bijection, so one difference can never cancel out;
+     * - several changed pixels leave it as it was only through a chance collision
+     *   of a 64-bit hash; two pixels side by side in a row that both change never
+     *   do. Ink that moves inside a small area ("12" becomes "21", a clock 12:21
+     *   becomes 12:12) and a colour turning into another of the same grey are
+     *   changes like any other.
+     *
+     * The colour is the low 24 bits (R, G, B). Alpha is left out: a screen is
+     * opaque, the top byte of an int-RGB raster is not defined, and the JPEG sent
+     * has none.
+     */
+    fun thumbHash(argb: IntArray, width: Int, height: Int, offset: Int = 0, stride: Int = width): Long {
+        var hash = hashStart(width, height)
+        if (width > 0) for (y in 0 until height) hash = hashPixels(hash, argb, offset + y * stride, width)
+        return hash
+    }
+
+    /** [thumbHash]'s start for a [width]x[height] frame: the size is part of the hash (a turned frame is a change). */
+    fun hashStart(width: Int, height: Int): Long = (((FNV_BASIS xor width.toLong()) * FNV_PRIME) xor height.toLong()) * FNV_PRIME
+
+    /** [hash] with the [count] pixels of [argb] from [from] folded in, in order, by their colour (the low 24 bits). */
+    fun hashPixels(hash: Long, argb: IntArray, from: Int, count: Int): Long {
+        var h = hash
+        for (i in from until from + count) h = (h xor (argb[i] and 0xFFFFFF).toLong()) * FNV_PRIME
+        return h
+    }
 }
 
 /** What the capture loop knows about its share right now. */
@@ -217,7 +262,7 @@ class EncodedFrame(val bytes: ByteArray, val mime: String, val width: Int, val h
 
 /** One look at the screen. */
 interface ScreenLook {
-    /** A hash of a small thumbnail: equal means "the screen did not change". */
+    /** The 64-bit hash of every pixel ([Shares.thumbHash]): equal means "the screen did not change". */
     val thumbHash: Long
 
     /** When the look was taken, wall-clock ms (the frame's `X-Huginn-Share-At`). */
@@ -229,7 +274,21 @@ interface ScreenLook {
 
 /** Reads the screen. Called ONLY by [ShareCapture], only while its share is [ShareGate.OPEN]. */
 fun interface ScreenGrabber {
+    /**
+     * A look; null when there is nothing to read now (no change, a pause: look
+     * again later); [ENDED] once what it reads has ended for good (Android's
+     * projection stopped), which is not "no change": the capture ends.
+     */
     suspend fun look(): ScreenLook?
+
+    companion object {
+        /** A grabber's answer once its screen source has ended for good: [ShareCapture] ends with [ShareCapture.End.ENDED]. */
+        val ENDED: ScreenLook = object : ScreenLook {
+            override val thumbHash: Long = 0
+            override val at: Long = 0
+            override fun encode(longEdge: Int, maxBytes: Int): EncodedFrame? = null
+        }
+    }
 }
 
 /** How one frame upload went. */
@@ -260,7 +319,7 @@ interface ShareCalls {
 
 /**
  * The capture loop of one share: look about once a second, send only a
- * CHANGED frame (by its thumbnail hash), never two closer than [gapMs] (from
+ * CHANGED frame (by its hash of every pixel), never two closer than [gapMs] (from
  * the end of the previous upload), one frame for a screenshot, and nothing
  * while [gate] is not [ShareGate.OPEN].
  *
@@ -281,6 +340,12 @@ interface ShareCalls {
  * must not stay open. It never escapes [run]. A cancellation (Stop, the share
  * closing, quit) is not a failure: it is rethrown, and whoever cancelled the
  * capture owns the stop.
+ *
+ * ⚠ AN ENDED SOURCE IS NOT "NO CHANGE". A grabber that answers
+ * [ScreenGrabber.ENDED] (Android's projection stopped) ends the loop at once
+ * with [End.ENDED] and no stop call here: whoever runs the capture decides what
+ * that end means (on the phone, an end it did not make is the system's Stop,
+ * which is the person's).
  */
 class ShareCapture(
     private val kind: String,
@@ -297,7 +362,8 @@ class ShareCapture(
     /** Where a capture that cannot go on is written down. */
     private val log: (String) -> Unit = { println(it) },
 ) {
-    enum class End { CLOSED, SHOT_SENT, FAILED }
+    /** How the loop ended. ENDED: its grabber's source ended for good ([ScreenGrabber.ENDED]). */
+    enum class End { CLOSED, SHOT_SENT, FAILED, ENDED }
 
     suspend fun run(): End = try {
         loop()
@@ -342,6 +408,7 @@ class ShareCapture(
                 ShareGate.OPEN -> Unit
             }
             val look = grabber.look()
+            if (look === ScreenGrabber.ENDED) return End.ENDED
             val due = lastEnd.let { it == null || clock() - it >= gapMs }
             if (look != null && look.thumbHash != lastHash && due) {
                 val frame = look.encode(Shares.longEdgeFor(shrink), Shares.MAX_BYTES)

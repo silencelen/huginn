@@ -35,7 +35,7 @@ class ShareCaptureTest {
     private class Rig(val scope: TestScope) {
         var gate = ShareGate.OPEN
         var looks = 0
-        /** The thumbnail hash the next look reports; change it to "change the screen". */
+        /** The change hash the next look reports; change it to "change the screen". */
         var screen = 1L
         val sends = mutableListOf<Long>()
         val edges = mutableListOf<Int>()

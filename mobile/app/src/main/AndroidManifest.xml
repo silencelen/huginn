@@ -16,6 +16,9 @@
          there is no store review to satisfy. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Screen sharing with a session: the capture runs in a foreground service of
+         type mediaProjection (Android 14 requires this permission for that type). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Lets the app ask to sit on the Doze allowlist. Without that entry the
          system suspends this app's network access while the phone is idle, so the
@@ -56,6 +59,7 @@
     </queries>
 
     <application
+        android:name=".HuginnApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
@@ -123,6 +127,14 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Maintains a connection to the user's own huginn host to deliver alerts when a Claude Code session needs an answer" />
         </service>
+
+        <!-- Holds a screen share's MediaProjection with the persistent notification
+             and its Stop. Started only after the person accepted the card AND
+             Android's own capture dialog. Not exported. -->
+        <service
+            android:name=".share.ShareCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <receiver
             android:name=".notify.BootReceiver"

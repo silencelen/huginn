@@ -1,0 +1,32 @@
+package com.silencelen.huginn
+
+import android.app.Application
+import android.util.Log
+import com.silencelen.huginn.share.ShareRuntime
+
+/**
+ * The app's process. Its start is every process start, in front or not: the
+ * app opened, a push, the alert service, a restart in the background.
+ */
+open class HuginnApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        try {
+            startUp()
+        } catch (e: Throwable) {
+            Log.w("huginn-share", "share start-up did not run: ${e.message}")
+        }
+    }
+
+    /**
+     * A screen share this phone was capturing when its last process died is
+     * stopped now (one GET /v1/shares, in the background), not only once the app
+     * is next on screen. Never resumed.
+     *
+     * It runs on ShareRuntime's process-wide scope. A Robolectric test makes a
+     * new Application for every test in one process, so a test's Application
+     * (`@Config(application = …)`) overrides this, with ShareStartUp on a scope of
+     * its own or with nothing, and no test runs into the next.
+     */
+    protected open fun startUp() = ShareRuntime.startUp(this)
+}

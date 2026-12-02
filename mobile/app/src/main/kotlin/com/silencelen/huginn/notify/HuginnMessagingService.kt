@@ -195,6 +195,13 @@ class HuginnMessagingService : FirebaseMessagingService() {
         // THAT project's page. Nothing while that page is on screen. Unrouted,
         // it fell into the generic slot under Needs you with nowhere to go.
         // See [ProjectIdle].
+        // A session asks to see the screen: "<session> asks to see your screen",
+        // in huginn's own words with the reason as a labelled line; a tap opens
+        // the app on the card. It NEVER accepts: no button, nothing captured.
+        // See [com.silencelen.huginn.share.ShareRequestNotice].
+        val shareAsk = com.silencelen.huginn.share.ShareRequestNotice.fromPush(kind, subject, data["payload"])
+        if (shareAsk != null) posts += { com.silencelen.huginn.share.ShareRequestNotice.post(applicationContext, shareAsk) }
+
         val idle = ProjectIdle.fromPush(kind, data["title"].orEmpty(), text, subject, data["payload"])
         if (idle != null && ProjectIdle.shows(idle)) {
             val a = ProjectIdle.postArgs(idle)
@@ -213,7 +220,8 @@ class HuginnMessagingService : FirebaseMessagingService() {
             ) }
         }
 
-        val redundant = proposal != null || headroom != null || chatAsk != null || idle != null || kind == "session_resolved" || when (kind) {
+        val redundant = proposal != null || headroom != null || chatAsk != null || idle != null || shareAsk != null ||
+            kind == "session_resolved" || kind == "share_request" || when (kind) {
             "chat_finished" -> Foreground.showsChat(subject)
             "session_attention", "session_finished" -> Foreground.showsSession(subject)
             else -> false

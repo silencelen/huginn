@@ -1,23 +1,21 @@
 package com.silencelen.huginn.desktop.share
 
-import com.silencelen.huginn.data.Backoff
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.data.ScreenGrabber
 import com.silencelen.huginn.data.Share
 import com.silencelen.huginn.data.ShareCalls
 import com.silencelen.huginn.data.ShareCapture
 import com.silencelen.huginn.data.ShareGate
+import com.silencelen.huginn.data.ShareStops
 import com.silencelen.huginn.data.Shares
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,7 +40,7 @@ data class Captured(val id: String, val session: String, val pin: ScreenPin?, va
  * is accepted for this client's id is not consent (any token holder can send
  * any `X-Huginn-Client`).
  *
- * ⚠⚠ WHO STOPS WHAT ([StopCall] has the rule). The person's explicit Stop
+ * ⚠⚠ WHO STOPS WHAT ([ShareStops] has the rule). The person's explicit Stop
  * ([stop]: the bar, a banner or the tray) goes to ANY share, this computer's or
  * another device's, and is asked again until it lands; so is a Decline pressed
  * while this computer's Accept was on its way, once that Accept binds the
@@ -53,7 +51,7 @@ data class Captured(val id: String, val session: String, val pin: ScreenPin?, va
  * ONE per-share latch ([ask]), which keeps each call AND how it ended: a call
  * on its way, or one that landed, is never made again; one that failed or was
  * cancelled is made again by the next path that asks. Every call runs in
- * [stopScope], never in a capture's job and never cancelled by [endAll], and
+ * the latch's own scope, never in a capture's job and never cancelled by [endAll], and
  * [endAll] waits for every call still on its way. A screenshot's capture ends
  * after its one frame with no call (a stop would withhold that frame from the
  * session); a share that ends elsewhere just stops being captured.
@@ -132,68 +130,11 @@ class DesktopShares(
     private val withdrawn = ConcurrentHashMap.newKeySet<String>()
 
     /**
-     * Shares the person pressed Stop (or Decline) on, here: every stop call for
-     * one of them is the person's own request ([StopCall.person]).
+     * The per-share stop latch, shared with the phone ([ShareStops] has the rule
+     * of who asks for which share). The person's Stop (or Decline) here is
+     * [ShareStops.press]ed: every stop call for that share is their own request.
      */
-    private val pressed = ConcurrentHashMap.newKeySet<String>()
-
-    /**
-     * One stop call of this process for one share, and how it ended. Who asks
-     * for which share:
-     * - THE PERSON'S EXPLICIT STOP (a press on the bar, the banner or the tray)
-     *   is asked again until it lands, for ANY share, this computer's or
-     *   another device's: it is still the person's own request. A call of it
-     *   that does not land is asked again on the backoff ladder ([retryLater]),
-     *   and [endAll] waits for it inside the shared 2 s like every pending
-     *   stop (asking a failed one again at once). A Decline pressed while this
-     *   computer's Accept was on its way, which stops the share once the Accept
-     *   binds it here, is the person's own request too.
-     * - Stops that Quit ([endAll]), fail() (a capture that cannot go on) or the
-     *   start-up reconcile ORIGINATE go only to shares bound here: captured
-     *   here, OR the newest digest shows the share bound to this client's id
-     *   (for a press on its way: its own answer, or a `GET /v1/shares`). This
-     *   is the J2 rule, unchanged. One of them that does not land is asked
-     *   again by [endAll].
-     */
-    private class StopCall(
-        /** Asked for a share the person pressed Stop (or Decline) on ([pressed]): asked again until it lands. */
-        val person: Boolean,
-        /** The calls for this share before this one that did not land: the step of [retryLater]'s ladder. */
-        val failed: Int,
-    ) {
-        /**
-         * Null while on its way; true when appd answered (its "no such share",
-         * 404, too: nothing is left to stop); false when the call failed or
-         * was cancelled.
-         */
-        @Volatile var landed: Boolean? = null
-
-        /** Completes when the call has ended, however it ended. */
-        val done = CompletableDeferred<Unit>()
-
-        /** Ended with no answer: the next path that asks makes the call again. */
-        val again: Boolean get() = landed == false
-
-        fun end(ok: Boolean) {
-            landed = ok
-            done.complete(Unit)
-        }
-    }
-
-    /**
-     * The per-share stop latch: the person's Stop, a capture that cannot go on,
-     * [endAll] (Quit and the hook), a Decline that raced an Accept and the
-     * start-up reconcile all ask through it ([ask]). It records that a call was
-     * asked AND how it ended.
-     */
-    private val stopCalls = ConcurrentHashMap<String, StopCall>()
-
-    /**
-     * Where every stop call runs: never a child of a capture's job, and never
-     * cancelled by [endAll], so a stop on its way when Quit begins still lands.
-     * Its own threads: [endAll] blocks its caller while it waits for them.
-     */
-    private val stopScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val stops = ShareStops(calls, scope, log, failed = { id, e -> note(id, failure("stop", e)) })
 
     /** Set when [endAll] begins, never cleared: nothing arms again in this process. */
     @Volatile private var ending = false
@@ -350,7 +291,7 @@ class DesktopShares(
     fun decline(id: String) {
         hidden += id
         withdrawn += id
-        pressed += id
+        stops.press(id)
         publish()
         // Settled when the Accept's answer lands.
         if (flights.containsKey(id)) return
@@ -370,11 +311,11 @@ class DesktopShares(
      * through the stop latch: none while one is on its way or landed; a call
      * that failed or was cancelled is made again by this press. Whoever the
      * share is bound to, it is the person's own request: asked again until it
-     * lands ([StopCall]).
+     * lands ([ShareStops]).
      */
     fun stop(id: String) {
         withdrawn += id
-        pressed += id
+        stops.press(id)
         val a = armed.remove(id)
         a?.let { it.gate = ShareGate.CLOSED; it.job?.cancel() }
         publish()
@@ -467,16 +408,16 @@ class DesktopShares(
      * is asked again at once (once per [endAll] call, so a link that fails fast
      * is not hammered), and that call is waited for too: the person's Stop of
      * ANY share, and every other stop, which only ever goes to a share bound
-     * here ([StopCall]). It wakes at the FIRST call to end, so a failure is
+     * here ([ShareStops]). It wakes at the FIRST call to end, so a failure is
      * never noticed only when the budget is gone.
      */
     private fun settleStops(jobs: List<Job>, by: Long, ended: MutableSet<String>) {
         val askedAgain = HashSet<String>()
         while (true) {
-            for ((id, c) in stopCalls) {
-                if (c.again && askedAgain.add(id) && ask(id, here = false) != null) ended += id
+            for (id in stops.unlanded()) {
+                if (askedAgain.add(id) && ask(id, here = false) != null) ended += id
             }
-            val pending = jobs.filter { !it.isCompleted } + stopCalls.values.filter { it.landed == null }.map { it.done }
+            val pending = jobs.filter { !it.isCompleted } + stops.onTheirWay()
             val ms = (by - System.nanoTime()) / 1_000_000
             if (pending.isEmpty() || ms <= 0) return
             val first = CountDownLatch(1)
@@ -517,7 +458,7 @@ class DesktopShares(
             when {
                 s != null && s.capturing && s.boundTo(me) -> {
                     if (ask(s.id) != null) ended += s.id
-                    stopCalls[s.id]?.done?.await()
+                    stops.call(s.id)?.done?.await()
                 }
                 // Not open, or another client's: this press binds nothing here.
                 listed != null && f.shareId != null && s?.state != "offered" -> Unit
@@ -615,7 +556,7 @@ class DesktopShares(
     /**
      * [calls] as a capture sees them: the one stop a capture that cannot go on
      * makes ([ShareCapture]) asks through the stop latch like every other path,
-     * and runs in [stopScope]: cancelling the capture (Quit, Stop) cancels only
+     * and runs in the latch's own scope: cancelling the capture (Quit, Stop) cancels only
      * its wait, never the call. Its answer is not read by the capture.
      */
     private val captureCalls: ShareCalls = object : ShareCalls by calls {
@@ -626,69 +567,15 @@ class DesktopShares(
     }
 
     /**
-     * The stop latch. Makes the stop call of [id] in [stopScope] unless one is on
-     * its way or has landed (then null: no second call). A call that failed or
-     * was cancelled is made again. Only the person's press asks for another
-     * device's share ([stop]); every other caller asks only for a share bound
-     * here (J2, see [StopCall]). A call for a share the person pressed Stop on
-     * that does not land is asked again on the ladder ([retryLater]). [here]:
-     * the call starts in the caller's thread up to its first suspension (a
-     * press, a capture, an answer); false hands it to the IO pool at once
-     * ([endAll], whose thread must never block on a call).
+     * The stop latch ([ShareStops.ask]): a call unless one is on its way or has
+     * landed. Only the person's press asks for another device's share ([stop]);
+     * every other caller asks only for a share bound here (J2). [here] false hands
+     * the call to the IO pool at once ([endAll], whose thread must never block).
      */
-    private fun ask(id: String, here: Boolean = true): StopCall? {
-        while (true) {
-            val prev = stopCalls[id]
-            if (prev != null && !prev.again) return null
-            val next = StopCall(person = id in pressed, failed = if (prev == null) 0 else prev.failed + 1)
-            val won = if (prev == null) stopCalls.putIfAbsent(id, next) == null else stopCalls.replace(id, prev, next)
-            if (!won) continue
-            stopScope.launch(start = if (here) CoroutineStart.UNDISPATCHED else CoroutineStart.DEFAULT) {
-                var ok = false
-                try {
-                    calls.stopShare(id)
-                    ok = true
-                } catch (e: CancellationException) {
-                    log("[huginn] share $id: its stop was cancelled on its way; it is asked again")
-                    throw e
-                } catch (e: Throwable) {
-                    // appd's "no such share" is its answer: nothing is left to stop, and asking again cannot change it.
-                    ok = e is HuginnClient.HuginnException && e.code == 404
-                    log("[huginn] share $id: its stop failed (${e.message})${if (ok) "" else "; it is asked again"}")
-                    note(id, failure("stop", e))
-                } finally {
-                    next.end(ok)
-                    if (!ok && next.person) retryLater(id, next)
-                }
-            }
-            return next
-        }
-    }
+    private fun ask(id: String, here: Boolean = true): ShareStops.Call? = stops.ask(id, here)
 
-    /**
-     * The person's Stop ([StopCall.person]) whose [call] did not land is asked
-     * again after the next step of the shared backoff ladder ([Backoff.screen]:
-     * 1 s, 2 s, 4 s, 8 s, then every 15 s) until a call lands. Only while [call]
-     * is still the share's newest: a call another path made meanwhile (Quit, a
-     * press) deals with its own end. The wait runs in [scope]; the call runs in
-     * [stopScope] like every stop.
-     */
-    private fun retryLater(id: String, call: StopCall) {
-        scope.launch {
-            delay(Backoff.screen(call.failed + 1))
-            if (stopCalls[id] === call) ask(id)
-        }
-    }
-
-    /**
-     * Asks the stop of [id], a share bound here, through the latch, and waits for
-     * that call (or the one already on its way) to end. A cancelled wait leaves
-     * the call running.
-     */
-    private suspend fun stopNow(id: String) {
-        ask(id)
-        stopCalls[id]?.done?.await()
-    }
+    /** Asks the stop of [id], a share bound here, and waits for that call (or the one on its way) to end. */
+    private suspend fun stopNow(id: String) = stops.stopNow(id)
 
     private fun close(id: String) {
         armed.remove(id)?.let { a -> a.gate = ShareGate.CLOSED; a.job?.cancel() }
