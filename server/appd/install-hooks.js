@@ -187,7 +187,11 @@ const START_SESSION_TOOL = 'mcp__huginn__start_session';
 // (lib/projectreports.js); a prompt on each would cost the owner a tap for
 // every finished task, the friction the channel exists to remove.
 const REPORT_TOOLS = ['mcp__huginn__report', 'mcp__huginn__reports'];
-const HUGINN_TOOLS = [SEND_FILE_TOOL, START_SESSION_TOOL, ...REPORT_TOOLS];
+// The screen-share tools only ASK: the person's Accept on the card in their app
+// is the consent (lib/shares.js), so a permission dialog on the call would ask twice.
+const SHARE_TOOLS = ['mcp__huginn__screen_share_request', 'mcp__huginn__screenshot', 'mcp__huginn__watch_start',
+  'mcp__huginn__watch_stop', 'mcp__huginn__watch_next'];
+const HUGINN_TOOLS = [SEND_FILE_TOOL, START_SESSION_TOOL, ...REPORT_TOOLS, ...SHARE_TOOLS];
 
 /**
  * --allow-send-file: appends the send_file tool to `permissions.allow` when it is

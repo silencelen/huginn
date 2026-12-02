@@ -54,7 +54,8 @@ const seedstate = require('./lib/seedstate');
 const {
   pushPending, takePending, clearPending, drainPending, queuedEvents, removePending, editPending,
 } = require('./lib/chatqueue');
-const { digest } = require('./lib/watch');
+const { digest, withShares } = require('./lib/watch');
+const { createHub: createShareHub } = require('./lib/sharehub');
 const { decideAlerts, routeAlerts, telegramText, pruneSent, carryRunStarts, projectSessions, carryProjectBursts } = require('./lib/alerts');
 const alertHoldLib = require('./lib/alerthold');
 const stateWatch = require('./lib/statewatch');
@@ -12724,6 +12725,35 @@ function saveReports(id, list, { maxBytes = reportsLib.STORE_MAX_BYTES } = {}) {
 
 /** How often the spool is read and the digests considered. TEST-ONLY knobs, clamped. */
 const REPORT_TICK_MS = Math.max(100, Math.min(10_000, Number(process.env.HUGINN_APPD_REPORT_TICK_MS) || 1_000));
+
+// ------------------------------------------------------------ screen shares
+//
+// A session asks (huginn's MCP tools, through the share spool), the person
+// accepts on one of their clients, frames come up from that client (lib/shares.js
+// for the rules, lib/sharehub.js for the routes, the spool tick and the store
+// under DATA/shares). Who asked is settled by the reports' own requester check.
+const SHARE_TICK_MS = Math.max(100, Math.min(10_000, Number(process.env.HUGINN_APPD_SHARE_TICK_MS) || 1_000));
+const SHARE_REPLAY_MIN = Math.max(1, Math.min(24 * 60, Number(process.env.HUGINN_APPD_SHARE_REPLAY_MIN) || 10));
+
+/**
+ * Whether tmux session [name] is running. Only tmux SAYING it is not counts as
+ * gone: a timeout or a failed exec is not knowing, and must not end a share.
+ */
+async function shareSessionExists(name) {
+  const r = await run('tmux', ['list-panes', '-s', '-t', `=${name}:`, '-F', '#{pane_pid}']);
+  if (!r.err) return true;
+  return !/can't find|no server running|no such session/i.test(String(r.stderr || ''));
+}
+
+const shareHub = createShareHub({
+  dataDir: DATA_DIR,
+  stateDir: STATE_DIR,
+  log: (line) => log(line),
+  requester: (req) => reportRequester(req),
+  sessionExists: shareSessionExists,
+  push: (alert) => deliverPush(alert),
+  replayMs: SHARE_REPLAY_MIN * 60_000,
+});
 /** How long the first item waits for company before an idle lead is typed the digest. */
 const DIGEST_SETTLE_MS = Math.max(0, Math.min(10 * 60_000, Number(process.env.HUGINN_APPD_DIGEST_SETTLE_MS ?? 20_000)));
 /** A digest of watch notices alone, at most this often per project. */
@@ -19290,7 +19320,7 @@ async function handleRequest(req, res) {
           firstLook = false;
           // For a phone behind a hold this is the digest from when the hold began
           // (watchDigestFor), so no frame goes out until it ends.
-          const d = watchDigestFor(streamInstall, sess, digest(sess ?? [], chatStates(), headroomFacts()));
+          const d = withShares(watchDigestFor(streamInstall, sess, digest(sess ?? [], chatStates(), headroomFacts())), shareHub.openViews());
           // A failed observation must not be published as a change: the phone
           // would see every session disappear and act on it.
           if (sess !== null && d.hash !== last) {
@@ -19358,11 +19388,11 @@ async function handleRequest(req, res) {
       // A phone behind a hold is answered with the digest from when the hold
       // began (watchDigestFor): its poll stays parked, and a look with no hash
       // finds nothing new, until the hold ends.
-      let d = watchDigestFor(installId, sess, digest(sess ?? [], chatStates(), headroomFacts()));
+      let d = withShares(watchDigestFor(installId, sess, digest(sess ?? [], chatStates(), headroomFacts())), shareHub.openViews());
       while (known && (sess === null || d.hash === known) && Date.now() < deadline && !req.destroyed) {
         await sleep(3000);
         sess = await listSessions({ shared: true });
-        d = watchDigestFor(installId, sess, digest(sess ?? [], chatStates(), headroomFacts()));
+        d = withShares(watchDigestFor(installId, sess, digest(sess ?? [], chatStates(), headroomFacts())), shareHub.openViews());
       }
       if (req.destroyed) return;
       // ⚠ A FAILED LOOK IS NOT AN EMPTY HOST, here any more than in the stream
@@ -21391,6 +21421,9 @@ async function handleRequest(req, res) {
     // and one image needs none: the body IS the file, Content-Type names its kind,
     // and the server chooses the filename — so nothing the phone sends can steer
     // where this writes.
+    // --- screen shares (lib/sharehub.js): the requests, Accept/Decline/Stop, the frames
+    if (p === '/v1/shares' || p.startsWith('/v1/shares/')) return shareHub.route(req, res, p);
+
     if (req.method === 'POST' && p === '/v1/uploads') {
       const mime = String(req.headers['content-type'] || '');
       const name = String(u.searchParams.get('name') || '');
@@ -24132,6 +24165,9 @@ resolveBind().then(async (bind) => {
   setInterval(() => { reconcileSessionRegistry().catch(() => { }); }, RECONCILE_MS).unref();
   setInterval(() => { reconcileProjects().catch((e) => log(`projects: reconcile failed: ${e.message}`)); }, RECONCILE_MS).unref();
   setInterval(() => { reportTick().catch((e) => log(`reports: tick failed: ${e.message}`)); }, REPORT_TICK_MS).unref();
+  // Screen shares: a restart ends every open one ("daemon"), then the spool and the clock.
+  try { shareHub.boot(); } catch (e) { log(`shares: could not read the store: ${e.message}`); }
+  setInterval(() => { shareHub.tick().catch((e) => log(`shares: tick failed: ${e.message}`)); }, SHARE_TICK_MS).unref();
   // The runtime generation, re-read cheaply (two file digests and a stat of the
   // `claude` binary) so a `claude update` or a re-run of install-hooks shows up
   // within a minute; and the sweep that cycles stale sessions one at a time

@@ -2,7 +2,12 @@
 'use strict';
 // huginn's MCP server: the tools Claude has for reaching the PERSON, not the host.
 //
-// Four tools. `report` and `reports` carry a project member's results to its
+// The screen-share tools (`screen_share_request`, `screenshot`, `watch_start`,
+// `watch_stop`, `watch_next`) ask the person, through their apps, to share
+// their screen, and hand Claude the frames as image results; the daemon holds
+// the share and the consent (lib/shares.js, lib/sharehub.js), this only asks.
+//
+// Four more tools. `report` and `reports` carry a project member's results to its
 // lead through the daemon (lib/projectreports.js). `send_file`: copy a file into huginn's outbox, where the person's
 // apps show it - an image inline, anything else as a download - with Download
 // and Open. The rules (what may be sent, the copy, the ids) are in lib/outbox.js.
@@ -23,6 +28,7 @@ const { execFileSync } = require('node:child_process');
 const outbox = require('../lib/outbox');
 const sessionreq = require('../lib/sessionreq');
 const reportsLib = require('../lib/projectreports');
+const sharesLib = require('../lib/shares');
 
 const DATA_DIR = process.env.HUGINN_APPD_DATA || '/var/lib/huginn-appd';
 const OUTBOX_DIR = process.env.HUGINN_OUTBOX_DIR || path.join(DATA_DIR, 'outbox');
@@ -35,6 +41,11 @@ const VERSION = '1.2.0';
 // How long a report waits for the daemon to say it was filed. The daemon looks
 // every second; past this the tool says it could not confirm, and withdraws it.
 const REPORT_WAIT_MS = Number(process.env.HUGINN_REPORT_WAIT_MS || 10_000);
+// How long screen_share_request waits for the person's Accept or Decline: the
+// offer expires at 120 s and the daemon says so; this never waits past 125 s.
+const SHARE_ASK_WAIT_MS = Math.min(sharesLib.ASK_WAIT_MS, Number(process.env.HUGINN_SHARE_ASK_WAIT_MS) || sharesLib.ASK_WAIT_MS);
+// A screenshot of an accepted share waits up to 20 s for the first frame (lib/sharehub.js).
+const SHARE_SHOT_WAIT_MS = 25_000;
 
 const TOOLS = [{
   name: 'send_file',
@@ -104,6 +115,67 @@ const TOOLS = [{
     properties: {
       all: { type: 'boolean', description: 'Also return reports already delivered (the most recent 50).' },
     },
+    additionalProperties: false,
+  },
+}, {
+  name: 'screen_share_request',
+  description:
+    'Ask the person to share their screen with you through their Huginn app. A card shows them your reason, ' +
+    'as your words, and they Accept or Decline on any of their devices; nothing is captured before they accept, ' +
+    'and they can stop it at any time. kind "screenshot" takes one frame; "watch" sends a frame when the screen ' +
+    'changes (at most one every 3 s) until it is stopped. Waits up to two minutes for their answer and returns ' +
+    '{"state", "shareId"}: "accepted" means call screenshot (or watch_next) with that shareId; "declined" or ' +
+    '"expired" means do not ask again straight away (a new request within a minute is refused); "ended" with ' +
+    'endedBy "daemon" means huginn restarted while you waited: ask again if you still need it.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      kind: { type: 'string', enum: ['screenshot', 'watch'], description: 'One frame, or a live watch.' },
+      reason: { type: 'string', description: 'Why you need to see the screen, one sentence, at most 200 characters. Shown to the person as your words.' },
+    },
+    required: ['kind', 'reason'],
+    additionalProperties: false,
+  },
+}, {
+  name: 'screenshot',
+  description:
+    'The newest frame of this session\'s open screen share, as an image. With no shareId, the open share of this ' +
+    'session. A screenshot share ends once you have its frame. With no open share it says to call screen_share_request.',
+  inputSchema: {
+    type: 'object',
+    properties: { shareId: { type: 'string', description: 'The id screen_share_request or watch_start returned.' } },
+    additionalProperties: false,
+  },
+}, {
+  name: 'watch_start',
+  description: 'screen_share_request with kind "watch": ask the person to let you watch their screen. Returns {"state", "shareId"}.',
+  inputSchema: {
+    type: 'object',
+    properties: { reason: { type: 'string', description: 'Why you need to watch the screen, one sentence, at most 200 characters. Shown to the person as your words.' } },
+    required: ['reason'],
+    additionalProperties: false,
+  },
+}, {
+  name: 'watch_stop',
+  description: 'End a screen share of this session. The person can also stop it on any of their devices.',
+  inputSchema: {
+    type: 'object',
+    properties: { shareId: { type: 'string', description: 'The share to end.' } },
+    required: ['shareId'],
+    additionalProperties: false,
+  },
+}, {
+  name: 'watch_next',
+  description:
+    'Wait for the next frame of a watch share that is newer than the last one you were given, and return it as an ' +
+    'image; or "no change in N s" when the screen did not change within timeoutSec.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      shareId: { type: 'string', description: 'The watch share.' },
+      timeoutSec: { type: 'number', description: 'How long to wait, 1 to 60 seconds (default 30).' },
+    },
+    required: ['shareId'],
     additionalProperties: false,
   },
 }];
@@ -200,7 +272,99 @@ async function reportRequest(kind, args) {
   });
 }
 
+/**
+ * A screen-share request in the daemon's share spool (lib/shares.js SPOOL, the
+ * reports' spool with the same hardening), held open until answered, withdrawn
+ * on timeout or when Claude cancels the call. `{ans}`, `{none}` or `{error}`.
+ * Only from inside a tmux session: a share belongs to a session the person sees.
+ */
+async function shareCall(rpcId, kind, args, waitMs) {
+  const who = requester();
+  if (!who || who.kind !== 'session') return { error: 'not inside a huginn tmux session: a screen share belongs to a session the person can see in their Huginn app' };
+  let id;
+  try { id = reportsLib.fileRequest(STATE_DIR, who.id, kind, args, { spool: sharesLib.SPOOL }); } catch (e) {
+    return { error: e && e.code === reportsLib.SPOOL_REFUSED ? e.message : `could not reach the huginn daemon: ${e.message}` };
+  }
+  const flight = { cancelled: false };
+  inflight.set(rpcId, flight);
+  try {
+    const ans = await reportsLib.awaitAnswer(STATE_DIR, who.id, id, {
+      waitMs, pollMs: Math.min(POLL_MS, 200), spool: sharesLib.SPOOL, cancelled: () => flight.cancelled,
+    });
+    return ans ? { ans } : { none: true };
+  } finally { inflight.delete(rpcId); }
+}
+
+const shareError = (t) => ({ isError: true, content: [{ type: 'text', text: t }] });
+const SHARE_ID_WORDS = 'shareId is the id screen_share_request or watch_start returned';
+const B64_MAX = Math.ceil(sharesLib.FRAME_MAX_BYTES / 3) * 4;
+
+/**
+ * A frame answer as MCP content: the image block (the stored frame's bytes, as
+ * the daemon sent them, base64) and one text line. Null for anything that is not
+ * a plain JPEG or PNG within the frame cap whose bytes say what its type says.
+ */
+function frameContent(a) {
+  if (!a || a.ok !== true || !a.frame || typeof a.data !== 'string') return null;
+  if (!Object.hasOwn(sharesLib.MIMES, a.frame.mime) || a.data.length > B64_MAX || !/^[A-Za-z0-9+/]*={0,2}$/.test(a.data)) return null;
+  const buf = Buffer.from(a.data, 'base64');
+  const info = sharesLib.imageInfo(buf);
+  if (!info || info.mime !== a.frame.mime || buf.length > sharesLib.FRAME_MAX_BYTES) return null;
+  const at = Number.isFinite(a.frame.at) ? new Date(a.frame.at).toISOString() : 'an unknown time';
+  return {
+    content: [
+      { type: 'image', data: a.data, mimeType: a.frame.mime },
+      { type: 'text', text: `frame ${a.frame.seq} of share ${a.shareId}, captured ${at}, ${info.w}x${info.h}${a.ended ? '; this screenshot share has now ended' : ''}` },
+    ],
+  };
+}
+
+async function shareAsk(rpcId, kind, reason) {
+  const no = (why, shareId = null) => text({ state: null, shareId, reason: why });
+  if (!sharesLib.KINDS.includes(kind)) return no('kind is "screenshot" or "watch"');
+  const words = sharesLib.cleanReason(reason);
+  if (!words) return no('reason is required: one sentence the person reads on the card, in your words');
+  if ([...words].length > sharesLib.REASON_MAX) return no(`reason is at most ${sharesLib.REASON_MAX} characters`);
+  const r = await shareCall(rpcId, 'ask', { kind, reason: words }, SHARE_ASK_WAIT_MS);
+  if (r.error) return no(r.error);
+  if (r.none) return no('the huginn daemon did not answer in time; the card may still be on the person\'s screen until it expires');
+  if (r.ans.state) {
+    const endedBy = sharesLib.ENDED_BY.includes(r.ans.endedBy) ? { endedBy: r.ans.endedBy } : {};
+    return text({ state: r.ans.state, shareId: r.ans.shareId, ...endedBy });
+  }
+  return no(r.ans.error || 'refused', r.ans.shareId || null);
+}
+
+async function shareFrame(rpcId, kind, args) {
+  const shareId = args.shareId;
+  if ((kind === 'next' || shareId !== undefined) && (typeof shareId !== 'string' || !sharesLib.ID_RE.test(shareId))) return shareError(SHARE_ID_WORDS);
+  const sec = Math.min(60, Math.max(1, Math.floor(Number(args.timeoutSec) || 30)));
+  const r = kind === 'next'
+    ? await shareCall(rpcId, 'next', { shareId, timeoutSec: sec }, sec * 1000 + 5000)
+    : await shareCall(rpcId, 'shot', shareId ? { shareId } : {}, SHARE_SHOT_WAIT_MS);
+  if (r.error) return shareError(r.error);
+  if (r.none) return shareError('the huginn daemon did not answer in time');
+  const img = frameContent(r.ans);
+  if (img) return img;
+  if (kind === 'next' && r.ans.timeout) return text(`no change in ${r.ans.waitedSec || sec} s`);
+  return shareError(r.ans.error || 'no frame');
+}
+
+async function shareStop(rpcId, args) {
+  if (typeof args.shareId !== 'string' || !sharesLib.ID_RE.test(args.shareId)) return shareError(SHARE_ID_WORDS);
+  const r = await shareCall(rpcId, 'stop', { shareId: args.shareId }, 10_000);
+  if (r.error) return shareError(r.error);
+  if (r.none) return shareError('the huginn daemon did not answer in time; the share may still be on');
+  if (r.ans.ok) return text({ stopped: true, shareId: r.ans.shareId, state: r.ans.state });
+  return shareError(r.ans.error || 'not stopped');
+}
+
 async function callTool(rpcId, name, args) {
+  if (name === 'screen_share_request') return shareAsk(rpcId, args && args.kind, args && args.reason);
+  if (name === 'watch_start') return shareAsk(rpcId, 'watch', args && args.reason);
+  if (name === 'screenshot') return shareFrame(rpcId, 'shot', args || {});
+  if (name === 'watch_next') return shareFrame(rpcId, 'next', args || {});
+  if (name === 'watch_stop') return shareStop(rpcId, args || {});
   if (name === 'start_session') return startSession(rpcId, args || {});
   if (name === 'report' || name === 'reports') return reportRequest(name === 'report' ? 'report' : 'pull', args || {});
   if (name !== 'send_file') return { isError: true, content: [{ type: 'text', text: `unknown tool ${name}` }] };

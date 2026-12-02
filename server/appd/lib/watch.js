@@ -137,4 +137,20 @@ function digest(sessions, chats, headroom) {
   };
 }
 
-module.exports = { digest, mapOf };
+/**
+ * The digest with the open screen shares (lib/sharehub.js openViews) carried
+ * as `shares`: what draws the consent card and the sharing banner on every
+ * client. In the hash: which share, its state, its client and target, so an
+ * offer, an Accept or an end wakes a parked client; a new frame is payload,
+ * not news. With no open share the hash is exactly the digest's own, so a host
+ * that never shares hashes as it always did. Applied after watchDigestFor: a
+ * phone behind an alert hold still sees a share it is asked to consent to.
+ */
+function withShares(d, shares) {
+  const list = Array.isArray(shares) ? shares : [];
+  if (!list.length) return { ...d, shares: [] };
+  const key = JSON.stringify(list.map((s) => [s.id, s.session, s.kind, s.state, s.client ? s.client.id : null, s.target]));
+  return { ...d, shares: list, hash: createHash('sha1').update(`${d.hash}\n${key}`).digest('hex').slice(0, 16) };
+}
+
+module.exports = { digest, mapOf, withShares };

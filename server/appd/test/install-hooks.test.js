@@ -551,29 +551,37 @@ test('an upgrade rewrites a hook timeout that changed between versions, and says
 
 // --allow-send-file: the permission rules huginn's own tools need — send_file,
 // and start_session, whose only act is to ask the owner on a card.
+// The five screen-share tools only ask; the person's Accept on the card is the consent.
+const SHARE_TOOLS = ['mcp__huginn__screen_share_request', 'mcp__huginn__screenshot', 'mcp__huginn__watch_start', 'mcp__huginn__watch_stop', 'mcp__huginn__watch_next'];
+const shareAdded = SHARE_TOOLS.map((t) => ({ key: `permissions.allow:${t}`, action: 'added' }));
+
 test('--allow-send-file appends the rules once, keeps everything else, and leaves a bad shape alone', () => {
   const { applySendFileAllow, SEND_FILE_TOOL, START_SESSION_TOOL, HUGINN_TOOLS } = require('../install-hooks');
   assert.equal(SEND_FILE_TOOL, require('../lib/outbox').SEND_FILE_TOOL, 'one name for the tool');
   assert.equal(START_SESSION_TOOL, require('../lib/sessionreq').START_SESSION_TOOL, 'one name for the tool');
-  assert.deepEqual(HUGINN_TOOLS, [SEND_FILE_TOOL, START_SESSION_TOOL, 'mcp__huginn__report', 'mcp__huginn__reports']);
+  assert.deepEqual(HUGINN_TOOLS, [SEND_FILE_TOOL, START_SESSION_TOOL, 'mcp__huginn__report', 'mcp__huginn__reports', ...SHARE_TOOLS]);
   const s = { permissions: { allow: ['Bash(ls:*)'], deny: ['mcp__huginn__send_file'] }, model: 'opus' };
   assert.deepEqual(applySendFileAllow(s).changes, [
     { key: `permissions.allow:${SEND_FILE_TOOL}`, action: 'added' },
     { key: `permissions.allow:${START_SESSION_TOOL}`, action: 'added' },
     { key: 'permissions.allow:mcp__huginn__report', action: 'added' },
     { key: 'permissions.allow:mcp__huginn__reports', action: 'added' },
+    ...shareAdded,
   ]);
-  assert.deepEqual(s, { permissions: { allow: ['Bash(ls:*)', SEND_FILE_TOOL, START_SESSION_TOOL, 'mcp__huginn__report', 'mcp__huginn__reports'], deny: ['mcp__huginn__send_file'] }, model: 'opus' });
+  assert.deepEqual(s, { permissions: { allow: ['Bash(ls:*)', SEND_FILE_TOOL, START_SESSION_TOOL, 'mcp__huginn__report', 'mcp__huginn__reports', ...SHARE_TOOLS], deny: ['mcp__huginn__send_file'] }, model: 'opus' });
   assert.ok(applySendFileAllow(s).changes.every((c) => c.action === 'kept'), 'a second run changes nothing');
   // A host set up before start_session existed gets only the rule it lacks.
   const older = { permissions: { allow: [SEND_FILE_TOOL] } };
-  assert.deepEqual(applySendFileAllow(older).changes.map((c) => c.action), ['kept', 'added', 'added', 'added']);
+  assert.deepEqual(applySendFileAllow(older).changes.map((c) => c.action), ['kept', 'added', 'added', 'added', ...SHARE_TOOLS.map(() => 'added')]);
   // And one set up before the report channel gets the two report tools only.
   const prereport = { permissions: { allow: [SEND_FILE_TOOL, START_SESSION_TOOL] } };
-  assert.deepEqual(applySendFileAllow(prereport).changes.map((c) => c.action), ['kept', 'kept', 'added', 'added']);
+  assert.deepEqual(applySendFileAllow(prereport).changes.map((c) => c.action), ['kept', 'kept', 'added', 'added', ...SHARE_TOOLS.map(() => 'added')]);
+  // And one set up before screen shares gets the five share tools only.
+  const preshare = { permissions: { allow: [SEND_FILE_TOOL, START_SESSION_TOOL, 'mcp__huginn__report', 'mcp__huginn__reports'] } };
+  assert.deepEqual(applySendFileAllow(preshare).changes.map((c) => c.action), ['kept', 'kept', 'kept', 'kept', ...SHARE_TOOLS.map(() => 'added')]);
   const empty = {};
   applySendFileAllow(empty);
-  assert.deepEqual(empty, { permissions: { allow: [SEND_FILE_TOOL, START_SESSION_TOOL, 'mcp__huginn__report', 'mcp__huginn__reports'] } });
+  assert.deepEqual(empty, { permissions: { allow: [SEND_FILE_TOOL, START_SESSION_TOOL, 'mcp__huginn__report', 'mcp__huginn__reports', ...SHARE_TOOLS] } });
   const odd = { permissions: { allow: 'Bash' } };
   assert.equal(applySendFileAllow(odd).changes[0].action, 'kept');
   assert.deepEqual(odd, { permissions: { allow: 'Bash' } }, 'reported, not repaired');
@@ -585,7 +593,7 @@ test('--allow-send-file writes through main and refuses to be combined', () => {
   const file = path.join(dir, 'settings.json');
   fs.writeFileSync(file, JSON.stringify({ hooks: {} }));
   assert.equal(main(['--allow-send-file', '--settings', file]), 0);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).permissions.allow, ['mcp__huginn__send_file', 'mcp__huginn__start_session', 'mcp__huginn__report', 'mcp__huginn__reports']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).permissions.allow, ['mcp__huginn__send_file', 'mcp__huginn__start_session', 'mcp__huginn__report', 'mcp__huginn__reports', ...SHARE_TOOLS]);
   assert.throws(() => parseArgs(['--allow-send-file', '--uninstall']), /runs on its own/);
 });
 
@@ -613,7 +621,7 @@ test('B7: --allow-send-file adds exactly report and reports, idempotently, and t
   assert.equal(main(['--allow-send-file', '--settings', file]), 0);
   const after = JSON.parse(fs.readFileSync(file, 'utf8'));
   const want = JSON.parse(JSON.stringify(owner));
-  want.permissions.allow.push('mcp__huginn__report', 'mcp__huginn__reports');
+  want.permissions.allow.push('mcp__huginn__report', 'mcp__huginn__reports', ...SHARE_TOOLS);
   assert.deepEqual(after, want, 'the two tools appended; deny and ask (the owner\'s word) and every other key as they were');
   const once = fs.readFileSync(file, 'utf8');
   assert.equal(main(['--allow-send-file', '--settings', file]), 0);

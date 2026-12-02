@@ -356,6 +356,9 @@ and whose requests it surfaces to you:
 
 - `report(summary, path?, urgent?)` and `reports(all?)`, for project members and leads: see
   "Reports and the lead's digest" under Projects.
+- `screen_share_request(kind, reason)`, `watch_start(reason)`, `screenshot(shareId?)`, `watch_next(shareId,
+  timeoutSec?)` and `watch_stop(shareId)`, for a session in tmux: **ask** you to share your screen, and
+  hand Claude the frames as image results. See [Screen shares](#screen-shares).
 - `send_file(path, caption?)` copies a file into the outbox (`GET /v1/outbox/<id>`); the transcript's
   `tool` event carries `file`.
 - `start_session(directory, prompt, name?)` **asks** you for a new session. The call parks a request
@@ -379,6 +382,65 @@ and whose requests it surfaces to you:
 | GET | `/v1/uploads/<name>` | An uploaded file. |
 | GET | `/v1/outbox/<id>` | A file Claude sent with its `send_file` tool, by the id on the transcript's `tool` event (`file.id`). Images come back inline as their image type; anything else as `application/octet-stream`, `Content-Disposition: attachment`. Only ids the server minted are served. |
 | GET | `/v1/files/image` | `?path=<path>[&session=<name>]`: an image on the server that a transcript names, from the uploads, the scratchpads, Claude Code's scratch folder, or the named session's working folder. |
+
+### Screen shares
+
+A session asks to see your screen with huginn's MCP tools (below); you accept on one of your clients, and
+frames come up from that client until the share ends. Nothing is captured before an Accept. Design:
+[screen-share.md](../design/screen-share.md).
+
+A share: `{id, session, requestedAt, kind: "screenshot"|"watch", reason, state, client: null|{id, kind, name},
+target: "screen"|"window"|null, lastFrame: null|{seq, at, w, h, mime, bytes}, endedAt, endedBy}`. `state` is
+`offered` -> `accepted` (the first Accept) -> `live` (the first frame) -> `ended`, or `offered` -> `declined` |
+`expired` (no answer in 120 s). `endedBy` is `user`, `session`, `expired`, `client` or `daemon` (a restart
+ends every open share). **`reason` is the session's words**: show it as a labelled line of them, as the push
+does (`<session> asks to see your screen. Its reason: <reason>`), never inside quote marks and never as
+huginn's own text, so nothing in the words can close a frame. It is at most 200 characters after NFKC, with
+controls, bidi and line separators removed and square brackets shown as parentheses; as defence in depth it
+also holds no quote mark: every one of the quote family (the Unicode quotation marks, Pi and Pf, the UTS #39
+look-alikes of `"` and `'`) and every quote-shaped accent with nothing visible under it is shown as `ʼ`,
+U+02BC, a run of them as one. A reason with nothing visible in it, only zero-width characters for one, is no
+reason: 400. Times are ms.
+
+**A client captures only from its own action**: its own Accept on the card, or its own "Share screen" tap. It
+never starts because the digest shows a share accepted for its id: any token holder can send any
+`X-Huginn-Client`, so the digest saying "accepted by you" is not the person's consent on this device.
+
+**After a restart** every open share has ended (`endedBy: "daemon"`). An ask a session parked before the
+restart is answered `{state: "ended", endedBy: "daemon"}` and never offered again (the daemon before may have
+shown its card already); the session asks anew. The 60 s wait after a Decline or an expiry survives the
+restart (it is read back from the stored shares).
+
+| Method | Path | What it does |
+|---|---|---|
+| GET | `/v1/shares` | `{shares}`: the open ones and those that ended in the last 24 h, newest first. The watch digest (`GET /v1/watch`, the stream too) carries the open ones as `shares`, in its hash, so an offer, an Accept or an end wakes a parked client; a frame does not. |
+| POST | `/v1/shares` | `{session, kind, reason}` -> 201 `{share}`, offered: a card on every client and a `share_request` push. A client's own "Share screen" adds `client: {name?, kind?}` and `target`: the share is accepted at once, bound to the caller's `X-Huginn-Client`, no card, no push. 400 bad input, 404 no such session, 409 the session has an open share already, 429 (with `Retry-After`) a card within 60 s of that session's last Decline or expiry. |
+| POST | `/v1/shares/<id>/accept` | `{target: "screen"|"window", name?, kind?}` with `X-Huginn-Client` (required): 200 `{share}`. The FIRST Accept binds the share to that client; any later one is 409, as is an Accept of a share that has ended. `name`/`kind` describe the client (at most 60/24 characters). |
+| POST | `/v1/shares/<id>/decline` | 200 `{share}` (`declined`, `endedBy: "user"`); 409 once accepted (stop it instead). |
+| POST | `/v1/shares/<id>/stop` | Every stop is the person's Stop: from any client and with any `by` (Android's own "Stop sharing" arrives as the accepted client's stop, which a client cannot tell from its own end), as is the session's `watch_stop`. 200 `{share}`: `ended` (an offer stopped is `declined`), and no frame the session was not handed yet is ever handed over, a screenshot share's one frame included. `endedBy` is `user`, or `client` when the accepted client sends `{by: "client"}` (its capture ended); that withholds the same. A client never calls stop after its own screenshot frame: it just stops capturing, and the share ends once the session has been given the frame. Idempotent. |
+| POST | `/v1/shares/<id>/frames` | The frame, raw, `Content-Type: image/jpeg` or `image/png`, with `X-Huginn-Share-Seq` (a whole number that grows), `X-Huginn-Share-At` (capture time, ms, within a day of the server's clock) and `X-Huginn-Share-Size` (`WxH`, long edge at most 1568, equal to the image's own). Only from the accepted client (403), only while accepted or live (409; a screenshot share takes one frame), at most 1.5 MiB (413, refused while it streams), magic bytes checked (400), one at a time and at most one per 2.5 s per share (429). An upload that sends no byte for 15 s, or is not whole 120 s after its body began, is answered 408 and its connection closed; nothing of it is kept, and the share takes the next frame (a slow upload that keeps sending is not cut before the 120 s). On a 408 or a 429 the client waits, re-encodes the frame smaller if the upload was slow, and sends again: nothing is lost but that frame. 201 `{seq}`. |
+| GET | `/v1/shares/<id>/frames/latest` | The newest frame (`image/jpeg`/`image/png`, `X-Huginn-Share-Seq`), for a client's own preview; 404 once the share is not accepted or live. |
+
+Frames live in the server's data folder, `shares/<id>/` (0700; frames and `share.json` 0600): the last
+`HUGINN_APPD_SHARE_REPLAY_MIN` minutes of a share (default 10, the newest frame always). When a share ends,
+for any reason (a stop, an expiry, its session gone, a daemon restart), every frame the session was not handed
+is deleted at once; the frames it was handed (in its transcript anyway) stay, deleted 24 h after the share
+ended, and by the storage cleanup's `share_replays` rule.
+
+**The tools.** `screen_share_request(kind, reason)` waits up to 125 s and returns `{"state", "shareId"}`
+(`accepted`, `declined`, `expired`; `ended` with `endedBy: "daemon"` when huginn restarted while it waited;
+`state: null` with a `reason` when refused or unanswered).
+`watch_start(reason)` is the same with kind `watch`. `screenshot(shareId?)` returns the newest frame of the
+session's open share as an image block (`{type: "image", data, mimeType}`) and a text line; an accepted share
+with no frame yet is waited on up to 20 s, and a screenshot share ends once its frame was handed over. The
+client sends that one frame and stops capturing; it never calls stop for that. Any stop before the frame was
+handed over (the person's on any client, Android's own "Stop sharing", `{by: "client"}`, the session's
+`watch_stop`), a restart, or 120 s after the Accept passing keeps it from the session.
+`watch_next(shareId, timeoutSec <= 60)` returns the newest frame newer than the last one the session was given,
+or the text `no change in N s`. `watch_stop(shareId)` ends it (`endedBy: "session"`). A session only ever
+gets its own shares: the request is checked like a report's (the asking process holds it open and runs in a
+pane of the session its spool names), and another session's id is answered as unknown. No frame of a share
+that is not open is ever handed out.
 
 ### Rounds
 
@@ -606,6 +668,18 @@ Sent when a new cleanup report shows the disk at or over `notifyPercent`, or at 
 ### Push: `device_paired`
 
 Sent once for every successful `POST /v1/pair/redeem`, never for a refused one. `title` is `A new device paired with Huginn`, `subject` the client address the redeem came from, `text` names that address and the time (UTC) and says to replace the token if the pairing was not yours; `options` is empty (**no buttons**). Telegram carries it when push reaches no device. It never contains the code or the token.
+
+### Push: `share_request`
+
+Sent once when a session's screen-share request is offered (never for a share you started on a client).
+`subject` is the session, `title` `<session> asks for a screenshot` or `<session> asks to watch your
+screen`, `text` `<session> asks to see your screen. Its reason: <reason>` (the session's words as a labelled
+line, never inside quote marks of huginn's, so nothing in them can close a frame; they hold no quote mark
+either), `options` empty (**no buttons**:
+Accept happens on the card, which the watch digest's `shares` draws), `payload: {shareId, session, kind,
+reason}`. No frame data and nothing secret. A push that fails is logged; the share is offered all the same.
+It goes out **even under an alert hold**, on purpose: a card lives 120 s and a hold can last 10 min, so a held
+request would expire before the person saw it. The digest's `shares` are live under a hold too.
 
 ### Push: `sessions_lost`
 

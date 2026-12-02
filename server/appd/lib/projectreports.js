@@ -73,7 +73,25 @@ const CTRL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u
 
 // ------------------------------------------------------------------ the spool
 
-function spoolDir(stateDir, session) { return path.join(stateDir, REPORTS_DIRNAME, session); }
+/**
+ * A spool: its folder under the state dir, the request kinds it carries, how
+ * large an answer may be (null: the reports' own, read as it always was), and
+ * the words of its refusal. The reports' is the default everywhere below;
+ * lib/shares.js SPOOL is the screen-share tools', with the same hardening.
+ */
+const REPORTS_SPOOL = Object.freeze({
+  dirname: REPORTS_DIRNAME,
+  kinds: KINDS,
+  answerMax: null,
+  refused: (kind, rel) => {
+    // What was refused, by name: a lead that asked to READ filed nothing.
+    const what = kind === 'pull' ? 'your reports were not read and no report was handed over'
+      : 'the report was not filed';
+    return `the report spool folder is not a plain folder (${rel} is a link or not a folder), so ${what}; huginn refuses to write through it`;
+  },
+});
+
+function spoolDir(stateDir, session, spool = REPORTS_SPOOL) { return path.join(stateDir, spool.dirname, session); }
 
 /**
  * A summary as it is stored: controls gone, lines trimmed, at most SUMMARY_LINES
@@ -133,8 +151,8 @@ const held = new Map();
 /** fileRequest's error `code` when the spool is not plain folders: a refusal, said as one. */
 const SPOOL_REFUSED = 'E_HUGINN_SPOOL_REFUSED';
 
-function release(stateDir, session, id) {
-  const key = path.join(spoolDir(stateDir, session), id);
+function release(stateDir, session, id, spool = REPORTS_SPOOL) {
+  const key = path.join(spoolDir(stateDir, session, spool), id);
   const fd = held.get(key);
   if (fd === undefined) return;
   held.delete(key);
@@ -145,7 +163,7 @@ function release(stateDir, session, id) {
  * The MCP side: park a request, and KEEP IT OPEN — the daemon files it only
  * while the process it names holds it (requesterProblem). Returns its id.
  */
-function fileRequest(stateDir, session, kind, args, { now = Date.now(), pid = process.pid } = {}) {
+function fileRequest(stateDir, session, kind, args, { now = Date.now(), pid = process.pid, spool = REPORTS_SPOOL } = {}) {
   if (!SESSION_RE.test(String(session || ''))) throw new Error('not a session name');
   // The spool is written by others: a link planted in place of the spool or of
   // this session's folder is never followed (mkdir would create through it, the
@@ -158,17 +176,13 @@ function fileRequest(stateDir, session, kind, args, { now = Date.now(), pid = pr
   // do that — the spool is made 0700 under the daemon's state directory — and
   // such a process can already write any request it likes; the daemon still
   // reads nothing it has not checked (pendingRequests, requesterProblem).
-  const root = path.join(stateDir, REPORTS_DIRNAME);
-  const dir = spoolDir(stateDir, session);
+  const root = path.join(stateDir, spool.dirname);
+  const dir = spoolDir(stateDir, session, spool);
   if (!fs.existsSync(stateDir)) fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   for (const d of [root, dir]) {
     try { fs.mkdirSync(d, { mode: 0o700 }); } catch (e) { if (e.code !== 'EEXIST') throw e; }
     if (!realDir(d)) {
-      // What was refused, by name: a lead that asked to READ filed nothing.
-      const what = kind === 'pull' ? 'your reports were not read and no report was handed over'
-        : 'the report was not filed';
-      const e = new Error(`the report spool folder is not a plain folder (${d === root ? REPORTS_DIRNAME : `${REPORTS_DIRNAME}/${session}`}`
-        + ` is a link or not a folder), so ${what}; huginn refuses to write through it`);
+      const e = new Error(spool.refused(kind, d === root ? spool.dirname : `${spool.dirname}/${session}`));
       e.code = SPOOL_REFUSED;
       throw e;
     }
@@ -191,8 +205,16 @@ function fileRequest(stateDir, session, kind, args, { now = Date.now(), pid = pr
 }
 
 /** The MCP side: the answer, claimed and removed, or null while there is none. */
-function claimAnswer(stateDir, session, id) {
-  const file = path.join(spoolDir(stateDir, session), `${id}.ans`);
+function claimAnswer(stateDir, session, id, { spool = REPORTS_SPOOL } = {}) {
+  const file = path.join(spoolDir(stateDir, session, spool), `${id}.ans`);
+  if (spool.answerMax) {
+    // Bounded, and never through a link: an answer can carry a frame.
+    const r = readRequest(file, spool.answerMax);
+    if (r.bad === 'a link' || (r.bad && !/ENOENT/.test(r.bad))) { try { fs.unlinkSync(file); } catch { /* gone */ } }
+    if (!r.body) return null;
+    try { fs.unlinkSync(file); } catch { /* claimed by nobody else: fine */ }
+    return r.body;
+  }
   let raw;
   try { raw = fs.readFileSync(file, 'utf8'); } catch { return null; }
   try { fs.unlinkSync(file); } catch { /* claimed by nobody else: fine */ }
@@ -200,18 +222,18 @@ function claimAnswer(stateDir, session, id) {
 }
 
 /** The MCP side: wait up to `waitMs` for the answer; withdraw the request when none comes. */
-async function awaitAnswer(stateDir, session, id, { waitMs = 10_000, pollMs = 200 } = {}) {
+async function awaitAnswer(stateDir, session, id, { waitMs = 10_000, pollMs = 200, spool = REPORTS_SPOOL, cancelled = null } = {}) {
   const until = Date.now() + waitMs;
   try {
     for (;;) {
-      const a = claimAnswer(stateDir, session, id);
+      const a = claimAnswer(stateDir, session, id, { spool });
       if (a) return a;
-      if (Date.now() >= until) break;
+      if (Date.now() >= until || (cancelled && cancelled())) break;
       await new Promise((r) => setTimeout(r, pollMs));
     }
-    try { fs.unlinkSync(path.join(spoolDir(stateDir, session), `${id}.req.json`)); } catch { /* answered meanwhile, or gone */ }
-    return claimAnswer(stateDir, session, id);
-  } finally { release(stateDir, session, id); }
+    try { fs.unlinkSync(path.join(spoolDir(stateDir, session, spool), `${id}.req.json`)); } catch { /* answered meanwhile, or gone */ }
+    return claimAnswer(stateDir, session, id, { spool });
+  } finally { release(stateDir, session, id, spool); }
 }
 
 /** A plain directory, not a link to one (lstat). */
@@ -224,7 +246,7 @@ function realDir(p) {
  * or device waited on (O_NONBLOCK, and only a regular file is read), nothing
  * past REQ_MAX_BYTES. `{body, dev, ino}` or `{bad: why}`.
  */
-function readRequest(full) {
+function readRequest(full, maxBytes = REQ_MAX_BYTES) {
   let fd;
   try {
     fd = fs.openSync(full, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
@@ -232,7 +254,7 @@ function readRequest(full) {
   try {
     const st = fs.fstatSync(fd, { bigint: true });
     if (!st.isFile()) return { bad: 'not a plain file' };
-    if (st.size > BigInt(REQ_MAX_BYTES)) return { bad: `${st.size} bytes` };
+    if (st.size > BigInt(maxBytes)) return { bad: `${st.size} bytes` };
     const buf = Buffer.alloc(Number(st.size));
     const got = buf.length ? fs.readSync(fd, buf, 0, buf.length, 0) : 0;
     let body = null;
@@ -254,12 +276,12 @@ function readRequest(full) {
  * never what it points at. An answer nobody claimed is swept after STALE_MS.
  * One bad file never stops the others. `onBad(session, file, why)` hears each.
  */
-function pendingRequests(stateDir, { now = Date.now(), onBad = () => { } } = {}) {
-  const root = path.join(stateDir, REPORTS_DIRNAME);
+function pendingRequests(stateDir, { now = Date.now(), onBad = () => { }, spool = REPORTS_SPOOL } = {}) {
+  const root = path.join(stateDir, spool.dirname);
   let rootSt;
   try { rootSt = fs.lstatSync(root); } catch { return []; }
   if (!rootSt.isDirectory()) {
-    if (rootSt.isSymbolicLink()) { try { fs.unlinkSync(root); } catch { /* gone */ } onBad('', REPORTS_DIRNAME, 'a link'); }
+    if (rootSt.isSymbolicLink()) { try { fs.unlinkSync(root); } catch { /* gone */ } onBad('', spool.dirname, 'a link'); }
     return [];
   }
   let sessions = [];
@@ -292,7 +314,7 @@ function pendingRequests(stateDir, { now = Date.now(), onBad = () => { } } = {})
       const r = readRequest(full);
       const body = r.body || null;
       const ts = body && Number(body.ts);
-      const why = r.bad || (!KINDS.includes(body.kind) ? 'an unknown kind'
+      const why = r.bad || (!spool.kinds.includes(body.kind) ? 'an unknown kind'
         : !Number.isFinite(ts) || now - ts > STALE_MS ? 'stale' : null);
       if (why) {
         if (!removeEntry(full)) {
@@ -333,24 +355,55 @@ function removeEntry(full) {
 }
 
 /**
- * The daemon side: answer a request (a fresh tmp, then rename), THEN remove it.
- * Only into a session folder that is a plain directory under a plain spool, and
- * never through a link: `wx` refuses a name that exists, a link included, and a
- * rename replaces a link at `<id>.ans` rather than writing where it points.
+ * The daemon side: answer a request (a fresh tmp, then LINKED into place), THEN
+ * remove it. Only into a session folder that is a plain directory under a plain
+ * spool, and never through a link: `wx` refuses a name that exists, a link
+ * included, and link() never writes where a link at `<id>.ans` points.
+ *
+ * ⚠ A REQUEST IS ANSWERED ONCE (2026-12-01). link() refuses a name that exists,
+ * so an answer never replaces the one already there: the first stands, a second
+ * is dropped (and so is one whose first was claimed meanwhile). A rename over it
+ * let the share tick, taking a request a route had answered while the tick
+ * awaited another, turn a screenshot's frame into "the share has ended". Only an
+ * entry that is not a plain file (a link planted under the name, say) is removed
+ * to make room, the entry itself, once.
  */
-function answer(stateDir, session, id, result) {
+function answer(stateDir, session, id, result, { spool = REPORTS_SPOOL } = {}) {
   if (!SESSION_RE.test(String(session || '')) || !ID_RE.test(String(id || ''))) return;
-  const root = path.join(stateDir, REPORTS_DIRNAME);
-  const dir = spoolDir(stateDir, session);
+  const root = path.join(stateDir, spool.dirname);
+  const dir = spoolDir(stateDir, session, spool);
   if (!realDir(root) || !realDir(dir)) return;
   const tmp = path.join(dir, `.${id}.${crypto.randomBytes(4).toString('hex')}.ans.tmp`);
+  const ans = path.join(dir, `${id}.ans`);
   try {
     fs.writeFileSync(tmp, JSON.stringify(result), { mode: 0o600, flag: 'wx' });
-    fs.renameSync(tmp, path.join(dir, `${id}.ans`));
-  } catch {
-    try { fs.unlinkSync(tmp); } catch { /* never made */ }
-  }
+    try { fs.linkSync(tmp, ans); } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      const st = fs.lstatSync(ans, { throwIfNoEntry: false });
+      // Gone since (claimed), a plain file (an answer), a folder: this answer is not given.
+      if (st && !st.isFile() && !st.isDirectory()) {
+        fs.unlinkSync(ans);
+        fs.linkSync(tmp, ans);
+      }
+    }
+  } catch { /* not answered */ }
+  try { fs.unlinkSync(tmp); } catch { /* never made */ }
   try { fs.unlinkSync(path.join(dir, `${id}.req.json`)); } catch { /* withdrawn */ }
+}
+
+/**
+ * Whether request [req] (a pendingRequests row) still waits: its file is the
+ * very one listed (same device and inode, a plain file) and no answer to it is
+ * there. A list is a snapshot: whoever awaits between listing and answering
+ * checks this right before taking a request, or it answers one twice.
+ */
+function unanswered(stateDir, req, { spool = REPORTS_SPOOL } = {}) {
+  if (!req || !SESSION_RE.test(String(req.session || '')) || !ID_RE.test(String(req.id || ''))) return false;
+  const dir = spoolDir(stateDir, req.session, spool);
+  let st;
+  try { st = fs.lstatSync(path.join(dir, `${req.id}.req.json`), { bigint: true }); } catch { return false; }
+  if (!st.isFile() || st.dev !== req.dev || st.ino !== req.ino) return false;
+  try { return !fs.lstatSync(path.join(dir, `${req.id}.ans`), { throwIfNoEntry: false }); } catch { return false; }
 }
 
 /** A process's parent pid from `<procRoot>/<pid>/stat`, or null. */
@@ -1078,10 +1131,10 @@ function endedNotice(member, key, now) {
 }
 
 module.exports = {
-  REPORTS_DIRNAME, SUMMARY_MAX, SUMMARY_LINES, PATH_MAX, KEEP, PULL_MAX, STALE_MS, ID_RE, REQ_MAX_BYTES, NOTICE_KINDS,
+  REPORTS_DIRNAME, REPORTS_SPOOL, SUMMARY_MAX, SUMMARY_LINES, PATH_MAX, KEEP, PULL_MAX, STALE_MS, ID_RE, REQ_MAX_BYTES, NOTICE_KINDS,
   STORE_MAX_BYTES, STORE_STAMP_ROOM, SPOOL_REFUSED,
   spoolDir, cleanSummary, cleanPath, peerText, argsProblem, mintId, fileRequest, claimAnswer, awaitAnswer, pendingRequests, answer,
-  requesterProblem,
+  unanswered, requesterProblem,
   newReport, addReport, fitStore, unreadableList, undelivered, unread, unsureHolds, markDelivered, reportRow, parseStore, serializeStore,
   keepStamps, withStamps, forgetStamps, readErrorDue,
   sendTypedNothing,

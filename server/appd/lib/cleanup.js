@@ -106,6 +106,7 @@ const RULE_LABELS = {
   tool_caches: 'Tool caches over their size cap',
   logs: 'Old rotated logs and the journal over its cap',
   watch_replays: 'Old watch replays',
+  share_replays: 'Screen-share frames of shares that ended over a day ago',
 };
 
 // ---------------------------------------------------------------- the pure part
@@ -306,7 +307,7 @@ function prepare(ctx = {}) {
   };
   const cleanupDir = P.join(dataDir, 'cleanup');
   const s = mergeSettings(readJson(fs, P.join(cleanupDir, 'settings.json')), ctx.settings);
-  const appdDirs = ['uploads', 'outbox', 'watch'].map((d) => P.join(dataDir, d));
+  const appdDirs = ['uploads', 'outbox', 'watch', 'shares'].map((d) => P.join(dataDir, d));
   // Claude Code's dir: ~/.claude unless the daemon runs with HUGINN_APPD_CLAUDE_DIR.
   // One outside the home adds only its projects/ (transcripts) to the allowed
   // roots; its settings and credentials stay protected (step 6 of protectedReason).
@@ -760,7 +761,7 @@ async function applySafeRules(report, ctx) {
     startBudget(c);
     const t = auto.ranAt;
     for (const [rule, fn] of [['scratchpads', ruleScratchpads], ['claude_debug', ruleClaudeDebug], ['uploads', ruleUploads],
-      ['tool_caches', ruleToolCaches], ['logs', ruleLogs], ['watch_replays', ruleWatch]]) {
+      ['tool_caches', ruleToolCaches], ['logs', ruleLogs], ['watch_replays', ruleWatch], ['share_replays', ruleShares]]) {
       const acc = { bytes: 0, count: 0 };
       const t0 = c.now();
       try { fn(c, t, acc, auto.errors); } catch (e) { auto.errors.push(`The ${rule} rule failed: ${oneLine(e && e.message)}`); }
@@ -930,6 +931,34 @@ function ruleWatch(c, t, acc) {
     if (!st) continue;
     const newest = st.isDirectory() ? du(f, c).newestMtimeMs : st.mtimeMs;
     if (RULES.olderThan({ mtimeMs: newest, now: t }, c.s.watchHours * HOUR)) removeIfAllowed(f, c, acc);
+  }
+}
+
+/**
+ * DATA/shares/<id>/ (lib/shares.js): a share's frames go when the share ended
+ * more than [watchHours] ago (its share.json's `endedAt`); a folder with no
+ * readable share.json goes by its newest file, like ruleWatch. The daemon
+ * removes its own 24 h after the end; this is the backstop. A link in the
+ * folder is never followed: share.json is read only when it is a plain small
+ * file, and removeIfAllowed passes over anything reached through a link.
+ */
+function ruleShares(c, t, acc) {
+  const d = P.join(c.dataDir, 'shares');
+  for (const n of readdirOr(c, d)) {
+    const f = P.join(d, n);
+    const st = lstatOr(c, f);
+    if (!st || !st.isDirectory()) continue;
+    let since = null;
+    const j = lstatOr(c, P.join(f, 'share.json'));
+    if (j && j.isFile() && j.size <= 256 * 1024) {
+      try {
+        const o = JSON.parse(c.fs.readFileSync(P.join(f, 'share.json'), 'utf8'));
+        if (o && Number.isSafeInteger(o.endedAt)) since = o.endedAt;
+        else if (o && o.endedAt === null) since = du(f, c).newestMtimeMs;
+      } catch { /* unreadable: by age */ }
+    }
+    if (since === null) since = du(f, c).newestMtimeMs;
+    if (RULES.olderThan({ mtimeMs: since, now: t }, c.s.watchHours * HOUR)) removeIfAllowed(f, c, acc);
   }
 }
 
