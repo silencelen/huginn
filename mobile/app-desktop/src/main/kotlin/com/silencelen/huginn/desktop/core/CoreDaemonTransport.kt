@@ -1,6 +1,7 @@
 package com.silencelen.huginn.desktop.core
 
 import com.silencelen.huginn.data.DaemonTransport
+import com.silencelen.huginn.data.HandBack408
 import com.silencelen.huginn.data.TlsProbeReply
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.okhttp.OkHttp
@@ -37,6 +38,9 @@ internal class CoreDaemonTransport(
 
     override fun engine(pins: () -> Collection<String>): HttpClientEngine = OkHttp.create {
         configure()
+        // A screen frame's 408 (appd's "send it again smaller") reaches HuginnClient, never OkHttp's own
+        // re-send; every other route's 408 is left to OkHttp as before.
+        addNetworkInterceptor(HandBack408)
         config {
             socketFactory(CoreSocketFactory(socket))
             dns { listOf(InetAddress.getLoopbackAddress()) } // the host name is never resolved

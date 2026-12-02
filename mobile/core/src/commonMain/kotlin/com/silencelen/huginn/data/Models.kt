@@ -2228,6 +2228,13 @@ data class Watch(
      * nothing to see. Null on a daemon older than 3.0.0.
      */
     val headroom: WatchHeadroom? = null,
+    /**
+     * The open screen shares (offered, accepted, live), inside the hash: an
+     * offer, an Accept or an end wakes a parked client. They drive the consent
+     * cards and the sharing banner. NULL on a daemon without screen shares,
+     * which is not the same as none open: no card, no "Share screen".
+     */
+    val shares: List<Share>? = null,
 )
 
 /** The headroom half of a watch digest: only facts a notification acts on. */

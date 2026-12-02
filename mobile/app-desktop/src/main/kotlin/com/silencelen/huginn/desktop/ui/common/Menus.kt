@@ -425,6 +425,12 @@ class SessionVerbs(
      * out (a test).
      */
     val restart: ((Session) -> Unit)? = null,
+    /**
+     * "Share screen": this computer's own share with the session, accepted at
+     * once (the press is the consent). Null on a daemon without screen shares,
+     * which keeps the item out.
+     */
+    val shareScreen: ((String) -> Unit)? = null,
 )
 
 /**
@@ -460,6 +466,8 @@ fun sessionMenu(session: Session, selection: Set<String>, verbs: SessionVerbs): 
         // rather than competing with it.
         add(HuginnMenuItem("Interrupt (Esc)") { verbs.interrupt(session.name) })
         add(HuginnMenuItem("Copy session name") { verbs.copyName(session.name) })
+        // Single rows only: a share is one session's, and starts capturing at once.
+        verbs.shareScreen?.let { share -> add(HuginnMenuItem("Share screen") { share(session.name) }) }
         // The context manager: types "/compact" so the owner can reclaim context
         // without opening the pane. Host guards a plain shell / waiting question.
         add(HuginnMenuItem("Compact context") { verbs.compact(session.name) })

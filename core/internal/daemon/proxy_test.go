@@ -171,6 +171,43 @@ func TestProxyIdentityAndToken(t *testing.T) {
 	}
 }
 
+// A screen frame (docs/reference/api.md, Screen shares) is a raw image body whose
+// headers appd checks one by one: the desktop's client id (only the accepted
+// client may send), the type against the magic bytes, and the share's seq,
+// capture time and size. Each must reach appd exactly as the desktop sent it.
+func TestProxyShareFrameKeepsItsHeadersAndBody(t *testing.T) {
+	var got http.Header
+	front, s := proxyRig(t, func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"seq":3}`))
+	})
+	frame := []byte("\xff\xd8\xff\xe0\x00\x10JFIF frame bytes")
+	req, _ := http.NewRequest(http.MethodPost, front.URL+"/appd/v1/shares/0b6f4c1e-0000-4000-8000-00000000abcd/frames", bytes.NewReader(frame))
+	req.Header.Set("Content-Type", "image/jpeg")
+	req.Header.Set("X-Huginn-Client", "desktop-kt-1")
+	req.Header.Set("X-Huginn-Share-Seq", "3")
+	req.Header.Set("X-Huginn-Share-At", "1700000000123")
+	req.Header.Set("X-Huginn-Share-Size", "1568x882")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusCreated || string(b) != `{"seq":3}` {
+		t.Fatalf("status %d body %q", res.StatusCode, b)
+	}
+	if s.n != int64(len(frame)) || s.ctype != "image/jpeg" || s.client != "desktop-kt-1" || s.auth != "Bearer core-token" {
+		t.Fatalf("appd saw %d bytes, type %q, client %q, auth %q", s.n, s.ctype, s.client, s.auth)
+	}
+	for k, want := range map[string]string{"X-Huginn-Share-Seq": "3", "X-Huginn-Share-At": "1700000000123", "X-Huginn-Share-Size": "1568x882"} {
+		if got.Get(k) != want {
+			t.Fatalf("appd saw %s %q, want %q", k, got.Get(k), want)
+		}
+	}
+}
+
 // appd's own refusals come back as they are; only an unreachable appd is the
 // core's 502, with a kind for the banner; and only /v1/ is forwarded.
 func TestProxyStatusAndErrors(t *testing.T) {

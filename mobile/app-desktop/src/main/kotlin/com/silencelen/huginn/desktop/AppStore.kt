@@ -1680,6 +1680,20 @@ class AppStore(
     private val _watchConnected = MutableStateFlow(false)
     val watchConnected: StateFlow<Boolean> = _watchConnected.asStateFlow()
 
+    /**
+     * Screen sharing: the cards, the banners, and the capture of what the person
+     * accepted on this computer. Frames go up through [client], so through the
+     * core: this app never holds the daemon token. Fed every digest by
+     * [watchLoop]; while the stream is down a capture confirms its share first.
+     */
+    val shares = com.silencelen.huginn.desktop.share.DesktopShares(
+        scope = scope,
+        calls = client,
+        clientId = { settings.clientIdNow() },
+        clientName = { deviceName() },
+        watchLive = { _watchConnected.value },
+    )
+
     /** Bumped every time the digest changes, so views can re-read without polling. */
     private val _watchTick = MutableStateFlow(0L)
     val watchTick: StateFlow<Long> = _watchTick.asStateFlow()
@@ -2846,6 +2860,9 @@ class AppStore(
                             connected()
                             hash = ev.watch.hash
                             _watchTick.value = _watchTick.value + 1
+                            // First: a share that ended must stop being captured
+                            // before anything slower runs on this coroutine.
+                            shares.onDigest(ev.watch.shares)
                             // The digest says only THAT something changed; the
                             // lists carry more than it does, so re-fetch them.
                             refreshChats()

@@ -17,6 +17,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpMethod
 import io.ktor.http.URLProtocol
+import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.contentType
 import io.ktor.http.encodeURLParameter
@@ -26,11 +27,14 @@ import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.withLock
+import kotlinx.io.IOException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -39,6 +43,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
@@ -167,7 +172,7 @@ class HuginnClient(
      * desktop, the phone's receivers and workers) has nothing to wait for.
      */
     private val settingsLoaded: suspend () -> Unit = {},
-) {
+) : ShareCalls {
     class HuginnException(val code: Int, override val message: String) : Exception(message)
 
     /**
@@ -1780,6 +1785,103 @@ class HuginnClient(
     }
 
     private fun uploadQuery(name: String?) = name?.let { "?name=" + it.encodeURLParameter() } ?: ""
+
+    // --------------------------------------------------------- screen shares
+
+    /** The open shares and those that ended in the last 24 h. A 404 is a daemon without them. */
+    override suspend fun shares(): List<Share> = decode<ShareList>(call("/v1/shares")).shares
+
+    /** The person's Accept: binds the share to this client (`X-Huginn-Client`). 409 when taken or ended. */
+    override suspend fun acceptShare(id: String, target: String, name: String?, kind: String?): Share =
+        decode<ShareEnvelope>(
+            post("/v1/shares/${seg(id)}/accept", body = buildJsonObject {
+                put("target", JsonPrimitive(target))
+                name?.let { put("name", JsonPrimitive(it)) }
+                kind?.let { put("kind", JsonPrimitive(it)) }
+            }),
+        ).share
+
+    override suspend fun declineShare(id: String): Share =
+        decode<ShareEnvelope>(post("/v1/shares/${seg(id)}/decline", body = JsonObject(emptyMap()))).share
+
+    /**
+     * The person's Stop, from any client. It never says `by: "client"`: every stop
+     * withholds the frames the session was not handed yet, so a client calls it
+     * only when the person asks, never at its own end (a screenshot's frame).
+     */
+    override suspend fun stopShare(id: String): Share =
+        decode<ShareEnvelope>(post("/v1/shares/${seg(id)}/stop", body = JsonObject(emptyMap()))).share
+
+    /** "Share screen": a watch of THIS client, accepted at once (no card), for [session]. */
+    override suspend fun startShare(session: String, target: String, name: String?, kind: String?): Share =
+        decode<ShareEnvelope>(
+            post("/v1/shares", body = buildJsonObject {
+                put("session", JsonPrimitive(session))
+                put("kind", JsonPrimitive("watch"))
+                put("reason", JsonPrimitive(Shares.OWN_REASON))
+                put("client", buildJsonObject {
+                    name?.let { put("name", JsonPrimitive(it)) }
+                    kind?.let { put("kind", JsonPrimitive(it)) }
+                })
+                put("target", JsonPrimitive(target))
+            }),
+        ).share
+
+    /**
+     * One frame, raw (`image/jpeg` or `image/png`), with the share's headers. The
+     * daemon checks the type against the magic bytes and the size against the
+     * image, and takes it only from the client that accepted. Errors are an
+     * answer here, not an exception: the capture loop decides on them.
+     *
+     * ⚠ A FRAME LOST ON THE WAY IS A SLOW RETRY, never a failure. appd cuts a
+     * slow frame with a 408 and then destroys the socket, so a connection reset
+     * or closed mid-body (here, or between huginn core and appd, which the core
+     * answers with its own 502 `kind: "unreachable"`) is that same cut: wait,
+     * re-encode smaller, retry. Nothing here may throw at the capture either: it
+     * ends a share over an exception.
+     *
+     * ⚠ OkHttp would re-send a request answered 408 by itself, so the capture
+     * never heard "smaller": both OkHttp transports hand the 408 back
+     * (`HandBack408`, jvmShared).
+     */
+    override suspend fun sendShareFrame(id: String, frame: EncodedFrame, seq: Long, at: Long): FrameSend {
+        val path = "/v1/shares/${seg(id)}/frames"
+        val type = runCatching { ContentType.parse(frame.mime) }.getOrDefault(ContentType.Image.JPEG)
+        return try {
+            val resp = http().request {
+                build(path, HttpMethod.Post, Tier.NORMAL, ByteArrayContent(frame.bytes, type))
+                header("X-Huginn-Share-Seq", seq.toString())
+                header("X-Huginn-Share-At", at.toString())
+                header("X-Huginn-Share-Size", "${frame.width}x${frame.height}")
+            }
+            val code = resp.status.value
+            when {
+                resp.status.isSuccess() -> FrameSend.Sent
+                code == 408 -> FrameSend.Retry(slow = true)
+                code == 429 -> FrameSend.Retry(slow = false)
+                code == 403 || code == 404 || code == 409 || code == 410 -> FrameSend.Refused
+                else -> {
+                    val text = resp.bodyAsText()
+                    if (code == 502 && coreKind(text) == "unreachable") FrameSend.Retry(slow = true)
+                    else FrameSend.Failed(errorFrom(code, text).message)
+                }
+            }
+        } catch (e: CancellationException) {
+            // The capture's own end (Stop, quit) goes through. One thrown from
+            // inside the engine while the frame is still wanted is the link's.
+            if (!currentCoroutineContext().isActive) throw e
+            FrameSend.Retry(slow = true)
+        } catch (e: IOException) {
+            FrameSend.Retry(slow = true)
+        } catch (e: Throwable) {
+            FrameSend.Failed(e.message ?: "network error")
+        }
+    }
+
+    /** The `kind` huginn core puts on its own error answers ("unreachable", "tls", ...), or null. */
+    private fun coreKind(body: String): String? = runCatching {
+        (json.parseToJsonElement(body) as? JsonObject)?.get("kind")?.let { (it as? JsonPrimitive)?.contentOrNull }
+    }.getOrNull()
 
     /** Renames a chat; the title is the only field this touches. */
     suspend fun renameChat(id: String, title: String) {

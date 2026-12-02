@@ -260,11 +260,7 @@ fun main(args: Array<String>) {
     }
 
     /** What the window is showing, focused or not. */
-    fun selectedTarget(): NavTarget? = when (store.view.value) {
-        View.CHATS -> store.chatId.value?.let { NavTarget(TargetKind.CHATS, it) }
-        View.SESSIONS -> store.sessionName.value?.let { NavTarget(TargetKind.SESSIONS, it) }
-        else -> null
-    }
+    fun selectedTarget(): NavTarget? = FocusKey.target(store.view.value, store.chatId.value, store.sessionName.value)
 
     /**
      * What the reader is looking at, or null when they are not looking at this
@@ -291,15 +287,41 @@ fun main(args: Array<String>) {
         nonces = nonces,
     )
 
+    // A share request through this app's OWN notifier: held while the window is
+    // in front (focused and visible, FocusKey.inFront: the rule huginn core holds
+    // by too) and posted when it no longer is, never where the core's tray is
+    // attached (the core posts it then), withdrawn when no longer offered and at 120 s. A click
+    // opens the session, where the card is; the notice itself never accepts.
+    val shareNotices = com.silencelen.huginn.desktop.share.ShareNotices(
+        post = { key, title, body, session ->
+            notifier.post(
+                router.stamped(
+                    notifier,
+                    NotifyRequest(key = key, title = title, body = body, urgent = true, target = NavTarget(TargetKind.SESSIONS, session)),
+                )
+            )
+        },
+        withdraw = { notifier.withdraw(it) },
+    )
+    scope.launch {
+        // The tick takes an expired request down when nothing else changes.
+        val tick = kotlinx.coroutines.flow.flow { while (true) { emit(Unit); delay(5_000) } }
+        combine(store.shares.offers, windowFocused, presence.visible, store.coreDevice.coreTray, tick) { offers, focused, shown, coreTray, _ ->
+            Triple(offers, FocusKey.inFront(focused, shown), coreTray)
+        }.collect { (offers, inFront, coreTray) ->
+            shareNotices.update(offers, inFront, coreTray, settings.notifyEnabledNow(), System.currentTimeMillis())
+        }
+    }
+
     // The core suppresses a toast for what this window is showing (its rules
     // take the focused key), so it is told the moment that changes: focus,
     // the window hiding or minimizing, another chat or session opening. See
     // CoreDevice.followPresence for why the old 20 s timer alone lost alerts.
+    // In front with no chat or session selected it says "app" (FocusKey), so the
+    // core can tell that apart from "" (not in front) and hold a share request.
     scope.launch {
         store.coreDevice.followPresence(
-            combine(windowFocused, presence.visible, store.view, store.chatId, store.sessionName) { focused, shown, _, _, _ ->
-                if (focused && shown) selectedTarget()?.key else null
-            },
+            FocusKey.follow(windowFocused, presence.visible, store.view, store.chatId, store.sessionName),
         )
     }
 
@@ -459,6 +481,9 @@ fun main(args: Array<String>) {
     // this window's shape until the daemon's 90-second lease lapses.
     Runtime.getRuntime().addShutdownHook(
         Thread {
+            // A capture this computer runs ends with its share: one stop each,
+            // 2 s in all. After quit() it finds nothing left to stop.
+            store.shares.endAll()
             store.paneLease.releaseBlocking()
             // Same argument as the lease: the debounced position writer is still
             // counting when a SIGTERM arrives, so without this the last thing the
@@ -567,6 +592,10 @@ fun main(args: Array<String>) {
             ) && padPanelFits(detailWidthDp())
 
         fun quit() {
+            // Every share this computer captures is stopped first (the update's
+            // install comes through here too): ONE stop each, bounded to 2 s in
+            // all, so a quit with appd unreachable still quits.
+            store.shares.endAll()
             // Before the process starts unwinding, while the client is certainly
             // still usable. Doing it twice is free: the holder clears what it holds
             // before the call, so the shutdown hook finds nothing left to do.
@@ -632,13 +661,22 @@ fun main(args: Array<String>) {
         LaunchedEffect(coreTray, ownTray) {
             if (!coreTray && !ownTray && !windowVisible.value) windowVisible.value = true
         }
+        // The shares this computer captures: the share bar, and the head of this
+        // app's own tray (huginn core's tray carries its own).
+        val captured by store.shares.captures.collectAsState()
+        com.silencelen.huginn.desktop.share.ShareBarWindow(store.shares)
         if (ownTray) {
             Tray(
                 icon = TrayIcons.painter(summary.state),
                 state = trayState,
-                tooltip = summary.tooltip,
+                // While capturing, the tooltip begins "Sharing your screen with …".
+                tooltip = com.silencelen.huginn.desktop.share.ShareBarModel.trayTooltip(captured, summary.tooltip),
                 onAction = { summon() },
             ) {
+                // The person's Stop for each share captured here, first in the menu.
+                val stops = com.silencelen.huginn.desktop.share.ShareBarModel.trayStops(captured)
+                for (s in stops) Item(s.label, onClick = { store.shares.stop(s.id) })
+                if (stops.isNotEmpty()) Separator()
                 Item("Open Huginn", onClick = { summon() })
 
                 // A verified update, one click from the page that installs it.

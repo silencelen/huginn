@@ -1,7 +1,8 @@
 # Screen shares
 
-**Status:** the server half (appd and its MCP tools) is implemented (Train C, piece C1). The clients come
-later: the desktop (C2), Android (C3), Wayland through xdg-desktop-portal (C4, if wanted).
+**Status:** the server half (appd and its MCP tools) is implemented (Train C, piece C1), and the desktop
+client on Windows and X11 (C2; a Wayland desktop refuses with the reason). Still to come: Android (C3),
+Wayland through xdg-desktop-portal (C4, if wanted), one window instead of the whole screen.
 
 A Claude Code session asks to see the person's screen; the person accepts on one of their clients; frames come
 up from that client, and the session receives them as image results. **See only**: a screenshot on request, or
@@ -67,3 +68,23 @@ in [api.md, Screen shares](../reference/api.md#screen-shares).
 - `server/appd/mcp/huginn-mcp.js`: `screen_share_request`, `screenshot`, `watch_start`, `watch_stop`,
   `watch_next`.
 - `server/appd/lib/watch.js` `withShares`: the open shares on the watch digest.
+- `mobile/core/.../data/Shares.kt`: the share models, the words every client shows (the reason cleaned
+  again on the client), and `ShareCapture`, the capture loop both apps run: look about once a second,
+  send only a changed frame (a thumbnail's hash), never two closer than 3 s (counted from the end of the
+  previous upload), one frame for a screenshot, and nothing while the share is not confirmed open; a look
+  or an upload that throws ends the capture, is logged, and makes one bounded stop call. `HuginnClient` makes the calls (`Watch.shares` is
+  null on a daemon without shares: no card, no "Share screen").
+- `mobile/ui/.../ShareCards.kt`: the consent card and the sharing banner.
+- `mobile/app-desktop/.../share/`: `DesktopShares` (capture starts only from this computer's own Accept
+  or "Share screen"; the digest can only stop one; while a digest leaves the share out, or the watch
+  stream is down, each look first asks `GET /v1/shares`, and a share that cannot be confirmed is a pause;
+  the first look of every capture waits for that confirm, and a Decline, Stop or "ended" digest during
+  this computer's Accept wins: never armed, and stopped where the share is bound here; Quit, an update's
+  install and the shutdown hook stop each captured share once, 2 s in all; the first digest of a run
+  stops this id's live shares it does not capture), `ScreenFrames.kt` (the screen pinned at the press
+  by its device id AND bounds, a look that cannot find it reads nothing; chips named by place and size;
+  an area-averaged thumbnail for the change hash; the JPEG at long edge 1568 and at most 1.5 MiB; the
+  Wayland refusal), `ShareBar.kt` (an always-on-top, never-focused bar with a Stop per captured share,
+  at the top centre of the pinned screen, and the app's own tray rows) and `ShareStrip` (above every
+  screen). Frames go up through huginn core's proxy, which passes the raw body and every `X-Huginn-*`
+  header; the desktop holds no token.

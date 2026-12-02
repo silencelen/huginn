@@ -53,6 +53,8 @@ class OkHttpDaemonTransport(
         val ctx = SSLContext.getInstance("TLS").apply { init(null, arrayOf(tm), null) }
         return OkHttp.create {
             configure()
+            // A screen frame's 408 reaches HuginnClient (send it again smaller); other routes are untouched.
+            addNetworkInterceptor(HandBack408)
             config {
                 sslSocketFactory(ctx.socketFactory, tm)
                 // ⚠ OFF ON PURPOSE, AND ONLY HERE (TLS.md rule 4). The daemon's

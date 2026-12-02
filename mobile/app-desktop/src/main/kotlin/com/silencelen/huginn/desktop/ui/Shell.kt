@@ -107,6 +107,7 @@ import com.silencelen.huginn.desktop.ui.common.archiveFor
 import com.silencelen.huginn.desktop.ui.common.noSessionOpenCopy
 import com.silencelen.huginn.desktop.ui.common.sessionEndedCopy
 import com.silencelen.huginn.desktop.ui.common.RestartWords
+import com.silencelen.huginn.desktop.share.ShareStrip
 import com.silencelen.huginn.desktop.ui.common.SessionVerbs
 import com.silencelen.huginn.desktop.ui.common.rememberTerminalVerb
 import com.silencelen.huginn.desktop.ui.common.Space
@@ -177,7 +178,12 @@ fun Shell(store: AppStore) {
         SetupHost.controller?.visible ?: kotlinx.coroutines.flow.MutableStateFlow(false)
     }.collectAsState()
     if (setupVisible) {
-        WithHuginnMenus { SetupOverlay(store) }
+        WithHuginnMenus {
+            Column(Modifier.fillMaxSize()) {
+                ShareStrip(store.shares)
+                Box(Modifier.weight(1f)) { SetupOverlay(store) }
+            }
+        }
         return
     }
 
@@ -189,7 +195,14 @@ fun Shell(store: AppStore) {
     LaunchedEffect(Unit) { store.coreDevice.start() }
     val coreGate by store.coreDevice.gate.collectAsState()
     if (coreGate != com.silencelen.huginn.desktop.core.CoreGate.READY) {
-        WithHuginnMenus { CoreGateView(store, coreGate) }
+        // The share banner stays on this screen too: a share accepted here is
+        // still open while the core restarts, and its Stop must stay in reach.
+        WithHuginnMenus {
+            Column(Modifier.fillMaxSize()) {
+                ShareStrip(store.shares)
+                Box(Modifier.weight(1f)) { CoreGateView(store, coreGate) }
+            }
+        }
         return
     }
 
@@ -198,6 +211,7 @@ fun Shell(store: AppStore) {
     val sessions by store.sessions.collectAsState()
     val archives by store.archives.collectAsState()
     val archiveAvailable by store.archiveAvailable.collectAsState()
+    val sharesSupported by store.shares.supported.collectAsState()
     val rounds by store.rounds.collectAsState()
     val devices by store.devices.collectAsState()
     val pads by store.pads.collectAsState()
@@ -333,6 +347,8 @@ fun Shell(store: AppStore) {
             if (s.attachedClients > 0) confirming = ConfirmTarget.RestartAttached(s.name)
             else act { store.restartSession(s.name) }
         },
+        // Only on a daemon whose digest carries `shares`: an older one has no route.
+        shareScreen = if (sharesSupported) ({ name -> store.shares.startOwn(name) }) else null,
     )
 
     // Pages get the list-plus-detail shape too: the list IS the navigation, and an
@@ -405,6 +421,9 @@ fun Shell(store: AppStore) {
                 label = "list pane",
             )
             Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                // Screen sharing, above every view: the banner with Stop for as long
+                // as a share is accepted or live, and the consent cards.
+                ShareStrip(store.shares)
                 Row(Modifier.fillMaxWidth().weight(1f)) {
                     NavRail(
                         current = view,
