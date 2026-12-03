@@ -13,11 +13,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -502,6 +504,15 @@ func (c *Client) probe(ctx context.Context, tok string, pinned bool) (string, er
 // for long.
 const idlePerHost = 16
 
+// poolIdleTimeout is how long an idle connection to appd stays in either
+// transport's pool. ⚠ IT MUST STAY UNDER appd's keep-alive (Node's default
+// 5 s: huginn-appd.js, beside HTTP_TIMEOUTS), or the first request after a
+// pause is written to a connection appd has already closed (the first POST
+// after pairing: "broken pipe"). The Kotlin pool keeps 4 s for the same reason
+// (DAEMON_POOL_KEEP_ALIVE_MS in OkHttpDaemonTransport.kt): change one, change
+// both.
+const poolIdleTimeout = 4 * time.Second
+
 // pinnedTransport is the transport for exactly this (token, pin set).
 //
 // ⚠ NO KEEP-ALIVE REUSE ACROSS A PIN CHANGE. A pooled connection was judged
@@ -534,7 +545,7 @@ func (c *Client) pinnedTransport(tok string, pins []string) *http.Transport {
 		},
 		ForceAttemptHTTP2:   false,
 		MaxIdleConnsPerHost: idlePerHost,
-		IdleConnTimeout:     30 * time.Second,
+		IdleConnTimeout:     poolIdleTimeout,
 	}
 	c.pinnedKey = key
 	return c.pinned
@@ -612,7 +623,7 @@ func (c *Client) plainTransport() *http.Transport {
 				return nil, errors.New("the loopback transport never dials TLS unpinned")
 			},
 			MaxIdleConnsPerHost: idlePerHost,
-			IdleConnTimeout:     30 * time.Second,
+			IdleConnTimeout:     poolIdleTimeout,
 		}
 	}
 	return c.plain
@@ -638,7 +649,9 @@ func (c *Client) send(ctx context.Context, t *http.Transport, tok, method string
 		req.Header.Set("Content-Type", "application/json")
 	}
 	hc := &http.Client{Transport: t, CheckRedirect: noRedirect}
-	res, err := hc.Do(req)
+	// The body is held whole, so a connection that was dead before any answer
+	// byte may be tried once more on a fresh one.
+	res, err := doReplayable(hc, req, true)
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {
@@ -809,4 +822,73 @@ func (c *Client) openStream(ctx context.Context, t *http.Transport, tok string, 
 		return nil, &StatusError{Method: http.MethodGet, Path: target.Path, Status: res.StatusCode, Body: Printable(string(b), 200)}
 	}
 	return res, nil
+}
+
+// doReplayable is hc.Do, plus ONE more try for a request that can be sent
+// again (replayable: no body, or a body the caller holds whole and req.GetBody
+// can hand out afresh), when it failed on a REUSED pooled connection before
+// any byte of an answer: appd (or a hop in between) closed the connection and
+// the core had not heard yet. A fresh connection that fails is never retried,
+// nor is anything cancelled, so one request is at most two attempts.
+//
+// A request that is not GET, HEAD or OPTIONS is never sent again unless the
+// error PROVES appd never processed it: EOF, a reset or a broken pipe can
+// arrive after appd read the whole request and acted on it (typed the text,
+// minted a pairing code, stopped a share), so those are not proof. The one
+// proof kept is net/http's "server closed idle connection" (nothing of the
+// request was written); net/http's own nothing-written retry needs no help.
+func doReplayable(hc *http.Client, req *http.Request, replayable bool) (*http.Response, error) {
+	var reused bool
+	trace := &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { reused = i.Reused }}
+	res, err := hc.Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+	if err == nil || !replayable || !reused || req.Context().Err() != nil || !mayResend(req.Method, err) {
+		return res, err
+	}
+	if req.Body != nil && req.Body != http.NoBody {
+		if req.GetBody == nil {
+			return res, err
+		}
+		b, gerr := req.GetBody()
+		if gerr != nil {
+			return res, err
+		}
+		req = req.Clone(req.Context())
+		req.Body = b
+	}
+	return hc.Do(req)
+}
+
+// mayResend: whether a request of this method that failed with err may be
+// sent once more. Idempotent methods: any connection death. Others: only the
+// proof that nothing was processed.
+func mayResend(method string, err error) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return connBroke(err)
+	}
+	return serverClosedIdle(err)
+}
+
+func serverClosedIdle(err error) bool {
+	var pm *PinMismatchError
+	var ns notSent
+	if errors.As(err, &pm) || errors.As(err, &ns) {
+		return false
+	}
+	return strings.Contains(err.Error(), "server closed idle connection")
+}
+
+// connBroke: the error is the connection dying under a request, not an answer
+// or a refusal of ours.
+func connBroke(err error) bool {
+	var pm *PinMismatchError
+	var ns notSent
+	if errors.As(err, &pm) || errors.As(err, &ns) {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	return strings.Contains(err.Error(), "server closed idle connection")
 }

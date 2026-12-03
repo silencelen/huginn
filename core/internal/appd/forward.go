@@ -128,7 +128,8 @@ func (c *Client) forwardOnce(ctx context.Context, t *http.Transport, tok, method
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	hc := &http.Client{Transport: t, CheckRedirect: noRedirect}
-	res, err := hc.Do(req)
+	// Only a request with no body is replayed; a frame upload is never re-sent.
+	res, err := doReplayable(hc, req, body == nil)
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {
