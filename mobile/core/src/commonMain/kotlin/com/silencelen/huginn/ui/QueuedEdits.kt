@@ -9,10 +9,13 @@ import com.silencelen.huginn.data.TranscriptEvent
  * Queued messages as bubbles a person can edit or delete (appd 3.22.0).
  *
  * A session's queued messages live in Claude Code's own input queue
- * ([CcQueue]) and are not in the transcript until Claude Code takes them, so
- * [withQueued] draws them after the last event. A chat's are already in its
- * transcript as [TranscriptEvent.queued] events carrying a pendingId. Both get
- * the same two actions, gated here so both shells agree on when they appear.
+ * ([CcQueue]), and the daemon's transcript reader ALSO draws each one while it
+ * waits: a `user` event marked [TranscriptEvent.queued], with no pendingId (its
+ * "copy"), read from the same `enqueue` record the queue is replayed from.
+ * [withQueued] lays the queue over the transcript, one bubble per message. A
+ * chat's are in its transcript as [TranscriptEvent.queued] events carrying a
+ * pendingId. Both get the same two actions, gated here so both shells agree on
+ * when they appear.
  *
  * ⚠ NEVER A CLAIMED SUCCESS. A bubble leaves because the daemon's fresh queue
  * (or the transcript) no longer has it; a refusal is said in one plain line
@@ -111,45 +114,99 @@ object QueuedEdits {
         events.filter { it.queued }.map { it.pendingId to it.text.orEmpty().length }
 
     /**
-     * The transcript with the session's queued messages drawn after it: every
-     * non-system item, as a `user` event marked queued whose pendingId is the
-     * item id, minus any item the transcript already shows (Claude took it and
-     * the queue record lags). Each delivered event accounts for ONE item, and
-     * only one queued no earlier than it, so two identical queued texts stay two
-     * bubbles and an older identical message never hides a new one.
+     * The transcript with the session's queue laid over it: ONE bubble per message.
+     *
+     * ⚠⚠ A WAITING MESSAGE IS ALREADY IN THE TRANSCRIPT, as its copy (see the
+     * class note). Drawing every item no DELIVERED message accounted for drew each
+     * one twice — the copy footed `queued`, then the item footed `queued · Edit ·
+     * Delete` (2026-12-02).
+     *
+     * So each item first finds its OWN enqueue: the copy with the same words
+     * stamped in the same second (the copy's `ts` is seconds, the item's `at`
+     * milliseconds), the k-th such copy for the k-th such item. Never the words
+     * alone: twins sent in one second stay two, and an older message with the same
+     * words is never taken for a newer one. A waiting copy found that way becomes
+     * the one bubble, where the transcript has it, carrying the item's id and the
+     * item's own row ([queuedSeq]), so an Edit opened before the copy landed stays
+     * open. A copy the merge has already un-badged accounts for its item the same
+     * way; then a delivered message no earlier than the item does ([takenBy] — a
+     * cold open draws a delivery at its drain point). An item nothing accounts for
+     * is drawn after the last event, as the queue is often read first.
+     *
+     * A copy the queue no longer holds stays as the transcript has it — `queued`,
+     * no actions — until the transcript reports the delivery: Claude can take a
+     * message a poll before the transcript says so, and dropping the copy would
+     * blink the message out and back in.
      */
     fun withQueued(events: List<TranscriptEvent>, queue: CcQueue?): List<TranscriptEvent> {
+        val view = events
         val items = queue?.items?.filter { !it.system }.orEmpty()
-        if (items.isEmpty()) return events
-        val used = BooleanArray(events.size)
-        val shown = items.filter { item ->
-            val i = events.indices.firstOrNull { !used[it] && takenBy(events[it], item) }
-            if (i != null) used[i] = true
-            i == null
+        if (items.isEmpty()) return view
+        val used = BooleanArray(view.size)
+        val bound = arrayOfNulls<CcQueueItem>(view.size)
+        val alone = ArrayList<CcQueueItem>()
+        for (item in items) {
+            val i = view.indices.firstOrNull { !used[it] && sameEnqueue(view[it], item) }
+                ?: view.indices.firstOrNull { !used[it] && takenBy(view[it], item) }
+            if (i == null) { alone += item; continue }
+            used[i] = true
+            if (view[i].queued) bound[i] = item
         }
-        if (shown.isEmpty()) return events
-        return events + shown.mapIndexed { k, item ->
-            TranscriptEvent(
-                seq = -(k + 1),
+        if (alone.isEmpty() && bound.all { it == null }) return view
+        val rows = HashSet<Int>()
+        val out = ArrayList<TranscriptEvent>(view.size + alone.size)
+        view.forEachIndexed { i, ev ->
+            val item = bound[i]
+            out += if (item == null) ev else ev.copy(seq = queuedSeq(item.id, rows), pendingId = item.id)
+        }
+        alone.forEach { item ->
+            out += TranscriptEvent(
+                seq = queuedSeq(item.id, rows),
                 kind = "user",
-                ts = item.at?.div(1000L),
+                ts = item.at?.floorDiv(1000L),
                 text = item.text,
                 queued = true,
                 pendingId = item.id,
             )
         }
+        return out
+    }
+
+    /** A person's own message as the transcript draws it: a session copy carries no pendingId. */
+    private fun isCopy(ev: TranscriptEvent): Boolean = ev.kind == "user" && !ev.sidechain && ev.pendingId == null
+
+    /** The same `enqueue` record: the same words, stamped in the same second (the cheap test first). */
+    private fun sameEnqueue(ev: TranscriptEvent, item: CcQueueItem): Boolean =
+        isCopy(ev) && ev.ts == item.at?.floorDiv(1000L) && sameWords(ev, item)
+
+    private fun sameWords(ev: TranscriptEvent, item: CcQueueItem): Boolean {
+        val said = ev.text?.trim() ?: return false
+        val queued = item.text.trim()
+        return said == queued || (item.truncated && queued.isNotEmpty() && said.startsWith(queued.trimEnd('…')))
     }
 
     private fun takenBy(ev: TranscriptEvent, item: CcQueueItem): Boolean {
         if (ev.kind != "user" || ev.queued || ev.sidechain) return false
-        val said = ev.text?.trim() ?: return false
-        val queued = item.text.trim()
-        val same = said == queued || (item.truncated && queued.isNotEmpty() && said.startsWith(queued.trimEnd('…')))
-        if (!same) return false
+        if (!sameWords(ev, item)) return false
         val at = item.at ?: return true
         val ts = ev.ts ?: return true
         return ts * 1000L >= at - TAKEN_SLACK_MS
     }
+
+    /**
+     * The row a queued bubble is drawn as, from its item's id: the item drawn on
+     * its own and then on the transcript's copy is ONE row (an Edit open on it
+     * survives the copy landing), and another item leaving does not renumber it.
+     * Far below any seq a "Load earlier" page takes (those count down from the
+     * window's first), and never one of the transcript's own.
+     */
+    private fun queuedSeq(id: String, taken: MutableSet<Int>): Int {
+        var seq = QUEUED_SEQ_TOP - (id.hashCode() and 0x0FFFFFFF)
+        while (!taken.add(seq)) seq -= 1
+        return seq
+    }
+
+    private const val QUEUED_SEQ_TOP: Int = -1_000_000_000
 
     /**
      * A session bubble's actions, by its pendingId. None for a system item, an

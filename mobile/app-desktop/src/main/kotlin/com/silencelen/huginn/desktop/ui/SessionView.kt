@@ -1063,8 +1063,9 @@ private fun ConversationTab(
     // indent and its "subagent" marker say nothing — exactly as the folded card
     // already does when it is opened. Flattened here rather than in `:ui` because
     // it is a property of WHICH stream is on screen, not of the row.
-    // The session's queued messages, drawn after the last event until Claude
-    // Code takes them (QueuedEdits.withQueued); never on an agent's stream.
+    // The session's queued messages laid over the transcript, ONE bubble each
+    // (QueuedEdits.withQueued: the transcript already draws a waiting message,
+    // the queue lends it its id); never on an agent's stream.
     val screenNow by controller.screen.collectAsState()
     val queuedMessages = rememberQueuedMessages(
         controller.name, chat = false,
