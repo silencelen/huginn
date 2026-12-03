@@ -95,12 +95,12 @@ test('every class of name rides the restart relaunch: the old name flags go, one
   assert.deepStrictEqual(canaries(), []);
 });
 
-test('every class of name rides the archive card, pasted into a shell from a directory with a quote and a space in it', () => {
+test('no class of name rides the archive card (the apps accept only the bare command), pasted into a shell from a directory with a quote and a space in it', () => {
   const dir = path.join(tmp, "it's here");
   fs.mkdirSync(dir);
-  for (const n of ALL) proves(JSON.stringify(n), archive.resumeCommand(ID, dir, n), ['--resume', ID, ...want(n)]);
+  for (const n of ALL) proves(JSON.stringify(n), archive.resumeCommand(ID, dir, n), ['--resume', ID]);
   const rec = archive.buildRecord({ claudeSessionId: ID, tmuxName: 'my notes', cwd: dir, launchName: 'my notes' });
-  proves('a built card', rec.resumeCommand, ['--resume', ID, '--name', 'my notes']);
+  proves('a built card', rec.resumeCommand, ['--resume', ID]);
 });
 
 test('only a control character, blanks or an absurd length is refused, and then no --name rides at all', () => {

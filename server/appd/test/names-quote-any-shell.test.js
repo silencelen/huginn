@@ -69,7 +69,8 @@ function paths(n) {
     // The old argv had a hostile name of its own: it goes, whatever comes back.
     ['relaunch', rt.relaunchCommand(rt.replayArgs(['--name', HOSTILE, '--effort', 'high', '-n', 'old'], ID, { name: n })),
       ['claude', '--resume', ID, ...nm, '--effort', 'high']],
-    ['card', archive.resumeCommand(ID, null, n), ['claude', '--resume', ID, ...nm]],
+    // The card carries no name: the apps copy only the bare command (docs/design/session-names.md).
+    ['card', archive.resumeCommand(ID, null, n), ['claude', '--resume', ID]],
   ];
 }
 

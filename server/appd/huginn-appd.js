@@ -7780,8 +7780,12 @@ async function refreshRuntimeGen(why) {
  * an unknown version keeps the addresses pending, a junk one would not.
  */
 function shortClaudeVersion(text) {
-  const v = String(text || '').trim().split('\n')[0].replace(/\s*\(Claude Code\)\s*$/, '').trim();
-  return runtimeLib.cliVersion(v);
+  // The first line that is version-shaped: a wrapper (nvm and the like) may print a banner before it.
+  for (const raw of String(text || '').split('\n')) {
+    const v = runtimeLib.cliVersion(raw.replace(/\s*\(Claude Code\)\s*$/, '').trim());
+    if (v) return v;
+  }
+  return null;
 }
 
 /**
@@ -7807,7 +7811,7 @@ function learnVersionAtStart() {
   const env = { ...process.env, TMUX_TMPDIR: path.join(os.tmpdir(), `huginn-appd-no-tmux-${process.pid}`) };
   delete env.TMUX; delete env.TMUX_PANE;
   versionAtStart = run('claude', ['--version'], { timeout: VERSION_PROBE_TIMEOUT_MS, env }).then((r) => {
-    const line = String((r && r.stdout) || '').trim().split('\n')[0];
+    const line = String((r && r.stdout) || '').split('\n').map((l) => l.trim()).find((l) => shortClaudeVersion(l)) || '';
     const v = shortClaudeVersion(line);
     if (!v) {
       log('runtime: claude --version gave no version at start; launches go without --name until a status call learns it');
@@ -14706,9 +14710,10 @@ async function claudeVersion() {
   if (cachedClaudeVersion && Date.now() - claudeVersionAt < CLAUDE_VERSION_TTL_MS) return cachedClaudeVersion;
   if (!claudeVersionAsk) {
     claudeVersionAsk = run('claude', ['--version']).then(({ stdout }) => {
-      // Only a version-shaped first line is the version; a wrapper's banner is 'unknown'.
-      const line = stdout.trim().split('\n')[0];
-      cachedClaudeVersion = shortClaudeVersion(line) ? line : 'unknown';
+      // Only a version-shaped line is the version (the first such: a wrapper's banner may come
+      // before it); a banner alone is 'unknown'.
+      const line = String(stdout || '').split('\n').map((l) => l.trim()).find((l) => shortClaudeVersion(l));
+      cachedClaudeVersion = line || 'unknown';
       claudeVersionAt = Date.now();
       return cachedClaudeVersion;
     }).finally(() => { claudeVersionAsk = null; });

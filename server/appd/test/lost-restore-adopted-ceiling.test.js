@@ -102,12 +102,12 @@ test('the restore after a lost server resumes an adopted member with its project
   assert.equal(calls.length, 5, JSON.stringify(calls));
   await h.until(() => unmarked(NAMES), ACT_MS, 'every row restored and unmarked');
 
-  // The plain resume plus the ceiling: no persona and no name of ours, which appd never gave it.
-  assert.equal(argsOf(calls, ids.hand), `--resume ${ids.hand} --autocompact 400000`);
+  // The plain resume plus the ceiling: no persona; the name is the one the member is known by in Claude Code (D13: every launch passes --name).
+  assert.equal(argsOf(calls, ids.hand), `--resume ${ids.hand} --autocompact 400000 --name notes-by-hand`);
   assert.match(argsOf(calls, ids.newLead), / --autocompact 400000 /, 'the lead, as before');
   // A plain session, and every session of a project with no contextWindow: exactly as before.
-  assert.equal(argsOf(calls, ids.plain), `--resume ${ids.plain}`);
-  assert.equal(argsOf(calls, ids.oldHand), `--resume ${ids.oldHand}`);
+  assert.equal(argsOf(calls, ids.plain), `--resume ${ids.plain} --name ${PLAIN}`);
+  assert.equal(argsOf(calls, ids.oldHand), `--resume ${ids.oldHand} --name notes-by-hand`);
   assert.doesNotMatch(argsOf(calls, ids.oldLead), /--autocompact/);
 
   await h.until(() => readRecord(newId).members[0].contextCeiling === 400000, ACT_MS, 'the adopted member\'s ceiling recorded');

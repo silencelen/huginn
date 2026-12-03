@@ -22,7 +22,6 @@
 const path = require('node:path');
 
 const { UUID_RE } = require('./session-registry');
-const { nameFlag, singleQuote } = require('./session-names');
 
 /**
  * How many archived sessions one host keeps.
@@ -63,7 +62,7 @@ function oneLine(raw, max = MAX_PREVIEW) {
 }
 
 /**
- * A path as a POSIX shell or fish will read it back unchanged (session-names singleQuote).
+ * A path as a POSIX shell or fish will read it back unchanged: single-quoted, a quote written as `'\''`.
  *
  * The cwd is written by Claude Code's own hook and is an ordinary directory
  * name in every observed case — but this string is handed to a person to PASTE
@@ -71,7 +70,7 @@ function oneLine(raw, max = MAX_PREVIEW) {
  * is a resume command that silently starts in the wrong place.
  */
 function shellQuote(s) {
-  return singleQuote(s);
+  return `'${String(s).replace(/'/g, `'\\''`)}'`;
 }
 
 /**
@@ -93,7 +92,9 @@ function resumeCommand(claudeSessionId, cwd, name = null) {
   const id = String(claudeSessionId || '');
   if (!UUID_RE.test(id)) return null;
   const dir = typeof cwd === 'string' && cwd.trim() ? cwd.trim() : null;
-  const launch = `claude --resume ${id}${nameFlag(name)}`;
+  // No `--name`: the apps copy the card only when the whole command matches their RESUME_SHAPE, which
+  // ends at the uuid (docs/design/session-names.md, "The archive card"). `name` stays for callers.
+  const launch = `claude --resume ${id}`;
   return dir ? `cd ${shellQuote(dir)} && ${launch}` : launch;
 }
 

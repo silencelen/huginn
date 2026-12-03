@@ -113,3 +113,15 @@ SendMessage is Claude Code's: process to process over `/tmp/cc-socks`, identity 
 kernel. appd routes nothing. It gives sessions their names and shows them; `peerName` is read from
 the registry by the session's Claude session id only, never by the registry row's `tmux` field,
 which is inherited `$TMUX` and wrong for nested and `-p` runs.
+
+## The archive card has no name
+
+The archive card's `resumeCommand` is text a person copies, and the apps offer "copy to resume" only when the
+whole command matches their resume shape: `cd '<folder>' && claude --resume <uuid>`, nothing after the uuid, the
+folder single-quoted with a quote written `'\''` (a backslash stays inside the quotes). A `--name` on the card
+would make it uncopyable in every app already installed, so the card never carries one. The daemon never runs the
+card; its own revive and restore keep `--name`.
+
+One known limit of that shape: fish reads a doubled backslash, or a backslash before a quote, inside single
+quotes as an escape, so a folder whose name holds one is not pasted unchanged into fish. bash and zsh read it
+as written. The apps' shape fixes the quoting, so this is accepted for the card.

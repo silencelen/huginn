@@ -90,13 +90,13 @@ test('the restore command carries one --name; a hostile name rides as one quoted
   assert.equal(sessreg.resumeCommand(entry, true).command, `claude --resume ${ID}; exec "$SHELL" -l`, 'no name asked: as before');
 });
 
-test('the archive card names the session it was; a hostile name is quoted, a refused one left off', () => {
-  assert.equal(archive.resumeCommand(ID, '/srv/app', 'api-refactor'), `cd '/srv/app' && claude --resume ${ID} --name api-refactor`);
-  assert.equal(archive.resumeCommand(ID, null, 'main'), `claude --resume ${ID} --name main`);
+test('the archive card never carries a name (the apps copy only the bare command); the record still builds one', () => {
+  assert.equal(archive.resumeCommand(ID, '/srv/app', 'api-refactor'), `cd '/srv/app' && claude --resume ${ID}`);
+  assert.equal(archive.resumeCommand(ID, null, 'main'), `claude --resume ${ID}`);
   for (const bad of REFUSED) assert.equal(archive.resumeCommand(ID, null, bad), `claude --resume ${ID}`, JSON.stringify(bad));
-  assert.equal(archive.resumeCommand(ID, null, 'two words'), `claude --resume ${ID} --name 'two words'`);
+  assert.equal(archive.resumeCommand(ID, null, 'two words'), `claude --resume ${ID}`);
   const rec = archive.buildRecord({ claudeSessionId: ID, tmuxName: 'main', cwd: '/srv/app', launchName: 'main' });
-  assert.equal(rec.resumeCommand, `cd '/srv/app' && claude --resume ${ID} --name main`);
+  assert.equal(rec.resumeCommand, `cd '/srv/app' && claude --resume ${ID}`);
   assert.equal(archive.buildRecord({ claudeSessionId: ID, tmuxName: 'main', cwd: '/srv/app' }).resumeCommand,
     `cd '/srv/app' && claude --resume ${ID}`, 'no launch name (old CLI): as before');
 });

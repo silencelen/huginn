@@ -146,7 +146,7 @@ before(async () => {
   fs.mkdirSync(binDir);
   fs.writeFileSync(path.join(binDir, 'claude'),
     '#!/bin/sh\n'
-    + 'case "$1" in --version) printf "Running node v20.11.0 (npm v10.2.4)\\n2.1.316 (Claude Code)\\n"; exit 0;; esac\n'
+    + 'case "$1" in --version) printf "Running node v20.11.0 (npm v10.2.4)\\n"; exit 0;; esac\n'
     + 'name=$(tmux display-message -p "#S" 2>/dev/null)\n'
     + `[ -f "${tmp}/env/$name" ] && . "${tmp}/env/$name"\n`
     + `export HG_FAKE_CLAUDE_OUT="${tmp}/$name.submitted"\n`
