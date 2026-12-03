@@ -22,6 +22,7 @@
 const path = require('node:path');
 
 const { UUID_RE } = require('./session-registry');
+const { nameFlag } = require('./session-names');
 
 /**
  * How many archived sessions one host keeps.
@@ -83,12 +84,17 @@ function shellQuote(s) {
  * nothing to archive, and a row that offered an unusable command would be worse
  * than no row. The uuid is shape-checked here as well as at the route, because
  * this string is the one thing from the record that reaches a shell.
+ *
+ * `name`: the `--name` the daemon would launch it with (its tmux name, or a
+ * project member's `<slug>/<role>`), or null on a CLI too old for the flag. It
+ * is left off unless it passes session-names LAUNCH_NAME_RE.
  */
-function resumeCommand(claudeSessionId, cwd) {
+function resumeCommand(claudeSessionId, cwd, name = null) {
   const id = String(claudeSessionId || '');
   if (!UUID_RE.test(id)) return null;
   const dir = typeof cwd === 'string' && cwd.trim() ? cwd.trim() : null;
-  return dir ? `cd ${shellQuote(dir)} && claude --resume ${id}` : `claude --resume ${id}`;
+  const launch = `claude --resume ${id}${nameFlag(name)}`;
+  return dir ? `cd ${shellQuote(dir)} && ${launch}` : launch;
 }
 
 /**
@@ -122,7 +128,7 @@ function buildRecord(input = {}) {
     permissionMode: input.permissionMode || null,
     gitBranch: input.gitBranch || null,
     /** What to type to get this conversation back. See [resumeCommand]. */
-    resumeCommand: resumeCommand(id, cwd),
+    resumeCommand: resumeCommand(id, cwd, input.launchName || null),
     archivedAt: input.archivedAt || 0,
     /** When the session actually died. Null means the kill has not happened. */
     endedAt: input.endedAt ?? null,

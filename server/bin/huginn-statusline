@@ -39,9 +39,10 @@ prev=""
 # Decided first, from the JSON alone, so a record that cannot be written (no
 # tmux, no state directory) still leaves the person a status line.
 sep=' · '
+arrow='→'
 case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
   *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) ;;
-  *) sep=' - ' ;;
+  *) sep=' - '; arrow='->' ;;
 esac
 line=""
 if [ -n "$payload" ] && command -v jq >/dev/null 2>&1; then
@@ -150,9 +151,32 @@ _record() {   # $1 = session name
     rm -f "$tmpf" 2>/dev/null
   fi
 }
+# Claude Code's own name for this session, its ListAgents/SendMessage address, read
+# from its session registry: ~/.claude/sessions/<claude pid>.json, `.name` (the
+# payload's `session_name` is not documented as that name). Printed only when it is
+# not the tmux name, as after a /rename typed in the pane until the next relaunch.
+# ⚠ ONLY THE CLAUDE THAT RUNS THIS SCRIPT: Claude Code starts it through a shell, so
+# it is the parent or the grandparent. A deeper walk finds whatever Claude a test
+# runner or a tool shell happens to sit under, and prints ITS name.
+_peer_name() {   # $1 = tmux session name
+  local pid="$PPID" hops=0 n
+  while [ "${pid:-0}" -gt 1 ] && [ "$hops" -lt 3 ]; do
+    if _is_claude_proc "$pid"; then
+      n="$(jq -r 'if type == "object" and (.name | type) == "string" then .name else empty end' \
+        "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$pid.json" 2>/dev/null)" || return 1
+      n="${n//[[:cntrl:]]/}"
+      [ -n "$n" ] && [ "$n" != "$1" ] && printf '%s' "${n:0:60}"
+      return 0
+    fi
+    pid="$(awk '/^PPid:/{print $2}' "/proc/$pid/status" 2>/dev/null)" || return 1
+    hops=$((hops + 1))
+  done
+  return 1
+}
 if [ -n "$line" ] && command -v tmux >/dev/null 2>&1 && ! _nested_claude; then
   if sess="$(_session_name)" && [ -n "$sess" ]; then
     case "$sess" in */*|.*) ;; *) _record "$sess" ;; esac
+    if peer="$(_peer_name "$sess")" && [ -n "$peer" ]; then line="$line$sep$arrow $peer"; fi
   fi
 fi
 

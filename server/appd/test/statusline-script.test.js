@@ -46,7 +46,8 @@ function run(input, args = [], env = {}) {
     delete base.TMUX; delete base.TMUX_PANE; delete base.CLAUDE_JOB_DIR; delete base.CLAUDE_CODE_SESSION_KIND;
     const child = spawn(SCRIPT, args, {
       env: {
-        ...base, HUGINN_CLAUDE_STATE_DIR: stateDir, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8',
+        // A scratch Claude config dir: the peer-name lookup never reads the real registry.
+        ...base, HUGINN_CLAUDE_STATE_DIR: stateDir, CLAUDE_CONFIG_DIR: stateDir, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8',
         TMUX: `${sockPath},0,0`, TMUX_PANE: pane, ...env,
       },
     });

@@ -350,12 +350,14 @@ test('the restart sweep cycles the sessions that had no state file, by their der
     argvLines(names.argv).length >= 2 && argvLines(names.registry).length >= 2
     && argvLines(names.project).length >= 2 && argvLines(names.newest).length >= 2) || null, 40_000, 150);
   assert.ok(cycled, `every session with an id was cycled: ${JSON.stringify(Object.fromEntries(Object.values(names).map((n) => [n, argvLines(n)])))}\n${daemonLog().split('\n').filter((l) => /restart/.test(l)).join('\n')}`);
-  assert.deepEqual(argvLines(names.argv)[1], ['--resume', ids.argv, '--name', 'seed/argv']);
+  // Each comes back named after its tmux session: the `--name seed/…` it was
+  // started with by hand is replaced, once (lib/session-names).
+  assert.deepEqual(argvLines(names.argv)[1], ['--resume', ids.argv, '--name', names.argv]);
   // The dead `--resume` is replaced by the id that has a transcript.
-  assert.deepEqual(argvLines(names.registry)[1], ['--resume', ids.registry, '--name', 'seed/registry']);
+  assert.deepEqual(argvLines(names.registry)[1], ['--resume', ids.registry, '--name', names.registry]);
   // The project lead is relaunched as the reboot restore launches it: by its record.
   assert.deepEqual(argvLines(names.project)[1].slice(0, 2), ['--resume', ids.project]);
-  assert.deepEqual(argvLines(names.newest)[1], ['--resume', n1Of(), '--name', 'seed/newest']);
+  assert.deepEqual(argvLines(names.newest)[1], ['--resume', n1Of(), '--name', names.newest]);
   const log = daemonLog();
   for (const n of [names.argv, names.registry, names.project, names.newest]) {
     assert.match(log, new RegExp(`restart sweep: picked ${n} \\(`), `${n} was picked`);

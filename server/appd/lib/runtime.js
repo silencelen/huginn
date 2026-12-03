@@ -21,6 +21,7 @@
 
 const { createHash } = require('node:crypto');
 const path = require('node:path');
+const { launchName } = require('./session-names');
 
 // ------------------------------------------------------------ the generation
 
@@ -278,16 +279,52 @@ function claudeArgs(argv) {
 }
 
 /**
+ * The flags with every spelling of `--name` Claude Code's parser (commander)
+ * takes removed: `--name X`, `--name=X`, `-n X`, `-nX`, and an `n` closing a
+ * cluster of value-less switches (`-cn X`, `-pnX`; the switches are kept).
+ * `-dn`, `-rn`, `-wn` are not names: there the n is the optional value of
+ * `-d`/`-r`/`-w`. Nothing after `--` is a flag.
+ */
+const SWITCH_CLUSTER_NAME_RE = /^-([cphv]*)n(.*)$/s;
+function withoutName(list) {
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i];
+    if (a === '--') { out.push(...list.slice(i)); break; }
+    if (a === '--name') { i++; continue; }
+    if (a.startsWith('--name=')) continue;
+    const m = a.startsWith('--') ? null : SWITCH_CLUSTER_NAME_RE.exec(a);
+    if (m) {
+      for (const c of m[1]) out.push(`-${c}`);
+      if (m[2] === '') i++;
+      continue;
+    }
+    out.push(a);
+  }
+  return out;
+}
+
+/**
  * The same flags with `--resume <id>` at the head, replacing whatever the
  * session was started with: `--resume [id]`, `--resume=id`, `-r [id]`,
  * `--continue`, `-c`. `--resume` takes its value optionally, so a value is
  * consumed only when the next word is not a flag.
+ *
+ * `name` (the session's huginn name, or a project member's `<slug>/<role>`):
+ * every `--name` the session had is stripped and exactly ONE goes back, right
+ * after the resume, ahead of any `--`. Last-wins would leave the old one on the
+ * command line. Without a usable name (a CLI too old for `--name` or of unknown
+ * version, a name that fails session-names LAUNCH_NAME_RE) the flags replay as
+ * they were.
  */
-function replayArgs(args, resumeId) {
+function replayArgs(args, resumeId, { name = null } = {}) {
   const out = [];
-  const list = Array.isArray(args) ? args.map(String) : [];
+  const want = launchName(name);
+  const all = Array.isArray(args) ? args.map(String) : [];
+  const list = want ? withoutName(all) : all;
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
+    if (a === '--') { out.push(...list.slice(i)); break; }
     if (a === '--resume' || a === '-r') {
       if (i + 1 < list.length && !list[i + 1].startsWith('-')) i++;
       continue;
@@ -296,7 +333,8 @@ function replayArgs(args, resumeId) {
     if (a === '--continue' || a === '-c') continue;
     out.push(a);
   }
-  return resumeId ? ['--resume', String(resumeId), ...out] : out;
+  const head = [...(resumeId ? ['--resume', String(resumeId)] : []), ...(want ? ['--name', want] : [])];
+  return [...head, ...out];
 }
 
 /** One word, safe for `sh -c`: bare when it needs nothing, else single-quoted. */
@@ -442,11 +480,24 @@ function cliAtLeast(version, floor) {
 /** Whether a Claude Code of this version takes `--autocompact`; false when the version is unknown. */
 function takesAutocompact(version) { return cliAtLeast(version, AUTOCOMPACT_MIN_CLI); }
 
+/**
+ * The oldest Claude Code known to take `--name`: 2.1.258, the release the peer
+ * layer (`--name` in `~/.claude/sessions/<pid>.json`, SendMessage by name) was
+ * measured on and projects were built against (lib/projects.js header). An
+ * older CLI refuses the unknown option and exits, and the pane would land on a
+ * bare shell, so a launch there goes without it; so does one whose version is
+ * not known yet.
+ */
+const NAME_MIN_CLI = '2.1.258';
+
+/** Whether a Claude Code of this version takes `--name`; false when the version is unknown. */
+function takesName(version) { return cliAtLeast(version, NAME_MIN_CLI); }
+
 module.exports = {
   stableStringify, settingsDigest, mcpDigest, claudeFingerprint, genOf, claudeVersionFromPath,
   assignGen, runtimeFor,
   HOLD_WORDS, safePointHold, holdWord, pressureAvg10, pressureLull,
   looksLikeClaude, isShell, pickClaudePid, claudeArgs, replayArgs, shellQuote, relaunchCommand,
   sweepCandidates, sweepPick, sweepBackoffMs, sweepBackoffAfter, sweepEarlyDue, autoUpdate, SWEEP_BACKOFF_STEPS,
-  AUTOCOMPACT_MIN_CLI, cliAtLeast, takesAutocompact,
+  AUTOCOMPACT_MIN_CLI, cliAtLeast, takesAutocompact, NAME_MIN_CLI, takesName, withoutName,
 };

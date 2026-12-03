@@ -120,6 +120,7 @@ const budgetLib = require('./lib/projectbudget');
 // The runtime GENERATION a session was launched under, and the pure half of
 // cycling a stale one onto the current wiring (lib/runtime.js, 2026-11-07).
 const runtimeLib = require('./lib/runtime');
+const sessionNames = require('./lib/session-names');
 // The usage model and the arbiter: percentages and settings in, a list of
 // actions out. Pure, so every judgment call it makes is asserted in
 // test/headroom.test.js rather than discovered on a live account.
@@ -1095,6 +1096,54 @@ async function tmuxNameReadback(requested, printed = '') {
   if (ls.err) return null;
   const names = (ls.stdout || '').split('\n').map((x) => x.trim()).filter(Boolean);
   return names.find((n) => n === want) || names.find((n) => n === rewritten) || null;
+}
+
+/**
+ * After a rename: queue `/rename <name>` so Claude Code's own name, the
+ * address ListAgents shows and SendMessage reaches, follows the tmux name now
+ * rather than at the next launch. Through the send queue's AUTOMATED lane
+ * (lib/session-names renameSend): held by a running turn, by a dialog and by a
+ * draft in the box, never a raw keystroke. Not for a project member (its
+ * address is `<slug>/<role>`), not for a pane Claude Code is not running in
+ * (the text would go to a shell), not on a CLI without the peer layer. True
+ * when it was queued.
+ */
+async function queueAddressRename(name) {
+  if (!nameSupported() || projectOfSession(name)) return false;
+  const send = sessionNames.renameSend(name);
+  if (!send) return false;
+  const seen = {};
+  if ((await sessionExists(name, seen)) !== true) return false;
+  const claude = claudeProcessOf(seen.panePid);
+  if (!claude || !runtimeLib.looksLikeClaude(claude.argv)) return false;
+  enqueueSend(name, send.text, send.opts).catch(() => { });
+  log(`rename: ${name}: ${send.text} queued, so Claude Code's own name follows`);
+  return true;
+}
+
+/**
+ * The title somebody last gave a session with /rename: Claude Code's
+ * `custom-title.json` in the folder named after the transcript (`<id>/` beside
+ * `<id>.jsonl`). Only /rename writes it; a `--name` resume leaves it alone
+ * (measured on 2.1.322). Null when there is none. Cached on size and mtime,
+ * like transcriptHead: the list is polled.
+ */
+const renamedCache = new Map();
+function renamedTitle(transcript) {
+  if (typeof transcript !== 'string' || !transcript.endsWith('.jsonl')) return null;
+  const file = path.join(transcript.slice(0, -'.jsonl'.length), 'custom-title.json');
+  let st;
+  try { st = fs.statSync(file); } catch { return null; }
+  const hit = renamedCache.get(file);
+  if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.value;
+  let value = null;
+  try {
+    const o = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (o && typeof o.customTitle === 'string') value = o.customTitle;
+  } catch { /* half written: nothing this time */ }
+  if (renamedCache.size > 500) renamedCache.clear();
+  renamedCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, value });
+  return value;
 }
 
 // ------------------------------------------------------------ tmux sessions
@@ -2113,8 +2162,13 @@ async function createSession({ name: rawName, cwd: rawCwd } = {}) {
   // `display-message -t '=<name>:'`, which cannot resolve a name tmux
   // rewrote and answers empty at exit 0; the `|| name` fallback then echoed
   // the phantom back in the 201 (#103/#106).
+  // `--name <name>`: the tmux name is Claude Code's own name for the session
+  // too, the address ListAgents shows and SendMessage reaches (launchNameFor:
+  // only on a CLI known to take it). `name` passed NAME_RE, which holds neither
+  // character tmux rewrites ('.' and ':'), so it is the name tmux gives it.
   const { err, stderr, stdout } = await run('tmux',
-    ['new-session', '-d', '-P', '-F', '#S', '-s', name, '-c', tmuxDir(cwd), 'claude; exec "$SHELL" -l']);
+    ['new-session', '-d', '-P', '-F', '#S', '-s', name, '-c', tmuxDir(cwd),
+      `claude${sessionNames.nameFlag(launchNameFor(name))}; exec "$SHELL" -l`]);
   if (err) return { ok: false, status: 500, error: `tmux: ${stderr.trim() || err.message}` };
   const created = await tmuxNameReadback(name, stdout);
   if (!created) return { ok: false, status: 500, error: 'tmux made the session but will not say what it called it' };
@@ -2508,9 +2562,14 @@ async function listSessions({ preview = false, shared = false } = {}) {
   // know what to keep off its Sessions page (a project session is never on it:
   // owner rule, 2026-09-19). Null is the answer for a session outside every
   // project, and for every row from a daemon older than 3.7.0.
+  const nativeRows = readNativeRegistry();
   for (const r of rows) {
     const hit = membership.get(r.name);
     r.project = hit ? projectsLib.sessionProjectTag(hit.project, hit.member) : null;
+    // Claude Code's own name for this session when it is NOT the tmux name (a
+    // /rename in the pane, or a launch from before `--name`): joined by
+    // sessionId only, never the native row's `tmux` field. Null when they match.
+    r.peerName = sessionNames.peerNameFor(nativeRows, r.claudeSessionId, r.name);
     // Whether the daemon will cycle a stale session by itself (`auto`, and `autoWhy` when not).
     if (r.runtime && r.runtime.stale) {
       const a = runtimeLib.autoUpdate({
@@ -2587,7 +2646,13 @@ async function listSessions({ preview = false, shared = false } = {}) {
         try {
           // Cached on the file's size and mtime: an idle session costs a stat.
           const t = transcriptHead(st.transcript);
-          if (t.title) r.title = t.title;
+          // A /rename title is the description; the session's own names never are.
+          const hit = membership.get(r.name);
+          const title = sessionNames.describeSession({
+            selfNames: [r.name, hit && hit.member ? hit.member.claudeName : null],
+            renamed: renamedTitle(st.transcript), customTitle: t.customTitle, aiTitle: t.title,
+          });
+          if (title) r.title = title;
           if (t.permissionMode) r.permissionMode = t.permissionMode;
         } catch { /* transcript unreadable: not fatal for a list */ }
       }
@@ -5769,6 +5834,8 @@ function captureArchive(name, { note = null } = {}) {
   const rec = archiveLib.buildRecord({
     claudeSessionId: id,
     tmuxName: name,
+    // The card's command names the session as a huginn launch would.
+    launchName: launchNameFor(name, projectOfSession(name)),
     title: (t && t.title) || null,
     cwd: st.cwd || (t && t.cwd) || entry.cwd || WORKDIR,
     model: (t && t.model) || null,
@@ -8084,9 +8151,11 @@ async function signalClaude(claude) {
  */
 function relaunchCommandFor(name, id, argv) {
   const membership = projectsLib.membershipIndex(listProjects());
-  const fromProject = projectRestoreCommand(membership.get(name), { name, claudeSessionId: id }, true);
+  const hit = membership.get(name);
+  const fromProject = projectRestoreCommand(hit, { name, claudeSessionId: id }, true);
   if (fromProject) return { command: fromProject.command, how: 'project', ceiling: fromProject.ceiling };
-  const args = runtimeLib.replayArgs(runtimeLib.claudeArgs(argv), id);
+  // Every `--name` the old argv had goes, and exactly one comes back (replayArgs).
+  const args = runtimeLib.replayArgs(runtimeLib.claudeArgs(argv), id, { name: launchNameFor(name, hit) });
   return { command: runtimeLib.relaunchCommand(args), how: 'argv', ceiling: null };
 }
 
@@ -11959,6 +12028,27 @@ function autocompactSupported() {
   return runtimeLib.takesAutocompact((rt && rt.claude) || shortClaudeVersion(cachedClaudeVersion));
 }
 
+/** Whether the Claude Code on this host takes `--name`; false while its version is unknown. */
+function nameSupported() {
+  const rt = currentRuntime();
+  return runtimeLib.takesName((rt && rt.claude) || shortClaudeVersion(cachedClaudeVersion));
+}
+
+/**
+ * The `--name` a launch into the tmux session `tmuxName` passes, or null for
+ * none (docs/design/session-names.md). A project member keeps the address its
+ * peers know (`hit.member.claudeName`: `<slug>/<role>`, or the name an adopted
+ * member registered); every other session is named after its tmux name. Null
+ * on a Claude Code too old for the flag or of unknown version (the pane must
+ * never land on a bare shell because of us), and for a name that fails
+ * session-names LAUNCH_NAME_RE, so nothing in it can reach a shell.
+ */
+function launchNameFor(tmuxName, hit = null) {
+  if (!nameSupported()) return null;
+  const own = hit && hit.member && hit.member.claudeName;
+  return sessionNames.launchName(own || tmuxName);
+}
+
 /**
  * The ceiling to launch one project session with, or null: the role's own,
  * else the project's (projectsLib.contextFor) — and null on a CLI that would
@@ -12082,10 +12172,11 @@ function projectRestoreCommand(hit, entry, hasTranscript) {
  * (launchCeiling, recordCeiling); a session outside every project gets none.
  */
 function plainRestoreCommand(hit, entry, hasTranscript) {
-  if (!hit || !hit.project || !hit.member) return sessreg.resumeCommand(entry, hasTranscript);
+  const name = launchNameFor(entry.name, hit);
+  if (!hit || !hit.project || !hit.member) return sessreg.resumeCommand(entry, hasTranscript, { name });
   const value = launchCeiling(hit.project, hit.member);
   return {
-    ...sessreg.resumeCommand(entry, hasTranscript, { autocompact: value }),
+    ...sessreg.resumeCommand(entry, hasTranscript, { autocompact: value, name }),
     ceiling: {
       projectId: hit.project.id, lead: hit.member.role === projectsLib.LEAD_ROLE, role: hit.member.role, name: entry.name, value,
     },
@@ -20561,7 +20652,9 @@ async function handleRequest(req, res) {
       // unrecorded under the new name and the old name gets pruned as "ended".
       registryRename(from, actual);
       releaseQueue(heldQueue);
-      return sendJson(res, 200, { ok: true, name: actual });
+      // The address follows the name at once (queueAddressRename).
+      const addressQueued = actual !== from ? await queueAddressRename(actual) : false;
+      return sendJson(res, 200, { ok: true, name: actual, addressQueued });
     }
 
     // --- a background agent's permission requests (see agentReqTick)
@@ -22358,7 +22451,10 @@ async function handleRequest(req, res) {
       const unpacked = await ensureTranscriptFile(id);
       const restored = restoreArchivedTranscript(id, cwd);
       const hasTranscript = !!findTranscriptFile(id);
-      const { canResume, command } = sessreg.resumeCommand({ claudeSessionId: id }, hasTranscript);
+      // `--name` is the name tmux WILL give it: `want` can still carry a '.' off an
+      // older card (below), which tmux rewrites to '_'.
+      const { canResume, command } = sessreg.resumeCommand({ claudeSessionId: id }, hasTranscript,
+        { name: launchNameFor(want.replace(/[.:]/g, '_')) });
 
       // Whatever the last holder of this name left behind goes now, exactly as the
       // create route does it, and for the same reason: the new session must not be

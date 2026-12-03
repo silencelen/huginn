@@ -26,7 +26,7 @@ const MIN_TAIL_EVENTS = 12;
  * The record types readTranscript has a case for. Every other type falls
  * through to `default: continue` and draws nothing.
  */
-const HANDLED_TYPES = new Set(['queue-operation', 'ai-title', 'permission-mode', 'mode', 'user', 'assistant', 'system']);
+const HANDLED_TYPES = new Set(['queue-operation', 'ai-title', 'custom-title', 'permission-mode', 'mode', 'user', 'assistant', 'system']);
 const TYPE_FIRST = Buffer.from('{"type":"');
 
 /**
@@ -1161,6 +1161,10 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
     windowStart,
     truncated,
     title: null,
+    // The last `custom-title` in the window: a /rename, or the `--name` a launch
+    // passed. Returned as it is; the daemon, which knows the session's own
+    // names, decides whether it is a description (lib/session-names).
+    customTitle: null,
     permissionMode: null,
     model: null,
     gitBranch: null,
@@ -1507,6 +1511,9 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
       }
       case 'ai-title':
         if (d.aiTitle) out.title = d.aiTitle;
+        continue;
+      case 'custom-title':
+        if (typeof d.customTitle === 'string' && d.customTitle) out.customTitle = d.customTitle;
         continue;
       case 'permission-mode':
         if (d.permissionMode) out.permissionMode = d.permissionMode;
@@ -1945,7 +1952,7 @@ function nextNewlineAfter(path, from) {
 function emptyResult(offset, truncated) {
   return {
     events: [], deliveredQueued: [], nextOffset: offset, windowStart: offset, truncated,
-    title: null, permissionMode: null, model: null, gitBranch: null, cwd: null,
+    title: null, customTitle: null, permissionMode: null, model: null, gitBranch: null, cwd: null,
     effort: null, fast: null, lastActivityTs: null,
   };
 }
@@ -2063,7 +2070,7 @@ function transcriptHead(file) {
   const hit = headCache.get(file);
   if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.head;
   const t = readTranscript(file, { limit: 1 });
-  const head = { title: t.title, permissionMode: t.permissionMode };
+  const head = { title: t.title, customTitle: t.customTitle, permissionMode: t.permissionMode };
   if (headCache.size > 500) headCache.clear();
   headCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, head });
   return head;

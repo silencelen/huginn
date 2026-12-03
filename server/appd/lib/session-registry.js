@@ -1,4 +1,5 @@
 'use strict';
+const { nameFlag } = require('./session-names');
 // A durable list of the tmux sessions worth bringing back after the box reboots.
 //
 // tmux keeps a session alive only as long as its server process lives, and the
@@ -407,13 +408,17 @@ function newestFirst(registry) {
  * `autocompact` is a project session's context ceiling, already range- and
  * version-checked by the daemon (a resumed conversation does not keep it); only
  * a positive whole number is passed, anything else leaves the command as it was.
+ *
+ * `name` is what `--name` gets (the tmux name, or a project member's
+ * `<slug>/<role>`), version-checked by the daemon; one that fails
+ * session-names LAUNCH_NAME_RE is left off, so nothing in it reaches a shell.
  */
-function resumeCommand(entry, hasTranscript, { autocompact = null } = {}) {
+function resumeCommand(entry, hasTranscript, { autocompact = null, name = null } = {}) {
   const id = entry && entry.claudeSessionId;
   const canResume = !!id && UUID_RE.test(id) && !!hasTranscript;
   const launch = canResume ? `claude --resume ${id}` : 'claude';
   const ceiling = Number.isSafeInteger(autocompact) && autocompact > 0 ? ` --autocompact ${autocompact}` : '';
-  return { canResume, command: `${launch}${ceiling}; exec "$SHELL" -l` };
+  return { canResume, command: `${launch}${ceiling}${nameFlag(name)}; exec "$SHELL" -l` };
 }
 
 module.exports = {

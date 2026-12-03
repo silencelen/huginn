@@ -234,15 +234,17 @@ test('THE CONTEXT CEILING COMES BACK WITH EVERY PROJECT SESSION, because a resum
   assert.equal(300000, stored.members.find((m) => m.role === 'web').contextCeiling);
 });
 
-test('an adopted member comes back on the plain resume plus its ceiling; a plain session on a bare resume', () => {
-  // appd never gave an adopted member a persona or a name, so a restore must not
-  // start doing so — but it is a project session, and a resume does not keep
+test('an adopted member comes back on the plain resume plus its ceiling and its recorded name; a plain session on its tmux name', () => {
+  // appd never gave an adopted member a persona, so a restore must not start
+  // doing so — but it is a project session, and a resume does not keep
   // `--autocompact`, so the plain resume carries the project's ceiling (and the
-  // record says so). A session outside every project is untouched.
+  // record says so). Its `--name` is the address its peers were told
+  // (`claudeName`, read off the native registry at adopt); a session outside
+  // every project is named after its tmux name (lib/session-names).
   const notes = startCommand('scratch-notes');
-  assert.match(notes, new RegExp(`^claude --resume ${NOTES} --autocompact 300000; exec "?\\$SHELL"? -l$`), notes);
+  assert.match(notes, new RegExp(`^claude --resume ${NOTES} --autocompact 300000 --name notes-by-hand; exec "?\\$SHELL"? -l$`), notes);
   const plain = startCommand('plain-one');
-  assert.match(plain, new RegExp(`^claude --resume ${PLAIN}; exec "?\\$SHELL"? -l$`), plain);
+  assert.match(plain, new RegExp(`^claude --resume ${PLAIN} --name plain-one; exec "?\\$SHELL"? -l$`), plain);
   assert.equal(fs.existsSync(persona('notes')), false, 'and no persona was written for it');
   const stored = JSON.parse(fs.readFileSync(path.join(dataDir, 'projects', `${PROJECT_ID}.json`), 'utf8'));
   assert.equal(300000, stored.members.find((m) => m.role === 'notes').contextCeiling);

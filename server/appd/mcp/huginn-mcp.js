@@ -73,13 +73,14 @@ const TOOLS = [{
     '{"started": true, "name", "cwd"} only when the session was actually created and the prompt queued ' +
     'to it; otherwise {"started": false, "reason"} (declined, expired, or why it could not be made). ' +
     'Nothing is started unless the owner approves. Use it when work belongs in another project or ' +
-    'needs a separate, long-running session; say in the prompt what that session should do.',
+    'needs a separate, long-running session; say in the prompt what that session should do. The ' +
+    'returned "name" is also the new session\'s messaging address: SendMessage to that name reaches it.',
   inputSchema: {
     type: 'object',
     properties: {
       directory: { type: 'string', description: 'Absolute path of an existing directory on this server the session starts in.' },
       prompt: { type: 'string', description: 'The first message the new session receives, verbatim. Shown to the owner before anything happens.' },
-      name: { type: 'string', description: 'Optional session name (letters, digits, underscore, dash; up to 50). The owner may change it.' },
+      name: { type: 'string', description: 'Optional session name (letters, digits, underscore, dash; up to 50); it becomes the session\'s messaging address. The owner may change it.' },
     },
     required: ['directory', 'prompt'],
     additionalProperties: false,

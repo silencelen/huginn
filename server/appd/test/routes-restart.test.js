@@ -408,7 +408,7 @@ test('202 blockedBy running: a turn in progress holds the restart until the stat
   writeState(name, 'idle', sid, JSON.parse(readOr(path.join(stateDir, name))).transcript);
   const starts = await cycled(name);
   assert.ok(starts, 'cycled once the turn ended');
-  assert.deepEqual(starts[1], ['--resume', sid]);
+  assert.deepEqual(starts[1], ['--resume', sid, '--name', name]);
 });
 
 test('202 blockedBy dialog: a question waiting, or a dialog on screen, holds it', async () => {
@@ -442,7 +442,7 @@ test('202 blockedBy draft: unsent text in the box holds it, and a person\'s keys
   assert.equal(keys.status, 200, JSON.stringify(keys.body));
   const starts = await cycled(name);
   assert.ok(starts, 'cycled once the box was empty');
-  assert.deepEqual(starts[1], ['--resume', sid]);
+  assert.deepEqual(starts[1], ['--resume', sid, '--name', name]);
 });
 
 test('202 blockedBy background: a background agent holds it until it is done', async () => {
@@ -461,7 +461,7 @@ test('202 blockedBy background: a background agent holds it until it is done', a
   fs.unlinkSync(path.join(tasks, 'agent-a.output'));
   const starts = await cycled(name);
   assert.ok(starts, 'cycled once the agent was gone');
-  assert.deepEqual(starts[1], ['--resume', sid]);
+  assert.deepEqual(starts[1], ['--resume', sid, '--name', name]);
 });
 
 test('202 blockedBy background: Claude Code\'s own count on the pane holds it â€” a Monitor, which the tasks directory cannot see', async () => {
@@ -487,7 +487,7 @@ test('202 blockedBy background: Claude Code\'s own count on the pane holds it â€
   fs.unlinkSync(hint);
   const starts = await cycled(name);
   assert.ok(starts, 'cycled once the count was gone');
-  assert.deepEqual(starts[1], ['--resume', sid]);
+  assert.deepEqual(starts[1], ['--resume', sid, '--name', name]);
 });
 
 test('/exit answered by Claude Code\'s background-work prompt: backed out with Esc, never answered, and the restart holds as background until the work is gone', async () => {
@@ -521,7 +521,7 @@ test('/exit answered by Claude Code\'s background-work prompt: backed out with E
   fs.unlinkSync(flag);
   const starts = await cycled(name);
   assert.ok(starts, 'cycled once the work was gone');
-  assert.deepEqual(starts[1], ['--resume', sid]);
+  assert.deepEqual(starts[1], ['--resume', sid, '--name', name]);
   assert.equal(readOr(`${argvFor(name)}.exit`), 'exit\nexit\n', 'the second /exit quit it; nothing was ever answered');
 });
 
@@ -531,7 +531,7 @@ test('/exit taken and nothing happening: one more /exit, then the process is lef
   assert.equal(r.status, 202, JSON.stringify(r.body));
   const starts = await cycled(once.name);
   assert.ok(starts, 'cycled on the second /exit');
-  assert.deepEqual(starts[1], ['--resume', once.sid]);
+  assert.deepEqual(starts[1], ['--resume', once.sid, '--name', once.name]);
   assert.equal(readOr(`${argvFor(once.name)}.exit`), 'exit\nexit\n');
   assert.match(daemonLog(), new RegExp(`restart: ${once.name}: claude took /exit and is still running with its prompt back; trying /exit once more`));
 
@@ -561,7 +561,7 @@ test('202 blockedBy attached: a terminal on the session holds it; force skips th
   client.kill('SIGTERM');
   const starts = await cycled(name);
   assert.ok(starts, 'cycled once the terminal left');
-  assert.deepEqual(starts[1], ['--resume', sid]);
+  assert.deepEqual(starts[1], ['--resume', sid, '--name', name]);
 
   // Forced: cycled under the attached client, which stays attached (the tmux
   // session is kept; only its pane is respawned).
@@ -573,7 +573,7 @@ test('202 blockedBy attached: a terminal on the session holds it; force skips th
   assert.equal(f.body.blockedBy, null);
   const fstarts = await cycled(forced.name);
   assert.ok(fstarts, 'cycled while attached');
-  assert.deepEqual(fstarts[1], ['--resume', forced.sid]);
+  assert.deepEqual(fstarts[1], ['--resume', forced.sid, '--name', forced.name]);
   assert.equal(tmux(['display-message', '-p', '-t', `=${forced.name}:`, '#{session_attached}']), '1', 'the client is still attached');
   c2.kill('SIGTERM');
   // A forced restart skips nothing else: a turn in progress still holds it.
@@ -596,7 +596,7 @@ test('202 blockedBy load: the host outside the cuts\' cpu.pressure lull holds an
   } finally { writePressure('0.00'); }
   const starts = await cycled(name);
   assert.ok(starts, 'cycled once the lull came');
-  assert.deepEqual(starts[1], ['--resume', sid]);
+  assert.deepEqual(starts[1], ['--resume', sid, '--name', name]);
 });
 
 // ------------------------------------------------------------------ the cycle
@@ -630,13 +630,15 @@ test('the cycle: /exit, then the same tmux session relaunched with the captured 
 
   const starts = await cycled(name);
   assert.ok(starts, 'the stand-in started a second time');
-  assert.deepEqual(starts[1], ['--resume', sid, '--effort', 'high', '--name', 'demo/x'],
-    'the captured flags, --resume <this conversation> in place of the old one');
+  // The old `--name demo/x` goes and the session's own name comes back, once:
+  // the tmux name is its Claude Code name (lib/session-names).
+  assert.deepEqual(starts[1], ['--resume', sid, '--name', name, '--effort', 'high'],
+    'the captured flags, --resume <this conversation> in place of the old one, one --name: the tmux name');
   assert.equal(readOr(`${argvFor(name)}.exit`), 'exit\n', 'the first Claude was asked to quit with /exit');
   const after = sessionFacts(name);
   assert.equal(after.created, before.created, 'the same tmux session (its birth time is unchanged)');
   assert.notEqual(after.panePid, before.panePid, 'with a new process in its pane');
-  assert.match(startCommand(name), new RegExp(`^claude --resume ${sid} --effort high --name demo/x; exec "\\$SHELL" -l$`));
+  assert.match(startCommand(name), new RegExp(`^claude --resume ${sid} --name ${name} --effort high; exec "\\$SHELL" -l$`));
 
   const row = await until(async () => { const x = await rowOf(name); return x && !x.runtime.restarting && !x.runtime.stale ? x : null; }, 10_000);
   assert.ok(row, 'the row is current and no longer restarting');
