@@ -77,15 +77,28 @@ function nameArgv(name) {
 }
 
 /**
- * One word, safe for `sh -c`: bare when it needs nothing, else single-quoted.
- * A bare word never starts with `=` or `%` (zsh expands `=cmd`, fish `%self`
- * there), so a name that rides bare is literal to every login shell. A launch
- * name never reaches the `'\''` branch (POSIX only): launchName holds out `'`.
+ * ⚠ ONE WORD THAT POSIX SHELLS AND FISH READ THE SAME (D13 fix d). Runs of
+ * other characters go inside single quotes, and each `'` and `\` goes OUTSIDE
+ * them as `\'` and `\\`, which both families read the same outside quotes. The
+ * POSIX `'\''` idiom alone kept a `\` inside the quotes, where fish reads `\'`
+ * and `\\` as escapes: a replayed word ending in `\` (`C:\`) ended the next
+ * quoted word under fish, and whatever followed ran as a command.
+ */
+function singleQuote(s) {
+  return `'${String(s).replace(/['\\]/g, (c) => `'\\${c}'`)}'`;
+}
+
+/**
+ * One word, safe for any login shell's `-c`: bare when it needs nothing, else
+ * singleQuote. A bare word never starts with `=` or `%` (zsh expands `=cmd`,
+ * fish `%self` there), so a name that rides bare is literal to every login
+ * shell. Launch names keep their own rule besides (launchName holds out `'`,
+ * `\` and `!`).
  */
 function shellQuote(s) {
   const t = String(s);
   if (t === '') return "''";
-  return /^[A-Za-z0-9_@+:,./-][A-Za-z0-9_@%+=:,./-]*$/.test(t) ? t : `'${t.replace(/'/g, "'\\''")}'`;
+  return /^[A-Za-z0-9_@+:,./-][A-Za-z0-9_@%+=:,./-]*$/.test(t) ? t : singleQuote(t);
 }
 
 /** ` --name <name>` for a command line, shell-quoted (nameArgv), or '' for no usable name. */
@@ -220,6 +233,6 @@ function addressStep({ want, from = null, own = [], live = null, liveSource = nu
 }
 
 module.exports = {
-  LAUNCH_NAME_MAX, addressName, launchName, quoteHeldOut, nameArgv, personTitle, shellQuote, nameFlag, peerNameFor, liveRowFor, describeSession, renameSend,
+  LAUNCH_NAME_MAX, addressName, launchName, quoteHeldOut, nameArgv, personTitle, singleQuote, shellQuote, nameFlag, peerNameFor, liveRowFor, describeSession, renameSend,
   OWN_NAMES_KEEP, withOwnName, addressStep,
 };

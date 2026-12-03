@@ -23,8 +23,9 @@ function setup() {
   // A real epoch: a cache that has never been filled is stamped 0, which has to
   // read as long ago.
   const box = { now: T0, asks: [], answer: null };
-  const { fns } = lift(['claudeVersion', 'mempalaceState'], {
+  const { fns } = lift(['claudeVersion', 'shortClaudeVersion', 'mempalaceState'], {
     Date: { now: () => box.now },
+    runtimeLib: require('../lib/runtime'),
     MEMPALACE_HOST: 'memory.example.net',
     MEMPALACE_MARKER: '~/.mempalace/REBUILD_IN_PROGRESS',
     run: (cmd, args) => new Promise((resolve) => {

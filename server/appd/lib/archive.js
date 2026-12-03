@@ -22,7 +22,7 @@
 const path = require('node:path');
 
 const { UUID_RE } = require('./session-registry');
-const { nameFlag } = require('./session-names');
+const { nameFlag, singleQuote } = require('./session-names');
 
 /**
  * How many archived sessions one host keeps.
@@ -63,7 +63,7 @@ function oneLine(raw, max = MAX_PREVIEW) {
 }
 
 /**
- * A path as a POSIX shell will read it back unchanged.
+ * A path as a POSIX shell or fish will read it back unchanged (session-names singleQuote).
  *
  * The cwd is written by Claude Code's own hook and is an ordinary directory
  * name in every observed case — but this string is handed to a person to PASTE
@@ -71,7 +71,7 @@ function oneLine(raw, max = MAX_PREVIEW) {
  * is a resume command that silently starts in the wrong place.
  */
 function shellQuote(s) {
-  return `'${String(s).replace(/'/g, `'\\''`)}'`;
+  return singleQuote(s);
 }
 
 /**

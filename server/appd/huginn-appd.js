@@ -2398,11 +2398,16 @@ function registryOwnName(name, claudeName) {
   saveRegistry(s);
 }
 
-/** Keep the person's own /rename title, the session's description (sessionNames.personTitle). */
-function registryDescription(name, text) {
+/**
+ * Keep the person's own /rename title, the session's description
+ * (sessionNames.personTitle), with the Claude session id of the conversation it
+ * names: a `/clear` goes on in the same tmux session as a new conversation.
+ */
+function registryDescription(name, text, sessionId) {
   const s = loadRegistry();
-  if (!s[name] || s[name].description === text) return;
+  if (!s[name] || (s[name].description === text && s[name].descriptionSessionId === sessionId)) return;
   s[name].description = text;
+  s[name].descriptionSessionId = sessionId;
   saveRegistry(s);
 }
 
@@ -2781,9 +2786,13 @@ async function listSessions({ preview = false, shared = false } = {}) {
           const seen = { selfNames, renamed: renamedTitle(st.transcript), customTitles: t.customTitles, customTitle: t.customTitle };
           // The person's title, kept on the entry while it is in view: their
           // record can scroll out of the window, the daemon's own never wins.
+          // Kept for ITS conversation only (its Claude session id): after a
+          // /clear the old title no longer describes the session.
           const mine = sessionNames.personTitle(seen);
-          if (mine && mine !== entry.description) registryDescription(r.name, mine);
-          const title = sessionNames.describeSession({ ...seen, kept: mine || entry.description, aiTitle: t.title });
+          const sid = st.sessionId || null;
+          const kept = sid && entry.descriptionSessionId === sid ? entry.description : null;
+          if (mine && sid && mine !== kept) registryDescription(r.name, mine, sid);
+          const title = sessionNames.describeSession({ ...seen, kept: mine || kept, aiTitle: t.title });
           if (title) r.title = title;
           if (t.permissionMode) r.permissionMode = t.permissionMode;
         } catch { /* transcript unreadable: not fatal for a list */ }
@@ -7753,7 +7762,9 @@ async function refreshRuntimeGen(why) {
   const fromPath = bin ? runtimeLib.claudeVersionFromPath(bin.realPath, (p) => fs.readFileSync(p, 'utf8')) : null;
   runtimeNow = {
     gen, since, inputs: kept,
-    claude: fromPath || (sameAsSaved && saved.claude) || shortClaudeVersion(cachedClaudeVersion) || null,
+    // A saved version is taken again only when it is version-shaped: an older
+    // daemon saved a wrapper's banner line as one (runtimeLib.cliVersion).
+    claude: fromPath || (sameAsSaved && runtimeLib.cliVersion(saved.claude)) || shortClaudeVersion(cachedClaudeVersion) || null,
   };
   saveRuntimeFile();
   log(`runtime: generation ${prev ? `${prev.gen} -> ${gen}` : gen} (${why}; claude ${runtimeNow.claude || 'version pending'}, appd ${VERSION})`);
@@ -7763,10 +7774,14 @@ async function refreshRuntimeGen(why) {
   return true;
 }
 
-/** `2.1.316 (Claude Code)`, as the CLI prints it, to the bare version; null for nothing. */
+/**
+ * `2.1.316 (Claude Code)`, as the CLI prints it, to the bare version; null for
+ * nothing, and for anything that is not version-shaped (runtimeLib.cliVersion):
+ * an unknown version keeps the addresses pending, a junk one would not.
+ */
 function shortClaudeVersion(text) {
   const v = String(text || '').trim().split('\n')[0].replace(/\s*\(Claude Code\)\s*$/, '').trim();
-  return v && v !== 'unknown' ? v : null;
+  return runtimeLib.cliVersion(v);
 }
 
 /**
@@ -7794,7 +7809,7 @@ function learnVersionAtStart() {
   versionAtStart = run('claude', ['--version'], { timeout: VERSION_PROBE_TIMEOUT_MS, env }).then((r) => {
     const line = String((r && r.stdout) || '').trim().split('\n')[0];
     const v = shortClaudeVersion(line);
-    if (!v || !/^\d+\.\d+\.\d+/.test(v)) {
+    if (!v) {
       log('runtime: claude --version gave no version at start; launches go without --name until a status call learns it');
       return false;
     }
@@ -7818,7 +7833,7 @@ async function versionForRestore() {
  * `claude --version` the status route asks (claudeVersion) where no install sat
  * beside the binary to read it from. Read here, on the way out, rather than
  * written from claudeVersion: that function is lifted into a sandbox by the
- * status-probe tests, and a new free name in it fails them.
+ * status-probe tests, which give it only the names it uses.
  */
 function currentRuntime() {
   if (runtimeNow && !runtimeNow.claude) {
@@ -14691,7 +14706,9 @@ async function claudeVersion() {
   if (cachedClaudeVersion && Date.now() - claudeVersionAt < CLAUDE_VERSION_TTL_MS) return cachedClaudeVersion;
   if (!claudeVersionAsk) {
     claudeVersionAsk = run('claude', ['--version']).then(({ stdout }) => {
-      cachedClaudeVersion = stdout.trim().split('\n')[0] || 'unknown';
+      // Only a version-shaped first line is the version; a wrapper's banner is 'unknown'.
+      const line = stdout.trim().split('\n')[0];
+      cachedClaudeVersion = shortClaudeVersion(line) ? line : 'unknown';
       claudeVersionAt = Date.now();
       return cachedClaudeVersion;
     }).finally(() => { claudeVersionAsk = null; });

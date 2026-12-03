@@ -102,10 +102,25 @@ function genOf({ claude, settings, mcp, appd }) {
 }
 
 /**
+ * `text` when it is version-shaped (`2.1.316`: digits.digits.digits, then at
+ * most an optional `-`, `+` or `.` suffix), else null. ⚠ ONLY THIS IS EVER A
+ * VERSION (D13 fix d): a wrapper's banner on the first line of `claude
+ * --version` (an nvm notice) read as "known, too old for --name", and the
+ * address reconcile deleted the addresses it should have kept pending. Every
+ * version the daemon reads, caches or saves goes through here.
+ */
+const CLI_VERSION_SHAPE = /^\d{1,9}\.\d{1,9}\.\d{1,9}(?:[-+.][0-9A-Za-z][0-9A-Za-z.+-]{0,40})?$/;
+function cliVersion(text) {
+  const v = typeof text === 'string' ? text.trim() : '';
+  return CLI_VERSION_SHAPE.test(v) ? v : null;
+}
+
+/**
  * Claude Code's version from where its binary lives, without running it: the
  * `package.json` of the npm install the binary sits in, or the native installer's `versions/<v>`
  * (the binary itself, or a directory holding it). Null when neither is there (a
  * stand-in on a test PATH), and the caller may ask `claude --version` instead.
+ * Null too for one that is not version-shaped (cliVersion).
  */
 function claudeVersionFromPath(realPath, readFile) {
   const p = String(realPath || '');
@@ -114,7 +129,7 @@ function claudeVersionFromPath(realPath, readFile) {
   for (let i = 0; i < 3; i++) {
     try {
       const pkg = JSON.parse(readFile(path.join(dir, 'package.json')));
-      if (pkg && pkg.name === '@anthropic-ai/claude-code' && pkg.version) return String(pkg.version);
+      if (pkg && pkg.name === '@anthropic-ai/claude-code' && pkg.version) return cliVersion(String(pkg.version));
     } catch { /* not here */ }
     dir = path.dirname(dir);
   }
@@ -122,7 +137,7 @@ function claudeVersionFromPath(realPath, readFile) {
   // links to it); `versions/<v>/claude` is read the same. The same two shapes
   // `server/bin/cc` reads, so the two never disagree about a native install.
   const m = /\/versions\/(\d+\.\d+\.\d+[^/]*)(?:\/|$)/.exec(p);
-  return m ? m[1] : null;
+  return m ? cliVersion(m[1]) : null;
 }
 
 /**
@@ -161,8 +176,8 @@ function runtimeFor({ recorded = null, current = null, restarting = false } = {}
     stale: !!cur && gen !== cur,
     gen,
     current: cur,
-    claude: recorded && recorded.claude ? String(recorded.claude) : null,
-    currentClaude: current && current.claude ? String(current.claude) : null,
+    claude: recorded && recorded.claude ? cliVersion(String(recorded.claude)) : null,
+    currentClaude: current && current.claude ? cliVersion(String(current.claude)) : null,
     restarting: !!restarting,
   };
 }
@@ -422,7 +437,8 @@ function argvItems(list) {
 }
 
 /**
- * The words of `items` without the options `drop(opt)` names. A cluster loses
+ * The words of `items` without the options `drop(opt, value)` names (`value`:
+ * what the option was given, optValue). A cluster loses
  * only the dropped letters (the others are written one per word). If dropping
  * would hand an operand to a hungry option before it, every operand moves
  * behind a `--` at the end, in order: commander then reads each word as it did.
@@ -434,7 +450,7 @@ function argvWithout(items, drop) {
   let droppedSince = false;
   for (const it of items) {
     if (it.cluster) {
-      const parts = it.parts.filter((p) => !drop(p.opt));
+      const parts = it.parts.filter((p) => !drop(p.opt, optValue(p)));
       if (parts.length === it.parts.length) {
         kept.push(it);
       } else if (parts.length) {
@@ -443,7 +459,7 @@ function argvWithout(items, drop) {
         const last = parts[parts.length - 1];
         kept.push({ opt: last.opt, words, hungry: it.hungry && last === it.parts[it.parts.length - 1] });
       } else { droppedSince = true; continue; }
-    } else if (!it.rest && !it.operand && drop(it.opt)) {
+    } else if (!it.rest && !it.operand && drop(it.opt, optValue(it))) {
       droppedSince = true;
       continue;
     } else {
@@ -461,6 +477,17 @@ function argvWithout(items, drop) {
     ...kept.filter((it) => it.operand).flatMap((it) => it.words),
     ...(rest ? rest.words.slice(1) : []),
   ];
+}
+
+/**
+ * The value an option item (or a cluster's part) was given, undefined for none:
+ * `--name X`, `--name=X`, `-n X`, `-nX`, `-cn X`, `-cnX`.
+ */
+function optValue(it) {
+  if (it.cluster || it.rest || it.operand) return undefined;
+  if (it.text) return it.next ? it.next[0] : it.text.slice(2);
+  const [w0, w1] = it.words;
+  return w0.startsWith('--') && w0.includes('=') ? w0.slice(w0.indexOf('=') + 1) : w1;
 }
 
 /**
@@ -488,7 +515,9 @@ function withoutName(list) {
  * for a name that starts with a dash). Last-wins would leave the old one on the
  * command line. Without a usable name (a CLI too old for `--name` or of unknown
  * version, a name with a control character or absurdly long) the name flags
- * replay as they were. relaunchCommand quotes every word.
+ * replay as they were, except that an old name flag whose value fails the
+ * launch-name rule (session-names launchName) ALWAYS goes, whatever the daemon
+ * gives instead (D13 fix d). relaunchCommand quotes every word.
  *
  * A name the quoting rule holds out (session-names quoteHeldOut: it holds `'`,
  * `\` or `!`), or `dropNames` (the daemon held it out already): every name
@@ -500,7 +529,8 @@ function replayArgs(args, resumeId, { name = null, dropNames = false } = {}) {
   const want = launchName(name);
   const strip = !!want || dropNames === true || quoteHeldOut(name);
   const all = Array.isArray(args) ? args.map(String) : [];
-  const out = argvWithout(argvItems(all), (opt) => RESUME_OPTS.has(opt) || (strip && opt === '--name'));
+  const out = argvWithout(argvItems(all), (opt, value) => RESUME_OPTS.has(opt)
+    || (opt === '--name' && (strip || !launchName(value))));
   const head = [...(resumeId ? ['--resume', String(resumeId)] : []), ...nameArgv(want)];
   return [...head, ...out];
 }
@@ -658,7 +688,7 @@ const NAME_MIN_CLI = '2.1.258';
 function takesName(version) { return cliAtLeast(version, NAME_MIN_CLI); }
 
 module.exports = {
-  stableStringify, settingsDigest, mcpDigest, claudeFingerprint, genOf, claudeVersionFromPath,
+  stableStringify, settingsDigest, mcpDigest, claudeFingerprint, genOf, cliVersion, claudeVersionFromPath,
   assignGen, runtimeFor,
   HOLD_WORDS, safePointHold, holdWord, pressureAvg10, pressureLull,
   looksLikeClaude, isShell, pickClaudePid, claudeArgs, replayArgs, shellQuote, relaunchCommand,
