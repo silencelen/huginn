@@ -75,6 +75,12 @@ Every client that captures holds to these:
   update's install, or a capture that cannot go on (a look or an upload that throws). That stop withholds
   like every other. After a crash, the app's next start stops every live share bound to its own id that
   it is not capturing; it never resumes one.
+- **Locking the computer ends the share**, as the person's Stop. Android stops the projection itself
+  (the keyguard). The desktop asks before every look whether the session is locked (Windows:
+  `WTSQuerySessionInformationW`, `WTSSessionInfoEx`'s `SessionFlags`; X11: logind's `LockedHint` and
+  the screen saver's `GetActive`, every 2 s at most) and stops every share it captures at the first
+  sighting. Unlocking resumes nothing. A UAC prompt is not a lock (its frames are black), and a lock
+  state that cannot be told never ends a share.
 - **Who stops what.** The person's explicit Stop (a bar, a banner, a tray row, the notification, Android's
   own "Stop sharing") is asked again on a backoff until it lands, for any share. The stops a client
   originates (Quit, a capture that cannot go on, the start-up check) go only to shares bound to it:
@@ -100,6 +106,10 @@ Known and accepted; none of them lets a frame reach a session without the person
 - **An older huginn core with a tray but no screen shares** posts no request notification while the
   desktop window is hidden. The desktop installs its own core, so this lasts only until that core is
   replaced, and it fails safe: nothing is captured without the card's Accept.
+- **Linux: the lock is seen up to about 2 s late** (the watch asks every 2 s at most), and a share goes on
+  while the lock reads unknown: no logind to ask, no graphical session of this user in `loginctl
+  list-sessions` (a headless box, a text console), or a locker that tells neither logind nor the screen
+  saver. Unknown never ends a share, on a guess.
 - **A stop answered 404 counts as landed** (nothing is left to stop). A person's Stop that keeps getting
   another 4xx is asked again every 15 s.
 - **huginn core's request notification** can stay up to two minutes after huginn core crashes, and a
@@ -140,7 +150,10 @@ Known and accepted; none of them lets a frame reach a session without the person
   at the top centre of the pinned screen, and the app's own tray rows) and `ShareStrip` (above every
   screen). Frames go up through huginn core's proxy, which passes the raw body and every `X-Huginn-*`
   header; the desktop holds no token. `ShareNotices.kt`: the app's own request notification, used only
-  where huginn core's tray is not running.
+  where huginn core's tray is not running. `SessionLock.kt` (the lock watch every capture asks: off
+  the UI thread, a cannot-tell logged once), `WindowsLock.kt` (WTSINFOEXW read by offset through JNA,
+  the offsets proven in WindowsLockTest) and `LinuxLock.kt` (loginctl and the screen saver, each call
+  bounded, a program that is not there asked once).
 - `mobile/app/.../share/`: `PhoneShares` (the cards, the banners and the capture of the share accepted on
   this phone: notifications first, then Android's own capture dialog, and only then the Accept to appd),
   `ScreenProjection` (MediaProjection through a VirtualDisplay; Android draws a FLAG_SECURE window, the app

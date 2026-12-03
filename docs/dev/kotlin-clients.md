@@ -294,9 +294,14 @@ Each of these fails silently: nothing warns, and the screen is wrong.
 - **The desktop version lives in `mobile/app-desktop/version.txt` and nowhere else.** Gradle
   generates `BuildInfo.VERSION` from it, so `:app-desktop:run` (which has no jar manifest) knows
   its version too.
-- **The jlink runtime is minimal.** `java.instrument`, `java.management` and `jdk.unsupported` are
-  added explicitly (OkHttp's engine, the coroutines debug agent, Okio). Check with
-  `./gradlew :app-desktop:suggestRuntimeModules` after adding a dependency.
+- **The JNA jar carries every platform's native part**, and JNA unpacks the one for the host to the
+  temp folder at the first lock probe (Windows: `WindowsLock.kt`). A policy that blocks loading that
+  DLL from the temp folder makes the lock read unknown; the share then goes on, as before the lock
+  watch existed.
+- **The jlink runtime is minimal.** `java.instrument`, `java.management`, `jdk.unsupported` and
+  `java.logging` are added explicitly (OkHttp's engine, the coroutines debug agent, Okio, and JNA,
+  whose `Native` opens a `java.util.logging` logger before anything else and cannot load without
+  it). Check with `./gradlew :app-desktop:suggestRuntimeModules` after adding a dependency.
 - **`kotlin.serialization` must be applied wherever `@Serializable` is used.** Without the plugin,
   `@Serializable` compiles but `.serializer()` does not exist, and the error says only "unresolved
   reference: serializer".

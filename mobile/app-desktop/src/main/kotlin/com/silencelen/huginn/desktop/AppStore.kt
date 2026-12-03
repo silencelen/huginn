@@ -1692,6 +1692,9 @@ class AppStore(
         clientId = { settings.clientIdNow() },
         clientName = { deviceName() },
         watchLive = { _watchConnected.value },
+        // Locking this computer ends every share it captures, as on Android.
+        // Asked only while a capture runs; nothing is loaded or run before that.
+        lock = com.silencelen.huginn.desktop.share.SessionLocks.forThisComputer(),
     )
 
     /** Bumped every time the digest changes, so views can re-read without polling. */

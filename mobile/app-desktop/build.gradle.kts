@@ -65,6 +65,14 @@ dependencies {
     // from the same catalog entry :core uses, so the two cannot drift.
     implementation(libs.ktor.client.okhttp)
 
+    // Locking the computer ends a screen share (share/WindowsLock.kt): Windows is
+    // asked through WTSQuerySessionInformationW, and the app has no other way to
+    // call it from JDK 17. Only Windows ever loads it; Linux asks loginctl and the
+    // session bus instead. JNA needs java.logging in the runtime image (modules()
+    // below), and it is staged for Windows by its own line in windowsRuntimeClasspath.
+    implementation(libs.jna)
+    implementation(libs.jna.platform)
+
     // The updater's pure parts (semver, manifest parse, sha256, feed pinning) are
     // unit-tested. kotlin.test, matching :core and :ui — and NOTE its argument
     // order is (expected, actual, message), the reverse of JUnit's. See the
@@ -100,6 +108,13 @@ tasks.withType<JavaExec>().configureEach {
     systemProperty("java.awt.headless", "false")
     System.getenv("DISPLAY")?.let { environment("DISPLAY", it) }
     System.getenv("XAUTHORITY")?.let { environment("XAUTHORITY", it) }
+}
+
+// JNA unpacks its native at first use, on Linux into ~/.cache/JNA. The lock-check
+// tests load it (they lay WTSINFOEXW out in real native memory), so the suite keeps
+// that copy inside the build tree, not in the home of whoever runs it.
+tasks.withType<Test>().configureEach {
+    systemProperty("jna.tmpdir", layout.buildDirectory.dir("tmp/jna").get().asFile.absolutePath)
 }
 
 // ---------------------------------------------------------------- version stamp
@@ -162,6 +177,10 @@ dependencies {
     // Same jar the Linux classpath gets, for the same reason: the shell builds
     // the HTTP engine itself now.
     windowsRuntimeClasspath(libs.ktor.client.okhttp)
+    // The lock check's only real user is Windows: without these two lines the
+    // Windows image has no JNA, and every lock reads "cannot tell".
+    windowsRuntimeClasspath(libs.jna)
+    windowsRuntimeClasspath(libs.jna.platform)
     windowsRuntimeClasspath(compose.desktop.windows_x64)
     windowsRuntimeClasspath(compose.material3)
     windowsRuntimeClasspath(compose.materialIconsExtended)
@@ -202,6 +221,11 @@ val windowsAppLibs by tasks.registering(Sync::class) {
         }
         require(jars.none { it.name.contains("skiko-awt-runtime-linux") }) {
             "windowsAppLibs: a LINUX skiko jar was staged into the Windows layout"
+        }
+        // The same shape of failure for the lock check: an image without JNA
+        // installs and runs, and locking the computer then ends no share.
+        require(jars.any { Regex("""jna-\d.*\.jar""").matches(it.name) } && jars.any { it.name.startsWith("jna-platform-") }) {
+            "windowsAppLibs: no JNA jars staged — the Windows lock check could never load"
         }
         logger.lifecycle("windowsAppLibs: ${jars.size} jars staged into $dir")
     }
@@ -277,8 +301,11 @@ compose.desktop {
             // OkHttp engine and the coroutines debug agent both want
             // java.instrument/java.management, and jdk.unsupported is what
             // OkHttp's Okio reaches sun.misc.Unsafe through. From
-            // `gradlew :app-desktop:suggestRuntimeModules`.
-            modules("java.instrument", "java.management", "jdk.unsupported")
+            // `gradlew :app-desktop:suggestRuntimeModules`. java.logging is JNA's
+            // (the Windows lock check): its Native class opens a java.util.logging
+            // Logger first thing, so without it JNA cannot load at all. The Windows
+            // image reads this same list (scripts/release-desktop.sh).
+            modules("java.instrument", "java.management", "jdk.unsupported", "java.logging")
         }
     }
 }

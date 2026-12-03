@@ -32,6 +32,9 @@ glance = "1.1.1"
 # QR pairing: Google's code scanner runs in Play services' own UI, so the app
 # asks for NO camera permission (NoCameraPermissionTest holds it to that).
 play-services-code-scanner = "16.1.0"
+# The desktop's Windows lock check (WTSQuerySessionInformationW through jna-platform's
+# Wtsapi32). JNA 5 unpacks its own native (jnidispatch) from the jna jar at first use.
+jna = "5.14.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version = "1.19.1" }
@@ -75,6 +78,8 @@ androidx-biometric = { group = "androidx.biometric", name = "biometric", version
 androidx-exifinterface = { group = "androidx.exifinterface", name = "exifinterface", version = "1.4.2" }
 androidx-fragment = { group = "androidx.fragment", name = "fragment", version.ref = "fragment" }
 play-services-code-scanner = { group = "com.google.android.gms", name = "play-services-code-scanner", version.ref = "play-services-code-scanner" }
+jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
+jna-platform = { group = "net.java.dev.jna", name = "jna-platform", version.ref = "jna" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

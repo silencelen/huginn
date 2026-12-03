@@ -16,6 +16,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,6 +72,19 @@ data class Captured(val id: String, val session: String, val pin: ScreenPin?, va
  * ⚠⚠ ONCE [endAll] HAS BEGUN (Quit, an update, the shutdown hook), NOTHING ARMS
  * AGAIN in this process. A press then does nothing; an Accept or a "Share
  * screen" answering after it is stopped if it is bound here, and never read.
+ *
+ * ⚠⚠ LOCKING THIS COMPUTER ENDS EVERY SHARE IT CAPTURES, as on Android, and as
+ * the person's Stop ([stop]: asked again until it lands, and appd withholds
+ * every frame the session was not handed). The gate asks [lock] before every
+ * look, a paused capture's too, so it is asked only while a capture runs here.
+ * The first sighting stops EVERY share armed here at once, and no look starts
+ * after it; armed shares only, so only shares bound here, never another
+ * device's. Each capture's first question is fresh: an answer taken before the
+ * capture was armed is not about it. Unlocking resumes nothing (a stopped share
+ * is withdrawn), and a request that came meanwhile waits on its card. A UAC
+ * prompt is not a lock (its frames are black). A lock that cannot tell, or a
+ * check that throws, never ends a share and never reaches the capture loop; it
+ * is logged once.
  */
 class DesktopShares(
     private val scope: CoroutineScope,
@@ -87,6 +102,8 @@ class DesktopShares(
     /** Which of the screens listed now the app is on: the default to share. */
     private val defaultScreen: (List<ScreenDevice>) -> Int? = { CaptureSupport.windowScreen(it) },
     private val log: (String) -> Unit = { println(it) },
+    /** Whether this computer is locked ([SessionLocks.forThisComputer] in the app); [SessionLock.NONE] never knows. */
+    private val lock: SessionLock = SessionLock.NONE,
 ) {
     private val refusalOf: () -> String? = refusal
 
@@ -97,6 +114,9 @@ class DesktopShares(
         @Volatile var confirmed: Boolean = false
         @Volatile var missing: Boolean = false
         @Volatile var job: Job? = null
+
+        /** The lock has answered this capture once: its later questions may share an answer. */
+        @Volatile var lockRead: Boolean = false
     }
 
     /**
@@ -141,6 +161,9 @@ class DesktopShares(
 
     /** When the one budget of Quit and the hook TOGETHER runs out ([System.nanoTime]); set by the first [endAll]. */
     private val quitBy = AtomicReference<Long?>(null)
+
+    /** A lock check has thrown (it is logged once, then only counted as "cannot tell"). */
+    private val lockFaulted = AtomicBoolean(false)
 
     private val _supported = MutableStateFlow(false)
     /** The daemon has screen shares (its digest carries `shares`): offer "Share screen". */
@@ -477,6 +500,9 @@ class DesktopShares(
         publish()
         val inner = grabber(pin)
         val look = ScreenGrabber {
+            // Stopped between its gate and its look (another capture saw the lock, a
+            // press): nothing is read. Not a failure, so the capture ends, no stop.
+            currentCoroutineContext().ensureActive()
             val l = inner.look()
             val miss = (inner as? PinWatch)?.pinMissing ?: false
             if (a.missing != miss) { a.missing = miss; publish() }
@@ -509,8 +535,55 @@ class DesktopShares(
             if (now == ShareGate.OPEN) a.confirmed = true
         }
         // A press (or Quit) while the server was asked wins.
+        if (ending || armed[id] !== a || id in withdrawn || a.gate == ShareGate.CLOSED) return ShareGate.CLOSED
+        // Asked last, right before the look, and while paused too: an unlock must
+        // never resume a share that was locked out during a pause.
+        if (locked(a)) {
+            lockedOut()
+            return ShareGate.CLOSED
+        }
+        // A press (or Quit) while the lock was asked wins too.
         if (ending || armed[id] !== a || id in withdrawn) return ShareGate.CLOSED
         return a.gate
+    }
+
+    /**
+     * Whether [lock] says this computer is locked, for capture [a]: its first
+     * question fresh. Cannot tell, or a check that throws, is not locked: never
+     * a guess, never thrown into the capture loop, and a throw is logged once.
+     */
+    private suspend fun locked(a: Armed): Boolean {
+        val s = try {
+            lock.state(fresh = !a.lockRead)
+        } catch (e: CancellationException) {
+            // The capture's own cancellation is rethrown; one the check threw is a check that failed.
+            currentCoroutineContext().ensureActive()
+            lockFault(e)
+        } catch (e: Throwable) {
+            lockFault(e)
+        }
+        a.lockRead = true
+        return s == LockState.LOCKED
+    }
+
+    private fun lockFault(e: Throwable): LockState {
+        if (lockFaulted.compareAndSet(false, true)) {
+            log("[huginn] screen share: the lock check failed (${e::class.simpleName}: ${e.message}); locking will not end a share")
+        }
+        return LockState.UNKNOWN
+    }
+
+    /**
+     * This computer locked: every share armed HERE ends as the person's Stop
+     * ([stop]: the capture is cancelled first, then the latch asks, again until
+     * it lands). Armed here means bound here: another device's share is never
+     * touched. A share armed after this sweep asks its own fresh question first.
+     */
+    private fun lockedOut() {
+        val here = armed.keys.toList()
+        if (here.isEmpty()) return
+        log("[huginn] this computer locked: stopping the share(s) it captures (${here.joinToString()})")
+        here.forEach(::stop)
     }
 
     /** The server's word on one share, for when the digest cannot give it. */
