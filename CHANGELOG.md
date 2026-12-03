@@ -27,8 +27,13 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions
 - Needs huginn-appd 3.26.0 or newer; with an older daemon nothing changes.
 
 ### Changed
-- No terminal-client changes. The version moves with the desktop client 2.18.0, which carries this
-  core.
+- `cc` starts a new session as `claude --name <session>` when the installed Claude Code takes it,
+  so the session's name is also the name other Claude Code sessions message it by; the status line
+  shows `→ <name>` while that name differs from the session's (after a `/rename`, until the next
+  restart), also beside a status line chained after Huginn's. `cc` also reads a Claude Code kept in
+  a folder per version (the native installer), or with a suffixed version.
+- No changes to the terminal client itself. The version moves with the desktop client 2.18.0,
+  which carries this core.
 
 ### Fixed
 - huginn core keeps idle connections to appd for 4 s, under appd's 5 s keep-alive, so the first

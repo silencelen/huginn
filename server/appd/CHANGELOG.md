@@ -19,6 +19,11 @@ version number collided. Entries below are reconstructed from the shipping commi
   `POST /v1/sessions/<name>/side/dismiss {id}` closes it with one Esc, checked inside tmux against
   the pane's last row right before the key goes; otherwise 409 (`gone`, `changed`, `pending`,
   `moved`, or `scrolled` while the pane is in tmux copy mode) and no key is sent.
+- The person's own messages over a whole session transcript:
+  `GET /v1/sessions/<name>/transcript/index` gives each one's place in the paging space, its time
+  and a short clean preview. It is cached and read on as the session grows, so the apps can mark
+  the whole conversation before its earlier pages load. In transcript pages, the person's own
+  messages now carry `at`, the same place.
 
 ### Changed
 - The restart sweep tries a stale session again soon after what held it back clears (early tries
@@ -27,6 +32,25 @@ version number collided. Entries below are reconstructed from the shipping commi
   sessions are still cycled one at a time, and a session that keeps failing still backs off. A
   stale session's runtime carries `auto` (and `autoWhy`: `off`, `attached`, `gaveup` or
   `unpickable`) saying whether the update will happen on its own.
+- `?offset=` with `?until=` ends a page at the last whole record when `until` falls inside one, and
+  `nextOffset` says where. The person's index also marks a message that stands beside a tool's
+  answer in one record.
+- A session's huginn name is now its Claude Code name, so a message sent to the name you see
+  reaches it. Every session huginn starts, restores, restarts or revives launches with
+  `--name <session name>` (project members keep `<project>/<role>`) when Claude Code takes it
+  (2.1.258 or later). Renaming a session also queues `/rename <new name>` into it, like a typed
+  message. A name set with `/rename` in the session becomes its description and lasts until the
+  next restart, when the huginn name comes back; meanwhile the session row carries `peerName`, the
+  name messages reach. Renaming keeps sending `/rename <name>` (between turns, with an empty box)
+  until the session answers to it. A `/rename` or `/context` typed in a session no longer makes it
+  read as working (it held automated sends and restarts before). A restart keeps every option's
+  value as Claude Code reads it. Every session name is passed quoted: names with spaces, other
+  alphabets, `+`, `@` or a leading dash keep their address; a recreated or revived project member
+  comes back as `<project>/<role>`; an adopted member Claude Code never named launches under its
+  session name. A name holding `'`, `\` or `!` launches without `--name` (no login shell can
+  misread it), and still becomes the address through the queued `/rename`. Renaming a session in
+  the apps keeps the description set with `/rename`. appd learns the Claude Code version when it
+  starts, so the first launches after a restart carry the name too.
 
 ### Fixed
 - While a side-question overlay is open, sends, restarts and quits now wait for it (it reads as a
@@ -38,8 +62,12 @@ version number collided. Entries below are reconstructed from the shipping commi
   with the same words is no longer swallowed. A transcript read resumed from an offset names such
   messages in `pulledQueued`.
 
-The side-question card and the client half of the queue fix are in Huginn Desktop 2.18.0 and the
-Android app 3.25.0.
+### Security
+- A project member adopted from an existing session was relaunched with its Claude Code name
+  unquoted in the launch command; every name is now quoted on every launch path.
+
+The side-question card, the client half of the queue fix, and the history that loads by itself
+with its scroll-bar marks are in Huginn Desktop 2.18.0 and the Android app 3.25.0.
 
 ## 3.26.0 — 2026-12-02
 

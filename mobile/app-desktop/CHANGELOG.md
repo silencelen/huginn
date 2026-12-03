@@ -40,6 +40,14 @@ Desktop 2.17.0 was never released: its changes ship here.
   tab while it is open: the question, the answer as far as the terminal shows it ("The rest is on
   the Screen tab" when cut), and Dismiss, which closes it on the session. The card goes when the
   side question closes. Needs huginn-appd 3.27.0.
+- Earlier messages load by themselves as you scroll up, and what you were reading stays where it
+  was; a thin line shows at the top while they load; if a page fails, a quiet Retry line replaces
+  the old "Load earlier messages". A picked agent's stream loads the same way, however long the
+  agent ran, and keeps the rows you scrolled to while it works.
+- Your messages are marked along the conversation's scroll bar at their place in the whole
+  conversation, loaded or not; hover a mark for its first words, click to jump to it. After a jump,
+  scrolling down loads later messages by itself as scrolling up does earlier ones, and "Jump to
+  latest" goes back to the newest. A jump that cannot show its message says so in a quiet line.
 
 ### Changed
 - On a narrow window the message box stays one line tall with the attach clip inside it (centred
