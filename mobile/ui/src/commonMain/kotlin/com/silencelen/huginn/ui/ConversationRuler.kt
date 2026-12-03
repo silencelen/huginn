@@ -17,7 +17,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -89,13 +91,27 @@ fun ConversationRuler(
     val band = span?.let { RulerMarks.band(anchors, it.first, it.second, total) }
     val current = span?.let { RulerMarks.current(marks, RulerMarks.byteAt(anchors, it.first)) } ?: -1
     val jumpNow by rememberUpdatedState(onJump)
-    var tip by remember(marks) { mutableIntStateOf(-1) }
+    // The gesture below runs once for the strip's life. A working session's tail
+    // moves [end] on every poll (new fractions) and an index brings new marks;
+    // restarting the gesture on those cancelled a drag half-way, so its lift did
+    // nothing and its label stayed up. It reads them as they are now instead.
+    val marksNow by rememberUpdatedState(marks)
+    val fractionsNow by rememberUpdatedState(fractions)
+    // The tick a mouse is near; a new index forgets it.
+    val hover = remember(marks) { mutableIntStateOf(-1) }
+    val hoverNow by rememberUpdatedState(hover)
+    // Where a finger is on the strip (0 the top, 1 the bottom), kept a moment after
+    // it lifts; -1 none. Its label is the tick nearest it on the ruler as it is
+    // now, so one that grows under a still finger moves the label with it.
+    var finger by remember { mutableFloatStateOf(-1f) }
+    var down by remember { mutableStateOf(false) }
     var lifted by remember { mutableIntStateOf(0) }
     LaunchedEffect(lifted) {
         if (lifted == 0) return@LaunchedEffect
         delay(TIP_HOLD_MS)
-        tip = -1
+        if (!down) finger = -1f
     }
+    val tip = if (finger >= 0f) RulerMarks.nearest(fractions, finger) else hover.intValue
 
     val scheme = MaterialTheme.colorScheme
     val tickColor = scheme.primary.copy(alpha = 0.62f)
@@ -110,43 +126,67 @@ fun ConversationRuler(
             .background(scheme.surfaceContainerLowest)
             .semantics { contentDescription = "$RULER_LABEL: $count" }
             .testTag(RULER_TAG)
-            .pointerInput(fractions) {
+            .pointerInput(Unit) {
                 val slop = HOVER_SLOP.toPx()
-                awaitPointerEventScope {
-                    var pressed = false
-                    var scrub = false
-                    while (true) {
-                        val e = awaitPointerEvent()
-                        val c = e.changes.firstOrNull() ?: continue
-                        val h = size.height.toFloat()
-                        if (h <= 0f || fractions.isEmpty()) continue
-                        val f = (c.position.y / h).coerceIn(0f, 1f)
-                        val n = RulerMarks.nearest(fractions, f)
-                        val near = n >= 0 && abs(fractions[n] - f) * h <= slop
-                        when (e.type) {
-                            PointerEventType.Press -> {
-                                pressed = true
-                                scrub = c.type != PointerType.Mouse
-                                if (scrub) tip = n
-                                c.consume()
-                            }
-                            PointerEventType.Move, PointerEventType.Enter -> when {
-                                pressed && scrub -> {
-                                    tip = n
+                var pressed = false
+                var scrub = false
+                try {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val e = awaitPointerEvent()
+                            val c = e.changes.firstOrNull() ?: continue
+                            val h = size.height.toFloat()
+                            if (h <= 0f) continue
+                            val ticks = fractionsNow
+                            val f = (c.position.y / h).coerceIn(0f, 1f)
+                            val n = RulerMarks.nearest(ticks, f)
+                            val near = n >= 0 && abs(ticks[n] - f) * h <= slop
+                            when (e.type) {
+                                PointerEventType.Press -> {
+                                    pressed = true
+                                    scrub = c.type != PointerType.Mouse
+                                    if (scrub) {
+                                        down = true
+                                        finger = f
+                                    }
                                     c.consume()
                                 }
-                                !pressed && c.type == PointerType.Mouse -> tip = if (near) n else -1
+                                PointerEventType.Move, PointerEventType.Enter -> when {
+                                    pressed && scrub -> {
+                                        finger = f
+                                        c.consume()
+                                    }
+                                    !pressed && c.type == PointerType.Mouse -> hoverNow.intValue = if (near) n else -1
+                                }
+                                PointerEventType.Release -> if (pressed) {
+                                    pressed = false
+                                    // A platform cancel arrives as a release already consumed: no lift, no jump.
+                                    val pick = if (c.isConsumed) -1 else if (scrub || near) n else -1
+                                    c.consume()
+                                    val now = marksNow
+                                    if (pick in now.indices) jumpNow(now[pick])
+                                    if (scrub) {
+                                        down = false
+                                        if (pick >= 0) {
+                                            finger = f
+                                            lifted++
+                                        } else {
+                                            finger = -1f
+                                        }
+                                    }
+                                }
+                                PointerEventType.Exit -> if (!pressed) hoverNow.intValue = -1
                             }
-                            PointerEventType.Release -> if (pressed) {
-                                pressed = false
-                                val pick = if (scrub) tip else if (near) n else -1
-                                c.consume()
-                                if (pick in marks.indices) jumpNow(marks[pick])
-                                if (scrub) lifted++
-                            }
-                            PointerEventType.Exit -> if (!pressed) tip = -1
                         }
                     }
+                } finally {
+                    // Cancelled under a finger (the strip left, its density changed):
+                    // nothing is left up with no finger on the strip.
+                    if (pressed && scrub) {
+                        down = false
+                        finger = -1f
+                    }
+                    hoverNow.intValue = -1
                 }
             },
     ) {
