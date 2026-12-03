@@ -62,7 +62,6 @@ class HistoryFirstTest {
         scope = backgroundScope,
         client = gatedClient({ BASE }, { TOKEN }, { "" }, MutableStateFlow(true), wire, PinBook()),
         errText = ::errorTextFor,
-        toast = {},
     )
 
     @Test
@@ -81,9 +80,11 @@ class HistoryFirstTest {
 
         history.complete(Unit)
         runCurrent()
+        assertEquals(listOf("/v1/sessions/s1/transcript?limit=400"), wire.wire.take(1))
+        // The strip and the ruler's index are both optional: after the history, together.
         assertEquals(
-            listOf("/v1/sessions/s1/transcript?limit=400", "/v1/sessions/s1/agents?all=1"),
-            wire.wire,
+            setOf("/v1/sessions/s1/agents?all=1", "/v1/sessions/s1/transcript/index"),
+            wire.wire.drop(1).toSet(),
         )
     }
 

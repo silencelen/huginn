@@ -28,6 +28,11 @@ import com.silencelen.huginn.ui.QuestionDraftBook
 import com.silencelen.huginn.ui.SessionFace
 import com.silencelen.huginn.ui.StreamPicker
 import com.silencelen.huginn.ui.isTranscriptRestart
+import com.silencelen.huginn.ui.EarlierLoad
+import com.silencelen.huginn.ui.EarlierPager
+import com.silencelen.huginn.ui.PersonIndexFeed
+import com.silencelen.huginn.ui.Reveal
+import com.silencelen.huginn.data.PersonIndex
 import com.silencelen.huginn.ui.mergeTranscriptPage
 import com.silencelen.huginn.ui.prependTranscriptPage
 import kotlinx.coroutines.CoroutineScope
@@ -357,41 +362,70 @@ class SessionController(
      */
     private var historyStart: Long? = null
 
-    private val _loadingHistory = MutableStateFlow(false)
-    val loadingHistory: StateFlow<Boolean> = _loadingHistory.asStateFlow()
-
-    private val _loadingAgentHistory = MutableStateFlow(false)
-    val loadingAgentHistory: StateFlow<Boolean> = _loadingAgentHistory.asStateFlow()
-
-    /** True while there is still conversation above what is on screen. */
-    val hasEarlier: StateFlow<Boolean> = _page
-        .map { (it?.windowStart ?: 0L) > 0L }
-        .stateIn(scope, SharingStarted.Eagerly, false)
+    /**
+     * The person's own messages over the whole session transcript, for the scroll
+     * ruler (D3b): asked once the history has answered, again when the tail brings
+     * a new message of the person's, forgotten on a restart; null from a daemon
+     * older than the index.
+     */
+    private val indexFeed = PersonIndexFeed(scope) { client.sessionTranscriptIndex(name) }
+    val personIndex: StateFlow<PersonIndex?> = indexFeed.index
 
     /**
-     * Reads the page before the oldest one on screen and prepends it.
+     * The walk back from the oldest page on screen: one page at a time, a failure
+     * stops it until Retry (the list's retry row), and a restart drops the page in
+     * flight. See [EarlierPager].
      *
      * The tail is all a cold open gets, and on a long session that is a sliver of
      * it — measured at 51 events out of 3452 on a real transcript. Walking back
      * one page at a time keeps each request small; the pages abut because a
      * windowStart is a record boundary, so this neither duplicates nor skips.
      */
-    fun loadEarlier() {
-        val until = historyStart ?: _page.value?.windowStart ?: return
-        if (until <= 0L || _loadingHistory.value) return
-        _loadingHistory.value = true
-        scope.launch {
-            runCatching { client.sessionTranscript(name, until = until) }
-                .onSuccess { older ->
-                    historyStart = older.windowStart
-                    _page.value = prependTranscriptPage(_page.value, older)
-                }
-                .onFailure { e ->
-                    _transcriptError.value = e.message ?: "could not read earlier history"
-                }
-            _loadingHistory.value = false
-        }
+    private val earlier = EarlierPager(
+        scope = scope,
+        start = { historyStart ?: _page.value?.windowStart },
+        read = { until -> client.sessionTranscript(name, until = until) },
+        put = { older ->
+            historyStart = older.windowStart
+            _page.value = prependTranscriptPage(_page.value, older)
+        },
+        index = { indexFeed.index.value },
+    )
+    val historyLoad: StateFlow<EarlierLoad> = earlier.load
+
+    /** The row [loadUntil] asks the transcript list to show; handed back by [historyRevealed]. */
+    val historyReveal: StateFlow<Reveal?> = earlier.reveal
+
+    /** The picked agent's own walk, the same rules; every stream switch resets it. */
+    private val agentEarlier = EarlierPager(
+        scope = scope,
+        start = { agentHistoryStart ?: _agentPage.value?.windowStart },
+        read = { until -> client.agentTranscript(name, _selectedStream.value ?: error("no agent picked"), until = until) },
+        put = { older ->
+            agentHistoryStart = older.windowStart
+            _agentPage.value = prependTranscriptPage(_agentPage.value, older)
+        },
+    )
+    val agentHistoryLoad: StateFlow<EarlierLoad> = agentEarlier.load
+
+    /** True while there is still conversation above what is on screen. */
+    val hasEarlier: StateFlow<Boolean> = _page
+        .map { (it?.windowStart ?: 0L) > 0L }
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
+    /** Reads the page before the oldest one on screen and prepends it: the list asks near the top, its retry row with [retry]. */
+    fun loadEarlier(retry: Boolean = false) {
+        earlier.loadEarlier(retry)
     }
+
+    /**
+     * Loads pages until the index entry at [at] is on screen, then asks the list
+     * to show its row ([historyReveal]): a tick of the ruler. See [EarlierPager.loadUntil].
+     */
+    suspend fun loadUntil(at: Long): Boolean = earlier.loadUntil(at)
+
+    fun historyRevealed(r: Reveal) = earlier.revealed(r)
+
     private var prevCursor: Pair<Int, Int>? = null
     private var lastPromptFingerprint: String? = null
 
@@ -424,7 +458,7 @@ class SessionController(
         agentOffset = null
         agentHistoryStart = null
         _agentPage.value = null
-        _loadingAgentHistory.value = false
+        agentEarlier.reset()
         // The note belonged to the stream that is being left. A 404 for one agent
         // says nothing about the next.
         if (_streamsSupported.value) _streamNote.value = null
@@ -651,9 +685,13 @@ class SessionController(
                 // into the old transcript are void (the offset is a byte
                 // position in a file this session never wrote), so drop
                 // them and let the next poll read the new tail.
-                if (isTranscriptRestart(_page.value, page)) {
+                val restart = isTranscriptRestart(_page.value, page)
+                val first = !restart && historyStart == null
+                if (restart) {
                     transcriptOffset = null
                     historyStart = null
+                    earlier.reset()
+                    indexFeed.reset()
                 } else {
                     transcriptOffset = page.nextOffset
                     // The first page defines where history begins; later tail
@@ -661,6 +699,9 @@ class SessionController(
                     if (historyStart == null) historyStart = page.windowStart
                 }
                 _page.value = mergeTranscriptPage(_page.value, page)
+                // The ruler's index: once the history is on screen, and again when
+                // the tail brings a new message of the person's.
+                if (first || (!restart && PersonIndexFeed.brings(page))) indexFeed.refresh()
                 _transcriptError.value = null
                 _neverRan.value = false
             }
@@ -737,6 +778,7 @@ class SessionController(
                 if (isTranscriptRestart(_agentPage.value, page)) {
                     agentOffset = null
                     agentHistoryStart = null
+                    agentEarlier.reset()
                 } else {
                     agentOffset = page.nextOffset
                     if (agentHistoryStart == null) agentHistoryStart = page.windowStart
@@ -817,20 +859,8 @@ class SessionController(
     }
 
     /** The picked agent's own history walk, the same shape as [loadEarlier]. */
-    fun loadEarlierAgent() {
-        val stream = _selectedStream.value ?: return
-        val until = agentHistoryStart ?: _agentPage.value?.windowStart ?: return
-        if (until <= 0L || _loadingAgentHistory.value) return
-        _loadingAgentHistory.value = true
-        scope.launch {
-            runCatching { client.agentTranscript(name, stream, until = until) }
-                .onSuccess { older ->
-                    agentHistoryStart = older.windowStart
-                    _agentPage.value = prependTranscriptPage(_agentPage.value, older)
-                }
-                .onFailure { e -> _streamNote.value = e.message ?: "could not read earlier history" }
-            _loadingAgentHistory.value = false
-        }
+    fun loadEarlierAgent(retry: Boolean = false) {
+        if (_selectedStream.value != null) agentEarlier.loadEarlier(retry)
     }
 
     // ---------------------------------------------------------------- screen

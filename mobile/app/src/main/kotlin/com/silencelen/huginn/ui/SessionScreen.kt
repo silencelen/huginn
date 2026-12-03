@@ -113,8 +113,10 @@ fun SessionScreen(
     fastAsked: Boolean? = null,
     onFastSettled: () -> Unit = {},
     hasEarlier: Boolean = false,
-    loadingHistory: Boolean = false,
-    onLoadEarlier: () -> Unit = {},
+    historyLoad: EarlierLoad = EarlierLoad.IDLE,
+    onLoadEarlier: (retry: Boolean) -> Unit = {},
+    historyReveal: Reveal? = null,
+    onHistoryRevealed: (Reveal) -> Unit = {},
     working: Boolean,
     attachments: List<AttachChipItem> = emptyList(),
     onAttach: (List<android.net.Uri>) -> Unit = {},
@@ -150,8 +152,8 @@ fun SessionScreen(
     onToggleStreamsExpanded: () -> Unit = {},
     /** The picked agent's transcript. Kept apart from [transcript] — see AgentStream. */
     agentPage: TranscriptPage? = null,
-    loadingAgentHistory: Boolean = false,
-    onLoadEarlierAgent: () -> Unit = {},
+    agentHistoryLoad: EarlierLoad = EarlierLoad.IDLE,
+    onLoadEarlierAgent: (retry: Boolean) -> Unit = {},
     streamsSupported: Boolean = true,
     streamNote: String? = null,
     /** This session's headroom row, for the state mark and the limit rows. */
@@ -301,7 +303,7 @@ fun SessionScreen(
                     agentPage = agentPage,
                     streamsSupported = streamsSupported,
                     streamNote = streamNote,
-                    loadingAgentHistory = loadingAgentHistory,
+                    agentHistoryLoad = agentHistoryLoad,
                     onLoadEarlierAgent = onLoadEarlierAgent,
                     sessionHeadroom = sessionHeadroom,
                     // Through the gate rather than straight from the pane: this
@@ -351,8 +353,10 @@ fun SessionScreen(
                     working = working,
                     onCopy = onCopy,
                     hasEarlier = hasEarlier,
-                    loadingHistory = loadingHistory,
+                    historyLoad = historyLoad,
                     onLoadEarlier = onLoadEarlier,
+                    historyReveal = historyReveal,
+                    onHistoryRevealed = onHistoryRevealed,
                 attachments = attachments,
                 onAttach = onAttach,
                 onAttachFile = onAttachFile,
@@ -406,8 +410,8 @@ private fun SessionConversation(
     agentPage: TranscriptPage? = null,
     streamsSupported: Boolean = true,
     streamNote: String? = null,
-    loadingAgentHistory: Boolean = false,
-    onLoadEarlierAgent: () -> Unit = {},
+    agentHistoryLoad: EarlierLoad = EarlierLoad.IDLE,
+    onLoadEarlierAgent: (retry: Boolean) -> Unit = {},
     sessionHeadroom: com.silencelen.huginn.data.SessionHeadroom? = null,
     /**
      * The pending question's text, or null when nothing is pending.
@@ -462,8 +466,10 @@ private fun SessionConversation(
     working: Boolean,
     onCopy: (String) -> Unit,
     hasEarlier: Boolean = false,
-    loadingHistory: Boolean = false,
-    onLoadEarlier: () -> Unit = {},
+    historyLoad: EarlierLoad = EarlierLoad.IDLE,
+    onLoadEarlier: (retry: Boolean) -> Unit = {},
+    historyReveal: Reveal? = null,
+    onHistoryRevealed: (Reveal) -> Unit = {},
     attachments: List<AttachChipItem> = emptyList(),
     onAttach: (List<android.net.Uri>) -> Unit = {},
     onAttachFile: (List<android.net.Uri>) -> Unit = {},
@@ -524,7 +530,16 @@ private fun SessionConversation(
     // main thread; recomputed only when the events actually change.
     val rows = remember(events) { TranscriptGroups.group(events) }
     val rowKeys = remember(rows) { TranscriptGroups.keys(rows) }
-    val headerItems = if (shown?.truncated == true) 1 else 0
+    // The top of the list pages back BY ITSELF (`:ui` EarlierHistory): no button,
+    // a slim line over the list while a page loads, and a quiet retry row only
+    // after a failure — the one item above the rows.
+    val stripHasEarlier = if (onAgent) (shown?.windowStart ?: 0L) > 0L else hasEarlier
+    val stripLoad = if (onAgent) agentHistoryLoad else historyLoad
+    val onLoadOlder = if (onAgent) onLoadEarlierAgent else onLoadEarlier
+    val headerItems = earlierLead(stripLoad)
+    val followKey = if (onAgent) "$name/$selectedStream" else name
+    // A row the ruler asked for is the reader taking the list, as a drag is.
+    val followScrolls = remember(followKey) { mutableStateOf(0) }
 
     // Revision keys on nextOffset, which strictly increases as transcript bytes
     // arrive. Event COUNT is useless here: the retained window is capped, so on a
@@ -541,15 +556,25 @@ private fun SessionConversation(
         // Keyed by STREAM as well as session: switching streams is a different
         // conversation arriving, and following the old one's tail position into
         // it would land wherever the byte counts happened to line up.
-        key = if (onAgent) "$name/$selectedStream" else name,
-        // The window's start moves only when "Load earlier" lands a page above
-        // the reader: that growth is history, not news (Follow.arrived, bug 6).
+        key = followKey,
+        scrolls = followScrolls,
+        // The window's start moves only when an earlier page lands above the
+        // reader: that growth is history, not news (Follow.arrived, bug 6).
         prepends = shown?.windowStart,
     )
-
-    val stripHasEarlier = if (onAgent) (shown?.windowStart ?: 0L) > 0L else hasEarlier
-    val stripLoadingHistory = if (onAgent) loadingAgentHistory else loadingHistory
-    val onLoadOlder = if (onAgent) onLoadEarlierAgent else onLoadEarlier
+    EarlierHistory(
+        listState = listState,
+        key = followKey,
+        rows = rows,
+        lead = headerItems,
+        windowStart = shown?.windowStart,
+        hasEarlier = stripHasEarlier,
+        load = stripLoad,
+        onLoad = { onLoadOlder(false) },
+        reveal = if (onAgent) null else historyReveal,
+        onRevealed = onHistoryRevealed,
+        scrolls = followScrolls,
+    )
 
     // ⚠⚠ THE COLUMN PAYS THE KEYBOARD, not the composer row (2026-11-03). Paid
     // on the row, the card above was capped from the column's full height and
@@ -703,28 +728,10 @@ private fun SessionConversation(
                 ),
                 verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
-                // The conversation IS the history, so the top of the list is a
-                // way into it rather than an apology for its absence. It used to
-                // read "Showing the most recent part of this session." and stop
-                // there — on a long session a sliver, measured at 51 events out
-                // of 3452, with no way to ask for the rest. Only the Screen tab
-                // has a real excuse: a Claude pane runs on the alternate screen
-                // and has no scrollback at all.
-                if (stripHasEarlier) {
-                    item {
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            if (stripLoadingHistory) {
-                                Text(
-                                    "Loading earlier messages…",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            } else {
-                                TextButton(onClick = onLoadOlder) { Text("Load earlier messages") }
-                            }
-                        }
-                    }
-                }
+                // The conversation IS the history, and it pages back by itself
+                // as the reader nears the top; this row shows only after a page
+                // failed (see EarlierHistory).
+                earlierRetryRow(stripLoad) { onLoadOlder(true) }
                 items(rows.size, key = { rowKeys[it] }) { i ->
                     // PROVIDED AT THE ROW, not around the screen. The LimitNotice
                     // row is the only thing that reads it, TranscriptEventItem is
@@ -747,6 +754,7 @@ private fun SessionConversation(
               // The shared pill, floating over the list's bottom edge (`:ui`
               // Follow.kt): "Back to bottom" while scrolled up, "New messages"
               // once something landed below. Same scrollToNewest as the latch.
+              EarlierLoadingLine(stripLoad)
               BackToBottomPill(follow.away, follow.unseen) {
                   scope.launch { listState.scrollToNewest(rows.size + headerItems, animate = true) }
               }

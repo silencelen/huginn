@@ -1944,6 +1944,17 @@ class HuginnClient(
             (offset?.let { "&offset=$it" } ?: "") + (until?.let { "&until=$it" } ?: ""),
     ))
 
+    /**
+     * The person's own messages over the whole transcript, for the scroll ruler,
+     * or NULL from a daemon older than the route: it answers 404 there, and the
+     * history still pages without it (the ruler simply has nothing to mark).
+     */
+    suspend fun sessionTranscriptIndex(name: String): PersonIndex? = try {
+        decode<PersonIndex>(call("/v1/sessions/${seg(name)}/transcript/index"))
+    } catch (e: HuginnException) {
+        if (e.code == 404) null else throw e
+    }
+
     /** The same, for a chat: a headless run writes an ordinary transcript too. */
     suspend fun chatTranscript(
         id: String,

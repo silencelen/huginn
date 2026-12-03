@@ -1062,7 +1062,7 @@ fun HuginnApp(
     val streamsExpanded by vm.streamsExpanded.collectAsState()
     val selectedStream by vm.selectedStream.collectAsState()
     val agentPage by vm.agentPage.collectAsState()
-    val loadingAgentHistory by vm.loadingAgentHistory.collectAsState()
+    val agentHistoryLoad by vm.agentHistoryLoad.collectAsState()
     val streamsSupported by vm.streamsSupported.collectAsState()
     val streamNote by vm.streamNote.collectAsState()
     LifecycleStartEffect(Unit) {
@@ -1097,7 +1097,8 @@ fun HuginnApp(
     val models by vm.models.collectAsState()
     val transcript by vm.transcript.collectAsState()
     val hasEarlier by vm.hasEarlier.collectAsState()
-    val loadingHistory by vm.loadingHistory.collectAsState()
+    val historyLoad by vm.historyLoad.collectAsState()
+    val historyReveal by vm.historyReveal.collectAsState()
     val transcriptError by vm.transcriptError.collectAsState()
     val drafts by vm.drafts.collectAsState()
     val account by vm.account.collectAsState()
@@ -1895,8 +1896,8 @@ fun HuginnApp(
                 selectedStream = selectedStream,
                 onSelectStream = { vm.selectStream(name, it) },
                 agentPage = agentPage,
-                loadingAgentHistory = loadingAgentHistory,
-                onLoadEarlierAgent = { vm.loadEarlierAgent(name) },
+                agentHistoryLoad = agentHistoryLoad,
+                onLoadEarlierAgent = { retry -> vm.loadEarlierAgent(name, retry) },
                 streamsSupported = streamsSupported,
                 streamNote = streamNote,
                 // The session's OWN row from the list, so the marks describe this
@@ -1977,8 +1978,10 @@ fun HuginnApp(
                 fastAsked = fastAsked[name],
                 onFastSettled = { vm.settleFast(name) },
                 hasEarlier = hasEarlier,
-                loadingHistory = loadingHistory,
-                onLoadEarlier = { vm.loadEarlierTranscript(name) },
+                historyLoad = historyLoad,
+                onLoadEarlier = { retry -> vm.loadEarlierTranscript(name, retry) },
+                historyReveal = historyReveal,
+                onHistoryRevealed = vm::historyRevealed,
                 pads = if (padsAvailable == true) pads else emptyList(),
                 padRefId = padRefs[com.silencelen.huginn.ui.ScratchpadRules.sessionRefKey(name)],
                 onPadRef = { vm.setPadRef(com.silencelen.huginn.ui.ScratchpadRules.sessionRefKey(name), it) },

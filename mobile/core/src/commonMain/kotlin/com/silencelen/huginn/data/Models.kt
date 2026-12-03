@@ -875,6 +875,12 @@ data class TranscriptEvent(
     /** Typed while Claude was busy: sitting in the queue, not yet delivered. */
     val queued: Boolean = false,
     /**
+     * On the person's own bubbles (`kind == "user"`): the byte of the record that
+     * drew it, the position [PersonIndex] gives the same message. Null on every
+     * other row and from a daemon older than the index.
+     */
+    val at: Long? = null,
+    /**
      * On a [queued] chat event (appd 3.22.0): the id `POST /v1/chats/<id>/pending/<pendingId>/delete|edit`
      * takes. The client also sets it on the bubbles it draws from a session's
      * [CcQueue] (the item id). Null on an older daemon, which offers no actions.
@@ -984,6 +990,38 @@ data class AskQuestion(
     val header: String? = null,
     val multiSelect: Boolean = false,
     val options: List<String> = emptyList(),
+)
+
+/**
+ * The person's own messages over a WHOLE session transcript
+ * (`GET /v1/sessions/<name>/transcript/index`), oldest first: what a scroll ruler
+ * marks before those parts of the conversation are loaded.
+ *
+ * @param size the byte the index reaches.
+ * @param dropped how many older messages the daemon left out (it keeps the newest 5000).
+ */
+@Serializable
+data class PersonIndex(
+    val messages: List<PersonMark> = emptyList(),
+    val size: Long = 0,
+    val dropped: Int = 0,
+    val claudeSessionId: String? = null,
+)
+
+/**
+ * One message of the person in a [PersonIndex].
+ *
+ * @param at its byte in the paging space: page back until `windowStart <= at` and
+ *   it is loaded; the bubble that draws it carries the same [TranscriptEvent.at],
+ *   except a message typed while Claude was busy, which is indexed at its enqueue.
+ * @param ts seconds.
+ * @param text one clean line of at most 60 characters, an ellipsis when cut.
+ */
+@Serializable
+data class PersonMark(
+    val at: Long,
+    val ts: Long? = null,
+    val text: String = "",
 )
 
 @Serializable

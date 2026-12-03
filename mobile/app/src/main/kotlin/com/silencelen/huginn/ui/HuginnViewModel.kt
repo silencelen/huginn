@@ -4173,7 +4173,6 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         scope = viewModelScope,
         client = client,
         errText = ::errText,
-        toast = { _toast.value = it },
         maxEvents = MAX_EVENTS,
     )
 
@@ -4438,7 +4437,27 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         releaseLease()
     }
 
-    val loadingHistory: StateFlow<Boolean> = sessionLoads.loadingEarlier
+    /** Where the walk back through the session's history stands: the loading line, or the retry row. */
+    val historyLoad: StateFlow<EarlierLoad> = sessionLoads.earlierLoad
+
+    /**
+     * The person's own messages over the whole session transcript, for the scroll
+     * ruler (D3b); null until it lands and from a daemon older than the index.
+     */
+    val personIndex: StateFlow<com.silencelen.huginn.data.PersonIndex?> = sessionLoads.index
+
+    /** The row [loadTranscriptUntil] asks the transcript list to show; handed back by [historyRevealed]. */
+    val historyReveal: StateFlow<Reveal?> = sessionLoads.reveal
+
+    /**
+     * Loads the session's history until the index entry at [at] is on screen and
+     * then shows its row (a tick of the ruler). See [EarlierPager.loadUntil].
+     */
+    fun loadTranscriptUntil(name: String, at: Long) {
+        viewModelScope.launch { sessionLoads.loadUntil(name, at) }
+    }
+
+    fun historyRevealed(r: Reveal) = sessionLoads.revealed(r)
 
     /** True while there is still conversation above what is on screen. */
     val hasEarlier: StateFlow<Boolean> = sessionLoads.history
@@ -4446,7 +4465,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /** Reads the page before the oldest one on screen and puts it in front. See [SessionLoads.loadEarlier]. */
-    fun loadEarlierTranscript(name: String) = sessionLoads.loadEarlier(name)
+    fun loadEarlierTranscript(name: String, retry: Boolean = false) = sessionLoads.loadEarlier(name, retry)
 
     /** Whether [name] is still the session on screen — see [loadEarlierAgent]. */
     private fun stillReading(name: String): Boolean = pageStillWanted(name, currentSession)
@@ -4509,6 +4528,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     /** @param agentId null (or "main") for the session's own transcript. */
     fun selectStream(name: String, agentId: String?) {
         if (!stream.select(agentId)) return
+        agentEarlier.reset()
         publishStream()
         startAgentStreamPolling(name)
     }
@@ -4527,7 +4547,10 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             awaitReady()
             while (isActive) {
                 runCatching { client.agentTranscript(name, picked, stream.offset) }
-                    .onSuccess { stream.land(it) }
+                    .onSuccess {
+                        if (isTranscriptRestart(stream.page, it)) agentEarlier.reset()
+                        stream.land(it)
+                    }
                     .onFailure { e ->
                         stream.fail((e as? HuginnClient.HuginnException)?.code, e.message)
                     }
@@ -4559,31 +4582,36 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         agentStreamJob?.cancel(); agentStreamJob = null
         sessionLoads.stopAgents()
         stream.reset()
+        agentEarlier.reset()
         publishStream()
     }
 
-    private val _loadingAgentHistory = MutableStateFlow(false)
-    val loadingAgentHistory: StateFlow<Boolean> = _loadingAgentHistory.asStateFlow()
+    /**
+     * The picked agent's own history walk, the same rules as the session's
+     * ([EarlierPager]): this page belongs to the session AND the agent that asked
+     * for it, so every switch resets it and drops the page in flight.
+     */
+    private val agentEarlier = EarlierPager(
+        scope = viewModelScope,
+        start = { stream.historyStart ?: stream.page?.windowStart },
+        read = { until ->
+            client.agentTranscript(
+                currentSession ?: error("no session open"),
+                stream.selected ?: error("no agent picked"),
+                until = until,
+            )
+        },
+        put = { older ->
+            stream.prepend(older)
+            publishStream()
+        },
+    )
+    val agentHistoryLoad: StateFlow<EarlierLoad> = agentEarlier.load
 
     /** The picked agent's own history walk, the same shape as [loadEarlierTranscript]. */
-    fun loadEarlierAgent(name: String) {
-        val picked = stream.selected ?: return
-        val until = stream.historyStart ?: stream.page?.windowStart ?: return
-        if (until <= 0L || _loadingAgentHistory.value) return
-        _loadingAgentHistory.value = true
-        viewModelScope.launch {
-            val page = runCatching { client.agentTranscript(name, picked, until = until) }
-                .onFailure { if (stillReading(name)) _toast.value = errText(it) }
-                .getOrNull()
-            // The identical untracked-launch shape as [loadEarlierTranscript],
-            // and the same rule: this page belongs to the session AND the agent
-            // that asked for it.
-            if (page != null && stillReading(name) && stream.selected == picked) {
-                stream.prepend(page)
-                publishStream()
-            }
-            if (stillReading(name)) _loadingAgentHistory.value = false
-        }
+    fun loadEarlierAgent(name: String, retry: Boolean = false) {
+        if (stream.selected == null || !stillReading(name)) return
+        agentEarlier.loadEarlier(retry)
     }
 
     fun sendText(name: String, text: String, thenEnter: Boolean) {

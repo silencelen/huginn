@@ -2,6 +2,7 @@ package com.silencelen.huginn.ui
 
 import com.silencelen.huginn.data.AgentRun
 import com.silencelen.huginn.data.HuginnClient
+import com.silencelen.huginn.data.PersonIndex
 import com.silencelen.huginn.data.TranscriptPage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -35,14 +36,16 @@ import kotlinx.coroutines.launch
  * the open is the part with the failures in it. One instance for the view
  * model's life, reused session after session, like the polls it replaced.
  *
+ * Earlier history loads BY ITSELF as the reader nears the top (D3a): [earlier]
+ * holds the rules (one page at a time, a failure stops it until Retry), and the
+ * person's index for the ruler ([index]) is asked once the history has answered.
+ *
  * @param errText the reader's sentence for a failure ([errorTextFor]).
- * @param toast where a failed "load earlier" is said.
  */
 internal class SessionLoads(
     private val scope: CoroutineScope,
     private val client: HuginnClient,
     private val errText: (Throwable) -> String,
-    private val toast: (String) -> Unit,
     private val maxEvents: Int = MAX_TRANSCRIPT_EVENTS,
     private val tailMs: Long = TAIL_MS,
     private val agentsMs: Long = HuginnViewModel.AGENTS_POLL_MS,
@@ -57,8 +60,30 @@ internal class SessionLoads(
     /** Why there is no history to show — only while none has ever landed. */
     val historyError: StateFlow<String?> = _historyError.asStateFlow()
 
-    private val _loadingEarlier = MutableStateFlow(false)
-    val loadingEarlier: StateFlow<Boolean> = _loadingEarlier.asStateFlow()
+    /** The person's index of the open session, for the ruler; null before it lands and from an older daemon. */
+    private val indexFeed = PersonIndexFeed(scope) { openFor?.let { client.sessionTranscriptIndex(it) } }
+    val index: StateFlow<PersonIndex?> = indexFeed.index
+
+    /**
+     * The walk back from the oldest page on screen. ⚠ THE ANSWER IS ONLY FOR THE
+     * SESSION THAT ASKED: a page that arrived after the reader had opened another
+     * session used to be welded on top of THAT session's transcript, so every
+     * place that drops the handle resets this, which drops the page in flight.
+     */
+    private val earlier = EarlierPager(
+        scope = scope,
+        start = { historyStart ?: _history.value?.windowStart },
+        read = { until -> client.sessionTranscript(openFor ?: error("no session open"), until = until) },
+        put = { older ->
+            historyStart = older.windowStart
+            _history.value = prependTranscriptPage(_history.value, older)
+        },
+        index = { indexFeed.index.value },
+    )
+    val earlierLoad: StateFlow<EarlierLoad> = earlier.load
+
+    /** The row [loadUntil] asks the list to show. */
+    val reveal: StateFlow<Reveal?> = earlier.reveal
 
     private val _agents = MutableStateFlow<List<AgentRun>>(emptyList())
 
@@ -90,6 +115,8 @@ internal class SessionLoads(
         _history.value = null
         _historyError.value = null
         historyStart = null
+        earlier.reset()
+        indexFeed.reset()
         openFor = name
         // Whatever waited on the previous open is released, never stranded.
         firstAnswer.complete(Unit)
@@ -113,9 +140,13 @@ internal class SessionLoads(
                         // a byte position in a file this session never wrote, and the
                         // history handle points into its history. Start over; the next
                         // poll reads the new session's tail from scratch.
-                        if (isTranscriptRestart(_history.value, page)) {
+                        val restart = isTranscriptRestart(_history.value, page)
+                        val first = !restart && historyStart == null
+                        if (restart) {
                             offset = null
                             historyStart = null
+                            earlier.reset()
+                            indexFeed.reset()
                         } else {
                             offset = page.nextOffset
                             // The first page decides where history begins; every tail
@@ -127,6 +158,9 @@ internal class SessionLoads(
                         // on every tail read that did not carry them, and never cleared
                         // a delivered message's `queued` badge.
                         _history.value = mergeTranscriptPage(_history.value, page, maxEvents)
+                        // The ruler's index: once the history is on screen, and again
+                        // when the tail brings a new message of the person's.
+                        if (first || (!restart && PersonIndexFeed.brings(page))) indexFeed.refresh()
                     }.onFailure { e ->
                         if (_history.value == null) {
                             _historyError.value = when {
@@ -168,39 +202,31 @@ internal class SessionLoads(
         _history.value = null
         _historyError.value = null
         historyStart = null
-        _loadingEarlier.value = false
+        earlier.reset()
+        indexFeed.reset()
     }
 
     /**
-     * Reads the page before the oldest one on screen and puts it in front.
+     * Reads the page before the oldest one on screen and puts it in front: asked
+     * by the list whenever the reader is near the top, and by its retry row
+     * ([retry]) after a failure. See [EarlierPager] for the rules.
      *
      * A cold open only gets the tail, and on a long session that is a sliver of
      * it — 51 events out of 3452 on a real transcript here. Pages abut, because
      * a windowStart is a record boundary, so this neither repeats nor skips.
      */
-    fun loadEarlier(name: String) {
-        val until = historyStart ?: _history.value?.windowStart ?: return
-        if (until <= 0L || _loadingEarlier.value) return
-        _loadingEarlier.value = true
-        scope.launch {
-            val page = runCatching { client.sessionTranscript(name, until = until) }
-                .onFailure { if (stillReading(name)) toast(errText(it)) }
-                .getOrNull()
-            // ⚠ THE ANSWER IS ONLY FOR THE SESSION THAT ASKED. This launch is
-            // tracked by no field and outlives the screen, so a page that arrives
-            // after the reader has opened another session used to be welded on top
-            // of THAT session's transcript — another conversation, permanently,
-            // with no restart guard to undo it (prependTranscriptPage keeps the
-            // current page's claudeSessionId). The request can be in flight for
-            // tens of seconds: the daemon reads backwards with a doubling window
-            // and this call has no timeout.
-            if (page != null && stillReading(name)) {
-                historyStart = page.windowStart
-                _history.value = prependTranscriptPage(_history.value, page)
-            }
-            if (stillReading(name)) _loadingEarlier.value = false
-        }
+    fun loadEarlier(name: String, retry: Boolean = false) {
+        if (stillReading(name)) earlier.loadEarlier(retry)
     }
+
+    /**
+     * Loads [name]'s pages until the index entry at [at] is on screen, then asks
+     * the list to show its row ([reveal]). See [EarlierPager.loadUntil].
+     */
+    suspend fun loadUntil(name: String, at: Long): Boolean = stillReading(name) && earlier.loadUntil(at)
+
+    /** The list has shown [r]. */
+    fun revealed(r: Reveal) = earlier.revealed(r)
 
     /** Whether [name] is still the session on screen — see [loadEarlier]. */
     private fun stillReading(name: String): Boolean = pageStillWanted(name, openFor)

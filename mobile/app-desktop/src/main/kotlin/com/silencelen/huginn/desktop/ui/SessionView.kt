@@ -155,6 +155,10 @@ import com.silencelen.huginn.ui.LocalImageSession
 import com.silencelen.huginn.ui.EdgeFadeRow
 import com.silencelen.huginn.ui.LocalTranscriptMetrics
 import com.silencelen.huginn.ui.FollowNewest
+import com.silencelen.huginn.ui.EarlierHistory
+import com.silencelen.huginn.ui.EarlierLoadingLine
+import com.silencelen.huginn.ui.earlierLead
+import com.silencelen.huginn.ui.earlierRetryRow
 import com.silencelen.huginn.ui.ModelLabels
 import com.silencelen.huginn.ui.BackToBottomPill
 import com.silencelen.huginn.ui.onScrollInput
@@ -1113,11 +1117,14 @@ private fun ConversationTab(
     // reader who scrolled up to read something older was dragged back to the bottom
     // on the next poll tick — a conversation that cannot be read while it is live.
     val mainHasEarlier by controller.hasEarlier.collectAsState()
-    val mainLoadingHistory by controller.loadingHistory.collectAsState()
-    val agentLoadingHistory by controller.loadingAgentHistory.collectAsState()
+    val mainLoad by controller.historyLoad.collectAsState()
+    val agentLoad by controller.agentHistoryLoad.collectAsState()
+    val historyReveal by controller.historyReveal.collectAsState()
     val hasEarlier = if (onAgent) (current.windowStart > 0L) else mainHasEarlier
-    val loadingHistory = if (onAgent) agentLoadingHistory else mainLoadingHistory
-    val itemCount = rows.size + if (hasEarlier) 1 else 0
+    val earlierLoad = if (onAgent) agentLoad else mainLoad
+    // The one item above the rows: the quiet retry row, only after a failure.
+    val lead = earlierLead(earlierLoad)
+    val itemCount = rows.size + lead
     val revision = tailRevision(current.nextOffset, rows.size, current.events.lastOrNull()?.text?.length, QueuedEdits.followMark(events))
     // A wheel tick is the reader taking the list, exactly as a drag is — and it
     // emits no DragInteraction, so without this the latch could never be broken
@@ -1131,12 +1138,27 @@ private fun ConversationTab(
     // The scrollbar's thumb moves the list without the list seeing an event, so
     // the latch is handed its drags too (shared with PaneScrollbar below).
     val thumb = remember(followKey) { MutableInteractionSource() }
-    // `prepends` is the window's start, which moves only when "Load earlier"
-    // lands a page above the reader — a growth that comes with it is history,
-    // not news (Follow.arrived, bug 6).
+    // `prepends` is the window's start, which moves only when an earlier page
+    // lands above the reader — a growth that comes with it is history, not news
+    // (Follow.arrived, bug 6).
     val follow = FollowNewest(
         listState, itemCount, revision, key = followKey, scrolls = scrolls, scrollbar = thumb,
         prepends = current.windowStart,
+    )
+    // Earlier history loads BY ITSELF as the reader nears the top, keeping their
+    // place (`:ui` EarlierHistory); a row the ruler asks for is scrolled to.
+    EarlierHistory(
+        listState = listState,
+        key = followKey,
+        rows = rows,
+        lead = lead,
+        windowStart = current.windowStart,
+        hasEarlier = hasEarlier,
+        load = earlierLoad,
+        onLoad = { if (onAgent) controller.loadEarlierAgent() else controller.loadEarlier() },
+        reveal = if (onAgent) null else historyReveal,
+        onRevealed = controller::historyRevealed,
+        scrolls = scrolls,
     )
 
     // A refresh that started failing after a page landed is a banner, not a
@@ -1170,31 +1192,11 @@ private fun ConversationTab(
                         contentPadding = PaddingValues(vertical = metrics.rowPadding),
                         verticalArrangement = Arrangement.spacedBy(metrics.rowSpacing),
                     ) {
-                        // The conversation IS the history, so the top of the list is
-                        // a way into it rather than an apology for its absence. It
-                        // used to read "Showing the most recent part of this session."
-                        // and stop there — on a long session that was a sliver (51
-                        // events out of 3452, measured) with no way to ask for the
-                        // rest. Only the Screen tab has a genuine excuse: a Claude
-                        // pane runs on the alternate screen and has no scrollback at
-                        // all.
-                        if (hasEarlier) {
-                            item("earlier") {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(vertical = Space.unit),
-                                    horizontalArrangement = Arrangement.Center,
-                                ) {
-                                    if (loadingHistory) {
-                                        Muted("Loading earlier messages…")
-                                    } else {
-                                        TextButton(onClick = {
-                                            if (onAgent) controller.loadEarlierAgent() else controller.loadEarlier()
-                                        }) {
-                                            Text("Load earlier messages", style = DeskType.rail)
-                                        }
-                                    }
-                                }
-                            }
+                        // The conversation IS the history, and it pages back by
+                        // itself as the reader nears the top; this row shows only
+                        // after a page failed (EarlierHistory).
+                        earlierRetryRow(earlierLoad) {
+                            if (onAgent) controller.loadEarlierAgent(retry = true) else controller.loadEarlier(retry = true)
                         }
                         // KEYED on the group's own identity, not on position. The
                         // retained window drops events off the front, which shifts every
@@ -1219,6 +1221,7 @@ private fun ConversationTab(
             // keyboard and every scrollToNewest keep working exactly as they did;
             // the follower is told when the thumb moves it (`thumb`).
             PaneScrollbar(listState, thumb)
+            EarlierLoadingLine(earlierLoad)
             // Scrolling back to read something older must not look like the app has
             // stopped following: without this the reader cannot tell "nothing new"
             // from "not following". Floating over the list rather than a row under
