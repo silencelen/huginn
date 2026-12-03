@@ -169,6 +169,7 @@ import com.silencelen.huginn.ui.earlierLead
 import com.silencelen.huginn.ui.earlierRetryRow
 import com.silencelen.huginn.ui.laterRetryRow
 import com.silencelen.huginn.ui.LaterLoadingLine
+import com.silencelen.huginn.ui.JumpMissedLine
 import com.silencelen.huginn.ui.ModelLabels
 import com.silencelen.huginn.ui.BackToBottomPill
 import com.silencelen.huginn.ui.onScrollInput
@@ -1133,8 +1134,14 @@ private fun ConversationTab(
     val personIndex by controller.personIndex.collectAsState()
     val detachedAt by controller.historyDetachedAt.collectAsState()
     val mainLater by controller.historyLater.collectAsState()
+    val agentLater by controller.agentHistoryLater.collectAsState()
+    val agentDetachedAt by controller.agentDetachedAt.collectAsState()
+    val historyMissed by controller.historyMissed.collectAsState()
     // Below a detached window the next newer page loads as the reader nears its bottom.
-    val later = if (onAgent) EarlierLoad.IDLE else mainLater
+    // An agent's stream is a window like the conversation's: pages below a detached
+    // one, its own retry rows, and "Jump to latest" for its own tail.
+    val later = if (onAgent) agentLater else mainLater
+    val detachedShown = if (onAgent) agentDetachedAt else detachedAt
     val hasEarlier = if (onAgent) (current.windowStart > 0L) else mainHasEarlier
     val earlierLoad = if (onAgent) agentLoad else mainLoad
     // The one item above the rows: the quiet retry row, only after a failure.
@@ -1160,7 +1167,7 @@ private fun ConversationTab(
     val follow = FollowNewest(
         listState, itemCount, revision, key = followKey, scrolls = scrolls, scrollbar = thumb,
         prepends = current.windowStart,
-        appends = if (onAgent) null else detachedAt,
+        appends = detachedShown,
     )
     // Earlier history loads BY ITSELF as the reader nears the top, keeping their
     // place (`:ui` EarlierHistory); a row the ruler asks for is scrolled to.
@@ -1175,17 +1182,23 @@ private fun ConversationTab(
         onLoad = { if (onAgent) controller.loadEarlierAgent() else controller.loadEarlier() },
         reveal = if (onAgent) null else historyReveal,
         onRevealed = controller::historyRevealed,
+        onMissed = controller::historyNotShown,
         scrolls = scrolls,
-        hasLater = !onAgent && detachedAt != null,
+        hasLater = detachedShown != null,
         later = later,
-        onLoadLater = { controller.loadLater() },
+        onLoadLater = { if (onAgent) controller.loadLaterAgent() else controller.loadLater() },
     )
     // While the reader is not following the tail, the rows they read are never
     // trimmed under them (D3b, HistoryWindow); an agent's stream is another window.
     // Reported again once a ruler jump's row is shown: the jump counted as reading.
     val revealing = historyReveal != null
-    LaunchedEffect(follow.following, onAgent, revealing) { if (!revealing) controller.setReading(!onAgent && !follow.following) }
-    val detachedNow by rememberUpdatedState(detachedAt)
+    LaunchedEffect(follow.following, onAgent, revealing) {
+        if (!revealing) {
+            controller.setReading(!onAgent && !follow.following)
+            controller.setAgentReading(onAgent && !follow.following)
+        }
+    }
+    val detachedNow by rememberUpdatedState(detachedShown)
     val itemCountNow by rememberUpdatedState(itemCount)
 
     // A refresh that started failing after a page landed is a banner, not a
@@ -1239,7 +1252,9 @@ private fun ConversationTab(
                         items(count = rows.size, key = { keys[it] }) { i ->
                             TranscriptColumn { TranscriptRowItem(rows[i], onCopy) }
                         }
-                        if (!onAgent) laterRetryRow(later) { controller.loadLater(retry = true) }
+                        laterRetryRow(later) {
+                            if (onAgent) controller.loadLaterAgent(retry = true) else controller.loadLater(retry = true)
+                        }
                         if (!onAgent) item("queued-notes") { TranscriptColumn { QueuedEditNotes(queuedMessages, onCopy) } }
                     }
                   }
@@ -1252,6 +1267,7 @@ private fun ConversationTab(
             PaneScrollbar(listState, thumb)
             EarlierLoadingLine(earlierLoad)
             LaterLoadingLine(later)
+            JumpMissedLine(if (onAgent) null else historyMissed)
             // Scrolling back to read something older must not look like the app has
             // stopped following: without this the reader cannot tell "nothing new"
             // from "not following". Floating over the list rather than a row under
@@ -1260,9 +1276,9 @@ private fun ConversationTab(
             // Detached (a ruler jump far back, or history read past the window's
             // ceiling), the pill reads "Jump to latest" and the tail is read afresh
             // before the same landing as the latch.
-            val detached = !onAgent && detachedAt != null
+            val detached = detachedShown != null
             BackToBottomPill(follow.away, follow.unseen, detached = detached) {
-                if (detached) controller.backToLatest()
+                if (detached) { if (onAgent) controller.agentBackToLatest() else controller.backToLatest() }
                 scope.launch {
                     if (detached) withTimeoutOrNull(BACK_TO_LATEST_WAIT_MS) { snapshotFlow { detachedNow }.first { it == null } }
                     withFrameNanos { }

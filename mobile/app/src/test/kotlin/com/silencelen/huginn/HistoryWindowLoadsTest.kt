@@ -52,6 +52,14 @@ class HistoryWindowLoadsTest {
         val body = when {
             path.endsWith("/transcript/index") ->
                 """{"messages":[${users.sorted().joinToString(",") { """{"at":${100L * it},"text":"e$it"}""" }}],"size":${100L * size},"claudeSessionId":"cs-1"}"""
+            until != null && offset != null -> {
+                untils += until
+                // As appd reads between two offsets: the newest whole records, ending at the last whole one.
+                val first = ((offset + 99) / 100).toInt()
+                val end = maxOf(first, (until / 100).toInt().coerceAtMost(size))
+                val from = maxOf(first, end - 10)
+                page(from, end, 100L * from, 100L * end)
+            }
             until != null -> {
                 untils += until
                 val end = (until / 100).toInt().coerceAtMost(size)
@@ -138,7 +146,8 @@ class HistoryWindowLoadsTest {
         runCurrent()
         assertTrue(got.await())
         assertTrue("a handful of pages, not the 489 between: ${untils.size}", untils.size <= 6)
-        assertEquals("the window ends at the next message", 100L * 130, loads.detachedAt.value)
+        // The page that starts at the entry, read forward toward the next message, ending where appd ended it.
+        assertEquals("the window ends where appd ended the page", 100L * 107, loads.detachedAt.value)
         assertTrue(100 in loads.nums())
         assertEquals(100L * 100, loads.reveal.value!!.at)
         assertContiguous(loads.nums())

@@ -124,6 +124,8 @@ fun SessionScreen(
     onLoadEarlier: (retry: Boolean) -> Unit = {},
     historyReveal: Reveal? = null,
     onHistoryRevealed: (Reveal) -> Unit = {},
+    historyMissed: Reveal? = null,
+    onHistoryNotShown: (Reveal) -> Unit = {},
     personIndex: com.silencelen.huginn.data.PersonIndex? = null,
     historyDetachedAt: Long? = null,
     onJumpTo: (Long) -> Unit = {},
@@ -168,6 +170,11 @@ fun SessionScreen(
     agentPage: TranscriptPage? = null,
     agentHistoryLoad: EarlierLoad = EarlierLoad.IDLE,
     onLoadEarlierAgent: (retry: Boolean) -> Unit = {},
+    agentDetachedAt: Long? = null,
+    agentHistoryLater: EarlierLoad = EarlierLoad.IDLE,
+    onLoadLaterAgent: (retry: Boolean) -> Unit = {},
+    onAgentReading: (Boolean) -> Unit = {},
+    onAgentBackToLatest: () -> Unit = {},
     streamsSupported: Boolean = true,
     streamNote: String? = null,
     /** This session's headroom row, for the state mark and the limit rows. */
@@ -319,6 +326,11 @@ fun SessionScreen(
                     streamNote = streamNote,
                     agentHistoryLoad = agentHistoryLoad,
                     onLoadEarlierAgent = onLoadEarlierAgent,
+                    agentDetachedAt = agentDetachedAt,
+                    agentHistoryLater = agentHistoryLater,
+                    onLoadLaterAgent = onLoadLaterAgent,
+                    onAgentReading = onAgentReading,
+                    onAgentBackToLatest = onAgentBackToLatest,
                     sessionHeadroom = sessionHeadroom,
                     // Through the gate rather than straight from the pane: this
                     // face draws the bar, the Screen face does not, and the rule
@@ -371,6 +383,8 @@ fun SessionScreen(
                     onLoadEarlier = onLoadEarlier,
                     historyReveal = historyReveal,
                     onHistoryRevealed = onHistoryRevealed,
+                    historyMissed = historyMissed,
+                    onHistoryNotShown = onHistoryNotShown,
                     personIndex = personIndex,
                     historyDetachedAt = historyDetachedAt,
                     onJumpTo = onJumpTo,
@@ -433,6 +447,11 @@ private fun SessionConversation(
     streamNote: String? = null,
     agentHistoryLoad: EarlierLoad = EarlierLoad.IDLE,
     onLoadEarlierAgent: (retry: Boolean) -> Unit = {},
+    agentDetachedAt: Long? = null,
+    agentHistoryLater: EarlierLoad = EarlierLoad.IDLE,
+    onLoadLaterAgent: (retry: Boolean) -> Unit = {},
+    onAgentReading: (Boolean) -> Unit = {},
+    onAgentBackToLatest: () -> Unit = {},
     sessionHeadroom: com.silencelen.huginn.data.SessionHeadroom? = null,
     /**
      * The pending question's text, or null when nothing is pending.
@@ -491,6 +510,8 @@ private fun SessionConversation(
     onLoadEarlier: (retry: Boolean) -> Unit = {},
     historyReveal: Reveal? = null,
     onHistoryRevealed: (Reveal) -> Unit = {},
+    historyMissed: Reveal? = null,
+    onHistoryNotShown: (Reveal) -> Unit = {},
     personIndex: com.silencelen.huginn.data.PersonIndex? = null,
     historyDetachedAt: Long? = null,
     onJumpTo: (Long) -> Unit = {},
@@ -563,8 +584,12 @@ private fun SessionConversation(
     // after a failure — the one item above the rows.
     val stripHasEarlier = if (onAgent) (shown?.windowStart ?: 0L) > 0L else hasEarlier
     val stripLoad = if (onAgent) agentHistoryLoad else historyLoad
-    val laterLoad = if (onAgent) EarlierLoad.IDLE else historyLater
+    // An agent's stream is a window like the conversation's: pages below a detached
+    // one, its own retry rows, and "Jump to latest" for its own tail.
+    val laterLoad = if (onAgent) agentHistoryLater else historyLater
+    val detachedAtShown = if (onAgent) agentDetachedAt else historyDetachedAt
     val onLoadOlder = if (onAgent) onLoadEarlierAgent else onLoadEarlier
+    val onLoadNewer = if (onAgent) onLoadLaterAgent else onLoadLater
     val headerItems = earlierLead(stripLoad)
     val followKey = if (onAgent) "$name/$selectedStream" else name
     // A row the ruler asked for is the reader taking the list, as a drag is.
@@ -592,7 +617,7 @@ private fun SessionConversation(
         // forward it is the followed tail trimming its oldest rows: news
         // (Follow.prepended). A page landing below a detached window moves its end.
         prepends = shown?.windowStart,
-        appends = if (onAgent) null else historyDetachedAt,
+        appends = detachedAtShown,
     )
     EarlierHistory(
         listState = listState,
@@ -605,18 +630,25 @@ private fun SessionConversation(
         onLoad = { onLoadOlder(false) },
         reveal = if (onAgent) null else historyReveal,
         onRevealed = onHistoryRevealed,
+        onMissed = onHistoryNotShown,
         scrolls = followScrolls,
         // Below a detached window the next newer page loads as the reader nears its bottom.
-        hasLater = !onAgent && historyDetachedAt != null,
+        hasLater = detachedAtShown != null,
         later = laterLoad,
-        onLoadLater = { onLoadLater(false) },
+        onLoadLater = { onLoadNewer(false) },
     )
     // While the reader is not following the tail, the rows they read are never
-    // trimmed under them (D3b, HistoryWindow); an agent's stream is another window.
+    // trimmed under them (D3b, HistoryWindow); an agent's stream is another window
+    // with the same rule, and the stream not on screen follows its tail.
     // Reported again once a ruler jump's row is shown: the jump counted as reading.
     val revealing = historyReveal != null
-    LaunchedEffect(follow.following, onAgent, revealing) { if (!revealing) onReading(!onAgent && !follow.following) }
-    val detachedNow by rememberUpdatedState(historyDetachedAt)
+    LaunchedEffect(follow.following, onAgent, revealing) {
+        if (!revealing) {
+            onReading(!onAgent && !follow.following)
+            onAgentReading(onAgent && !follow.following)
+        }
+    }
+    val detachedNow by rememberUpdatedState(detachedAtShown)
     val itemCountNow by rememberUpdatedState(rows.size + headerItems)
 
     // ⚠⚠ THE COLUMN PAYS THE KEYBOARD, not the composer row (2026-11-03). Paid
@@ -789,7 +821,7 @@ private fun SessionConversation(
                         TranscriptRowItem(rows[i], onCopy)
                     }
                 }
-                if (!onAgent) laterRetryRow(laterLoad) { onLoadLater(true) }
+                laterRetryRow(laterLoad) { onLoadNewer(true) }
                 if (!onAgent) item(key = "queued-notes") { QueuedEditNotes(queuedMessages, onCopy) }
               }
                 }
@@ -801,12 +833,13 @@ private fun SessionConversation(
               // once something landed below. Same scrollToNewest as the latch.
               EarlierLoadingLine(stripLoad)
               LaterLoadingLine(laterLoad)
+              JumpMissedLine(if (onAgent) null else historyMissed)
               // Detached (a ruler jump far back, or history read past the window's
               // ceiling), the pill reads "Jump to latest" and the tail is read afresh
               // before the same landing as the latch.
-              val detached = !onAgent && historyDetachedAt != null
+              val detached = detachedAtShown != null
               BackToBottomPill(follow.away, follow.unseen, detached = detached) {
-                  if (detached) onBackToLatest()
+                  if (detached) { if (onAgent) onAgentBackToLatest() else onBackToLatest() }
                   scope.launch {
                       if (detached) withTimeoutOrNull(BACK_TO_LATEST_WAIT_MS) { snapshotFlow { detachedNow }.first { it == null } }
                       withFrameNanos { }

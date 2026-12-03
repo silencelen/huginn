@@ -62,7 +62,8 @@ class EarlierPagerTest {
                 try {
                     gate?.await()
                     fail?.let { throw it }
-                    answer?.invoke(until) ?: book.getValue(until)
+                    // As appd answers an `until` read: the page ends where it was asked to.
+                    (answer?.invoke(until) ?: book.getValue(until)).copy(nextOffset = until)
                 } finally { inFlight-- }
             },
             put = { older -> start = older.windowStart; shown = prependTranscriptPage(shown, older) },

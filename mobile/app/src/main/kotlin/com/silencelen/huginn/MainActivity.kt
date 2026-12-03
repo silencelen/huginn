@@ -1063,6 +1063,8 @@ fun HuginnApp(
     val selectedStream by vm.selectedStream.collectAsState()
     val agentPage by vm.agentPage.collectAsState()
     val agentHistoryLoad by vm.agentHistoryLoad.collectAsState()
+    val agentHistoryLater by vm.agentHistoryLater.collectAsState()
+    val agentDetachedAt by vm.agentDetachedAt.collectAsState()
     val streamsSupported by vm.streamsSupported.collectAsState()
     val streamNote by vm.streamNote.collectAsState()
     LifecycleStartEffect(Unit) {
@@ -1102,6 +1104,7 @@ fun HuginnApp(
     val personIndex by vm.personIndex.collectAsState()
     val historyDetachedAt by vm.historyDetachedAt.collectAsState()
     val historyLater by vm.historyLater.collectAsState()
+    val historyMissed by vm.historyMissed.collectAsState()
     val transcriptError by vm.transcriptError.collectAsState()
     val drafts by vm.drafts.collectAsState()
     val account by vm.account.collectAsState()
@@ -1901,6 +1904,11 @@ fun HuginnApp(
                 agentPage = agentPage,
                 agentHistoryLoad = agentHistoryLoad,
                 onLoadEarlierAgent = { retry -> vm.loadEarlierAgent(name, retry) },
+                agentDetachedAt = agentDetachedAt,
+                agentHistoryLater = agentHistoryLater,
+                onLoadLaterAgent = { retry -> vm.loadLaterAgent(name, retry) },
+                onAgentReading = vm::setAgentReading,
+                onAgentBackToLatest = vm::agentBackToLatest,
                 streamsSupported = streamsSupported,
                 streamNote = streamNote,
                 // The session's OWN row from the list, so the marks describe this
@@ -1985,6 +1993,8 @@ fun HuginnApp(
                 onLoadEarlier = { retry -> vm.loadEarlierTranscript(name, retry) },
                 historyReveal = historyReveal,
                 onHistoryRevealed = vm::historyRevealed,
+                historyMissed = historyMissed,
+                onHistoryNotShown = vm::historyNotShown,
                 personIndex = personIndex,
                 historyDetachedAt = historyDetachedAt,
                 onJumpTo = { at -> vm.loadTranscriptUntil(name, at) },

@@ -6,11 +6,14 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -29,6 +32,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -49,7 +53,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  *     offsets are remembered, and after a page lands the first of them still
  *     there is put back where it was.
  *  3. A ROW ASKED FOR ([reveal], from [EarlierPager.loadUntil]): once its page
- *     has landed, scrolled to (it counts as the reader taking the list, through
+ *     has landed, scrolled to and handed back to [onRevealed]; a row that is
+ *     never found goes to [onMissed] instead, which claims no success (the
+ *     list's [JumpMissedLine] says the jump did not land). Once found it is
+ *     scrolled to (it counts as the reader taking the list, through
  *     [scrolls], so following the tail does not pull them back down). While the
  *     scroll runs nothing loads by itself (the scroll passes near an edge, and a
  *     page landing mid-scroll renumbered the rows under its target), and each step
@@ -76,6 +83,7 @@ fun EarlierHistory(
     onLoad: () -> Unit,
     reveal: Reveal? = null,
     onRevealed: (Reveal) -> Unit = {},
+    onMissed: (Reveal) -> Unit = onRevealed,
     scrolls: MutableState<Int>? = null,
     hasLater: Boolean = false,
     later: EarlierLoad = EarlierLoad.IDLE,
@@ -170,6 +178,7 @@ fun EarlierHistory(
     LaunchedEffect(key, reveal) {
         val r = reveal ?: return@LaunchedEffect
         revealing = true
+        var found = false
         try {
             val row = withTimeoutOrNull(REVEAL_WAIT_MS) {
                 snapshotFlow { EarlierRows.rowFor(rowsNow, r.at, r.preview) }.first { it != null }
@@ -190,15 +199,17 @@ fun EarlierHistory(
                         if (listState.firstVisibleItemIndex == leadNow + now || !listState.canScrollForward) break
                     }
                 } catch (e: CancellationException) {
+                    // The reader took the list mid-scroll: the row is there, theirs to read.
                     currentCoroutineContext().ensureActive()
                 }
+                found = EarlierRows.rowOfSeq(rowsNow, seq) != null
             }
         } finally {
             revealing = false
         }
         // A frame for the automatic loads held meanwhile to ask, before the reveal is handed back.
         withFrameNanos { }
-        onRevealed(r)
+        if (found) onRevealed(r) else onMissed(r)
     }
 }
 
@@ -270,6 +281,40 @@ fun LazyListScope.laterRetryRow(load: EarlierLoad, onRetry: () -> Unit) {
     }
 }
 
+/**
+ * The quiet line over the list when a jump did not show its row ([EarlierPager.missed]):
+ * a few seconds per miss, never a dialog. Nothing otherwise.
+ */
+@Composable
+fun BoxScope.JumpMissedLine(missed: Reveal?) {
+    var shown by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(missed?.id) {
+        val id = missed?.id ?: return@LaunchedEffect
+        shown = id
+        delay(JUMP_MISSED_MS)
+        if (shown == id) shown = null
+    }
+    if (missed == null || shown != missed.id) return
+    Surface(
+        Modifier.align(Alignment.TopCenter).padding(top = 8.dp, start = 16.dp, end = 16.dp).testTag(JUMP_MISSED_TAG),
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+    ) {
+        Text(
+            JUMP_MISSED,
+            Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+/** How long [JumpMissedLine] shows for one miss. */
+private const val JUMP_MISSED_MS: Long = 4_000
+
+const val JUMP_MISSED: String = "That message did not load."
+const val JUMP_MISSED_TAG: String = "jumpMissed"
 const val EARLIER_FAILED: String = "Earlier messages did not load."
 const val EARLIER_RETRY: String = "Retry"
 const val EARLIER_RETRY_TAG: String = "earlierRetry"

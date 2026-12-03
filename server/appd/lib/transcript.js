@@ -1089,7 +1089,12 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
   // A concurrent writer can leave a partial final line; leave it for next time.
   // Only at the LIVE end of the file — a window that stops at `until` ends on a
   // record boundary we chose, so there is nothing half-written down there.
-  if (until != null && !forwardCapped) {
+  // Except a RESUMING read whose `until` falls inside a record (a client reading
+  // forward a page's worth of bytes): it ends at the last whole record, exactly as
+  // the forward cap does, and nextOffset says where. A record cut there would be
+  // half in this page and half in the next, and in neither.
+  const midRecord = until != null && resuming && buf.length > 0 && buf[buf.length - 1] !== 0x0a;
+  if (until != null && !forwardCapped && !midRecord) {
     if (buf.length === 0 && offset != null) return emptyResult(start, truncated);
   } else {
     const lastNl = buf.lastIndexOf(0x0a);

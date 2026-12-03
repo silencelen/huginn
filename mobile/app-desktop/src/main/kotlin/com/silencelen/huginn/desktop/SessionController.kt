@@ -38,9 +38,7 @@ import com.silencelen.huginn.ui.PersonIndexFeed
 import com.silencelen.huginn.ui.Reveal
 import com.silencelen.huginn.data.PersonIndex
 import com.silencelen.huginn.ui.mergeTranscriptPage
-import com.silencelen.huginn.ui.mergeTranscriptTail
-import com.silencelen.huginn.ui.AgentHistory
-import com.silencelen.huginn.ui.prependTranscriptPage
+import com.silencelen.huginn.ui.StreamWindow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -352,16 +350,18 @@ class SessionController(
      * cursor for two files.
      *
      * [transcriptOffset]/[window] are byte positions in the session's own
-     * `.jsonl`; these are byte positions in one agent's. Reusing the first pair
-     * for both would tail an agent from an offset measured in the parent — a
-     * number that is meaningless there and, on a long session, past the end of the
-     * file. They are reset together with [_agentPage] on every stream switch.
+     * `.jsonl`; [agentStream]'s are byte positions in one agent's. Reusing the
+     * first pair for both would tail an agent from an offset measured in the
+     * parent — a number that is meaningless there and, on a long session, past the
+     * end of the file. It is cleared together with [_agentPage] on every stream
+     * switch. The agent's window is kept by the conversation's rules
+     * ([StreamWindow]: pages both ways, no row trimmed under a reader who is not
+     * following), and changed only under [agentLock]: the agent poll and its pages
+     * land on different threads.
      */
-    private var agentOffset: Long? = null
-    private var agentHistoryStart: Long? = null
-
-    /** The agent's tail merge dropped its oldest rows: the walk back is over (a page would sit above a hole). */
-    @Volatile private var agentTrimmed = false
+    private val agentStream = StreamWindow()
+    private val agentLock = Any()
+    private val agentWake = Channel<Unit>(Channel.CONFLATED)
 
     /**
      * The loaded part of the conversation and its edges (D3b, [HistoryWindow]):
@@ -459,19 +459,51 @@ class SessionController(
     /** The row [loadUntil] asks the transcript list to show; handed back by [historyRevealed]. */
     val historyReveal: StateFlow<Reveal?> = earlier.reveal
 
-    /** The picked agent's own walk, the same rules; every stream switch resets it. */
-    private val agentEarlier = EarlierPager(
+    /**
+     * The picked agent's own pages, the conversation's rules; every stream switch
+     * resets it. A page lands under [agentLock] with the generation checked there,
+     * as the conversation's do under [windowLock].
+     */
+    private val agentEarlier = agentStream.pager(
         scope = scope,
-        // Stops at MAX_AGENT_PAGED_EVENTS and after a trim (AgentHistory): the agent's
-        // tail merge still trims at the ceiling, and scrolling up must never reach it.
-        start = { AgentHistory.start(_agentPage.value, agentHistoryStart, agentTrimmed) },
-        read = { until -> client.agentTranscript(name, _selectedStream.value ?: error("no agent picked"), until = until) },
-        put = { older ->
-            agentHistoryStart = older.windowStart
-            _agentPage.value = prependTranscriptPage(_agentPage.value, older)
+        read = { offset, until ->
+            client.agentTranscript(name, _selectedStream.value ?: error("no agent picked"), offset = offset, until = until)
         },
+        // A daemon with the person's index ends a forward read at the last whole record.
+        cuts = { indexFeed.index.value != null },
+        guard = { block -> synchronized(agentLock) { block() } },
+        changed = { publishAgent() },
     )
     val agentHistoryLoad: StateFlow<EarlierLoad> = agentEarlier.load
+
+    /** The bottom of a detached agent window: a page below on its way, or the quiet retry row after one failed. */
+    val agentHistoryLater: StateFlow<EarlierLoad> = agentEarlier.later
+
+    private val _agentDetachedAt = MutableStateFlow<Long?>(null)
+
+    /** Where the picked agent's window stops once it no longer reaches the agent's tail; null while it does. */
+    val agentDetachedAt: StateFlow<Long?> = _agentDetachedAt.asStateFlow()
+
+    /** The agent's window to the flows the view reads. Under [agentLock]. */
+    private fun publishAgent() {
+        _agentPage.value = agentStream.window.page
+        _agentDetachedAt.value = agentStream.window.end
+    }
+
+    /** Reads the page after the newest one of a detached agent window, the same shape as [loadLater]. */
+    fun loadLaterAgent(retry: Boolean = false) {
+        if (_selectedStream.value != null) agentEarlier.loadLater(retry)
+    }
+
+    /** Whether the reader is following the picked agent's tail; the list reports it. */
+    fun setAgentReading(on: Boolean) {
+        agentStream.reading = on
+    }
+
+    /** The pill on a detached agent window: the agent's tail read afresh, at once. */
+    fun agentBackToLatest() {
+        if (agentStream.backToLatest()) agentWake.trySend(Unit)
+    }
 
     /** True while there is still conversation above what is on screen. */
     val hasEarlier: StateFlow<Boolean> = _page
@@ -496,6 +528,12 @@ class SessionController(
     }
 
     fun historyRevealed(r: Reveal) = earlier.revealed(r)
+
+    /** The list could not find a jump's row: the quiet line says so ([historyMissed]). */
+    fun historyNotShown(r: Reveal) = earlier.notShown(r)
+
+    /** The last ruler jump that did not show its row, for the quiet line over the list. */
+    val historyMissed: StateFlow<Reveal?> = earlier.missed
 
     private var prevCursor: Pair<Int, Int>? = null
     private var lastPromptFingerprint: String? = null
@@ -526,11 +564,11 @@ class SessionController(
         val next = agentId?.trim()?.takeIf { it.isNotEmpty() }
         if (next == _selectedStream.value) return
         _selectedStream.value = next
-        agentOffset = null
-        agentHistoryStart = null
-        agentTrimmed = false
-        _agentPage.value = null
-        agentEarlier.reset()
+        synchronized(agentLock) {
+            agentEarlier.reset()
+            agentStream.clear()
+            publishAgent()
+        }
         // The note belonged to the stream that is being left. A 404 for one agent
         // says nothing about the next.
         if (_streamsSupported.value) _streamNote.value = null
@@ -818,7 +856,8 @@ class SessionController(
                 var failures = 0
                 while (currentCoroutineContext().isActive) {
                     failures = if (pollAgentOnce(stream)) 0 else failures + 1
-                    delay(Backoff.transcript(failures))
+                    // "Jump to latest" cuts the wait short (agentBackToLatest).
+                    withTimeoutOrNull(Backoff.transcript(failures)) { agentWake.receive() }
                 }
             }
     }
@@ -853,21 +892,17 @@ class SessionController(
     internal suspend fun pollAgentOnce(agentId: String): Boolean {
         var ok = false
         var refreshList = false
-        runCatching { client.agentTranscript(name, agentId, agentOffset) }
+        val coldRead = agentStream.cold
+        runCatching { client.agentTranscript(name, agentId, agentStream.tailFrom()) }
             .onSuccess { page ->
                 ok = true
-                if (isTranscriptRestart(_agentPage.value, page)) {
-                    agentOffset = null
-                    agentHistoryStart = null
-                    agentTrimmed = false
-                    agentEarlier.reset()
-                } else {
-                    agentOffset = page.nextOffset
-                    if (agentHistoryStart == null) agentHistoryStart = page.windowStart
+                // The conversation's rules ([StreamWindow]), under the agent's lock: a
+                // page of the pager's lands before or after this, never in between, and a
+                // restart or a cold read drops the one in flight for the old window.
+                synchronized(agentLock) {
+                    if (agentStream.land(page, coldRead)) agentEarlier.reset()
+                    publishAgent()
                 }
-                val merged = mergeTranscriptTail(_agentPage.value, page)
-                if (merged.droppedEarlier > 0) agentTrimmed = true
-                _agentPage.value = merged.page
                 _streamNote.value = null
             }
             .onFailure { e ->

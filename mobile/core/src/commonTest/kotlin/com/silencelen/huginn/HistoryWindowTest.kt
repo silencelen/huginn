@@ -50,6 +50,18 @@ class HistoryWindowTest {
             title = title,
         )
 
+        /**
+         * `?offset=&until=`: the newest [limit] whole records from [offset] to [until];
+         * appd ends the page at the last whole record, and says so in nextOffset.
+         */
+        fun between(offset: Long, until: Long, limit: Int = 400): TranscriptPage {
+            reads++
+            val first = ((offset + 99) / 100).toInt()
+            val end = maxOf(first, (until / 100).toInt().coerceAtMost(size))
+            val from = maxOf(first, end - limit)
+            return pageOf(from, end, byte(from), byte(end))
+        }
+
         /** `?until=`: the last [limit] events before [until]. */
         fun until(until: Long, limit: Int = 400): TranscriptPage {
             reads++
@@ -211,7 +223,7 @@ class HistoryWindowTest {
     }
 
     @Test
-    fun `a far entry in a turn longer than the ceiling keeps a bounded window holding it`() = runTest {
+    fun `a far entry in a turn longer than the ceiling reads the page that starts at it, in a bounded number of reads`() = runTest {
         val f = Fake(20_000, users = setOf(100, 9000, 19_990))
         val index = PersonIndex(f.users.sorted().map { PersonMark(f.byte(it), text = "e$it") }, size = f.byte(f.size))
         var w = opened(f)
@@ -220,16 +232,30 @@ class HistoryWindowTest {
             start = { w.start },
             read = { until -> f.until(until) },
             put = { older -> w = HistoryWindow.prepend(w, older) },
+            index = { index },
             far = { at -> if (HistoryWindow.isFar(w, at)) HistoryWindow.farEnd(index, at) else null },
             around = { pages, end -> w = HistoryWindow.around(w, pages, end) },
+            below = EarlierPager.Below(
+                end = { w.end },
+                until = { HistoryWindow.nextBelow(w, index, f.byte(f.size)) },
+                read = { from, until -> f.between(from, until) },
+                put = { pages, end -> w = HistoryWindow.append(w, pages, end, f.byte(f.size)) },
+            ),
         )
+        val reads = f.reads
         val got = async { pager.loadUntil(f.byte(100)) }
         runCurrent()
         assertTrue(got.await())
+        assertTrue(f.reads - reads <= EarlierPager.MAX_READS, "${f.reads - reads} reads for one tap, not the 22 pages of the turn")
         val n = w.nums()
-        assertTrue(100 in n)
+        assertEquals(100, n.first(), "the entry is the window's first row")
         assertTrue(n.size <= MAX_WINDOW_EVENTS, "bounded: ${n.size}")
-        assertEquals(f.byte(n.last() + 1), w.end)
+        assertEquals(f.byte(n.last() + 1), w.end, "the window ends where appd ended the page")
+        assertContiguous(w)
+        // The rest of the turn loads below as the reader scrolls down, with nothing missing.
+        pager.loadLater()
+        runCurrent()
+        assertEquals(f.byte(w.nums().last() + 1), w.end)
         assertContiguous(w)
     }
 

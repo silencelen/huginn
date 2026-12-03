@@ -15,28 +15,6 @@ import com.silencelen.huginn.data.TranscriptPage
 const val MAX_WINDOW_EVENTS: Int = MAX_TRANSCRIPT_EVENTS * MAX_EXTENDED_FACTOR
 
 /**
- * An agent's stream keeps the tail merge's trim at [MAX_WINDOW_EVENTS] (D3 fix):
- * its walk back stops once it holds this many events, so scrolling up alone never
- * reaches the trim, and a tail that trims anyway (a live agent past the ceiling)
- * ends the walk rather than leave a gap ([AgentHistory]).
- */
-const val MAX_AGENT_PAGED_EVENTS: Int = MAX_WINDOW_EVENTS - MAX_TRANSCRIPT_EVENTS
-
-/** The walk back through a picked agent's stream, for both clients. */
-object AgentHistory {
-    /**
-     * Where the next earlier page of an agent's stream ends, or null when none is
-     * read: before the first page, at [MAX_AGENT_PAGED_EVENTS], or once the tail
-     * merge has [trimmed] the oldest rows (the handle then points above a hole).
-     */
-    fun start(page: TranscriptPage?, historyStart: Long?, trimmed: Boolean): Long? = when {
-        page == null || trimmed -> null
-        page.events.size >= MAX_AGENT_PAGED_EVENTS -> null
-        else -> historyStart ?: page.windowStart
-    }
-}
-
-/**
  * Where one page of a window begins: the seq its first event has in the window,
  * and the byte its first record starts at. Pages abut, so a window cut at a seam
  * is exactly the window that page started, and reading `until` [at] refills
@@ -155,7 +133,8 @@ object HistoryWindow {
     /**
      * Pages read below a detached window's end ([EarlierPager.loadLater]): [pages],
      * oldest first, the first starting at the window's end, together ending at
-     * [end]. Past the ceiling the oldest part goes at a seam (the start moves with
+     * [end], appd's `nextOffset` for the newest (never the `until` asked for: appd
+     * ends a read early at its byte cap, and the window then stays detached). Past the ceiling the oldest part goes at a seam (the start moves with
      * it, so scrolling up refills exactly), never the rows just above the new ones;
      * a window that now ends at the tail's offset [tail] follows the tail again.
      * Anything that does not start at the window's end is not put.
@@ -187,30 +166,23 @@ object HistoryWindow {
     }
 
     /**
-     * Where the next page below a detached window ends: the start of the next page
-     * the window gave up when it can (an exact page), else the person's message
-     * about a page's worth of bytes on (by the window's own density), else the
-     * next one, else the tail's offset. Never past [tail]; null while attached.
+     * Where the next page below a detached window ends. Without an [index] only a
+     * place known to start a record: a page the window gave up, else the tail's
+     * offset (an older appd loses a record cut at a guess). With one (appd then ends
+     * a forward read at the last whole record) about a page on by the window's own
+     * bytes per event, at the person's furthest message within that reach when
+     * there is one. Never past [tail] or a page given up; the window's end itself
+     * when it already ends at the tail; null while attached or when nothing below
+     * is known yet.
      */
     fun nextBelow(w: TranscriptWindow, index: PersonIndex?, tail: Long?): Long? {
         val end = w.end ?: return null
-        val cap = tail ?: Long.MAX_VALUE
-        w.below.firstOrNull { it > end }?.let { return minOf(it, cap) }
+        val exact = listOfNotNull(w.below.firstOrNull { it > end }, tail).minOrNull() ?: return null
         val page = w.page
         val start = w.start
-        val reach = if (page != null && start != null && page.events.isNotEmpty() && end > start) {
-            end + ((end - start).toDouble() / page.events.size * BELOW_PAGE_EVENTS).toLong()
-        } else {
-            end
-        }
-        var first: Long? = null
-        var best: Long? = null
-        for (m in index?.messages.orEmpty()) {
-            if (m.at <= end || m.at >= cap) continue
-            if (first == null) first = m.at
-            if (m.at <= reach) best = m.at else break
-        }
-        return best ?: first ?: tail
+        if (index == null || page == null || start == null || page.events.isEmpty() || end <= start) return exact
+        val reach = minOf(exact, maxOf(end + 1, end + (end - start) / page.events.size * BELOW_PAGE_EVENTS))
+        return index.messages.lastOrNull { it.at > end && it.at <= reach }?.at ?: reach
     }
 
     /** "Jump to latest": a cold tail read replaces the window, which follows the tail again. */
@@ -309,8 +281,8 @@ object HistoryWindow {
     /** Room below a renumbered window for the pages read back into it before the next renumbering. */
     private const val RENUMBER_GAP = 1 shl 20
 
-    /** About how many events a page read below a detached window brings. */
-    private const val BELOW_PAGE_EVENTS = 400
+    /** About how many events a page read below a detached window aims at: under a page, so appd keeps them all. */
+    private const val BELOW_PAGE_EVENTS = 300
 
     /** [page]'s live fields over [current]'s, as the tail merge carries them, with the window's [events] and start. */
     private fun carry(current: TranscriptPage, page: TranscriptPage, events: List<TranscriptEvent>): TranscriptPage =

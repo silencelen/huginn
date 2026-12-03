@@ -73,7 +73,9 @@ import com.silencelen.huginn.notify.WatchService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -377,18 +379,19 @@ internal class AgentStream {
     var selected: String? = null
         private set
 
-    var page: TranscriptPage? = null
-        private set
+    /**
+     * The picked agent's window, kept by the conversation's rules ([StreamWindow]):
+     * pages load both ways, and no row is trimmed under a reader who is not following.
+     */
+    val history = StreamWindow()
 
-    var offset: Long? = null
-        private set
+    val page: TranscriptPage? get() = history.window.page
 
-    var historyStart: Long? = null
-        private set
+    /** Where the next tail read goes on from. */
+    val offset: Long? get() = history.offset
 
-    /** The tail merge dropped the oldest rows: the walk back is over (a page would sit above a hole). */
-    var trimmed: Boolean = false
-        private set
+    /** Where the loaded part of the agent's stream begins: the handle for reading further back. */
+    val historyStart: Long? get() = history.window.start
 
     /** Why the strip is disabled, or null when it is not. */
     var note: String? = null
@@ -412,10 +415,7 @@ internal class AgentStream {
         val next = agentId?.trim()?.takeIf { it.isNotEmpty() && it != StreamPicker.MAIN_KEY }
         if (next == selected) return false
         selected = next
-        offset = null
-        historyStart = null
-        trimmed = false
-        page = null
+        history.clear()
         // The note belonged to the stream being left. A failure reading one agent
         // says nothing about the next — unless the whole ROUTE is missing, which
         // is a fact about the host and outlives any selection.
@@ -423,22 +423,15 @@ internal class AgentStream {
         return true
     }
 
-    /** One page landed. */
-    fun land(fresh: TranscriptPage) {
-        if (isTranscriptRestart(page, fresh)) {
-            offset = null
-            historyStart = null
-            trimmed = false
-        } else {
-            offset = fresh.nextOffset
-            // The first page defines where history begins; later tail reads are
-            // BELOW it and must not move the handle.
-            if (historyStart == null) historyStart = fresh.windowStart
-        }
-        val merged = mergeTranscriptTail(page, fresh)
-        if (merged.droppedEarlier > 0) trimmed = true
-        page = merged.page
+    /**
+     * One tail page landed, read cold when [coldRead] ("Jump to latest"). The
+     * first page defines where history begins; later tail reads land BELOW it.
+     *
+     * @return true when what the pager has in flight is for a window that is gone.
+     */
+    fun land(fresh: TranscriptPage, coldRead: Boolean = false): Boolean {
         note = null
+        return history.land(fresh, coldRead)
     }
 
     /**
@@ -476,12 +469,6 @@ internal class AgentStream {
         agents: List<com.silencelen.huginn.data.AgentRun>,
         nowSec: Long,
     ): List<StreamPicker.Item> = StreamPicker.items(agents, nowSec, selected, expanded)
-
-    /** An older page, read backwards from [historyStart]. */
-    fun prepend(older: TranscriptPage) {
-        historyStart = older.windowStart
-        page = prependTranscriptPage(page, older)
-    }
 
     /**
      * A read failed.
@@ -4467,6 +4454,12 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
 
     fun historyRevealed(r: Reveal) = sessionLoads.revealed(r)
 
+    /** The list could not find a jump's row: the quiet line says so ([historyMissed]). */
+    fun historyNotShown(r: Reveal) = sessionLoads.notShown(r)
+
+    /** The last ruler jump that did not show its row, for the quiet line over the list. */
+    val historyMissed: StateFlow<Reveal?> = sessionLoads.missed
+
     /** The bottom of a detached window: a page below on its way, or the quiet retry row after one failed. */
     val historyLater: StateFlow<EarlierLoad> = sessionLoads.laterLoad
 
@@ -4543,6 +4536,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     private fun publishStream() {
         _selectedStream.value = stream.selected
         _agentPage.value = stream.page
+        _agentDetachedAt.value = stream.history.window.end
         _streamNote.value = stream.note
         _streamsSupported.value = stream.supported
         _streamsExpanded.value = stream.expanded
@@ -4569,16 +4563,15 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         agentStreamJob = viewModelScope.launch {
             awaitReady()
             while (isActive) {
-                runCatching { client.agentTranscript(name, picked, stream.offset) }
-                    .onSuccess {
-                        if (isTranscriptRestart(stream.page, it)) agentEarlier.reset()
-                        stream.land(it)
-                    }
+                val coldRead = stream.history.cold
+                runCatching { client.agentTranscript(name, picked, stream.history.tailFrom()) }
+                    .onSuccess { if (stream.land(it, coldRead)) agentEarlier.reset() }
                     .onFailure { e ->
                         stream.fail((e as? HuginnClient.HuginnException)?.code, e.message)
                     }
                 publishStream()
-                delay(2500)
+                // "Jump to latest" cuts the wait short (agentBackToLatest).
+                withTimeoutOrNull(2500) { agentWake.receive() }
             }
         }
     }
@@ -4614,24 +4607,47 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
      * ([EarlierPager]): this page belongs to the session AND the agent that asked
      * for it, so every switch resets it and drops the page in flight.
      */
-    private val agentEarlier = EarlierPager(
+    private val agentEarlier = stream.history.pager(
         scope = viewModelScope,
-        // Stops at MAX_AGENT_PAGED_EVENTS and after a trim (AgentHistory): the agent's
-        // tail merge still trims at the ceiling, and scrolling up must never reach it.
-        start = { AgentHistory.start(stream.page, stream.historyStart, stream.trimmed) },
-        read = { until ->
+        read = { offset, until ->
             client.agentTranscript(
                 currentSession ?: error("no session open"),
                 stream.selected ?: error("no agent picked"),
+                offset = offset,
                 until = until,
             )
         },
-        put = { older ->
-            stream.prepend(older)
-            publishStream()
-        },
+        // A daemon with the person's index ends a forward read at the last whole record.
+        cuts = { sessionLoads.index.value != null },
+        changed = { publishStream() },
     )
     val agentHistoryLoad: StateFlow<EarlierLoad> = agentEarlier.load
+
+    /** The bottom of a detached agent window: a page below on its way, or the quiet retry row after one failed. */
+    val agentHistoryLater: StateFlow<EarlierLoad> = agentEarlier.later
+
+    private val _agentDetachedAt = MutableStateFlow<Long?>(null)
+
+    /** Where the picked agent's window stops once it no longer reaches the agent's tail; null while it does. */
+    val agentDetachedAt: StateFlow<Long?> = _agentDetachedAt.asStateFlow()
+
+    private val agentWake = Channel<Unit>(Channel.CONFLATED)
+
+    /** Reads the page after the newest one of a detached agent window, the same shape as [loadLaterTranscript]. */
+    fun loadLaterAgent(name: String, retry: Boolean = false) {
+        if (stream.selected == null || !stillReading(name)) return
+        agentEarlier.loadLater(retry)
+    }
+
+    /** The list reports whether the reader is following the picked agent's tail. */
+    fun setAgentReading(on: Boolean) {
+        stream.history.reading = on
+    }
+
+    /** The pill on a detached agent window: the agent's tail read afresh, at once. */
+    fun agentBackToLatest() {
+        if (stream.history.backToLatest()) agentWake.trySend(Unit)
+    }
 
     /** The picked agent's own history walk, the same shape as [loadEarlierTranscript]. */
     fun loadEarlierAgent(name: String, retry: Boolean = false) {

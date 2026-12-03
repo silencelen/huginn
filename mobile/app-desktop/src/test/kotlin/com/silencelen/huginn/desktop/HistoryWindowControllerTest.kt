@@ -45,6 +45,14 @@ class HistoryWindowControllerTest {
                 val body = when {
                     request.url.encodedPath.endsWith("/transcript/index") ->
                         """{"messages":[${users.sorted().joinToString(",") { """{"at":${100L * it},"text":"e$it"}""" }}],"size":${100L * size},"claudeSessionId":"cs-1"}"""
+                    until != null && offset != null -> {
+                        synchronized(untils) { untils += until }
+                        // As appd reads between two offsets: the newest whole records, ending at the last whole one.
+                        val first = ((offset + 99) / 100).toInt()
+                        val end = maxOf(first, (until / 100).toInt().coerceAtMost(size))
+                        val from = maxOf(first, end - 10)
+                        page(from, end, 100L * from, 100L * end)
+                    }
                     until != null -> {
                         synchronized(untils) { untils += until }
                         val end = (until / 100).toInt().coerceAtMost(size)
@@ -75,13 +83,14 @@ class HistoryWindowControllerTest {
         c.pollMainOnce()
         withTimeout(5_000) { c.personIndex.first { it != null } }
         assertTrue(withTimeout(5_000) { c.loadUntil(100L * 100) })
-        assertEquals(3, synchronized(untils) { untils.size }, "three pages, not the 489 between")
-        assertEquals(100L * 130, c.historyDetachedAt.value, "the window ends at the next message")
-        assertEquals((100 until 130).map { "e$it" }, c.page.value!!.events.map { it.text })
+        // The page that starts at the entry, read forward toward the next message (D3 fix 2).
+        assertEquals(2, synchronized(untils) { untils.size }, "two reads, not the 489 pages between")
+        assertEquals(100L * 107, c.historyDetachedAt.value, "the window ends where appd ended the page")
+        assertEquals((100 until 107).map { "e$it" }, c.page.value!!.events.map { it.text })
         assertEquals(100L * 100, c.historyReveal.value!!.at)
         size += 3
         c.pollMainOnce()
-        assertEquals(30, c.page.value!!.events.size, "detached: the tail adds no rows")
+        assertEquals(7, c.page.value!!.events.size, "detached: the tail adds no rows")
         c.backToLatest()
         c.pollMainOnce()
         assertNull(c.historyDetachedAt.value)

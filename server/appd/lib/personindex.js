@@ -56,6 +56,8 @@ const MESSAGE_KEY = Buffer.from('"message":');
 const USER_ARRAY = Buffer.from('{"role":"user","content":[');
 /** How a tool_result block opens, in either key order Claude Code has written. */
 const TOOL_RESULT_LEADS = [Buffer.from('{"tool_use_id":'), Buffer.from('{"type":"tool_result"')];
+/** How a text block opens: JSON.stringify writes `type` first, as Claude Code builds it. */
+const TEXT_BLOCK = Buffer.from('{"type":"text"');
 
 const cache = new Map();
 
@@ -66,11 +68,11 @@ function startsWith(buf, a, b, lit) {
 /**
  * Whether the record in buf[a, b) can draw a bubble of the person's, from its
  * bytes. Only `queue-operation` and `user` records ever do. A `user` record whose
- * content array LEADS with a tool_result block is a tool's answer, passed
- * unparsed even when that answer is itself text blocks (Claude Code writes a
- * tool's answer as a record of its own, never beside the person's words); one
- * whose array has no text block anywhere in the record draws nothing either: the
- * reader takes a bubble's text from the array's text blocks only.
+ * array has no text block anywhere draws nothing (the reader takes a bubble's text
+ * from the array's text blocks only). One whose array LEADS with a tool_result
+ * block is a tool's answer, passed unparsed even when that answer is itself text
+ * blocks, unless a text block of its own stands beside it in the array: the reader
+ * draws those words, so the index marks them too ([topLevelBlock], no parse).
  */
 function candidate(buf, a, b) {
   if (startsWith(buf, a, b, TYPE_FIRST)) {
@@ -83,11 +85,36 @@ function candidate(buf, a, b) {
   const s = m + MESSAGE_KEY.length;
   if (m !== -1 && s + USER_ARRAY.length <= line.length
     && line.compare(USER_ARRAY, 0, USER_ARRAY.length, s, s + USER_ARRAY.length) === 0) {
-    const first = s + USER_ARRAY.length;
-    if (TOOL_RESULT_LEADS.some((lead) => startsWith(line, first, line.length, lead))) return false;
     if (line.indexOf(TYPE_TEXT) === -1) return false;
+    const first = s + USER_ARRAY.length;
+    if (TOOL_RESULT_LEADS.some((lead) => startsWith(line, first, line.length, lead))) {
+      return topLevelBlock(line, first, TEXT_BLOCK);
+    }
   }
   return true;
+}
+
+/**
+ * Whether the array whose elements begin at line[from] has an element of its own
+ * (not one nested in another) that opens with [lit]: a walk over the bytes that
+ * keeps the depth and skips strings, so a block quoted inside a tool's answer, or
+ * nested in its content, never counts.
+ */
+function topLevelBlock(line, from, lit) {
+  let depth = 0;
+  for (let k = from; k < line.length; k++) {
+    const c = line[k];
+    if (c === 0x22) {
+      for (k++; k < line.length && line[k] !== 0x22; k++) if (line[k] === 0x5c) k++;
+    } else if (c === 0x7b || c === 0x5b) {
+      if (depth === 0 && c === 0x7b && startsWith(line, k, line.length, lit)) return true;
+      depth++;
+    } else if (c === 0x7d || c === 0x5d) {
+      if (depth === 0) return false;
+      depth--;
+    }
+  }
+  return false;
 }
 
 /** Code points a one-line preview never carries: controls, bidi, zero-width, separators, tags. */

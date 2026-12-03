@@ -184,6 +184,30 @@ object Follow {
     }
 
     /**
+     * A row the reader could see, by its list key: where it stood and how many
+     * items were below it. What arrived since is read off THIS row (rows by
+     * identity), never off the window's start in bytes: a page above and the
+     * tail's new rows can land in one frame, and the net move of the start then
+     * says only "history", hiding the news under the fold.
+     */
+    data class Anchor(val key: Any, val index: Int, val after: Int)
+
+    /** The first row on screen as an [Anchor], or null for an empty list. */
+    fun anchorOf(visible: List<Pair<Any, Int>>, total: Int): Anchor? =
+        visible.firstOrNull()?.let { (key, index) -> Anchor(key, index, total - 1 - index) }
+
+    /**
+     * What arrived around [a] since it was taken: (rows above it, rows below it),
+     * from where its key stands now among the [visible] rows (key, index) of a
+     * list of [total] items. Null when it is no longer on screen: the caller
+     * cannot tell, and falls back to the start (see [prepended]).
+     */
+    fun arrivedAround(a: Anchor, visible: List<Pair<Any, Int>>, total: Int): Pair<Boolean, Boolean>? {
+        val index = visible.firstOrNull { it.first == a.key }?.second ?: return null
+        return (index > a.index) to (total - 1 - index > a.after)
+    }
+
+    /**
      * The list as measured, with where it is scrolled to taken out: the
      * viewport, and how tall each row on screen came out, by its key.
      */
@@ -274,6 +298,16 @@ fun FollowNewest(
     // changes height now is that content still laying out. See Follow.relaid.
     var settling by remember(key) { mutableStateOf(true) }
     val count by rememberUpdatedState(itemCount)
+    // A row on screen as of the last arrival handled or the last scroll that came
+    // to rest: what lands next is told apart by it (Follow.arrivedAround).
+    var anchor by remember(key) { mutableStateOf<Follow.Anchor?>(null) }
+    fun anchorNow(): Follow.Anchor? = listState.layoutInfo.let { info ->
+        Follow.anchorOf(info.visibleItemsInfo.map { it.key to it.index }, info.totalItemsCount)
+    }
+
+    LaunchedEffect(key, listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { moving -> if (!moving) anchor = anchorNow() }
+    }
 
     LaunchedEffect(key, listState, scrollbar) {
         listOfNotNull(listState.interactionSource, scrollbar).map { it.interactions }.merge().collect { i ->
@@ -368,7 +402,18 @@ fun FollowNewest(
     // `prepends` is a key too, so a change there is consumed by THIS run and can
     // never be left over to misread the next real arrival as history.
     LaunchedEffect(key, itemCount, revision, prepends, appends) {
-        val prepended = Follow.prepended(lastPrepends, prepends) || appends != lastAppends
+        val before = anchor
+        // The frame that lays this arrival out, so the anchor's row stands where it now is.
+        if (before != null && opened && itemCount != lastCount) withFrameNanos { }
+        val around = before?.let { a ->
+            val info = listState.layoutInfo
+            Follow.arrivedAround(a, info.visibleItemsInfo.map { it.key to it.index }, info.totalItemsCount)
+        }
+        // History above the reader, by the rows themselves: rows came in above the
+        // anchor and none below it. A page the reader asked for below a detached
+        // window (`appends`) is theirs too. Without an anchor on screen, the start.
+        val prepended = appends != lastAppends ||
+            (around?.let { (above, below) -> above && !below } ?: Follow.prepended(lastPrepends, prepends))
         lastPrepends = prepends
         lastAppends = appends
         if (itemCount <= 0) return@LaunchedEffect
@@ -393,6 +438,7 @@ fun FollowNewest(
             // collector's); this arrival still has its settling time to run out.
             currentCoroutineContext().ensureActive()
         }
+        if (!listState.isScrollInProgress) anchor = anchorNow()
         // Restarted by the next arrival, which is what keeps a live answer
         // settling for as long as it is still arriving.
         delay(SETTLE_MS)

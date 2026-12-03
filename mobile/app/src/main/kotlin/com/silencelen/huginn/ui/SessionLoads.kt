@@ -81,7 +81,6 @@ internal class SessionLoads(
         // A tick far back: a window around it, not every page between (D3b).
         far = { at -> if (HistoryWindow.isFar(window, at, ceiling)) HistoryWindow.farEnd(indexFeed.index.value, at) else null },
         around = { pages, end -> publish(HistoryWindow.around(window, pages, end, ceiling)) },
-        ceiling = ceiling,
         // Below a window that no longer reaches the tail: the next newer page as the
         // reader nears its bottom, and the tail again once it gets there.
         below = EarlierPager.Below(
@@ -98,6 +97,9 @@ internal class SessionLoads(
 
     /** The row [loadUntil] asks the list to show. */
     val reveal: StateFlow<Reveal?> = earlier.reveal
+
+    /** The last jump that did not show its row ([EarlierPager.missed]). */
+    val missed: StateFlow<Reveal?> = earlier.missed
 
     private val _agents = MutableStateFlow<List<AgentRun>>(emptyList())
 
@@ -298,6 +300,9 @@ internal class SessionLoads(
 
     /** The list has shown [r]. */
     fun revealed(r: Reveal) = earlier.revealed(r)
+
+    /** The list could not find a jump's row. */
+    fun notShown(r: Reveal) = earlier.notShown(r)
 
     /** Whether [name] is still the session on screen — see [loadEarlier]. */
     private fun stillReading(name: String): Boolean = pageStillWanted(name, openFor)

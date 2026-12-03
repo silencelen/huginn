@@ -4,11 +4,7 @@ import com.silencelen.huginn.data.PersonIndex
 import com.silencelen.huginn.data.PersonMark
 import com.silencelen.huginn.data.TranscriptEvent
 import com.silencelen.huginn.data.TranscriptPage
-import com.silencelen.huginn.ui.AgentHistory
 import com.silencelen.huginn.ui.EarlierLoad
-import com.silencelen.huginn.ui.MAX_AGENT_PAGED_EVENTS
-import com.silencelen.huginn.ui.MAX_WINDOW_EVENTS
-import com.silencelen.huginn.ui.mergeTranscriptTail
 import com.silencelen.huginn.ui.EarlierPager
 import com.silencelen.huginn.ui.MAX_TRANSCRIPT_EVENTS
 import com.silencelen.huginn.ui.EarlierRows
@@ -109,7 +105,6 @@ class HistoryLandingTest {
                 TranscriptPage(events = listOf(said(1, "old1"), said(2, "old2")), windowStart = 600, nextOffset = 1000)
             },
             put = { older -> w = HistoryWindow.prepend(w, older, ceiling) },
-            ceiling = ceiling,
         )
         assertTrue(pager.loadEarlier(), "premise: the page goes out")
         runCurrent()
@@ -236,6 +231,13 @@ class HistoryLandingTest {
 
     // --------------------------------------------------- pages below (item 5)
 
+    /**
+     * A daemon that ends a forward read at the last whole record (one with the
+     * person's index): a page below aims at about a page and lands where appd
+     * ended it (D3 fix 2, principles A and B).
+     */
+    private companion object { val CUTS = PersonIndex() }
+
     private class Below(scope: kotlinx.coroutines.CoroutineScope, var w: TranscriptWindow, var tail: Long?, val pages: (Long, Long) -> TranscriptPage) {
         val asked = mutableListOf<Pair<Long, Long>>()
         var inFlight = 0
@@ -247,9 +249,10 @@ class HistoryLandingTest {
             start = { w.start },
             read = { error("nothing above is read here") },
             put = { older -> w = HistoryWindow.prepend(w, older) },
+            index = { CUTS },
             below = EarlierPager.Below(
                 end = { w.end },
-                until = { HistoryWindow.nextBelow(w, null, tail) },
+                until = { HistoryWindow.nextBelow(w, CUTS, tail) },
                 read = { from, until ->
                     asked += from to until
                     inFlight++; most = maxOf(most, inFlight)
@@ -320,9 +323,10 @@ class HistoryLandingTest {
             start = { b.w.start },
             read = { until -> records(maxOf(0L, until - 400), until) },
             put = { older -> b.w = HistoryWindow.prepend(b.w, older, ceiling) },
+            index = { CUTS },
             below = EarlierPager.Below(
                 end = { b.w.end },
-                until = { HistoryWindow.nextBelow(b.w, null, b.tail) },
+                until = { HistoryWindow.nextBelow(b.w, CUTS, b.tail) },
                 read = { from, until -> records(from, until) },
                 put = { got, end -> b.w = HistoryWindow.append(b.w, got, end, b.tail, ceiling) },
             ),
@@ -357,7 +361,7 @@ class HistoryLandingTest {
     }
 
     @Test
-    fun `the next page below ends at a page the window gave up, else a message about a page on, else the tail`() {
+    fun `the next page below ends at a page the window gave up, else the furthest message within about a page, else about a page on`() {
         // Paging back past the ceiling gave up the newest pages: they are exact pages again.
         var w = HistoryWindow.tail(TranscriptWindow(), page(3000, 3100, "t1", "t2"), reading = true, cap = 2, ceiling = 3)
         w = HistoryWindow.prepend(w, page(2000, 3000, "a", "b"), ceiling = 3)
@@ -371,22 +375,9 @@ class HistoryLandingTest {
         // Ten events a hundred bytes: a page of 400 events is about 4000 bytes on.
         assertEquals(3000L, HistoryWindow.nextBelow(far, index, tail = 9500))
         assertEquals(2100L, HistoryWindow.nextBelow(far, PersonIndex(listOf(PersonMark(2100), PersonMark(90_000)), size = 99_000), tail = 99_000))
-        assertEquals(9500L, HistoryWindow.nextBelow(far, PersonIndex(listOf(PersonMark(1500)), size = 9500), tail = 9500))
+        // No message within reach: about a page on (appd ends the read at the last whole record).
+        assertEquals(5000L, HistoryWindow.nextBelow(far, PersonIndex(listOf(PersonMark(1500)), size = 9500), tail = 9500))
+        assertEquals(9500L, HistoryWindow.nextBelow(far, null, tail = 9500), "no index: only a place known to start a record")
         assertNull(HistoryWindow.nextBelow(HistoryWindow.tail(TranscriptWindow(), page(0, 10, "x"), reading = false), index, 10), "attached: nothing below")
-    }
-
-    /** Item 6: an agent's stream keeps the tail's trim, so its walk back stops short of it, and after it. */
-    @Test
-    fun `an agent's walk back stops before the tail merge's trim, and ends once the merge trimmed`() {
-        fun agentPage(n: Int) = TranscriptPage(events = (1..n).map { said(it, "a$it") }, windowStart = 5000, nextOffset = 9000)
-        assertEquals(5000L, AgentHistory.start(agentPage(MAX_AGENT_PAGED_EVENTS - 1), null, trimmed = false))
-        assertEquals(4000L, AgentHistory.start(agentPage(10), 4000L, trimmed = false))
-        assertNull(AgentHistory.start(agentPage(MAX_AGENT_PAGED_EVENTS), 4000L, trimmed = false), "at the cap: no more pages")
-        assertNull(AgentHistory.start(agentPage(10), 4000L, trimmed = true), "after a trim the handle points above a hole")
-        assertNull(AgentHistory.start(null, null, trimmed = false))
-        // The most a walk can leave is the cap plus one page: under the merge's ceiling.
-        assertTrue(MAX_AGENT_PAGED_EVENTS + 400 < MAX_WINDOW_EVENTS)
-        val merged = mergeTranscriptTail(agentPage(MAX_WINDOW_EVENTS), agentPage(5))
-        assertTrue(merged.droppedEarlier > 0, "past the ceiling the agent's merge trims, which the clients turn into trimmed")
     }
 }
