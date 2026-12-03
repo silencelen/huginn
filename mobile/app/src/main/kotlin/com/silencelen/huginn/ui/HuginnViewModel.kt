@@ -1039,6 +1039,67 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ------------------------------------------------- images in a page note
+
+    /**
+     * Uploads started from the page editor. Same route and limits as a chat
+     * attachment (`POST /v1/uploads` through [client]); the difference is the
+     * outcome — a finished upload becomes a reference line at the editor's cursor
+     * rather than a chip waiting for a send.
+     */
+    val noteUploads = NoteUploads(viewModelScope) { padSaver.pad.value?.id }
+
+    /** Photos or files picked for the open page. Only what the person picked is uploaded. */
+    fun attachToNote(uris: List<android.net.Uri>) {
+        val pad = padSaver.pad.value?.id ?: return
+        val cr = getApplication<Application>().contentResolver
+        AttachBatch.refusedNote(noteUploads.pending.value.size, uris.size)?.let { _toast.value = it }
+        AttachBatch.accept(noteUploads.pending.value.size, uris).forEach { uri ->
+            // The label is the picked item's own display name, which is a content
+            // provider query (a binder call), so it is asked for on IO and the
+            // upload only starts once it is known: the reference and the failure
+            // line then carry the same, real name.
+            viewModelScope.launch(Dispatchers.IO) {
+                val mime = runCatching { cr.getType(uri) }.getOrNull() ?: "application/octet-stream"
+                val name = runCatching {
+                    cr.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                        if (it.moveToFirst()) it.getString(0) else null
+                    }
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+                val isImage = mime.startsWith("image/")
+                val label = name ?: if (isImage) "image" else "file"
+                noteUploads.start(pad, label, image = isImage) {
+                    kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        if (isImage) {
+                            val jpeg = Attachments.toJpeg(getApplication(), uri) ?: error("could not read that image")
+                            client.upload(jpeg, Attachments.MIME, name?.let { jpegNameOf(it) })
+                        } else {
+                            val size = runCatching { cr.openAssetFileDescriptor(uri, "r")?.use { it.length } }.getOrNull() ?: -1L
+                            client.uploadStream(mime, name, UriByteStream(cr, uri, size))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** An image off the system clipboard, into the open page. Says so when there is none. */
+    fun pasteImageIntoNote() {
+        val pad = padSaver.pad.value?.id ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val clip = runCatching { clipboardImages.takeImage() }.getOrNull()
+            when (val plan = pastePlan(clip, noteUploads.pending.value.size)) {
+                is PasteOutcome.Refused -> _toast.value = plan.why
+                is PasteOutcome.Attach -> noteUploads.start(pad, plan.name, image = true) {
+                    client.upload(plan.jpeg, Attachments.MIME, plan.name)
+                }
+            }
+        }
+    }
+
+    private fun jpegNameOf(raw: String): String =
+        raw.substringBeforeLast('.').ifBlank { "photo" } + ".jpg"
+
     /** The system clipboard, read lazily — constructing it needs a Context. */
     private val clipboardImages: ImageClipboard by lazy { AndroidImageClipboard(getApplication()) }
 
@@ -1209,6 +1270,8 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        // Nothing may wait in the note queue once there is no editor for it.
+        noteUploads.close()
         // A cleared model is not where a held reply should go (nor kept alive by it).
         if (com.silencelen.huginn.notify.HeldReplies.sink === heldReplySink) {
             com.silencelen.huginn.notify.HeldReplies.sink = null

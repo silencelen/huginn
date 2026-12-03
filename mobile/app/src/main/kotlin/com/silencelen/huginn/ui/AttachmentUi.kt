@@ -150,3 +150,41 @@ fun AttachButton(
         )
     }
 }
+
+/**
+ * The page editor's attach control: a photo, a file, or the clipboard's image.
+ *
+ * Chat's menu without its page row (a page cannot hold a page) and without the
+ * camera. Whatever is picked uploads at once and lands in the note as a reference
+ * line at the cursor — see [NoteImages].
+ */
+@Composable
+fun NoteAttachButton(
+    onPick: (List<Uri>) -> Unit,
+    onPasteImage: () -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val pickImages = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(AttachBatch.MAX_ITEMS)
+    ) { uris -> if (uris.isNotEmpty()) onPick(uris) }
+    val pickFiles = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> if (uris.isNotEmpty()) onPick(uris) }
+    val rows = listOf(
+        AttachRow("photo-library", "Photo library", Icons.Outlined.Image) {
+            pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        },
+        AttachRow("local-file", "Local file", Icons.Outlined.Description) { pickFiles.launch(arrayOf("*/*")) },
+        AttachRow("paste-image", "Paste image", Icons.Outlined.ContentPaste, onPasteImage),
+    )
+    Box {
+        IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(46.dp)) {
+            Icon(
+                Icons.Outlined.AttachFile,
+                contentDescription = "Attach an image or file",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        HouseMenu(expanded = menuOpen, onDismiss = { menuOpen = false }, items = attachChooserItems(rows))
+    }
+}

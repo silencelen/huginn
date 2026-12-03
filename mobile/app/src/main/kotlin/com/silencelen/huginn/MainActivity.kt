@@ -2278,6 +2278,17 @@ fun HuginnApp(
                 onSendElsewhere = openPad?.content?.takeIf { it.isNotBlank() }
                     ?.let { text -> { pendingPadText = text } },
                 onRename = { name -> vm.renameScratchpad(id, name) },
+                images = remember(vm) {
+                    com.silencelen.huginn.ui.NoteImageSlot(
+                        uploads = vm.noteUploads,
+                        attachButton = {
+                            com.silencelen.huginn.ui.NoteAttachButton(
+                                onPick = { vm.attachToNote(it) },
+                                onPasteImage = { vm.pasteImageIntoNote() },
+                            )
+                        },
+                    )
+                },
             )
         }
         val storagePane: @Composable () -> Unit = {

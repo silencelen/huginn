@@ -25,6 +25,10 @@ import com.silencelen.huginn.data.DraftBook
 import com.silencelen.huginn.desktop.AppStore
 import com.silencelen.huginn.desktop.View
 import com.silencelen.huginn.ui.ScratchpadEditorView
+import com.silencelen.huginn.ui.NoteImageSlot
+import com.silencelen.huginn.ui.NoteUploads
+import com.silencelen.huginn.desktop.attach.AttachFilePicker
+import com.silencelen.huginn.desktop.attach.NoteImageSink
 import com.silencelen.huginn.ui.ScratchpadListView
 import com.silencelen.huginn.ui.SendTargetPanel
 import kotlinx.coroutines.launch
@@ -166,6 +170,15 @@ private fun PadEditor(store: AppStore, target: PadTarget?, modifier: Modifier) {
     val chats by store.chats.collectAsState()
     val scope = rememberCoroutineScope()
     var picking by remember { mutableStateOf(false) }
+    var choosingFile by remember { mutableStateOf(false) }
+
+    // Images in the page: uploads ride the chat route and limits, and each lands
+    // as a reference line at the cursor (see NoteImages). Cancelled with the editor.
+    val uploads = remember(store) { NoteUploads(store.scope) { store.padSaver.pad.value?.id } }
+    DisposableEffect(uploads) { onDispose { uploads.close() } }
+    val sink = remember(store, uploads) {
+        NoteImageSink(store.client, uploads) { store.padSaver.pad.value?.id }
+    }
 
     // The write that is still in the air lands as the editor goes, on the STORE's
     // scope — this composition's is cancelled at the same instant.
@@ -197,7 +210,19 @@ private fun PadEditor(store: AppStore, target: PadTarget?, modifier: Modifier) {
             },
             onSendElsewhere = if (text.isNotBlank()) ({ picking = true }) else null,
             onRename = { name -> scope.launch { store.renamePad(pad?.id ?: return@launch, name) } },
+            images = NoteImageSlot(
+                uploads = uploads,
+                attachButton = {
+                    TextButton(onClick = { choosingFile = true }) { Text("Attach") }
+                },
+                onPaste = { sink.paste() },
+            ),
         )
+    }
+
+    AttachFilePicker(visible = choosingFile) { files ->
+        choosingFile = false
+        if (files.isNotEmpty()) sink.attachFiles(files)
     }
 
     if (picking) {

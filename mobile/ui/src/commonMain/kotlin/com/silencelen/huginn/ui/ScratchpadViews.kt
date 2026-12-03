@@ -36,6 +36,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -260,6 +272,7 @@ fun ScratchpadEditorView(
     onSendHere: (() -> Unit)? = null,
     onSendElsewhere: (() -> Unit)? = null,
     onRename: ((String) -> Unit)? = null,
+    images: NoteImageSlot? = null,
 ) {
     if (pad == null) {
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -285,10 +298,61 @@ fun ScratchpadEditorView(
                 TextButton(onClick = { renaming = true }) { Text("Rename") }
             }
         }
+        // The field holds a selection as well as text, because a reference to an
+        // uploaded image goes in AT THE CURSOR. The TEXT is always the page's own
+        // (the saver publishes it synchronously, so it never lags a keystroke);
+        // only the selection and the composing region live here.
+        var field by remember(pad.id) { mutableStateOf(TextFieldValue(pad.content, TextRange(pad.content.length))) }
+        val shown = if (field.text == pad.content) field else TextFieldValue(
+            pad.content,
+            TextRange(field.selection.min.coerceAtMost(pad.content.length), field.selection.max.coerceAtMost(pad.content.length)),
+        )
+        if (images != null) {
+            val landed by images.uploads.landed.collectAsState()
+            LaunchedEffect(landed, pad.id) {
+                val items = images.uploads.take(pad.id)
+                if (items.isNotEmpty()) {
+                    // Folded through one running text and cursor: `shown` is a value
+                    // captured at composition, so building each insert from it would
+                    // let the second of two landed items overwrite the first.
+                    val r = NoteImages.applyLanded(shown.text, shown.selection.max, items)
+                    r.rejected.forEach { (item, why) -> images.uploads.reject(item.label, why) }
+                    if (r.text != shown.text) {
+                        field = TextFieldValue(r.text, TextRange(r.cursor))
+                        onEdit(r.text)
+                    }
+                }
+            }
+        }
+        val pasteKey = remember { IntArray(1) }
         OutlinedTextField(
-            value = pad.content,
-            onValueChange = onEdit,
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
+            value = shown,
+            onValueChange = { next -> field = next; if (next.text != pad.content) onEdit(next.text) },
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp)
+                // Ctrl/Cmd+V with an image on the clipboard is the shell's to take;
+                // anything else (text, an empty clipboard) falls through to the
+                // field's own paste, so a text paste stays a text paste.
+                // Ctrl/Cmd+Shift+V is a plain-text paste and is left alone. Holding
+                // the key repeats KeyDown with no flag to tell it, so the first
+                // KeyDown decides (1 = taken by us, 2 = left to the field) until
+                // the matching KeyUp: one paste per press.
+                .onPreviewKeyEvent { e ->
+                    if (e.key != Key.V) return@onPreviewKeyEvent false
+                    when (e.type) {
+                        KeyEventType.KeyUp -> { pasteKey[0] = 0; false }
+                        KeyEventType.KeyDown -> when {
+                            pasteKey[0] == 1 -> true
+                            pasteKey[0] == 2 -> false
+                            (e.isCtrlPressed || e.isMetaPressed) && !e.isShiftPressed -> {
+                                val took = images?.onPaste?.invoke() == true
+                                pasteKey[0] = if (took) 1 else 2
+                                took
+                            }
+                            else -> false
+                        }
+                        else -> false
+                    }
+                },
             placeholder = { Text("Anything worth keeping") },
             textStyle = MaterialTheme.typography.bodyMedium,
         )
@@ -303,9 +367,11 @@ fun ScratchpadEditorView(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
+            images?.attachButton?.invoke()
             onSendElsewhere?.let { TextButton(onClick = it) { Text("Send to…") } }
             onSendHere?.let { TextButton(onClick = it) { Text(sendHereLabel) } }
         }
+        if (images != null) NoteImageLines(images.uploads)
         note?.let {
             Row(
                 Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, bottom = 4.dp),
@@ -329,6 +395,56 @@ fun ScratchpadEditorView(
             onDismiss = { renaming = false },
             onConfirm = { next -> renaming = false; onRename(next) },
         )
+    }
+}
+
+/**
+ * What a page editor offers for images: where uploads are tracked, the shell's own
+ * attach control, and (desktop) the Ctrl/Cmd+V hook.
+ *
+ * @param onPaste called on Ctrl/Cmd+V; true means an image or file on the clipboard
+ *   was taken (and is uploading), false lets the field paste text as it always did.
+ */
+class NoteImageSlot(
+    val uploads: NoteUploads,
+    val attachButton: @Composable () -> Unit,
+    val onPaste: (() -> Boolean)? = null,
+)
+
+/** What is uploading, and why the last one failed — one quiet line each, under the editor. */
+@Composable
+private fun NoteImageLines(uploads: NoteUploads) {
+    val pending by uploads.pending.collectAsState()
+    val failure by uploads.failure.collectAsState()
+    pending.forEach { p ->
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "Uploading ${p.label}…",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { uploads.cancel(p.id) }) { Text("Cancel") }
+        }
+    }
+    failure?.let {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                it,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { uploads.dismissFailure() }) { Text("ok") }
+        }
     }
 }
 
