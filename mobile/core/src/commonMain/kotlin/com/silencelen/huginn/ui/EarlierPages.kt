@@ -55,6 +55,9 @@ data class Reveal(val at: Long, val preview: String?, val id: Long)
  * that handle.
  *
  * @param index the person's index for [loadUntil]'s preview, when there is one.
+ * @param far for an entry [loadUntil] would have to page a long way back to, where a window around it ends
+ *   (D3b: [HistoryWindow.isFar], [HistoryWindow.farEnd]); null walks back page by page.
+ * @param around puts such a window, oldest page first, and the byte it ends at, in place of the one on screen.
  */
 class EarlierPager(
     private val scope: CoroutineScope,
@@ -62,6 +65,9 @@ class EarlierPager(
     private val read: suspend (until: Long) -> TranscriptPage,
     private val put: (TranscriptPage) -> Unit,
     private val index: () -> PersonIndex? = { null },
+    private val far: (at: Long) -> Long? = { null },
+    private val around: (pages: List<TranscriptPage>, end: Long) -> Unit = { _, _ -> },
+    private val ceiling: Int = MAX_WINDOW_EVENTS,
 ) {
     private val _load = MutableStateFlow(EarlierLoad.IDLE)
     val load: StateFlow<EarlierLoad> = _load.asStateFlow()
@@ -104,7 +110,9 @@ class EarlierPager(
                 _reveal.value = Reveal(at, preview, ++reveals)
                 return true
             }
-            val next = launchPage(retry = true) ?: return false
+            // Far back: a window around the entry, not every page between (D3b).
+            val end = far(at)
+            val next = (if (end != null) launchWindow(at, end) else launchPage(retry = true)) ?: return false
             next.join()
             if (gen != generation || _load.value == EarlierLoad.FAILED) return false
         }
@@ -122,6 +130,52 @@ class EarlierPager(
         job = null
         _load.value = EarlierLoad.IDLE
         _reveal.value = null
+    }
+
+    /**
+     * Reads a window around the entry at [at] in place of the one on screen:
+     * pages back from [end] until one holds it, keeping the oldest [ceiling]
+     * events' worth when the entry's turn is longer than that (the window then
+     * ends earlier). [around] puts it; a page that makes no progress fails.
+     */
+    private fun launchWindow(at: Long, end: Long): Job? {
+        if (job?.isActive == true) return null
+        val gen = generation
+        _load.value = EarlierLoad.LOADING
+        val launched = scope.launch {
+            val r = runCatching { readAround(at, end) }
+            if (r.isFailure) currentCoroutineContext().ensureActive()
+            if (gen != generation) return@launch
+            val got = r.getOrNull()
+            if (got == null) {
+                _load.value = EarlierLoad.FAILED
+            } else {
+                around(got.first, got.second)
+                _load.value = EarlierLoad.IDLE
+            }
+        }
+        job = launched
+        return launched
+    }
+
+    private suspend fun readAround(at: Long, end: Long): Pair<List<TranscriptPage>, Long>? {
+        val pages = ArrayDeque<TranscriptPage>()
+        var stop = end
+        var until = end
+        var events = 0
+        while (true) {
+            val p = read(until)
+            if (p.windowStart >= until) return null
+            pages.addFirst(p)
+            events += p.events.size
+            while (events > ceiling && pages.size > 1) {
+                val newest = pages.removeLast()
+                events -= newest.events.size
+                stop = newest.windowStart
+            }
+            if (p.windowStart <= at) return pages.toList() to stop
+            until = p.windowStart
+        }
     }
 
     private fun launchPage(retry: Boolean): Job? {

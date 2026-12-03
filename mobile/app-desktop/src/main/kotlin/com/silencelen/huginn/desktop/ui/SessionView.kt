@@ -155,6 +155,13 @@ import com.silencelen.huginn.ui.LocalImageSession
 import com.silencelen.huginn.ui.EdgeFadeRow
 import com.silencelen.huginn.ui.LocalTranscriptMetrics
 import com.silencelen.huginn.ui.FollowNewest
+import com.silencelen.huginn.ui.ConversationRuler
+import com.silencelen.huginn.ui.RulerMarks
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import com.silencelen.huginn.ui.EarlierHistory
 import com.silencelen.huginn.ui.EarlierLoadingLine
 import com.silencelen.huginn.ui.earlierLead
@@ -1120,6 +1127,8 @@ private fun ConversationTab(
     val mainLoad by controller.historyLoad.collectAsState()
     val agentLoad by controller.agentHistoryLoad.collectAsState()
     val historyReveal by controller.historyReveal.collectAsState()
+    val personIndex by controller.personIndex.collectAsState()
+    val detachedAt by controller.historyDetachedAt.collectAsState()
     val hasEarlier = if (onAgent) (current.windowStart > 0L) else mainHasEarlier
     val earlierLoad = if (onAgent) agentLoad else mainLoad
     // The one item above the rows: the quiet retry row, only after a failure.
@@ -1160,6 +1169,13 @@ private fun ConversationTab(
         onRevealed = controller::historyRevealed,
         scrolls = scrolls,
     )
+    // While the reader is not following the tail, the rows they read are never
+    // trimmed under them (D3b, HistoryWindow); an agent's stream is another window.
+    // Reported again once a ruler jump's row is shown: the jump counted as reading.
+    val revealing = historyReveal != null
+    LaunchedEffect(follow.following, onAgent, revealing) { if (!revealing) controller.setReading(!onAgent && !follow.following) }
+    val detachedNow by rememberUpdatedState(detachedAt)
+    val itemCountNow by rememberUpdatedState(itemCount)
 
     // A refresh that started failing after a page landed is a banner, not a
     // replacement: the transcript already on screen is still the best thing known.
@@ -1173,7 +1189,8 @@ private fun ConversationTab(
                     .padding(horizontal = 16.dp, vertical = 5.dp),
             )
         }
-        Box(Modifier.weight(1f)) {
+        Row(Modifier.weight(1f)) {
+        Box(Modifier.weight(1f).fillMaxHeight()) {
             // The gap between rows is a density decision the shell owns, not a
             // property of a transcript row — same seam the chat view reads.
             val metrics = LocalTranscriptMetrics.current
@@ -1227,9 +1244,33 @@ private fun ConversationTab(
             // from "not following". Floating over the list rather than a row under
             // it, and landing with the SAME scroll the follower uses, or the latch
             // never re-arms and the pill sticks.
-            BackToBottomPill(follow.away, follow.unseen) {
-                scope.launch { listState.scrollToNewest(itemCount, animate = true) }
+            // Detached (a ruler jump far back, or history read past the window's
+            // ceiling), the pill reads "Jump to latest" and the tail is read afresh
+            // before the same landing as the latch.
+            val detached = !onAgent && detachedAt != null
+            BackToBottomPill(follow.away, follow.unseen, detached = detached) {
+                if (detached) controller.backToLatest()
+                scope.launch {
+                    if (detached) withTimeoutOrNull(BACK_TO_LATEST_WAIT_MS) { snapshotFlow { detachedNow }.first { it == null } }
+                    withFrameNanos { }
+                    listState.scrollToNewest(itemCountNow, animate = !detached)
+                }
             }
+        }
+        // The ruler (D3b): a tick per message of the person over the whole
+        // conversation, beside the scroll bar; none from an older daemon.
+        personIndex?.takeIf { RulerMarks.shows(it, onAgent) }?.let { idx ->
+            ConversationRuler(
+                index = idx,
+                rows = rows,
+                lead = lead,
+                start = current.windowStart,
+                end = detachedAt ?: current.nextOffset,
+                listState = listState,
+                touch = false,
+                onJump = { mark -> scope.launch { controller.loadUntil(mark.at) } },
+            )
+        }
         }
     }
 }
@@ -1807,3 +1848,6 @@ private fun Composer(
 }
 
 
+
+/** How long the pill waits for the tail read afresh before landing anyway. */
+private const val BACK_TO_LATEST_WAIT_MS: Long = 10_000

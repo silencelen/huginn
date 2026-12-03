@@ -12,6 +12,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -117,6 +123,11 @@ fun SessionScreen(
     onLoadEarlier: (retry: Boolean) -> Unit = {},
     historyReveal: Reveal? = null,
     onHistoryRevealed: (Reveal) -> Unit = {},
+    personIndex: com.silencelen.huginn.data.PersonIndex? = null,
+    historyDetachedAt: Long? = null,
+    onJumpTo: (Long) -> Unit = {},
+    onReading: (Boolean) -> Unit = {},
+    onBackToLatest: () -> Unit = {},
     working: Boolean,
     attachments: List<AttachChipItem> = emptyList(),
     onAttach: (List<android.net.Uri>) -> Unit = {},
@@ -357,6 +368,11 @@ fun SessionScreen(
                     onLoadEarlier = onLoadEarlier,
                     historyReveal = historyReveal,
                     onHistoryRevealed = onHistoryRevealed,
+                    personIndex = personIndex,
+                    historyDetachedAt = historyDetachedAt,
+                    onJumpTo = onJumpTo,
+                    onReading = onReading,
+                    onBackToLatest = onBackToLatest,
                 attachments = attachments,
                 onAttach = onAttach,
                 onAttachFile = onAttachFile,
@@ -470,6 +486,11 @@ private fun SessionConversation(
     onLoadEarlier: (retry: Boolean) -> Unit = {},
     historyReveal: Reveal? = null,
     onHistoryRevealed: (Reveal) -> Unit = {},
+    personIndex: com.silencelen.huginn.data.PersonIndex? = null,
+    historyDetachedAt: Long? = null,
+    onJumpTo: (Long) -> Unit = {},
+    onReading: (Boolean) -> Unit = {},
+    onBackToLatest: () -> Unit = {},
     attachments: List<AttachChipItem> = emptyList(),
     onAttach: (List<android.net.Uri>) -> Unit = {},
     onAttachFile: (List<android.net.Uri>) -> Unit = {},
@@ -575,6 +596,13 @@ private fun SessionConversation(
         onRevealed = onHistoryRevealed,
         scrolls = followScrolls,
     )
+    // While the reader is not following the tail, the rows they read are never
+    // trimmed under them (D3b, HistoryWindow); an agent's stream is another window.
+    // Reported again once a ruler jump's row is shown: the jump counted as reading.
+    val revealing = historyReveal != null
+    LaunchedEffect(follow.following, onAgent, revealing) { if (!revealing) onReading(!onAgent && !follow.following) }
+    val detachedNow by rememberUpdatedState(historyDetachedAt)
+    val itemCountNow by rememberUpdatedState(rows.size + headerItems)
 
     // ⚠⚠ THE COLUMN PAYS THE KEYBOARD, not the composer row (2026-11-03). Paid
     // on the row, the card above was capped from the column's full height and
@@ -683,7 +711,8 @@ private fun SessionConversation(
             // a screen with no way to type into it, and nothing in the logs. The
             // desktop learned this at ChatView.kt:314 and SessionView.kt:278; the
             // phone's first SelectionContainer inherits it rather than rediscovers.
-            else -> Box(Modifier.weight(1f).fillMaxWidth()) {
+            else -> androidx.compose.foundation.layout.Row(Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier.weight(1f).fillMaxHeight()) {
               // ⚠⚠ THE GATED TOOLBAR IS PROVIDED **OUTSIDE** THE SelectionContainer.
               // It was inside for 3.1.1 through 3.5.0 and did nothing at all:
               // SelectionContainer reads `LocalTextToolbar.current` in its OWN
@@ -755,9 +784,33 @@ private fun SessionConversation(
               // Follow.kt): "Back to bottom" while scrolled up, "New messages"
               // once something landed below. Same scrollToNewest as the latch.
               EarlierLoadingLine(stripLoad)
-              BackToBottomPill(follow.away, follow.unseen) {
-                  scope.launch { listState.scrollToNewest(rows.size + headerItems, animate = true) }
+              // Detached (a ruler jump far back, or history read past the window's
+              // ceiling), the pill reads "Jump to latest" and the tail is read afresh
+              // before the same landing as the latch.
+              val detached = !onAgent && historyDetachedAt != null
+              BackToBottomPill(follow.away, follow.unseen, detached = detached) {
+                  if (detached) onBackToLatest()
+                  scope.launch {
+                      if (detached) withTimeoutOrNull(BACK_TO_LATEST_WAIT_MS) { snapshotFlow { detachedNow }.first { it == null } }
+                      withFrameNanos { }
+                      listState.scrollToNewest(itemCountNow, animate = !detached)
+                  }
               }
+            }
+            // The ruler (D3b): a tick per message of the person over the whole
+            // conversation, a finger's strip to scrub; none from an older daemon.
+            personIndex?.takeIf { RulerMarks.shows(it, onAgent) }?.let { idx ->
+                ConversationRuler(
+                    index = idx,
+                    rows = rows,
+                    lead = headerItems,
+                    start = shown.windowStart,
+                    end = historyDetachedAt ?: shown.nextOffset,
+                    listState = listState,
+                    touch = true,
+                    onJump = { onJumpTo(it.at) },
+                )
+            }
             }
         }
 
@@ -1278,3 +1331,6 @@ private fun AgentRow(a: com.silencelen.huginn.data.AgentRun) {
         }
     }
 }
+
+/** How long the pill waits for the tail read afresh before landing anyway. */
+private const val BACK_TO_LATEST_WAIT_MS: Long = 10_000

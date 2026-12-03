@@ -4459,6 +4459,15 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
 
     fun historyRevealed(r: Reveal) = sessionLoads.revealed(r)
 
+    /** Where the session's window stops once it no longer reaches the live tail (D3b); null while it does. */
+    val historyDetachedAt: StateFlow<Long?> = sessionLoads.detachedAt
+
+    /** The list reports whether the reader is reading history rather than following the tail. */
+    fun setTranscriptReading(on: Boolean) = sessionLoads.setReading(on)
+
+    /** The pill while the window is detached: the tail read afresh in place of it. */
+    fun transcriptBackToLatest() = sessionLoads.backToLatest()
+
     /** True while there is still conversation above what is on screen. */
     val hasEarlier: StateFlow<Boolean> = sessionLoads.history
         .map { (it?.windowStart ?: 0L) > 0L }

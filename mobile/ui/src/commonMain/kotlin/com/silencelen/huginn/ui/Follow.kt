@@ -480,10 +480,11 @@ fun BoxScope.BackToBottomPill(
     away: Boolean,
     unseen: Boolean,
     modifier: Modifier = Modifier,
+    detached: Boolean = false,
     onClick: () -> Unit,
 ) {
     AnimatedVisibility(
-        visible = away || unseen,
+        visible = away || unseen || detached,
         modifier = modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
         // BRAND.md section 6: arrivals cubic-bezier(0.2, 0, 0, 1), departures
         // ease-in, both inside the 150–400 ms band, no overshoot.
@@ -494,8 +495,13 @@ fun BoxScope.BackToBottomPill(
         // and `away` in the same frame, and a "New messages" pill must not flip to
         // "Back to bottom" for its 150 ms exit. A plain holder, not state — the
         // exit frames recompose anyway, and only a visible pill may rewrite it.
-        val shown = remember { arrayOf(if (unseen) NEW_MESSAGES else BACK_TO_BOTTOM) }
-        if (away || unseen) shown[0] = if (unseen) NEW_MESSAGES else BACK_TO_BOTTOM
+        val label = when {
+            unseen -> NEW_MESSAGES
+            detached -> JUMP_TO_LATEST
+            else -> BACK_TO_BOTTOM
+        }
+        val shown = remember { arrayOf(label) }
+        if (away || unseen || detached) shown[0] = label
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHighest,
             contentColor = MaterialTheme.colorScheme.onSurface,
@@ -529,6 +535,13 @@ fun BoxScope.BackToBottomPill(
 const val BACK_TO_BOTTOM_TAG: String = "backToBottom"
 const val BACK_TO_BOTTOM: String = "Back to bottom"
 const val NEW_MESSAGES: String = "New messages"
+
+/**
+ * The pill while the window no longer reaches the live tail (D3b: a ruler jump far
+ * back, or history read past the window's ceiling): shown even at the window's
+ * own bottom, and the tap reads the tail afresh before landing there.
+ */
+const val JUMP_TO_LATEST: String = "Jump to latest"
 
 private const val PILL_IN_MS = 200
 private const val PILL_OUT_MS = 150

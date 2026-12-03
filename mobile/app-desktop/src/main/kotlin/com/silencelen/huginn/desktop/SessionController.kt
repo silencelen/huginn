@@ -30,6 +30,10 @@ import com.silencelen.huginn.ui.StreamPicker
 import com.silencelen.huginn.ui.isTranscriptRestart
 import com.silencelen.huginn.ui.EarlierLoad
 import com.silencelen.huginn.ui.EarlierPager
+import com.silencelen.huginn.ui.HistoryWindow
+import com.silencelen.huginn.ui.MAX_WINDOW_EVENTS
+import com.silencelen.huginn.ui.TranscriptWindow
+import kotlinx.coroutines.channels.Channel
 import com.silencelen.huginn.ui.PersonIndexFeed
 import com.silencelen.huginn.ui.Reveal
 import com.silencelen.huginn.data.PersonIndex
@@ -39,7 +43,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
@@ -346,7 +349,7 @@ class SessionController(
      * THE SECOND CURSOR PAIR, and it exists because there is no such thing as one
      * cursor for two files.
      *
-     * [transcriptOffset]/[historyStart] are byte positions in the session's own
+     * [transcriptOffset]/[window] are byte positions in the session's own
      * `.jsonl`; these are byte positions in one agent's. Reusing the first pair
      * for both would tail an agent from an offset measured in the parent — a
      * number that is meaningless there and, on a long session, past the end of the
@@ -356,11 +359,44 @@ class SessionController(
     private var agentHistoryStart: Long? = null
 
     /**
-     * The byte the OLDEST page on screen begins at, and the handle for reading
-     * further back. Null until a page has landed; 0 once the whole conversation
-     * is in view.
+     * The loaded part of the conversation and its edges (D3b, [HistoryWindow]):
+     * its start is the handle for reading further back, null until a page has
+     * landed and 0 once the whole conversation is in view. At most
+     * [MAX_WINDOW_EVENTS] events plus one page on its way. Changed only under
+     * [windowLock]: the tail poll and the pages land on different threads.
      */
-    private var historyStart: Long? = null
+    @Volatile private var window = TranscriptWindow()
+    private val windowLock = Any()
+
+    private val _detachedAt = MutableStateFlow<Long?>(null)
+
+    /** Where the window stops once it no longer reaches the live tail (the pill reads "Jump to latest"); null while it does. */
+    val historyDetachedAt: StateFlow<Long?> = _detachedAt.asStateFlow()
+
+    /** The reader is not following the tail: the rows they read are never trimmed under them. */
+    @Volatile private var reading = false
+
+    /** "Jump to latest" asked for: the next tail read is a cold one that replaces the window. */
+    @Volatile private var cold = false
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+
+    private fun publish(change: (TranscriptWindow) -> TranscriptWindow) = synchronized(windowLock) {
+        window = change(window)
+        _page.value = window.page
+        _detachedAt.value = window.end
+    }
+
+    /** Whether the reader is reading history rather than following the tail; the list reports it. */
+    fun setReading(on: Boolean) {
+        reading = on
+    }
+
+    /** The pill while detached: reads the tail afresh, at once, in place of the window. */
+    fun backToLatest() {
+        if (!window.detached) return
+        cold = true
+        wake.trySend(Unit)
+    }
 
     /**
      * The person's own messages over the whole session transcript, for the scroll
@@ -383,13 +419,15 @@ class SessionController(
      */
     private val earlier = EarlierPager(
         scope = scope,
-        start = { historyStart ?: _page.value?.windowStart },
+        start = { window.start ?: window.page?.windowStart },
         read = { until -> client.sessionTranscript(name, until = until) },
-        put = { older ->
-            historyStart = older.windowStart
-            _page.value = prependTranscriptPage(_page.value, older)
-        },
+        put = { older -> publish { HistoryWindow.prepend(it, older) } },
         index = { indexFeed.index.value },
+        // A tick far back: a window around it, not every page between (D3b).
+        far = { at ->
+            synchronized(windowLock) { if (HistoryWindow.isFar(window, at)) HistoryWindow.farEnd(indexFeed.index.value, at) else null }
+        },
+        around = { pages, end -> publish { HistoryWindow.around(it, pages, end) } },
     )
     val historyLoad: StateFlow<EarlierLoad> = earlier.load
 
@@ -422,7 +460,13 @@ class SessionController(
      * Loads pages until the index entry at [at] is on screen, then asks the list
      * to show its row ([historyReveal]): a tick of the ruler. See [EarlierPager.loadUntil].
      */
-    suspend fun loadUntil(at: Long): Boolean = earlier.loadUntil(at)
+    suspend fun loadUntil(at: Long): Boolean {
+        // A jump is reading history: the tail must not trim the rows it is loading.
+        // A jump that fails leaves the reader where they were, following or not.
+        val was = reading
+        reading = true
+        return earlier.loadUntil(at).also { if (!it) reading = was }
+    }
 
     fun historyRevealed(r: Reveal) = earlier.revealed(r)
 
@@ -656,7 +700,8 @@ class SessionController(
         val row = ownRow()
         val wait = TranscriptRetry.delayMs(failures, lastReadCode, row)
         if (wait <= Backoff.TRANSCRIPT_MS) {
-            delay(wait)
+            // "Jump to latest" cuts the healthy tick short (backToLatest).
+            withTimeoutOrNull(wait) { wake.receive() }
             return
         }
         withTimeoutOrNull(wait) {
@@ -676,7 +721,8 @@ class SessionController(
      */
     internal suspend fun pollMainOnce(): Boolean {
         var ok = false
-        val read = runCatching { client.sessionTranscript(name, transcriptOffset) }
+        val coldRead = cold
+        val read = runCatching { client.sessionTranscript(name, if (coldRead) null else transcriptOffset) }
         lastReadCode = (read.exceptionOrNull() as? HuginnClient.HuginnException)?.code
         read
             .onSuccess { page ->
@@ -686,19 +732,26 @@ class SessionController(
                 // position in a file this session never wrote), so drop
                 // them and let the next poll read the new tail.
                 val restart = isTranscriptRestart(_page.value, page)
-                val first = !restart && historyStart == null
+                val first = !restart && window.start == null
                 if (restart) {
                     transcriptOffset = null
-                    historyStart = null
+                    cold = false
                     earlier.reset()
                     indexFeed.reset()
+                    publish { HistoryWindow.tail(it, page, reading) }
+                } else if (coldRead) {
+                    // "Jump to latest": the tail read afresh replaces the detached
+                    // window, and a page on its way for the old one is dropped.
+                    cold = false
+                    transcriptOffset = page.nextOffset
+                    earlier.reset()
+                    publish { HistoryWindow.reattach(it, page) }
                 } else {
                     transcriptOffset = page.nextOffset
-                    // The first page defines where history begins; later tail
-                    // reads are BELOW it and must not move the handle.
-                    if (historyStart == null) historyStart = page.windowStart
+                    // :core's window, shared with the phone: past the ceiling it gives
+                    // up its far end, never the rows being read, never with a gap.
+                    publish { HistoryWindow.tail(it, page, reading) }
                 }
-                _page.value = mergeTranscriptPage(_page.value, page)
                 // The ruler's index: once the history is on screen, and again when
                 // the tail brings a new message of the person's.
                 if (first || (!restart && PersonIndexFeed.brings(page))) indexFeed.refresh()

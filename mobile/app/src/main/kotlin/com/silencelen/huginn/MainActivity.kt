@@ -1099,6 +1099,8 @@ fun HuginnApp(
     val hasEarlier by vm.hasEarlier.collectAsState()
     val historyLoad by vm.historyLoad.collectAsState()
     val historyReveal by vm.historyReveal.collectAsState()
+    val personIndex by vm.personIndex.collectAsState()
+    val historyDetachedAt by vm.historyDetachedAt.collectAsState()
     val transcriptError by vm.transcriptError.collectAsState()
     val drafts by vm.drafts.collectAsState()
     val account by vm.account.collectAsState()
@@ -1982,6 +1984,11 @@ fun HuginnApp(
                 onLoadEarlier = { retry -> vm.loadEarlierTranscript(name, retry) },
                 historyReveal = historyReveal,
                 onHistoryRevealed = vm::historyRevealed,
+                personIndex = personIndex,
+                historyDetachedAt = historyDetachedAt,
+                onJumpTo = { at -> vm.loadTranscriptUntil(name, at) },
+                onReading = vm::setTranscriptReading,
+                onBackToLatest = vm::transcriptBackToLatest,
                 pads = if (padsAvailable == true) pads else emptyList(),
                 padRefId = padRefs[com.silencelen.huginn.ui.ScratchpadRules.sessionRefKey(name)],
                 onPadRef = { vm.setPadRef(com.silencelen.huginn.ui.ScratchpadRules.sessionRefKey(name), it) },
