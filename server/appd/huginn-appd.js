@@ -34,6 +34,7 @@ const {
 } = require('./lib/pane');
 const { parseAskSidecar, fuseAskPrompt, degradedAskCard, parsePlanSidecar } = require('./lib/ask');
 const { readTranscript, liveActivity, unwrapPasted, lastWorkAt, transcriptHead } = require('./lib/transcript');
+const { personIndex } = require('./lib/personindex');
 const tlsLib = require('./lib/tls');
 const pairLib = require('./lib/paircodes');
 const usageLedgerLib = require('./lib/usageledger');
@@ -20046,6 +20047,27 @@ async function handleRequest(req, res) {
           return { tasks: bg.shells, bgAgents: bg.agents };
         })(),
       });
+    }
+
+    // The person's own messages over the WHOLE transcript, for the scroll ruler:
+    // each one's byte in the paging space (`at`: page back with `until` until
+    // `windowStart <= at` and it is loaded), its time and a short clean preview.
+    // Cheap after the first ask: cached per file and read on from where it
+    // stopped as the session grows (lib/personindex.js).
+    if ((m = p.match(/^\/v1\/sessions\/([A-Za-z0-9_][A-Za-z0-9_.-]{0,49})\/transcript\/index$/)) && req.method === 'GET') {
+      const name = m[1];
+      if (!(await requireSession(res, name, null, { shared: true }))) return;
+      const st = readSessionState(name);
+      if (!st || !st.transcript) {
+        return sendErr(res, 409, 'no transcript recorded for this session yet — the Claude hook fires on the first prompt');
+      }
+      if (!fs.existsSync(st.transcript)) return sendErr(res, 409, noTranscriptMessage(st.transcript));
+      rememberTranscript(st.transcript);
+      let idx;
+      try { idx = await personIndex(st.transcript); } catch (e) {
+        return sendErr(res, 409, `the transcript could not be read: ${e.code || e.message}`);
+      }
+      return sendJson(res, 200, { ...idx, claudeSessionId: st.sessionId || null });
     }
 
     // --- suggested next messages, generated when a turn has just ended

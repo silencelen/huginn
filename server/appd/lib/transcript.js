@@ -1906,6 +1906,15 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
     out.events = kept;
     out.truncated = true;
   }
+  // The person's bubbles say which record drew them: the byte a reader pages
+  // back to (`until`) to have them, and how a client finds the bubble an entry
+  // of the person's index (lib/personindex.js) names. Only theirs, so a page
+  // costs a few bytes more, not one field per event.
+  for (const e of out.events) {
+    if (e.kind !== 'user') continue;
+    const at = recordAt.get(e);
+    if (at != null) e.at = at;
+  }
   // Renumbered last, so list keys stay monotonic after a float or a move. The
   // seq is a per-response ordinal, not an identity that outlives the request.
   out.events.forEach((e, i) => { e.seq = i + 1; });
@@ -2058,5 +2067,5 @@ function transcriptHead(file) {
 module.exports = { readTranscript, digestToolInput, workflowName, textOf, liveActivity, machineText, describeMachineText, humanRemainder, parseAsk, startsAtBoundary,
   injectedByTool, typedByHuman, notificationEcho, skillNameFromBody,
   peerBody, peerNote, peerNoteFromQueue, projectRelayNote, unwrapPasted, lastWorkAt, transcriptHead,
-  firstElement, CROSS_TAG, AGENT_TAG,
+  firstElement, CROSS_TAG, AGENT_TAG, contextBreakdownBody,
 };
