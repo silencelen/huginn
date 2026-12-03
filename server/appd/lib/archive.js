@@ -62,7 +62,9 @@ function oneLine(raw, max = MAX_PREVIEW) {
 }
 
 /**
- * A path as a POSIX shell or fish will read it back unchanged: single-quoted, a quote written as `'\''`.
+ * A path as a POSIX shell will read it back unchanged: single-quoted, a quote written as `'\''`. Kept in
+ * exactly the shape the apps' RESUME_SHAPE accepts; fish reads a backslash before a quote, or a doubled one,
+ * inside single quotes as an escape (docs/design/session-names.md, "The archive card has no name").
  *
  * The cwd is written by Claude Code's own hook and is an ordinary directory
  * name in every observed case — but this string is handed to a person to PASTE
