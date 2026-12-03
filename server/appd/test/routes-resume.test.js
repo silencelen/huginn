@@ -378,8 +378,14 @@ const sessionRow = (body, name) => (body.sessions || []).find((s) => s.name === 
  * `is_error` result whose `result` string is the apology — because that, and not
  * a transcript record, is the only evidence a headless run leaves. Every later
  * run succeeds. Both record their argv and stdin.
+ *
+ * `--version` answers at once and is not a run, as with the real CLI: the daemon
+ * asks it when it starts (when it cannot read the version beside the binary), and
+ * a stub that waited for stdin there held the start up for seconds, which moved
+ * this file's usage readings out of step with its stalls.
  */
 const STUB = `#!/usr/bin/env node
+if (process.argv[2] === '--version') process.exit(0);
 const fs = require('fs');
 let stdin = '';
 process.stdin.on('data', (d) => { stdin += d; });
