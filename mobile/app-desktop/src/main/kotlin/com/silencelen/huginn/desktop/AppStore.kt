@@ -644,13 +644,32 @@ class AppStore(
     /** Called by the frame on every measured width. */
     fun noteFrameWidth(dp: Float) {
         if (dp == _frameWidthDp.value) return
-        val wasCompact = Responsive.compact(_frameWidthDp.value)
+        val wasCompact = Responsive.compact(_frameWidthDp.value, settings.listWidth.value)
         _frameWidthDp.value = dp
         // Leaving compact hands the persisted answer back, so the reveal must not
         // survive the trip: a window widened to 1440 would otherwise be showing a
         // list its own settings say is shut, and the notch would need TWO presses
         // to agree with what is on screen.
-        if (wasCompact && !Responsive.compact(dp)) _listRevealed.value = false
+        _listRevealed.value = Responsive.keepReveal(
+            _listRevealed.value, wasCompact, Responsive.compact(dp, settings.listWidth.value),
+        )
+    }
+
+    private var lastListWidth: Float? = null
+
+    /**
+     * Called by the frame when the persisted list width changes: the fold
+     * threshold moves with it, so a reveal made under the old threshold must
+     * be judged against both, exactly as a width change is.
+     */
+    fun noteListWidth(dp: Float) {
+        val before = lastListWidth ?: dp
+        lastListWidth = dp
+        if (before == dp) return
+        val w = _frameWidthDp.value
+        _listRevealed.value = Responsive.keepReveal(
+            _listRevealed.value, Responsive.compact(w, before), Responsive.compact(w, dp),
+        )
     }
 
     /**
@@ -661,7 +680,7 @@ class AppStore(
      * reader gets their list, and the remembered preference is untouched.
      */
     fun toggleList() {
-        if (Responsive.compact(_frameWidthDp.value)) _listRevealed.value = !_listRevealed.value
+        if (Responsive.compact(_frameWidthDp.value, settings.listWidth.value)) _listRevealed.value = !_listRevealed.value
         else settings.toggleListCollapsed()
     }
 
@@ -674,7 +693,7 @@ class AppStore(
     /** Is the list pane shut right now, by any of the three things that shut it. */
     fun listCollapsedNow(): Boolean = Responsive.listCollapsed(
         persisted = settings.listCollapsedNow(),
-        compact = Responsive.compact(_frameWidthDp.value),
+        compact = Responsive.compact(_frameWidthDp.value, settings.listWidth.value),
         revealed = _listRevealed.value,
     )
 

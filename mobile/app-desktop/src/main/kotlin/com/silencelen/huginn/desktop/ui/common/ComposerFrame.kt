@@ -1,134 +1,302 @@
 package com.silencelen.huginn.desktop.ui.common
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.OutlinedIconButton
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.desktop.Composer
 import com.silencelen.huginn.desktop.ComposerLayout
+import com.silencelen.huginn.desktop.ControlSeg
+import com.silencelen.huginn.desktop.Verb
+import com.silencelen.huginn.ui.system.Scale
+import com.silencelen.huginn.ui.system.shellTint
 
 /**
- * The frame both composers are drawn in — the chat's and the session's.
+ * The frame both composers are drawn in: the chat's and the session's.
  *
- * THE OWNER REPORTED THIS ONE: *"when in a session or chat view in huginn
- * desktop, and snapping the screen to the side so it's skinny, the chat box is
- * forced to be very tall, taking away a lot of space from the above session chat
- * or screen view. We should look at moving the items in the layout like the send
- * and interrupt buttons into symbols and/or stacked, as well as attach, to give
- * the textbox more horizontal space."*
+ * LAYOUT C, chosen by the owner from a width mockup. The box is ONE LINE tall
+ * until its text needs more (up to [Composer.fieldMaxHeight]); the paperclip
+ * sits INSIDE it at the left (centred while the box is one line, top left once it
+ * grows, the owner's own rule, see [Composer.attachAnchor]); Interrupt and Send
+ * are one combined control to the right of the box. The control's words become
+ * icons below [ComposerLayout.COMPACT_BELOW_DP] of composer width, and below
+ * [ComposerLayout.INTERRUPT_INSIDE_BELOW_DP] Interrupt moves inside the box too,
+ * leaving only Send outside. What each segment is, and when, is
+ * [Composer.controls], pure and tested; this file only draws that plan.
  *
- * WHY IT HAPPENS, which is the part that decides the fix. A composer is one Row
- * of fixed-size controls around a single WEIGHTED field, so the field is the only
- * child that can shrink — it absorbs every pixel Attach, Interrupt and Send
- * refuse to give up. At 420dp of window that is ~230dp of labelled buttons
- * against a field of ~190, the placeholder wraps to five lines, and the band
- * reaches 22% of the window for an EMPTY box. The transcript, which is the reason
- * the window is open, pays for all of it.
+ * The field is a plain BasicTextField in a bordered Row, as the phone's composer
+ * is, because Material's OutlinedTextField is 56dp tall at minimum and cannot hold
+ * a clip at its edge. The phone composer lives in the shared ui module and is not
+ * touched.
  *
- * So under [ComposerLayout.COMPACT_BELOW_DP] the field takes the whole width and
- * the controls go beneath it as their own icons — the owner's "symbols", on one
- * 32dp line instead of 230dp of words. Nothing else changes: same controls, same
- * order, same keyboard model (Enter sends, Shift+Enter is a newline, Ctrl+Enter
- * still sends), same attachments.
- *
- * ONE composable for both views rather than two parallel edits, because the two
- * composers have already drifted once — the chat's had no `widthIn` cap at all
- * while the session's stopped at 900dp, so at 1440 one of them spanned the pane
- * and the other did not. A shape they share cannot drift.
- *
- * @param attach the clip button, handed the layout like [actions] are. It draws a
- *   clip in both shapes, but NOT the same control: labelled-button geometry beside
- *   two 32dp icon buttons is what put the owner's send icon 8dp above his attach
- *   icon (see [Composer.CONTROL_DP]), so under the breakpoint it is an icon button
- *   built from the same constant as the rest of the line.
- * @param actions Stop/Interrupt and Send, in that order. Called in a `RowScope`
- *   so a caller can still weight or space something unusual.
- * @param field the text field. Handed the modifier it must use — the width
- *   (weighted, or full) AND the height cap, because both are decisions about the
- *   FRAME rather than about the field, and leaving the cap at the call site is
- *   how it stayed a constant 160dp through four window shapes.
+ * ONE composable for both views, because the two composers have drifted once.
+ * The caller keeps the keyboard (Enter, Shift+Enter, Tab, paste) in [fieldModifier].
  */
 @Composable
 fun ComposerFrame(
-    attach: @Composable (ComposerLayout) -> Unit,
-    actions: @Composable RowScope.(ComposerLayout) -> Unit,
-    field: @Composable (Modifier, ComposerLayout) -> Unit,
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    placeholder: (ComposerLayout) -> String,
+    attach: @Composable () -> Unit,
+    interruptLabel: String,
+    showInterrupt: Boolean,
+    onInterrupt: () -> Unit,
+    canSend: Boolean,
+    onSend: () -> Unit,
+    fieldModifier: Modifier = Modifier,
+    isError: Boolean = false,
 ) {
-    // ONE measurement for both questions. maxWidth decides the shape; maxHeight is
-    // the pane the field may not eat more than its share of — and in a Column the
-    // unweighted composer is measured against the whole remaining column, which is
-    // exactly the height the transcript would otherwise have had.
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val layout = ComposerLayout.of(maxWidth.value)
-        val fieldHeight = Modifier.heightIn(
-            min = Composer.FIELD_MIN_DP.dp,
-            max = Composer.fieldMaxHeight(maxHeight.value).dp,
-        )
-        when (layout) {
-            // The side controls are 40 dp against a field at least FIELD_MIN_DP
-            // tall, and the row aligns to the bottom so a grown field keeps them
-            // on its last line; each control therefore sits in a FIELD_MIN_DP-high
-            // band, centred, so on one line it shares the field's centre instead
-            // of hanging 8 dp below it.
-            ComposerLayout.FULL -> Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(Modifier.height(Composer.FIELD_MIN_DP.dp), contentAlignment = Alignment.Center) { attach(layout) }
-                // CAP BEFORE FILL, and before the weight for the same reason: the
-                // weight hands down a fixed width, and a cap inside fixed
-                // constraints can only coerce into them. The chat composer had no
-                // cap at all and spanned a 1440 pane while the session's stopped
-                // at 900 — two boxes for one job, disagreeing about the job.
-                field(
-                    Modifier.widthIn(max = Composer.FIELD_MAX_WIDTH_DP.dp)
-                        .weight(1f)
-                        .then(fieldHeight),
-                    layout,
-                )
-                Row(
-                    Modifier.height(Composer.FIELD_MIN_DP.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) { actions(layout) }
-            }
+        val plan = Composer.controls(layout, showInterrupt, canSend)
+        val cap = Composer.fieldMaxHeight(maxHeight.value).dp
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // CAP BEFORE FILL (the weight hands down a fixed width).
+            ComposerBox(
+                value, onValueChange, placeholder(layout), attach, plan.inBox,
+                interruptLabel, onInterrupt, isError, cap, layout,
+                Modifier.widthIn(max = Composer.FIELD_MAX_WIDTH_DP.dp).weight(1f),
+                fieldModifier,
+            )
+            ControlPill(plan.pill, plan.outside, interruptLabel, onInterrupt, onSend)
+        }
+    }
+}
 
-            ComposerLayout.COMPACT -> Column(Modifier.fillMaxWidth()) {
-                field(Modifier.fillMaxWidth().then(fieldHeight), layout)
-                // FlowRow rather than Row: three icons fit in anything this frame
-                // can now be dragged to, but a fourth control added later must
-                // wrap rather than push Send off the edge — which is the failure
-                // this whole file exists to undo.
-                ComposerControlRow {
-                    attach(layout)
-                    actions(layout)
+@Composable
+private fun ComposerBox(
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    placeholder: String,
+    attach: @Composable () -> Unit,
+    inBox: List<ControlSeg>,
+    interruptLabel: String,
+    onInterrupt: () -> Unit,
+    isError: Boolean,
+    cap: androidx.compose.ui.unit.Dp,
+    layout: ComposerLayout,
+    modifier: Modifier,
+    fieldModifier: Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val density = LocalDensity.current
+    var lines by remember { mutableIntStateOf(1) }
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    var rowOrigin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    var fieldRect by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    val latest = androidx.compose.runtime.rememberUpdatedState(value)
+    val latestChange = androidx.compose.runtime.rememberUpdatedState(onValueChange)
+    var boxDp by remember { mutableStateOf(Composer.FIELD_MIN_DP) }
+    val edge = when {
+        isError -> shellTint()
+        focused -> scheme.primary
+        else -> scheme.outline
+    }
+    // Both edge controls take the SAME offset: centred on one line, top left grown.
+    val top = Composer.attachTop(boxDp, lines).dp
+    Row(
+        modifier
+            .heightIn(min = Composer.FIELD_MIN_DP.dp, max = cap)
+            .onSizeChanged { boxDp = with(density) { it.height.toDp().value } }
+            // A click anywhere in the box that no control took (padding, the empty
+            // area of a grown box) focuses the field with the cursor at the end.
+            // The paperclip and Interrupt consume their own taps first.
+            .onGloballyPositioned { rowOrigin = it.positionInRoot() }
+            .pointerInput(Unit) {
+                detectTapGestures { at ->
+                    focus.requestFocus()
+                    // On the text itself the field places the cursor where it was clicked.
+                    if (fieldRect.contains(at + rowOrigin)) return@detectTapGestures
+                    val v = latest.value
+                    latestChange.value(v.copy(selection = androidx.compose.ui.text.TextRange(v.text.length)))
+                }
+            }
+            .border(if (focused) 2.dp else 1.dp, edge, RoundedCornerShape(Scale.s20)),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(Modifier.padding(start = Composer.controlInset().dp, top = top)) { attach() }
+        Box(
+            Modifier.weight(1f).padding(
+                start = Composer.controlInset().dp,
+                end = if (inBox.isEmpty()) Scale.s16 else Composer.controlInset().dp,
+                top = Composer.controlInset().dp + 6.dp,
+                bottom = Composer.controlInset().dp + 6.dp,
+            ),
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                modifier = Modifier.fillMaxWidth().focusRequester(focus)
+                    .onGloballyPositioned { fieldRect = it.boundsInRoot() }.then(fieldModifier),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = scheme.onSurface),
+                cursorBrush = SolidColor(scheme.primary),
+                interactionSource = interaction,
+                onTextLayout = { lines = it.lineCount },
+                decorationBox = { inner ->
+                    Box {
+                        if (value.text.isEmpty()) {
+                            Text(
+                                placeholder,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        inner()
+                    }
+                },
+            )
+        }
+        if (inBox.isNotEmpty()) {
+            Box(Modifier.padding(end = Composer.controlInset().dp, top = top)) {
+                inBox.forEach { seg ->
+                    if (seg.verb == Verb.INTERRUPT) {
+                        Tip(interruptLabel) {
+                            IconButton(
+                                onClick = onInterrupt,
+                                modifier = Modifier.size(Composer.CONTROL_DP.dp),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Stop,
+                                    contentDescription = interruptLabel,
+                                    tint = scheme.onSurface,
+                                    modifier = Modifier.size(Composer.CONTROL_GLYPH_DP.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+/**
+ * The combined control right of the box: Interrupt then Send in ONE outlined pill,
+ * or Send alone as a circle when [pill] is false. Each segment keeps its own verb.
+ */
+@Composable
+private fun ControlPill(
+    pill: Boolean,
+    segs: List<ControlSeg>,
+    interruptLabel: String,
+    onInterrupt: () -> Unit,
+    onSend: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val shape = CircleShape
+    Row(
+        Modifier
+            .height(Composer.FIELD_MIN_DP.dp)
+            .clip(shape)
+            .then(if (pill) Modifier.border(1.dp, scheme.outline, shape) else Modifier),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        segs.forEachIndexed { i, seg ->
+            if (i > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(scheme.outline))
+            when (seg.verb) {
+                Verb.INTERRUPT -> Segment(
+                    interruptLabel, Icons.Outlined.Stop, seg, onInterrupt,
+                    fill = null, ink = scheme.onSurface,
+                )
+                Verb.SEND -> Segment(
+                    "Send", Icons.AutoMirrored.Outlined.Send, seg, onSend,
+                    fill = if (seg.enabled) scheme.primary else scheme.onSurface.copy(alpha = 0.12f),
+                    ink = if (seg.enabled) scheme.onPrimary else scheme.onSurface.copy(alpha = 0.38f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Segment(
+    label: String,
+    icon: ImageVector,
+    seg: ControlSeg,
+    onClick: () -> Unit,
+    fill: androidx.compose.ui.graphics.Color?,
+    ink: androidx.compose.ui.graphics.Color,
+) {
+    val body: @Composable () -> Unit = {
+        Row(
+            Modifier
+                .fillMaxHeight()
+                .widthIn(min = if (seg.words) Composer.FIELD_MIN_DP.dp else Composer.PILL_ICON_DP.dp)
+                .then(if (fill != null) Modifier.background(fill) else Modifier)
+                .clickable(enabled = seg.enabled, role = Role.Button, onClick = onClick)
+                .padding(horizontal = if (seg.words) 14.dp else 0.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        ) {
+            Icon(
+                icon,
+                contentDescription = if (seg.words) null else label,
+                tint = ink,
+                modifier = Modifier.size(Composer.CONTROL_GLYPH_DP.dp),
+            )
+            if (seg.words) Text(label, color = ink, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        }
+    }
+    // The word is on the control itself in the full shape; as an icon it is in the tooltip.
+    if (seg.words) body() else Tip(label) { body() }
 }
 
 /**
@@ -152,97 +320,3 @@ fun ComposerChips(content: @Composable RowScope.() -> Unit) {
     }
 }
 
-/**
- * The controls' own line, under a compact field. Trailing, like the buttons were.
- *
- * ⚠ A FlowRow ALIGNS ITS ITEMS TO THE TOP OF A LINE, so one control of a different
- * height lands on a different centre from the rest — which is exactly the bug the
- * owner reported about Send and the clip. Nothing here fixes that; what fixes it is
- * that every control on this line is [Composer.CONTROL_DP] square, so the top and
- * the centre are the same answer. Anything added here must be that size too
- * (`ComposerControlSizeTest`), or this row needs a cross-axis alignment — which the
- * foundation pinned in this build does not offer per item.
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ComposerControlRow(content: @Composable RowScope.() -> Unit) {
-    FlowRow(
-        Modifier.fillMaxWidth().padding(top = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        // FlowRowScope IS a RowScope, which is what lets one `actions` lambda
-        // serve both layouts without either caller knowing which it is in.
-        content()
-    }
-}
-
-/**
- * One composer verb: a circle, with its word on hover ([Tip]).
- *
- * PR 4 (UI-AUDIT.md section 3, "Composer" and "Accent"): Send is THE one filled
- * primary circle on the screen, in both shapes; every other verb here — Stop,
- * Interrupt — is a plain outlined circle in onSurface ink, because stopping is
- * not a failure and red is for failures. The word lives in the tooltip and the
- * content description, the same trade the nav rail already makes.
- *
- * The circle is [Composer.CONTROL_DP] under the breakpoint, where every control on
- * the line must share one size (`ComposerControlSizeTest`), and [FULL_VERB] at
- * desk widths, where it sits beside a field at least [Composer.FIELD_MIN_DP] tall.
- *
- * @param prominent the primary verb (Send): the filled circle.
- */
-@Composable
-fun RowScope.ComposerAction(
-    layout: ComposerLayout,
-    label: String,
-    icon: ImageVector,
-    onClick: () -> Unit,
-    enabled: Boolean = true,
-    prominent: Boolean = false,
-) {
-    val scheme = MaterialTheme.colorScheme
-    val full = layout == ComposerLayout.FULL
-    val square = if (full) FULL_VERB else COMPACT_CONTROL
-    val glyph = if (full) FULL_GLYPH else COMPACT_GLYPH
-    Tip(label) {
-        if (prominent) {
-            FilledIconButton(
-                onClick = onClick,
-                enabled = enabled,
-                shape = CircleShape,
-                modifier = Modifier.size(square),
-            ) {
-                Icon(icon, contentDescription = label, modifier = Modifier.size(glyph))
-            }
-        } else {
-            OutlinedIconButton(
-                onClick = onClick,
-                enabled = enabled,
-                shape = CircleShape,
-                border = BorderStroke(1.dp, scheme.outline),
-                colors = IconButtonDefaults.outlinedIconButtonColors(contentColor = scheme.onSurface),
-                modifier = Modifier.size(square),
-            ) {
-                Icon(icon, contentDescription = label, modifier = Modifier.size(glyph))
-            }
-        }
-    }
-}
-
-/** The verb circle at desk widths, and its glyph. Not on the compact line. */
-private val FULL_VERB = 40.dp
-private val FULL_GLYPH = 20.dp
-
-/**
- * The compact control's own square, and the glyph inside it — [Composer.CONTROL_DP]
- * and [Composer.CONTROL_GLYPH_DP], NOT numbers of this file's own.
- *
- * They were private here, which is exactly how the attach button ended up a
- * different size from the two controls beside it: a constant only one of three
- * controls can see is not a shared constant. They live with the rest of the
- * composer's geometry now, and `AttachButton` reads the same two.
- */
-private val COMPACT_CONTROL = Composer.CONTROL_DP.dp
-
-private val COMPACT_GLYPH = Composer.CONTROL_GLYPH_DP.dp

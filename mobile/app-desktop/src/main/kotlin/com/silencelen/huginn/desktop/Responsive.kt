@@ -26,17 +26,59 @@ package com.silencelen.huginn.desktop
 object Responsive {
 
     /**
-     * Below this the window is ONE pane, and the list folds itself away.
+     * The FLOOR under which the window is ONE pane whatever the list's width.
      *
      * The same 700dp the phone uses (`MainActivity` `wide = maxWidth >= 700.dp`),
-     * and deliberately the same number rather than a desktop-flavoured near-miss:
-     * the two clients are answering one question about one window width, and a
-     * pair of thresholds a few dp apart is a pair that drifts.
+     * and deliberately the same number rather than a desktop-flavoured near-miss.
+     * It is now only the floor: the real threshold is [foldBelow], which also
+     * counts the list's own width.
      */
     const val COMPACT_BELOW_DP: Float = 700f
 
-    /** Is this window narrow enough that the list and the detail cannot share it. */
-    fun compact(windowDp: Float): Boolean = windowDp < COMPACT_BELOW_DP
+    /** The nav rail's width in dp; a test pins it to `Frame.railWidth`. */
+    const val RAIL_DP: Float = 52f
+
+    /**
+     * The narrowest conversation worth showing beside a list, in dp.
+     *
+     * 400 because the composer inside it (less 24dp of padding) is then 376dp,
+     * which still clears the 360dp where Interrupt has to move into the box, and
+     * a transcript column that wide is wider than a phone. Under it the
+     * conversation is a sliver (the owner's snapped-window screenshot).
+     */
+    const val MIN_CONVERSATION_DP: Float = 400f
+
+    /**
+     * The window width below which the list folds: rail + the width the list is
+     * really DRAWN at + [MIN_CONVERSATION_DP], never lower than
+     * [COMPACT_BELOW_DP]. With the default 320dp list that is 772dp.
+     *
+     * The drawn width is [listWidth]: the remembered width capped at
+     * [LIST_MAX_FRACTION] of the window. Counting the remembered width instead
+     * folded the list under the pointer while it was dragged wider on a mid-size
+     * window (the pane stops growing at the cap, the threshold kept growing). The
+     * threshold is the single crossing of `w = rail + drawn(w) + min`, solved in
+     * closed form; `w - drawn(w)` only rises with `w`, so it is one number per
+     * remembered width and cannot flicker at the seam.
+     */
+    fun foldBelow(persistedListDp: Float): Float {
+        val fixed = RAIL_DP + MIN_CONVERSATION_DP
+        val uncapped = fixed + Splitter.clamp(persistedListDp)
+        val capped = fixed / (1f - LIST_MAX_FRACTION)
+        return maxOf(COMPACT_BELOW_DP, minOf(uncapped, capped))
+    }
+
+    /** Is this window too narrow for the list and a usable conversation side by side. */
+    fun compact(windowDp: Float, persistedListDp: Float): Boolean =
+        windowDp < foldBelow(persistedListDp)
+
+    /**
+     * Whether a manual "show the list" on a narrow window survives a resize.
+     * It is a choice made WHILE narrow, so it lives until the width crosses the
+     * threshold in either direction; a person's own choice wins until then.
+     */
+    fun keepReveal(revealed: Boolean, wasCompact: Boolean, nowCompact: Boolean): Boolean =
+        revealed && wasCompact && nowCompact
 
     /**
      * The most of the window the list pane may ever take.
@@ -142,30 +184,51 @@ object Responsive {
  * order — one row of 32dp symbols instead of 230dp of words.
  */
 enum class ComposerLayout {
-    /** Attach, field, actions, all on one line. The desk shape. */
-    FULL,
+    /** Narrower than [INTERRUPT_INSIDE_BELOW_DP]: Interrupt joins the clip inside the box. */
+    NARROW,
 
-    /** Field on its own line, the controls as icons beneath it. */
+    /** Narrower than [COMPACT_BELOW_DP]: the one control carries icons, not words. */
     COMPACT,
+
+    /** The desk shape: the one control carries words. */
+    FULL,
 
     ;
 
     companion object {
         /**
-         * Below this many dp of COMPOSER width (not window width — the composer
-         * sits inside whatever the detail pane turned out to be, which is a
-         * different number at every seam position).
-         *
-         * 560 is where the full row stops working rather than where it starts
-         * looking tight: 230dp of controls plus the ~330dp the placeholder needs
-         * to stay on one line.
+         * Below this many dp of COMPOSER width (not window width) the control's
+         * words become icons. The owner chose layout C of the width mockup; its
+         * default breakpoints are kept as these two names.
          */
         const val COMPACT_BELOW_DP: Float = 560f
 
-        fun of(widthDp: Float): ComposerLayout =
-            if (widthDp < COMPACT_BELOW_DP) COMPACT else FULL
+        /** Below this, Interrupt moves inside the box; only Send stays outside. */
+        const val INTERRUPT_INSIDE_BELOW_DP: Float = 360f
+
+        fun of(widthDp: Float): ComposerLayout = when {
+            widthDp < INTERRUPT_INSIDE_BELOW_DP -> NARROW
+            widthDp < COMPACT_BELOW_DP -> COMPACT
+            else -> FULL
+        }
     }
 }
+
+/** Where the clip sits in the box: centred while one line, top left once it grows. */
+enum class AttachAnchor { CENTER, TOP }
+
+/** The two verbs of the combined control. Never swapped, never merged. */
+enum class Verb { INTERRUPT, SEND }
+
+/** One segment of the control: which verb, whether it can be pressed, whether it shows its word. */
+data class ControlSeg(val verb: Verb, val enabled: Boolean, val words: Boolean)
+
+/**
+ * What to draw: [inBox] sits inside the field's right edge, [outside] to the box's
+ * right; [pill] is whether the outside part is one outlined pill (two verbs or
+ * words) or a lone Send circle.
+ */
+data class ControlPlan(val inBox: List<ControlSeg>, val outside: List<ControlSeg>, val pill: Boolean)
 
 /** The composer's own geometry, apart from which shape its controls take. */
 object Composer {
@@ -181,8 +244,12 @@ object Composer {
      */
     const val FIELD_MAX_WIDTH_DP: Float = 900f
 
-    /** A field shorter than this is not a message box. */
-    const val FIELD_MIN_DP: Float = 56f
+    /**
+     * One line tall: the box's default and its minimum. It was 56 (Material's
+     * OutlinedTextField minimum); the box is a plain BasicTextField now, as the
+     * phone's is, so a line plus padding is all it needs.
+     */
+    const val FIELD_MIN_DP: Float = 40f
 
     /** What it was allowed to grow to before the window had any say: a constant. */
     const val FIELD_MAX_DP: Float = 160f
@@ -234,6 +301,9 @@ object Composer {
      */
     const val CONTROL_DP: Float = 32f
 
+    /** Each icon segment of the combined control, wide enough to hit with a mouse. */
+    const val PILL_ICON_DP: Float = 44f
+
     /** The glyph inside it. Sized to the control, not to the rail's 20dp icons. */
     const val CONTROL_GLYPH_DP: Float = 18f
 
@@ -246,5 +316,46 @@ object Composer {
      * carries all of it.
      */
     fun placeholder(full: String, hint: String, layout: ComposerLayout): String =
-        if (layout == ComposerLayout.COMPACT) full else "$full  ($hint)"
+        if (layout == ComposerLayout.FULL) "$full  ($hint)" else full
+
+    /** The words ride the pill only in the full shape. */
+    fun wordsInPill(layout: ComposerLayout): Boolean = layout == ComposerLayout.FULL
+
+    /** Space above and below a [CONTROL_DP] control in a one-line box. */
+    fun controlInset(): Float = (FIELD_MIN_DP - CONTROL_DP) / 2f
+
+    /**
+     * THE OWNER'S RULE: while the box is one line tall the clip is centred
+     * vertically; once the text goes to a second line (typed, pasted or
+     * Shift+Enter) or the box is bigger than one line, the clip stays top left.
+     * A box not measured yet (0 lines) counts as one line.
+     */
+    fun attachAnchor(lineCount: Int): AttachAnchor =
+        if (lineCount <= 1) AttachAnchor.CENTER else AttachAnchor.TOP
+
+    /** The clip's distance from the top of a box [boxDp] tall holding [lineCount] lines. */
+    fun attachTop(boxDp: Float, lineCount: Int): Float = when (attachAnchor(lineCount)) {
+        AttachAnchor.CENTER -> ((boxDp - CONTROL_DP) / 2f).coerceAtLeast(0f)
+        AttachAnchor.TOP -> controlInset()
+    }
+
+    /** The session offers Interrupt only while working with nothing typed. */
+    fun sessionInterrupt(working: Boolean, draftBlank: Boolean): Boolean = working && draftBlank
+
+    /**
+     * The combined control, as data. Interrupt (when offered; always enabled) and
+     * Send (enabled by [canSend]) keep their own segments in every shape, so a
+     * state change can never turn one verb into the other.
+     */
+    fun controls(layout: ComposerLayout, showInterrupt: Boolean, canSend: Boolean): ControlPlan {
+        val words = wordsInPill(layout)
+        val stop = ControlSeg(Verb.INTERRUPT, enabled = true, words = words)
+        val send = ControlSeg(Verb.SEND, enabled = canSend, words = words)
+        return when {
+            layout == ComposerLayout.NARROW ->
+                ControlPlan(if (showInterrupt) listOf(stop) else emptyList(), listOf(send), pill = false)
+            else ->
+                ControlPlan(emptyList(), if (showInterrupt) listOf(stop, send) else listOf(send), pill = true)
+        }
+    }
 }

@@ -109,7 +109,6 @@ import com.silencelen.huginn.desktop.attach.rememberAttachmentController
 import com.silencelen.huginn.ui.AttachChipRow
 import com.silencelen.huginn.ui.PANE_SEPARATOR
 import com.silencelen.huginn.ui.composeMessage
-import com.silencelen.huginn.desktop.ui.common.ComposerAction
 import com.silencelen.huginn.desktop.ui.common.ComposerFrame
 import com.silencelen.huginn.desktop.ui.common.DeskType
 import com.silencelen.huginn.desktop.ui.common.PaneScrollbar
@@ -1721,42 +1720,35 @@ private fun Composer(
         // the cap-before-fill that used to live on the line below, which is now one
         // decision for both boxes instead of two that had already disagreed.
         ComposerFrame(
-            attach = { layout ->
+            value = field,
+            onValueChange = { field = it; onDraft(it.text); exitRecallIfDiverged(recall, it.text) },
+            placeholder = { layout ->
+                Composer.placeholder(
+                    "Send to the pane…",
+                    "Enter to send · Shift+Enter for a new line",
+                    layout,
+                )
+            },
+            attach = {
                 AttachButton(
-                    layout = layout,
                     pads = pads,
                     padRefId = padRefId,
                     onPadRef = onPadRef,
                     onPickFile = { picking = true },
                 )
             },
-            actions = { layout ->
-                // Esc is how you stop Claude at the keyboard, so with nothing typed
-                // that is the action this composer should offer — and only then,
-                // since a Stop sitting beside half a written instruction is a
-                // keystroke away from throwing the instruction away.
-                if (working && draft.isBlank()) {
-                    ComposerAction(
-                        layout,
-                        "Interrupt",
-                        Icons.Outlined.Stop,
-                        { controller.sendKeys(listOf("Escape")) },
-                    )
-                }
-                ComposerAction(
-                    layout,
-                    "Send",
-                    Icons.AutoMirrored.Outlined.Send,
-                    submit,
-                    enabled = canSend,
-                    prominent = true,
-                )
-            },
-        ) { fieldModifier, layout ->
-            OutlinedTextField(
-                value = field,
-                onValueChange = { field = it; onDraft(it.text); exitRecallIfDiverged(recall, it.text) },
-                modifier = fieldModifier
+            interruptLabel = "Interrupt",
+            // Esc is how you stop Claude at the keyboard, so with nothing typed
+            // that is the action this composer should offer — and only then,
+            // since an Interrupt sitting beside half a written instruction is a
+            // keystroke away from throwing the instruction away.
+            showInterrupt = Composer.sessionInterrupt(working, draft.isBlank()),
+            onInterrupt = { controller.sendKeys(listOf("Escape")) },
+            canSend = canSend,
+            onSend = submit,
+            // The shell tint: Material's error slot, painted from StateColors.
+            isError = shell,
+            fieldModifier = Modifier
                     // ENTER SENDS, Shift+Enter is the newline — the same binding as
                     // the chat composer, because two boxes in one app where Enter
                     // means opposite things is worse than either choice. Ctrl+Enter
@@ -1807,27 +1799,7 @@ private fun Composer(
                             else -> false
                         }
                     },
-                // ONE LINE, ALWAYS — see the same block in ChatView. This one
-                // wrapped to four lines at 768 wide, for an empty box.
-                placeholder = {
-                    Text(
-                        Composer.placeholder(
-                            "Send to the pane…",
-                            "Enter to send · Shift+Enter for a new line",
-                            layout,
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                textStyle = MaterialTheme.typography.bodyMedium,
-                // The shell tint: Material's error slot, painted from StateColors.
-                isError = shell,
-                colors = shellFieldColors(),
-                // The house field (ui/system/Composer.kt): the 20 dp outlined box.
-                shape = RoundedCornerShape(Scale.s20),
-            )
-        }
+        )
     }
 }
 

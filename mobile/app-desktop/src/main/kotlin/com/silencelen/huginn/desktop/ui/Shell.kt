@@ -390,12 +390,13 @@ fun Shell(store: AppStore) {
         // throw — it draws, and it looks deliberate.
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val frameWidth = maxWidth
-            val compact = Responsive.compact(frameWidth.value)
+            val compact = Responsive.compact(frameWidth.value, listWidth)
 
             // Back OUT of the composition, because the window's key handler binds
             // Ctrl+B and the page panel measures its own fit, and neither of those
             // is a composable. One number, three readers.
             LaunchedEffect(frameWidth) { store.noteFrameWidth(frameWidth.value) }
+            LaunchedEffect(listWidth) { store.noteListWidth(listWidth) }
 
             // The pane FOLDS rather than being told to stay shut: nothing is
             // written, so widening the window hands the remembered answer straight

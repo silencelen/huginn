@@ -74,20 +74,32 @@ class ComposerControlSizeTest {
     }
 
     @Test
-    fun `the compact attach control is sized from the same constant`() {
+    fun `the attach control is one icon button from the same constant in every shape`() {
         val body = attachButtonBody()
         assertTrue(
             "Composer.CONTROL_DP" in body && "Composer.CONTROL_GLYPH_DP" in body,
-            "AttachButton draws the compact clip, so it must be built from the SAME " +
-                "Composer.CONTROL_DP / CONTROL_GLYPH_DP the actions beside it use — " +
-                "a labelled button here is 8px off the send icon, which is the bug " +
-                "this gate exists for",
+            "AttachButton must be built from the SAME Composer.CONTROL_DP / " +
+                "CONTROL_GLYPH_DP the other composer controls use",
         )
         assertTrue(
-            "ComposerLayout.COMPACT" in body,
-            "AttachButton must still branch on the composer's layout: one form for " +
-                "both shapes is how the sizes drifted apart in the first place",
+            "TextButton" !in body,
+            "the clip lives inside the box as an icon at every width; a labelled " +
+                "TextButton is the 48dp box that sat 8px off the icons beside it",
         )
+    }
+
+    @Test
+    fun `the box is a plain text field, so one line really is one line tall`() {
+        val text = source(frame)
+        assertTrue("BasicTextField(" in text, "$frame draws the field with BasicTextField")
+        assertTrue(
+            "OutlinedTextField(" !in text,
+            "Material's OutlinedTextField is 56dp at minimum and cannot hold the clip at its edge",
+        )
+        for (view in listOf("ChatView", "SessionView")) {
+            val v = source("app-desktop/src/main/kotlin/com/silencelen/huginn/desktop/ui/$view.kt")
+            assertTrue("ComposerFrame(" in v, "$view must draw its composer through ComposerFrame")
+        }
     }
 
     /**

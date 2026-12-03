@@ -26,19 +26,19 @@ class ResponsiveTest {
     fun `compact is the phone's own breakpoint`() {
         // 700dp, the same number MainActivity asks — a desktop window narrowed to
         // a phone's width must get the phone's answer.
-        assertEquals(700f, Responsive.COMPACT_BELOW_DP, "the two clients share one breakpoint")
-        assertTrue(Responsive.compact(699f), "just under is compact")
-        assertFalse(Responsive.compact(700f), "the breakpoint itself is NOT compact")
-        assertFalse(Responsive.compact(1440f))
+        assertEquals(700f, Responsive.COMPACT_BELOW_DP, "the floor is the phone's breakpoint")
+        assertTrue(Responsive.compact(699f, Splitter.MIN), "just under the floor is compact")
+        assertFalse(Responsive.compact(700f, Splitter.MIN), "the floor itself is NOT compact")
+        assertFalse(Responsive.compact(1440f, Splitter.DEFAULT))
     }
 
     @Test
     fun `the shapes the audit measured are compact and the desk shapes are not`() {
-        listOf(420f, 600f, 640f, 699f).forEach {
-            assertTrue(Responsive.compact(it), "$it is a one-pane window")
+        listOf(420f, 600f, 640f, 699f, 771f).forEach {
+            assertTrue(Responsive.compact(it, Splitter.DEFAULT), "$it is a one-pane window")
         }
-        listOf(768f, 900f, 1024f, 1280f, 1440f).forEach {
-            assertFalse(Responsive.compact(it), "$it can hold both panes")
+        listOf(772f, 900f, 1024f, 1280f, 1440f).forEach {
+            assertFalse(Responsive.compact(it, Splitter.DEFAULT), "$it can hold both panes")
         }
     }
 
@@ -148,7 +148,7 @@ class ResponsiveTest {
         assertEquals(ComposerLayout.COMPACT, ComposerLayout.of(559f))
         // The owner's own shapes: 600x1000 and 420x860 with the list collapsed.
         assertEquals(ComposerLayout.COMPACT, ComposerLayout.of(548f), "600 window less rail and padding")
-        assertEquals(ComposerLayout.COMPACT, ComposerLayout.of(344f), "420 window, list collapsed")
+        assertEquals(ComposerLayout.NARROW, ComposerLayout.of(344f), "420 window, list collapsed")
     }
 
     @Test

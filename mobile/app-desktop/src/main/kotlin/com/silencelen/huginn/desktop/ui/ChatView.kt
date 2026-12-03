@@ -85,7 +85,6 @@ import com.silencelen.huginn.ui.SealedNote
 import com.silencelen.huginn.desktop.AppStore
 import com.silencelen.huginn.desktop.ChatController
 import com.silencelen.huginn.desktop.Composer
-import com.silencelen.huginn.desktop.ui.common.ComposerAction
 import com.silencelen.huginn.desktop.ui.common.PaneScrollbar
 import com.silencelen.huginn.desktop.ui.common.TranscriptColumn
 import androidx.compose.foundation.layout.widthIn
@@ -695,36 +694,35 @@ private fun Composer(
         // Send become their own icons on a line beneath it. Nothing about the
         // keyboard moves — see the block below, which is unchanged.
         ComposerFrame(
-            attach = { layout ->
+            value = field,
+            onValueChange = { field = it; onDraft(it.text); exitRecallIfDiverged(recall, it.text) },
+            placeholder = { layout ->
+                if (running) {
+                    "Send anyway — it will queue behind this turn"
+                } else {
+                    Composer.placeholder(
+                        "Message…",
+                        "Enter to send · Shift+Enter for a new line · paste, drop or clip a file",
+                        layout,
+                    )
+                }
+            },
+            attach = {
                 AttachButton(
-                    layout = layout,
                     pads = pads,
                     padRefId = padRefId,
                     onPadRef = onPadRef,
                     onPickFile = { picking = true },
                 )
             },
-            actions = { layout ->
-                if (running) {
-                    ComposerAction(layout, "Stop", Icons.Outlined.Stop, onStop)
-                }
-                // ONE send button whatever the state. A separate "Queue" verb was a
-                // second control for the same act — the message goes to the same
-                // place, and the transcript says it is waiting.
-                ComposerAction(
-                    layout,
-                    "Send",
-                    Icons.AutoMirrored.Outlined.Send,
-                    submit,
-                    enabled = canSend,
-                    prominent = true,
-                )
-            },
-        ) { fieldModifier, layout ->
-            OutlinedTextField(
-                value = field,
-                onValueChange = { field = it; onDraft(it.text); exitRecallIfDiverged(recall, it.text) },
-                modifier = fieldModifier
+            interruptLabel = "Stop",
+            showInterrupt = running,
+            onInterrupt = onStop,
+            // ONE send button whatever the state: the message goes to the same
+            // place, and the transcript says it is waiting.
+            canSend = canSend,
+            onSend = submit,
+            fieldModifier = Modifier
                     // ENTER SENDS. Shift+Enter is the newline, which is what every
                     // chat this sits beside does — and the reverse binding, which
                     // this had, reads as a broken send rather than as a deliberate
@@ -783,32 +781,7 @@ private fun Composer(
                             else -> false
                         }
                     },
-                // ONE LINE, ALWAYS. The keyboard lesson is worth carrying, but an
-                // unbounded placeholder is what made an EMPTY composer 145px tall
-                // at 900 wide and five lines tall at 420 — the box grew to fit a
-                // sentence about the box. Ellipsised at desk widths, and dropped
-                // whole under the breakpoint (half a sentence about Shift+Enter
-                // teaches nothing; F1 still carries all of it).
-                placeholder = {
-                    Text(
-                        if (running) {
-                            "Send anyway — it will queue behind this turn"
-                        } else {
-                            Composer.placeholder(
-                                "Message…",
-                                "Enter to send · Shift+Enter for a new line · paste, drop or clip a file",
-                                layout,
-                            )
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                textStyle = MaterialTheme.typography.bodyMedium,
-                // The house field (ui/system/Composer.kt): the 20 dp outlined box.
-                shape = RoundedCornerShape(Scale.s20),
-            )
-        }
+        )
     }
 }
 
