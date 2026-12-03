@@ -8,7 +8,9 @@ and the daemon ([`server/appd/CHANGELOG.md`](server/appd/CHANGELOG.md)).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions use
 [SemVer](https://semver.org/).
 
-## [2.17.0] - 2026-12-02
+## [2.18.0] - 2026-12-02
+
+2.17.0 was never released: its changes ship here.
 
 ### Added
 - huginn core's tray shows screen shares. While one is live, its tooltip says "Sharing your screen
@@ -25,8 +27,14 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions
 - Needs huginn-appd 3.26.0 or newer; with an older daemon nothing changes.
 
 ### Changed
-- No terminal-client changes. The version moves with the desktop client 2.17.0, which carries this
+- No terminal-client changes. The version moves with the desktop client 2.18.0, which carries this
   core.
+
+### Fixed
+- huginn core keeps idle connections to appd for 4 s, under appd's 5 s keep-alive, so the first
+  request after a pause no longer goes down a connection appd already closed (the "Broken pipe" on
+  the first POST after pairing). Only a GET, HEAD or OPTIONS is retried once on a dead pooled
+  connection; a request that changes something is never sent to appd twice.
 
 ## [2.16.0] - 2026-12-01
 

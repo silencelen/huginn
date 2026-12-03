@@ -1,12 +1,16 @@
 # Huginn changelog
 
-## 3.24.0 — 2026-12-02
+## 3.25.0 — 2026-12-02
+
+3.24.0 was never released: its changes ship here.
 
 ### Added
 - Screen sharing with a session, see only. When a session asks to see your screen, a card at the
   top of every screen says who asks and shows its reason as a labelled line of the session's
   words; a notification says the same, and tapping it opens the app on the card (it never accepts
-  anything). Accept opens Android's own screen-capture dialog (where Android offers it, you can
+  anything). Over the open app, where the card already asks, the notification neither pops up nor
+  sounds: it waits quietly in the notification shade, so it is still there if you leave before
+  answering, and it goes away when the request is answered, declined or ends. Accept opens Android's own screen-capture dialog (where Android offers it, you can
   pick one app instead of the whole screen); nothing is captured until you accept both. "Share
   screen" in a session's menu starts a share of your own the same way. Needs huginn-appd 3.26.0 or
   newer; with an older daemon nothing changes.
@@ -22,10 +26,25 @@
   the app's own window stays black in every frame.
 - A share this phone was still running when the app was killed is stopped the next time the app
   starts, even in the background, and never resumed.
+- A page note takes images and files (photo library, local file, or paste image). It uploads to
+  huginn at once, by the same route and limits as chat attachments, and the note gets a readable
+  `[Image: name at path — view it with the Read tool.]` (or `[File: …]`) line at the cursor, not a
+  rendered picture; a failure, a cancel, or leaving the page leaves the note as it was and says why.
+- A side question asked with `/btw` in a session shows as a card at the bottom of the Conversation
+  tab while it is open: the question, the answer as far as the terminal shows it ("The rest is on
+  the Screen tab" when cut), and Dismiss, which closes it on the session. The card goes when the
+  side question closes. Needs huginn-appd 3.27.0.
+
+### Changed
+- A waiting Claude Code update is no longer shown on the sessions list. The session's Overview tab
+  has one quiet line, which says the update happens on its own only when it will, and otherwise
+  points to its "Restart now" button.
 
 ### Fixed
 - A message sent while a session was working showed twice in the conversation, once as "queued" and
   once with Edit and Delete; it now shows once, with its Edit and Delete.
+- A queued message deleted or edited from another client, or before a restart, no longer stays in
+  the conversation as queued. Needs huginn-appd 3.27.0.
 
 ## 3.23.0 — 2026-12-01
 

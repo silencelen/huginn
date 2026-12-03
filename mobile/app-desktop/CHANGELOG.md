@@ -1,6 +1,8 @@
 # Huginn Desktop changelog
 
-## 2.17.0
+## 2.18.0
+
+Desktop 2.17.0 was never released: its changes ship here.
 
 ### Added
 - Screen sharing with a session, see only. When a session asks to see your screen, a card says
@@ -10,14 +12,16 @@
   it is gone nothing is captured, and no other screen is ever taken instead. "Share screen" in a
   session's menu starts a share yourself.
 - While this computer shares, an always-on-top bar "Sharing your screen with <session>" with Stop
-  stays in view whatever the window does (hidden to the tray, minimized or covered). The app's tray
+  stays in view whatever the window does (hidden to the tray, minimized or covered). It is 38 dp
+  tall for one share, never takes focus, and its Stop is a 32 dp click target. The app's tray
   and huginn core's tray carry "Stop sharing with <session>", and their tooltips say that sharing
   is on. Above every view, a banner with Stop shows each share from any of your devices. A Stop
   that does not reach huginn is sent again until it lands; a Decline or Stop pressed while an
   Accept is on its way wins.
-- A watch sends the whole screen, downscaled to at most 1568 px, only when a pixel changed and at
-  most one frame every 3 s; a screenshot sends one frame. Frames go up through huginn core; the
-  desktop holds no token.
+- A watch sends the whole screen, captured at its full resolution on high-DPI displays and
+  downscaled to at most 1568 px (about 1568 × 980 from a 2880 × 1800 screen, not the logical
+  1152 × 720), only when a pixel changed and at most one frame every 3 s; a screenshot sends one
+  frame. Frames go up through huginn core; the desktop holds no token.
 - Quit, an update's install, or a capture that cannot go on stops the share. After a crash, the
   next start stops a live share of this computer that it is not capturing, and never resumes one.
 - When huginn core's tray is not running, a request shows as the app's own notification while the
@@ -27,12 +31,35 @@
 - Locking this computer (Win+L, an idle lock, or an X11 screen locker) ends every share it is
   capturing, as Stop does; unlocking resumes nothing, and a request that came meanwhile waits on its
   card. A UAC prompt is not a lock: the share goes on, its frames black.
+- A page note takes images and files: paste one (Ctrl/Cmd+V with an image on the clipboard) or use
+  the Attach control. It uploads to huginn at once, by the same route and limits as chat
+  attachments, and the note gets a readable `[Image: name at path — view it with the Read tool.]`
+  line at the cursor, not a rendered picture. While it uploads the editor shows "Uploading name…"
+  with Cancel; a failure, a cancel, or leaving the page leaves the note as it was and says why.
+- A side question asked with `/btw` in a session shows as a card at the bottom of the Conversation
+  tab while it is open: the question, the answer as far as the terminal shows it ("The rest is on
+  the Screen tab" when cut), and Dismiss, which closes it on the session. The card goes when the
+  side question closes. Needs huginn-appd 3.27.0.
+
+### Changed
+- On a narrow window the message box stays one line tall with the attach clip inside it (centred
+  while it is one line, top left once it grows), and Interrupt and Send become one control that
+  shows icons below 560 dp, with Interrupt moving into the box below 360 dp; the sessions list
+  folds away by itself when the window is too narrow for it plus a usable conversation, and the
+  "<" button still opens it by hand.
+- A waiting Claude Code update is no longer shown on the sessions list. The session's Overview tab
+  has one quiet line, which says the update happens on its own only when it will, and otherwise
+  points to its "Restart now" button; on the Projects page, Restart now on a session open in a
+  terminal asks first and shows what happened.
 
 ### Fixed
 - A message sent while a session was working showed twice in the conversation, once as "queued" and
   once with Edit and Delete; it now shows once, with its Edit and Delete.
+- A queued message deleted or edited from another client, or before a restart, no longer stays in
+  the conversation as queued. Needs huginn-appd 3.27.0.
 
-Needs huginn-appd 3.26.0 or newer; with an older daemon nothing changes. Carries huginn core 2.17.0.
+Screen sharing needs huginn-appd 3.26.0 or newer; with an older daemon nothing changes. Carries
+huginn core 2.18.0.
 
 ## 2.16.0
 

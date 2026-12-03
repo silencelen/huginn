@@ -9,6 +9,38 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.27.0 — 2026-12-02
+
+### Added
+- A side question (`/btw`) open in a session reaches the apps. Claude Code shows the answer only in
+  an overlay on the pane and writes nothing of it to the transcript; appd reads that overlay from
+  the screen it already captures for the Screen tab, by the overlay's whole frame and never by its
+  words. `/screen` carries `side: {id, question, answer, answering, cut}` while one is open. New
+  `POST /v1/sessions/<name>/side/dismiss {id}` closes it with one Esc, checked inside tmux against
+  the pane's last row right before the key goes; otherwise 409 (`gone`, `changed`, `pending`,
+  `moved`, or `scrolled` while the pane is in tmux copy mode) and no key is sent.
+
+### Changed
+- The restart sweep tries a stale session again soon after what held it back clears (early tries
+  do not climb the backoff ladder, at most 3 per rung, and wait 5 minutes after Claude Code's own
+  exit prompt), instead of waiting out a backoff of up to six hours. Every hold still stands,
+  sessions are still cycled one at a time, and a session that keeps failing still backs off. A
+  stale session's runtime carries `auto` (and `autoWhy`: `off`, `attached`, `gaveup` or
+  `unpickable`) saying whether the update will happen on its own.
+
+### Fixed
+- While a side-question overlay is open, sends, restarts and quits now wait for it (it reads as a
+  dialog), so a message is never typed into the overlay and Claude Code is never stopped with it
+  up.
+- A message pulled back out of Claude Code's queue — by Edit or Delete (Up in the pane), by
+  selecting one queued message, or dropped by an interrupt or a rewind — now leaves the
+  conversation: it no longer shows as queued for good or comes back as sent, and a later message
+  with the same words is no longer swallowed. A transcript read resumed from an offset names such
+  messages in `pulledQueued`.
+
+The side-question card and the client half of the queue fix are in Huginn Desktop 2.18.0 and the
+Android app 3.25.0.
+
 ## 3.26.0 — 2026-12-02
 
 ### Added
@@ -43,8 +75,8 @@ version number collided. Entries below are reconstructed from the shipping commi
 - The project reports spool also carries the screen-share requests, with the same check of which
   session asks; reports behave as before.
 
-The card, the banner and the capture are in Huginn Desktop 2.17.0 (Windows, Linux X11) and the
-Android app 3.24.0.
+The card, the banner and the capture are in Huginn Desktop 2.18.0 (Windows, Linux X11) and the
+Android app 3.25.0.
 
 ## 3.25.0 — 2026-12-01
 

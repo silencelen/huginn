@@ -1,8 +1,8 @@
 # Screen shares
 
-**Status:** implemented in huginn-appd 3.26.0 (the daemon and its MCP tools), Huginn Desktop 2.17.0 on
-Windows and Linux X11 (a Wayland session is refused with the reason), the tray of huginn core 2.17.0, and
-the Android app 3.24.0. Still to come: Wayland through xdg-desktop-portal, if wanted, and one window
+**Status:** implemented in huginn-appd 3.26.0 (the daemon and its MCP tools), Huginn Desktop 2.18.0 on
+Windows and Linux X11 (a Wayland session is refused with the reason), the tray of huginn core 2.18.0, and
+the Android app 3.25.0. Still to come: Wayland through xdg-desktop-portal, if wanted, and one window
 instead of the whole screen on the desktop.
 
 A Claude Code session asks to see the person's screen; the person accepts on one of their clients; frames come
