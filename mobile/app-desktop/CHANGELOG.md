@@ -24,6 +24,13 @@
   window is not in front. It opens the window and never accepts anything.
 - Windows and Linux X11. A Wayland session is refused with the reason on the card, also when apps
   run through XWayland; with no screen to capture the card says "No screen to share".
+- Locking this computer (Win+L, an idle lock, or an X11 screen locker) ends every share it is
+  capturing, as Stop does; unlocking resumes nothing, and a request that came meanwhile waits on its
+  card. A UAC prompt is not a lock: the share goes on, its frames black.
+
+### Fixed
+- A message sent while a session was working showed twice in the conversation, once as "queued" and
+  once with Edit and Delete; it now shows once, with its Edit and Delete.
 
 Needs huginn-appd 3.26.0 or newer; with an older daemon nothing changes. Carries huginn core 2.17.0.
 

@@ -23,6 +23,10 @@
 - A share this phone was still running when the app was killed is stopped the next time the app
   starts, even in the background, and never resumed.
 
+### Fixed
+- A message sent while a session was working showed twice in the conversation, once as "queued" and
+  once with Edit and Delete; it now shows once, with its Edit and Delete.
+
 ## 3.23.0 — 2026-12-01
 
 ### Added
