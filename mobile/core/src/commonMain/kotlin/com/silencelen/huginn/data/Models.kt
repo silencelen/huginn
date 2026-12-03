@@ -149,6 +149,14 @@ data class SessionRuntime(
      * session that is starting, and a second restart is answered 409 `restarting`.
      */
     val restarting: Boolean = false,
+    /**
+     * Whether the daemon will restart this stale session by itself: true when it
+     * will, false when it will not (`autoWhy` says why: `off` · `attached` ·
+     * `gaveup` · `unpickable`), null from a daemon older than the field. The Overview line
+     * promises an automatic update only on true.
+     */
+    val auto: Boolean? = null,
+    val autoWhy: String? = null,
 )
 
 @Serializable

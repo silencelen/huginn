@@ -2510,6 +2510,16 @@ async function listSessions({ preview = false, shared = false } = {}) {
   for (const r of rows) {
     const hit = membership.get(r.name);
     r.project = hit ? projectsLib.sessionProjectTag(hit.project, hit.member) : null;
+    // Whether the daemon will cycle a stale session by itself (`auto`, and `autoWhy` when not).
+    if (r.runtime && r.runtime.stale) {
+      const a = runtimeLib.autoUpdate({
+        cycleOn: CYCLE_ON_DEPLOY, attached: Number(r.attachedClients) > 0, gaveUp: restartGaveUp.has(r.name),
+        // The sweep's own pick rules (lib/runtime sweepCandidates): never a row it cannot address or resume.
+        pickable: r.addressable !== false && !!r.claudeSessionId,
+      });
+      r.runtime.auto = a.auto;
+      if (a.why) r.runtime.autoWhy = a.why;
+    }
   }
 
   // An ARCHIVED conversation is not a session any more. Normally this removes
@@ -7420,6 +7430,13 @@ const EXIT_DIALOG_HOLD_MS = Math.max(200, Math.min(3_600_000, Number(process.env
  */
 const SWEEP_BACKOFF_MS = Math.max(200, Math.min(3_600_000, Number(process.env.HUGINN_APPD_SWEEP_BACKOFF_MS) || 10 * 60_000));
 const SWEEP_QUEUE_WAIT_MS = Math.max(1_000, Math.min(600_000, Number(process.env.HUGINN_APPD_SWEEP_QUEUE_WAIT_MS) || 60_000));
+/**
+ * A session the sweep backed off because a hold stopped it (it yielded) is looked at again this soon
+ * once the hold has cleared, instead of waiting out the rest of its backoff; at most SWEEP_EARLY_MAX
+ * such early tries in a row, then the ladder alone. TEST-ONLY knob, clamped.
+ */
+const SWEEP_RETRY_MS = Math.max(100, Math.min(3_600_000, Number(process.env.HUGINN_APPD_SWEEP_RETRY_MS) || 2 * 60_000));
+const SWEEP_EARLY_MAX = 3;
 const SWEEP_SUMMARY_MS = Math.max(1_000, Math.min(24 * 3_600_000, Number(process.env.HUGINN_APPD_SWEEP_SUMMARY_MS) || 3_600_000));
 /** How many candidates one sweep pass reads the safe point of (a capture and a transcript tail each) before leaving the rest to the next tick. */
 const SWEEP_LOOK_MAX = 12;
@@ -8223,9 +8240,13 @@ function finishRestart(name, rec, v) {
       restartGaveUp.set(name, Date.now());
       log(`restart: ${name}: not restarted (${why}); it stays marked stale`);
     } else if (rec.by === 'sweep') {
-      const level = ((restartBackoff.get(name) || {}).level || 0) + 1;
-      const ms = runtimeLib.sweepBackoffMs(level - 1, SWEEP_BACKOFF_MS);
-      restartBackoff.set(name, { until: Date.now() + ms, level });
+      const prev = restartBackoff.get(name) || null;
+      const next = runtimeLib.sweepBackoffAfter(prev, {
+        now: Date.now(), early: !!rec.early, yielded: result.yield || null,
+        exitAt: result.yield ? rec.exitDialogAt : null, baseMs: SWEEP_BACKOFF_MS,
+      });
+      restartBackoff.set(name, next);
+      const ms = Math.max(0, next.until - next.at);  // the wait as set, not what is left of it after the log call
       sweepStats.backedOff += 1;
       log(`restart sweep: ${name}: ${result.yield ? why : `not restarted (${why})`}; backed off ${durationWords(ms)}`);
     } else {
@@ -8245,8 +8266,8 @@ function finishRestart(name, rec, v) {
  * Not awaited past the first look: the first pump pass may run the whole cycle,
  * and the caller's answer is "queued".
  */
-async function queueRestart(name, { force = false, by = 'route', panePid = null, onDone = null, hold = undefined } = {}) {
-  const rec = { phase: 'queued', since: Date.now(), force, by, blockedBy: null, oldGen: null, lastHold: null, exitDialogAt: null, onDone };
+async function queueRestart(name, { force = false, by = 'route', panePid = null, onDone = null, hold = undefined, early = false } = {}) {
+  const rec = { phase: 'queued', since: Date.now(), force, by, early, blockedBy: null, oldGen: null, lastHold: null, exitDialogAt: null, onDone };
   restarts.set(name, rec);
   restartGaveUp.delete(name);
   // A person asking starts the session's backoff ladder over; the sweep's own
@@ -8337,7 +8358,16 @@ async function cycleSweepTick() {
     sweepStats.stale = stale;
     const now = Date.now();
     const skip = new Set([...restartGaveUp.keys(), ...restarts.keys()]);
-    for (const [n, b] of restartBackoff) if (b.until > now) skip.add(n);
+    // A backoff after a yield on a hold ends early (SWEEP_RETRY_MS after the try) so the walk below
+    // reads the hold again; held still, it is not looked at again for SWEEP_RETRY_MS (heldAt), cleared,
+    // it is tried now. After Claude Code's own exit prompt (work our count cannot see) the early try
+    // waits EXIT_DIALOG_HOLD_MS, as a person's restart does: a turn since is no sign the work ended.
+    // An early try never climbs the ladder (runtimeLib.sweepBackoffAfter), at most SWEEP_EARLY_MAX per rung.
+    for (const [n, b] of restartBackoff) {
+      const early = runtimeLib.sweepEarlyDue(b, now,
+        { retryMs: SWEEP_RETRY_MS, exitHoldMs: EXIT_DIALOG_HOLD_MS, earlyMax: SWEEP_EARLY_MAX });
+      if (b.until > now && !early) skip.add(n);
+    }
     const line = runtimeLib.sweepCandidates(rows, { skip, triedAt: sweepTried });
     if (!line.length) return;
     const skipped = [];
@@ -8356,6 +8386,8 @@ async function cycleSweepTick() {
       looked += 1;
       const hold = await restartHold(c.name, { panePid: c.panePid });
       if (hold) {
+        const held = restartBackoff.get(c.name);
+        if (held && held.until > Date.now()) held.heldAt = Date.now();
         skipped.push({ name: c.name, hold });
         continue;
       }
@@ -8366,8 +8398,11 @@ async function cycleSweepTick() {
       log(`restart sweep: picked ${c.name} (${stale} stale; ${said}; ${c.runtime.gen || 'none'} -> ${runtimeNow.gen})`);
       skipped.length = 0;
       sweepTried.set(c.name, Date.now());
+      const bo = restartBackoff.get(c.name);
+      const early = !!(bo && bo.until > Date.now());
+      if (early) log(`restart sweep: ${c.name}: what held it has cleared; trying again before its backoff ends`);
       const ok = await new Promise((resolve) => {
-        queueRestart(c.name, { by: 'sweep', panePid: c.panePid, onDone: resolve, hold: null }).catch(() => resolve(false));
+        queueRestart(c.name, { by: 'sweep', panePid: c.panePid, onDone: resolve, hold: null, early }).catch(() => resolve(false));
       });
       if (ok) {
         sweepNextAt = Date.now() + CYCLE_GAP_MS;

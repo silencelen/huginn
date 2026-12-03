@@ -20,9 +20,6 @@ object RestartWords {
     /** The session menu's verb. */
     const val MENU: String = "Restart to pick up updates"
 
-    /** The row's small state mark for `runtime.stale`. */
-    const val STALE: String = "restart to update"
-
     /** The row's mark while the daemon cycles it: the starting-style state, said. */
     const val RESTARTING: String = "restarting…"
 
@@ -47,14 +44,6 @@ object RestartWords {
     fun offered(session: Session): Boolean {
         val rt = session.runtime ?: return false
         return !rt.restarting
-    }
-
-    /** The stale mark's tip: what moved, when it is known, and where the verb is. */
-    fun staleTip(rt: SessionRuntime): String {
-        val claude = rt.claude?.takeIf { it.isNotBlank() }
-        val now = rt.currentClaude?.takeIf { it.isNotBlank() }
-        val versions = if (claude != null && now != null && claude != now) " · claude $claude → $now" else ""
-        return "Launched before the last update$versions — \"$MENU\" in the session menu restarts it in place"
     }
 
     /**

@@ -190,6 +190,7 @@ before(async () => {
     // The backoff ladder in seconds (1.5 s, 4.5 s, 9 s, …), the stand-in's
     // `/exit` answered within a second, the summary every 5 s instead of hourly.
     HUGINN_APPD_SWEEP_BACKOFF_MS: '1500',
+    HUGINN_APPD_SWEEP_RETRY_MS: '600',
     HUGINN_APPD_QUIT_WAIT_MS: '1500',
     HUGINN_APPD_EXIT_DIALOG_HOLD_MS: '500',
     HUGINN_APPD_SWEEP_SUMMARY_MS: '5000',
@@ -226,6 +227,7 @@ test('cycleOnDeploy is on by default, and the sweep cycles stale sessions one at
 
   const { now } = await bumpGeneration();
   for (const s of [first, second, watched]) assert.equal((await rowOf(s.name)).runtime.stale, true, `${s.name} is stale`);
+  assert.equal((await rowOf(first.name)).runtime.auto, true, 'an unattached stale session is promised the update');
 
   // Watch the rows while the sweep works: never two restarting at once.
   let overlap = 0;
@@ -262,6 +264,7 @@ test('cycleOnDeploy is on by default, and the sweep cycles stale sessions one at
   const wrow = await rowOf(watched.name);
   assert.equal(wrow.runtime.stale, true);
   assert.equal(wrow.runtime.restarting, false);
+  assert.deepEqual([wrow.runtime.auto, wrow.runtime.autoWhy], [false, 'attached'], 'an attached session is not promised an automatic update');
   for (const s of [first, second]) {
     const r = await rowOf(s.name);
     assert.equal(r.runtime.stale, false, `${s.name} is current now`);
@@ -360,6 +363,24 @@ test('a sweep job that cannot cycle its session yields: backed off longer each t
   assert.deepEqual(done[1], ['--resume', asks.sid]);
 });
 
+test('a session held by background work the count cannot see is tried again early once the exit-prompt hold has passed, turn or not', async () => {
+  // Claude Code's exit prompt names work that nothing on disk shows. A turn since is no sign the work
+  // ended (the work's own tool events run turns), so the early try waits the exit-prompt hold
+  // (here 500 ms, the retry 600 ms) and then looks again instead of waiting out the long backoff.
+  const s = await readySession('earlyexitasks');
+  const flag = path.join(tmp, `${s.name}.exit-asks`);
+  fs.writeFileSync(flag, '1');
+  const logBefore = daemonLog().length;
+  const mine = () => daemonLog().slice(logBefore).split('\n').filter((l) => l.includes(s.name)).join('\n');
+  await bumpGeneration();
+  assert.ok(await until(() => (new RegExp(`restart sweep: ${s.name}: .*; backed off 5 s`).test(daemonLog().slice(logBefore)) ? true : null), 20_000, 100),
+    `yielded twice, the second wait three times the first:\n${mine()}`);
+  assert.ok(await until(() => (/has cleared; trying again before its backoff ends/.test(mine()) ? true : null), 6_000, 100),
+    `the sweep tried again before the backoff ended:\n${mine()}`);
+  fs.unlinkSync(flag);
+  assert.ok(await until(() => (argvLines(s.name).length >= 2 ? true : null), 40_000, 100), `cycled once the work was gone:\n${mine()}`);
+});
+
 test('cycleOnDeploy=false cycles nothing; a relaunch that fails is retried once, then the session is left stale', async () => {
   // The same host, the same sessions, a daemon told not to sweep.
   await reap(daemon);
@@ -373,6 +394,8 @@ test('cycleOnDeploy=false cycles nothing; a relaunch that fails is retried once,
   await wait(GAP_MS * 3 + 1_000);
   assert.equal(argvLines(quiet.name).length, 1, 'nothing cycled on its own');
   assert.equal((await rowOf(quiet.name)).runtime.stale, true, 'and it stays stale, for a manual restart');
+  const qrt = (await rowOf(quiet.name)).runtime;
+  assert.deepEqual([qrt.auto, qrt.autoWhy], [false, 'off'], 'cycling off: no automatic update is promised');
   assert.ok(!/restart sweep: picked/.test(daemonLog().slice(logBefore)), 'no sweep line from this daemon');
 
   // A manual restart whose relaunch dies: one retry after RESTART_RETRY_MS, then given up.

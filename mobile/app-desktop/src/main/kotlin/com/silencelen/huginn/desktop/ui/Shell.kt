@@ -669,7 +669,7 @@ fun Shell(store: AppStore) {
                                 val open = sessionName
                                 val archive = archiveRead
                                 if (open != null) {
-                                    SessionView(store, open)
+                                    SessionView(store, open, onRestart = sessionVerbs.restart)
                                 } else if (archive != null) {
                                     // ⚠⚠ NO COMPOSER, AND THE SHELL IS WHERE THAT IS
                                     // DECIDED. `SessionView` above builds a composer,

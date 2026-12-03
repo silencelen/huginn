@@ -4,6 +4,7 @@ import com.silencelen.huginn.data.RestartResult
 import com.silencelen.huginn.data.Session
 import com.silencelen.huginn.data.SessionRuntime
 import com.silencelen.huginn.ui.SessionRestart
+import com.silencelen.huginn.ui.UpdateWaiting
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,31 +33,35 @@ class SessionRestartTest {
     private fun session(attached: Int = 0, runtime: SessionRuntime? = null) =
         Session(name = "alex-1", attachedClients = attached, runtime = runtime)
 
-    private val stale = SessionRuntime(stale = true, gen = "a1", current = "b2")
+    private val stale = SessionRuntime(stale = true, gen = "a1", current = "b2", auto = true)
     private val cycling = SessionRuntime(stale = true, gen = "a1", current = "b2", restarting = true)
     private val fresh = SessionRuntime(stale = false, gen = "b2", current = "b2")
 
     // ------------------------------------------------------------- the row
 
     @Test
-    fun `a stale row is marked restart to update, and update where the column is narrow`() {
-        assertEquals("restart to update", SessionRestart.rowMark(stale))
-        assertEquals("update", SessionRestart.rowMark(stale, short = true))
+    fun `a stale row says nothing on the list, and the Overview has the one quiet line`() {
+        assertNull(UpdateWaiting.line(fresh))
+        assertNull("absent is not stale: an older daemon gets no line", UpdateWaiting.line(null))
+        assertNull("the restart is the answer to stale", UpdateWaiting.line(cycling))
+        assertEquals(UpdateWaiting.LINE, UpdateWaiting.line(stale))
+        assertEquals("Restart now", UpdateWaiting.BUTTON)
+        assertEquals(UpdateWaiting.LINE_MANUAL, UpdateWaiting.line(SessionRuntime(stale = true, auto = false, autoWhy = "attached")))
+        assertEquals(UpdateWaiting.LINE_UNSURE, UpdateWaiting.line(SessionRuntime(stale = true, gen = "a1", current = "b2")))
+        val row = read("ui/SessionsScreen.kt").substringAfter("private fun SessionRow(")
+        assertFalse("the list still marks a stale session", row.contains("rowMark(s.runtime"))
+        assertFalse(SessionRestart::class.java.declaredFields.any { it.name == "MARK" || it.name == "MARK_SHORT" })
     }
 
     @Test
-    fun `a row being restarted reads restarting and carries no stale mark`() {
+    fun `a row being restarted reads restarting`() {
         assertTrue(SessionRestart.restarting(cycling))
         assertEquals("restarting", SessionRestart.titleWord("idle", backgroundWork = false, runtime = cycling))
-        assertNull("the restart is the answer to stale; asking again is noise", SessionRestart.rowMark(cycling))
     }
 
     @Test
-    fun `a row that is neither, or from a daemon without the cell, carries nothing`() {
-        assertNull(SessionRestart.rowMark(fresh))
+    fun `a row without the cell, or fresh, reads as before`() {
         assertFalse(SessionRestart.restarting(fresh))
-        // ABSENT IS NOT STALE: an older daemon must not draw every row as behind.
-        assertNull(SessionRestart.rowMark(null))
         assertFalse(SessionRestart.restarting(null))
         assertEquals("waiting", SessionRestart.titleWord("idle", backgroundWork = false, runtime = null))
     }
@@ -122,16 +127,18 @@ class SessionRestartTest {
     }
 
     @Test
-    fun `the session row draws the mark on its meta line and the restarting state on its title line`() {
+    fun `the session row draws the restarting state on its title line and no stale mark`() {
         val row = read("ui/SessionsScreen.kt").substringAfter("private fun SessionRow(")
-        assertTrue("the row does not read the runtime mark", row.contains("SessionRestart.rowMark(s.runtime, short = compact)"))
         assertTrue("the state word ignores restarting", row.contains("SessionRestart.titleWord(s.state, backgroundWork, s.runtime)"))
         assertTrue("a restarting row must breathe like a starting one", row.contains("if (restarting || s.state == \"running\" || backgroundWork)"))
-        // The mark is on the EXISTING meta line (no new line, no new colour), in
-        // the state language's info colour.
-        assertTrue("the mark is not in the state language", row.contains("stateColor(StateKind.INFO)"))
-        val screen = read("ui/SessionsScreen.kt")
-        assertTrue("the two-pane column does not take the short form", screen.contains("compact = twoPane,"))
+    }
+
+    @Test
+    fun `the Overview tab carries the line and Restart now goes through the attached question`() {
+        val text = read("MainActivity.kt")
+        val overview = text.substringAfter("SessionOverviewView(").substringBefore("val statusPane")
+        assertTrue("no runtime to the Overview", overview.contains("runtime = sessions.firstOrNull { it.name == name }?.runtime"))
+        assertTrue("no Restart now", overview.contains("onRestartNow = {") && overview.contains("SessionRestart.needsConfirm(row)") && overview.contains("restartTarget = name") && overview.contains("vm.restartSession(name)"))
     }
 
     @Test

@@ -362,6 +362,63 @@ function sweepBackoffMs(level, base = 10 * 60_000) {
 }
 
 /**
+ * The backoff entry after a sweep attempt that could not cycle a session.
+ * `prev` is the entry before, `early` says the attempt was an early try (made
+ * while the backoff still ran), `yielded` the hold word it yielded on (or null
+ * for a failure), `exitAt` when Claude Code's own exit prompt said work is
+ * running (the yield on it carries that stamp).
+ *
+ * An early try does NOT climb the ladder: the rung and its expiry stay, so a
+ * try that meets the same work again costs nothing; only a try made once the
+ * backoff ran out climbs one rung. `early` counts the early tries on this rung
+ * (a normal try starts the next rung at 0).
+ */
+function sweepBackoffAfter(prev, { now, early = false, yielded = null, exitAt = null, baseMs }) {
+  const p = prev || {};
+  const wasEarly = !!early && !!prev && Number(p.until) > now;
+  const level = wasEarly ? (p.level || 1) : (p.level || 0) + 1;
+  const until = wasEarly ? p.until : now + sweepBackoffMs(level - 1, baseMs);
+  return {
+    until, level, at: now, yielded: !!yielded, word: yielded || null,
+    exitAt: exitAt || null, heldAt: 0,
+    early: wasEarly ? (p.early || 0) + 1 : 0,
+  };
+}
+
+/**
+ * Is a backed-off session due an early look (a yield on a hold, the hold may
+ * have cleared)? At most `earlyMax` per rung; `retryMs` after the try; after
+ * Claude Code's own exit prompt also `exitHoldMs` after the prompt (a turn since
+ * is no sign the work ended: a background agent's own tool events run turns);
+ * and not again until `retryMs` after a look that found it still held
+ * (`heldAt`), so a held session does not spend a look every tick.
+ */
+function sweepEarlyDue(b, now, { retryMs, exitHoldMs, earlyMax = 3 }) {
+  if (!b || !b.yielded) return false;
+  if ((b.early || 0) >= earlyMax) return false;
+  if (now - (b.at || 0) < retryMs) return false;
+  if (b.exitAt && now - b.exitAt < exitHoldMs) return false;
+  if (b.heldAt && now - b.heldAt < retryMs) return false;
+  return true;
+}
+
+/**
+ * Will the daemon restart this stale session on its own? `{auto, why}`: the
+ * clients promise an automatic update only when `auto` is true. False for:
+ * cycling off (`off`), a terminal attached (`attached`, the sweep never picks
+ * one), a session the daemon gave up on (`gaveup`, two failed relaunches), and
+ * a session the sweep can never pick (`unpickable`: not addressable, or no
+ * Claude session id to resume).
+ */
+function autoUpdate({ cycleOn = true, attached = false, gaveUp = false, pickable = true } = {}) {
+  if (!cycleOn) return { auto: false, why: 'off' };
+  if (gaveUp) return { auto: false, why: 'gaveup' };
+  if (attached) return { auto: false, why: 'attached' };
+  if (!pickable) return { auto: false, why: 'unpickable' };
+  return { auto: true, why: null };
+}
+
+/**
  * The oldest Claude Code known to take `--autocompact`. The changelog never
  * announced the flag; 2.1.304 is the first release whose notes name it. An
  * older CLI refuses an unknown option and exits, so a launch there must look
@@ -390,6 +447,6 @@ module.exports = {
   assignGen, runtimeFor,
   HOLD_WORDS, safePointHold, holdWord, pressureAvg10, pressureLull,
   looksLikeClaude, isShell, pickClaudePid, claudeArgs, replayArgs, shellQuote, relaunchCommand,
-  sweepCandidates, sweepPick, sweepBackoffMs, SWEEP_BACKOFF_STEPS,
+  sweepCandidates, sweepPick, sweepBackoffMs, sweepBackoffAfter, sweepEarlyDue, autoUpdate, SWEEP_BACKOFF_STEPS,
   AUTOCOMPACT_MIN_CLI, cliAtLeast, takesAutocompact,
 };

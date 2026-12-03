@@ -68,7 +68,7 @@ class ModelsTest {
             """
             {"sessions":[
               {"name":"w1","cols":80,"rows":24,
-               "runtime":{"stale":true,"gen":"a1b2c3","current":"d4e5f6","claude":"2.1.300","currentClaude":"2.1.316","restarting":false}},
+               "runtime":{"stale":true,"gen":"a1b2c3","current":"d4e5f6","claude":"2.1.300","currentClaude":"2.1.316","restarting":false,"auto":false,"autoWhy":"attached"}},
               {"name":"w2","cols":80,"rows":24,
                "runtime":{"stale":false,"restarting":true}},
               {"name":"legacy","cols":80,"rows":24}
@@ -82,6 +82,8 @@ class ModelsTest {
         assertEquals("2.1.300", stale.claude)
         assertEquals("2.1.316", stale.currentClaude)
         assertFalse(stale.restarting)
+        assertEquals(false, stale.auto)
+        assertEquals("attached", stale.autoWhy)
 
         val partial = assertNotNull(list.sessions[1].runtime, "the verdict and the flag alone are a cell")
         assertFalse(partial.stale)
@@ -90,6 +92,7 @@ class ModelsTest {
         assertNull(partial.current)
         assertNull(partial.claude)
         assertNull(partial.currentClaude)
+        assertNull(partial.auto, "an older daemon says nothing about an automatic update")
 
         val old = list.sessions[2]
         assertNull(old.runtime, "no cell is not a stale cell: nothing to mark")

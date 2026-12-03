@@ -633,11 +633,8 @@ private fun SessionRow(
                 }
             }
 
-            // The runtime mark (appd 3.19): this session's Claude Code is behind
-            // what a launch would load now. On the meta line, in the state
-            // language's info colour, so the row keeps its shape and the mark
-            // still reads as a state rather than as one more terminal fact.
-            val runtimeMark = SessionRestart.rowMark(s.runtime, short = compact)
+            // A waiting Claude Code update is NOT said here (owner, 12-02): the daemon applies it
+            // by itself, and the session's Overview tab has the one quiet line.
             val meta = buildList {
                 // FIRST: a message this person typed is still waiting to reach the
                 // pane, and every other fact on this line is about the terminal.
@@ -645,19 +642,16 @@ private fun SessionRow(
                 // A background agent waiting on an answer: quiet, never yellow —
                 // its request has no dialog on this session's pane.
                 AgentRequestLabels.rowMark(s.agentRequests)?.let { add(it) }
-                runtimeMark?.let { add(it) }
                 if (s.cols > 0) add("${s.cols}x${s.rows}")
                 if (s.attachedClients > 0) add("${s.attachedClients} attached")
                 if (s.sizeLeased) add("fitted to phone")
             }
             if (meta.isNotEmpty()) {
-                val markInk = stateColor(StateKind.INFO)
                 Text(
                     buildAnnotatedString {
                         meta.forEachIndexed { i, part ->
                             if (i > 0) append("  ·  ")
-                            if (part === runtimeMark) withStyle(SpanStyle(color = markInk)) { append(part) }
-                            else append(part)
+                            append(part)
                         }
                     },
                     style = MaterialTheme.typography.labelSmall,

@@ -50,6 +50,7 @@ import com.silencelen.huginn.desktop.ui.common.MenuButton
 import com.silencelen.huginn.desktop.ui.common.NothingOpen
 import com.silencelen.huginn.desktop.ui.common.PaneScrollbar
 import com.silencelen.huginn.desktop.ui.common.ProjectVerbs
+import com.silencelen.huginn.desktop.ui.common.RestartWords
 import com.silencelen.huginn.desktop.ui.common.RowMenu
 import com.silencelen.huginn.desktop.ui.common.projectMenu
 import com.silencelen.huginn.desktop.ui.common.rememberTerminalVerb
@@ -309,6 +310,7 @@ fun ProjectsDetail(store: AppStore) {
     val scope = rememberCoroutineScope()
 
     var renaming by remember { mutableStateOf<ProjectRow?>(null) }
+    var restartAttached by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<ProjectRow?>(null) }
     var messaging by remember { mutableStateOf<Pair<ProjectRow, ProjectMemberState>?>(null) }
     var editing by remember { mutableStateOf<ProjectManifest?>(null) }
@@ -364,7 +366,7 @@ fun ProjectsDetail(store: AppStore) {
             // The ordinary session detail, reused whole. A member is a session;
             // drawing a second, thinner version of one here would be a transcript
             // that behaves differently depending on how you arrived at it.
-            SessionView(store, member.name)
+            SessionView(store, member.name, onRestart = { s -> if (s.attachedClients > 0) restartAttached = s.name else scope.launch { store.restartSession(s.name) } })
             return@Column
         }
         ProjectDashboardView(
@@ -442,6 +444,23 @@ fun ProjectsDetail(store: AppStore) {
                 deleting = null
                 scope.launch { store.deleteProject(target.id, end) }
             },
+        )
+    }
+
+    // The Sessions page's question, asked here too: somebody is attached to the member's window, and
+    // `force` goes out only after the person says go ahead. Its outcome shows in the member's Overview.
+    restartAttached?.let { member ->
+        AlertDialog(
+            onDismissRequest = { restartAttached = null },
+            title = { Text("Restart $member") },
+            text = { Text(RestartWords.ATTACHED_BODY, style = DeskType.rowMeta, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+            confirmButton = {
+                TextButton(onClick = {
+                    restartAttached = null
+                    scope.launch { store.restartSession(member, force = true) }
+                }) { Text(RestartWords.ATTACHED_VERB, color = MaterialTheme.colorScheme.primary) }
+            },
+            dismissButton = { TextButton(onClick = { restartAttached = null }) { Text("Cancel") } },
         )
     }
 

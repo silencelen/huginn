@@ -137,6 +137,7 @@ import com.silencelen.huginn.ui.StreamPicker
 import com.silencelen.huginn.ui.StreamPickerRow
 import com.silencelen.huginn.ui.statusHeadroomOf
 import com.silencelen.huginn.ui.OverviewDensity
+import com.silencelen.huginn.desktop.ui.common.RestartWords
 import com.silencelen.huginn.ui.SessionOverviewView
 import com.silencelen.huginn.data.FastMode
 import com.silencelen.huginn.ui.ContextCardFacts
@@ -195,7 +196,7 @@ import androidx.compose.material3.ButtonDefaults
  * therefore costs nothing and, critically, does not churn the tmux size lease.
  */
 @Composable
-fun SessionView(store: AppStore, name: String) {
+fun SessionView(store: AppStore, name: String, onRestart: ((com.silencelen.huginn.data.Session) -> Unit)? = null) {
     val controller = remember(name) {
         SessionController(
             store.client, name, store.presence, store.paneLease, store.metaSaver, store.scope,
@@ -451,7 +452,7 @@ fun SessionView(store: AppStore, name: String) {
             when (tab) {
                 SessionTab.CONVERSATION -> ConversationTab(controller, selectionVerbs, quickActions)
                 SessionTab.SCREEN -> ScreenTab(controller)
-                SessionTab.OVERVIEW -> OverviewTab(controller, store)
+                SessionTab.OVERVIEW -> OverviewTab(controller, store, row, onRestart)
             }
         }
 
@@ -879,7 +880,13 @@ private val NAME_MAX = 150.dp
  * the phone draws too.
  */
 @Composable
-private fun OverviewTab(controller: SessionController, store: AppStore) {
+private fun OverviewTab(
+    controller: SessionController,
+    store: AppStore,
+    session: com.silencelen.huginn.data.Session?,
+    onRestart: ((com.silencelen.huginn.data.Session) -> Unit)?,
+) {
+    val restartHolds by store.restartHolds.collectAsState()
     val overview by controller.overview.collectAsState()
     val graph by controller.graph.collectAsState()
     val note by controller.overviewNote.collectAsState()
@@ -916,6 +923,11 @@ private fun OverviewTab(controller: SessionController, store: AppStore) {
         note = saveNote,
         onDismissNote = { store.metaSaver.clearNote() },
         listState = controller.overviewList,
+        runtime = session?.runtime,
+        onRestartNow = { session?.let { onRestart?.invoke(it) } },
+        // The daemon's answer to the press, where the person pressed it (the Sessions list draws
+        // the same hold on the row, which a project member never has).
+        restartOutcome = session?.let { s -> restartHolds[s.name]?.let { RestartWords.holdTip(it.blockedBy, it.alreadyQueued) } },
     )
 }
 

@@ -105,13 +105,16 @@ class SessionRestartTest {
     // --------------------------------------------------------------- words
 
     @Test
-    fun `the stale tip names the versions when they moved and says where the verb is`() {
-        val moved = RestartWords.staleTip(SessionRuntime(stale = true, claude = "2.1.300", currentClaude = "2.1.316"))
-        assertTrue(moved.contains("claude 2.1.300 → 2.1.316"), moved)
-        assertTrue(moved.contains(RestartWords.MENU), moved)
-        val same = RestartWords.staleTip(SessionRuntime(stale = true, claude = "2.1.316", currentClaude = "2.1.316"))
-        assertFalse(same.contains("→"), "same binary: the MCP config or hooks moved, not the version — say nothing false: $same")
-        assertFalse(RestartWords.staleTip(SessionRuntime(stale = true)).contains("→"))
+    fun `a stale session says nothing on the list, and the Overview carries the line`() {
+        assertFalse(RestartWords::class.java.declaredFields.any { it.name == "STALE" })
+        val root = generateSequence(java.io.File("").absoluteFile) { it.parentFile }
+            .first { java.io.File(it, "settings.gradle.kts").isFile }
+        val lists = java.io.File(root, "app-desktop/src/main/kotlin/com/silencelen/huginn/desktop/ui/Lists.kt").readText()
+        assertFalse(lists.contains("rt.stale"), "the list still marks a stale row")
+        val view = java.io.File(root, "app-desktop/src/main/kotlin/com/silencelen/huginn/desktop/ui/SessionView.kt").readText()
+        assertTrue(view.contains("runtime = session?.runtime") && view.contains("onRestartNow"))
+        val shell = java.io.File(root, "app-desktop/src/main/kotlin/com/silencelen/huginn/desktop/ui/Shell.kt").readText()
+        assertTrue(shell.contains("SessionView(store, open, onRestart = sessionVerbs.restart)"), "Restart now must take the verb that asks when attached")
     }
 
     @Test

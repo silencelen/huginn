@@ -2017,6 +2017,13 @@ fun HuginnApp(
                         unavailable = if (overview == null && sessionGraph == null) overviewNote else null,
                         note = metaNote,
                         onDismissNote = { vm.metaSaver.clearNote() },
+                        // The waiting update: one quiet line here, nothing on the list.
+                        runtime = sessions.firstOrNull { it.name == name }?.runtime,
+                        onRestartNow = {
+                            val row = sessions.firstOrNull { it.name == name }
+                            if (com.silencelen.huginn.ui.SessionRestart.needsConfirm(row)) restartTarget = name
+                            else vm.restartSession(name)
+                        },
                     )
                 },
             )

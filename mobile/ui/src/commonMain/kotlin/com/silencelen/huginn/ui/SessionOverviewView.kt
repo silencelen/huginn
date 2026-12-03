@@ -155,6 +155,11 @@ fun SessionOverviewView(
      * 10-01). Defaulted, so a caller that does not care still compiles.
      */
     listState: LazyListState = rememberLazyListState(),
+    /** The session's runtime cell: a stale one gets the one quiet line ([UpdateWaiting]) with [onRestartNow]. */
+    runtime: com.silencelen.huginn.data.SessionRuntime? = null,
+    onRestartNow: () -> Unit = {},
+    /** What came of the last "Restart now", drawn under the line; null when there is nothing to say. */
+    restartOutcome: String? = null,
 ) {
     var open by remember { mutableStateOf<GraphNode?>(null) }
     val totals = graph?.totals ?: overview?.totals
@@ -163,6 +168,9 @@ fun SessionOverviewView(
     val agentsById = remember(graph) { graph?.agents.orEmpty().associateBy { it.id } }
 
     LazyColumn(modifier.fillMaxSize(), state = listState) {
+        if (UpdateWaiting.line(runtime) != null) {
+            item { UpdateWaitingLine(runtime, onRestartNow, outcome = restartOutcome) }
+        }
         if (unavailable != null) {
             item { Quiet(unavailable, Modifier.padding(horizontal = 14.dp, vertical = 18.dp)) }
         }

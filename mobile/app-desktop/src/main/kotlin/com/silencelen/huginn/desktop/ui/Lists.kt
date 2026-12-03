@@ -456,14 +456,12 @@ private fun SessionRow(
             // A session mid-compaction gets the marker on the first line, where it
             // reads at a glance in the Conversations list.
             if (session.compacting) CompactingChip(Modifier.padding(start = Scale.s8))
-            // Launched before the last deploy (runtime.stale): a small word in
-            // the row's own muted ink, like the compaction marker — never a
-            // colour of its own, never a bar. While the daemon cycles it, the
-            // word says that instead.
+            // While the daemon cycles the session the word says so. A STALE one
+            // says nothing here (owner, 12-02): the session's Overview tab has the
+            // one quiet line and its "Restart now".
             session.runtime?.let { rt ->
                 when {
                     rt.restarting -> Tip(RestartWords.RESTARTING_TIP) { Muted(RestartWords.RESTARTING, Modifier.padding(start = Scale.s8)) }
-                    rt.stale -> Tip(RestartWords.staleTip(rt)) { Muted(RestartWords.STALE, Modifier.padding(start = Scale.s8)) }
                 }
             }
             Tip(timeTip("Last activity", session.activityAt, now)) {

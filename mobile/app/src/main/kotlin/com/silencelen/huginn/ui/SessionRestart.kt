@@ -27,14 +27,6 @@ object SessionRestart {
     const val MENU_LABEL: String = "Restart to pick up updates"
 
     /**
-     * The row's mark for a stale session, and its short form where a row has no
-     * width (the two-pane list column). In-vernacular — a fact on the row's meta
-     * line beside "2 attached" — not a verb: the verb is in the menu.
-     */
-    const val MARK: String = "restart to update"
-    const val MARK_SHORT: String = "update"
-
-    /**
      * The state word while the daemon cycles the session. Drawn where the row's
      * state word goes, in the busy colour with the breathing dot: the same
      * language the row already speaks for a session that is starting up.
@@ -46,20 +38,6 @@ object SessionRestart {
 
     /** The daemon is cycling this session right now. */
     fun restarting(runtime: SessionRuntime?): Boolean = runtime?.restarting == true
-
-    /**
-     * The row's mark, or null when there is nothing to say.
-     *
-     * Null while [restarting]: the restart IS the answer to "stale", and a row
-     * saying "restart to update" over a session being restarted is a row asking
-     * for something already under way. Null on an absent cell too — a daemon
-     * that records no generations has not said anything, and ABSENT IS NOT
-     * STALE (see [SessionRuntime]).
-     */
-    fun rowMark(runtime: SessionRuntime?, short: Boolean = false): String? {
-        if (runtime == null || !runtime.stale || runtime.restarting) return null
-        return if (short) MARK_SHORT else MARK
-    }
 
     /**
      * The row's state word: [RESTARTING] while the daemon cycles the session,

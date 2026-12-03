@@ -260,3 +260,59 @@ test('--autocompact only on a Claude Code that takes it; an unknown version is l
   for (const v of ['2.1.303', '2.0.999', '1.9.0', null, '', 'unknown']) assert.equal(false, rt.takesAutocompact(v), String(v));
   assert.equal(true, rt.cliAtLeast('2.1.10', '2.1.9'), 'numerically, not as text');
 });
+
+test('an early try never climbs the ladder; only a try made once the backoff ran out does', () => {
+  const base = 1_000;
+  const t0 = 100_000;
+  const first = rt.sweepBackoffAfter(null, { now: t0, yielded: 'background', baseMs: base });
+  assert.strictEqual(first.level, 1);
+  assert.strictEqual(first.until, t0 + 1_000);
+  assert.strictEqual(first.early, 0);
+  // An early try (the backoff still runs) that yields again: same rung, same expiry.
+  const e1 = rt.sweepBackoffAfter(first, { now: t0 + 300, early: true, yielded: 'background', baseMs: base });
+  assert.strictEqual(e1.level, 1, 'no climb');
+  assert.strictEqual(e1.until, first.until, 'the expiry stays');
+  assert.strictEqual(e1.early, 1);
+  const e2 = rt.sweepBackoffAfter(e1, { now: t0 + 600, early: true, yielded: 'background', baseMs: base });
+  const e3 = rt.sweepBackoffAfter(e2, { now: t0 + 900, early: true, yielded: 'background', baseMs: base });
+  assert.deepStrictEqual([e2.level, e3.level, e3.early], [1, 1, 3]);
+  // An early try that FAILS (not a yield) keeps the rung too and stops further early tries.
+  const bad = rt.sweepBackoffAfter(first, { now: t0 + 300, early: true, yielded: null, baseMs: base });
+  assert.deepStrictEqual([bad.level, bad.yielded], [1, false]);
+  // A try after the backoff ran out climbs one rung and starts the count over (the cap is per rung).
+  const next = rt.sweepBackoffAfter(e3, { now: t0 + 1_200, early: false, yielded: 'background', baseMs: base });
+  assert.strictEqual(next.level, 2);
+  assert.strictEqual(next.until, t0 + 1_200 + 3_000);
+  assert.strictEqual(next.early, 0);
+  // `early` with no entry (or an expired one) is a normal try.
+  assert.strictEqual(rt.sweepBackoffAfter(null, { now: t0, early: true, yielded: 'x', baseMs: base }).level, 1);
+  assert.strictEqual(rt.sweepBackoffAfter(first, { now: t0 + 5_000, early: true, yielded: 'x', baseMs: base }).level, 2);
+});
+
+test('early tries: at most three per rung, the exit prompt keeps its hold, a held look is not repeated every tick', () => {
+  const o = { retryMs: 120_000, exitHoldMs: 300_000, earlyMax: 3 };
+  const b = { yielded: true, at: 0, early: 0, until: 600_000 };
+  assert.strictEqual(rt.sweepEarlyDue(b, 119_000, o), false, 'not before the retry wait');
+  assert.strictEqual(rt.sweepEarlyDue(b, 120_000, o), true);
+  assert.strictEqual(rt.sweepEarlyDue({ ...b, early: 3 }, 500_000, o), false, 'the cap');
+  assert.strictEqual(rt.sweepEarlyDue({ ...b, yielded: false }, 500_000, o), false, 'a failure is not a hold that clears');
+  // Claude Code's own exit prompt (exitAt): wait the hold, however many turns ran meanwhile.
+  const ex = { ...b, exitAt: 1 };
+  assert.strictEqual(rt.sweepEarlyDue(ex, 300_000, o), false);
+  assert.strictEqual(rt.sweepEarlyDue(ex, 300_001, o), true);
+  // A look that found the session still held is not repeated before the retry wait.
+  const held = { ...b, heldAt: 200_000 };
+  assert.strictEqual(rt.sweepEarlyDue(held, 319_000, o), false);
+  assert.strictEqual(rt.sweepEarlyDue(held, 320_000, o), true);
+  assert.strictEqual(rt.sweepEarlyDue(null, 1, o), false);
+});
+
+test('autoUpdate: the daemon promises an automatic update only when it will happen', () => {
+  assert.deepStrictEqual(rt.autoUpdate({}), { auto: true, why: null });
+  assert.deepStrictEqual(rt.autoUpdate({ cycleOn: false }), { auto: false, why: 'off' });
+  assert.deepStrictEqual(rt.autoUpdate({ pickable: false }), { auto: false, why: 'unpickable' });
+  assert.deepStrictEqual(rt.autoUpdate({ attached: true, pickable: false }), { auto: false, why: 'attached' });
+  assert.deepStrictEqual(rt.autoUpdate({ attached: true }), { auto: false, why: 'attached' });
+  assert.deepStrictEqual(rt.autoUpdate({ gaveUp: true }), { auto: false, why: 'gaveup' });
+  assert.deepStrictEqual(rt.autoUpdate({ cycleOn: false, attached: true, gaveUp: true }), { auto: false, why: 'off' });
+});
