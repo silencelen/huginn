@@ -21,7 +21,7 @@
 
 const { createHash } = require('node:crypto');
 const path = require('node:path');
-const { launchName } = require('./session-names');
+const { launchName, nameArgv, shellQuote } = require('./session-names');
 
 // ------------------------------------------------------------ the generation
 
@@ -103,8 +103,8 @@ function genOf({ claude, settings, mcp, appd }) {
 
 /**
  * Claude Code's version from where its binary lives, without running it: the
- * `package.json` of the npm install the binary sits in, or the `versions/<v>/`
- * directory of the native installer's layout. Null when neither is there (a
+ * `package.json` of the npm install the binary sits in, or the native installer's `versions/<v>`
+ * (the binary itself, or a directory holding it). Null when neither is there (a
  * stand-in on a test PATH), and the caller may ask `claude --version` instead.
  */
 function claudeVersionFromPath(realPath, readFile) {
@@ -118,7 +118,10 @@ function claudeVersionFromPath(realPath, readFile) {
     } catch { /* not here */ }
     dir = path.dirname(dir);
   }
-  const m = /\/versions\/(\d+\.\d+\.\d+[^/]*)\//.exec(p);
+  // The native installer's binary IS `versions/<v>` (a file, `~/.local/bin/claude`
+  // links to it); `versions/<v>/claude` is read the same. The same two shapes
+  // `server/bin/cc` reads, so the two never disagree about a native install.
+  const m = /\/versions\/(\d+\.\d+\.\d+[^/]*)(?:\/|$)/.exec(p);
   return m ? m[1] : null;
 }
 
@@ -481,25 +484,23 @@ function withoutName(list) {
  *
  * `name` (the session's huginn name, or a project member's `<slug>/<role>`):
  * every `--name` the session had is stripped and exactly ONE goes back, right
- * after the resume, ahead of any `--`. Last-wins would leave the old one on the
+ * after the resume, ahead of any `--` (session-names nameArgv: `--name=<name>`
+ * for a name that starts with a dash). Last-wins would leave the old one on the
  * command line. Without a usable name (a CLI too old for `--name` or of unknown
- * version, a name session-names cannot pass) the name flags replay as they were.
+ * version, a name with a control character or absurdly long) the name flags
+ * replay as they were. relaunchCommand quotes every word.
  */
 const RESUME_OPTS = new Set(['--resume', '--continue']);
 function replayArgs(args, resumeId, { name = null } = {}) {
   const want = launchName(name);
   const all = Array.isArray(args) ? args.map(String) : [];
   const out = argvWithout(argvItems(all), (opt) => RESUME_OPTS.has(opt) || (!!want && opt === '--name'));
-  const head = [...(resumeId ? ['--resume', String(resumeId)] : []), ...(want ? ['--name', want] : [])];
+  const head = [...(resumeId ? ['--resume', String(resumeId)] : []), ...nameArgv(want)];
   return [...head, ...out];
 }
 
-/** One word, safe for `sh -c`: bare when it needs nothing, else single-quoted. */
-function shellQuote(s) {
-  const t = String(s);
-  if (t === '') return "''";
-  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(t) ? t : `'${t.replace(/'/g, "'\\''")}'`;
-}
+// shellQuote (one word, safe for `sh -c`) lives in lib/session-names, beside
+// the name it quotes on every other launch path; exported from here as before.
 
 /**
  * The shell command a relaunched pane runs: `claude` from PATH (the binary a

@@ -667,6 +667,26 @@ function adoptedRow(slug, r) {
   return !r.firstPrompt || r.claudeName !== claudeNameFor(slug, r.role);
 }
 
+/**
+ * The `--name` a launch gives this project session, or null for "its tmux
+ * name" (docs/design/session-names.md). The lead and a spawned member: the
+ * recorded `<slug>/<role>`. An adopted member: the name read off Claude Code's
+ * registry at adopt (`claudeNameNative: true`). ⚠ NEVER THE LABEL: an adopted
+ * row that holds `<slug>/<role>` only as a label (`claudeNameNative: false`,
+ * or a row from before the flag that holds exactly that label) may hold the
+ * live address of the dropped holder it replaced, which keeps running, and two
+ * live sessions would answer to one name. It gets its tmux name, which no other
+ * session holds.
+ */
+function launchAddress(project, member) {
+  if (!member || typeof member.claudeName !== 'string' || !member.claudeName) return null;
+  if (member.role === LEAD_ROLE || member.claudeNameNative === true) return member.claudeName;
+  if (member.claudeNameNative === false) return null;
+  const slug = project && project.slug;
+  if (!adoptedRow(slug, member)) return member.claudeName;
+  return member.claudeName === claudeNameFor(slug, member.role) ? null : member.claudeName;
+}
+
 /** The peers, quoted; a name that does not carry its role has it beside it. */
 function rosterLine(project, member, roster = null) {
   const peers = peerNames(project, member, roster);
@@ -1890,7 +1910,7 @@ module.exports = {
   MODELS, EFFORTS, MODES, MANIFEST_CONTRACT, CONTRACT_SUMMARY,
   CONTEXT_DEFAULT, CONTEXT_MIN, CONTEXT_MAX, contextValid, contextProblem, contextOrNull, contextFor,
   oneLine, cleanName, nameProblem, briefProblem,
-  slugFor, slugProblem, roleProblem, tmuxNameFor, claudeNameFor,
+  slugFor, slugProblem, roleProblem, tmuxNameFor, claudeNameFor, launchAddress,
   transition, transitionProblem,
   manifestContract, manifestBlocks, parseManifest, untaggedManifest, containedIn,
   leadPersona, memberPersona, workingAgreement, peerNames, rosterFrame,

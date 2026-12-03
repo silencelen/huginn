@@ -2243,7 +2243,7 @@ async function createSession({ name: rawName, cwd: rawCwd } = {}) {
   // character tmux rewrites ('.' and ':'), so it is the name tmux gives it.
   const { err, stderr, stdout } = await run('tmux',
     ['new-session', '-d', '-P', '-F', '#S', '-s', name, '-c', tmuxDir(cwd),
-      `claude${sessionNames.nameFlag(launchNameFor(name))}; exec "$SHELL" -l`]);
+      `claude${sessionNames.nameFlag(launchNameFor(name, launchHit(name)))}; exec "$SHELL" -l`]);
   if (err) return { ok: false, status: 500, error: `tmux: ${stderr.trim() || err.message}` };
   const created = await tmuxNameReadback(name, stdout);
   if (!created) return { ok: false, status: 500, error: 'tmux made the session but will not say what it called it' };
@@ -5937,7 +5937,7 @@ function captureArchive(name, { note = null } = {}) {
     claudeSessionId: id,
     tmuxName: name,
     // The card's command names the session as a huginn launch would.
-    launchName: launchNameFor(name, projectOfSession(name)),
+    launchName: launchNameFor(name, launchHit(name)),
     title: (t && t.title) || null,
     cwd: st.cwd || (t && t.cwd) || entry.cwd || WORKDIR,
     model: (t && t.model) || null,
@@ -12100,11 +12100,12 @@ function cwdIsTrusted(dir) {
 /**
  * The shell command a project session runs.
  *
- * Every piece is grammar-checked before it reaches here — the claude name is two
- * `[a-z0-9-]` runs joined by a slash, the persona path is DATA_DIR plus a uuid
- * and a role, and model/effort are enum members — so nothing in this string can
- * be shell syntax. The tail mirrors the create route exactly, so a project
- * session that exits drops to a login shell like any other.
+ * Every piece is grammar-checked before it reaches here, or quoted: the claude
+ * name is shell-quoted (an adopted member's is Claude Code's, not appd's), the
+ * persona path is DATA_DIR plus a uuid and a role, and model/effort are enum
+ * members — so nothing in this string can be shell syntax. The tail mirrors the
+ * create route exactly, so a project session that exits drops to a login shell
+ * like any other.
  *
  * `mode` is NOT passed. It is a label on the manifest: this daemon's ask/act
  * vocabulary is about `--allowedTools` for headless chats and has no meaning as
@@ -12117,7 +12118,9 @@ function cwdIsTrusted(dir) {
 function claudeLaunchCommand({ claudeName, persona, model, effort, resume = null, context = null }) {
   const parts = ['claude'];
   if (resume) parts.push('--resume', resume);
-  parts.push('--name', claudeName);
+  // ⚠ QUOTED, NOT TRUSTED: an adopted member's name is Claude Code's, read off
+  // its registry (a sentence, a hand-typed /rename), not one appd composed.
+  parts.push(...sessionNames.nameArgv(claudeName).map(sessionNames.shellQuote));
   if (model) parts.push('--model', model);
   if (effort) parts.push('--effort', effort);
   // Range-checked again at the last moment: a value Claude Code refuses makes
@@ -12144,16 +12147,28 @@ function nameSupported() {
 /**
  * The `--name` a launch into the tmux session `tmuxName` passes, or null for
  * none (docs/design/session-names.md). A project member keeps the address its
- * peers know (`hit.member.claudeName`: `<slug>/<role>`, or the name an adopted
- * member registered); every other session is named after its tmux name. Null
- * on a Claude Code too old for the flag or of unknown version (the pane must
- * never land on a bare shell because of us), and for a name that fails
- * session-names LAUNCH_NAME_RE, so nothing in it can reach a shell.
+ * peers know (projectsLib.launchAddress: `<slug>/<role>`, or the name an
+ * adopted member registered; an adopted member holding only the label gets its
+ * tmux name); every other session is named after its tmux name. Null on a
+ * Claude Code too old for the flag or of unknown version (the pane must never
+ * land on a bare shell because of us), and for a name session-names launchName
+ * refuses (a control character, absurd length). Every caller quotes it
+ * (session-names nameFlag / nameArgv), so no name can reach a shell as syntax.
  */
 function launchNameFor(tmuxName, hit = null) {
   if (!nameSupported()) return null;
-  const own = hit && hit.member && hit.member.claudeName;
-  return sessionNames.launchName(own || tmuxName);
+  const own = hit && hit.member ? projectsLib.launchAddress(hit.project, hit.member) : null;
+  return sessionNames.launchName(own) || sessionNames.launchName(tmuxName);
+}
+
+/**
+ * The project session a launch under `name` would be, as the restore and the
+ * relaunch look it up (an archived project claims nothing), or null. The
+ * create route, the revive and the archive card ask it too, so a recreated or
+ * revived member launches with the address its card and relaunches name.
+ */
+function launchHit(name) {
+  try { return projectsLib.membershipIndex(listProjects()).get(name) || null; } catch { return null; }
 }
 
 /**
@@ -12258,7 +12273,9 @@ function projectRestoreCommand(hit, entry, hasTranscript) {
     canResume,
     ceiling: { projectId: project.id, lead, role: member.role, name: entry.name, value: context },
     command: claudeLaunchCommand({
-      claudeName: member.claudeName,
+      // An adopted member holding only the `<slug>/<role>` label gets its tmux name (launchAddress).
+      claudeName: sessionNames.launchName(projectsLib.launchAddress(project, member))
+        || sessionNames.launchName(entry.name),
       persona,
       model: canResume ? null : member.model,
       effort: member.effort,
@@ -22562,9 +22579,12 @@ async function handleRequest(req, res) {
       const restored = restoreArchivedTranscript(id, cwd);
       const hasTranscript = !!findTranscriptFile(id);
       // `--name` is the name tmux WILL give it: `want` can still carry a '.' off an
-      // older card (below), which tmux rewrites to '_'.
+      // older card (below), which tmux rewrites to '_'. A project member's comes
+      // back as its card and its relaunches name it (launchHit), quoted
+      // whatever it holds (a hand-made name off the card: sessreg.resumeCommand).
+      const lands = want.replace(/[.:]/g, '_');
       const { canResume, command } = sessreg.resumeCommand({ claudeSessionId: id }, hasTranscript,
-        { name: launchNameFor(want.replace(/[.:]/g, '_')) });
+        { name: launchNameFor(lands, launchHit(lands)) });
 
       // Whatever the last holder of this name left behind goes now, exactly as the
       // create route does it, and for the same reason: the new session must not be

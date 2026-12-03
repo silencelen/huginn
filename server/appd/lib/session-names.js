@@ -12,22 +12,52 @@
 // runtime.js, session-registry.js and archive.js can all use it.
 
 /**
- * A name that may follow `--name` as ONE bare shell word: a tmux name
- * (`[A-Za-z0-9_][A-Za-z0-9_.-]{0,49}`, the route grammar) or a project's
- * `<slug>/<role>`. No quote, space, `$`, backtick or `;` can pass, and nothing
- * starts with a dash, so the value can never be read as a flag or as shell.
+ * ⚠ EVERY NAME THE DAEMON CAN HOLD IS PASSED (D13 fix b). A launch used to
+ * pass only names of one bare-word grammar and silently left the rest without
+ * `--name`, so they lost their address: tmux names made by hand that the
+ * registry restores (spaces, non-ASCII, `+`, `@`, even a leading dash), the
+ * revive's suffixed names (up to 54 characters), an adopted member's native
+ * name (Claude Code's, which can be a sentence). Now a name is refused only
+ * for what no name can carry: a control character (C0, DEL, C1; a newline
+ * would end the command), a lone surrogate (it has no UTF-8 spelling, so the
+ * name Claude Code got would not be this one), nothing but blanks, or more
+ * than LAUNCH_NAME_MAX characters. Everything else rides as ONE shell word,
+ * single-quoted when it needs it (shellQuote), and a name that leads with a
+ * dash goes as `--name=<name>` so it is never read as a flag (Claude Code
+ * 2.1.322 registers `--name=-x` as "-x", and `--name 'a b'` as "a b",
+ * measured on a private tmux server).
  */
-const LAUNCH_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,49}(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,49})?$/;
+const LAUNCH_NAME_MAX = 200;
+const LAUNCH_NAME_BAD = /[\x00-\x1f\x7f-\x9f]|\p{Cs}/u;
 
-/** The name if it passes LAUNCH_NAME_RE, else null: a launch then simply goes without `--name`. */
+/** The name if a launch can pass it, else null: a launch then simply goes without `--name`. */
 function launchName(name) {
-  return typeof name === 'string' && LAUNCH_NAME_RE.test(name) ? name : null;
+  if (typeof name !== 'string' || !name.trim()) return null;
+  if (LAUNCH_NAME_BAD.test(name) || [...name].length > LAUNCH_NAME_MAX) return null;
+  return name;
 }
 
-/** ` --name <name>` for a command line, or '' when the name does not pass the rule. */
-function nameFlag(name) {
+/**
+ * The argv words that give Claude Code `name`: `['--name', name]`, or
+ * `['--name=<name>']` for a name that starts with a dash; [] for none.
+ */
+function nameArgv(name) {
   const n = launchName(name);
-  return n ? ` --name ${n}` : '';
+  if (!n) return [];
+  return n.startsWith('-') ? [`--name=${n}`] : ['--name', n];
+}
+
+/** One word, safe for `sh -c`: bare when it needs nothing, else single-quoted. */
+function shellQuote(s) {
+  const t = String(s);
+  if (t === '') return "''";
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(t) ? t : `'${t.replace(/'/g, "'\\''")}'`;
+}
+
+/** ` --name <name>` for a command line, shell-quoted (nameArgv), or '' for no usable name. */
+function nameFlag(name) {
+  const words = nameArgv(name);
+  return words.length ? ` ${words.map(shellQuote).join(' ')}` : '';
 }
 
 /**
@@ -135,6 +165,6 @@ function addressStep({ want, from = null, own = [], live = null, liveSource = nu
 }
 
 module.exports = {
-  LAUNCH_NAME_RE, launchName, nameFlag, peerNameFor, liveRowFor, describeSession, renameSend,
+  LAUNCH_NAME_MAX, launchName, nameArgv, shellQuote, nameFlag, peerNameFor, liveRowFor, describeSession, renameSend,
   OWN_NAMES_KEEP, withOwnName, addressStep,
 };

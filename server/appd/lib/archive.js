@@ -86,8 +86,8 @@ function shellQuote(s) {
  * this string is the one thing from the record that reaches a shell.
  *
  * `name`: the `--name` the daemon would launch it with (its tmux name, or a
- * project member's `<slug>/<role>`), or null on a CLI too old for the flag. It
- * is left off unless it passes session-names LAUNCH_NAME_RE.
+ * project member's `<slug>/<role>`), or null on a CLI too old for the flag.
+ * Shell-quoted like every launch (session-names nameFlag): the person pastes it.
  */
 function resumeCommand(claudeSessionId, cwd, name = null) {
   const id = String(claudeSessionId || '');

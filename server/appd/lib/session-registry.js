@@ -416,8 +416,9 @@ function newestFirst(registry) {
  * a positive whole number is passed, anything else leaves the command as it was.
  *
  * `name` is what `--name` gets (the tmux name, or a project member's
- * `<slug>/<role>`), version-checked by the daemon; one that fails
- * session-names LAUNCH_NAME_RE is left off, so nothing in it reaches a shell.
+ * `<slug>/<role>`), version-checked by the daemon. Any name rides, shell-quoted
+ * (session-names nameFlag: spaces, quotes, `$(…)`, a leading dash), so nothing in
+ * it reaches a shell as syntax; one launchName refuses is left off.
  */
 function resumeCommand(entry, hasTranscript, { autocompact = null, name = null } = {}) {
   const id = entry && entry.claudeSessionId;

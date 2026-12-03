@@ -139,8 +139,8 @@ test('A1a + A2 + A3 + A6: the automatic restore after a lost server passes the c
   // A1: a project with a ceiling.
   assert.match(argsOf(calls, ids.newLead), new RegExp(`^--resume ${ids.newLead} --name ${NEW_SLUG}/lead .*--autocompact 400000 `));
   assert.match(argsOf(calls, ids.newMember), new RegExp(`^--resume ${ids.newMember} --name ${NEW_SLUG}/docs --effort low .*--autocompact 400000 `));
-  // A2: a plain session is resumed bare.
-  assert.equal(argsOf(calls, ids.plain), `--resume ${ids.plain}`);
+  // A2: a plain session is resumed with no ceiling, under its own name (D13: every launch passes --name).
+  assert.equal(argsOf(calls, ids.plain), `--resume ${ids.plain} --name ${PLAIN}`);
   // A3: a record written before the field existed.
   assert.doesNotMatch(argsOf(calls, ids.oldLead), /--autocompact/);
   assert.doesNotMatch(argsOf(calls, ids.oldMember), /--autocompact/);
@@ -192,7 +192,7 @@ test('A6: a PATCH of contextWindow leaves a running session\'s figure alone; POS
 
   assert.match(argsOf(calls, ids.newLead), /--autocompact 250000 /, 'the ceiling as the project stands now');
   assert.match(argsOf(calls, ids.newMember), /--autocompact 250000 /);
-  assert.equal(argsOf(calls, ids.plain), `--resume ${ids.plain}`);
+  assert.equal(argsOf(calls, ids.plain), `--resume ${ids.plain} --name ${PLAIN}`);
   assert.doesNotMatch(argsOf(calls, ids.oldLead), /--autocompact/);
   assert.doesNotMatch(argsOf(calls, ids.oldMember), /--autocompact/);
 

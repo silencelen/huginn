@@ -20,19 +20,27 @@ name given with `--name` or `/rename` is `nameSource: "user"` and is never repla
 Every launch into a huginn session: the create route (and so `start_session`), the reboot and
 lost-server restore, the restart's relaunch, the archive revive, the archive card's command, and
 `cc`. A project member keeps `--name <slug>/<role>` on all of them, because its persona and the
-lead's manifest address it that way; an adopted member keeps the name recorded at adopt.
+lead's manifest address it that way, also when the create route or a revive brings back a session
+under a member's name; an adopted member keeps the name Claude Code had registered for it at adopt.
+An adopted member for which no name was registered holds `<slug>/<role>` only as a label, and that
+label may still be the live address of the member it replaced, which keeps running: it is launched
+with its tmux name instead, which no other session holds.
 
 - The relaunch replays the old command line, so it strips every spelling of the flag that Claude
   Code's parser takes (`--name X`, `--name=X`, `-n X`, `-nX`, `-cn X`) and passes exactly one.
-- The value is a literal checked against one rule (`lib/session-names.js` `LAUNCH_NAME_RE`: one
-  plain word, or `<slug>/<role>`, never a leading dash), so no name can carry shell or a flag. A
-  name that fails the rule launches without `--name`. Names come from tmux itself (the create
-  route's names have no `.` or `:`, the two characters tmux rewrites; the revive predicts the
-  rewrite), so a rename between launches is picked up by the next launch.
+- Every name a session can have is passed: a tmux name made by hand (spaces, non-ASCII, `+`, `@`,
+  quotes, a leading dash), the revive's suffixed names, an adopted member's registered name. The
+  value is one shell word, single-quoted when it needs it (`lib/session-names.js` `nameFlag`), and
+  a name that starts with a dash goes as `--name=<name>`, so no name can carry shell or a flag.
+  Only a name with a control character, nothing but blanks, or over 200 characters launches
+  without `--name`. Names come from tmux itself (the create route's names have no `.` or `:`, the
+  two characters tmux rewrites; the revive predicts the rewrite), so a rename between launches is
+  picked up by the next launch.
 - Only on a Claude Code known to take the flag: 2.1.258, the release the peer layer was measured
   on. appd reads the version it already tracks (`lib/runtime.js` `takesName`); unknown means no
-  flag. `cc` reads the version off the install path (the npm `package.json` or the native
-  `versions/<v>`), never by running `claude`. An old Claude Code must still start: the pane never
+  flag. appd and `cc` read the version off the install path the same way: the npm `package.json`,
+  or the native installer's `versions/<v>` (the binary itself, or a directory holding it); `cc`
+  never runs `claude` for it. An old Claude Code must still start: the pane never
   lands on a bare shell because of a flag.
 
 ## Renames, and the drift window

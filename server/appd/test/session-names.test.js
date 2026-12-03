@@ -22,7 +22,9 @@ const names = require('../lib/session-names');
 const { readTranscript, transcriptHead } = require('../lib/transcript');
 
 const ID = '3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b';
-const HOSTILE = ["it's", 'say "hi"', '$(touch /tmp/x)', '`id`', 'two words', 'a;b', '-lead', '--help', 'a\nb', ''];
+const HOSTILE = ["it's", 'say "hi"', '$(touch /tmp/x)', '`id`', 'two words', 'a;b', '-lead', '--help'];
+// The only names no launch passes (D13 fix b): a control character, blanks, absurd length.
+const REFUSED = ['a\nb', '', '   ', 'n'.repeat(201)];
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'huginn-names-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
@@ -58,30 +60,37 @@ test('the replay strips every spelling of --name and puts exactly one back, at t
   }
 });
 
-test('no usable name (old/unknown CLI, or a hostile one): the replay is what it always was', () => {
+test('no usable name (old/unknown CLI, or a refused one): the replay is what it always was', () => {
   assert.deepStrictEqual(rt.replayArgs(['--name', 'old', '--effort', 'high'], ID), ['--resume', ID, '--name', 'old', '--effort', 'high']);
-  for (const bad of HOSTILE) {
+  for (const bad of REFUSED) {
     assert.deepStrictEqual(rt.replayArgs(['-n', 'old'], ID, { name: bad }), ['--resume', ID, '-n', 'old'], JSON.stringify(bad));
   }
 });
 
-test('the restore command carries one --name; a hostile name rides nowhere', () => {
+test('the restore command carries one --name; a hostile name rides as one quoted word (names-quoted-launch runs them)', () => {
   const entry = { claudeSessionId: ID };
   assert.equal(sessreg.resumeCommand(entry, true, { name: 'main' }).command, `claude --resume ${ID} --name main; exec "$SHELL" -l`);
   assert.equal(sessreg.resumeCommand(entry, false, { name: 'main' }).command, 'claude --name main; exec "$SHELL" -l');
   assert.equal(sessreg.resumeCommand(entry, true, { name: 'api-refactor', autocompact: 200000 }).command,
     `claude --resume ${ID} --autocompact 200000 --name api-refactor; exec "$SHELL" -l`);
   assert.equal(sessreg.resumeCommand(entry, true, { name: 'a.b' }).command, `claude --resume ${ID} --name a.b; exec "$SHELL" -l`);
-  for (const bad of HOSTILE) {
+  for (const bad of REFUSED) {
     assert.equal(sessreg.resumeCommand(entry, true, { name: bad }).command, `claude --resume ${ID}; exec "$SHELL" -l`, JSON.stringify(bad));
+  }
+  assert.equal(sessreg.resumeCommand(entry, true, { name: "it's" }).command, `claude --resume ${ID} --name 'it'\\''s'; exec "$SHELL" -l`);
+  assert.equal(sessreg.resumeCommand(entry, true, { name: '-lead' }).command, `claude --resume ${ID} --name=-lead; exec "$SHELL" -l`);
+  for (const bad of HOSTILE) {
+    assert.ok(sessreg.resumeCommand(entry, true, { name: bad }).command.endsWith(`${names.nameFlag(bad)}; exec "$SHELL" -l`), JSON.stringify(bad));
+    assert.notEqual(names.nameFlag(bad), '', JSON.stringify(bad));
   }
   assert.equal(sessreg.resumeCommand(entry, true).command, `claude --resume ${ID}; exec "$SHELL" -l`, 'no name asked: as before');
 });
 
-test('the archive card names the session it was; a hostile name is left off', () => {
+test('the archive card names the session it was; a hostile name is quoted, a refused one left off', () => {
   assert.equal(archive.resumeCommand(ID, '/srv/app', 'api-refactor'), `cd '/srv/app' && claude --resume ${ID} --name api-refactor`);
   assert.equal(archive.resumeCommand(ID, null, 'main'), `claude --resume ${ID} --name main`);
-  for (const bad of HOSTILE) assert.equal(archive.resumeCommand(ID, null, bad), `claude --resume ${ID}`, JSON.stringify(bad));
+  for (const bad of REFUSED) assert.equal(archive.resumeCommand(ID, null, bad), `claude --resume ${ID}`, JSON.stringify(bad));
+  assert.equal(archive.resumeCommand(ID, null, 'two words'), `claude --resume ${ID} --name 'two words'`);
   const rec = archive.buildRecord({ claudeSessionId: ID, tmuxName: 'main', cwd: '/srv/app', launchName: 'main' });
   assert.equal(rec.resumeCommand, `cd '/srv/app' && claude --resume ${ID} --name main`);
   assert.equal(archive.buildRecord({ claudeSessionId: ID, tmuxName: 'main', cwd: '/srv/app' }).resumeCommand,
@@ -129,13 +138,13 @@ test('the description keeps a /rename title across a --name relaunch and ignores
   assert.equal(names.describeSession({ selfNames: ['main'] }), null);
 });
 
-test('the rename queues `/rename <new>` on the automated lane (held by a turn, a dialog and a draft); never a hostile name', () => {
+test('the rename queues `/rename <new>` on the automated lane (held by a turn, a dialog and a draft); never a name with a control character', () => {
   const r = names.renameSend('api-refactor');
   assert.equal(r.text, '/rename api-refactor');
   assert.equal(r.opts.automated, true, 'the lane that waits for a turn boundary');
   assert.equal(r.opts.bareCaret, true, 'never pasted onto somebody\'s draft');
   assert.equal(r.opts.submit, true);
-  for (const bad of HOSTILE) assert.equal(names.renameSend(bad), null, JSON.stringify(bad));
+  for (const bad of REFUSED) assert.equal(names.renameSend(bad), null, JSON.stringify(bad));
 });
 
 // --- cc, against stub tmux and claude ---------------------------------------------
@@ -153,6 +162,9 @@ function ccWorld(layout) {
     fs.mkdirSync(path.join(pkg, 'bin'), { recursive: true });
     fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@anthropic-ai/claude-code', version: layout.npm }));
     real = path.join(pkg, 'bin', 'claude.exe');
+  } else if (layout.nativeDir) {
+    fs.mkdirSync(path.join(dir, 'versions', layout.nativeDir), { recursive: true });
+    real = path.join(dir, 'versions', layout.nativeDir, 'claude');
   } else if (layout.native) {
     fs.mkdirSync(path.join(dir, 'versions'), { recursive: true });
     real = path.join(dir, 'versions', layout.native);
@@ -176,6 +188,10 @@ test('cc: a new session runs `claude --name <session>` on a CLI that takes it, p
   assert.equal(runCc(ccWorld({ npm: '2.1.322' }), ['main']).command, 'claude --name main; exec "$SHELL" -l');
   assert.equal(runCc(ccWorld({ npm: '2.1.322' }), ['API-Refactor']).command, 'claude --name api-refactor; exec "$SHELL" -l');
   assert.equal(runCc(ccWorld({ native: '2.1.300' }), ['main']).command, 'claude --name main; exec "$SHELL" -l');
+  // The same native shapes appd reads (runtime claudeVersionFromPath): a directory per version, a suffix.
+  assert.equal(runCc(ccWorld({ nativeDir: '2.1.300' }), ['main']).command, 'claude --name main; exec "$SHELL" -l', 'versions/<v>/claude');
+  assert.equal(runCc(ccWorld({ native: '2.1.323-rc.1' }), ['main']).command, 'claude --name main; exec "$SHELL" -l', 'a suffixed version');
+  assert.equal(runCc(ccWorld({ native: '2.1.257' }), ['main']).command, 'claude; exec "$SHELL" -l', 'native, too old');
   assert.equal(runCc(ccWorld({ npm: '2.1.200' }), ['main']).command, 'claude; exec "$SHELL" -l', 'too old');
   assert.equal(runCc(ccWorld({}), ['main']).command, 'claude; exec "$SHELL" -l', 'version unknown');
 });
