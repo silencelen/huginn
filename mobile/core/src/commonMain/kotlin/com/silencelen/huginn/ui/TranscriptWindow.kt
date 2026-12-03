@@ -88,7 +88,10 @@ object HistoryWindow {
                 .copy(events = events, windowStart = page.windowStart, truncated = page.truncated)
             return TranscriptWindow(opened, page.windowStart, null, seamOf(events, events.size - page.events.size, page.windowStart))
         }
-        val kept = clearDelivered(current.events, page.deliveredQueued)
+        // Waiting messages the queue gave up since the last page: delivered ones lose
+        // their mark, pulled ones (Edit or Delete pressed Up) leave, as in the plain
+        // tail merge. A pulled row leaving is no cut: a seam on it just goes.
+        val kept = dropPulled(clearDelivered(current.events, page.deliveredQueued), page.pulledQueued)
         if (w.end != null) return w.copy(page = carry(current, page, kept))
         if (reading && kept.size + page.events.size > ceiling) {
             // The rows being read stay; the part that would not fit is the newest,
@@ -152,7 +155,7 @@ object HistoryWindow {
         var events = current.events
         val seams = ArrayList(w.seams)
         for (p in pages) {
-            val kept = clearDelivered(events, p.deliveredQueued)
+            val kept = dropPulled(clearDelivered(events, p.deliveredQueued), p.pulledQueued)
             events = mergeTranscript(kept, p.events, Int.MAX_VALUE)
             seams += seamOf(events, kept.size, p.windowStart)
         }
