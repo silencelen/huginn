@@ -97,6 +97,24 @@ class HistoryWindowControllerTest {
         assertEquals((4_993 until 5_003).map { "e$it" }, c.page.value!!.events.map { it.text })
     }
 
+    /**
+     * A ruler jump whose row the list has not shown yet, and the person picks an
+     * agent: only the conversation's list takes that row, and the agent's list held
+     * its `reading` report until it was taken, so a live agent trimmed the rows
+     * under a reader who had scrolled up.
+     */
+    @Test
+    fun `picking an agent ends a conversation jump still landing`() = runBlocking {
+        val c = controller(CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
+        c.pollMainOnce()
+        withTimeout(5_000) { c.personIndex.first { it != null } }
+        assertTrue(withTimeout(5_000) { c.loadUntil(100L * 100) })
+        assertEquals(100L * 100, c.historyReveal.value?.at, "premise: the row waits for the conversation's list")
+        c.selectStream("agent-aaa")
+        assertNull(c.historyReveal.value, "the jump's row still waits while an agent is on screen")
+        assertNull(c.historyMissed.value, "a jump the person left is no miss")
+    }
+
     private companion object {
         const val BASE = "http://appd.test"
     }

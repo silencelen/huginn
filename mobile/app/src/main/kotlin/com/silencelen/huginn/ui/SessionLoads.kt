@@ -304,6 +304,9 @@ internal class SessionLoads(
     /** The list could not find a jump's row. */
     fun notShown(r: Reveal) = earlier.notShown(r)
 
+    /** An agent's stream went on screen: a jump of the conversation's ends, its row no longer asked for. */
+    fun dropJump() = earlier.dropJump()
+
     /** Whether [name] is still the session on screen — see [loadEarlier]. */
     private fun stillReading(name: String): Boolean = pageStillWanted(name, openFor)
 

@@ -1191,7 +1191,8 @@ private fun ConversationTab(
     // While the reader is not following the tail, the rows they read are never
     // trimmed under them (D3b, HistoryWindow); an agent's stream is another window.
     // Reported again once a ruler jump's row is shown: the jump counted as reading.
-    val revealing = historyReveal != null
+    // Only the conversation's list takes that row; an agent's reports never wait for it.
+    val revealing = !onAgent && historyReveal != null
     LaunchedEffect(follow.following, onAgent, revealing) {
         if (!revealing) {
             controller.setReading(!onAgent && !follow.following)

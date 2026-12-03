@@ -121,6 +121,26 @@ class SessionControllerTest {
     }
 
     @Test
+    fun `a read for the agent just left does not land in the next one`() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val c = controller(scope) { path ->
+            when {
+                "/agents/" in path -> HttpStatusCode.OK to page("agent-aaa line", nextOffset = 120)
+                else -> HttpStatusCode.OK to page("main line", nextOffset = 900)
+            }
+        }
+
+        // A poll of agent-aaa still in flight when the reader picked agent-bbb.
+        c.selectStream("agent-bbb")
+        c.pollAgentOnce("agent-aaa")
+        assertNull(c.agentPage.value, "agent-aaa's page landed in agent-bbb's window")
+        c.pollAgentOnce("agent-bbb")
+        assertFalse("offset=" in paths().last(), "agent-bbb's first read carried agent-aaa's cursor: ${paths().last()}")
+
+        scope.cancel()
+    }
+
+    @Test
     fun `the main page keeps merging while an agent stream is on screen`() = runTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         var mainBody = page("main one", nextOffset = 100, seq = 1)

@@ -56,9 +56,10 @@ data class Reveal(val at: Long, val preview: String?, val id: Long)
  *    window is. [guard] is the owner's lock: the check and the put happen inside
  *    it, with the generation.
  *  * EVERY ACTION READS A BOUNDED NUMBER OF PAGES: a page above is one read, a
- *    page below or a window around an entry at most [MAX_READS], a ruler tap at
- *    most [WALK_PAGES] pages and one window. What a read finds is landed as it is;
- *    nothing reads a whole turn back from a far end.
+ *    page below at most [MAX_ACTION_READS], a ruler tap at most [WALK_PAGES]
+ *    pages and one window, [MAX_ACTION_READS] in all. What a read finds is landed
+ *    as it is; nothing reads a whole turn back from a far end. A page below that
+ *    did not arrive in its reads goes on where it stopped at the next Retry.
  *  * [reset] whenever the owner drops its handle (another session, another
  *    stream, a restart under the same name): the page in flight is for a
  *    transcript that is no longer on screen and is never put, and a walk of
@@ -133,6 +134,7 @@ class EarlierPager(
     @Volatile private var job: Job? = null
     @Volatile private var generation = 0L
     @Volatile private var walk: Job? = null
+    @Volatile private var stopped: Reach? = null
     private var reveals = 0L
 
     /**
@@ -197,13 +199,15 @@ class EarlierPager(
                 _reveal.value = Reveal(at, preview(at), ++reveals)
                 return true
             }
-            // Bounded: WALK_PAGES pages back, then ONE window around the entry.
+            // Bounded: WALK_PAGES pages back, then ONE window around the entry with the
+            // reads the walk left. A window that did not come ends the walk on the next
+            // pass (windowed): the jump's miss, never a FAILED top for the window on screen.
             val next = when {
                 end != null && !windowed -> {
                     windowed = true
-                    launchWindow(at, end)
+                    launchWindow(at, end, MAX_ACTION_READS - walked)
                 }
-                end == null && walked < WALK_PAGES -> {
+                end == null && !windowed && walked < WALK_PAGES -> {
                     walked++
                     launchPage(retry = true)
                 }
@@ -226,6 +230,16 @@ class EarlierPager(
         _missed.value = r
     }
 
+    /**
+     * Another stream went on screen: a jump still on its way ends (no miss is told)
+     * and its row is no longer asked for, since that stream's list never takes it.
+     */
+    fun dropJump() {
+        walk?.cancel()
+        walk = null
+        _reveal.value = null
+    }
+
     /** The owner dropped its handle: whatever is in flight is for another transcript. */
     fun reset() {
         generation++
@@ -233,6 +247,7 @@ class EarlierPager(
         job = null
         walk?.cancel()
         walk = null
+        stopped = null
         _load.value = EarlierLoad.IDLE
         _later.value = EarlierLoad.IDLE
         _reveal.value = null
@@ -245,27 +260,24 @@ class EarlierPager(
      * the entry is its first row and what led up to it loads above as the reader
      * scrolls, like any earlier page. A stream with no forward read ([below] null)
      * reads back from [end] instead, at most [MAX_READS] pages ([readBack]).
-     * [around] puts it, ending at appd's offset.
+     * [around] puts it, ending at appd's offset. One that does not come is the
+     * jump's miss ([missed]), not a failure of the window on screen: its top
+     * loads on as before.
      */
-    private fun launchWindow(at: Long, end: Long): Job? {
+    private fun launchWindow(at: Long, end: Long, reads: Int): Job? {
         if (job?.isActive == true) return null
         val forward = below?.read
         val gen = generation
         _load.value = EarlierLoad.LOADING
         val launched = scope.launch {
             val r = runCatching {
-                if (forward != null) readForward(at, end, forward)?.let { listOf(it) } else readBack(at, end)
+                if (forward != null) readForward(Reach(at, end), reads, forward)?.let { listOf(it) } else readBack(at, end)
             }
             if (r.isFailure) currentCoroutineContext().ensureActive()
             guard {
                 if (gen == generation) {
-                    val got = r.getOrNull()
-                    if (got == null) {
-                        _load.value = EarlierLoad.FAILED
-                    } else {
-                        around(got, got.last().nextOffset)
-                        _load.value = EarlierLoad.IDLE
-                    }
+                    r.getOrNull()?.let { got -> around(got, got.last().nextOffset) }
+                    _load.value = EarlierLoad.IDLE
                 }
             }
         }
@@ -332,10 +344,13 @@ class EarlierPager(
             guard { if (b.end() == from) b.put(emptyList(), from) }
             return null
         }
+        // A search that stopped at this end goes on where it was, so each Retry gets
+        // further (an older appd, a record bigger than the reads reached), never a storm.
+        val reach = stopped?.takeIf { it.from == from } ?: Reach(from, until)
         val gen = generation
         _later.value = EarlierLoad.LOADING
         val launched = scope.launch {
-            val r = runCatching { readForward(from, until, b.read) }
+            val r = runCatching { readForward(reach, MAX_ACTION_READS, b.read) }
             if (r.isFailure) currentCoroutineContext().ensureActive()
             guard {
                 if (gen == generation) {
@@ -344,10 +359,14 @@ class EarlierPager(
                         // The window moved meanwhile (a jump, a reattach): not where it was asked
                         // for, so neither the page nor its failure is about the window on screen.
                         b.end() != from -> _later.value = EarlierLoad.IDLE
-                        got == null -> _later.value = EarlierLoad.FAILED
+                        got == null -> {
+                            stopped = reach
+                            _later.value = EarlierLoad.FAILED
+                        }
                         else -> {
                             // Where appd ended it: a page cut short at its byte cap lands as it is,
                             // the window stays detached, and the next page goes on from there.
+                            stopped = null
                             b.put(listOf(got), got.nextOffset)
                             _later.value = EarlierLoad.IDLE
                         }
@@ -360,33 +379,52 @@ class EarlierPager(
     }
 
     /**
-     * The page that starts at [from], read forward toward [until] in at most
-     * [MAX_READS] reads, as appd cut it. appd keeps the NEWEST records of a read, so
-     * a stretch longer than a page comes back starting after [from]; the next read
-     * then ends nearer: at that page's start (exact), or, when appd ends a read at
-     * the last whole record (it has the person's index, 3.27.0), three quarters of
-     * that page's bytes on. A read with no whole record in it reaches
-     * further. Null when no read in the bound starts at [from].
+     * Where a forward search for the page that starts at [from] stands: the next
+     * `until` it asks ([upTo]); no `until` up to [empty] holds a whole record; [full],
+     * a record start appd gave back, holds at least one.
+     */
+    private class Reach(val from: Long, @Volatile var upTo: Long) {
+        @Volatile var empty: Long = from
+        @Volatile var full: Long? = null
+    }
+
+    /**
+     * The page that starts at [r]'s `from`, in at most [reads] reads, as appd cut
+     * it. appd keeps the NEWEST records of a read, so a stretch longer than a page
+     * comes back starting further on; the next read then ends nearer: at that page's
+     * start (exact), or, when appd ends a read at the last whole record (it has the
+     * person's index, 3.27.0), at three quarters of the bytes THIS read kept, and at
+     * most a quarter of its reach, so a turn whose opening is denser than its end
+     * is still reached. A read with no whole record in it reaches four times as far.
+     * Never past a record start known to hold one, nor back to a reach known to hold
+     * none. Null when no read in the bound starts at `from`; [r] says where it stopped.
      */
     private suspend fun readForward(
-        from: Long,
-        until: Long,
+        r: Reach,
+        reads: Int,
         read: suspend (from: Long, until: Long) -> TranscriptPage,
     ): TranscriptPage? {
+        val from = r.from
         val cuts = index() != null
-        var upTo = until
-        repeat(MAX_READS) {
+        repeat(reads) {
+            val upTo = r.upTo
             val p = read(from, upTo)
+            // appd skips one record longer than its whole read window, as a cold open does:
+            // a page that starts further past `from` than that, and that appd trimmed of
+            // nothing, starts where that record ends. Its offsets are the truth (principle A).
+            if (p.windowStart - from > APPD_WINDOW_BYTES && !p.truncated) return p.copy(windowStart = from)
             if (p.windowStart < from || p.nextOffset > upTo) return null
-            if (p.windowStart == from) {
+            val next = if (p.windowStart == from) {
                 if (p.nextOffset > from) return p
                 if (!cuts) return null
-                upTo = from + (upTo - from) * 4
+                r.empty = upTo
+                from + (upTo - from) * 4
             } else {
-                // Three quarters of the page appd just kept, from [from]: under its limit, whatever it is.
-                val aim = if (cuts) from + (p.nextOffset - p.windowStart) * 3 / 4 else p.windowStart
-                upTo = aim.coerceIn(from + 1, p.windowStart)
+                r.full = p.windowStart
+                if (cuts) from + minOf((p.nextOffset - p.windowStart) * 3 / 4, (upTo - from) / 4) else p.windowStart
             }
+            val full = r.full
+            r.upTo = if (full != null && (next > full || next <= r.empty)) full else next
         }
         return null
     }
@@ -395,9 +433,17 @@ class EarlierPager(
         /** Pages a walk of [loadUntil] reads one by one before it reads a window around the entry instead. */
         const val WALK_PAGES: Int = 3
 
-        /** The most reads one page below, or one window around an entry, takes before it gives up. */
+        /** The reads a window around an entry has after a walk of [WALK_PAGES] pages ([readBack]'s bound too). */
         const val MAX_READS: Int = 4
 
+        /**
+         * The most reads one action takes: a ruler tap (its walk, then one window with
+         * the reads the walk left) or one page below a detached window.
+         */
+        const val MAX_ACTION_READS: Int = WALK_PAGES + MAX_READS
+
+        /** appd's read window (lib/transcript.js WINDOW_MAX_BYTES): a record longer than this is skipped. */
+        private const val APPD_WINDOW_BYTES: Long = 64L * 1024 * 1024
     }
 }
 

@@ -564,6 +564,9 @@ class SessionController(
         val next = agentId?.trim()?.takeIf { it.isNotEmpty() }
         if (next == _selectedStream.value) return
         _selectedStream.value = next
+        // A jump of the conversation still landing would wait for a list that is not on
+        // screen, and hold up what the agent's list reports while it waits.
+        earlier.dropJump()
         synchronized(agentLock) {
             agentEarlier.reset()
             agentStream.clear()
@@ -900,6 +903,8 @@ class SessionController(
                 // page of the pager's lands before or after this, never in between, and a
                 // restart or a cold read drops the one in flight for the old window.
                 synchronized(agentLock) {
+                    // Read for an agent the reader has since left: the window is the next one's.
+                    if (_selectedStream.value != agentId) return@synchronized
                     if (agentStream.land(page, coldRead)) agentEarlier.reset()
                     publishAgent()
                 }

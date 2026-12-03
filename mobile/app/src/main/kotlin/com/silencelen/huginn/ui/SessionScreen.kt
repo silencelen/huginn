@@ -641,7 +641,8 @@ private fun SessionConversation(
     // trimmed under them (D3b, HistoryWindow); an agent's stream is another window
     // with the same rule, and the stream not on screen follows its tail.
     // Reported again once a ruler jump's row is shown: the jump counted as reading.
-    val revealing = historyReveal != null
+    // Only the conversation's list takes that row; an agent's reports never wait for it.
+    val revealing = !onAgent && historyReveal != null
     LaunchedEffect(follow.following, onAgent, revealing) {
         if (!revealing) {
             onReading(!onAgent && !follow.following)

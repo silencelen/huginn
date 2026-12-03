@@ -276,13 +276,16 @@ class HistoryLandingTest {
         return HistoryWindow.around(TranscriptWindow(), pages, end = 2000)
     }
 
-    /** The transcript past 2000: an event every ten bytes; a read keeps the newest [limit]. */
+    /**
+     * The transcript past 2000: an event every ten bytes; a read keeps the newest [limit]
+     * WHOLE records and ends at the last of them, as appd with the person's index does.
+     */
     private fun records(from: Long, until: Long, limit: Int = 40): TranscriptPage {
-        val all = (from until until step 10).map { it }
+        val all = (from until until step 10).filter { it + 10 <= until }
         val kept = all.takeLast(limit)
         return TranscriptPage(
             events = kept.mapIndexed { i, b -> said(i + 1, "e$b") },
-            windowStart = kept.firstOrNull() ?: from, nextOffset = until,
+            windowStart = kept.firstOrNull() ?: from, nextOffset = all.lastOrNull()?.plus(10) ?: from,
         )
     }
 

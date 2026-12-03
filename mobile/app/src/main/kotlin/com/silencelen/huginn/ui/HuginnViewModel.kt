@@ -4546,6 +4546,9 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     fun selectStream(name: String, agentId: String?) {
         if (!stream.select(agentId)) return
         agentEarlier.reset()
+        // A jump of the conversation still landing would wait for a list that is not on
+        // screen, and hold up what the agent's list reports while it waits.
+        sessionLoads.dropJump()
         publishStream()
         startAgentStreamPolling(name)
     }
