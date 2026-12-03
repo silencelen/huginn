@@ -30,14 +30,17 @@ object ShareBarModel {
     const val WIDTH: Int = 440
 
     /**
-     * A row's REAL height: the banner is its 48 dp Stop (the minimum touch
-     * target) plus 2 dp above and below. A window sized for less cuts the rows
-     * under the first, and with a few captures the last row's Stop.
+     * A row's REAL height: the compact banner is its 32 dp Stop plus 1 dp above
+     * and below (was a 48 dp Stop and 2 dp: 52). A window sized for less cuts
+     * the rows under the first, and with a few captures the last row's Stop.
      */
-    const val ROW_HEIGHT: Int = 52
+    const val ROW_HEIGHT: Int = 34
+
+    /** The Stop's height: at least 28 dp, a comfortable click on a pointer-driven desktop. */
+    const val STOP_HEIGHT: Int = com.silencelen.huginn.ui.COMPACT_STOP_DP
 
     /** The bar's own padding above and below its rows ([ShareBarRows]). */
-    const val PAD: Int = 4
+    const val PAD: Int = 2
 
     data class Row(val id: String, val line: String)
 
@@ -140,7 +143,7 @@ fun ShareBarWindow(shares: DesktopShares) {
 @Composable
 fun ShareBarRows(rows: List<ShareBarModel.Row>, onStop: (String) -> Unit, modifier: Modifier = Modifier) {
     Column(modifier.padding(vertical = ShareBarModel.PAD.dp)) {
-        for (r in rows) SharingBanner(r.line, onStop = { onStop(r.id) })
+        for (r in rows) SharingBanner(r.line, onStop = { onStop(r.id) }, compact = true)
     }
 }
 

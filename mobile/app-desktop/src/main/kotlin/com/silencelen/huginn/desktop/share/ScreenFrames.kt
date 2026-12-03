@@ -8,6 +8,7 @@ import com.silencelen.huginn.desktop.attach.ImageScale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.awt.GraphicsDevice
+import java.awt.Image
 import java.awt.GraphicsEnvironment
 import java.awt.Rectangle
 import java.awt.RenderingHints
@@ -15,6 +16,7 @@ import java.awt.Robot
 import java.awt.Window
 import java.awt.image.BufferedImage
 import java.awt.image.DataBufferInt
+import java.awt.image.MultiResolutionImage
 import java.awt.image.SinglePixelPackedSampleModel
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -190,6 +192,45 @@ object ScreenChoices {
     }
 }
 
+/**
+ * Full-resolution capture. On a high-DPI screen Robot's plain capture comes back
+ * already cut to the LOGICAL size; the multi-resolution capture also holds the
+ * physical-pixel variant, which is the one taken. Where there is one variant
+ * (X11 at 100 %) it is that one; on any failure the old capture is used.
+ */
+object ScreenCapture {
+    /** The largest variant of [image] as a BufferedImage, or null when there is none. */
+    fun largest(image: Any?): BufferedImage? {
+        val variants = when (image) {
+            null -> return null
+            is MultiResolutionImage -> image.resolutionVariants.filterNotNull()
+            is Image -> listOf(image)
+            else -> return null
+        }
+        val best = variants.maxByOrNull { it.getWidth(null).toLong() * it.getHeight(null).toLong() } ?: return null
+        return toBuffered(best)
+    }
+
+    private fun toBuffered(img: Image): BufferedImage? {
+        if (img is BufferedImage) return img
+        val w = img.getWidth(null)
+        val h = img.getHeight(null)
+        if (w <= 0 || h <= 0) return null
+        val out = BufferedImage(w, h, BufferedImage.TYPE_INT_RGB)
+        val g = out.createGraphics()
+        try {
+            g.drawImage(img, 0, 0, null)
+        } finally {
+            g.dispose()
+        }
+        return out
+    }
+
+    /** [multi]'s largest variant; [plain] when it throws, gives nothing, or has no usable variant. */
+    fun grab(multi: () -> Any?, plain: () -> BufferedImage): BufferedImage =
+        runCatching { largest(multi()) }.getOrNull() ?: plain()
+}
+
 /** The real screens, through AWT. One Robot per screen, made at its first read. */
 object AwtScreens : ScreenSource {
     private val robots = ConcurrentHashMap<ScreenPin, Robot>()
@@ -207,7 +248,8 @@ object AwtScreens : ScreenSource {
 
         override fun capture(): BufferedImage {
             val robot = robots.getOrPut(ScreenPin(id, bounds)) { Robot(device) }
-            return robot.createScreenCapture(Rectangle(bounds.x, bounds.y, bounds.width, bounds.height))
+            val rect = Rectangle(bounds.x, bounds.y, bounds.width, bounds.height)
+            return ScreenCapture.grab({ robot.createMultiResolutionScreenCapture(rect) }, { robot.createScreenCapture(rect) })
         }
     }
 }

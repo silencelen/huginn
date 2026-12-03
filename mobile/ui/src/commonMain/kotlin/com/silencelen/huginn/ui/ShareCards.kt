@@ -1,6 +1,9 @@
 package com.silencelen.huginn.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -116,13 +119,13 @@ fun ShareConsentCard(
  * share ends and no frame the session was not handed yet is handed over.
  */
 @Composable
-fun SharingBanner(line: String, onStop: () -> Unit, modifier: Modifier = Modifier) {
+fun SharingBanner(line: String, onStop: () -> Unit, modifier: Modifier = Modifier, compact: Boolean = false) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = modifier.fillMaxWidth().testTag(SHARE_BANNER_TAG),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = if (compact) 1.dp else 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -132,7 +135,12 @@ fun SharingBanner(line: String, onStop: () -> Unit, modifier: Modifier = Modifie
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).clipToBounds(),
             )
-            TextButton(onClick = onStop, modifier = Modifier.testTag("$SHARE_BANNER_TAG.stop")) {
+            // compact (the desktop share bar): a 32 dp Stop, not the 48 dp touch target.
+            TextButton(
+                onClick = onStop,
+                modifier = (if (compact) Modifier.height(COMPACT_STOP_DP.dp) else Modifier).testTag("$SHARE_BANNER_TAG.stop"),
+                contentPadding = if (compact) PaddingValues(horizontal = 12.dp, vertical = 0.dp) else ButtonDefaults.TextButtonContentPadding,
+            ) {
                 Text("Stop", maxLines = 1, softWrap = false)
             }
         }
@@ -142,3 +150,6 @@ fun SharingBanner(line: String, onStop: () -> Unit, modifier: Modifier = Modifie
 const val SHARE_CARD_TAG: String = "share.card"
 
 const val SHARE_BANNER_TAG: String = "share.banner"
+
+/** The compact banner's Stop height, in dp. */
+const val COMPACT_STOP_DP: Int = 32

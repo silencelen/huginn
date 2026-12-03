@@ -191,4 +191,13 @@ class ShareBarTest {
         assertEquals(emptyList(), shares.captures.value)
         assertEquals(listOf(SID), calls.stopped, "one stop: the capture could not go on")
     }
+
+    @Test
+    fun `the bar is slimmer, and its Stop stays a click target`() {
+        // Was 52 dp a row and 4 dp padding (60 dp for one share).
+        assertTrue(ShareBarModel.ROW_HEIGHT <= 36, "row ${ShareBarModel.ROW_HEIGHT}")
+        assertTrue(ShareBarModel.size(1).second <= 42, "bar ${ShareBarModel.size(1).second}")
+        assertTrue(ShareBarModel.STOP_HEIGHT >= 28, "Stop ${ShareBarModel.STOP_HEIGHT}")
+        assertTrue(ShareBarModel.STOP_HEIGHT <= ShareBarModel.ROW_HEIGHT)
+    }
 }

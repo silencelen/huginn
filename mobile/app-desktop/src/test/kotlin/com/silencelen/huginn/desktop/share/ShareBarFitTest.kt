@@ -33,16 +33,17 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalTestApi::class)
 class ShareBarFitTest {
 
-    private class Seen(val cut: List<String>, val rowHeightDp: Float)
+    private class Seen(val cut: List<String>, val rowHeightDp: Float, val stopHeightDp: Float)
 
-    private fun draw(line: String): Seen {
+    private fun draw(line: String, compact: Boolean = true): Seen {
         val cut = mutableListOf<String>()
         var h = 0f
+        var sh = 0f
         runComposeUiTest {
             setContent {
                 HuginnTheme(darkTheme = true, rowMetrics = com.silencelen.huginn.ui.system.DesktopRowMetrics, rootSurface = true) {
                     Box(Modifier.width(ShareBarModel.WIDTH.dp)) {
-                        Column { SharingBanner(line, onStop = {}) }
+                        Column { SharingBanner(line, onStop = {}, compact = compact) }
                     }
                 }
             }
@@ -57,8 +58,9 @@ class ShareBarFitTest {
             }
             onAllNodes(isRoot(), useUnmergedTree = true).fetchSemanticsNodes().forEach(::walk)
             h = onNodeWithTag(SHARE_BANNER_TAG).fetchSemanticsNode().size.height / density.density
+            sh = onNodeWithTag("$SHARE_BANNER_TAG.stop", useUnmergedTree = true).fetchSemanticsNode().size.height / density.density
         }
-        return Seen(cut, h)
+        return Seen(cut, h, sh)
     }
 
     /**
@@ -73,6 +75,14 @@ class ShareBarFitTest {
             seen.rowHeightDp <= ShareBarModel.ROW_HEIGHT,
             "a row is drawn ${seen.rowHeightDp} dp tall, the window gives each row ${ShareBarModel.ROW_HEIGHT}",
         )
+    }
+
+    @Test
+    fun `the Stop is at least 28 dp tall and the line is not cut`() {
+        val seen = draw(ShareBarModel.rows(listOf(Captured("1", "a-rather-long-session-name", null))).single().line)
+        assertTrue(seen.stopHeightDp >= 28f, "Stop is ${seen.stopHeightDp} dp tall")
+        // "Stop" itself reads as overflowing in this harness even in the old 48 dp banner (its own bounds are not cut).
+        assertTrue(seen.cut.filter { it != "Stop" }.isEmpty(), "cut: ${seen.cut}")
     }
 
     /**
