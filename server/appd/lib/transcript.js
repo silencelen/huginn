@@ -1165,6 +1165,10 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
     // passed. Returned as it is; the daemon, which knows the session's own
     // names, decides whether it is a description (lib/session-names).
     customTitle: null,
+    // Every custom title in the window, oldest first, each once at its last
+    // place (at most 8): the person's /rename title is still here after the
+    // daemon's own `/rename <new name>` wrote one after it.
+    customTitles: [],
     permissionMode: null,
     model: null,
     gitBranch: null,
@@ -1513,7 +1517,10 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
         if (d.aiTitle) out.title = d.aiTitle;
         continue;
       case 'custom-title':
-        if (typeof d.customTitle === 'string' && d.customTitle) out.customTitle = d.customTitle;
+        if (typeof d.customTitle === 'string' && d.customTitle) {
+          out.customTitle = d.customTitle;
+          out.customTitles = [...out.customTitles.filter((x) => x !== d.customTitle), d.customTitle].slice(-8);
+        }
         continue;
       case 'permission-mode':
         if (d.permissionMode) out.permissionMode = d.permissionMode;
@@ -1952,7 +1959,7 @@ function nextNewlineAfter(path, from) {
 function emptyResult(offset, truncated) {
   return {
     events: [], deliveredQueued: [], nextOffset: offset, windowStart: offset, truncated,
-    title: null, customTitle: null, permissionMode: null, model: null, gitBranch: null, cwd: null,
+    title: null, customTitle: null, customTitles: [], permissionMode: null, model: null, gitBranch: null, cwd: null,
     effort: null, fast: null, lastActivityTs: null,
   };
 }
@@ -2070,7 +2077,7 @@ function transcriptHead(file) {
   const hit = headCache.get(file);
   if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.head;
   const t = readTranscript(file, { limit: 1 });
-  const head = { title: t.title, customTitle: t.customTitle, permissionMode: t.permissionMode };
+  const head = { title: t.title, customTitle: t.customTitle, customTitles: t.customTitles || [], permissionMode: t.permissionMode };
   if (headCache.size > 500) headCache.clear();
   headCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, head });
   return head;

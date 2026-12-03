@@ -21,7 +21,7 @@
 
 const { createHash } = require('node:crypto');
 const path = require('node:path');
-const { launchName, nameArgv, shellQuote } = require('./session-names');
+const { launchName, nameArgv, quoteHeldOut, shellQuote } = require('./session-names');
 
 // ------------------------------------------------------------ the generation
 
@@ -489,12 +489,18 @@ function withoutName(list) {
  * command line. Without a usable name (a CLI too old for `--name` or of unknown
  * version, a name with a control character or absurdly long) the name flags
  * replay as they were. relaunchCommand quotes every word.
+ *
+ * A name the quoting rule holds out (session-names quoteHeldOut: it holds `'`,
+ * `\` or `!`), or `dropNames` (the daemon held it out already): every name
+ * flag goes and none comes back, so no such name is replayed into a login
+ * shell's `-c` either.
  */
 const RESUME_OPTS = new Set(['--resume', '--continue']);
-function replayArgs(args, resumeId, { name = null } = {}) {
+function replayArgs(args, resumeId, { name = null, dropNames = false } = {}) {
   const want = launchName(name);
+  const strip = !!want || dropNames === true || quoteHeldOut(name);
   const all = Array.isArray(args) ? args.map(String) : [];
-  const out = argvWithout(argvItems(all), (opt) => RESUME_OPTS.has(opt) || (!!want && opt === '--name'));
+  const out = argvWithout(argvItems(all), (opt) => RESUME_OPTS.has(opt) || (strip && opt === '--name'));
   const head = [...(resumeId ? ['--resume', String(resumeId)] : []), ...nameArgv(want)];
   return [...head, ...out];
 }

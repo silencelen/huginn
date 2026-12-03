@@ -30,11 +30,40 @@
 const LAUNCH_NAME_MAX = 200;
 const LAUNCH_NAME_BAD = /[\x00-\x1f\x7f-\x9f]|\p{Cs}/u;
 
-/** The name if a launch can pass it, else null: a launch then simply goes without `--name`. */
-function launchName(name) {
+/**
+ * ⚠ THE QUOTING RULE (D13 fix c). tmux runs a pane's command through the login
+ * shell's `-c`, and that shell need not be a POSIX sh: lib/runtime SHELLS counts
+ * fish, and the csh family exists. Inside single quotes fish reads `\'` as a
+ * quote and `\\` as one backslash, so the POSIX `'\''` idiom right after a
+ * backslash ENDS the word: the name `x\';echo PWNED;'` ran `echo PWNED`. So a
+ * launch name goes inside single quotes only when it holds no `'`, no `\` and
+ * no `!`: without the first two, single quotes are literal in every POSIX shell
+ * and in fish, and without `!` csh-family history expansion has nothing to act
+ * on. A name holding any of them launches WITHOUT `--name` (the daemon says so
+ * once per session): such names are rare, the launch still starts, and Claude
+ * Code names the session itself (docs/design/session-names.md).
+ */
+const LAUNCH_NAME_HELD_OUT = /['\\!]/;
+
+/**
+ * The name if it can be a session's Claude Code address at all, else null. The
+ * queued `/rename` uses this: it is typed into Claude Code, no shell reads it.
+ */
+function addressName(name) {
   if (typeof name !== 'string' || !name.trim()) return null;
   if (LAUNCH_NAME_BAD.test(name) || [...name].length > LAUNCH_NAME_MAX) return null;
   return name;
+}
+
+/** The name if a launch command can pass it, else null: a launch then simply goes without `--name`. */
+function launchName(name) {
+  const n = addressName(name);
+  return n && !LAUNCH_NAME_HELD_OUT.test(n) ? n : null;
+}
+
+/** A name that would be an address but holds `'`, `\` or `!`: its launches go without `--name`. */
+function quoteHeldOut(name) {
+  return !!addressName(name) && LAUNCH_NAME_HELD_OUT.test(name);
 }
 
 /**
@@ -47,11 +76,16 @@ function nameArgv(name) {
   return n.startsWith('-') ? [`--name=${n}`] : ['--name', n];
 }
 
-/** One word, safe for `sh -c`: bare when it needs nothing, else single-quoted. */
+/**
+ * One word, safe for `sh -c`: bare when it needs nothing, else single-quoted.
+ * A bare word never starts with `=` or `%` (zsh expands `=cmd`, fish `%self`
+ * there), so a name that rides bare is literal to every login shell. A launch
+ * name never reaches the `'\''` branch (POSIX only): launchName holds out `'`.
+ */
 function shellQuote(s) {
   const t = String(s);
   if (t === '') return "''";
-  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(t) ? t : `'${t.replace(/'/g, "'\\''")}'`;
+  return /^[A-Za-z0-9_@+:,./-][A-Za-z0-9_@%+=:,./-]*$/.test(t) ? t : `'${t.replace(/'/g, "'\\''")}'`;
 }
 
 /** ` --name <name>` for a command line, shell-quoted (nameArgv), or '' for no usable name. */
@@ -105,13 +139,32 @@ function liveRowFor(rows, sessionId, { pid = null } = {}) {
  * `/rename` writes one too: `selfNames` (the tmux name, and a project member's
  * `<slug>/<role>`) are never a description.
  */
-function describeSession({ selfNames = [], renamed = null, customTitle = null, aiTitle = null } = {}) {
+function describeSession({ selfNames = [], renamed = null, customTitles = null, customTitle = null, kept = null, aiTitle = null } = {}) {
+  return personTitle({ selfNames, renamed, customTitles, customTitle }) || notSelf(selfNames, [kept]) || aiTitle || null;
+}
+
+/**
+ * The person's own last /rename title, from what the session shows now, or
+ * null. ⚠ THE LAST ONE THAT IS NOT THE SESSION'S OWN NAME (D13 fix c): the
+ * daemon's queued `/rename <new name>` overwrites `custom-title.json` and adds
+ * `custom-title` records of its own, so the file alone lost the description at
+ * every rename in the app. `customTitles` is the transcript window's custom
+ * titles, oldest first (lib/transcript); the newest that is not a self name
+ * wins. The daemon keeps the answer on the registry entry (`kept` above), for
+ * when the person's record has scrolled out of the window.
+ */
+function personTitle({ selfNames = [], renamed = null, customTitles = null, customTitle = null } = {}) {
+  const titles = Array.isArray(customTitles) && customTitles.length ? [...customTitles].reverse() : [customTitle];
+  return notSelf(selfNames, [renamed, ...titles]);
+}
+
+function notSelf(selfNames, list) {
   const self = new Set((selfNames || []).filter((s) => typeof s === 'string').map((s) => s.trim()));
-  for (const t of [renamed, customTitle]) {
+  for (const t of list) {
     const s = typeof t === 'string' ? t.trim() : '';
     if (s && !self.has(s)) return s.slice(0, 200);
   }
-  return aiTitle || null;
+  return null;
 }
 
 /**
@@ -121,7 +174,9 @@ function describeSession({ selfNames = [], renamed = null, customTitle = null, a
  * `bareCaret` holds it while somebody's draft is in the box.
  */
 function renameSend(name) {
-  const n = launchName(name);
+  // addressName, not launchName: no shell reads a /rename, so a name the
+  // quoting rule holds out of launches still becomes the address this way.
+  const n = addressName(name);
   if (!n) return null;
   return {
     text: `/rename ${n}`,
@@ -165,6 +220,6 @@ function addressStep({ want, from = null, own = [], live = null, liveSource = nu
 }
 
 module.exports = {
-  LAUNCH_NAME_MAX, launchName, nameArgv, shellQuote, nameFlag, peerNameFor, liveRowFor, describeSession, renameSend,
+  LAUNCH_NAME_MAX, addressName, launchName, quoteHeldOut, nameArgv, personTitle, shellQuote, nameFlag, peerNameFor, liveRowFor, describeSession, renameSend,
   OWN_NAMES_KEEP, withOwnName, addressStep,
 };

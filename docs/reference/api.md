@@ -276,7 +276,7 @@ which appd did not launch, on the plain `claude --resume <id>` with the flag add
 
 ### Session names and `--name`
 
-A session's tmux name is also its Claude Code name: every launch huginn makes passes `--name <tmux name>` (a project member `--name <slug>/<role>`) — `POST /v1/sessions` and `start_session`, a reboot or lost-server restore, a restart's relaunch (which strips every `--name`, `--name=`, `-n` spelling the old command line had and passes exactly one), an archive revive, the archive card's `resumeCommand`, and `cc`. Only on a Claude Code known to take the flag (2.1.258 or later); an older or not yet known version is launched without it. A name that is not one plain word (`[A-Za-z0-9_][A-Za-z0-9_.-]*`, or `<slug>/<role>`) is never passed. See `docs/design/session-names.md`.
+A session's tmux name is also its Claude Code name: every launch huginn makes passes `--name <tmux name>` (a project member `--name <slug>/<role>`) — `POST /v1/sessions` and `start_session`, a reboot or lost-server restore, a restart's relaunch (which strips every `--name`, `--name=`, `-n` spelling the old command line had and passes exactly one), an archive revive, the archive card's `resumeCommand`, and `cc`. Only on a Claude Code known to take the flag (2.1.258 or later); an older or not yet known version is launched without it. Every other name rides as one shell word, except a name holding `'`, `\` or `!` (no login shell may misread it: fish reads `\'` inside single quotes as a quote), a control character, or more than 200 characters, which is launched without it. The version is read off the install, or asked once at daemon start (`claude --version`). See `docs/design/session-names.md`.
 
 ### Runtime generation and restart
 

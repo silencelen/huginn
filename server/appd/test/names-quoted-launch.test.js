@@ -40,10 +40,10 @@ fs.writeFileSync(path.join(bin, 'claude'),
 const PASSES = {
   'route names': ['main', 'api-refactor', '_x', 'a.b'],
   'project addresses': ['web/lead', 'rst/api'],
-  'hand-made tmux names the registry restores': ['my notes', 'café ünï', '日本語', 'a+b@c', 'x\\y', '~root', '*', '{a,b}', '!x', 'a=b', '%s', ' pad '],
-  quotes: ["it's", 'say "hi"', "'", '"', "'$(x)'"],
+  'hand-made tmux names the registry restores': ['my notes', 'café ünï', '日本語', 'a+b@c', '~root', '*', '{a,b}', 'a=b', '%s', ' pad ', '=x', '%self'],
+  'double quotes': ['say "hi"', '"', '"$(x)"'],
   'shell syntax': [`$(touch ${CANARY}-1)`, `\`touch ${CANARY}-2\``, `a;touch ${CANARY}-3`, `a|touch ${CANARY}-4`,
-    `a&&touch ${CANARY}-5`, `a>${CANARY}-6`, '$HOME', '${HOME}', `'; touch ${CANARY}-7; '`],
+    `a&&touch ${CANARY}-5`, `a>${CANARY}-6`, '$HOME', '${HOME}', `"; touch ${CANARY}-7; "`],
   'a leading dash': ['-x', '--help', '-lead', '- x', '-', '--name=evil'],
   "the revive's suffixed names (54)": [`${'r'.repeat(50)}k3x9`],
   "adopted members' native names": ['Release notes for the new parser', 'Fix the login page (v2)'],
@@ -114,6 +114,19 @@ test('only a control character, blanks or an absurd length is refused, and then 
     proves(label, rt.relaunchCommand(rt.replayArgs(['-n', 'old'], ID, { name: n })), ['--resume', ID, '-n', 'old']);
   }
   for (const n of ALL) assert.equal(names.launchName(n), n, `${JSON.stringify(n)} is passed as it is`);
+});
+
+test('the quoting rule (D13 fix c): a name holding a single quote, a backslash or a ! launches without --name, and nothing in it runs', () => {
+  const held = ["it's", "'", "'$(x)'", 'x\\y', '!x', `'; touch ${CANARY}-7; '`, `x\\';touch ${CANARY}-8;'`];
+  for (const n of held) {
+    const label = JSON.stringify(n);
+    assert.equal(names.launchName(n), null, label);
+    assert.equal(names.nameFlag(n), '', label);
+    proves(label, sessreg.resumeCommand({ claudeSessionId: ID }, true, { name: n }).command, ['--resume', ID]);
+    proves(label, archive.resumeCommand(ID, null, n), ['--resume', ID]);
+    // Held out, the old name flags go too: none comes back.
+    proves(label, rt.relaunchCommand(rt.replayArgs(['-n', 'old', '--effort', 'high'], ID, { name: n })), ['--resume', ID, '--effort', 'high']);
+  }
 });
 
 test('a name that starts with a dash is never a flag: `--name=<name>`, which the replay strips again next time', () => {

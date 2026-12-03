@@ -65,8 +65,14 @@ WORKDIR="${HUGINN_WORKDIR:-$HOME}"
 # the flag (2.1.258 on): an older one refuses it and exits, and the pane would open on a
 # bare shell. The version is read off the install, never by running claude: the npm
 # package's package.json, or the native installer's versions/<v>. Cost per call: one
-# readlink and one small file read, a couple of milliseconds. $SESSION passed the name
-# rule above, so it is one bare word.
+# readlink and one small file read, a couple of milliseconds.
+#
+# The quoting rule every huginn launch keeps (docs/design/session-names.md): tmux runs
+# this through the login shell's -c, which may be fish or a csh, so the name goes inside
+# single quotes, and only when it holds no ', no \ and no ! (then every one of those
+# shells reads it as one literal word); a name with one of them launches without
+# --name. The name rule above already keeps all three out; the check stays so the two
+# rules cannot drift apart.
 claude_takes_name() {
   local p d j v='' i re='"version"[[:space:]]*:[[:space:]]*"([0-9]+)\.([0-9]+)\.([0-9]+)'
   p="$(command -v claude 2>/dev/null)" || return 1
@@ -90,5 +96,8 @@ claude_takes_name() {
   (( $1 > 2 || ($1 == 2 && ($2 > 1 || ($2 == 1 && $3 >= 258))) ))
 }
 LAUNCH='claude; exec "$SHELL" -l'
-claude_takes_name && LAUNCH="claude --name $SESSION; exec \"\$SHELL\" -l"
+case "$SESSION" in
+  *[\'\\!]*) ;;
+  *) claude_takes_name && LAUNCH="claude --name '$SESSION'; exec \"\$SHELL\" -l" ;;
+esac
 exec tmux -u new-session -A -s "$SESSION" -c "$WORKDIR" "$LAUNCH"

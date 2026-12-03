@@ -41,13 +41,16 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const tmux = (args) => execFileSync('tmux', ['-L', TMUX_SOCK, ...args], { encoding: 'utf8' }).trim();
 
 // Registry rows a reboot brings back, by tmux name -> the name claude must get.
-const UX = "it's $(touch canary-ux) ux";
+const UX = 'its $(touch canary-ux) "ux"';
 const IX = '-ix; touch canary-ix';
+// null: the quoting rule (D13 fix c) holds the name out, the launch goes without --name.
 const RESTORED = {
   'my notes': 'my notes',
   'café+@x': 'café+@x',
   '-dash': '-dash',
-  "$(touch canary-r) it's": "$(touch canary-r) it's",
+  '$(touch canary-r) "r"': '$(touch canary-r) "r"',
+  // (no backslash here: tmux doubles one in its format output, so argvOf could not find the pane)
+  "q'; touch canary-q; 'q": null,
   'nl-lead': 'nl/lead',
   'nl-doc': 'nl-doc', // adopted, label only, re-roled: the project launch command
   'nl-ux': UX, // adopted, a registered name full of shell: the project launch command
@@ -192,6 +195,7 @@ test('the reboot restore: hand-made names and project members get exactly their 
   for (const [name, address] of Object.entries(RESTORED)) {
     const argv = await argvSoon(name, 60_000);
     assert.ok(argv, `${JSON.stringify(name)} was never restored\n${fs.readFileSync(path.join(tmp, 'daemon.log'), 'utf8').slice(-1500)}`);
+    if (address === null) { assert.equal(nameWords(argv).length, 0, `${JSON.stringify(name)}: ${JSON.stringify(argv)}`); continue; }
     assert.equal(nameWords(argv).length, 1, `${JSON.stringify(name)}: ${JSON.stringify(argv)}`);
     const at = argv.findIndex((a) => a === '--name' || a.startsWith('--name='));
     assert.deepStrictEqual(argv.slice(at, at + want(address).length), want(address), `${JSON.stringify(name)}: ${JSON.stringify(argv)}`);
@@ -216,7 +220,7 @@ test('the revive brings a project member back as <slug>/<role>, and a hand-made 
   assert.equal(qa.status, 201, JSON.stringify(qa.body));
   assert.equal(qa.body.name, 'nl-qa');
   assert.deepStrictEqual(await argvSoon('nl-qa'), ['--name', 'nl/qa'], 'the address its card and relaunches name');
-  const odd = "$(touch canary-v) it's";
+  const odd = '$(touch canary-v) "v"';
   const v = await api(`/v1/archive/${archiveRecord(odd)}/revive`, { method: 'POST', body: '{}' });
   assert.equal(v.status, 201, JSON.stringify(v.body));
   assert.equal(v.body.name, odd);

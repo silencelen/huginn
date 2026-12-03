@@ -28,14 +28,28 @@ with its tmux name instead, which no other session holds.
 
 - The relaunch replays the old command line, so it strips every spelling of the flag that Claude
   Code's parser takes (`--name X`, `--name=X`, `-n X`, `-nX`, `-cn X`) and passes exactly one.
-- Every name a session can have is passed: a tmux name made by hand (spaces, non-ASCII, `+`, `@`,
-  quotes, a leading dash), the revive's suffixed names, an adopted member's registered name. The
-  value is one shell word, single-quoted when it needs it (`lib/session-names.js` `nameFlag`), and
-  a name that starts with a dash goes as `--name=<name>`, so no name can carry shell or a flag.
-  Only a name with a control character, nothing but blanks, or over 200 characters launches
-  without `--name`. Names come from tmux itself (the create route's names have no `.` or `:`, the
+- Almost every name a session can have is passed: a tmux name made by hand (spaces, non-ASCII, `+`,
+  `@`, double quotes, a leading dash), the revive's suffixed names, an adopted member's registered
+  name. The value is one shell word, single-quoted when it needs it (`lib/session-names.js`
+  `nameFlag`), and a name that starts with a dash goes as `--name=<name>`, so no name can carry
+  shell or a flag. A name with a control character, nothing but blanks, or over 200 characters
+  launches without `--name`.
+- The quoting rule. tmux runs a pane's command through the login shell's `-c`, and that shell may
+  be fish or a csh, not only a POSIX sh. Inside single quotes fish reads `\'` as a quote, so the
+  POSIX `'\''` idiom after a backslash ends the word there, and a csh expands `!`. So a name goes
+  inside single quotes only when it holds no `'`, no `\` and no `!` (then every one of those shells
+  reads it as one literal word), and a word left bare never starts with `=` or `%`. A name holding
+  any of the three launches WITHOUT `--name` on every path (create, restore, relaunch, revive, card,
+  project launch, `cc`), and appd says so in its journal once per name. Such names are rare; the
+  session still starts, Claude Code names it itself, and the rename route's queued `/rename` (typed
+  into Claude Code, read by no shell) can still make the name its address. A member whose own
+  address holds one launches without `--name` too, never under its tmux name. Names come from tmux itself (the create route's names have no `.` or `:`, the
   two characters tmux rewrites; the revive predicts the rewrite), so a rename between launches is
   picked up by the next launch.
+- The version: read off the install beside the binary, or, where there is none (a wrapper script,
+  `~/.claude/local`), asked once at daemon start with `claude --version` under a timeout; a reboot
+  restore waits for that answer at most four seconds, and while the version is not known a wanted
+  address (below) stays pending, never dropped.
 - Only on a Claude Code known to take the flag: 2.1.258, the release the peer layer was measured
   on. appd reads the version it already tracks (`lib/runtime.js` `takesName`); unknown means no
   flag. appd and `cc` read the version off the install path the same way: the npm `package.json`,
@@ -65,9 +79,18 @@ next relaunch, which passes `--name` with the tmux name again. Meanwhile `peerNa
 title, and the session's description shows it. A `/rename` typed by hand before huginn's own landed
 also stands: the reconcile yields to a user-set name that is not one huginn gave the session.
 
+Known gap: two live sessions can share an address for a moment. Rename `main` to `api` while a turn
+runs, then let `cc` start a new `main`: until the queued `/rename api` lands at the end of that turn,
+both answer to `main`. Claude Code then asks the sender to pick one by its ref. Nothing in huginn
+closes this window; it closes when the turn ends.
+
 ## Titles are descriptions
 
-The description under a session's name is the last `/rename` title (`custom-title.json` beside the
+The description under a session's name is the person's last `/rename` title: the newest of
+`custom-title.json` and the transcript's `custom-title` records that is not one of the session's own
+names (huginn's own `/rename` after a rename in the app writes both, so the file alone would lose the
+description), kept on the registry entry once seen for when its record scrolls out of view. In
+detail, the last `/rename` title (`custom-title.json` beside the
 transcript, written by `/rename` only: a fresh `--name` launch writes no transcript and no
 `custom-title.json`, and a `--name` resume leaves the file alone; else the transcript's last
 `custom-title`) when it is not one of the session's own names, else Claude Code's `ai-title`. The

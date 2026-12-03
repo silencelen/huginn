@@ -22,7 +22,7 @@ const names = require('../lib/session-names');
 const { readTranscript, transcriptHead } = require('../lib/transcript');
 
 const ID = '3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b';
-const HOSTILE = ["it's", 'say "hi"', '$(touch /tmp/x)', '`id`', 'two words', 'a;b', '-lead', '--help'];
+const HOSTILE = ['say "hi"', '$(touch /tmp/x)', '`id`', 'two words', 'a;b', '-lead', '--help', '=x'];
 // The only names no launch passes (D13 fix b): a control character, blanks, absurd length.
 const REFUSED = ['a\nb', '', '   ', 'n'.repeat(201)];
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'huginn-names-'));
@@ -77,7 +77,11 @@ test('the restore command carries one --name; a hostile name rides as one quoted
   for (const bad of REFUSED) {
     assert.equal(sessreg.resumeCommand(entry, true, { name: bad }).command, `claude --resume ${ID}; exec "$SHELL" -l`, JSON.stringify(bad));
   }
-  assert.equal(sessreg.resumeCommand(entry, true, { name: "it's" }).command, `claude --resume ${ID} --name 'it'\\''s'; exec "$SHELL" -l`);
+  // The quoting rule (D13 fix c): a quote, a backslash or a ! holds the name out of the launch.
+  for (const held of ["it's", 'x\\y', 'hi!']) {
+    assert.equal(sessreg.resumeCommand(entry, true, { name: held }).command, `claude --resume ${ID}; exec "$SHELL" -l`, held);
+  }
+  assert.equal(sessreg.resumeCommand(entry, true, { name: 'say "hi"' }).command, `claude --resume ${ID} --name 'say "hi"'; exec "$SHELL" -l`);
   assert.equal(sessreg.resumeCommand(entry, true, { name: '-lead' }).command, `claude --resume ${ID} --name=-lead; exec "$SHELL" -l`);
   for (const bad of HOSTILE) {
     assert.ok(sessreg.resumeCommand(entry, true, { name: bad }).command.endsWith(`${names.nameFlag(bad)}; exec "$SHELL" -l`), JSON.stringify(bad));
@@ -185,19 +189,19 @@ function runCc(world, args) {
 }
 
 test('cc: a new session runs `claude --name <session>` on a CLI that takes it, plain `claude` otherwise', () => {
-  assert.equal(runCc(ccWorld({ npm: '2.1.322' }), ['main']).command, 'claude --name main; exec "$SHELL" -l');
-  assert.equal(runCc(ccWorld({ npm: '2.1.322' }), ['API-Refactor']).command, 'claude --name api-refactor; exec "$SHELL" -l');
-  assert.equal(runCc(ccWorld({ native: '2.1.300' }), ['main']).command, 'claude --name main; exec "$SHELL" -l');
+  assert.equal(runCc(ccWorld({ npm: '2.1.322' }), ['main']).command, `claude --name 'main'; exec "$SHELL" -l`);
+  assert.equal(runCc(ccWorld({ npm: '2.1.322' }), ['API-Refactor']).command, `claude --name 'api-refactor'; exec "$SHELL" -l`);
+  assert.equal(runCc(ccWorld({ native: '2.1.300' }), ['main']).command, `claude --name 'main'; exec "$SHELL" -l`);
   // The same native shapes appd reads (runtime claudeVersionFromPath): a directory per version, a suffix.
-  assert.equal(runCc(ccWorld({ nativeDir: '2.1.300' }), ['main']).command, 'claude --name main; exec "$SHELL" -l', 'versions/<v>/claude');
-  assert.equal(runCc(ccWorld({ native: '2.1.323-rc.1' }), ['main']).command, 'claude --name main; exec "$SHELL" -l', 'a suffixed version');
+  assert.equal(runCc(ccWorld({ nativeDir: '2.1.300' }), ['main']).command, `claude --name 'main'; exec "$SHELL" -l`, 'versions/<v>/claude');
+  assert.equal(runCc(ccWorld({ native: '2.1.323-rc.1' }), ['main']).command, `claude --name 'main'; exec "$SHELL" -l`, 'a suffixed version');
   assert.equal(runCc(ccWorld({ native: '2.1.257' }), ['main']).command, 'claude; exec "$SHELL" -l', 'native, too old');
   assert.equal(runCc(ccWorld({ npm: '2.1.200' }), ['main']).command, 'claude; exec "$SHELL" -l', 'too old');
   assert.equal(runCc(ccWorld({}), ['main']).command, 'claude; exec "$SHELL" -l', 'version unknown');
 });
 
 test('cc: a hostile name never reaches tmux or a command line', () => {
-  for (const bad of ["it's", '$(touch x)', '`id`', 'two words', 'a;b', 'a.b', '-lead']) {
+  for (const bad of ["it's", 'x\\y', 'a!', '$(touch x)', '`id`', 'two words', 'a;b', 'a.b', '-lead']) {
     const r = runCc(ccWorld({ npm: '2.1.322' }), [bad]);
     assert.equal(r.status, 2, JSON.stringify(bad));
     assert.equal(r.argv, null, `${JSON.stringify(bad)}: tmux was called`);

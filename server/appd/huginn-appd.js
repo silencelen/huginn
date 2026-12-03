@@ -1109,7 +1109,7 @@ async function tmuxNameReadback(requested, printed = '') {
  * when it was queued.
  */
 async function queueAddressRename(name, { record = true } = {}) {
-  if (!nameSupported() || projectOfSession(name)) return false;
+  if (projectOfSession(name) || (!nameSupported() && claudeVersionKnown())) return false;
   const send = sessionNames.renameSend(name);
   if (!send) return false;
   // ⚠ RECORDED FIRST, ON THE REGISTRY ENTRY (D13 fix). The queue is memory and
@@ -1122,6 +1122,8 @@ async function queueAddressRename(name, { record = true } = {}) {
     const row = sessionNames.liveRowFor(readNativeRegistry(), st && st.sessionId);
     registryAddress(name, { want: send.text.slice('/rename '.length), from: row && row.name ? row.name : null, at: Date.now(), triedAt: 0 });
   }
+  // Version not known yet: recorded, and the reconcile sends it once it is.
+  if (!nameSupported()) return false;
   const seen = {};
   if ((await sessionExists(name, seen)) !== true) return false;
   const claude = claudeProcessOf(seen.panePid);
@@ -1165,7 +1167,15 @@ async function reconcileAddresses(liveNames) {
   for (const [name, entry] of Object.entries(reg)) {
     const a = entry && entry.address;
     if (!a || !liveNames.has(name)) continue;
-    if (a.want !== name || projectOfSession(name) || !nameSupported()) {
+    if (a.want !== name || projectOfSession(name)) {
+      registryAddress(name, null);
+      continue;
+    }
+    // ⚠ AN UNKNOWN VERSION KEEPS THE RECORD (D13 fix c): only a CLI known to be
+    // too old for the peer layer drops it. Deleting it here lost the address on
+    // every start whose version came later than the first pass.
+    if (!claudeVersionKnown()) continue;
+    if (!nameSupported()) {
       registryAddress(name, null);
       continue;
     }
@@ -1204,6 +1214,17 @@ const RENAMED_TITLE_MAX_BYTES = 4096;
 function renamedTitle(transcript) {
   if (typeof transcript !== 'string' || !transcript.endsWith('.jsonl')) return null;
   const file = path.join(transcript.slice(0, -'.jsonl'.length), 'custom-title.json');
+  // ⚠ EVERY FOLDER UNDER THE PROJECTS DIR A REAL ONE (D13 fix c): an `<id>/`
+  // (or project folder) that is a symlink would be read through to wherever it
+  // points. A transcript outside the projects dir has no title file here.
+  const projects = path.join(CLAUDE_DIR, 'projects');
+  const rel = path.relative(projects, file);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  let dir = projects;
+  for (const part of rel.split(path.sep).slice(0, -1)) {
+    dir = path.join(dir, part);
+    try { if (!fs.lstatSync(dir).isDirectory()) return null; } catch { return null; }
+  }
   let st;
   // A regular file only (lstat: never a symlink's target, never a FIFO that
   // would block the read) and a small one: Claude Code writes `{"customTitle":…}`.
@@ -2377,6 +2398,14 @@ function registryOwnName(name, claudeName) {
   saveRegistry(s);
 }
 
+/** Keep the person's own /rename title, the session's description (sessionNames.personTitle). */
+function registryDescription(name, text) {
+  const s = loadRegistry();
+  if (!s[name] || s[name].description === text) return;
+  s[name].description = text;
+  saveRegistry(s);
+}
+
 /** Set (or with null, clear) the address a queued `/rename` must still reach. */
 function registryAddress(name, address) {
   const s = loadRegistry();
@@ -2746,12 +2775,15 @@ async function listSessions({ preview = false, shared = false } = {}) {
           const t = transcriptHead(st.transcript);
           // A /rename title is the description; the session's own names never are.
           const hit = membership.get(r.name);
-          const title = sessionNames.describeSession({
-            // ...nor any name this daemon gave its Claude Code before (claudeNames).
-            selfNames: [r.name, hit && hit.member ? hit.member.claudeName : null,
-              ...((registryCached()[r.name] || {}).claudeNames || [])],
-            renamed: renamedTitle(st.transcript), customTitle: t.customTitle, aiTitle: t.title,
-          });
+          const entry = registryCached()[r.name] || {};
+          // ...nor any name this daemon gave its Claude Code before (claudeNames).
+          const selfNames = [r.name, hit && hit.member ? hit.member.claudeName : null, ...(entry.claudeNames || [])];
+          const seen = { selfNames, renamed: renamedTitle(st.transcript), customTitles: t.customTitles, customTitle: t.customTitle };
+          // The person's title, kept on the entry while it is in view: their
+          // record can scroll out of the window, the daemon's own never wins.
+          const mine = sessionNames.personTitle(seen);
+          if (mine && mine !== entry.description) registryDescription(r.name, mine);
+          const title = sessionNames.describeSession({ ...seen, kept: mine || entry.description, aiTitle: t.title });
           if (title) r.title = title;
           if (t.permissionMode) r.permissionMode = t.permissionMode;
         } catch { /* transcript unreadable: not fatal for a list */ }
@@ -4687,6 +4719,9 @@ const EMPTY_BOX_WAIT_MS = (() => {
 const EMPTY_BOX_GAVE_UP = `the message box still held unsent text after ${EMPTY_BOX_WAIT_MS >= 60_000
   ? `${Math.round(EMPTY_BOX_WAIT_MS / 60_000)} minutes` : `${Math.round(EMPTY_BOX_WAIT_MS / 1000)} seconds`}, `
   + 'so the wrap-up phrase was not typed and nothing was set to end the session';
+/** The same wait run out on the rename route's queued `/rename` (D13 fix c): no session was ending. */
+const EMPTY_BOX_RENAME_GAVE_UP = EMPTY_BOX_GAVE_UP.replace(/so the wrap-up phrase .*$/,
+  'so the queued /rename was not typed; the address reconcile sends it again between turns');
 
 /**
  * The sessions being held by the UNMARKED rule, so its journal line is written
@@ -5508,10 +5543,11 @@ async function pumpQueue(name) {
         // A job is different — it is let go, and applyLadder refuses to type.
         q.entries.shift();
         draftHeld.delete(name);
-        q.lastError = EMPTY_BOX_GAVE_UP;
-        log(`typing: ${name}: ${EMPTY_BOX_GAVE_UP} | composer: `
+        const gaveUp = entry.kind === 'rename' ? EMPTY_BOX_RENAME_GAVE_UP : EMPTY_BOX_GAVE_UP;
+        q.lastError = gaveUp;
+        log(`typing: ${name}: ${gaveUp} | composer: `
           + `${String(gate.composerHolds || '').replace(/\s+/g, ' ').trim().slice(0, 120)}`);
-        entry.settle({ delivered: false, submitted: null, result: { ok: false, code: 409, message: EMPTY_BOX_GAVE_UP } });
+        entry.settle({ delivered: false, submitted: null, result: { ok: false, code: 409, message: gaveUp } });
         continue;
       }
       const holdForBox = boxBusy && !boxOverdue;
@@ -6290,6 +6326,7 @@ async function restoreSessionsAfterReboot() {
     resumeFrozenIncident(frozen);
     return;
   }
+  await versionForRestore();
   if (rebooted || !LOST_RESTORE) { await rebootRestore(frozen, keepBoot); return; }
   restartAfterLoss(frozen);
 }
@@ -7697,9 +7734,11 @@ function readRuntimeInputs() {
  * native install) it is filled in by the hourly `claude --version` the status
  * route already asks (claudeVersion), and reads null until then.
  *
- * ⚠ NO `claude --version` OF ITS OWN. The route suites shadow `claude` with a
- * stub that records every spawn, and several read "the run" as the first one
- * recorded; a version probe at daemon start was that first spawn and failed them.
+ * ⚠ NO `claude --version` OF ITS OWN HERE. The route suites shadow `claude`
+ * with a stub that records every spawn, and several read "the run" as the first
+ * one recorded; a version probe on every start was that first spawn and failed
+ * them. The start asks only when nothing told it the version (learnVersionAtStart),
+ * and those suites put a package.json beside their stub.
  */
 async function refreshRuntimeGen(why) {
   const inputs = readRuntimeInputs();
@@ -7728,6 +7767,50 @@ async function refreshRuntimeGen(why) {
 function shortClaudeVersion(text) {
   const v = String(text || '').trim().split('\n')[0].replace(/\s*\(Claude Code\)\s*$/, '').trim();
   return v && v !== 'unknown' ? v : null;
+}
+
+/**
+ * ⚠ THE VERSION IS LEARNED AT START (D13 fix c). Where no install sits beside
+ * the binary to read it from (a wrapper script, `~/.claude/local`) it used to
+ * be known only once a client asked for status, so every launch before that,
+ * the reboot restore included, went without `--name`; on a host no client
+ * polls, for good. So a start that found no version asks `claude --version`
+ * ONCE, the question the status route asks: async, under a timeout, taken only
+ * when the answer reads as a version. The reboot restore waits for it at most
+ * VERSION_WAIT_MS (versionForRestore); nothing else waits. It reaches no tmux
+ * server: no `$TMUX`, and a TMUX_TMPDIR that holds none.
+ */
+const VERSION_PROBE_TIMEOUT_MS = 5_000;
+const VERSION_WAIT_MS = 4_000;
+let versionAtStart = null;
+function claudeVersionKnown() {
+  return !!((runtimeNow && runtimeNow.claude) || shortClaudeVersion(cachedClaudeVersion));
+}
+function learnVersionAtStart() {
+  if (versionAtStart) return versionAtStart;
+  if (claudeVersionKnown()) return (versionAtStart = Promise.resolve(true));
+  const env = { ...process.env, TMUX_TMPDIR: path.join(os.tmpdir(), `huginn-appd-no-tmux-${process.pid}`) };
+  delete env.TMUX; delete env.TMUX_PANE;
+  versionAtStart = run('claude', ['--version'], { timeout: VERSION_PROBE_TIMEOUT_MS, env }).then((r) => {
+    const line = String((r && r.stdout) || '').trim().split('\n')[0];
+    const v = shortClaudeVersion(line);
+    if (!v || !/^\d+\.\d+\.\d+/.test(v)) {
+      log('runtime: claude --version gave no version at start; launches go without --name until a status call learns it');
+      return false;
+    }
+    if (!claudeVersionKnown()) { cachedClaudeVersion = line; claudeVersionAt = Date.now(); }
+    currentRuntime();
+    log(`runtime: claude ${v} (asked at start: no install beside the binary to read it from)`);
+    return true;
+  }).catch(() => false);
+  return versionAtStart;
+}
+
+/** A restore that launches waits for the start's version question, at most VERSION_WAIT_MS. */
+async function versionForRestore() {
+  if (!versionAtStart || claudeVersionKnown()) return;
+  const known = await Promise.race([versionAtStart, sleep(VERSION_WAIT_MS).then(() => null)]);
+  if (known === null) log(`session restore: claude --version did not answer in ${VERSION_WAIT_MS / 1000} s; restoring without --name`);
 }
 
 /**
@@ -8262,7 +8345,8 @@ function relaunchCommandFor(name, id, argv) {
   const fromProject = projectRestoreCommand(hit, { name, claudeSessionId: id }, true);
   if (fromProject) return { command: fromProject.command, how: 'project', ceiling: fromProject.ceiling };
   // Every `--name` the old argv had goes, and exactly one comes back (replayArgs).
-  const args = runtimeLib.replayArgs(runtimeLib.claudeArgs(argv), id, { name: launchNameFor(name, hit) });
+  const pick = launchChoice(name, hit);
+  const args = runtimeLib.replayArgs(runtimeLib.claudeArgs(argv), id, { name: pick.name, dropNames: pick.heldOut });
   return { command: runtimeLib.relaunchCommand(args), how: 'argv', ceiling: null };
 }
 
@@ -12156,9 +12240,37 @@ function nameSupported() {
  * (session-names nameFlag / nameArgv), so no name can reach a shell as syntax.
  */
 function launchNameFor(tmuxName, hit = null) {
-  if (!nameSupported()) return null;
-  const own = hit && hit.member ? projectsLib.launchAddress(hit.project, hit.member) : null;
-  return sessionNames.launchName(own) || sessionNames.launchName(tmuxName);
+  return launchChoice(tmuxName, hit).name;
+}
+
+/** launchNameFor, and whether the quoting rule held the name out (the relaunch then drops the old name flags). */
+function launchChoice(tmuxName, hit = null) {
+  if (!nameSupported()) return { name: null, heldOut: false };
+  return launchChoiceOf(hit && hit.member ? projectsLib.launchAddress(hit.project, hit.member) : null, tmuxName);
+}
+
+/**
+ * ⚠ A NAME THE QUOTING RULE HOLDS OUT LAUNCHES WITHOUT `--name` (D13 fix c;
+ * session-names LAUNCH_NAME_HELD_OUT: a `'`, `\` or `!`), never under another
+ * name: a member whose own address holds one does not take its tmux name, which
+ * would move its address. Said in the journal once per name. A member's own
+ * address refused for anything else (a control character) falls back to the
+ * tmux name as before.
+ */
+const quoteHeldOutSaid = new Set();
+function launchChoiceOf(own, tmuxName) {
+  for (const n of own != null ? [own, tmuxName] : [tmuxName]) {
+    if (sessionNames.quoteHeldOut(n)) {
+      if (!quoteHeldOutSaid.has(n)) {
+        quoteHeldOutSaid.add(n);
+        log(`names: ${JSON.stringify(n)} holds ' \\ or !, so its launches go without --name (no login shell may misread it)`);
+      }
+      return { name: null, heldOut: true };
+    }
+    const ok = sessionNames.launchName(n);
+    if (ok) return { name: ok, heldOut: false };
+  }
+  return { name: null, heldOut: false };
 }
 
 /**
@@ -12274,8 +12386,7 @@ function projectRestoreCommand(hit, entry, hasTranscript) {
     ceiling: { projectId: project.id, lead, role: member.role, name: entry.name, value: context },
     command: claudeLaunchCommand({
       // An adopted member holding only the `<slug>/<role>` label gets its tmux name (launchAddress).
-      claudeName: sessionNames.launchName(projectsLib.launchAddress(project, member))
-        || sessionNames.launchName(entry.name),
+      claudeName: launchChoiceOf(projectsLib.launchAddress(project, member), entry.name).name,
       persona,
       model: canResume ? null : member.model,
       effort: member.effort,
@@ -24518,6 +24629,8 @@ resolveBind().then(async (bind) => {
   // The current runtime generation, BEFORE the restore below: every session it
   // brings back is launched under it and records it (lib/runtime.js).
   await refreshRuntimeGen('start').catch((e) => log(`runtime: could not read the generation: ${e.message}`));
+  // Asked now, awaited only by a restore that launches (versionForRestore).
+  learnVersionAtStart();
   // Bring back the tmux sessions a reboot/power-cut killed. A no-op when the tmux
   // server survived (an ordinary appd restart), so it is safe to run every start.
   // Before listen, like the sweep above, so the session list is whole by the time a
