@@ -9,7 +9,7 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
-## 3.27.0 — 2026-12-02
+## 3.27.0 — 2026-12-03
 
 ### Added
 - A side question (`/btw`) open in a session reaches the apps. Claude Code shows the answer only in
