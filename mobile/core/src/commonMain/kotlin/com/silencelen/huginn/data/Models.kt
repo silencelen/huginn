@@ -954,6 +954,18 @@ data class TranscriptPage(
      * copy to reconcile. Absent from daemons older than 2.53.0, hence the default.
      */
     val deliveredQueued: List<String> = emptyList(),
+    /**
+     * Text of queued messages PULLED back out of the queue in this window but
+     * enqueued in an earlier one: Edit and Delete press Up in the pane, which
+     * takes the waiting messages back into the input (the ones that stay are
+     * typed back as new messages). The bubble on screen is a message that was
+     * never sent, and leaves — one per entry, the oldest waiting copy first.
+     *
+     * Sent only when it has something in it, and only on a read that continues
+     * an earlier one; a cold read never draws a pulled message at all. Absent
+     * from older daemons, where a pulled message stayed "queued".
+     */
+    val pulledQueued: List<String> = emptyList(),
     val nextOffset: Long = 0,
     /**
      * The byte this page's first record begins at. Zero means the very start of

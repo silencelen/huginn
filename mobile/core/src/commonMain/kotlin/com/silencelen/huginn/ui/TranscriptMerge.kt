@@ -63,6 +63,25 @@ internal fun clearDelivered(
 }
 
 /**
+ * Takes out the queued messages the daemon reports PULLED back out of the queue
+ * ([TranscriptPage.pulledQueued]): Edit and Delete press Up in the pane, and a
+ * pulled message was never sent, so it is neither waiting nor in the
+ * conversation. The ones typed back arrive as new messages.
+ *
+ * By text, one per entry, oldest waiting copy first — the order the queue gives
+ * them up. Run after [clearDelivered]: a delivery of the same words in the same
+ * page was of the older copy, which the queue handed over before the pull.
+ */
+internal fun dropPulled(
+    events: List<TranscriptEvent>,
+    pulled: List<String>,
+): List<TranscriptEvent> {
+    if (pulled.isEmpty()) return events
+    val remaining = pulled.toMutableList()
+    return events.filterNot { ev -> ev.queued && remaining.remove(ev.text) }
+}
+
+/**
  * Folds a tail page into the page already on screen.
  *
  * A tail read only reports session-level fields whose records happen to fall
@@ -128,12 +147,14 @@ fun mergeTranscriptTail(
     // the next "Load earlier" prepends the page before them: a hole of N records
     // with no gap marker. The window therefore grows with the incoming events, up
     // to a hard ceiling, and what the ceiling costs is reported rather than lost.
-    val room = current.events.size + page.events.size
+    // A pulled message leaving is not a trim: counted into `room` it would read
+    // as records dropped from the front, and the caller's history start would
+    // skip that many real ones.
+    val kept = dropPulled(clearDelivered(current.events, page.deliveredQueued), page.pulledQueued)
+    val room = kept.size + page.events.size
     val ceiling = cap * MAX_EXTENDED_FACTOR
     val effectiveCap = maxOf(cap, minOf(room, ceiling))
-    val events = mergeTranscript(
-        clearDelivered(current.events, page.deliveredQueued), page.events, effectiveCap,
-    )
+    val events = mergeTranscript(kept, page.events, effectiveCap)
     val merged = page.copy(
         events = events,
         // ⚠ CARRIED FORWARD, NOT TAKEN FRESH. The daemon's empty tail result

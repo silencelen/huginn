@@ -12,6 +12,8 @@
 //   {"type":"queue-operation","operation":"remove",…,"content":"…","reason":"absorbed_mid_turn"}
 //   {"type":"queue-operation","operation":"popAll",…,"content":"…"}  ← ONE record per message
 //                                                     the person pulled back into the input with Up
+//   {"type":"queue-operation","operation":"popOne",…,"content":"…"}  ← one queued message
+//                                                     selected and pulled back into the input
 //
 // System items share the queue (`<task-notification>`, `<cross-session-message`,
 // other tag-wrapped harness text); Up only pops the person-typed ones.
@@ -29,6 +31,20 @@
 
 const crypto = require('node:crypto');
 const realFs = require('node:fs');
+
+/**
+ * The `remove` reasons that take a message out of Claude Code's queue WITHOUT
+ * delivering it: the queue's discard path as read from Claude Code 2.1.322
+ * (`remove` / `removeByFilter`, which emit commandsDiscarded, not `consume`) —
+ * an interrupt clearing the queue, a rewind, a stopped agent, a message not
+ * carried into the background, a hook dropping it (that one names no text), a
+ * message cancelled by its sender, a woken agent that could not resume, an
+ * ended session. The other reasons (`absorbed_mid_turn`,
+ * `delivered_as_tool_result`, `delivered_to_agent`, `carried_to_background`) and
+ * a `remove` that names no reason are deliveries. Shared by transcript.js.
+ */
+const QUEUE_DISCARD_REASONS = new Set(['cleared_on_cancel', 'rewound', 'agent_stopped', 'not_carried_to_background',
+  'dropped_by_hook', 'cancelled_by_sender', 'resume_failed', 'session_ended']);
 
 /** A queue with nothing in it. `certain` false for a read that began mid-file. */
 function empty(certain = true) { return { items: [], certain }; }
@@ -82,7 +98,8 @@ function apply(state, record) {
       if (s.items.length === 0) return uncertain(s);
       return settled(s.items.slice(1), s);
     case 'remove':
-    case 'popAll': {
+    case 'popAll':
+    case 'popOne': {
       if (text === null) return uncertain(s);
       const at = s.items.findIndex((i) => i.text === text);
       if (at === -1) return uncertain(s);
@@ -231,8 +248,9 @@ class QueueTracker {
   /**
    * How an id left this name's queue, as far as this tracker saw it:
    * 'delivered' (a dequeue took it as the next prompt, or the running turn
-   * absorbed it), 'popped' (Up pulled it back into the input) or null (never
-   * seen leaving — never seen at all, or forgotten with the name).
+   * absorbed it), 'popped' (pulled back into the input: Up, or that one message
+   * selected) or null (never seen leaving — never seen at all, or forgotten
+   * with the name).
    */
   departed(name, id) {
     const e = this.byName.get(name);
@@ -283,7 +301,8 @@ class QueueTracker {
       const before = s.items;
       s = apply(s, rec);
       if (s.items !== before && s.items.length < before.length) {
-        const kind = rec.operation === 'popAll' ? 'popped' : 'delivered';
+        const kind = rec.operation === 'popAll' || rec.operation === 'popOne'
+          || (rec.operation === 'remove' && QUEUE_DISCARD_REASONS.has(rec.reason)) ? 'popped' : 'delivered';
         for (const i of before) if (!s.items.some((j) => j.id === i.id)) noteDeparted(e.departed, i.id, kind);
       }
       const t = typeof rec.timestamp === 'string' ? Date.parse(rec.timestamp) : NaN;
@@ -323,7 +342,7 @@ function planRetype(poppedTexts, { targetId = null, targetText = null, action, n
 }
 
 module.exports = {
-  empty, apply, isSystemText, wire, capText, planRetype,
+  QUEUE_DISCARD_REASONS, empty, apply, isSystemText, wire, capText, planRetype,
   scanQueueOps, coldStart, QueueTracker,
   WIRE_TEXT_MAX, IDLE_STALE_MS, COLD_LOOKBACK, DEPARTED_MAX,
 };

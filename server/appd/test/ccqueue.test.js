@@ -351,3 +351,26 @@ test('departed is bounded', () => {
   tr.poll('s', { transcript: file, sessionId: SID, ...STATE });
   assert.ok(tr.byName.get('s').departed.size <= cq.DEPARTED_MAX);
 });
+
+test('popOne (one queued message selected and pulled into the input) takes that ONE out and is popped, not delivered', () => {
+  // Claude Code 2.1.322 writes `popOne` when a single queued message is pulled
+  // back to be edited (popEditableAt), beside `popAll` for Up. Unknown to the
+  // replay, it left the message listed (and the list uncertain) after it had left.
+  const two = replay([op('enqueue', 'same words'), op('enqueue', 'same words'), op('enqueue', 'other')]);
+  const keep = two.items.slice(1).map((i) => i.id);
+  const after = cq.apply(two, op('popOne', 'same words'));
+  assert.deepEqual(after.items.map((i) => i.id), keep, 'the first match taken, the rest keep their ids');
+  assert.equal(after.certain, true);
+  assert.equal(cq.apply(cq.empty(), op('popOne', 'ghost')).certain, false, 'nothing to take: uncertain');
+
+  const dir = scratch();
+  const file = path.join(dir, 't.jsonl');
+  fs.writeFileSync(file, [op('enqueue', 'a'), op('enqueue', 'b')].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const tr = tracker();
+  const ids = tr.poll('s', { transcript: file, sessionId: SID, ...STATE }).items.map((i) => i.id);
+  fs.appendFileSync(file, `${JSON.stringify(op('popOne', 'a'))}\n`);
+  const w = tr.poll('s', { transcript: file, sessionId: SID, ...STATE });
+  assert.deepEqual(w.items.map((i) => i.id), [ids[1]]);
+  assert.equal(w.certain, true);
+  assert.equal(tr.departed('s', ids[0]), 'popped');
+});

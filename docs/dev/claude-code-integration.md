@@ -470,6 +470,12 @@ Notes:
   report lines are indented two spaces. Absorbed into a running turn it leaves `enqueue`, the Agent
   `tool_result`, a `queued_command` attachment and `remove`, with no `user` record after it.
   `peerNoteFromQueue` reads it on both queue operations; `peerBody` removes the frame and indent.
+- **Pulled queue messages.** Edit and Delete press Up, which writes one `popAll` record; selecting one
+  waiting message writes `popOne`. Both, and a `remove` whose reason is in `QUEUE_DISCARD_REASONS`
+  (`lib/ccqueue.js`, read from 2.1.322), take a message out unsent: it leaves the conversation.
+  Known limit: `popOne` pulls the message the person SELECTED, but its record carries no id. With two
+  waiting messages in the same words, appd cannot tell which one was pulled (twins are
+  indistinguishable) and drops the older one.
 - **Pastes.** A long paste is stored as `<pasted_content id="d842">\n…\n</pasted_content id="d842">`
   in a `user` record with `origin.kind: "human"`. The id is four hex digits and repeats across
   messages. The clients fold it (`WrappedText`); `unwrapPasted` drops the tags from chat titles

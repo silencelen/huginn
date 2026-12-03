@@ -11,6 +11,7 @@
 // `nextOffset` from the previous response and get only what is new.
 
 const fs = require('node:fs');
+const { QUEUE_DISCARD_REASONS } = require('./ccqueue');
 const outboxLib = require('./outbox');
 
 // A cold open reads at most this much from the END of the file. A long session's
@@ -887,13 +888,32 @@ function startsAtBoundary(path, start) {
   }
 }
 
+// QUEUE_DISCARD_REASONS (the `remove` reasons that are not deliveries) lives in lib/ccqueue.js,
+// shared with the queue tracker.
+
+/**
+ * Whether a queue record took a waiting message out WITHOUT delivering it.
+ *
+ * Edit and Delete press Up in the pane, and Up pulls the person's waiting
+ * messages back into the input — one `popAll` record each, oldest first; the
+ * ones that should stay are typed back as NEW enqueues. Selecting one queued
+ * message pulls only that one (`popOne`). A pulled message was never delivered
+ * and never will be, so it is no longer a message at all: not waiting, not sent.
+ */
+function leftUndelivered(d) {
+  return d.operation === 'popAll' || d.operation === 'popOne'
+    || (d.operation === 'remove' && QUEUE_DISCARD_REASONS.has(d.reason));
+}
+
 const QUEUE_OP = Buffer.from('queue-operation');
 const SCAN_CHUNK = 4 * 1024 * 1024;
 
 /**
  * Which of a history page's still-queued messages a record BELOW the page
- * delivered: the first `remove` of the same text (the queue hands copies over
- * oldest first), or any `dequeue`, which drains everything waiting.
+ * accounted for: the first `remove`, `popAll` or `popOne` of the same text (the
+ * queue gives copies up oldest first), or any `dequeue`, which drains everything
+ * waiting. Delivered, the page below draws it; pulled back out, nothing does,
+ * because it was never sent. Either way this page must not call it waiting.
  *
  * Reads forward from `from` only as far as it takes to account for every one of
  * them, and parses only the lines that are queue records — the rest of a long
@@ -927,7 +947,7 @@ function deliveredBelow(path, from, to, queued) {
         if (d.operation === 'dequeue') {
           for (const evs of waiting.values()) for (const ev of evs) done.add(ev);
           waiting.clear();
-        } else if (d.operation === 'remove') {
+        } else if (d.operation === 'remove' || d.operation === 'popAll' || d.operation === 'popOne') {
           const content = typeof d.content === 'string' ? d.content : '';
           const evs = waiting.get(content);
           if (evs) {
@@ -1157,7 +1177,7 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
   // every other map here.
   const toolById = new Map();
   // Queued messages by content, so a later `remove` can mark the same event
-  // delivered instead of adding a duplicate.
+  // delivered instead of adding a duplicate, and a pull can take it out.
   // content -> FIFO of still-queued events with that exact text. A plain
   // one-event-per-content map lost a duplicate: sending "ok" twice while Claude
   // was busy overwrote the first event, leaving it stuck with a `queued` badge
@@ -1240,6 +1260,28 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
     if (atTs) ev.ts = atTs;
     out.events.push(ev);
   };
+  /**
+   * A queued message left the queue WITHOUT being delivered (see
+   * [leftUndelivered]): its copy leaves the output. Kept, it stayed badged
+   * `queued` for good, and the next delivery of the same words was credited to
+   * it — the message Delete removed came back as sent, re-stamped with the
+   * delivery of the one typed back, which itself then stayed "queued" forever;
+   * and on a cold read a later send of the same words was dropped as its echo.
+   */
+  const dropQueued = (ev) => {
+    const at = out.events.indexOf(ev);
+    if (at >= 0) out.events.splice(at, 1);
+  };
+  /**
+   * Text of waiting messages PULLED back out of the queue in this window (see
+   * [leftUndelivered]) whose enqueue was in an earlier one. The reader holds
+   * those bubbles, badged `queued`, and drops one per entry, oldest first, as
+   * the queue gives them up — `deliveredQueued`'s twin, for a message that was
+   * never sent. Only a RESUMING read has an earlier page to correct; anywhere
+   * else a pulled copy is simply never drawn. On the wire as `pulledQueued`,
+   * and only when something is in it, so a page with no pull is what it was.
+   */
+  const pulled = [];
   // Which record each event came out of, by byte. Kept OUTSIDE the events so it
   // never reaches the wire, and in a WeakMap rather than a parallel array
   // because the queued-message handling below moves events around — an index
@@ -1347,14 +1389,18 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
             pending.push(ev);
             queued.set(content, pending);
           }
-        } else if (d.operation === 'remove') {
-          // Delivered into the turn: it is now an ordinary message.
-          // Oldest first: the queue delivers in send order, so the first
-          // still-pending copy is the one being delivered now.
+        } else if (d.operation === 'remove' || d.operation === 'popAll' || d.operation === 'popOne') {
+          // A `remove` is usually a delivery into the turn: it is now an
+          // ordinary message. A pull, or a `remove` on the queue's discard path,
+          // takes it out undelivered: it is no message at all.
+          const undelivered = leftUndelivered(d);
+          // Oldest first: the queue gives copies up in send order, so the first
+          // still-pending copy is the one leaving now.
           const pending = queued.get(content);
           const ev = pending && pending.length ? pending.shift() : null;
           if (pending && pending.length === 0) queued.delete(content);
-          if (ev) {
+          if (ev && undelivered) dropQueued(ev);
+          else if (ev) {
             // Delivered INTO a running turn, so no `user` record will follow it
             // and nothing needs to swallow one — the difference from the drain
             // below, and the whole reason the two operations are read apart.
@@ -1396,7 +1442,12 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
             //
             // `deliveredQueued` carries the news instead, so a client that
             // understands it can drop the badge from the copy it already has.
-            if (!resuming) {
+            //
+            // PULLED instead of delivered, there is nothing to emit on a cold
+            // open, and a resumed reader drops its copy (see [pulled]).
+            if (undelivered) {
+              if (resuming) pulled.push(content);
+            } else if (!resuming) {
               out.events.push({ seq: ++seq, kind: 'user', ts, sidechain, text: content });
             } else {
               out.deliveredQueued.push(content);
@@ -1858,6 +1909,7 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
   // Renumbered last, so list keys stay monotonic after a float or a move. The
   // seq is a per-response ordinal, not an identity that outlives the request.
   out.events.forEach((e, i) => { e.seq = i + 1; });
+  if (pulled.length) out.pulledQueued = pulled;
   return out;
 }
 
