@@ -1013,4 +1013,11 @@ if [ "${HUGINN_NO_GH_RELEASE:-}" != 1 ]; then
   [ "$PROBE_RC" = 0 ] || { echo "FAIL: the updater could not fetch and verify $VERSION from GitHub" >&2; exit 1; }
 fi
 
-echo "== $VERSION published: GitHub desktop-v$VERSION (updater source) + $BASE_URL$FEED (0.5.x transition) =="
+if [ "${HUGINN_NO_GH_RELEASE:-}" = 1 ]; then
+  # Not a release, but not nothing either: the staging above put $VERSION in appd's
+  # legacy channel, and its never-restage check will refuse a real cut of the same
+  # version until that channel is put back as it was.
+  echo "== $VERSION NOT published to GitHub (HUGINN_NO_GH_RELEASE=1); staged in appd's legacy channel $BASE_URL$FEED, which now refuses to restage $VERSION =="
+else
+  echo "== $VERSION published: GitHub desktop-v$VERSION (updater source) + $BASE_URL$FEED (0.5.x transition) =="
+fi
