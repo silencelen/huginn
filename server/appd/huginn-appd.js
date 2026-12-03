@@ -24037,6 +24037,11 @@ process.on('uncaughtExceptionMonitor', (err, origin) => {
 // these bound are the ones with no token, and they get two limits that do not
 // need one: their headers within a minute, and an unread body cut soon after
 // their refusal (PREAUTH_BODY_GRACE_MS).
+//
+// ⚠ keepAliveTimeout is NOT set: Node's default (5 s) closes a connection idle
+// that long. The Kotlin clients' OkHttp pool gives an idle connection up sooner
+// (DAEMON_POOL_KEEP_ALIVE_MS, 4 s, OkHttpDaemonTransport.kt), so a one-shot
+// screen frame never rides a connection closed here. Change one, change both.
 const HTTP_TIMEOUTS = { headersTimeout: 60_000, requestTimeout: 0 };
 const server = http.createServer(HTTP_TIMEOUTS, serveRequest);
 const tlsServer = https.createServer({ ...HTTP_TIMEOUTS, cert: TLS.cert, key: TLS.key, minVersion: 'TLSv1.2' }, serveRequest);

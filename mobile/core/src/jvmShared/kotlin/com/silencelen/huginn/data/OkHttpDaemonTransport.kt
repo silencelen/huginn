@@ -66,6 +66,21 @@ class OkHttpDaemonTransport(
                 // certificates whose fingerprints were proved under the token,
                 // whatever name they carry.
                 hostnameVerifier { _, _ -> true }
+                // ⚠ AN IDLE CONNECTION IS DROPPED BEFORE APPD DROPS IT. appd runs
+                // with Node's default keep-alive ([APPD_KEEP_ALIVE_MS]) and closes a
+                // connection idle that long; OkHttp keeps one 5 minutes and
+                // health-checks it only after 10 s idle, so in between it hands a
+                // request a connection the daemon has closed. Other routes are sent
+                // again by OkHttp; a screen frame is one-shot ([OneShotFrames]), so
+                // it failed ("Broken pipe"), the capture read a slow link and shrank
+                // the next frames: every pause of 5–10 s in a watch cost a size step.
+                // Kept under appd's keep-alive, the pool gives a connection up before
+                // appd closes it. Not airtight: OkHttp enforces the age only in its
+                // cleanup task, and a stall longer than the 1 s margin can still lose
+                // one frame (it goes again smaller, as any lost frame does). Not
+                // shorter either: a watch's frames come about 3.3 s apart and must
+                // keep riding one connection.
+                connectionPool(ConnectionPool(DAEMON_POOL_MAX_IDLE, DAEMON_POOL_KEEP_ALIVE_MS, TimeUnit.MILLISECONDS))
             }
         }
     }
@@ -211,6 +226,19 @@ class OkHttpDaemonTransport(
         const val MAX_PROBE_BODY = 64 * 1024
     }
 }
+
+/**
+ * appd's keep-alive: Node's default `server.keepAliveTimeout`, which
+ * huginn-appd.js does not change. If appd ever sets its own, the daemon engine's
+ * pool ([DAEMON_POOL_KEEP_ALIVE_MS]) follows it, staying under it.
+ */
+internal const val APPD_KEEP_ALIVE_MS = 5_000L
+
+/** How long the daemon engine keeps an idle connection: under [APPD_KEEP_ALIVE_MS] (see [OkHttpDaemonTransport.engine]). */
+internal const val DAEMON_POOL_KEEP_ALIVE_MS = 4_000L
+
+/** Idle connections the daemon engine keeps at most: OkHttp's own default. */
+internal const val DAEMON_POOL_MAX_IDLE = 5
 
 /** Lowercase hex SHA-256 of a certificate's DER — the fingerprint TLS.md pins. */
 internal fun fingerprintOf(cert: X509Certificate): String =
