@@ -493,6 +493,18 @@ fun SessionView(store: AppStore, name: String) {
         if (onConversation && screen?.prompt == null && cardQuestion == null && Suggest.visible(suggestions, working, draft)) {
             SuggestionChips(suggestions, onPick = setDraft)
         }
+        // A SIDE QUESTION (`/btw`) open on the pane, on the Conversation face only:
+        // Claude Code shows it in an overlay and nowhere else, and the Screen face
+        // IS that overlay. The card goes when the overlay does (appd's `side`).
+        if (onConversation) {
+            com.silencelen.huginn.ui.SideQuestionCard(
+                side = screen?.side,
+                onDismiss = { id -> controller.dismissSide(id) },
+                onOpenScreen = { controller.openTab(SessionTab.SCREEN) },
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                key = name,
+            )
+        }
 
         // THE QUESTION IS A LINE NOW, not a card. (Owner decision 23, 2026-09-15.)
         //

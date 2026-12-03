@@ -3925,6 +3925,9 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     // Queue edits (appd 3.22.0): the shared controller in `:ui` owns the rules,
     // these only reach the client. See QueuedEdits.
     suspend fun deleteQueued(name: String, id: String) = client.deleteQueued(name, id)
+
+    /** Dismiss on the side-question card: appd closes that `/btw` overlay, or says why it sent nothing. */
+    suspend fun dismissSide(name: String, id: String) = client.dismissSide(name, id)
     suspend fun editQueued(name: String, id: String, text: String) = client.editQueued(name, id, text)
     suspend fun deleteChatPending(chatId: String, pendingId: String) = client.deleteChatPending(chatId, pendingId)
     suspend fun editChatPending(chatId: String, pendingId: String, text: String) =

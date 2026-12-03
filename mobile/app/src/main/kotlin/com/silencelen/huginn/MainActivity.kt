@@ -1964,6 +1964,7 @@ fun HuginnApp(
                 onCopy = { vm.copy(it) },
                 onDeleteQueued = { qid -> vm.deleteQueued(name, qid) },
                 onEditQueued = { qid, text -> vm.editQueued(name, qid, text) },
+                onDismissSide = { id -> vm.dismissSide(name, id) },
                 // The card behind the context meter reads through the view model,
                 // so `:ui` holds no client; fast mode is queued like /compact.
                 contextSource = remember(name) {

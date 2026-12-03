@@ -1,0 +1,40 @@
+
+\x1b[38;5;231m●\x1b[39m \x1b[1mThe Last Light of Harrow Point\x1b[0m
+
+  The keeper had kept the Harrow Point light for thirty-one years, and in all that time he had
+  never once let the lamp go dark.
+
+  Each evening he climbed the 112 steps, counting them as he always did, though his knees now argued
+  with every one. At the top, he trimmed the wick, polished the great Fresnel lens until it threw
+  rainbows across the iron walls, and waited for the sun to drown itself in the sea.
+
+  Tonight, a letter sat folded in his coat pocket. The Board of Maritime Safety had written,
+  politely, that the light would be automated by spring. A machine would turn the lens. A machine
+  would watch the water. Keeper was thanked for his service.
+
+  He had read it three times and then gone about his chores, because the sea did not care about
+  letters.
+
+  The storm arrived near midnight. He saw it building in the west, a bruise-colored wall swallowing
+  the stars. By one o'clock the wind howled around the tower like something living, and rain struck
+  the glass in sheets. Keeper kept his hand on the lamp's mechanism, feeling the steady tick of the
+  clockwork, a heartbeat he knew better than his own.
+
+  Then, through the spray, he saw it: a small light, flickering and low, drifting where no light
+  should be. A fishing boat, far too close to the rocks they called the Widow's Teeth.
+
+  Keeper grabbed the signal lamp and hammered out the warning, long flash, short flash, again and
+  again. The boat did not turn. Perhaps their radio had failed. Perhaps they could not see the
+  shoals in the dark and the foam.
+
+  He did the only thing he could. He threw open the lantern room door, and the gale nearly tore him
+  from the gallery. Clinging to the rail, he swung the big signal lantern by hand, sweeping its beam
+\x1b[38;5;153m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+\x1b[39m
+    \x1b[38;5;246m/btw what is two plus two? answer in one short sentence\x1b[39m
+    \x1b[38;5;246m/btw list the integers from 1 to 60, one per line, nothing else\x1b[39m
+    \x1b[1m\x1b[38;5;220m/btw \x1b[0m\x1b[38;5;246mwhat is the capital of France? one word\x1b[39m
+
+      Paris
+
+    \x1b[38;5;246m⇧←/→ to browse · c to copy · f to fork · x to clear history · Esc to close\x1b[39m

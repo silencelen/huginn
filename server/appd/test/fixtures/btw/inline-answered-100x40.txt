@@ -1,0 +1,27 @@
+alex@example:~/demo$ claude
+
+\x1b[38;5;174m ▐\x1b[48;5;16m▛███▛█\x1b[39m\x1b[49m   \x1b[1mClaude\x1b[0m \x1b[1mCode\x1b[0m \x1b[38;5;246mv2.1.322\x1b[39m
+\x1b[38;5;174m▝▜\x1b[48;5;16m█████\x1b[49m█▀\x1b[39m  \x1b[38;5;246mSonnet\x1b[39m \x1b[38;5;246m5.5\x1b[39m \x1b[38;5;246m·\x1b[39m \x1b[38;5;246mClaude\x1b[39m \x1b[38;5;246mUltra\x1b[39m
+\x1b[38;5;174m ▝▝\x1b[39m   \x1b[38;5;174m▝▝\x1b[39m   \x1b[38;5;246m~/demo\x1b[39m
+
+
+\x1b[38;5;246m\x1b[48;5;237m❯ \x1b[38;5;231m/btw give three tips for naming variables, as a markdown bullet list with one bold word each, \x1b[39m
+  \x1b[38;5;231mthen one short code example in a fenced block\x1b[39m
+\x1b[49m
+  \x1b[1m\x1b[38;5;220m/btw \x1b[0m\x1b[38;5;246mgive three tips for naming variables, as a markdown bullet list with one bold word each, the…
+\x1b[39m
+    - \x1b[1mClarity\x1b[0m: Choose names that say what the value represents, such as \x1b[38;5;153melapsedSeconds\x1b[39m instead of \x1b[38;5;153mt\x1b[39m.
+    - \x1b[1mConsistency\x1b[0m: Stick to one convention (\x1b[38;5;153mcamelCase\x1b[39m, \x1b[38;5;153msnake_case\x1b[39m) and one word per concept, so you
+      don't mix \x1b[38;5;153mfetch\x1b[39m, \x1b[38;5;153mget\x1b[39m, and \x1b[38;5;153mretrieve\x1b[39m.
+    - \x1b[1mScope\x1b[0m: Use short names in tiny scopes (\x1b[38;5;153mi\x1b[39m in a loop) and more descriptive names the longer a
+      variable lives.
+
+    \x1b[32m#\x1b[39m \x1b[32mUnclear\x1b[39m
+    d = \x1b[32m7\x1b[39m
+    x = [u \x1b[34mfor\x1b[39m u \x1b[34min\x1b[39m l \x1b[34mif\x1b[39m u.a]
+
+    \x1b[32m#\x1b[39m \x1b[32mClear\x1b[39m
+    retention_days = \x1b[32m7\x1b[39m
+    active_users = [user \x1b[34mfor\x1b[39m user \x1b[34min\x1b[39m users \x1b[34mif\x1b[39m user.is_active]
+
+  \x1b[38;5;246m↑/↓\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[38;5;246mscroll\x1b[39m \x1b[38;5;246m·\x1b[39m \x1b[38;5;246mc\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[38;5;246mcopy\x1b[39m \x1b[38;5;246m·\x1b[39m \x1b[38;5;246mf\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[38;5;246mfork\x1b[39m \x1b[38;5;246m·\x1b[39m \x1b[38;5;246mEsc\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[38;5;246mclose\x1b[39m

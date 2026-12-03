@@ -103,6 +103,9 @@ fun SessionScreen(
         { com.silencelen.huginn.data.QueueEditResult.unsupported() },
     onEditQueued: suspend (String, String) -> com.silencelen.huginn.data.QueueEditResult =
         { _, _ -> com.silencelen.huginn.data.QueueEditResult.unsupported() },
+    /** Dismiss on the side-question card (`/btw`); see [com.silencelen.huginn.ui.SideQuestionCard]. */
+    onDismissSide: suspend (String) -> com.silencelen.huginn.data.SideDismiss =
+        { com.silencelen.huginn.data.SideDismiss(reason = "unsupported") },
     /** The card behind the context meter and the fast chip (appd 3.14.0); each absent on an older daemon. */
     contextSource: ContextSource? = null,
     onFast: (Boolean) -> Unit = {},
@@ -330,6 +333,8 @@ fun SessionScreen(
                     ccQueue = screen?.ccQueue,
                     onDeleteQueued = onDeleteQueued,
                     onEditQueued = onEditQueued,
+                    side = screen?.side,
+                    onDismissSide = onDismissSide,
                     spinner = screen?.spinner,
                     statusLines = screen?.statusLines ?: emptyList(),
                     transientLine = screen?.transientLine,
@@ -428,6 +433,11 @@ private fun SessionConversation(
         { com.silencelen.huginn.data.QueueEditResult.unsupported() },
     onEditQueued: suspend (String, String) -> com.silencelen.huginn.data.QueueEditResult =
         { _, _ -> com.silencelen.huginn.data.QueueEditResult.unsupported() },
+    /** Dismiss on the side-question card (`/btw`); see [com.silencelen.huginn.ui.SideQuestionCard]. */
+    onDismissSide: suspend (String) -> com.silencelen.huginn.data.SideDismiss =
+        { com.silencelen.huginn.data.SideDismiss(reason = "unsupported") },
+    /** A side question (`/btw`) open on the pane (the /screen poll's `side`), drawn as a card above the composer. */
+    side: com.silencelen.huginn.data.SideQuestion? = null,
     spinner: String?,
     statusLines: List<String>,
     transientLine: String?,
@@ -828,6 +838,17 @@ private fun SessionConversation(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
+                // A SIDE QUESTION (`/btw`) open on the pane, last, right above the
+                // composer: Claude Code shows it in an overlay only, so this card is
+                // the Conversation tab's only view of it, and it goes when the
+                // overlay does (appd's `side`).
+                com.silencelen.huginn.ui.SideQuestionCard(
+                    side = if (onAgent) null else side,
+                    onDismiss = onDismissSide,
+                    onOpenScreen = onOpenScreen,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    key = name,
+                )
               }
             },
             // The long-press verbs, ABOVE the composer and below everything else, so

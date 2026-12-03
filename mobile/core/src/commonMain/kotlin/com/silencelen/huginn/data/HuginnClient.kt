@@ -2020,6 +2020,19 @@ class HuginnClient(
     suspend fun editQueued(name: String, id: String, text: String): QueueEditResult =
         queueEdit("/v1/sessions/${seg(name)}/queued/${queueId(id)}/edit", text)
 
+    /**
+     * Closes the side question (`/btw`) [id] names on session [name]: appd sends
+     * Esc only when a read of the pane taken right before the send still shows that
+     * overlay. A 409 is an answer, not a failure ([SideDismiss.reason]).
+     */
+    suspend fun dismissSide(name: String, id: String): SideDismiss {
+        val body = buildJsonObject { put("id", JsonPrimitive(id)) }
+        val resp = http().request { build("/v1/sessions/${seg(name)}/side/dismiss", HttpMethod.Post, Tier.NORMAL, body) }
+        val raw = resp.bodyAsText()
+        if (!resp.status.isSuccess() && resp.status.value != 409) throw errorFrom(resp.status.value, raw)
+        return decode(raw)
+    }
+
     /** Deletes one message waiting in a chat's queue, by its [TranscriptEvent.pendingId]. */
     suspend fun deleteChatPending(chatId: String, pendingId: String): QueueEditResult =
         queueEdit("/v1/chats/${seg(chatId)}/pending/${queueId(pendingId)}/delete", null)

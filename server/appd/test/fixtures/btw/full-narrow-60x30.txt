@@ -1,0 +1,30 @@
+
+\x1b[38;5;174m ▐\x1b[48;5;16m▛███▛█\x1b[39m\x1b[49m   \x1b[1mClaude Code\x1b[0m \x1b[38;5;246mv2.1.322\x1b[39m
+\x1b[38;5;174m▝▜\x1b[48;5;16m█████\x1b[49m█▀\x1b[39m  \x1b[38;5;246mSonnet 5.5 · Claude Ultra\x1b[39m
+\x1b[38;5;174m ▝▝   ▝▝ \x1b[39m  \x1b[38;5;246m~/demo\x1b[39m
+
+
+
+\x1b[38;5;153m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+
+\x1b[39m    \x1b[38;5;246m/btw what is two plus two? answer in one short senten…\x1b[39m
+    \x1b[1m\x1b[38;5;220m/btw \x1b[0m\x1b[38;5;246mlist the integers from 1 to 60, one per line, no…\x1b[39m
+
+      16
+      17
+      18
+      19
+      20
+      21
+      22
+      23
+      24
+      25
+      26
+      27
+      28
+      29
+      30
+
+    \x1b[38;5;246m⇧←/→ to browse · c to copy · f to fork · x to clear \x1b[39m
+    \x1b[38;5;246mhistory · Esc to close\x1b[39m

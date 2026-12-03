@@ -1,0 +1,15 @@
+alex@example:~/demo$ claude
+
+\x1b[38;5;174m ▐\x1b[48;5;16m▛███▛█\x1b[39m\x1b[49m   \x1b[1mClaude\x1b[0m \x1b[1mCode\x1b[0m \x1b[38;5;246mv2.1.322\x1b[39m
+\x1b[38;5;174m▝▜\x1b[48;5;16m█████\x1b[49m█▀\x1b[39m  \x1b[38;5;246mSonnet\x1b[39m \x1b[38;5;246m5.5\x1b[39m \x1b[38;5;246m·\x1b[39m \x1b[38;5;246mClaude\x1b[39m \x1b[38;5;246mUltra\x1b[39m
+\x1b[38;5;174m ▝▝\x1b[39m   \x1b[38;5;174m▝▝\x1b[39m   \x1b[38;5;246m~/demo\x1b[39m
+
+
+\x1b[38;5;246m\x1b[48;5;237m❯ \x1b[38;5;231m/btw give three tips for naming variables, as a markdown bullet list with one bold word each, \x1b[39m
+  \x1b[38;5;231mthen one short code example in a fenced block\x1b[39m
+\x1b[49m
+  \x1b[1m\x1b[38;5;220m/btw \x1b[0m\x1b[38;5;246mgive three tips for naming variables, as a markdown bullet list with one bold word each, the…
+\x1b[39m
+    \x1b[38;5;220m✢\x1b[39m \x1b[38;5;220mAnswering…\x1b[39m
+
+  \x1b[38;5;246mEsc to close\x1b[39m

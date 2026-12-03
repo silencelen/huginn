@@ -91,6 +91,8 @@ const compactwindow = require('./lib/compactwindow');
 const contextusage = require('./lib/contextusage');
 const ccqueue = require('./lib/ccqueue');
 const queueEdit = require('./lib/queueedit');
+// A side question (`/btw`): Claude Code's overlay read off the pane, and its Dismiss.
+const sideLib = require('./lib/sidequestion');
 const { FIELDS: POLISH_FIELDS, buildPolishPrompt, parsePolish } = require('./lib/polish');
 // Only `agedLimits` is still called from here: the account-switch DECISION moved
 // inside lib/headroom's arbiter, which imports the rest of this module itself so
@@ -3690,6 +3692,19 @@ function answeredRecently(name, fingerprint, now = Date.now()) {
 function rememberAnswered(name, fingerprint, now = Date.now()) {
   answeredMemo.set(name, { fingerprint, at: now });
 }
+/**
+ * The last Esc a Dismiss sent to a side question (`/btw`), per session:
+ * `{id, shot, at}`. It keeps a double tap from becoming a second Esc while the pane
+ * has not repainted (lib/sidequestion.js dismissSide), and it ends only with a
+ * screen read that shows the overlay gone, its prompt box back (captureScreen).
+ */
+const sideDismissed = new Map();
+/** How long a Dismiss watches the pane for the overlay to close. Env-settable for the route test. */
+const SIDE_SETTLE_MS = (() => {
+  const n = Number(process.env.HUGINN_APPD_SIDE_SETTLE_MS);
+  return Number.isFinite(n) && n > 0 ? n : 1_500;
+})();
+
 /** A look at the pane that does not show the answered question ends its memo. */
 function forgetAnsweredIfGone(name, prompt) {
   const memo = answeredMemo.get(name);
@@ -4877,7 +4892,10 @@ async function checkGates(name) {
   // The capture itself rides along for the one reader that wants more of the
   // pane than the verdicts above (restartHold: Claude Code's own background
   // count, off the mode hint). Null when the capture failed.
-  return { idle, lastKind, paneWhy, starting, composerEmpty, composerHolds, composer, shell, shellMode,
+  // Whether the 'modal' above is the side question's overlay (`/btw`): it holds
+  // every message, but not the Screen tab's own keys, which are how it is used.
+  const paneSide = lines ? sideLib.overlayUp(lines) : false;
+  return { idle, lastKind, paneWhy, paneSide, starting, composerEmpty, composerHolds, composer, shell, shellMode,
     sessionState: readSessionState(name), transcript: file, lines };
 }
 
@@ -5271,6 +5289,12 @@ async function pumpQueue(name) {
       // draft — holding those would take the terminal keyboard away exactly as the
       // modal refusal once did. A pane SCRIPT has its own, stricter rule below.
       const guarded = textEntry && entry.submit !== false;
+      // ⚠ AND THE SIDE QUESTION'S OVERLAY HOLDS NO SCREEN-TAB KEY (2026-12-02).
+      // It is a 'modal' to every message (typing.dialogWhy), but its own keys —
+      // c, f, x — are text with no Enter from the Screen tab, and the person at
+      // that tab is answering the overlay with them. They go now, ahead of a
+      // message the overlay holds; the arrows and Esc never queue at all.
+      const screenKeys = textEntry && !entry.automated && entry.submit === false;
       // Read ONCE and reused three times below — the hold, the journal line that
       // says how the hold ended, and the `intoDraft` notice. They were three
       // separate calls against the same capture, which is three chances to
@@ -5332,6 +5356,7 @@ async function pumpQueue(name) {
           // delivered at once (3.0.3); Claude Code absorbs it, as it always did.
           idle: true,
           state: holdForQuestion ? 'hold' : null,
+          ...(screenKeys && gate.paneSide ? { paneWhy: null } : {}),
         }
         // The tail's `idle` only once the conversation shows the last delivery
         // (deliveryShownUp): before that it is the boundary that released it.
@@ -5372,8 +5397,13 @@ async function pumpQueue(name) {
         // would have cleared it was the thing stuck behind the job. A person's
         // entry behind a held job goes first (3.0.3: a person's message never
         // waits for Claude); the job keeps its turn at the next boundary.
+        // And a message the side question's overlay holds keeps no Screen-tab
+        // key behind it (screenKeys above).
         const ahead = typeof entry.run === 'function'
-          ? q.entries.findIndex((e) => !e.automated && typeof e.run !== 'function') : -1;
+          ? q.entries.findIndex((e) => !e.automated && typeof e.run !== 'function')
+          : d.blockedBy === 'modal' && gate.paneSide
+            ? q.entries.findIndex((e) => !e.automated && typeof e.run !== 'function' && e.submit === false)
+            : -1;
         if (ahead > 0) {
           const [first] = q.entries.splice(ahead, 1);
           q.entries.unshift(first);
@@ -7904,6 +7934,12 @@ function seedStateFile(name, rec) {
  */
 async function quitClaude(name, claude, rec = null) {
   const first = await capturePaneLines(name, { escapes: true });
+  // ⚠ A DIALOG ON SCREEN IS A CLAUDE THAT IS THERE, caret or not (2026-12-02):
+  // the side question's overlay (`/btw`) in the fullscreen TUI draws no caret
+  // at all, and read as "no composer" it got SIGTERM. Held, like submitExit.
+  if (first && typing.paneBlocks(typing.paneReadyForInput(first).why)) {
+    return { ok: false, held: 'dialog', reason: 'a dialog is on screen' };
+  }
   if (!first || !typing.composerDrawn(first)) {
     log(`restart: ${name}: no composer on screen; sending claude (pid ${claude.pid}) SIGTERM`);
     return signalClaude(claude);
@@ -8963,6 +8999,11 @@ async function captureScreen(name, {
   // for the list the apps get AND for the hash, so a question arriving or
   // leaving wakes the long poll even when the pane itself has not repainted.
   const questions = questionsFor(name, lines);
+  // A side question (`/btw`) open on the pane, read off this same capture: no
+  // read of its own, and nothing kept once a read shows it gone. Not folded into
+  // the hash: the overlay opening, growing or closing is a repaint.
+  const side = sideLib.sideQuestion(lines);
+  sideLib.forgetIfGone(sideDismissed, name, lines);
 
   return {
     width: Number(w), height,
@@ -8998,6 +9039,9 @@ async function captureScreen(name, {
         questions: questions.map(questionsLib.publicQuestion),
       };
     })(),
+    // ABSENT when no overlay is up, so a session with none serves exactly what
+    // it served before, and a client older than this never sees the key.
+    ...(side ? { side } : {}),
     // The moment-to-moment status ("Gallivanting… · 3m 15s") exists only here:
     // the transcript is silent until whole blocks complete, which left the
     // conversation looking dead right after a message was sent.
@@ -21002,6 +21046,59 @@ async function handleRequest(req, res) {
       const r = await queueSlashCommand(name, body.on ? '/fast on' : '/fast off', 'fast');
       if (r.reason) return sendJson(res, 409, { reason: r.reason, error: r.error });
       return sendJson(res, 202, { queued: true, delivered: r.delivered, blockedBy: r.blockedBy });
+    }
+
+    // --- closing a side question (`/btw`) from the Conversation tab
+    //
+    // Claude Code draws the answer in an overlay that only Esc closes, and Esc on
+    // a pane WITHOUT that overlay interrupts a running turn or empties a draft.
+    // So the Esc goes only after a read of the pane, taken right before the send,
+    // still shows the overlay the card was drawn from (`id`, from /screen's
+    // `side`): no overlay is 409 gone, another one 409 changed (with it), an Esc
+    // already sent to a pane that has not changed since 409 pending, a screen that
+    // changed as the key was due (the check in the tmux server) 409 moved — and
+    // no key in any of them. Under the same
+    // per-session lock as /answer, so two presses run one after the other and the
+    // second reads what the first left.
+    if ((m = p.match(/^\/v1\/sessions\/([A-Za-z0-9_][A-Za-z0-9_.-]{0,49})\/side\/dismiss$/)) && req.method === 'POST') {
+      const name = m[1];
+      if (!(await requireSession(res, name))) return;
+      const body = await readJsonBody(req);
+      if (typeof body.id !== 'string' || body.id === '' || body.id.length > 64) return sendErr(res, 400, 'id required');
+      return withAnswerLock(name, async () => {
+        // The pane's id is read in the SAME tmux call as its screen, and the Esc
+        // goes to that id, checked inside the tmux server (sideLib.guardedEscape):
+        // `=name:` resolved a second time could be another pane by then.
+        let pane = null;
+        const r = await sideLib.dismissSide({
+          capture: async () => {
+            const cap = await run('tmux', ['display-message', '-p', '-t', `=${name}:`, '#{pane_id}',
+              ';', 'capture-pane', '-p', '-e', '-t', `=${name}:`]);
+            if (cap.err) return null;
+            const rows = cap.stdout.replace(/\n$/, '').split('\n');
+            pane = rows.shift();
+            return /^%\d+$/.test(pane) ? rows : null;
+          },
+          escape: async (lines) => {
+            const argv = sideLib.guardedEscape(pane, lines);
+            if (!argv) return 'held';
+            const sent = await run('tmux', argv);
+            wakePane(name);
+            if (sent.err) return false;
+            if (sent.stdout.includes(sideLib.ESC_SENT)) return true;
+            return sent.stdout.includes(sideLib.ESC_SCROLLED) ? 'scrolled' : 'held';
+          },
+          sleep,
+          recent: {
+            get: () => sideDismissed.get(name) || null,
+            set: (v) => sideDismissed.set(name, v),
+            clear: () => sideDismissed.delete(name),
+          },
+        }, body.id, { settleMs: SIDE_SETTLE_MS });
+        if (r.unreadable) return paneReadFailed(res, name);
+        if (r.body.sent) log(`side: ${name}: dismissed ${body.id}${r.body.closed ? '' : ' (still drawn after the wait)'}`);
+        return sendJson(res, r.status, r.body);
+      });
     }
 
     // --- answering a question from a notification, without opening the app

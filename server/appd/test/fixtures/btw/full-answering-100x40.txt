@@ -1,0 +1,40 @@
+
+\x1b[38;5;174m ▐\x1b[48;5;16m▛███▛█\x1b[39m\x1b[49m   \x1b[1mClaude Code\x1b[0m \x1b[38;5;246mv2.1.322\x1b[39m
+\x1b[38;5;174m▝▜\x1b[48;5;16m█████\x1b[49m█▀\x1b[39m  \x1b[38;5;246mSonnet 5.5 · Claude Ultra\x1b[39m
+\x1b[38;5;174m ▝▝   ▝▝ \x1b[39m  \x1b[38;5;246m~/demo\x1b[39m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+\x1b[38;5;153m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\x1b[39m \x1b[38;5;220mYou've used 75% of your weekly limit · resets Dec 7, 12am (UTC)\x1b[38;5;153m ▔
+\x1b[39m
+    \x1b[1m\x1b[38;5;220m/btw \x1b[0m\x1b[38;5;246mwhat is two plus two? answer in one short sentence\x1b[39m
+
+      \x1b[38;5;220m✶\x1b[39m \x1b[38;5;220mAnswering…\x1b[39m
+
+    \x1b[38;5;246mEsc to close\x1b[39m

@@ -558,6 +558,44 @@ data class Screen(
     val questions: List<SessionQuestion> = emptyList(),
     /** Claude Code's own input queue, as on the session row ([Session.ccQueue]). */
     val ccQueue: CcQueue? = null,
+    /**
+     * A side question (`/btw`) open on the pane, read off the screen by appd:
+     * Claude Code keeps it in an overlay only, never in the transcript. Null when
+     * none is open, and from a daemon older than the field.
+     */
+    val side: SideQuestion? = null,
+)
+
+/**
+ * A side question open on a session's pane (appd's `side` on /screen), for the
+ * Conversation tab's card. [question] and [answer] are what the overlay shows;
+ * [cut] says the pane does not show all of it (the rest is on the Screen tab);
+ * [answering] says Claude Code is still writing the answer. [id] is what
+ * Dismiss sends back, so appd closes THIS overlay and no other.
+ */
+@Serializable
+data class SideQuestion(
+    val id: String = "",
+    val question: String = "",
+    val answer: String = "",
+    val answering: Boolean = false,
+    val cut: Boolean = false,
+)
+
+/**
+ * appd's answer to a Dismiss. [ok] with [closed] false means the Esc went and the
+ * pane still drew the overlay when appd stopped watching. Not ok, [reason] is
+ * `gone` (no overlay: nothing sent), `changed` (another one is up, in [side];
+ * nothing sent) or `pending` (an Esc already went to it; nothing sent).
+ */
+@Serializable
+data class SideDismiss(
+    val ok: Boolean = false,
+    val sent: Boolean = false,
+    val closed: Boolean = false,
+    val reason: String? = null,
+    val error: String? = null,
+    val side: SideQuestion? = null,
 )
 
 /**

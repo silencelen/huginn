@@ -1,0 +1,39 @@
+\x1b[38;5;174m▝▜\x1b[48;5;16m█████\x1b[49m█▀\x1b[39m  \x1b[38;5;246mSonnet\x1b[39m \x1b[38;5;246m5.5\x1b[39m \x1b[38;5;246m·\x1b[39m \x1b[38;5;246mClaude\x1b[39m \x1b[38;5;246mUltra\x1b[39m
+\x1b[38;5;174m ▝▝\x1b[39m   \x1b[38;5;174m▝▝\x1b[39m   \x1b[38;5;246m~/demo\x1b[39m
+
+
+\x1b[38;5;246m\x1b[48;5;237m❯ \x1b[38;5;231m/btw list the integers from 1 to 70, one per line, nothing else\x1b[39m
+
+\x1b[49m  \x1b[38;5;246m/btw give three tips for naming variables, as a markdown bullet list with one bold word each, the…
+\x1b[39m  \x1b[1m\x1b[38;5;220m/btw \x1b[0m\x1b[38;5;246mlist the integers from 1 to 70, one per line, nothing else\x1b[39m
+
+    1
+    2
+    3
+    4
+    5
+    6
+    7
+    8
+    9
+    10
+    11
+    12
+    13
+    14
+    15
+    16
+    17
+    18
+    19
+    20
+    21
+    22
+    23
+    24
+    25
+    26
+    27
+    28
+
+  \x1b[38;5;246m⇧←/→\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[38;5;246mbrowse\x1b[39m \x1b[38;5;246m·\x1b[39m \x1b[38;5;246mc\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[38;5;246mcopy\x1b[39m \x1b[38;5;246m·\x1b[39m \x1b[38;5;246mf\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[38;5;246mfork\x1b[39m \x1b[38;5;246m·\x1b[39m \x1b[38;5;246mx\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[38;5;246mclear\x1b[39m \x1b[38;5;246mhistory\x1b[39m \x1b[38;5;246m·\x1b[39m \x1b[38;5;246mEsc\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[38;5;246mclose\x1b[39m

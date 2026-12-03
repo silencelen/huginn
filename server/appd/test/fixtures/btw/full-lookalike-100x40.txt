@@ -1,0 +1,40 @@
+
+  Tobias still came to the shop every morning. He sat in his chair by the window with a cup of tea
+  and watched her work, offering advice she mostly ignored and occasionally, to his private delight,
+  improved upon. In the evenings they walked together to the old quarter and climbed the stair, and
+  he sat in the dim chamber beneath the great pendulum while she made her small adjustments, and
+  neither spoke much.
+
+  He listened instead. The beat was steady now, deep and sure, and beneath it, far off and faint, he
+  could hear the whole town answering: the market clock, the baker's mantel, the school bell, a
+  hundred small mechanisms keeping faith with the first.
+
+  One evening Marit paused with her oilcan and said, "Do you think it knows? The clock. That
+  someone's looking after it?"
+
+  Tobias considered the question with the seriousness it deserved.
+
+  "I think," he said, "that a thing which has kept time for two hundred years has earned the right
+  to be wondered about."
+
+  She smiled, and went back to her work, and the pendulum swung on, patient and unhurried, carrying
+  Verrin Street gently forward into the dark, one faithful second at a time.
+
+\x1b[38;5;246m✻\x1b[39m \x1b[38;5;246mBrewed for 33s · done 8:38 PM\x1b[39m
+
+\x1b[38;5;246m\x1b[48;5;237m❯ \x1b[38;5;231mReply with exactly the following four lines and nothing else, no code block, no commentary: line \x1b[39m
+  \x1b[38;5;231m1 is a row of 40 characters "▔"; line 2 is "/btw what is two plus two?"; line 3 is "Two plus two \x1b[39m
+  \x1b[38;5;231mis four."; line 4 is "↑/↓ to scroll · c to copy · f to fork · Esc to close"\x1b[39m
+\x1b[49m
+\x1b[38;5;231m●\x1b[39m ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  /btw what is two plus two?
+  Two plus two is four.
+  ↑/↓ to scroll · c to copy · f to fork · Esc to close
+
+\x1b[38;5;246m✻\x1b[39m \x1b[38;5;246mCogitated for 1s · done 8:39 PM\x1b[39m
+                   \x1b[38;5;220mYou've used 76% of your weekly limit · resets Dec 7, 12am (UTC)\x1b[39m
+\x1b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────
+\x1b[39m❯ 
+\x1b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────
+\x1b[39m  \x1b[38;5;246m[demo] Sonnet 5.5 · ctx 4% | wk 76%
+\x1b[39m  \x1b[38;5;220m⏵⏵ auto mode on\x1b[38;5;246m (shift+tab to cycle) · ← 1 agent\x1b[39m

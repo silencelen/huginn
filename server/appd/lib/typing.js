@@ -11,6 +11,7 @@
 
 const { randomBytes } = require('node:crypto');
 const { stripAnsi, detectPrompt, detectTrustDialog, detectUnnumberedSelector } = require('./pane');
+const { overlayUp: sideOverlayUp } = require('./sidequestion');
 
 /**
  * The `/keys` text cap, raised from 8,000 to match the chat body cap.
@@ -585,6 +586,15 @@ function dialogWhy(arr, plain, last) {
   // — the Screen tab's typing included — waited until enough output scrolled
   // the history out of the lookback, which after a short reply is never. Net 1
   // (the structural detector) and the trust check still read the whole pane.
+  //
+  // ⚠ BUT FIRST CLAUDE CODE'S SIDE-QUESTION OVERLAY (`/btw`, 2026-12-02). It
+  // holds the keyboard with no composer at all — c copies, f FORKS the
+  // conversation, x clears its history, Esc closes it — and it read as 'busy',
+  // which holds nothing: a message from the Conversation tab was pasted and
+  // Entered into it, lost, and its letters acted on the overlay. Read by its
+  // frame (lib/sidequestion overlayUp), and before the box rule, because the
+  // inline TUI leaves the typed `❯ /btw …` above it, and that echo is no box.
+  if (sideOverlayUp(plain)) return 'modal';
   const box = composerBox(plain, last);
   const regionFrom = box && box.bottom >= 0 ? box.bottom + 1 : Math.max(0, last - DIALOG_LOOKBACK);
   const region = plain.slice(regionFrom, last + 1);
@@ -956,6 +966,9 @@ function composerText(lines, { dropGhost = false } = {}) {
   let last = -1;
   for (let i = plain.length - 1; i >= 0; i--) { if (plain[i].trim()) { last = i; break; } }
   if (last < 0) return null;
+  // The side question's overlay replaces the composer: the inline TUI's echo of
+  // the typed `❯ /btw …` above it is history, not somebody's draft (dialogWhy).
+  if (sideOverlayUp(plain)) return null;
   const from = Math.max(0, last - DIALOG_LOOKBACK);
   const box = composerBox(plain, last);
   let caret = box ? box.caret : -1;
