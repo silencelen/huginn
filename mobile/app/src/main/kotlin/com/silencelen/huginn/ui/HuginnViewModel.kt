@@ -386,6 +386,10 @@ internal class AgentStream {
     var historyStart: Long? = null
         private set
 
+    /** The tail merge dropped the oldest rows: the walk back is over (a page would sit above a hole). */
+    var trimmed: Boolean = false
+        private set
+
     /** Why the strip is disabled, or null when it is not. */
     var note: String? = null
         private set
@@ -410,6 +414,7 @@ internal class AgentStream {
         selected = next
         offset = null
         historyStart = null
+        trimmed = false
         page = null
         // The note belonged to the stream being left. A failure reading one agent
         // says nothing about the next — unless the whole ROUTE is missing, which
@@ -423,13 +428,16 @@ internal class AgentStream {
         if (isTranscriptRestart(page, fresh)) {
             offset = null
             historyStart = null
+            trimmed = false
         } else {
             offset = fresh.nextOffset
             // The first page defines where history begins; later tail reads are
             // BELOW it and must not move the handle.
             if (historyStart == null) historyStart = fresh.windowStart
         }
-        page = mergeTranscriptPage(page, fresh)
+        val merged = mergeTranscriptTail(page, fresh)
+        if (merged.droppedEarlier > 0) trimmed = true
+        page = merged.page
         note = null
     }
 
@@ -4459,6 +4467,12 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
 
     fun historyRevealed(r: Reveal) = sessionLoads.revealed(r)
 
+    /** The bottom of a detached window: a page below on its way, or the quiet retry row after one failed. */
+    val historyLater: StateFlow<EarlierLoad> = sessionLoads.laterLoad
+
+    /** Reads the page after the newest one on screen, for a window that no longer reaches the tail. */
+    fun loadLaterTranscript(name: String, retry: Boolean = false) = sessionLoads.loadLater(name, retry)
+
     /** Where the session's window stops once it no longer reaches the live tail (D3b); null while it does. */
     val historyDetachedAt: StateFlow<Long?> = sessionLoads.detachedAt
 
@@ -4602,7 +4616,9 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
      */
     private val agentEarlier = EarlierPager(
         scope = viewModelScope,
-        start = { stream.historyStart ?: stream.page?.windowStart },
+        // Stops at MAX_AGENT_PAGED_EVENTS and after a trim (AgentHistory): the agent's
+        // tail merge still trims at the ceiling, and scrolling up must never reach it.
+        start = { AgentHistory.start(stream.page, stream.historyStart, stream.trimmed) },
         read = { until ->
             client.agentTranscript(
                 currentSession ?: error("no session open"),

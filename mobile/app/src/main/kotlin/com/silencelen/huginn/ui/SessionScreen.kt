@@ -1,6 +1,7 @@
 package com.silencelen.huginn.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -128,6 +129,8 @@ fun SessionScreen(
     onJumpTo: (Long) -> Unit = {},
     onReading: (Boolean) -> Unit = {},
     onBackToLatest: () -> Unit = {},
+    historyLater: EarlierLoad = EarlierLoad.IDLE,
+    onLoadLater: (retry: Boolean) -> Unit = {},
     working: Boolean,
     attachments: List<AttachChipItem> = emptyList(),
     onAttach: (List<android.net.Uri>) -> Unit = {},
@@ -373,6 +376,8 @@ fun SessionScreen(
                     onJumpTo = onJumpTo,
                     onReading = onReading,
                     onBackToLatest = onBackToLatest,
+                    historyLater = historyLater,
+                    onLoadLater = onLoadLater,
                 attachments = attachments,
                 onAttach = onAttach,
                 onAttachFile = onAttachFile,
@@ -491,6 +496,8 @@ private fun SessionConversation(
     onJumpTo: (Long) -> Unit = {},
     onReading: (Boolean) -> Unit = {},
     onBackToLatest: () -> Unit = {},
+    historyLater: EarlierLoad = EarlierLoad.IDLE,
+    onLoadLater: (retry: Boolean) -> Unit = {},
     attachments: List<AttachChipItem> = emptyList(),
     onAttach: (List<android.net.Uri>) -> Unit = {},
     onAttachFile: (List<android.net.Uri>) -> Unit = {},
@@ -556,6 +563,7 @@ private fun SessionConversation(
     // after a failure — the one item above the rows.
     val stripHasEarlier = if (onAgent) (shown?.windowStart ?: 0L) > 0L else hasEarlier
     val stripLoad = if (onAgent) agentHistoryLoad else historyLoad
+    val laterLoad = if (onAgent) EarlierLoad.IDLE else historyLater
     val onLoadOlder = if (onAgent) onLoadEarlierAgent else onLoadEarlier
     val headerItems = earlierLead(stripLoad)
     val followKey = if (onAgent) "$name/$selectedStream" else name
@@ -579,9 +587,12 @@ private fun SessionConversation(
         // it would land wherever the byte counts happened to line up.
         key = followKey,
         scrolls = followScrolls,
-        // The window's start moves only when an earlier page lands above the
-        // reader: that growth is history, not news (Follow.arrived, bug 6).
+        // The window's start moving BACK is an earlier page landing above the
+        // reader: that growth is history, not news (Follow.arrived, bug 6). Moving
+        // forward it is the followed tail trimming its oldest rows: news
+        // (Follow.prepended). A page landing below a detached window moves its end.
         prepends = shown?.windowStart,
+        appends = if (onAgent) null else historyDetachedAt,
     )
     EarlierHistory(
         listState = listState,
@@ -595,6 +606,10 @@ private fun SessionConversation(
         reveal = if (onAgent) null else historyReveal,
         onRevealed = onHistoryRevealed,
         scrolls = followScrolls,
+        // Below a detached window the next newer page loads as the reader nears its bottom.
+        hasLater = !onAgent && historyDetachedAt != null,
+        later = laterLoad,
+        onLoadLater = { onLoadLater(false) },
     )
     // While the reader is not following the tail, the rows they read are never
     // trimmed under them (D3b, HistoryWindow); an agent's stream is another window.
@@ -774,6 +789,7 @@ private fun SessionConversation(
                         TranscriptRowItem(rows[i], onCopy)
                     }
                 }
+                if (!onAgent) laterRetryRow(laterLoad) { onLoadLater(true) }
                 if (!onAgent) item(key = "queued-notes") { QueuedEditNotes(queuedMessages, onCopy) }
               }
                 }
@@ -784,6 +800,7 @@ private fun SessionConversation(
               // Follow.kt): "Back to bottom" while scrolled up, "New messages"
               // once something landed below. Same scrollToNewest as the latch.
               EarlierLoadingLine(stripLoad)
+              LaterLoadingLine(laterLoad)
               // Detached (a ruler jump far back, or history read past the window's
               // ceiling), the pill reads "Jump to latest" and the tail is read afresh
               // before the same landing as the latch.
@@ -809,6 +826,9 @@ private fun SessionConversation(
                     listState = listState,
                     touch = true,
                     onJump = { onJumpTo(it.at) },
+                    // The strip sits in Android's right-edge back gesture: a drag along
+                    // it is the ruler's, not a Back (API 29+; nothing below that).
+                    modifier = Modifier.systemGestureExclusion(),
                 )
             }
             }

@@ -54,6 +54,8 @@ const TYPE_USER = Buffer.from('"type":"user"');
 const TYPE_TEXT = Buffer.from('"type":"text"');
 const MESSAGE_KEY = Buffer.from('"message":');
 const USER_ARRAY = Buffer.from('{"role":"user","content":[');
+/** How a tool_result block opens, in either key order Claude Code has written. */
+const TOOL_RESULT_LEADS = [Buffer.from('{"tool_use_id":'), Buffer.from('{"type":"tool_result"')];
 
 const cache = new Map();
 
@@ -64,8 +66,11 @@ function startsWith(buf, a, b, lit) {
 /**
  * Whether the record in buf[a, b) can draw a bubble of the person's, from its
  * bytes. Only `queue-operation` and `user` records ever do. A `user` record whose
- * content is an array with no text block anywhere in the record is a tool's
- * answer: the reader takes a bubble's text from the array's text blocks only.
+ * content array LEADS with a tool_result block is a tool's answer, passed
+ * unparsed even when that answer is itself text blocks (Claude Code writes a
+ * tool's answer as a record of its own, never beside the person's words); one
+ * whose array has no text block anywhere in the record draws nothing either: the
+ * reader takes a bubble's text from the array's text blocks only.
  */
 function candidate(buf, a, b) {
   if (startsWith(buf, a, b, TYPE_FIRST)) {
@@ -77,8 +82,11 @@ function candidate(buf, a, b) {
   const m = line.indexOf(MESSAGE_KEY);
   const s = m + MESSAGE_KEY.length;
   if (m !== -1 && s + USER_ARRAY.length <= line.length
-    && line.compare(USER_ARRAY, 0, USER_ARRAY.length, s, s + USER_ARRAY.length) === 0
-    && line.indexOf(TYPE_TEXT) === -1) return false;
+    && line.compare(USER_ARRAY, 0, USER_ARRAY.length, s, s + USER_ARRAY.length) === 0) {
+    const first = s + USER_ARRAY.length;
+    if (TOOL_RESULT_LEADS.some((lead) => startsWith(line, first, line.length, lead))) return false;
+    if (line.indexOf(TYPE_TEXT) === -1) return false;
+  }
   return true;
 }
 

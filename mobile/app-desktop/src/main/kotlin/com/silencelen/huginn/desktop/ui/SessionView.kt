@@ -163,9 +163,12 @@ import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import com.silencelen.huginn.ui.EarlierHistory
+import com.silencelen.huginn.ui.EarlierLoad
 import com.silencelen.huginn.ui.EarlierLoadingLine
 import com.silencelen.huginn.ui.earlierLead
 import com.silencelen.huginn.ui.earlierRetryRow
+import com.silencelen.huginn.ui.laterRetryRow
+import com.silencelen.huginn.ui.LaterLoadingLine
 import com.silencelen.huginn.ui.ModelLabels
 import com.silencelen.huginn.ui.BackToBottomPill
 import com.silencelen.huginn.ui.onScrollInput
@@ -1129,6 +1132,9 @@ private fun ConversationTab(
     val historyReveal by controller.historyReveal.collectAsState()
     val personIndex by controller.personIndex.collectAsState()
     val detachedAt by controller.historyDetachedAt.collectAsState()
+    val mainLater by controller.historyLater.collectAsState()
+    // Below a detached window the next newer page loads as the reader nears its bottom.
+    val later = if (onAgent) EarlierLoad.IDLE else mainLater
     val hasEarlier = if (onAgent) (current.windowStart > 0L) else mainHasEarlier
     val earlierLoad = if (onAgent) agentLoad else mainLoad
     // The one item above the rows: the quiet retry row, only after a failure.
@@ -1147,12 +1153,14 @@ private fun ConversationTab(
     // The scrollbar's thumb moves the list without the list seeing an event, so
     // the latch is handed its drags too (shared with PaneScrollbar below).
     val thumb = remember(followKey) { MutableInteractionSource() }
-    // `prepends` is the window's start, which moves only when an earlier page
-    // lands above the reader — a growth that comes with it is history, not news
-    // (Follow.arrived, bug 6).
+    // `prepends` is the window's start: a move BACK is an earlier page landing above
+    // the reader, history and not news (Follow.arrived, bug 6); a move forward is the
+    // followed tail trimming its oldest rows, which is news (Follow.prepended).
+    // `appends` is a detached window's end: a page landing below is not news either.
     val follow = FollowNewest(
         listState, itemCount, revision, key = followKey, scrolls = scrolls, scrollbar = thumb,
         prepends = current.windowStart,
+        appends = if (onAgent) null else detachedAt,
     )
     // Earlier history loads BY ITSELF as the reader nears the top, keeping their
     // place (`:ui` EarlierHistory); a row the ruler asks for is scrolled to.
@@ -1168,6 +1176,9 @@ private fun ConversationTab(
         reveal = if (onAgent) null else historyReveal,
         onRevealed = controller::historyRevealed,
         scrolls = scrolls,
+        hasLater = !onAgent && detachedAt != null,
+        later = later,
+        onLoadLater = { controller.loadLater() },
     )
     // While the reader is not following the tail, the rows they read are never
     // trimmed under them (D3b, HistoryWindow); an agent's stream is another window.
@@ -1228,6 +1239,7 @@ private fun ConversationTab(
                         items(count = rows.size, key = { keys[it] }) { i ->
                             TranscriptColumn { TranscriptRowItem(rows[i], onCopy) }
                         }
+                        if (!onAgent) laterRetryRow(later) { controller.loadLater(retry = true) }
                         if (!onAgent) item("queued-notes") { TranscriptColumn { QueuedEditNotes(queuedMessages, onCopy) } }
                     }
                   }
@@ -1239,6 +1251,7 @@ private fun ConversationTab(
             // the follower is told when the thumb moves it (`thumb`).
             PaneScrollbar(listState, thumb)
             EarlierLoadingLine(earlierLoad)
+            LaterLoadingLine(later)
             // Scrolling back to read something older must not look like the app has
             // stopped following: without this the reader cannot tell "nothing new"
             // from "not following". Floating over the list rather than a row under

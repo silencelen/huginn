@@ -56,6 +56,10 @@ class PhoneFollowTest {
     fun `the session screen tells the latch about earlier pages`() {
         val src = screen("SessionScreen.kt")
         assertTrue("SessionScreen does not pass the window start as `prepends`", "prepends = shown?.windowStart" in src)
+        assertTrue("SessionScreen does not pass the detached window's end as `appends`", "appends = if (onAgent) null else historyDetachedAt" in src)
+        // The ruler's strip sits in Android's right-edge back gesture: it is excluded (D3 fix).
+        assertTrue("the ruler's strip is not excluded from the back gesture", "modifier = Modifier.systemGestureExclusion()" in src)
+        assertTrue("SessionScreen does not load the pages below a detached window", "laterRetryRow(laterLoad)" in src && "hasLater = !onAgent && historyDetachedAt != null" in src)
     }
 
     @Test

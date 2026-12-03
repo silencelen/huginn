@@ -174,7 +174,8 @@ class HistoryWindowTest {
         assertFalse(HistoryWindow.isFar(w, f.byte(19_500)), "a page or two back is walked")
         assertTrue(HistoryWindow.isFar(w, f.byte(5005)))
         assertEquals(f.byte(5010), HistoryWindow.farEnd(index, f.byte(5005)))
-        assertNull(HistoryWindow.farEnd(index, f.byte(19_990)), "the newest message has nothing after it to end on")
+        assertEquals(index.size, HistoryWindow.farEnd(index, f.byte(19_990)), "the newest message's window ends where the index does")
+        assertNull(HistoryWindow.farEnd(null, f.byte(5005)), "no index, no window")
         assertFalse(HistoryWindow.isFar(TranscriptWindow(), 0L))
     }
 

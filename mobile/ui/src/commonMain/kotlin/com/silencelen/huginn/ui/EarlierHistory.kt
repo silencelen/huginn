@@ -17,6 +17,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -47,7 +50,13 @@ import kotlinx.coroutines.withTimeoutOrNull
  *     there is put back where it was.
  *  3. A ROW ASKED FOR ([reveal], from [EarlierPager.loadUntil]): once its page
  *     has landed, scrolled to (it counts as the reader taking the list, through
- *     [scrolls], so following the tail does not pull them back down).
+ *     [scrolls], so following the tail does not pull them back down). While the
+ *     scroll runs nothing loads by itself (the scroll passes near an edge, and a
+ *     page landing mid-scroll renumbered the rows under its target), and each step
+ *     aims at the row by its first event, found again before every step.
+ *  4. THE NEXT PAGE BELOW, for a window that does not reach the tail ([hasLater]):
+ *     the same rules at the bottom ([onLoadLater]); the list keeps the rows on
+ *     screen by their keys, and [FollowNewest]'s `appends` keeps it from scrolling.
  *
  * The loading line is [EarlierLoadingLine], laid OVER the list and never a row
  * of it, so the anchor is always a real row; the retry row is [earlierRetryRow].
@@ -68,6 +77,9 @@ fun EarlierHistory(
     reveal: Reveal? = null,
     onRevealed: (Reveal) -> Unit = {},
     scrolls: MutableState<Int>? = null,
+    hasLater: Boolean = false,
+    later: EarlierLoad = EarlierLoad.IDLE,
+    onLoadLater: () -> Unit = {},
 ) {
     val rowsNow by rememberUpdatedState(rows)
     val leadNow by rememberUpdatedState(lead)
@@ -75,7 +87,11 @@ fun EarlierHistory(
     val canLoad by rememberUpdatedState(hasEarlier && load == EarlierLoad.IDLE)
     val loadState by rememberUpdatedState(load)
     val loadNow by rememberUpdatedState(onLoad)
-    val revealing by rememberUpdatedState(reveal != null)
+    // True from a reveal's start until its scroll is done: no automatic page then.
+    var revealing by remember(key) { mutableStateOf(false) }
+    val canLater by rememberUpdatedState(hasLater && later == EarlierLoad.IDLE)
+    val laterState by rememberUpdatedState(later)
+    val laterNow by rememberUpdatedState(onLoadLater)
 
     LaunchedEffect(key, listState) {
         // Not before the open has put the list at its newest: for a frame it sits
@@ -86,12 +102,27 @@ fun EarlierHistory(
         withFrameNanos { }
         withFrameNanos { }
         snapshotFlow {
-            val near = canLoad &&
+            val near = canLoad && !revealing &&
                 EarlierRows.nearTop(listState.firstVisibleItemIndex - leadNow, listState.layoutInfo.visibleItemsInfo.size)
             // The start rides along so every landed page is a new value, and a
             // reader still near the top asks for the next one.
             Triple(near, startNow, loadState)
         }.collect { (near) -> if (near) loadNow() }
+    }
+
+    LaunchedEffect(key, listState) {
+        snapshotFlow { listState.layoutInfo.totalItemsCount > 0 }.first { it }
+        withFrameNanos { }
+        withFrameNanos { }
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val near = canLater && !revealing &&
+                EarlierRows.nearBottom(last - leadNow, rowsNow.size, info.visibleItemsInfo.size)
+            // The rows ride along so every landed page is a new value, and a reader
+            // still near the bottom asks for the next one.
+            Triple(near, rowsNow.size, laterState)
+        }.collect { (near) -> if (near) laterNow() }
     }
 
     LaunchedEffect(key, listState) {
@@ -138,24 +169,44 @@ fun EarlierHistory(
 
     LaunchedEffect(key, reveal) {
         val r = reveal ?: return@LaunchedEffect
-        val row = withTimeoutOrNull(REVEAL_WAIT_MS) {
-            snapshotFlow { EarlierRows.rowFor(rowsNow, r.at, r.preview) }.first { it != null }
-        }
-        if (row != null) {
-            withFrameNanos { }
-            scrolls?.let { it.value++ }
-            try {
-                listState.animateScrollToItem(leadNow + row)
-            } catch (e: CancellationException) {
-                currentCoroutineContext().ensureActive()
+        revealing = true
+        try {
+            val row = withTimeoutOrNull(REVEAL_WAIT_MS) {
+                snapshotFlow { EarlierRows.rowFor(rowsNow, r.at, r.preview) }.first { it != null }
             }
+            val seq = row?.let { EarlierRows.seqOfRow(rowsNow[it]) }
+            if (seq != null) {
+                withFrameNanos { }
+                scrolls?.let { it.value++ }
+                try {
+                    // By the row's first event, found again before each step: an index
+                    // taken once names another row after anything lands above it.
+                    for (step in 0 until REVEAL_STEPS) {
+                        val i = EarlierRows.rowOfSeq(rowsNow, seq) ?: break
+                        if (listState.firstVisibleItemIndex == leadNow + i && step > 0) break
+                        listState.animateScrollToItem(leadNow + i)
+                        withFrameNanos { }
+                        val now = EarlierRows.rowOfSeq(rowsNow, seq) ?: break
+                        if (listState.firstVisibleItemIndex == leadNow + now || !listState.canScrollForward) break
+                    }
+                } catch (e: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                }
+            }
+        } finally {
+            revealing = false
         }
+        // A frame for the automatic loads held meanwhile to ask, before the reveal is handed back.
+        withFrameNanos { }
         onRevealed(r)
     }
 }
 
 /** How long a row asked for is waited for after its page landed. */
 private const val REVEAL_WAIT_MS: Long = 3_000
+
+/** Scrolls a reveal takes at most to land on its row while rows move under it. */
+private const val REVEAL_STEPS: Int = 4
 
 private fun LazyListLayoutInfo.seen(): List<EarlierRows.Seen> =
     visibleItemsInfo.mapNotNull { item -> EarlierRows.seqOfKey(item.key)?.let { EarlierRows.Seen(it, item.offset) } }
@@ -193,7 +244,36 @@ fun LazyListScope.earlierRetryRow(load: EarlierLoad, onRetry: () -> Unit) {
 /** How many items [earlierRetryRow] puts above the rows. */
 fun earlierLead(load: EarlierLoad): Int = if (load == EarlierLoad.FAILED) 1 else 0
 
+/** The slim line over the bottom of the list while a page below is on its way. */
+@Composable
+fun BoxScope.LaterLoadingLine(load: EarlierLoad) {
+    if (load != EarlierLoad.LOADING) return
+    LinearProgressIndicator(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp).testTag(LATER_LOADING_TAG))
+}
+
+/** The quiet line at the bottom of a detached window after a page below failed; nothing otherwise. */
+fun LazyListScope.laterRetryRow(load: EarlierLoad, onRetry: () -> Unit) {
+    if (load != EarlierLoad.FAILED) return
+    item(key = EarlierRows.LATER_RETRY_KEY) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                LATER_FAILED,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = onRetry, modifier = Modifier.testTag(LATER_RETRY_TAG)) { Text(EARLIER_RETRY) }
+        }
+    }
+}
+
 const val EARLIER_FAILED: String = "Earlier messages did not load."
 const val EARLIER_RETRY: String = "Retry"
 const val EARLIER_RETRY_TAG: String = "earlierRetry"
 const val EARLIER_LOADING_TAG: String = "earlierLoading"
+const val LATER_FAILED: String = "Later messages did not load."
+const val LATER_RETRY_TAG: String = "laterRetry"
+const val LATER_LOADING_TAG: String = "laterLoading"

@@ -163,6 +163,21 @@ test('H3: cheap — tool results are never parsed, growth reads only the new byt
   assert.deepStrictEqual((await personIndex(f)).messages.map((m) => m.text).slice(-1), ['third, being written']);
 });
 
+test('H3: cheap — a tool result whose answer is text blocks is not parsed either, and the index still matches the reader', async () => {
+  let s = '';
+  for (let i = 0; i < 200; i++) {
+    s += toolUse(`d${i}`);
+    s += toolResult(`d${i}`, [{ type: 'text', text: 'w'.repeat(20000) }, { type: 'text', text: 'more' }]);
+  }
+  s += human('the one message');
+  s += rec({ type: 'user', timestamp: ts(), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', content: [{ type: 'text', text: 'other key order' }] }] } });
+  const f = write(s);
+  const got = await personIndex(f);
+  assert.deepStrictEqual(got.messages.map((m) => m.text), ['the one message']);
+  assert.ok(personIndexStats(f).parsed <= 2, `tool results with text blocks skipped unparsed (parsed ${personIndexStats(f).parsed})`);
+  assert.deepStrictEqual(got.messages.map((m) => m.at), readerPeople(f).map((w) => w.at), 'same positions as the reader');
+});
+
 test('H3: a replaced or shortened transcript is read again from the start', async () => {
   const f = write(human('one') + human('two'));
   assert.strictEqual((await personIndex(f)).messages.length, 2);

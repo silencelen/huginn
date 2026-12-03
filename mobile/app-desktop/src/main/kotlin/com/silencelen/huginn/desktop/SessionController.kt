@@ -38,6 +38,8 @@ import com.silencelen.huginn.ui.PersonIndexFeed
 import com.silencelen.huginn.ui.Reveal
 import com.silencelen.huginn.data.PersonIndex
 import com.silencelen.huginn.ui.mergeTranscriptPage
+import com.silencelen.huginn.ui.mergeTranscriptTail
+import com.silencelen.huginn.ui.AgentHistory
 import com.silencelen.huginn.ui.prependTranscriptPage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -358,6 +360,9 @@ class SessionController(
     private var agentOffset: Long? = null
     private var agentHistoryStart: Long? = null
 
+    /** The agent's tail merge dropped its oldest rows: the walk back is over (a page would sit above a hole). */
+    @Volatile private var agentTrimmed = false
+
     /**
      * The loaded part of the conversation and its edges (D3b, [HistoryWindow]):
      * its start is the handle for reading further back, null until a page has
@@ -428,8 +433,28 @@ class SessionController(
             synchronized(windowLock) { if (HistoryWindow.isFar(window, at)) HistoryWindow.farEnd(indexFeed.index.value, at) else null }
         },
         around = { pages, end -> publish { HistoryWindow.around(it, pages, end) } },
+        // The page lands under the window's lock, with the generation checked there:
+        // a restart on the poll's thread between the check and the put would weld
+        // the old transcript's page onto the new session.
+        guard = { block -> synchronized(windowLock) { block() } },
+        // Below a window that no longer reaches the tail: the next newer page as the
+        // reader nears its bottom, and the tail again once it gets there.
+        below = EarlierPager.Below(
+            end = { window.end },
+            until = { synchronized(windowLock) { HistoryWindow.nextBelow(window, indexFeed.index.value, transcriptOffset) } },
+            read = { from, until -> client.sessionTranscript(name, offset = from, until = until) },
+            put = { pages, end -> publish { HistoryWindow.append(it, pages, end, transcriptOffset) } },
+        ),
     )
     val historyLoad: StateFlow<EarlierLoad> = earlier.load
+
+    /** The bottom of a detached window: a page below on its way, or the quiet retry row after one failed. */
+    val historyLater: StateFlow<EarlierLoad> = earlier.later
+
+    /** Reads the page after the newest one on screen, for a window that no longer reaches the tail. */
+    fun loadLater(retry: Boolean = false) {
+        earlier.loadLater(retry)
+    }
 
     /** The row [loadUntil] asks the transcript list to show; handed back by [historyRevealed]. */
     val historyReveal: StateFlow<Reveal?> = earlier.reveal
@@ -437,7 +462,9 @@ class SessionController(
     /** The picked agent's own walk, the same rules; every stream switch resets it. */
     private val agentEarlier = EarlierPager(
         scope = scope,
-        start = { agentHistoryStart ?: _agentPage.value?.windowStart },
+        // Stops at MAX_AGENT_PAGED_EVENTS and after a trim (AgentHistory): the agent's
+        // tail merge still trims at the ceiling, and scrolling up must never reach it.
+        start = { AgentHistory.start(_agentPage.value, agentHistoryStart, agentTrimmed) },
         read = { until -> client.agentTranscript(name, _selectedStream.value ?: error("no agent picked"), until = until) },
         put = { older ->
             agentHistoryStart = older.windowStart
@@ -501,6 +528,7 @@ class SessionController(
         _selectedStream.value = next
         agentOffset = null
         agentHistoryStart = null
+        agentTrimmed = false
         _agentPage.value = null
         agentEarlier.reset()
         // The note belonged to the stream that is being left. A 404 for one agent
@@ -831,12 +859,15 @@ class SessionController(
                 if (isTranscriptRestart(_agentPage.value, page)) {
                     agentOffset = null
                     agentHistoryStart = null
+                    agentTrimmed = false
                     agentEarlier.reset()
                 } else {
                     agentOffset = page.nextOffset
                     if (agentHistoryStart == null) agentHistoryStart = page.windowStart
                 }
-                _agentPage.value = mergeTranscriptPage(_agentPage.value, page)
+                val merged = mergeTranscriptTail(_agentPage.value, page)
+                if (merged.droppedEarlier > 0) agentTrimmed = true
+                _agentPage.value = merged.page
                 _streamNote.value = null
             }
             .onFailure { e ->

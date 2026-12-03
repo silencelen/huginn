@@ -15,6 +15,28 @@ import com.silencelen.huginn.data.TranscriptPage
 const val MAX_WINDOW_EVENTS: Int = MAX_TRANSCRIPT_EVENTS * MAX_EXTENDED_FACTOR
 
 /**
+ * An agent's stream keeps the tail merge's trim at [MAX_WINDOW_EVENTS] (D3 fix):
+ * its walk back stops once it holds this many events, so scrolling up alone never
+ * reaches the trim, and a tail that trims anyway (a live agent past the ceiling)
+ * ends the walk rather than leave a gap ([AgentHistory]).
+ */
+const val MAX_AGENT_PAGED_EVENTS: Int = MAX_WINDOW_EVENTS - MAX_TRANSCRIPT_EVENTS
+
+/** The walk back through a picked agent's stream, for both clients. */
+object AgentHistory {
+    /**
+     * Where the next earlier page of an agent's stream ends, or null when none is
+     * read: before the first page, at [MAX_AGENT_PAGED_EVENTS], or once the tail
+     * merge has [trimmed] the oldest rows (the handle then points above a hole).
+     */
+    fun start(page: TranscriptPage?, historyStart: Long?, trimmed: Boolean): Long? = when {
+        page == null || trimmed -> null
+        page.events.size >= MAX_AGENT_PAGED_EVENTS -> null
+        else -> historyStart ?: page.windowStart
+    }
+}
+
+/**
  * Where one page of a window begins: the seq its first event has in the window,
  * and the byte its first record starts at. Pages abut, so a window cut at a seam
  * is exactly the window that page started, and reading `until` [at] refills
@@ -32,12 +54,15 @@ data class Seam(val seq: Int, val at: Long)
  *   its newest part, the byte it stops at. The tail then only keeps the header
  *   current, and "Jump to latest" reads the tail afresh ([HistoryWindow.reattach]).
  * @param seams one per page the window holds, oldest first.
+ * @param below where the pages the window gave up below its end began, oldest
+ *   first: the exact ends of the next newer pages read back in below it.
  */
 data class TranscriptWindow(
     val page: TranscriptPage? = null,
     val start: Long? = null,
     val end: Long? = null,
     val seams: List<Seam> = emptyList(),
+    val below: List<Long> = emptyList(),
 ) {
     /** The window no longer reaches the live tail. */
     val detached: Boolean get() = end != null
@@ -59,6 +84,9 @@ data class TranscriptWindow(
  *  * PAGING BACK past the ceiling drops the newest part at a seam (detached).
  *  * A JUMP far back loads a window around the entry ([around]) instead of
  *    every page between, and [reattach] brings the reader back to the tail.
+ *  * BELOW A DETACHED WINDOW the next newer page loads as the reader nears its
+ *    bottom ([append], ending at [nextBelow]): the oldest part goes at a seam,
+ *    and a window whose end reaches the tail's offset follows the tail again.
  */
 object HistoryWindow {
 
@@ -124,6 +152,67 @@ object HistoryWindow {
         return dropNewest(TranscriptWindow(page, start, end, seams), ceiling)
     }
 
+    /**
+     * Pages read below a detached window's end ([EarlierPager.loadLater]): [pages],
+     * oldest first, the first starting at the window's end, together ending at
+     * [end]. Past the ceiling the oldest part goes at a seam (the start moves with
+     * it, so scrolling up refills exactly), never the rows just above the new ones;
+     * a window that now ends at the tail's offset [tail] follows the tail again.
+     * Anything that does not start at the window's end is not put.
+     */
+    fun append(
+        w: TranscriptWindow,
+        pages: List<TranscriptPage>,
+        end: Long,
+        tail: Long?,
+        ceiling: Int = MAX_WINDOW_EVENTS,
+    ): TranscriptWindow {
+        val current = w.page ?: return w
+        val from = w.end ?: return w
+        if (end < from || (pages.isNotEmpty() && pages.first().windowStart != from)) return w
+        var events = current.events
+        val seams = ArrayList(w.seams)
+        for (p in pages) {
+            val kept = clearDelivered(events, p.deliveredQueued)
+            events = mergeTranscript(kept, p.events, Int.MAX_VALUE)
+            seams += seamOf(events, kept.size, p.windowStart)
+        }
+        val grown = w.copy(
+            page = current.copy(events = events),
+            end = if (tail != null && end == tail) null else end,
+            seams = seams,
+            below = w.below.filter { it > end },
+        )
+        return dropOldest(grown, keep = ceiling, strict = true)
+    }
+
+    /**
+     * Where the next page below a detached window ends: the start of the next page
+     * the window gave up when it can (an exact page), else the person's message
+     * about a page's worth of bytes on (by the window's own density), else the
+     * next one, else the tail's offset. Never past [tail]; null while attached.
+     */
+    fun nextBelow(w: TranscriptWindow, index: PersonIndex?, tail: Long?): Long? {
+        val end = w.end ?: return null
+        val cap = tail ?: Long.MAX_VALUE
+        w.below.firstOrNull { it > end }?.let { return minOf(it, cap) }
+        val page = w.page
+        val start = w.start
+        val reach = if (page != null && start != null && page.events.isNotEmpty() && end > start) {
+            end + ((end - start).toDouble() / page.events.size * BELOW_PAGE_EVENTS).toLong()
+        } else {
+            end
+        }
+        var first: Long? = null
+        var best: Long? = null
+        for (m in index?.messages.orEmpty()) {
+            if (m.at <= end || m.at >= cap) continue
+            if (first == null) first = m.at
+            if (m.at <= reach) best = m.at else break
+        }
+        return best ?: first ?: tail
+    }
+
     /** "Jump to latest": a cold tail read replaces the window, which follows the tail again. */
     fun reattach(w: TranscriptWindow, page: TranscriptPage): TranscriptWindow {
         val base = above(w)
@@ -141,6 +230,9 @@ object HistoryWindow {
     fun isFar(w: TranscriptWindow, at: Long, ceiling: Int = MAX_WINDOW_EVENTS): Boolean {
         val page = w.page ?: return false
         val start = w.start ?: return false
+        // Below a window that no longer reaches the tail: a window around it, as for one far back.
+        val end = w.end
+        if (end != null && at >= end) return true
         if (at >= start) return false
         val span = (w.end ?: page.nextOffset) - start
         if (page.events.isEmpty() || span <= 0L) return false
@@ -150,20 +242,27 @@ object HistoryWindow {
 
     /**
      * Where a window around the entry at [at] ends: the next message of the
-     * person, so the window holds the entry's whole turn and what led up to it.
-     * Null for the newest message, which is reached by walking back.
+     * person, so the window holds the entry's whole turn and what led up to it;
+     * for the newest message, where the index ends. Null without an index.
      */
-    fun farEnd(index: PersonIndex?, at: Long): Long? = index?.messages?.firstOrNull { it.at > at }?.at
+    fun farEnd(index: PersonIndex?, at: Long): Long? {
+        val idx = index ?: return null
+        return idx.messages.firstOrNull { it.at > at }?.at ?: idx.size.takeIf { it > at }
+    }
 
-    /** Drops the oldest part at the seam nearest to keeping [keep] events, at least that many when it can. */
-    private fun dropOldest(w: TranscriptWindow, keep: Int): TranscriptWindow {
+    /**
+     * Drops the oldest part at the seam nearest to keeping [keep] events, at least
+     * that many when it can; [strict] never keeps fewer (the rows just above a page
+     * put below are the reader's).
+     */
+    private fun dropOldest(w: TranscriptWindow, keep: Int, strict: Boolean = false): TranscriptWindow {
         val page = w.page ?: return w
         val events = page.events
         val excess = events.size - keep
         if (excess <= 0) return w
         val cuts = cuts(w)
         val (seam, i) = cuts.lastOrNull { it.second in 1..excess }
-            ?: cuts.firstOrNull { it.second > excess && it.second < events.size }
+            ?: cuts.firstOrNull { !strict && it.second > excess && it.second < events.size }
             ?: return w
         return w.copy(
             page = page.copy(events = events.subList(i, events.size).toList(), windowStart = seam.at, truncated = seam.at > 0L),
@@ -181,10 +280,12 @@ object HistoryWindow {
         val (seam, i) = cuts.lastOrNull { it.second in 1..ceiling }
             ?: cuts.firstOrNull { it.second > ceiling && it.second < events.size }
             ?: return w
+        val given = cuts.filter { it.second > i }.map { it.first.at } + listOfNotNull(w.end) + w.below
         return w.copy(
             page = page.copy(events = events.subList(0, i).toList()),
             end = seam.at,
             seams = cuts.filter { it.second < i }.map { it.first },
+            below = given.filter { it > seam.at }.distinct().sorted(),
         )
     }
 
@@ -207,6 +308,9 @@ object HistoryWindow {
 
     /** Room below a renumbered window for the pages read back into it before the next renumbering. */
     private const val RENUMBER_GAP = 1 shl 20
+
+    /** About how many events a page read below a detached window brings. */
+    private const val BELOW_PAGE_EVENTS = 400
 
     /** [page]'s live fields over [current]'s, as the tail merge carries them, with the window's [events] and start. */
     private fun carry(current: TranscriptPage, page: TranscriptPage, events: List<TranscriptEvent>): TranscriptPage =

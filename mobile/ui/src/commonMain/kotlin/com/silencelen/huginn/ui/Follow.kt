@@ -170,6 +170,20 @@ object Follow {
     fun scrollsOnArrival(s: State, prepended: Boolean): Boolean = s.following && !prepended
 
     /**
+     * Whether the list's `prepends` moving from [before] to [now] is history that
+     * landed above the reader. For a window's start in bytes (a [Long]) only a move
+     * BACK is: the tail poll that takes a followed window past its ceiling drops its
+     * oldest rows and moves the start FORWARD in the same update that brings the
+     * newest rows, and reading that as history left a following reader under the
+     * fold, with no scroll and no pill. Any other value counts every change.
+     */
+    fun prepended(before: Any?, now: Any?): Boolean = when {
+        before is Long && now is Long -> now < before
+        before is Long || now is Long -> false
+        else -> before != now
+    }
+
+    /**
      * The list as measured, with where it is scrolled to taken out: the
      * viewport, and how tall each row on screen came out, by its key.
      */
@@ -232,7 +246,11 @@ object Follow {
  * @param prepends changes when rows were added at the TOP — the page's
  *   `windowStart`, which only moves when an earlier page lands. A growth that
  *   arrives with a change here is history, not news: see [Follow.arrived]'s
- *   `prepended`. Leave it null for a list that never pages backwards.
+ *   `prepended`. Leave it null for a list that never pages backwards. Only a
+ *   move BACK counts for a byte start: see [Follow.prepended].
+ * @param appends changes when a page landed BELOW a window that does not reach
+ *   the tail (its end): rows the reader asked for by scrolling down, not news,
+ *   so they neither scroll the list nor raise the pill.
  * @return the latch's state: [Follow.State.away] and [Follow.State.unseen] are
  *   what the pill reads.
  */
@@ -245,11 +263,13 @@ fun FollowNewest(
     scrolls: State<Int> = remember { mutableStateOf(0) },
     scrollbar: InteractionSource? = null,
     prepends: Any? = null,
+    appends: Any? = null,
 ): Follow.State {
     var opened by remember(key) { mutableStateOf(false) }
     var state by remember(key) { mutableStateOf(Follow.State()) }
     var lastCount by remember(key) { mutableStateOf(0) }
     var lastPrepends by remember(key) { mutableStateOf(prepends) }
+    var lastAppends by remember(key) { mutableStateOf(appends) }
     // Content arrived (or the conversation opened) within SETTLE_MS: a row that
     // changes height now is that content still laying out. See Follow.relaid.
     var settling by remember(key) { mutableStateOf(true) }
@@ -347,9 +367,10 @@ fun FollowNewest(
 
     // `prepends` is a key too, so a change there is consumed by THIS run and can
     // never be left over to misread the next real arrival as history.
-    LaunchedEffect(key, itemCount, revision, prepends) {
-        val prepended = prepends != lastPrepends
+    LaunchedEffect(key, itemCount, revision, prepends, appends) {
+        val prepended = Follow.prepended(lastPrepends, prepends) || appends != lastAppends
         lastPrepends = prepends
+        lastAppends = appends
         if (itemCount <= 0) return@LaunchedEffect
         settling = true
         try {

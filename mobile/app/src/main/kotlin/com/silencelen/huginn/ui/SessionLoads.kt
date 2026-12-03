@@ -82,8 +82,19 @@ internal class SessionLoads(
         far = { at -> if (HistoryWindow.isFar(window, at, ceiling)) HistoryWindow.farEnd(indexFeed.index.value, at) else null },
         around = { pages, end -> publish(HistoryWindow.around(window, pages, end, ceiling)) },
         ceiling = ceiling,
+        // Below a window that no longer reaches the tail: the next newer page as the
+        // reader nears its bottom, and the tail again once it gets there.
+        below = EarlierPager.Below(
+            end = { window.end },
+            until = { HistoryWindow.nextBelow(window, indexFeed.index.value, tailOffset) },
+            read = { from, until -> client.sessionTranscript(openFor ?: error("no session open"), offset = from, until = until) },
+            put = { pages, end -> publish(HistoryWindow.append(window, pages, end, tailOffset, ceiling)) },
+        ),
     )
     val earlierLoad: StateFlow<EarlierLoad> = earlier.load
+
+    /** The bottom of a detached window: a page below on its way, or the quiet retry row after one failed. */
+    val laterLoad: StateFlow<EarlierLoad> = earlier.later
 
     /** The row [loadUntil] asks the list to show. */
     val reveal: StateFlow<Reveal?> = earlier.reveal
@@ -265,6 +276,11 @@ internal class SessionLoads(
      */
     fun loadEarlier(name: String, retry: Boolean = false) {
         if (stillReading(name)) earlier.loadEarlier(retry)
+    }
+
+    /** Reads the page after the newest one on screen, for a window that no longer reaches the tail. */
+    fun loadLater(name: String, retry: Boolean = false) {
+        if (stillReading(name)) earlier.loadLater(retry)
     }
 
     /**
