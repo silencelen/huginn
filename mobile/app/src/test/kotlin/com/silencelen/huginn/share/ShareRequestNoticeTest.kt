@@ -60,6 +60,34 @@ class ShareRequestNoticeTest {
         assertTrue("the generic post must not also fire", Regex("""shareAsk != null""").containsMatchIn(src))
     }
 
+    @Test
+    fun `over the open app the request is posted quietly, in the shade, on a channel that never pops up`() {
+        val front = ShareRequestNotice.presentation(appInFront = true)
+        assertEquals(ShareRequestNotice.QUIET_CHANNEL, front.channel)
+        assertFalse("a heads-up over the card", front.headsUp)
+        assertFalse("a sound over the card", front.sound)
+        assertTrue("a request must never be dropped while the app is in front", front.post)
+    }
+
+    @Test
+    fun `with the app away the request is the loud heads-up it always was`() {
+        val away = ShareRequestNotice.presentation(appInFront = false)
+        assertEquals(ShareRequestNotice.CHANNEL, away.channel)
+        assertTrue(away.headsUp)
+        assertTrue(away.post)
+        assertTrue(ShareRequestNotice.QUIET_CHANNEL != ShareRequestNotice.CHANNEL)
+    }
+
+    @Test
+    fun `the push path asks the foreground state and the notice goes away with the request`() {
+        val src = File(locate(), "app/src/main/kotlin/com/silencelen/huginn/share/ShareRequestNotice.kt").readText()
+        assertTrue(src.contains("Foreground.resumed"))
+        assertTrue("both channels are posted under the same id, so one cancel removes either", src.contains("notificationId(n.shareId)"))
+        assertTrue(src.contains("setTimeoutAfter(LIFE_MS)"))
+        val rt = File(locate(), "app/src/main/kotlin/com/silencelen/huginn/share/ShareRuntime.kt").readText()
+        assertTrue(rt.contains("ShareRequestNotice.withdraw(app, gone)"))
+    }
+
     private fun locate(): File =
         generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "settings.gradle.kts").isFile }
 }

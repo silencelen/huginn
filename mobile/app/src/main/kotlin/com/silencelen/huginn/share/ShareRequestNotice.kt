@@ -10,6 +10,7 @@ import androidx.core.app.NotificationManagerCompat
 import com.silencelen.huginn.MainActivity
 import com.silencelen.huginn.R
 import com.silencelen.huginn.data.Shares
+import com.silencelen.huginn.notify.Foreground
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -25,6 +26,9 @@ import kotlinx.serialization.json.JsonPrimitive
  */
 object ShareRequestNotice {
     const val CHANNEL = "share_requests"
+
+    /** Same request, posted without a heads-up or sound while the app is open. */
+    const val QUIET_CHANNEL = "share_requests_quiet"
     const val EXTRA_SHARE = "share"
     private const val LIFE_MS = 120_000L
 
@@ -44,11 +48,31 @@ object ShareRequestNotice {
 
     fun notificationId(shareId: String): Int = 0x5300 xor shareId.hashCode()
 
-    fun post(context: Context, n: Notice) {
+    /**
+     * How the notice is posted. Over the open app its card already asks, so a
+     * heads-up and a sound only repeat it; but it is still posted (quietly, into
+     * the shade), because if the person leaves before answering, the request must
+     * be reachable from a notification. Dropping it would lose it.
+     */
+    data class Presentation(val channel: String, val headsUp: Boolean, val sound: Boolean, val post: Boolean)
+
+    fun presentation(appInFront: Boolean): Presentation =
+        if (appInFront) Presentation(QUIET_CHANNEL, headsUp = false, sound = false, post = true)
+        else Presentation(CHANNEL, headsUp = true, sound = true, post = true)
+
+    fun post(context: Context, n: Notice, appInFront: Boolean = Foreground.resumed) {
+        val how = presentation(appInFront)
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Screen share requests", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "A session asks to see your screen; nothing is shared until you accept in the app"
+            },
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(QUIET_CHANNEL, "Screen share requests (app open)", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "The same request, shown quietly while the app is open and already asking"
+                setSound(null, null)
+                enableVibration(false)
             },
         )
         val open = PendingIntent.getActivity(
@@ -59,11 +83,12 @@ object ShareRequestNotice {
                 .putExtra(EXTRA_SHARE, n.shareId),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val built = NotificationCompat.Builder(context, CHANNEL)
+        val built = NotificationCompat.Builder(context, how.channel)
             .setSmallIcon(R.drawable.ic_stat_huginn)
             .setContentTitle(n.title)
             .setContentText(n.text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(n.text))
+            .setPriority(if (how.headsUp) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW)
             .setAutoCancel(true)
             .setTimeoutAfter(LIFE_MS)
             .setContentIntent(open)
