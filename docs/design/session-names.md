@@ -43,17 +43,30 @@ box, exactly like appd's own lines. Not for a project member, and not for a pane
 Code. Until it is delivered the session still answers to its old name; the session row's
 `peerName` shows that name, and the status line shows `→ <name>` once it reads it.
 
+The queued `/rename` is a local command, not a message: the person typing in the turn it waits
+behind does not drop it, and a `/rename` (or `/context`) does not make an idle session read as
+mid-turn (the meta note it leaves for the next turn is stepped over like the command itself). The
+wanted address is also kept on the session's registry entry, so it survives a daemon restart: while
+Claude Code's live name (its registry row, by session id) is still another one, the registry
+reconcile queues `/rename <name>` again, only between turns with nothing in the box and not in shell
+mode, at most every few minutes, and only the latest wanted name. The record goes when the live name
+matches.
+
 A person's own `/rename` in the pane is not fought. The session answers to the new title until the
 next relaunch, which passes `--name` with the tmux name again. Meanwhile `peerName` carries the
-title, and the session's description shows it.
+title, and the session's description shows it. A `/rename` typed by hand before huginn's own landed
+also stands: the reconcile yields to a user-set name that is not one huginn gave the session.
 
 ## Titles are descriptions
 
 The description under a session's name is the last `/rename` title (`custom-title.json` beside the
-transcript, which a `--name` resume leaves alone; else the transcript's last `custom-title`) when it
-is not one of the session's own names, else Claude Code's `ai-title`. A `--name` launch and the
-queued `/rename` both record the huginn name as a custom title, which is why the session's own
-names are never a description.
+transcript, written by `/rename` only: a fresh `--name` launch writes no transcript and no
+`custom-title.json`, and a `--name` resume leaves the file alone; else the transcript's last
+`custom-title`) when it is not one of the session's own names, else Claude Code's `ai-title`. The
+session's own names are its tmux name, a project member's `<slug>/<role>`, and every name huginn
+gave its Claude Code before (its former tmux names, which its launches passed as `--name`, and each
+queued `/rename`; the last eight, kept on the registry entry): `custom-title.json` keeps the name huginn's own `/rename` wrote long after the
+session moved on, and a `--name` launch records the huginn name as a custom title.
 
 ## appd is not a message bus
 

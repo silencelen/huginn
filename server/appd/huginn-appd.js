@@ -1108,17 +1108,88 @@ async function tmuxNameReadback(requested, printed = '') {
  * (the text would go to a shell), not on a CLI without the peer layer. True
  * when it was queued.
  */
-async function queueAddressRename(name) {
+async function queueAddressRename(name, { record = true } = {}) {
   if (!nameSupported() || projectOfSession(name)) return false;
   const send = sessionNames.renameSend(name);
   if (!send) return false;
+  // ⚠ RECORDED FIRST, ON THE REGISTRY ENTRY (D13 fix). The queue is memory and
+  // a queued `/rename` can still be lost: given up behind a draft, timed out
+  // behind a long turn, refused in shell mode, or with the daemon's restart.
+  // The address reconcile (reconcileAddresses) sends it again until Claude
+  // Code's live name is this one. Only the latest wanted name is kept.
+  if (record) {
+    const st = readSessionState(name);
+    const row = sessionNames.liveRowFor(readNativeRegistry(), st && st.sessionId);
+    registryAddress(name, { want: send.text.slice('/rename '.length), from: row && row.name ? row.name : null, at: Date.now(), triedAt: 0 });
+  }
   const seen = {};
   if ((await sessionExists(name, seen)) !== true) return false;
   const claude = claudeProcessOf(seen.panePid);
   if (!claude || !runtimeLib.looksLikeClaude(claude.argv)) return false;
+  // An older `/rename` still waiting in the queue would only name it what it
+  // is no longer called: only the latest goes.
+  const q = sendQueues.get(name);
+  if (q) {
+    for (let i = q.entries.length - 1; i >= 0; i--) {
+      if (q.entries[i].kind !== 'rename') continue;
+      const [old] = q.entries.splice(i, 1);
+      old.settle({ delivered: false, dropped: 'superseded' });
+    }
+  }
+  const want = send.text.slice('/rename '.length);
+  registryOwnName(name, want);
+  const s = loadRegistry();
+  if (s[name] && s[name].address) registryAddress(name, { ...s[name].address, triedAt: Date.now() });
   enqueueSend(name, send.text, send.opts).catch(() => { });
   log(`rename: ${name}: ${send.text} queued, so Claude Code's own name follows`);
   return true;
+}
+
+/**
+ * How long the address reconcile waits between two tries for one session.
+ * "At most once every few minutes": a session whose `/rename` is lost again and
+ * again is not typed at more often than this.
+ */
+const ADDRESS_RETRY_MS = Math.max(200, Number(process.env.HUGINN_APPD_ADDRESS_RETRY_MS) || 3 * 60 * 1000);
+
+/**
+ * The address reconcile, on the registry reconcile's pass: for each live
+ * session whose entry still wants an address (queueAddressRename), compare
+ * Claude Code's live name (the native registry, by sessionId) and act on
+ * session-names addressStep. A re-send goes only between turns, with nothing in
+ * the box, not in shell mode and with no dialog up, through the same queue.
+ */
+async function reconcileAddresses(liveNames) {
+  const reg = loadRegistry();
+  const rows = readNativeRegistry();
+  for (const [name, entry] of Object.entries(reg)) {
+    const a = entry && entry.address;
+    if (!a || !liveNames.has(name)) continue;
+    if (a.want !== name || projectOfSession(name) || !nameSupported()) {
+      registryAddress(name, null);
+      continue;
+    }
+    const st = readSessionState(name);
+    const row = sessionNames.liveRowFor(rows, (st && st.sessionId) || entry.claudeSessionId);
+    const step = sessionNames.addressStep({
+      want: a.want, from: a.from, own: entry.claudeNames, live: row ? row.name : null,
+      liveSource: row ? row.nameSource : null, triedAt: a.triedAt, retryMs: ADDRESS_RETRY_MS,
+    });
+    if (step === 'done' || step === 'yielded') {
+      registryAddress(name, null);
+      if (step === 'yielded') log(`rename: ${name}: Claude Code was named "${row.name}" by hand; that name stands`);
+      continue;
+    }
+    if (step !== 'send') continue;
+    const q = sendQueues.get(name);
+    if (q && q.entries.some((e) => e.kind === 'rename')) continue;
+    const gate = await checkGates(name);
+    const draft = gate.composerHolds != null && String(gate.composerHolds).trim() !== '';
+    if (gate.idle !== true || gate.shellMode || !gate.composer || draft || gate.starting
+        || typing.paneBlocks(gate.paneWhy) || gate.paneSide) continue;
+    log(`rename: ${name}: Claude Code is still "${row.name}"; sending /rename ${a.want} again`);
+    await queueAddressRename(name, { record: false });
+  }
 }
 
 /**
@@ -1129,11 +1200,15 @@ async function queueAddressRename(name) {
  * like transcriptHead: the list is polled.
  */
 const renamedCache = new Map();
+const RENAMED_TITLE_MAX_BYTES = 4096;
 function renamedTitle(transcript) {
   if (typeof transcript !== 'string' || !transcript.endsWith('.jsonl')) return null;
   const file = path.join(transcript.slice(0, -'.jsonl'.length), 'custom-title.json');
   let st;
-  try { st = fs.statSync(file); } catch { return null; }
+  // A regular file only (lstat: never a symlink's target, never a FIFO that
+  // would block the read) and a small one: Claude Code writes `{"customTitle":…}`.
+  try { st = fs.lstatSync(file); } catch { return null; }
+  if (!st.isFile() || st.size > RENAMED_TITLE_MAX_BYTES) return null;
   const hit = renamedCache.get(file);
   if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.value;
   let value = null;
@@ -2294,6 +2369,22 @@ function registryAdd(name, fields) {
   saveRegistry(s);
 }
 
+/** Note a name this daemon gave the session's Claude Code (a former name, a queued `/rename`). */
+function registryOwnName(name, claudeName) {
+  const s = loadRegistry();
+  if (!s[name] || !claudeName) return;
+  s[name].claudeNames = sessionNames.withOwnName(s[name].claudeNames, claudeName);
+  saveRegistry(s);
+}
+
+/** Set (or with null, clear) the address a queued `/rename` must still reach. */
+function registryAddress(name, address) {
+  const s = loadRegistry();
+  if (!s[name]) return;
+  if (address) s[name].address = address; else delete s[name].address;
+  saveRegistry(s);
+}
+
 function registryRemove(name) {
   const s = loadRegistry();
   if (s[name]) { delete s[name]; saveRegistry(s); }
@@ -2569,7 +2660,14 @@ async function listSessions({ preview = false, shared = false } = {}) {
     // Claude Code's own name for this session when it is NOT the tmux name (a
     // /rename in the pane, or a launch from before `--name`): joined by
     // sessionId only, never the native row's `tmux` field. Null when they match.
-    r.peerName = sessionNames.peerNameFor(nativeRows, r.claudeSessionId, r.name);
+    // A project member's `<slug>/<role>` is its address, not drift. With two
+    // live rows for one session id, the pane's own Claude Code decides (only
+    // then is /proc walked).
+    const expected = hit && hit.member ? hit.member.claudeName || null : null;
+    const twin = r.claudeSessionId && nativeRows.filter((x) => x && x.sessionId === r.claudeSessionId
+      && x.alive !== false && x.entrypoint === 'cli').length > 1;
+    const own = twin && panePids.get(r.name) ? claudeProcessOf(panePids.get(r.name)) : null;
+    r.peerName = sessionNames.peerNameFor(nativeRows, r.claudeSessionId, r.name, { pid: own ? own.pid : null, expected });
     // Whether the daemon will cycle a stale session by itself (`auto`, and `autoWhy` when not).
     if (r.runtime && r.runtime.stale) {
       const a = runtimeLib.autoUpdate({
@@ -2649,7 +2747,9 @@ async function listSessions({ preview = false, shared = false } = {}) {
           // A /rename title is the description; the session's own names never are.
           const hit = membership.get(r.name);
           const title = sessionNames.describeSession({
-            selfNames: [r.name, hit && hit.member ? hit.member.claudeName : null],
+            // ...nor any name this daemon gave its Claude Code before (claudeNames).
+            selfNames: [r.name, hit && hit.member ? hit.member.claudeName : null,
+              ...((registryCached()[r.name] || {}).claudeNames || [])],
             renamed: renamedTitle(st.transcript), customTitle: t.customTitle, aiTitle: t.title,
           });
           if (title) r.title = title;
@@ -5696,6 +5796,8 @@ function enqueueSend(name, text, opts = {}) {
     family: opts.family || null,
     // A JOB that runs mid-turn on the person's lane (pumpQueue `midTurnJob`).
     midTurn: opts.midTurn === true,
+    // A local command (`/rename`): never dropped because the person spoke (typing.dropReason).
+    localCommand: opts.localCommand === true,
     // A ceiling of this entry's own on the wait for a turn boundary, in ms
     // (typing.dropReason); the lane's ten minutes without one. The restart
     // sweep's job carries a minute.
@@ -5969,7 +6071,10 @@ async function reconcileSessionRegistry() {
   // host, and two passes would race each other's registry write.
   if (registryReconcileBusy) return;
   registryReconcileBusy = true;
-  try { await reconcileSessionRegistryPass(); } finally { registryReconcileBusy = false; }
+  try {
+    const live = await reconcileSessionRegistryPass();
+    if (live) await reconcileAddresses(live).catch((e) => log(`rename: address reconcile failed: ${e.message}`));
+  } finally { registryReconcileBusy = false; }
 }
 
 async function reconcileSessionRegistryPass() {
@@ -6095,6 +6200,8 @@ async function reconcileSessionRegistryPass() {
     log(`session registry: ${name} was lost with its tmux server on ${sessreg.localTime(merged[name].lostAt)}`
       + ` and never came back (kept ${Math.round(sessreg.LOST_KEEP_S / 86_400)} days) — dropped`);
   }
+  // The names this one listing saw alive: what the address reconcile acts on.
+  return liveNames;
 }
 
 /**
@@ -20651,6 +20758,9 @@ async function handleRequest(req, res) {
       // The restore registry is keyed by name too; move it or the live session goes
       // unrecorded under the new name and the old name gets pruned as "ended".
       registryRename(from, actual);
+      // Its former name (its launches' `--name`) is one of its own names: never
+      // its description, and never taken for a name somebody typed by hand.
+      if (actual !== from) registryOwnName(actual, from);
       releaseQueue(heldQueue);
       // The address follows the name at once (queueAddressRename).
       const addressQueued = actual !== from ? await queueAddressRename(actual) : false;

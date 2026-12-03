@@ -246,8 +246,8 @@ test('cycleOnDeploy is on by default, and the sweep cycles stale sessions one at
   await watcher;
   assert.ok(both, `both unattached stale sessions were cycled: ${JSON.stringify([argvLines(first.name), argvLines(second.name)])}`);
   assert.equal(overlap, 0, 'never two cycles at once');
-  assert.deepEqual(argvLines(first.name)[1], ['--resume', first.sid]);
-  assert.deepEqual(argvLines(second.name)[1], ['--resume', second.sid]);
+  assert.deepEqual(argvLines(first.name)[1], ['--resume', first.sid, '--name', first.name]);
+  assert.deepEqual(argvLines(second.name)[1], ['--resume', second.sid, '--name', second.name]);
 
   // Oldest first, and the gap between them.
   const log = daemonLog();
@@ -274,7 +274,7 @@ test('cycleOnDeploy is on by default, and the sweep cycles stale sessions one at
   for (const c of clients) c.kill('SIGTERM');
   const later = await until(() => (argvLines(watched.name).length >= 2 ? argvLines(watched.name) : null), 20_000, 100);
   assert.ok(later, 'cycled once unattached');
-  assert.deepEqual(later[1], ['--resume', watched.sid]);
+  assert.deepEqual(later[1], ['--resume', watched.sid, '--name', watched.name]);
 });
 
 test('the sweep waits for the lull: a loaded host cycles nothing', async () => {
@@ -293,7 +293,7 @@ test('the sweep waits for the lull: a loaded host cycles nothing', async () => {
   // The lull comes: the four stale sessions are cycled, this one in its turn.
   const starts = await until(() => (argvLines(busy.name).length >= 2 ? argvLines(busy.name) : null), 40_000, 100);
   assert.ok(starts, 'cycled once the lull came');
-  assert.deepEqual(starts[1], ['--resume', busy.sid]);
+  assert.deepEqual(starts[1], ['--resume', busy.sid, '--name', busy.name]);
 });
 
 test('the sweep takes the stale session that is at a safe point NOW, not the oldest: a draft ahead of it is skipped, not waited on', async () => {
@@ -310,7 +310,7 @@ test('the sweep takes the stale session that is at a safe point NOW, not the old
   // lane's ten minutes, the sweep with it; the younger idle one was never reached.
   const starts = await until(() => (argvLines(idle.name).length >= 2 ? argvLines(idle.name) : null), 15_000, 100);
   assert.ok(starts, `the younger idle session was cycled first:\n${daemonLog().split('\n').filter((l) => /restart/.test(l)).slice(-12).join('\n')}`);
-  assert.deepEqual(starts[1], ['--resume', idle.sid]);
+  assert.deepEqual(starts[1], ['--resume', idle.sid, '--name', idle.name]);
   assert.equal(argvLines(drafty.name).length, 1, 'the one with the draft was not touched');
   assert.match(daemonLog(), new RegExp(`restart sweep: picked ${idle.name} \\(\\d+ stale; skipped ${drafty.name} draft; `), 'one line says who was skipped and why');
   assert.ok(!new RegExp(`restart: ${drafty.name}: queued`).test(daemonLog()), 'a skip at the pick is not an attempt: nothing was queued for it');
@@ -319,7 +319,7 @@ test('the sweep takes the stale session that is at a safe point NOW, not the old
   assert.equal(keys.status, 200, JSON.stringify(keys.body));
   const later = await until(() => (argvLines(drafty.name).length >= 2 ? argvLines(drafty.name) : null), 15_000, 100);
   assert.ok(later, 'cycled once its box was empty');
-  assert.deepEqual(later[1], ['--resume', drafty.sid]);
+  assert.deepEqual(later[1], ['--resume', drafty.sid, '--name', drafty.name]);
 });
 
 test('a sweep job that cannot cycle its session yields: backed off longer each time, the next candidate taken in the same tick, and a summary line', async () => {
@@ -360,7 +360,7 @@ test('a sweep job that cannot cycle its session yields: backed off longer each t
   fs.unlinkSync(flag);
   const done = await until(() => (argvLines(asks.name).length >= 2 ? argvLines(asks.name) : null), 40_000, 100);
   assert.ok(done, `cycled once the work was gone:\n${tail()}`);
-  assert.deepEqual(done[1], ['--resume', asks.sid]);
+  assert.deepEqual(done[1], ['--resume', asks.sid, '--name', asks.name]);
 });
 
 test('a session held by background work the count cannot see is tried again early once the exit-prompt hold has passed, turn or not', async () => {
@@ -406,8 +406,8 @@ test('cycleOnDeploy=false cycles nothing; a relaunch that fails is retried once,
   assert.ok(gaveUp, `gave up after one retry:\n${daemonLog().split('\n').filter((l) => l.includes(dies.name)).join('\n')}`);
   const starts = argvLines(dies.name);
   assert.equal(starts.length, 3, `the first start and exactly two relaunch attempts: ${JSON.stringify(starts)}`);
-  assert.deepEqual(starts[1], ['--resume', dies.sid]);
-  assert.deepEqual(starts[2], ['--resume', dies.sid]);
+  assert.deepEqual(starts[1], ['--resume', dies.sid, '--name', dies.name]);
+  assert.deepEqual(starts[2], ['--resume', dies.sid, '--name', dies.name]);
   assert.match(daemonLog(), new RegExp(`restart: ${dies.name}: relaunch failed \\(claude exited to the shell\\); one retry in 1s`));
   const row = await rowOf(dies.name);
   assert.equal(row.runtime.restarting, false);

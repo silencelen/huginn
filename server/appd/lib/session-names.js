@@ -39,15 +39,28 @@ function nameFlag(name) {
  * `claude -p` (lib/projects.js header). Only a live row (`alive !== false`) of
  * an interactive run (`entrypoint === 'cli'`) counts.
  */
-function peerNameFor(rows, sessionId, tmuxName) {
+function peerNameFor(rows, sessionId, tmuxName, { pid = null, expected = null } = {}) {
+  const best = liveRowFor(rows, sessionId, { pid });
+  const name = best && typeof best.name === 'string' ? best.name.trim().slice(0, 200) : '';
+  // Drift is a name other than the session's ADDRESS: its tmux name, or for a
+  // project member its `<slug>/<role>`, which legitimately differs from it.
+  return name && name !== tmuxName && name !== expected ? name : null;
+}
+
+/**
+ * The live native row of one Claude Code session, joined by `sessionId` only
+ * (peerNameFor's rule). With two (a nested or restarted launch), the pane's own
+ * Claude Code (`pid`, lib/runtime pickClaudePid) wins; failing that, the newest.
+ */
+function liveRowFor(rows, sessionId, { pid = null } = {}) {
   if (!sessionId) return null;
   let best = null;
   for (const r of rows || []) {
     if (!r || r.sessionId !== sessionId || r.alive === false || r.entrypoint !== 'cli') continue;
+    if (pid != null && Number(r.pid) === Number(pid)) return r;
     if (!best || (Number(r.startedAt) || 0) >= (Number(best.startedAt) || 0)) best = r;
   }
-  const name = best && typeof best.name === 'string' ? best.name.trim().slice(0, 200) : '';
-  return name && name !== tmuxName ? name : null;
+  return best;
 }
 
 /**
@@ -82,8 +95,46 @@ function renameSend(name) {
   if (!n) return null;
   return {
     text: `/rename ${n}`,
-    opts: { automated: true, origin: 'rename', kind: 'rename', submit: true, bareCaret: true },
+    // `localCommand`: it says nothing to the model, so the person speaking in
+    // the turn it waits behind does not drop it (typing.dropReason).
+    opts: { automated: true, origin: 'rename', kind: 'rename', submit: true, bareCaret: true, localCommand: true },
   };
 }
 
-module.exports = { LAUNCH_NAME_RE, launchName, nameFlag, peerNameFor, describeSession, renameSend };
+/**
+ * The names this daemon gave a session's Claude Code (its former tmux names,
+ * which its launches passed as `--name`, and each queued `/rename`), newest
+ * last, the last OWN_NAMES_KEEP. Kept on the
+ * session's registry entry: none of them is ever its description, because
+ * Claude Code's `custom-title.json` keeps the name the daemon's own /rename
+ * wrote long after the session moved on.
+ */
+const OWN_NAMES_KEEP = 8;
+function withOwnName(list, name) {
+  const prev = Array.isArray(list) ? list.filter((s) => typeof s === 'string' && s && s !== name) : [];
+  return typeof name === 'string' && name ? [...prev, name].slice(-OWN_NAMES_KEEP) : prev.slice(-OWN_NAMES_KEEP);
+}
+
+/**
+ * What the address reconcile does about one session's wanted address (the
+ * rename route records `{want, from}` on its registry entry):
+ *   'done'    Claude Code's live name is the wanted one: the record goes.
+ *   'yielded' somebody named it otherwise by hand (`nameSource: "user"`, a
+ *             name that is neither the one it had nor one this daemon gave
+ *             it): the record goes and the person's name stands.
+ *   'wait'    nothing known yet, or tried less than `retryMs` ago.
+ *   'send'    queue `/rename <want>` again.
+ */
+function addressStep({ want, from = null, own = [], live = null, liveSource = null, triedAt = 0, now = Date.now(), retryMs }) {
+  if (!want) return 'done';
+  if (typeof live !== 'string' || !live) return 'wait';
+  if (live === want) return 'done';
+  const ours = new Set([...(Array.isArray(own) ? own : []), from].filter(Boolean));
+  if (liveSource === 'user' && !ours.has(live)) return 'yielded';
+  return now - (Number(triedAt) || 0) < retryMs ? 'wait' : 'send';
+}
+
+module.exports = {
+  LAUNCH_NAME_RE, launchName, nameFlag, peerNameFor, liveRowFor, describeSession, renameSend,
+  OWN_NAMES_KEEP, withOwnName, addressStep,
+};

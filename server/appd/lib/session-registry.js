@@ -308,6 +308,12 @@ function mergeLive(registry, live, now) {
       // whose generation evaporated would read stale and be cycled for nothing.
       runtimeGen: (prev && prev.runtimeGen) || null,
       runtimeClaude: (prev && prev.runtimeClaude) || null,
+      // The names this daemon gave its Claude Code (launch `--name`, queued
+      // `/rename`; lib/session-names withOwnName), and the address a queued
+      // `/rename` must still reach (`{want, from, at, triedAt}`, the address
+      // reconcile): carried for the same reason, or a restart forgets both.
+      ...(prev && Array.isArray(prev.claudeNames) ? { claudeNames: prev.claudeNames } : {}),
+      ...(prev && prev.address ? { address: prev.address } : {}),
       // The tmux server it was last seen alive in (pid + start time), stamped on
       // every pass and carried like `restoredAt` when a listing has none: what
       // lets a later "no such session" be believed only from that same server.

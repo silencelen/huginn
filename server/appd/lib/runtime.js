@@ -278,61 +278,218 @@ function claudeArgs(argv) {
   return argv.slice(1);
 }
 
+// ------------------------------------------------- Claude Code's own argv
+//
+// ⚠ A REPLAY THAT DOES NOT KNOW WHICH FLAGS TAKE A VALUE CHANGES WHAT CLAUDE
+// READS (D13 check). Claude Code's parser is commander: a REQUIRED value is the
+// next word WHATEVER it looks like (`--append-system-prompt '-no emojis'` is a
+// prompt of "-no emojis"), an OPTIONAL one only a word that does not start with
+// `-`, and a VARIADIC option takes the next word and then every word up to the
+// next one that starts with `-`. Read as a `-n` flag, that system prompt was
+// stripped as a name and the option swallowed `--effort` instead, so the
+// relaunch typed "high" as a prompt; `--model -n x` lost the model's value and
+// claude exited to the shell.
+
 /**
- * The flags with every spelling of `--name` Claude Code's parser (commander)
- * takes removed: `--name X`, `--name=X`, `-n X`, `-nX`, and an `n` closing a
- * cluster of value-less switches (`-cn X`, `-pnX`; the switches are kept).
- * `-dn`, `-rn`, `-wn` are not names: there the n is the optional value of
- * `-d`/`-r`/`-w`. Nothing after `--` is a flag.
+ * Every option of Claude Code's main command that takes a value, by arity:
+ * 2.1.322's `claude --help`, plus the hidden ones its main command defines
+ * beside them (`.hideHelp()`). Pinned by test/claude-argv-replay.test.js. An
+ * option missing here is read as a switch, which is what commander does with
+ * an option it does not know (it refuses it, so a live argv never holds one).
  */
-const SWITCH_CLUSTER_NAME_RE = /^-([cphv]*)n(.*)$/s;
-function withoutName(list) {
-  const out = [];
+const CLI_REQUIRED = [
+  '--advisor', '--agent', '--agent-color', '--agent-id', '--agent-name', '--agent-type', '--agents',
+  '--append-subagent-system-prompt', '--append-subagent-system-prompt-file', '--append-system-prompt',
+  '--append-system-prompt-file', '--attach-serve', '--autocompact', '--client-data-url', '--correlation-id',
+  '--debug-file', '--deep-link-cwd-b64', '--deep-link-last-fetch', '--deep-link-repo', '--effort', '--environment',
+  '--fallback-model', '--fast-mode', '--forward-home-settings', '--inherit-permission-mode', '--input-format',
+  '--json-schema', '--managed-settings', '--max-budget-usd', '--max-thinking-tokens', '--max-turns',
+  '--messaging-socket-path', '--model', '--name', '--on-branch', '--output-format', '--parent-session-id',
+  '--permission-mode', '--permission-prompt-tool', '--permission-prompts', '--plan-mode-instructions', '--plugin-dir',
+  '--plugin-dir-no-mcp', '--plugin-url', '--pool', '--prefill', '--prefill-b64', '--proactivity',
+  '--project-config-root', '--ref', '--remote-control-session-name-prefix', '--resume-drops-turn',
+  '--resume-session-at', '--rewind-files', '--runner-declares', '--sdk-url', '--session-began-as-copy', '--session-id',
+  '--setting-sources', '--settings', '--system-prompt', '--system-prompt-file', '--system-prompt-snapshot',
+  '--task-budget', '--team-name', '--teammate-mode', '--thinking', '--thinking-display', '--watch-artifact',
+  '--watch-artifact-no-autoreact', '--workload',
+];
+const CLI_VARIADIC = [
+  '--add-dir', '--allowedTools', '--allowed-tools', '--betas', '--channels', '--dangerously-load-development-channels',
+  '--disallowedTools', '--disallowed-tools', '--file', '--mcp-config', '--tools',
+];
+const CLI_OPTIONAL = [
+  '--cloud', '--debug', '--from-pr', '--prompt-suggestions', '--rc', '--remote', '--remote-control', '--resume',
+  '--teleport', '--worktree',
+];
+/** The short spellings, and the long option each one is. */
+const CLI_SHORT = {
+  c: '--continue', d: '--debug', h: '--help', n: '--name', p: '--print', r: '--resume', v: '--version', w: '--worktree',
+};
+const CLI_ARITY = new Map([
+  ...CLI_REQUIRED.map((o) => [o, 'required']),
+  ...CLI_VARIADIC.map((o) => [o, 'variadic']),
+  ...CLI_OPTIONAL.map((o) => [o, 'optional']),
+]);
+
+/** 'required' | 'optional' | 'variadic' | 'boolean' for a long option. */
+function cliOptionArity(long) { return CLI_ARITY.get(long) || 'boolean'; }
+/** The long option a one-letter flag is, or null. */
+function cliShortLong(ch) { return Object.prototype.hasOwnProperty.call(CLI_SHORT, ch) ? CLI_SHORT[ch] : null; }
+/** The arity of a one-letter flag; an unknown letter is null. */
+function cliShortArity(ch) { const l = cliShortLong(ch); return l ? cliOptionArity(l) : null; }
+
+const optionLike = (w) => w.length > 1 && w[0] === '-';
+
+/**
+ * The argv cut into what commander reads, word for word (its parseOptions
+ * loop): each item is an option with the words that carry it and its value,
+ * an operand (a prompt word), or the rest after `--`. `opt` is the long option
+ * (`--name` for `-n`, `-nX`, `--name=X`); a cluster of one-letter flags
+ * (`-cpnX`) is one item with `parts`. `hungry`: an option that would take the
+ * NEXT word if one came straight after it (a variadic run written with a
+ * space, an optional value not given), which is what a dropped flag between it
+ * and an operand used to prevent.
+ */
+function argvItems(list) {
+  const items = [];
+  const takeValue = (arity, i) => {
+    // The words after list[i] this option consumes, and whether it stays hungry.
+    if (arity === 'required') return { n: i + 1 < list.length ? 1 : 0, hungry: false };
+    if (arity === 'variadic') {
+      if (i + 1 >= list.length) return { n: 0, hungry: true };
+      let n = 1;
+      while (i + 1 + n < list.length && !optionLike(list[i + 1 + n])) n++;
+      return { n, hungry: true };
+    }
+    if (arity === 'optional') {
+      const has = i + 1 < list.length && !optionLike(list[i + 1]);
+      return { n: has ? 1 : 0, hungry: !has };
+    }
+    return { n: 0, hungry: false };
+  };
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
-    if (a === '--') { out.push(...list.slice(i)); break; }
-    if (a === '--name') { i++; continue; }
-    if (a.startsWith('--name=')) continue;
-    const m = a.startsWith('--') ? null : SWITCH_CLUSTER_NAME_RE.exec(a);
-    if (m) {
-      for (const c of m[1]) out.push(`-${c}`);
-      if (m[2] === '') i++;
+    if (a === '--') { items.push({ rest: true, words: list.slice(i) }); break; }
+    if (!optionLike(a)) { items.push({ operand: true, words: [a] }); continue; }
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      if (eq > 2 && !CLI_ARITY.has(a)) {
+        // `--opt=value`: one word, and it never opens a variadic run.
+        items.push({ opt: a.slice(0, eq), words: [a], hungry: false });
+        continue;
+      }
+      const t = takeValue(cliOptionArity(a), i);
+      items.push({ opt: a, words: list.slice(i, i + 1 + t.n), hungry: t.hungry });
+      i += t.n;
       continue;
     }
-    out.push(a);
+    // One dash: `-X` alone, or a cluster `-XYvalue`.
+    const first = cliShortArity(a[1]);
+    if (first === null) { items.push({ opt: a, words: [a], hungry: false }); continue; }
+    if (a.length === 2) {
+      const t = takeValue(first, i);
+      items.push({ opt: cliShortLong(a[1]), words: list.slice(i, i + 1 + t.n), hungry: t.hungry });
+      i += t.n;
+      continue;
+    }
+    // A cluster: switches until a letter that takes a value, which takes the
+    // rest of the word, or (with nothing left) what a lone flag would take.
+    const parts = [];
+    let k = 1;
+    let n = 0;
+    let hungry = false;
+    let opaque = false;
+    for (; k < a.length; k++) {
+      const ar = cliShortArity(a[k]);
+      if (ar === null) { opaque = true; break; }
+      const long = cliShortLong(a[k]);
+      if (ar === 'boolean') { parts.push({ opt: long, text: `-${a[k]}` }); continue; }
+      if (k + 1 < a.length) { parts.push({ opt: long, text: `-${a.slice(k)}` }); break; }
+      const t = takeValue(ar, i);
+      parts.push({ opt: long, text: `-${a[k]}`, next: list.slice(i + 1, i + 1 + t.n) });
+      n = t.n;
+      hungry = t.hungry;
+      break;
+    }
+    if (opaque) { items.push({ opt: a, words: [a], hungry: false }); continue; }
+    items.push({ cluster: true, parts, words: list.slice(i, i + 1 + n), hungry });
+    i += n;
   }
-  return out;
+  return items;
+}
+
+/**
+ * The words of `items` without the options `drop(opt)` names. A cluster loses
+ * only the dropped letters (the others are written one per word). If dropping
+ * would hand an operand to a hungry option before it, every operand moves
+ * behind a `--` at the end, in order: commander then reads each word as it did.
+ */
+function argvWithout(items, drop) {
+  const kept = [];
+  let risk = false;
+  let lastKept = null;
+  let droppedSince = false;
+  for (const it of items) {
+    if (it.cluster) {
+      const parts = it.parts.filter((p) => !drop(p.opt));
+      if (parts.length === it.parts.length) {
+        kept.push(it);
+      } else if (parts.length) {
+        const words = [];
+        for (const p of parts) words.push(p.text, ...(p.next || []));
+        const last = parts[parts.length - 1];
+        kept.push({ opt: last.opt, words, hungry: it.hungry && last === it.parts[it.parts.length - 1] });
+      } else { droppedSince = true; continue; }
+    } else if (!it.rest && !it.operand && drop(it.opt)) {
+      droppedSince = true;
+      continue;
+    } else {
+      if (it.operand && droppedSince && lastKept && lastKept.hungry) risk = true;
+      kept.push(it);
+    }
+    lastKept = kept[kept.length - 1];
+    droppedSince = false;
+  }
+  if (!risk) return kept.flatMap((it) => it.words);
+  const rest = kept.find((it) => it.rest);
+  return [
+    ...kept.filter((it) => !it.operand && !it.rest).flatMap((it) => it.words),
+    '--',
+    ...kept.filter((it) => it.operand).flatMap((it) => it.words),
+    ...(rest ? rest.words.slice(1) : []),
+  ];
+}
+
+/**
+ * The flags with every spelling of `--name` Claude Code's parser takes
+ * removed, IN FLAG POSITION ONLY: `--name X`, `--name=X`, `-n X`, `-nX`, and
+ * an `n` in a cluster of switches (`-cn X`, `-pnX`; the switches are kept).
+ * `-dn`, `-rn`, `-wn` are not names (the n is the optional value of `-d`,
+ * `-r`, `-w`), nor is a `-n` another option takes as its value, nor anything
+ * after `--`.
+ */
+function withoutName(list) {
+  return argvWithout(argvItems((Array.isArray(list) ? list : []).map(String)), (opt) => opt === '--name');
 }
 
 /**
  * The same flags with `--resume <id>` at the head, replacing whatever the
  * session was started with: `--resume [id]`, `--resume=id`, `-r [id]`,
- * `--continue`, `-c`. `--resume` takes its value optionally, so a value is
- * consumed only when the next word is not a flag.
+ * `--continue`, `-c` (also inside a cluster of switches). `--resume` takes its
+ * value optionally, so a value is consumed only when the next word is not a
+ * flag; a word another option takes as its value is never one of these.
  *
  * `name` (the session's huginn name, or a project member's `<slug>/<role>`):
  * every `--name` the session had is stripped and exactly ONE goes back, right
  * after the resume, ahead of any `--`. Last-wins would leave the old one on the
  * command line. Without a usable name (a CLI too old for `--name` or of unknown
- * version, a name that fails session-names LAUNCH_NAME_RE) the flags replay as
- * they were.
+ * version, a name session-names cannot pass) the name flags replay as they were.
  */
+const RESUME_OPTS = new Set(['--resume', '--continue']);
 function replayArgs(args, resumeId, { name = null } = {}) {
-  const out = [];
   const want = launchName(name);
   const all = Array.isArray(args) ? args.map(String) : [];
-  const list = want ? withoutName(all) : all;
-  for (let i = 0; i < list.length; i++) {
-    const a = list[i];
-    if (a === '--') { out.push(...list.slice(i)); break; }
-    if (a === '--resume' || a === '-r') {
-      if (i + 1 < list.length && !list[i + 1].startsWith('-')) i++;
-      continue;
-    }
-    if (a.startsWith('--resume=')) continue;
-    if (a === '--continue' || a === '-c') continue;
-    out.push(a);
-  }
+  const out = argvWithout(argvItems(all), (opt) => RESUME_OPTS.has(opt) || (!!want && opt === '--name'));
   const head = [...(resumeId ? ['--resume', String(resumeId)] : []), ...(want ? ['--name', want] : [])];
   return [...head, ...out];
 }
@@ -500,4 +657,5 @@ module.exports = {
   looksLikeClaude, isShell, pickClaudePid, claudeArgs, replayArgs, shellQuote, relaunchCommand,
   sweepCandidates, sweepPick, sweepBackoffMs, sweepBackoffAfter, sweepEarlyDue, autoUpdate, SWEEP_BACKOFF_STEPS,
   AUTOCOMPACT_MIN_CLI, cliAtLeast, takesAutocompact, NAME_MIN_CLI, takesName, withoutName,
+  cliOptionArity, cliShortArity, cliShortLong,
 };

@@ -45,7 +45,10 @@ case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
   *) sep=' - '; arrow='->' ;;
 esac
 line=""
+sid=""
+arrow_part=""
 if [ -n "$payload" ] && command -v jq >/dev/null 2>&1; then
+  sid="$(printf '%s' "$payload" | jq -r 'if type == "object" and (.session_id | type) == "string" then .session_id else empty end' 2>/dev/null)" || sid=""
   # One jq pass: a non-object (a truncated write, not JSON) empties `line` and
   # also says the payload is not worth recording.
   line="$(printf '%s' "$payload" | jq -r --arg sep "$sep" '
@@ -158,11 +161,15 @@ _record() {   # $1 = session name
 # ⚠ ONLY THE CLAUDE THAT RUNS THIS SCRIPT: Claude Code starts it through a shell, so
 # it is the parent or the grandparent. A deeper walk finds whatever Claude a test
 # runner or a tool shell happens to sit under, and prints ITS name.
-_peer_name() {   # $1 = tmux session name
+# ⚠ AND ONLY ITS OWN ROW: the row's sessionId must be the payload's `session_id`. A
+# stale row on a reused pid, or a Claude that is not the one rendering this line,
+# names another session; without a session id to compare, nothing is shown.
+_peer_name() {   # $1 = tmux session name, $2 = the payload's session_id
   local pid="$PPID" hops=0 n
+  [ -n "${2:-}" ] || return 1
   while [ "${pid:-0}" -gt 1 ] && [ "$hops" -lt 3 ]; do
     if _is_claude_proc "$pid"; then
-      n="$(jq -r 'if type == "object" and (.name | type) == "string" then .name else empty end' \
+      n="$(jq -r --arg sid "$2" 'if type == "object" and .sessionId == $sid and (.name | type) == "string" then .name else empty end' \
         "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$pid.json" 2>/dev/null)" || return 1
       n="${n//[[:cntrl:]]/}"
       [ -n "$n" ] && [ "$n" != "$1" ] && printf '%s' "${n:0:60}"
@@ -176,7 +183,7 @@ _peer_name() {   # $1 = tmux session name
 if [ -n "$line" ] && command -v tmux >/dev/null 2>&1 && ! _nested_claude; then
   if sess="$(_session_name)" && [ -n "$sess" ]; then
     case "$sess" in */*|.*) ;; *) _record "$sess" ;; esac
-    if peer="$(_peer_name "$sess")" && [ -n "$peer" ]; then line="$line$sep$arrow $peer"; fi
+    if peer="$(_peer_name "$sess" "$sid")" && [ -n "$peer" ]; then arrow_part="$sep$arrow $peer"; line="$line$arrow_part"; fi
   fi
 fi
 
@@ -184,10 +191,12 @@ fi
 # Bounded: a status line that hangs would hold Claude Code's redraw, and this
 # one has already recorded what it came for. Its output is printed whole
 # (several lines are allowed); nothing, or a failure, falls back to ours.
+# The address arrow rides on the chained line's last line: a host that had a
+# status line before Huginn's still sees where messages go.
 if [ -n "$prev" ]; then
   if out="$(printf '%s' "$payload" | timeout -k 1 3 bash -c "$prev" 2>/dev/null)" \
      && [ -n "${out//[[:space:]]/}" ]; then
-    printf '%s\n' "$out"
+    printf '%s%s\n' "$out" "$arrow_part"
     exit 0
   fi
 fi

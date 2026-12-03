@@ -203,6 +203,70 @@ function localCommandPart(rec) {
   return null;
 }
 
+/**
+ * Is this record a local command's OUTPUT, in either shape Claude Code writes
+ * one: a `system/local_command` record (2.1.3xx: `/rename`, `/context`) or the
+ * older `user` record (localCommandPart 'output')?
+ */
+function isLocalCommandOutput(rec) {
+  if (!rec) return false;
+  if (rec.type === 'system' && rec.subtype === 'local_command') {
+    return typeof rec.content === 'string' && /^<local-command-(?:stdout|stderr)>/.test(rec.content.trimStart());
+  }
+  return localCommandPart(rec) === 'output';
+}
+
+/**
+ * The fields Claude Code puts on a meta `user` record that STARTS or belongs to
+ * a turn (2.1.3xx, read off real transcripts): a peer's message (`origin.kind:
+ * "peer"`, `promptSource`, `turnOrigin`, `turnPosition`, `queueSkip…`), an
+ * idle notice (`queuePriority`), a background task's notice (`origin`), a
+ * skill's text (`sourceToolUseID`, `turnCompanion`).
+ */
+const TURN_FIELDS = ['origin', 'promptSource', 'turnOrigin', 'turnPosition', 'turnCompanion', 'sourceToolUseID',
+  'queuePriority', 'queueSkipAttachments', 'queueSkipSlashCommands'];
+
+/**
+ * Is `rec` a NOTE a local command left for the model's next turn, given `prev`,
+ * the record right before it in the file?
+ *
+ * ⚠ A /rename LEFT EVERY IDLE SESSION READING AS MID-TURN (D13 check, 2.1.322).
+ * `/rename` appends, straight behind its `system/local_command` output, a
+ * `user` record with `isMeta: true` holding "The user named this session …";
+ * `/context` does the same with its report. No turn runs on either, and no Stop
+ * hook fires: the note waits for the person's next prompt. Read as the last
+ * conversational record it held every automated send until the ten-minute
+ * drop, and the restart sweep read the session as running.
+ *
+ * ⚠ AND A META RECORD IS OFTEN A TURN. A peer's message, an idle notice, a
+ * background task's notice and a scheduled prompt all arrive as meta `user`
+ * records that the model then answers (counted on real transcripts: hundreds,
+ * once straight behind a `/model`'s output), and a skill's text or a hook's
+ * reminder rides with a prompt. So a note is stepped over only when it is
+ * provably the command's: it is the very next record after a local command's
+ * output (nothing between, and a cut first line proves nothing), and it carries
+ * none of the fields a turn's record carries (TURN_FIELDS). A real prompt after
+ * it is still the last conversational record, so it still reads as a turn start.
+ */
+function localCommandNote(rec, prev) {
+  if (!rec || rec.type !== 'user' || rec.isMeta !== true) return false;
+  if (TURN_FIELDS.some((k) => Object.prototype.hasOwnProperty.call(rec, k))) return false;
+  return isLocalCommandOutput(prev);
+}
+
+/** The record on the nearest non-blank line above `i`, or null when it is not a whole record. */
+function recordAbove(lines, i) {
+  for (let j = i - 1; j >= 0; j--) {
+    const s = lines[j].trim();
+    if (!s) continue;
+    try {
+      const rec = JSON.parse(s);
+      return rec && typeof rec === 'object' ? rec : null;
+    } catch { return null; }
+  }
+  return null;
+}
+
 /** The record kind a caller can log or assert on: `user`, `system/turn_duration`, … */
 function kindOf(rec) {
   if (!rec || typeof rec.type !== 'string') return null;
@@ -244,6 +308,9 @@ function boundaryFromTail(jsonlTail) {
     if (part === 'output') { commandDone = true; continue; }
     if (part === 'caveat') continue;
     if (part === 'input' && commandDone) { commandDone = false; continue; }
+    // A note the command left for the next turn (/rename, /context) is part of
+    // the command: stepping over it lands on the command's output.
+    if (localCommandNote(rec, recordAbove(lines, i))) continue;
     return { idle: isBoundaryRecord(rec), lastKind: kindOf(rec), unknown: false };
   }
   // ⚠ `unknown` IS NOT "NOT IDLE" (#5). A window with no conversational record
@@ -2060,7 +2127,11 @@ function releaseDecision({ idle, paneWhy, state = null, starting = false, draft 
  */
 function dropReason(entry, ctx = {}) {
   if (!entry) return null;
-  if (entry.automated && ctx.humanSpoke) return 'human';
+  // A LOCAL command (`localCommand`: the rename route's `/rename <name>`) says
+  // nothing to the model, so the person speaking in that turn does not make it
+  // stale: it still goes at the boundary (D13 fix: dropped as 'human', the
+  // session's address silently never followed its name).
+  if (entry.automated && ctx.humanSpoke && entry.localCommand !== true) return 'human';
   if (entry.automated && entry.kind === 'model' && entry.family && ctx.family
       && ctx.family !== entry.family) return 'family';
   if (!entry.automated) return null;
