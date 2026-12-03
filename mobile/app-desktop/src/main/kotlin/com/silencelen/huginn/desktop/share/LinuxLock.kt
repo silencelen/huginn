@@ -63,6 +63,9 @@ object BoundedProcess {
                 reader.get(leftMs(), TimeUnit.MILLISECONDS)
             } catch (e: TimeoutException) {
                 // It ended, yet something it started still holds its output open: nothing to trust.
+                // (Only while the reader was already blocked in its read. Had the program ended first,
+                // the JDK's reaper drained the pipe and closed it, and the read above returned what the
+                // program wrote before it ended. Either way the deadline holds.)
                 reader.cancel(true)
                 return ProcessEnd.Failed("its output did not end")
             } catch (e: ExecutionException) {

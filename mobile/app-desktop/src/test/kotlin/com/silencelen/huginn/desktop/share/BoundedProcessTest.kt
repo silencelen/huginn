@@ -2,7 +2,6 @@ package com.silencelen.huginn.desktop.share
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -32,14 +31,26 @@ class BoundedProcessTest {
         assertEquals(0L, left, "the hung program is still running")
     }
 
-    /** A grandchild that keeps the output open must not stretch the deadline (the read is part of it). */
+    /**
+     * A grandchild that keeps the output open must not stretch the deadline (the read is part of it).
+     *
+     * Which of two answers comes back depends on thread timing inside the JDK, and both are right. If
+     * the reader is already blocked in its read when `sh` exits, the grandchild keeps the pipe open past
+     * the deadline: Failed. If `sh` exits before the reader starts, the JDK's process reaper drains what
+     * is in the pipe and closes it (ProcessPipeInputStream.processExited), so the reader gets exactly what
+     * the program wrote before it exited, then the end: Exited(0, "yes\n"). Under load the second
+     * happens often. What must never happen is a late answer or any other answer.
+     */
     @Test
     fun `output held open by a grandchild cannot stretch the deadline`() {
         val start = System.nanoTime()
         val r = BoundedProcess.run(listOf("sh", "-c", "sleep 10 & echo yes"), 400)
         val took = ms(start)
         assertTrue(took < 5_000, "the call took $took ms against a 400 ms deadline (the grandchild holds the output 10 s): $r")
-        assertFalse(r is ProcessEnd.Exited, "an output that never ended was taken as an answer: $r")
+        assertTrue(
+            r == ProcessEnd.Failed("its output did not end") || r == ProcessEnd.Exited(0, "yes\n"),
+            "neither the open output nor the output as the program left it: $r",
+        )
     }
 
     @Test
