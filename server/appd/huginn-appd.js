@@ -19422,12 +19422,20 @@ const transcriptPages = createTranscriptPool({ log: (m) => log(m) });
  * that failed is answered here (its 5xx and sentence) and comes back null.
  */
 async function readTranscriptPage(res, file, opts) {
+  // The client's hang-up is the page's close signal: a page still waiting for a
+  // reader thread when it fires is dropped; one already being read finishes.
+  const ctrl = new AbortController();
+  const onClose = () => { if (!res.writableFinished) ctrl.abort(); };
+  res.once('close', onClose);
   try {
-    return await transcriptPages.readPage(file, opts);
+    return await transcriptPages.readPage(file, opts, ctrl.signal);
   } catch (e) {
     if (!e || !e.status) throw e;
+    if (ctrl.signal.aborted) return null;   // nobody is waiting for an answer
     sendErr(res, e.status, e.message);
     return null;
+  } finally {
+    res.removeListener('close', onClose);
   }
 }
 

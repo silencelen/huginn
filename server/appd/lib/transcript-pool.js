@@ -44,11 +44,15 @@ const IDLE_MS = 30_000;
 /** A read still running after this long is given up on and its thread stopped. */
 const TIMEOUT_MS = 120_000;
 /**
- * A reader thread's heap. A page keeps a 64 MiB window (outside the heap) and up
- * to 24 MiB of records parsed; this leaves room for one giant record besides,
- * and turns a read that would run the daemon out of memory into one failed page.
+ * A reader thread's heap: the main isolate's own limit. ⚠ A worker that runs out
+ * of old-generation heap does NOT fail alone: in Node 22 the "Reached heap limit"
+ * abort in a worker's teardown is process-fatal and takes the whole daemon down
+ * (`resourceLimits` does not contain it). So a cap on the thread is no protection;
+ * it only moves the crash to a smaller page. The thread gets the budget the same
+ * read had inline, so nothing a page can do on a thread is worse than it was on
+ * the loop. A page that big still costs memory, but it answers.
  */
-const HEAP_MB = 512;
+const HEAP_MB = Math.floor(require('node:v8').getHeapStatistics().heap_size_limit / (1024 * 1024));
 /** A read this close to the live end, or of a file this small, stays on the loop. */
 const INLINE_MAX_BYTES = 1024 * 1024;
 
@@ -125,6 +129,8 @@ function createTranscriptPool({
 
   function dispatch() {
     while (queue.length) {
+      // A page whose client hung up while it waited is not read at all.
+      if (queue[0].signal && queue[0].signal.aborted) { dropQueued(queue.shift()); continue; }
       let w = idle.pop();
       if (w) {
         stopIdleTimer(w);
@@ -212,18 +218,38 @@ function createTranscriptPool({
     job.reject(closed ? closing() : crashed());
   }
 
-  /** readTranscript(file, opts) on a reader thread. */
-  function read(file, opts = {}) {
+  function dropQueued(job) {
+    if (job.onAbort) job.signal.removeEventListener('abort', job.onAbort);
+    job.reject(new PageReadError('CLIENT_GONE', 499, 'the client hung up before the page was read'));
+  }
+
+  /**
+   * readTranscript(file, opts) on a reader thread. A `signal` that aborts while
+   * the read still waits for a thread drops it from the queue; a read already
+   * running finishes (its answer is simply not sent).
+   */
+  function read(file, opts = {}, signal = null) {
     return new Promise((resolve, reject) => {
       if (closed) { reject(closing()); return; }
+      if (signal && signal.aborted) { dropQueued({ reject }); return; }
       const free = idle.length > 0 || live.size < size;
       if (!free && queue.length >= queueMax) {
         reject(new PageReadError('READER_BUSY', 503,
           'too many transcript pages are being read right now — try again in a moment'));
         return;
       }
-      queue.push({ id: ++seq, file, opts, resolve, reject, timer: null });
+      const job = { id: ++seq, file, opts, resolve, reject, timer: null, signal, onAbort: null };
+      queue.push(job);
       dispatch();
+      if (signal && queue.includes(job)) {
+        job.onAbort = () => {
+          const i = queue.indexOf(job);
+          if (i === -1) return;          // already reading
+          queue.splice(i, 1);
+          dropQueued(job);
+        };
+        signal.addEventListener('abort', job.onAbort, { once: true });
+      }
     });
   }
 
@@ -232,7 +258,7 @@ function createTranscriptPool({
    * (see readsLittle), on a reader thread otherwise. Rejects with a
    * PageReadError, whose `status` and message are the answer to send.
    */
-  async function readPage(file, opts = {}) {
+  async function readPage(file, opts = {}, signal = null) {
     let st;
     try { st = fs.statSync(file); } catch (e) { throw failed(e); }
     if (readsLittle(st.size, opts)) {
@@ -243,7 +269,7 @@ function createTranscriptPool({
         throw failed(e);
       }
     }
-    return read(file, opts);
+    return read(file, opts, signal);
   }
 
   function stats() {
