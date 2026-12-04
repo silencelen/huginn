@@ -603,6 +603,9 @@ private fun SessionConversation(
     // strip above the list, and the suggestions and question bar below it, come
     // and go after the jump to the newest, and only the shared one keeps the
     // newest message in view when they do. See ChatScreen.
+    // A mouse on Android can drag the ruler's band, which moves the list with no
+    // list event: the latch is handed those drags too.
+    val bandDrags = remember(followKey) { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val follow = FollowNewest(
         listState = listState,
         itemCount = rows.size + headerItems,
@@ -618,6 +621,7 @@ private fun SessionConversation(
         // (Follow.prepended). A page landing below a detached window moves its end.
         prepends = shown?.windowStart,
         appends = detachedAtShown,
+        scrollbar = bandDrags,
     )
     EarlierHistory(
         listState = listState,
@@ -862,6 +866,7 @@ private fun SessionConversation(
                     touch = true,
                     onJump = { onJumpTo(it.at) },
                     following = follow.following,
+                    bandDrags = bandDrags,
                     // The strip sits in Android's right-edge back gesture: a drag along
                     // it is the ruler's, not a Back (API 29+; nothing below that).
                     modifier = Modifier.systemGestureExclusion(),

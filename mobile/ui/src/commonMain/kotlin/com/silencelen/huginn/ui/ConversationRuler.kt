@@ -335,7 +335,11 @@ fun ConversationRuler(
         val a = anchorsNow
         val len = on.second - on.first
         val p = RulerStretch.scrollFor(y, 0.0, maxOf(0.0, rowCount - len)) { first ->
-            (g.y(RulerMarks.byteAt(a, first), at) + g.y(RulerMarks.byteAt(a, first + len), at)) / 2f
+            // The band as drawn: never shorter than BAND_MIN, kept inside the strip.
+            val y0 = g.y(RulerMarks.byteAt(a, first), at)
+            val y1 = g.y(RulerMarks.byteAt(a, first + len), at)
+            val bh = maxOf(bandMin, y1 - y0)
+            ((y0 + y1) / 2f).coerceIn(1f + bh / 2f, maxOf(1f + bh / 2f, g.h - 1f - bh / 2f))
         }
         val row = floor(p).toInt().coerceIn(0, maxOf(0, rowCount - 1))
         val item = leadNow + row
@@ -353,18 +357,21 @@ fun ConversationRuler(
     // the rows as they lay out; once the mouse rests, a few passes settle it.
     LaunchedEffect(dragging) {
         if (!dragging) return@LaunchedEffect
-        var asked = Float.NaN to Float.NaN
+        var asked: Triple<Float, Float, Pair<Any, Float>>? = null
         var passes = 0
-        snapshotFlow { Triple(grab, view.start, span) }.collect { (to, at, _) ->
+        snapshotFlow { Pair(Triple(grab, view.start, span), Pair(anchorsNow, geoNow.step)) }.collect { (now, scale) ->
+            val (to, at, _) = now
             if (to.isNaN()) return@collect
-            if ((to to at) != asked) {
-                asked = to to at
+            val ask = Triple(to, at, scale)
+            if (ask != asked) {
+                asked = ask
                 passes = 0
             } else if (++passes > SETTLE_PASSES) {
                 return@collect
             }
             val b = placeNow ?: return@collect
-            val lim = b.h / 2f + 1f
+            // The band as drawn stops at BAND_MIN / 2 from an end at the least.
+            val lim = minOf(b.h, bandMin) / 2f + 1f
             scrollBandTo(to.coerceIn(lim, maxOf(lim, geoNow.h - lim)))
         }
     }

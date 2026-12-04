@@ -84,7 +84,7 @@ class ConversationRulerSettleTest {
     }
 
     @Test
-    fun `a stretch brought back to the newest end by a trackpad, no newer chip left, follows the live tail`() = runComposeUiTest {
+    fun `a stretch brought back to the newest end by a trackpad, nothing newer left, follows the live tail`() = runComposeUiTest {
         val session = mutableStateOf(200)
         val rig = pane(session, mutableStateOf(true), first = 390)
         assertEquals(173, earlier())
@@ -94,7 +94,7 @@ class ConversationRulerSettleTest {
         waitForIdle()
         strip.performMouseInput { moveTo(percentOffset(0.5f, 0.5f)); scroll(0.9f) }
         waitForIdle()
-        // The ruler says it is at the newest end: no newer chip, the same count earlier as at the end.
+        // The ruler says it is at the newest end: nothing newer, the same count earlier as at the end.
         assertEquals(0, newer(), "control: the ruler shows its newest end")
         assertEquals(173, earlier())
         grow(rig, session, 3)
