@@ -553,6 +553,15 @@ fun SessionView(store: AppStore, name: String, onRestart: ((com.silencelen.hugin
         // on the pane, so no tab can answer them but this: drawn on every face,
         // above the question card, and never a reason to hold a send.
         val agentRequests by controller.agentRequests.collectAsState()
+        // ⚠ ONE STACK FOR EVERY CARD ABOVE THE COMPOSER, 0.7 OF WHAT IS LEFT
+        // (2026-12-04). Each card was its own child of this column, measured
+        // before the composer: a long request took the height first, a second
+        // one or the question card under it got the rest, and at a short window
+        // the composer was squeezed to nothing. PinnedCards hands each card the
+        // stack's whole room (a tall one scrolls inside it) and scrolls the stack
+        // when they are taller together; the composer keeps 0.3 of the height,
+        // as the question card's own 0.7 cap left it before.
+        com.silencelen.huginn.ui.PinnedCards(share = 0.7f) {
         if (agentRequests.isNotEmpty()) {
             val agentNotes by controller.agentRequestNotes.collectAsState()
             val agentAnswering by controller.agentRequestAnswering.collectAsState()
@@ -583,8 +592,10 @@ fun SessionView(store: AppStore, name: String, onRestart: ((com.silencelen.hugin
                         answering = answering,
                         note = answerNote,
                         // A tall question scrolls inside the card instead of
-                        // stranding its answer buttons below the fold.
-                        maxHeight = this@BoxWithConstraints.maxHeight * 0.7f,
+                        // stranding its answer buttons below the fold. The stack
+                        // around it already took 0.7: the card may fill its slot.
+                        maxHeight = if (constraints.hasBoundedHeight) this@BoxWithConstraints.maxHeight
+                        else androidx.compose.ui.unit.Dp.Unspecified,
                         // Hoisted like the phone's, so a half answer survives a tab flip.
                         draft = questionDrafts[cardQuestion.id] ?: com.silencelen.huginn.ui.QuestionDraft.of(cardQuestion),
                         onDraft = { controller.setQuestionDraft(cardQuestion.id, it) },
@@ -602,6 +613,7 @@ fun SessionView(store: AppStore, name: String, onRestart: ((com.silencelen.hugin
                     )
                 }
             }
+        }
         }
 
         Composer(

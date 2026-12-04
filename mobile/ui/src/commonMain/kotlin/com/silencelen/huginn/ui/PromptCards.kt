@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.OutlinedTextField
@@ -1122,6 +1123,17 @@ private fun PlanQuestionCard(
  * person is approving every character of it. Same rule as the session-request
  * card's Start: latched per request (id + digest), false until the block has
  * measured. Allow also needs the daemon's digest, which the answer carries back.
+ *
+ * ⚠ AND THE CARD SCROLLS INSIDE THE HEIGHT IT IS HANDED (2026-12-04). It had no
+ * cap: above the phone's composer a 2-line, 855-character command's card was cut
+ * at the room's bottom edge with Allow and Deny under it, and only the command's
+ * own fold could move, so nothing on screen reached them. Now a host that hands
+ * it a bounded height ([PinnedCards] hands each card the whole room) gets a card
+ * that scrolls as a whole, like the question card. A drag over the command moves
+ * its fold first and then the card (nested scrolling), so the drags that bring
+ * the buttons in are the ones that meet Allow's gate. The fold is never squeezed:
+ * the card's content is measured unbounded inside its own scroll, so a command
+ * that fits its fold counts as read at once, and a longer one can always move.
  */
 @Composable
 fun AgentRequestCard(
@@ -1137,7 +1149,7 @@ fun AgentRequestCard(
     val metrics = promptCardMetrics(compact)
     val body = AgentRequestLabels.body(request)
     var read by remember(request.id, request.digest, body) { mutableStateOf(body == null) }
-    Box(modifier) { CardShell(metrics) {
+    BoxWithConstraints(modifier.testTag("agentRequest")) { CardShell(metrics, if (constraints.hasBoundedHeight) maxHeight else Dp.Unspecified) {
         HeaderChip(AgentRequestLabels.HEADER, null)
         Text(
             AgentRequestLabels.headline(request), style = MaterialTheme.typography.bodyMedium,

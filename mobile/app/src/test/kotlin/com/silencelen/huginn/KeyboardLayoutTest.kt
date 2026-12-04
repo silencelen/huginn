@@ -200,6 +200,25 @@ class KeyboardLayoutTest {
         }
     }
 
+    /**
+     * ⚠ EVERY CARD IN A SESSION'S SLOT IS STACKED BY `PinnedCards` (2026-12-04).
+     * The slot was a plain Column: a background agent's request taller than the
+     * room was cut at its bottom edge with Allow and Deny under it, and nothing
+     * scrolled. PinnedCards hands each card the whole room and scrolls the stack;
+     * what the cards then do is drawn in :ui (PinnedCardsTest).
+     */
+    @Test
+    fun `every card in the session's slot is stacked by PinnedCards`() {
+        val text = source("ui/SessionScreen.kt")
+        val stack = text.indexOf("ComposerStack(")
+        val bar = text.indexOf("bar = {", stack)
+        val slot = text.indexOf("PinnedCards {", stack)
+        assertTrue("the session's card slot is not PinnedCards", stack > 0 && slot in (stack + 1) until bar)
+        for (card in listOf("AgentRequestCard(", "QuestionCard(", "QuestionLinkBar(", "SideQuestionCard(")) {
+            assertTrue("$card is not inside the slot's PinnedCards", text.indexOf(card, slot) in (slot + 1) until bar)
+        }
+    }
+
     @Test
     fun `the project page pays the keyboard and the bar outside its own scroll`() {
         val text = source("ui/ProjectDashboardScreen.kt")

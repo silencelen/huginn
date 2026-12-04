@@ -913,7 +913,12 @@ private fun SessionConversation(
         // and the composer got the remainder — a sliver with the keyboard up.
         ComposerStack(
             card = {
-              Column {
+              // ⚠ STACKED, NEVER A PLAIN COLUMN (2026-12-04): a Column gave the first
+              // card all of the room and cut an agent request's long command at its
+              // bottom edge, Allow and Deny under it and nothing to scroll. PinnedCards
+              // hands every card the whole room (each scrolls inside it) and scrolls
+              // the stack when they are taller together.
+              PinnedCards {
                 // A BACKGROUND AGENT's requests first: they have no dialog on the
                 // pane, so nothing else on screen can answer them (appd 3.20).
                 if (agentRequests.isNotEmpty()) {
