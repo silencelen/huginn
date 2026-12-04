@@ -4983,13 +4983,19 @@ function pendingEntries(name) {
 function transcriptTail(file, from = null, bytes = 64 * 1024) {
   let fd;
   try {
-    const st = fs.statSync(file);
+    // Open FIRST and size the OPEN file: a stat of the path and a read of the
+    // file now at that path can be two different files (a rewrite between the
+    // two), and `start: 0` promises "this is the whole file".
+    fd = fs.openSync(file, 'r');
+    const st = fs.fstatSync(fd);
     const start = from == null ? Math.max(0, st.size - bytes) : Math.max(0, Math.min(from, st.size));
     const len = st.size - start;
     if (len <= 0) return { text: '', size: st.size, start };
-    fd = fs.openSync(file, 'r');
     const b = Buffer.alloc(len);
-    fs.readSync(fd, b, 0, len, start);
+    const got = fs.readSync(fd, b, 0, len, start);
+    // A short read (the file shrank under us) is not the window asked for:
+    // report it as starting past byte 0, so no caller reads it as the whole file.
+    if (got !== len) return { text: b.subarray(0, got).toString('utf8'), size: st.size, start: Math.max(start, 1) };
     return { text: b.toString('utf8'), size: st.size, start };
   } catch { return null; } finally {
     if (fd !== undefined) { try { fs.closeSync(fd); } catch { } }
@@ -5088,19 +5094,30 @@ function transcriptBoundary(file) {
       bytes = Math.min(bytes * 2, TAIL_WIDEN_CAP_BYTES);
       continue;
     }
-    return { ...b, bytes };
+    // `noTurnYet`: idle because the whole file holds no turn at all (never
+    // prompted), not because a turn ended. Sends take it as idle; a restart
+    // does not (see restartHold).
+    const noTurnYet = b.idle === true && b.unknown === false && b.lastKind === null;
+    return { ...b, bytes, ...(noTurnYet ? { noTurnYet: true } : {}) };
   }
+}
+
+/** The boundary as the state reads and the restart sweep use it: no turn yet is no word, as before. */
+function neverTurned(b) {
+  return b && b.noTurnYet ? { idle: false, lastKind: null, unknown: true } : b;
 }
 
 async function checkGates(name) {
   const file = transcriptPath(name);
   let idle = true;
   let lastKind = null;
+  let noTurnYet = false;
   if (file) {
     const b = transcriptBoundary(file);
     if (b) {
       idle = b.idle;
       lastKind = b.lastKind;
+      noTurnYet = b.noTurnYet === true;
       if (b.unknown) {
         log(`typing: ${name}: no conversational record in the last `
           + `${Math.round(b.bytes / 1024)}KB of the transcript; treating the turn as unfinished`);
@@ -5146,7 +5163,7 @@ async function checkGates(name) {
   // Whether the 'modal' above is the side question's overlay (`/btw`): it holds
   // every message, but not the Screen tab's own keys, which are how it is used.
   const paneSide = lines ? sideLib.overlayUp(lines) : false;
-  return { idle, lastKind, paneWhy, paneSide, starting, composerEmpty, composerHolds, composer, shell, shellMode,
+  return { idle, lastKind, noTurnYet, paneWhy, paneSide, starting, composerEmpty, composerHolds, composer, shell, shellMode,
     sessionState: readSessionState(name), transcript: file, lines };
 }
 
@@ -7969,7 +7986,10 @@ async function restartHold(name, { force = false, panePid = null, rec = null } =
   const attached = ((await attachedCount(name)) || 0) > 0;
   const stateWord = st ? st.state : null;
   const word = runtimeLib.safePointHold({
-    state: stateWord === 'running' || gate.idle === false ? 'running' : stateWord,
+    // A session that never ran a turn is idle for a send but is held for a
+    // restart as before: whether `claude --resume` reopens a file with no
+    // message in it is unproven, and a failed relaunch leaves a shell.
+    state: stateWord === 'running' || gate.idle === false || gate.noTurnYet ? 'running' : stateWord,
     dialog,
     draft,
     bg: bg.total > 0 || exitSaid,
@@ -8191,7 +8211,7 @@ function derivedSessionState(name) {
   try { st = fs.statSync(c.transcript); } catch { return null; }
   const key = `${st.size}:${st.mtimeMs}`;
   if (!c.live || c.live.key !== key) {
-    c.live = { key, mtimeMs: st.mtimeMs, word: seedstate.livenessWord(transcriptBoundary(c.transcript)) };
+    c.live = { key, mtimeMs: st.mtimeMs, word: seedstate.livenessWord(neverTurned(transcriptBoundary(c.transcript))) };
   }
   const bornMs = (sessionBorn.get(name) || 0) * 1000;
   const sinceMs = Math.max(Math.floor(c.live.mtimeMs) || 0, bornMs) || now;

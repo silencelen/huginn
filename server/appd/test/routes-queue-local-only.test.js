@@ -236,14 +236,15 @@ test('an automated send to a session that has only run /rename goes out at once'
   await until(() => inPane(name, 'MARKER-RENAME-ONLY'), 10_000, 'the message to reach the pane');
 });
 
-test('the restart hold reads that session idle: the next hold in line (load) answers, never running', async () => {
+test('the restart hold keeps answering as at eb2b894e for that session: running, so nothing is restarted that was not before', async () => {
   // restartHold is what the restart sweep asks of every candidate; the route
-  // answers its word. `running` here is the transcript read as mid-turn.
+  // answers its word. A session that never ran a turn is idle for a SEND only:
+  // whether `claude --resume` reopens a file with no message in it is unproven.
   const name = await startPane('restart');
   await writeState(name, renameOnlyTranscript(name));
   const r = await api(`/v1/sessions/${name}/restart`, { method: 'POST', body: '{}' });
   assert.equal(r.status, 202, JSON.stringify(r.body));
-  assert.equal(r.body.blockedBy, 'load', JSON.stringify(r.body));
+  assert.equal(r.body.blockedBy, 'running', JSON.stringify(r.body));
 });
 
 test('past the first 64 KB window (a large record after the /rename) the reader widens to byte 0 and the send goes out', async () => {
