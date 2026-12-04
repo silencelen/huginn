@@ -91,7 +91,8 @@ function world({ withMember = false, emptyHost = false } = {}) {
   w.unrecord = (name) => { delete reg[name]; };
   const copy = () => JSON.parse(JSON.stringify(w.project));
   w.start = () => {
-    w.ends = sessreg.endMemory();
+    // The keep's monotonic clock is this world's time, which only moves forward.
+    w.ends = sessreg.endMemory(sessreg.ENDED_KEEP_S, () => w.clock / 1000);
     w.box = lift(['reconcileSessionRegistryPass', 'probeSessionEnded', 'sawTmuxServer', 'tmuxServerRuns', 'reconcileProjectsPass'], {
       // lost-restore's loss watch rides the same pass; these tests judge rows only.
       watchServerLoss: async () => {},
@@ -328,14 +329,21 @@ test('guard: the daemon restarts between the end and the probe — no archive fr
 // ---- the pure halves ----------------------------------------------------------
 
 test('endMemory: an end is recalled with its server and time inside ENDED_KEEP_S and not a second after; forget drops it', () => {
-  const m = sessreg.endMemory();
+  let mono = 1000;   // the keep's monotonic clock, moved here with the wall clock
+  const m = sessreg.endMemory(sessreg.ENDED_KEEP_S, () => mono);
   const t = 1_796_000_000;
   assert.strictEqual(m.note('a', X, t), true);
   assert.deepStrictEqual(m.recall('a', t), { pid: X.pid, start: X.start, at: t });
+  mono += sessreg.ENDED_KEEP_S;
   assert.deepStrictEqual(m.recall('a', t + sessreg.ENDED_KEEP_S), { pid: X.pid, start: X.start, at: t }, 'the last second of the window');
+  mono += 1;
   assert.strictEqual(m.recall('a', t + sessreg.ENDED_KEEP_S + 1), null, 'past it');
+  m.note('a', X, t);
   assert.strictEqual(m.recall('a', t - 1), null, 'a clock that went back is not "recent"');
+  assert.strictEqual(m.recall('a', t), null, 'and the note is gone: it does not wake when the clock comes back');
+  m.note('a', X, t);
   assert.strictEqual(m.recall('a', 'later'), null);
+  m.note('a', X, t);
   assert.strictEqual(m.recall('b', t), null, 'another name');
   m.forget('a');
   assert.strictEqual(m.recall('a', t), null);
@@ -346,7 +354,8 @@ test('endMemory: an end is recalled with its server and time inside ENDED_KEEP_S
 });
 
 test('endMemory: only a name, a whole server and a time are remembered; a stale note goes when the next is made', () => {
-  const m = sessreg.endMemory(60);
+  let mono = 1000;
+  const m = sessreg.endMemory(60, () => mono);
   const t = 1_796_000_000;
   const bad = [['', X, t], [null, X, t], ['a', null, t], ['a', { pid: X.pid }, t], ['a', { pid: 0, start: 1 }, t],
     ['a', 'X', t], ['a', X, 0], ['a', X, 'soon'], ['a', X, NaN], ['a', X, -5]];
@@ -355,6 +364,7 @@ test('endMemory: only a name, a whole server and a time are remembered; a stale 
   }
   assert.strictEqual(m.size, 0);
   m.note('old', X, t);
+  mono += 61;
   m.note('new', Y, t + 61);
   assert.strictEqual(m.size, 1, 'the stale note went');
   assert.strictEqual(m.recall('new', t + 61).pid, Y.pid);

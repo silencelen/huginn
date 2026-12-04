@@ -236,37 +236,77 @@ function endedVerdict(v, here, row, serverRuns = null, ended = null) {
 // own server confirming an end), a name live again is forgotten, and a
 // restart forgets everything: never a write sooner than the row would have
 // allowed, only the one the race between the two reconciles lost.
+//
+// ⚠ A NOTE NEVER OUTLIVES A SIGHTING (2026-12-04, hostile check). Only the
+// registry pass forgot a note, but the projects pass decides from its own
+// listing: the lead ended as X's last session (noted), a second server took
+// the socket path, the lead was made again there and listed by the projects
+// pass only, that server's socket went, and X answered again, empty, inside
+// the keep: the note archived a project whose lead was running. Every place
+// the daemon learns a name is alive now forgets its note (`forget`: the
+// listings through rememberBorn, a launch, tmux saying it has it), and a
+// question asked before such a sighting can no longer write one (`ask`).
+// The keep is on a monotonic clock: a wall clock stepped back made a note
+// sleep and wake later. The wall time is kept to say when the end was
+// confirmed, and a wall clock that reads before it drops the note.
 
 /** How long an end proved from the same server is remembered after the proof, in seconds. */
 const ENDED_KEEP_S = 10 * 60;
 
+/** Seconds on a clock that never steps (process.hrtime): what a note's keep is measured on. */
+function monoSeconds() {
+  return Number(process.hrtime.bigint() / 1000n) / 1e6;
+}
+
 /**
- * The daemon's memory of the ends it proved from the same server:
- * `note(name, server, now)` records one (a whole `{ pid, start }` and a time
- * in unix seconds, or nothing: false), `recall(name, now)` gives a copy of
- * `{ pid, start, at }` while it is at most `keepS` old (a clock that went back
- * reads as not recent), `forget(name)` drops one. A note drops the stale ones.
+ * The daemon's memory of the ends it proved from the same server.
+ *
+ *   * `ask()`, before the tmux question that may prove an end: the moment it
+ *     was asked, for note();
+ *   * `note(name, server, now, asked)` records one: a whole `{ pid, start }`,
+ *     the wall time `now` in unix seconds, and the monotonic time the keep is
+ *     measured on. Refused (false) for anything less, and when the name was
+ *     seen alive at or after `asked`: the end that question proved is not the
+ *     last word about the name. A note drops the stale ones;
+ *   * `recall(name, now)` gives a copy of `{ pid, start, at }` while the note
+ *     is at most `keepS` old on the monotonic clock and the wall clock `now`
+ *     does not read before it; a note that fails either is dropped, so it never
+ *     sleeps and wakes;
+ *   * `forget(name)`: the name was seen alive. Its note goes, and a question
+ *     asked before this moment cannot write one.
+ *
+ * [clock] is the monotonic clock in seconds (a test's own, or process.hrtime).
  */
-function endMemory(keepS = ENDED_KEEP_S) {
-  const ends = new Map();   // name -> { pid, start, at }
-  const fresh = (e, now) => {
-    const t = Number(now);
-    return Number.isFinite(t) && t >= e.at && t - e.at <= keepS;
+function endMemory(keepS = ENDED_KEEP_S, clock = monoSeconds) {
+  const ends = new Map();    // name -> { pid, start, at, t }
+  const seen = new Map();    // name -> monotonic time of the last sighting
+  const fresh = (e, now, t) => {
+    const wall = Number(now);
+    return Number.isFinite(wall) && wall >= e.at && Number.isFinite(t) && t >= e.t && t - e.t <= keepS;
   };
   return {
-    note(name, server, now) {
+    ask() { return clock(); },
+    note(name, server, now, asked = null) {
       const srv = server && typeof server === 'object' ? serverFrom(server.pid, server.start) : null;
       const at = posInt(now);
+      const t = clock();
       if (typeof name !== 'string' || !name || !srv || !at) return false;
-      for (const [n, e] of ends) if (!fresh(e, at)) ends.delete(n);
-      ends.set(name, { pid: srv.pid, start: srv.start, at });
+      for (const [n, e] of ends) if (!fresh(e, at, t)) ends.delete(n);
+      for (const [n, s] of seen) if (t - s > keepS) seen.delete(n);
+      if (asked !== null && !(seen.has(name) ? Number(asked) > seen.get(name) : Number.isFinite(Number(asked)))) return false;
+      ends.set(name, { pid: srv.pid, start: srv.start, at, t });
       return true;
     },
     recall(name, now) {
       const e = ends.get(name);
-      return e && fresh(e, now) ? { ...e } : null;
+      if (!e) return null;
+      if (!fresh(e, now, clock())) { ends.delete(name); return null; }
+      return { pid: e.pid, start: e.start, at: e.at };
     },
-    forget(name) { ends.delete(name); },
+    forget(name) {
+      ends.delete(name);
+      seen.set(name, clock());
+    },
     get size() { return ends.size; },
   };
 }

@@ -15,6 +15,7 @@ function box(seen, initial = {}) {
   const logs = [];
   const b = lift(['registryAdd'], {
     sessreg,
+    recentEnds: sessreg.endMemory(),   // a launch forgets the name's end note
     loadRegistry: () => JSON.parse(JSON.stringify(reg)),
     saveRegistry: (s) => { reg = JSON.parse(JSON.stringify(s)); },
     log: (l) => logs.push(l),

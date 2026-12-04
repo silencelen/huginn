@@ -1336,7 +1336,21 @@ function readSessionState(name) {
  */
 const sessionBorn = new Map();   // name -> epoch seconds
 
+/**
+ * The ends probeSessionEnded (and hardEndSession's own kill) proved from the
+ * server the registry row named, kept past the row for sessreg.ENDED_KEEP_S on
+ * a monotonic clock (sessreg endMemory). In memory on purpose: a restarted
+ * daemon remembers none, which can only hold a project open longer, never
+ * archive one sooner. ⚠ A note never outlives a sighting: every place the
+ * daemon learns the name is alive forgets it — each name a tmux call shows
+ * alive (rememberBorn, below), a launch (registryAdd), tmux saying it has the
+ * name (probeSessionEnded), the listings of both reconciles.
+ */
+const recentEnds = sessreg.endMemory();
+
+/** A name tmux has just shown alive, with its birth time: also a sighting for [recentEnds]. */
 function rememberBorn(name, created) {
+  recentEnds.forget(name);
   const n = Number(created);
   if (Number.isFinite(n) && n > 0) sessionBorn.set(name, n);
 }
@@ -2387,6 +2401,8 @@ async function sawTmuxServer(server, startedHere = false) {
 
 function registryAdd(name, fields) {
   if (!name || sessreg.isReserved(name)) return;
+  // A launch is a sighting: an end remembered for the name was another session's.
+  recentEnds.forget(name);
   const s = loadRegistry();
   const now = Math.floor(Date.now() / 1000);
   if (!s[name]) s[name] = { name, createdAt: now, claudeSessionId: null, cwd: null };
@@ -3227,24 +3243,20 @@ async function probeSessionGone(name) {
 async function probeSessionEnded(name) {
   const row = loadRegistry()[name] || null;
   if (sessreg.isLost(row)) return sessreg.endedVerdict(null, null, row);
+  // Before the question: a sighting of the name from here on (a listing, a
+  // launch) refuses the note this answer would write.
+  const asked = recentEnds.ask();
   const r = await run('tmux', ['display-message', '-p', '#{pid}\t#{start_time}', ';', 'has-session', '-t', `=${name}`]);
   const here = sessreg.parseServer(r.stdout);
   if (here) await sawTmuxServer(here);
   const now = Math.floor(Date.now() / 1000);
-  const v = sessreg.endedVerdict(tmuxSockLib.probeVerdict(r), here, row, tmuxServerRuns,
+  const probed = tmuxSockLib.probeVerdict(r);
+  if (probed.gone === false) recentEnds.forget(name);   // tmux has it: a sighting
+  const v = sessreg.endedVerdict(probed, here, row, tmuxServerRuns,
     row ? null : recentEnds.recall(name, now));
-  if (v.gone === true && row && sessreg.sameServer(sessreg.serverOf(row), here)) recentEnds.note(name, here, now);
+  if (v.gone === true && row && sessreg.sameServer(sessreg.serverOf(row), here)) recentEnds.note(name, here, now, asked);
   return v;
 }
-
-/**
- * The ends [probeSessionEnded] proved from the server the registry row named,
- * kept past the row for sessreg.ENDED_KEEP_S (sessreg endMemory). In memory on
- * purpose: a restarted daemon remembers none, which can only hold a project
- * open longer, never archive one sooner. A name back in a session listing is
- * forgotten (reconcileSessionRegistryPass): the session that ended was not it.
- */
-const recentEnds = sessreg.endMemory();
 
 /**
  * Whether a tmux server still runs as [pid]: tmux's own process title, `tmux:
@@ -6101,7 +6113,11 @@ async function archiveAndEnd(name, opts = {}) {
  * lease. Used by the DELETE route and by the auto-end.
  */
 async function hardEndSession(name) {
-  const { err, stderr } = await run('tmux', ['kill-session', '-t', `=${name}`]);
+  // The row's server, read before the kill (registryRemove drops the row below).
+  const row = loadRegistry()[name] || null;
+  // `#{pid}\t#{start_time}` first, in the SAME invocation: the server the kill ran in.
+  const { err, stdout, stderr } = await run('tmux',
+    ['display-message', '-p', '#{pid}\t#{start_time}', ';', 'kill-session', '-t', `=${name}`]);
   // ⚠ TWO FAILURES, ONE OF WHICH IS NOT A FAILURE (#14). tmux saying "no such
   // session" means this name is already dead, which is the end state this
   // function exists to reach — so the bookkeeping below MUST still run. Skipping
@@ -6123,6 +6139,19 @@ async function hardEndSession(name) {
   // leaves the session alive and still registered, which is correct, because it is
   // still running and would still be worth bringing back if the power went now.
   registryRemove(name);
+  // ⚠ THE DAEMON'S OWN KILL IS AN END PROVED (2026-12-04). A lead ended here
+  // while it was its server's last session took its row with it and left no
+  // note, so its project read "active" for as long as the empty server ran.
+  // Noted only from a kill that exited 0 in the server the row named, which
+  // that same tmux call reported: never from the absent branch above ("can't
+  // find session" is what a NEW server says, 2026-11-29), never from the
+  // server last seen. The note is then believed only as probeSessionEnded's are.
+  // No `asked` here: nothing awaits between tmux's answer and the note, and a
+  // listing still in flight from before the kill shows the session being killed.
+  const here = err ? null : sessreg.parseServer(stdout);
+  if (here && !sessreg.isLost(row) && sessreg.sameServer(sessreg.serverOf(row), here)) {
+    recentEnds.note(name, here, Math.floor(Date.now() / 1000));
+  }
   await releaseSize(name).catch(() => { });
   softEnds.delete(name);
   launchingAt.delete(name);
@@ -6309,6 +6338,14 @@ async function reconcileSessionRegistryPass() {
     let open = null;
     try { open = projectsLib.membershipIndex(listProjects()); } catch { open = null; }
     if (open) expired = new Set(overdue.filter((name) => !open.has(name)));
+  }
+  // Confirmed ended, but not a row a launch rewrote while the probes ran
+  // (registryAdd moved its updatedAt), as for the lost ones above: the end was
+  // the session before it, and this one runs.
+  for (const name of [...gone]) {
+    if (!merged[name] || !recordedRows[name] || merged[name].updatedAt === recordedRows[name].updatedAt) continue;
+    gone.delete(name);
+    log(`session registry: ${name} was launched again while its end was being confirmed — kept`);
   }
   const keep = new Set(Object.keys(merged).filter((name) => !gone.has(name) && !expired.has(name)));
   const { next, removed } = sessreg.pruneDead(merged, keep);
@@ -13751,6 +13788,8 @@ function watchProject(project, nowMs, reg) {
  * the probe held for good. The probe now remembers the end it proved from the
  * row's server for a few minutes (recentEnds), and believes it only from that
  * same server, still empty, asked just before the write: the bar above, kept.
+ * The daemon's own kill in the row's server (hardEndSession) notes the same
+ * way, and any sighting of the name forgets the note — this pass's listing too.
  */
 const projectAbsence = absenceLib.absenceLedger(ABSENT_CONFIRM_MS);
 let projectsReconcileBusy = false;
@@ -13765,6 +13804,9 @@ async function reconcileProjects() {
 async function reconcileProjectsPass() {
   const live = await listSessions();
   if (live === null) return;   // listSessions has said why, once
+  // Every name this listing shows alive forgets its end note (recentEnds): the
+  // decision below is made from this listing, not from the registry pass's.
+  for (const row of live) recentEnds.forget(row.name);
   // A session mid-restart (its Claude quit, the next not yet up) is live however
   // a listing read it: never dropped, never re-bound, never archived for.
   withRestartingPresent(live);

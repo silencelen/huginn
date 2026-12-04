@@ -266,6 +266,7 @@ function gate({ socket = '', systemdRun = 'systemd-run', unit = null } = {}) {
     learnTmuxServerUnit: async () => {},
     loadRegistry: () => JSON.parse(JSON.stringify(g.reg)),
     saveRegistry: (s) => { g.reg = JSON.parse(JSON.stringify(s)); },
+    recentEnds: sessreg.endMemory(),   // a launch forgets the name's end note
     log: (l) => g.logs.push(l),
     Date,
   }, PRELUDE);
