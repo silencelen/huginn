@@ -137,3 +137,90 @@ test('the note is skipped in place: the verdict is whatever came before the comm
   // Nothing conversational before it in the window: unknown (the caller widens), never idle.
   assert.deepEqual(t.boundaryFromTail(tail(...renameRecords('a'))), { idle: false, lastKind: null, unknown: true });
 });
+
+// ------------------------------------------------ the whole file, read from byte 0
+//
+// A transcript that holds ONLY local commands (a /rename or /context before any
+// prompt) has no conversational record at all, so the tail rule above can only
+// say `unknown`, and the caller, having widened to the whole file, still got
+// `unknown`: the session read as not idle for good. Every automated send waited
+// out its ten minutes and dropped, and the restart hold read it as running.
+//
+// When the caller says the window starts at byte 0 (`fromStart`, from the reader,
+// never guessed from the text), an absence is evidence: no turn has ever run.
+// Except while a command's input is on record without its output: a prompt
+// command (a skill, /loop) the model is working on still holds.
+
+const whole = (s) => t.boundaryFromTail(s, { fromStart: true });
+const IDLE_NO_TURN = { idle: true, lastKind: null, unknown: false };
+const UNSEEN = { idle: false, lastKind: null, unknown: true };
+const compactBoundary = { type: 'system', subtype: 'compact_boundary', compactMetadata: { trigger: 'manual', preTokens: 1234 } };
+const compactSummary = { type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true,
+  message: { role: 'user', content: 'This session is being continued from a previous conversation that ran out of context.' } };
+
+test('only a /rename, read from byte 0, is idle: no turn has ever run (the measured 2.1.322 records)', () => {
+  assert.deepEqual(whole(tail(...renameRecords('api-refactor'))), IDLE_NO_TURN);
+  assert.deepEqual(whole(tail(...renameRecords('a'), ...renameRecords('b'))), IDLE_NO_TURN);
+  assert.deepEqual(whole(tail(...renameRecords('a'), ...bookkeeping)), IDLE_NO_TURN);
+  // A command whose output is on record is over, whatever came after it.
+  assert.deepEqual(whole(tail(cmdName('compact'), cmdOut('compact', 'done'), ...renameRecords('a'))), IDLE_NO_TURN);
+});
+
+test('only a /context, read from byte 0, is idle; in the older user-record shape too', () => {
+  assert.deepEqual(whole(tail(cmdName('context'), cmdOut('context', 'Context usage shown'), contextNote)), IDLE_NO_TURN);
+  const caveat = { type: 'user', isMeta: true, message: { role: 'user', content: '<local-command-caveat>Run directly, not sent to the model.</local-command-caveat>' } };
+  const oldIn = { type: 'user', message: { role: 'user', content: '<command-name>/context</command-name>' } };
+  const oldOut = { type: 'user', message: { role: 'user', content: '<local-command-stdout>Context usage shown</local-command-stdout>' } };
+  assert.deepEqual(whole(tail(caveat, oldIn, oldOut, contextNote)), IDLE_NO_TURN);
+});
+
+test('guard: a /rename and then a typed prompt with no turn marker yet is a turn start', () => {
+  assert.deepEqual(whole(tail(...renameRecords('a'), prompt('now fix the tests'))), { idle: false, lastKind: 'user', unknown: false });
+  assert.equal(whole(tail(...renameRecords('a'), prompt('go'), hookReminder)).idle, false);
+  // A meta record that starts a turn, right behind the command, is a turn too.
+  for (const rec of [peerMessage, idleNotice, taskNotice]) assert.equal(whole(tail(...renameRecords('a'), rec)).idle, false);
+});
+
+test('guard: a prompt command whose input is on record without its output holds, from byte 0 too', () => {
+  const loop = { type: 'user', message: { role: 'user', content: '<command-name>/loop</command-name>\n<command-args>5m check</command-args>' } };
+  assert.deepEqual(whole(tail(loop)), { idle: false, lastKind: 'user', unknown: false });
+  assert.equal(whole(tail(...renameRecords('a'), loop)).idle, false);
+  assert.equal(whole(tail(...renameRecords('a'), prompt('<command-message>x</command-message>\n<command-name>/x</command-name>'), skillText)).idle, false);
+  // The 2.1.3xx shape: a system/local_command input with no output behind it
+  // holds as it does today (could not see a boundary), never idle.
+  assert.deepEqual(whole(tail(cmdName('compact'))), UNSEEN);
+  assert.deepEqual(whole(tail(...renameRecords('a'), cmdName('compact'))), UNSEEN);
+  // Another command answered after it does not answer it.
+  assert.deepEqual(whole(tail(cmdName('compact'), ...renameRecords('a'))), UNSEEN);
+});
+
+test('guard: the same records in a window that starts mid-file are still unknown, never idle from an absence', () => {
+  const recs = tail(...renameRecords('a'));
+  assert.deepEqual(t.boundaryFromTail(recs), UNSEEN, 'no option: the window is a tail');
+  assert.deepEqual(t.boundaryFromTail(recs, { fromStart: false }), UNSEEN);
+  assert.deepEqual(t.boundaryFromTail(recs, {}), UNSEEN);
+  // Only a real `true` from the reader counts.
+  for (const v of [1, 'true', 'yes', {}]) assert.deepEqual(t.boundaryFromTail(recs, { fromStart: v }), UNSEEN, String(v));
+  // A big file whose head is cut: the first line is a fragment of a record.
+  const big = line({ type: 'attachment', attachment: { type: 'file', content: 'x'.repeat(4096) } });
+  assert.deepEqual(t.boundaryFromTail(`${big.slice(1500)}\n${recs}`), UNSEEN);
+});
+
+test('guard: an empty transcript (0 bytes) reads as today, unknown and not idle', () => {
+  assert.deepEqual(whole(''), UNSEEN);
+  assert.deepEqual(whole('\n\n  \n'), UNSEEN);
+  assert.deepEqual(whole(null), UNSEEN);
+  // A line that does not parse is a record nobody could read, even from byte 0.
+  assert.deepEqual(whole('not json at all\n{oops'), UNSEEN);
+  assert.deepEqual(whole(`${tail(...renameRecords('a'))}{"type":"user","message":{"ro`), UNSEEN);
+  assert.deepEqual(whole(`${tail(...renameRecords('a'))}42\n`), UNSEEN);
+});
+
+test('guard: a compaction summary alone reads as today, unknown: turns ran before it', () => {
+  assert.deepEqual(whole(tail(compactBoundary, compactSummary)), UNSEEN);
+  assert.deepEqual(whole(tail(compactSummary)), UNSEEN);
+  assert.deepEqual(whole(tail(compactBoundary, compactSummary, ...renameRecords('a'))), UNSEEN);
+  // After a finished turn the verdict is still the turn's, as before.
+  assert.deepEqual(whole(tail(prompt('x'), answer, turnEnd, compactBoundary, compactSummary)),
+    { idle: true, lastKind: 'system/turn_duration', unknown: false });
+});

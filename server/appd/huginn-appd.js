@@ -4976,18 +4976,21 @@ function pendingEntries(name) {
   return q.inFlight ? [q.inFlight, ...q.entries] : q.entries;
 }
 
-/** The last 64 KB of a session's jsonl transcript, plus its size, or null. */
+/**
+ * The last 64 KB of a session's jsonl transcript, plus its size and the byte the
+ * text starts at (`start`: 0 means the text is the whole file), or null.
+ */
 function transcriptTail(file, from = null, bytes = 64 * 1024) {
   let fd;
   try {
     const st = fs.statSync(file);
     const start = from == null ? Math.max(0, st.size - bytes) : Math.max(0, Math.min(from, st.size));
     const len = st.size - start;
-    if (len <= 0) return { text: '', size: st.size };
+    if (len <= 0) return { text: '', size: st.size, start };
     fd = fs.openSync(file, 'r');
     const b = Buffer.alloc(len);
     fs.readSync(fd, b, 0, len, start);
-    return { text: b.toString('utf8'), size: st.size };
+    return { text: b.toString('utf8'), size: st.size, start };
   } catch { return null; } finally {
     if (fd !== undefined) { try { fs.closeSync(fd); } catch { } }
   }
@@ -5068,13 +5071,17 @@ const TAIL_WIDEN_CAP_BYTES = 4 * 1024 * 1024;
  * liveness authority the send gate trusts over the pane, shared with the state
  * read of a session that has no state file (derivedSessionState). `{idle,
  * lastKind, unknown, bytes}`, or null when the file cannot be read at all.
+ *
+ * A window that reaches byte 0 is the whole file, and the reader says so
+ * (`fromStart`): a whole file with no turn in it, only local commands (a
+ * /rename before the first prompt), is idle, not "could not see" for good.
  */
 function transcriptBoundary(file) {
   let bytes = 64 * 1024;
   for (;;) {
     const tail = transcriptTail(file, null, bytes);
     if (!tail) return null;
-    const b = typing.boundaryFromTail(tail.text);
+    const b = typing.boundaryFromTail(tail.text, { fromStart: tail.start === 0 });
     // Widen only on "I could not SEE a boundary", never on "there isn't one":
     // a window holding a conversational record has answered the question.
     if (b.unknown && bytes < TAIL_WIDEN_CAP_BYTES && bytes < tail.size) {

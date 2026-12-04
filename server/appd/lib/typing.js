@@ -274,6 +274,56 @@ function kindOf(rec) {
 }
 
 /**
+ * Is this record a command's INPUT line, in either shape: a `system/local_command`
+ * record that is not its output (2.1.3xx), or the older `user` record
+ * (localCommandPart 'input')?
+ */
+function isLocalCommandInput(rec) {
+  if (!rec) return false;
+  if (rec.type === 'system' && rec.subtype === 'local_command') {
+    return typeof rec.content === 'string' && !isLocalCommandOutput(rec)
+      && /^<(?:command-name|command-message|bash-input)>/.test(rec.content.trimStart());
+  }
+  return localCommandPart(rec) === 'input';
+}
+
+/**
+ * Do these lines, the WHOLE transcript from byte 0 with no conversational record
+ * that answered, show that no turn has ever run?
+ *
+ * ⚠ A /rename BEFORE THE FIRST PROMPT HELD EVERY AUTOMATED SEND (D13 item 5).
+ * A session that has only run local commands (`/rename`, `/context`) has
+ * nothing conversational on record, so the tail rule can only say `unknown`;
+ * the caller widened to the whole file and still got `unknown`, and that read
+ * as mid-turn for good: every automated send waited out its ten minutes and
+ * dropped, and the restart sweep read the session as running. Read from byte
+ * 0, the absence is the evidence: no turn has run.
+ *
+ * Not when anything says otherwise: a line that does not parse (a record
+ * nobody could read: an append caught half-written), no record at all (an
+ * empty file reads as it always has), a compaction (turns ran before it, and
+ * one compacted mid-turn goes on after it), or a command whose input is on
+ * record without its output (a prompt command, a skill or `/loop`, that the
+ * model is working on; another command answered after it does not answer it).
+ */
+function noTurnEverRan(lines) {
+  let records = 0;
+  let open = 0;
+  for (const raw of lines) {
+    const s = raw.trim();
+    if (!s) continue;
+    let rec;
+    try { rec = JSON.parse(s); } catch { return false; }
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return false;
+    records += 1;
+    if (rec.isCompactSummary === true || (rec.type === 'system' && rec.subtype === 'compact_boundary')) return false;
+    if (isLocalCommandOutput(rec)) open = Math.max(0, open - 1);
+    else if (isLocalCommandInput(rec)) open += 1;
+  }
+  return records > 0 && open === 0;
+}
+
+/**
  * Is the session between turns, judged from the tail of its jsonl transcript?
  *
  * `idle` iff the last CONVERSATIONAL record is a boundary — the turn marker, an
@@ -287,8 +337,13 @@ function kindOf(rec) {
  * A tail read from the middle of a file starts mid-line; that first fragment is
  * dropped by the same rule that drops any unparseable line. An empty or
  * all-unparseable tail is `idle: false` — never assume idle from an absence.
+ *
+ * `opts.fromStart === true` is the READER saying the window starts at byte 0,
+ * so it holds the whole file: there, and only there, a window with no
+ * conversational record is a session no turn has run on (noTurnEverRan), which
+ * is idle. Never guessed from the text: a tail can start on a whole line.
  */
-function boundaryFromTail(jsonlTail) {
+function boundaryFromTail(jsonlTail, opts = null) {
   const lines = String(jsonlTail || '').split('\n');
   // A local command's output was stepped over, so the command line that
   // produced it (the record before it, reading back) is stepped over too.
@@ -322,6 +377,8 @@ function boundaryFromTail(jsonlTail) {
   // window parsed fine while the fragment of the big record did not. Reported as
   // plain `idle:false` it blocked every automated send on 'turn' until the
   // ten-minute drop. The caller widens the window on this flag.
+  // Once the window is the whole file, an absence is an answer (noTurnEverRan).
+  if (opts && opts.fromStart === true && noTurnEverRan(lines)) return { idle: true, lastKind: null, unknown: false };
   return { idle: false, lastKind: null, unknown: true };
 }
 
