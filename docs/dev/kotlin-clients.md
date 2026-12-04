@@ -286,6 +286,12 @@ Each of these fails silently: nothing warns, and the screen is wrong.
   extracts the native for the host. A Windows image built on Linux must carry
   `skiko-windows-x64.dll` and `icudtl.dat` beside the jars itself, or it launches into a
   `RenderException`.
+- **The Windows image carries JNA's `jnidispatch.dll` beside the jars, signed.** Left alone, JNA
+  unpacks an unsigned copy into `%TEMP%` at first use, which WDAC, Smart App Control or an ASR
+  rule may block; the lock check then reads "unknown". The release takes the DLL out of the jna jar
+  in the image (`mobile/scripts/jna-windows.sh`), signs it with the launcher, and starts the JVM with
+  `-Djna.boot.library.path=$APPDIR -Djna.nounpack=true -Djna.nosys=true`. Its gate refuses an image
+  whose DLL is missing, unsigned, or not that jar's own win32-x86-64 build.
 - **jpackage puts every jar in `--input` on the classpath.** It needs `--main-jar` and nothing
   else. What Compose adds are three `--java-options`, the same ones its generated Linux launcher
   `.cfg` lists.

@@ -669,6 +669,13 @@ if [ "$LINUX_ONLY" = 0 ]; then
       'skiko-windows-x64.dll*' 'icudtl.dat' -d . && mkdir -p resources)
   [ -f "$WIN/lib/skiko-windows-x64.dll" ] || {
     echo "REFUSING: skiko-windows-x64.dll was not extracted" >&2; exit 1; }
+  # JNA's native the same way, out of the very jna jar staged above. Left to
+  # itself JNA unpacks an UNSIGNED copy into %TEMP% at first use, which WDAC,
+  # Smart App Control or an ASR rule may block, and the lock check then reads
+  # "unknown" (a locked PC would no longer end a screen share). Beside the jars
+  # it is signed with the launcher below, and the launcher's jna options make
+  # it the only one JNA loads. See scripts/jna-windows.sh.
+  scripts/jna-windows.sh stage "$WIN/lib" || exit 1
 
   # The jlink module list is READ OUT of the Linux runtime image rather than
   # written here. It is the same application, so it is the same module set, and a
@@ -690,8 +697,11 @@ if [ "$LINUX_ONLY" = 0 ]; then
     tail -40 "$LOG"; echo "REFUSING: cross-jlink produced no runtime image" >&2; exit 1; }
 
   # The java-options are Compose's own, copied from the launcher .cfg that
-  # createDistributable generated for Linux. jpackage puts every jar in --input
-  # on the classpath itself, so there is nothing to post-process.
+  # createDistributable generated for Linux, then three for Windows alone: JNA
+  # loads app\jnidispatch.dll ($APPDIR), never unpacks one into %TEMP% and
+  # never takes one from PATH (scripts/jna-windows.sh checks the .cfg). jpackage
+  # puts every jar in --input on the classpath itself, so there is nothing to
+  # post-process.
   xvfb-run -a wine "$WIN_JDK/bin/jpackage.exe" \
     --type app-image \
     --name huginn-desktop-kt \
@@ -706,7 +716,10 @@ if [ "$LINUX_ONLY" = 0 ]; then
     --dest "$(winepath -w "$PWD/$WIN/image")" \
     --java-options '-Dcompose.application.resources.dir=$APPDIR\resources' \
     --java-options '-Dcompose.application.configure.swing.globals=true' \
-    --java-options '-Dskiko.library.path=$APPDIR' >> "$LOG" 2>&1 || true
+    --java-options '-Dskiko.library.path=$APPDIR' \
+    --java-options '-Djna.boot.library.path=$APPDIR' \
+    --java-options '-Djna.nounpack=true' \
+    --java-options '-Djna.nosys=true' >> "$LOG" 2>&1 || true
   APP_IMAGE="$WIN/image/huginn-desktop-kt"
   [ -f "$APP_IMAGE/huginn-desktop-kt.exe" ] || {
     tail -40 "$LOG"; echo "REFUSING: jpackage under wine produced no launcher" >&2; exit 1; }
@@ -714,9 +727,13 @@ if [ "$LINUX_ONLY" = 0 ]; then
     echo "REFUSING: the app-image launcher is not a Windows PE binary" >&2; exit 1; }
 
   # The launcher jpackage made is what Start-menu shortcuts and the Startup
-  # entry run: signed BEFORE makensis packs it.
-  "$REPO_ROOT/scripts/sign-windows.sh" "$APP_IMAGE/huginn-desktop-kt.exe" >> "$LOG" 2>&1 || {
-    echo "REFUSING: could not sign the Windows launcher" >&2; exit 1; }
+  # entry run, and JNA's native is the DLL its JVM loads from app\: both signed
+  # BEFORE makensis packs them. Then the gate, on what makensis will pack: the
+  # DLL is there, is the image's own jna jar's (so its version is the one that
+  # jar expects), is signed, and the launcher points JNA at it and nowhere else.
+  "$REPO_ROOT/scripts/sign-windows.sh" "$APP_IMAGE/huginn-desktop-kt.exe" "$APP_IMAGE/app/jnidispatch.dll" >> "$LOG" 2>&1 || {
+    echo "REFUSING: could not sign the Windows launcher and JNA's native (full log: $LOG)" >&2; exit 1; }
+  scripts/jna-windows.sh check "$APP_IMAGE/app" "$APP_IMAGE/app/huginn-desktop-kt.cfg" || exit 1
   # -V4 into a log of its own, not -V2 appended to the shared one. That is the
   # only verbosity that prints the RESOLVED plugin calls, and the assertion below
   # reads the stamped identity off the compiler instead of trusting the source it
@@ -776,6 +793,8 @@ if [ "$LINUX_ONLY" = 0 ]; then
     INSTALLED="$WINEPREFIX/drive_c/users/$(id -un)/AppData/Local/Programs/huginn-desktop-kt"
     [ -f "$INSTALLED/huginn-desktop-kt.exe" ] || {
       echo "REFUSING: the installer did not put a launcher in $INSTALLED" >&2; exit 1; }
+    # The same gate on what the installer laid down, not only on what it packed.
+    scripts/jna-windows.sh check "$INSTALLED/app" "$INSTALLED/app/huginn-desktop-kt.cfg" || exit 1
 
     # READ THE REGISTRY THE INSTALLER JUST WROTE. The source gate above proves the
     # instruction is in the .nsi; this proves it survived compilation and ran.
