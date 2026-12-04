@@ -8,7 +8,7 @@ and the daemon ([`server/appd/CHANGELOG.md`](server/appd/CHANGELOG.md)).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions use
 [SemVer](https://semver.org/).
 
-## [2.18.0] - 2026-12-02
+## [2.18.0] - 2026-12-03
 
 2.17.0 was never released: its changes ship here.
 

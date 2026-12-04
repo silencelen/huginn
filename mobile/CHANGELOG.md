@@ -1,6 +1,6 @@
 # Huginn changelog
 
-## 3.25.0 — 2026-12-02
+## 3.25.0 — 2026-12-03
 
 3.24.0 was never released: its changes ship here.
 
@@ -38,11 +38,13 @@
   was; a thin line shows at the top while they load; if a page fails, a quiet Retry line replaces
   the old "Load earlier messages". A picked agent's stream loads the same way, however long the
   agent ran, and keeps the rows you scrolled to while it works.
-- Your messages are marked on a strip beside the conversation at their place in the whole
-  conversation, loaded or not: touch and drag along it with a label following your finger, and lift
-  to jump; dragging along it is not taken for Android's Back gesture. After a jump, scrolling down
-  loads later messages by itself as scrolling up does earlier ones, and "Jump to latest" goes back
-  to the newest. A jump that cannot show its message says so in a quiet line.
+- Your messages are marked on a strip beside the conversation, loaded or not; on a long session it
+  shows your latest messages and follows the conversation; touch and drag along it with a label
+  following your finger and lift to jump; hold a finger at its top or bottom, or tap "↑ N
+  earlier", to go back for more. Dragging along it is not taken for Android's Back gesture. After
+  a jump, scrolling down loads later messages by itself as scrolling up does earlier ones, and
+  "Jump to latest" goes back to the newest. A jump that cannot show its message says so in a quiet
+  line.
 
 ### Changed
 - A waiting Claude Code update is no longer shown on the sessions list. The session's Overview tab

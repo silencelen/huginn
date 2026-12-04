@@ -44,8 +44,10 @@ Desktop 2.17.0 was never released: its changes ship here.
   was; a thin line shows at the top while they load; if a page fails, a quiet Retry line replaces
   the old "Load earlier messages". A picked agent's stream loads the same way, however long the
   agent ran, and keeps the rows you scrolled to while it works.
-- Your messages are marked along the conversation's scroll bar at their place in the whole
-  conversation, loaded or not; hover a mark for its first words, click to jump to it. After a jump,
+- Your messages are marked on a ruler in place of the conversation's scroll bar, loaded or not; on
+  a long session it shows your latest messages spaced to hover, follows the conversation as you
+  scroll, and the wheel, a drag or "↑ N earlier" goes back for more without moving the
+  conversation. Hover a mark for its first words; a click jumps to the message. After a jump,
   scrolling down loads later messages by itself as scrolling up does earlier ones, and "Jump to
   latest" goes back to the newest. A jump that cannot show its message says so in a quiet line.
 
