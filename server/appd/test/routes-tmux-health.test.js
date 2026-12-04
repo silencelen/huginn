@@ -35,6 +35,7 @@ const PORT = 11420 + (process.pid % 20);
 const SPARE_PORT = 11440 + (process.pid % 9);
 const BASE = `http://127.0.0.1:${PORT}`;
 require('./retry-fetch');
+const { budget } = require('./load-budget');
 const { stopDaemon } = require('./stop-daemon');
 const PFX = `hlth-${process.pid}`;
 const TMUX_SOCK = `huginn-test-${process.pid}`;
@@ -123,7 +124,7 @@ before(async () => {
     stdio: 'ignore',
   });
   daemon.on('error', (e) => { throw e; });
-  for (let i = 0; i < 300; i++) {
+  for (let i = 0; i < budget(300); i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
@@ -271,7 +272,7 @@ test('a gate bound to a different sentinel directory is called out at startup (#
       stdio: ['ignore', fd, fd],
     });
     fs.closeSync(fd);
-    for (let i = 0; i < 200; i++) {
+    for (let i = 0; i < budget(200); i++) {
       if (/listening on/.test(fs.readFileSync(out, 'utf8'))) break;
       await wait(100);
     }
@@ -451,7 +452,7 @@ test('an unwritable upload store is not reported as "too large" (#42)', async (t
     fs.closeSync(fd);
     try {
       const base = `http://127.0.0.1:${SPARE_PORT}`;
-      for (let i = 0; i < 200; i++) {
+      for (let i = 0; i < budget(200); i++) {
         try {
           const ping = await fetch(`${base}/v1/ping`, { headers: { authorization: `Bearer ${token}` } });
           if (ping.status === 200) break;
@@ -533,8 +534,12 @@ test('a claude that cannot be started says so, not "claude exited -13" (#43)', a
   };
   try {
     let up = false;
-    for (let i = 0; i < 200; i++) {
+    for (let i = 0; i < budget(200); i++) {
       try { if ((await call('/v1/ping')).status === 200) { up = true; break; } } catch { /* not up */ }
+      // A daemon that already exited will never answer. Without this, every refused ping is retried by
+      // retry-fetch (about 2 s each), so a daemon that dies at once (no openssl on its one-directory
+      // PATH) kept this test polling for minutes before it skipped.
+      if (child.exitCode !== null || child.signalCode !== null) break;
       await wait(100);
     }
     if (!up) { t.skip('the daemon would not start with a one-directory PATH'); return; }
@@ -543,7 +548,7 @@ test('a claude that cannot be started says so, not "claude exited -13" (#43)', a
     const chatId = made.body.id;
     await call(`/v1/chats/${chatId}/messages`, { method: 'POST', body: JSON.stringify({ text: 'anything' }) });
     let msgs = [];
-    const deadline = Date.now() + 25_000;
+    const deadline = Date.now() + budget(25_000);
     while (Date.now() < deadline) {
       msgs = (await call(`/v1/chats/${chatId}`)).body.messages || [];
       if (msgs.some((m) => m.type === 'error')) break;
@@ -613,7 +618,7 @@ test('a restart does not seal a Round chat over its queued messages (#38)', asyn
   });
   fs.closeSync(fd);
   try {
-    for (let i = 0; i < 200; i++) {
+    for (let i = 0; i < budget(200); i++) {
       try {
         const r = await fetch(`http://127.0.0.1:${SPARE_PORT}/v1/ping`, {
           headers: { authorization: `Bearer ${token}` },
@@ -624,7 +629,7 @@ test('a restart does not seal a Round chat over its queued messages (#38)', asyn
     }
     // Give the startup reconcile a moment to land on disk.
     let meta = null;
-    const deadline = Date.now() + 15_000;
+    const deadline = Date.now() + budget(15_000);
     while (Date.now() < deadline) {
       meta = JSON.parse(fs.readFileSync(path.join(data, 'chats', chatId, 'meta.json'), 'utf8'));
       if (meta.sealed) break;

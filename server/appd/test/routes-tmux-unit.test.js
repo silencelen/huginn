@@ -30,6 +30,9 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { lyingTmux, unitStubs, REAL_TMUX } = require('./tmux-shim');
+// A request that never completed on a loaded host ("fetch failed") is retried a few times,
+// as every other route suite does; an HTTP answer of any status is never retried.
+require('./retry-fetch');
 
 const DAEMON = path.join(__dirname, '..', 'huginn-appd.js');
 const SOCK = `huginn-tunit-${process.pid}`;

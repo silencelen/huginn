@@ -26,6 +26,7 @@ const typing = require('../lib/typing');
 const PORT = 13150 + (process.pid % 50);
 const BASE = `http://127.0.0.1:${PORT}`;
 require('./retry-fetch');
+const { budget } = require('./load-budget');
 const PFX = `swp-${process.pid}`;
 const TMUX_SOCK = `huginn-test-${process.pid}`;
 const DAEMON = path.join(__dirname, '..', 'huginn-appd.js');
@@ -56,7 +57,9 @@ const rowOf = async (name) => (await rows()).find((r) => r.name === name) || nul
 const status = async () => (await api('/v1/status')).body;
 
 async function until(fn, ms = 10_000, step = 100) {
-  const by = Date.now() + ms;
+  // Every caller waits for something that IS coming (a log line, a relaunch), and returns the moment it
+  // holds; the budget is an outer bound only, scaled for a loaded host (test/load-budget.js).
+  const by = Date.now() + budget(ms);
   for (;;) {
     const v = await fn();
     if (v) return v;
@@ -233,7 +236,7 @@ test('cycleOnDeploy is on by default, and the sweep cycles stale sessions one at
   let overlap = 0;
   const seenRestarting = new Set();
   const watcher = (async () => {
-    const by = Date.now() + 25_000;
+    const by = Date.now() + budget(25_000);
     while (Date.now() < by) {
       const rs = (await rows()).filter((r) => r.runtime && r.runtime.restarting);
       if (rs.length > 1) overlap += 1;
@@ -374,7 +377,7 @@ test('a session held by background work the count cannot see is tried again earl
   const mine = () => daemonLog().slice(logBefore).split('\n').filter((l) => l.includes(s.name)).join('\n');
   await bumpGeneration();
   assert.ok(await until(() => (new RegExp(`restart sweep: ${s.name}: .*; backed off 5 s`).test(daemonLog().slice(logBefore)) ? true : null), 20_000, 100),
-    `yielded twice, the second wait three times the first:\n${mine()}`);
+    `yielded twice, the second wait three times the first:\n${mine()}\n--- the whole log since:\n${daemonLog().slice(logBefore)}`);
   assert.ok(await until(() => (/has cleared; trying again before its backoff ends/.test(mine()) ? true : null), 6_000, 100),
     `the sweep tried again before the backoff ended:\n${mine()}`);
   fs.unlinkSync(flag);
