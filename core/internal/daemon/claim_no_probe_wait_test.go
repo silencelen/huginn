@@ -28,10 +28,17 @@ import (
 type slowProbe struct {
 	calls   atomic.Int32
 	release chan struct{}
+	// held gets one value each time a probe starts to wait: the point at
+	// which a background probe is known to be running.
+	held chan struct{}
 }
 
 func (p *slowProbe) probe(ctx context.Context) lock.Result {
 	if p.calls.Add(1) > 1 {
+		select {
+		case p.held <- struct{}{}:
+		default:
+		}
 		select {
 		case <-p.release:
 		case <-ctx.Done():
@@ -51,7 +58,7 @@ func (p *slowProbe) free() {
 
 func claimRig(t *testing.T) (*Daemon, *watcher, *slowProbe) {
 	t.Helper()
-	p := &slowProbe{release: make(chan struct{})}
+	p := &slowProbe{release: make(chan struct{}), held: make(chan struct{}, 16)}
 	t.Cleanup(p.free)
 	d := &Daemon{lock: &lockReader{probe: p.probe, canGraphical: func(context.Context) (bool, bool) { return true, true }}}
 	w := &watcher{d: d}
@@ -99,6 +106,14 @@ func TestNotifyHeadersDoNotWaitForTheLockProbe(t *testing.T) {
 		if h != "1" {
 			t.Fatalf("a stale reading answered %q; want the reading in hand (1)", h)
 		}
+	}
+	// The new probe starts on its own goroutine: wait until it is running
+	// (not for a pause) before counting, so the count is the probes there
+	// are, not the ones that got going yet.
+	select {
+	case <-p.held:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no background probe started for an old reading")
 	}
 	if n := p.calls.Load(); n != 2 {
 		t.Fatalf("%d probes for %d callers of an old reading; want 1 new one beside the first", n-1, callers)
