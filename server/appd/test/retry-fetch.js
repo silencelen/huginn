@@ -27,6 +27,12 @@ if (!globalThis.__retryFetchInstalled) {
       try {
         return await realFetch(...args);
       } catch (e) {
+        // A fetch its CALLER aborted (an AbortController, or AbortSignal.timeout) is not a
+        // blip: retrying it only rejects again at once, after up to 2.1 s of backoff, so a
+        // test's timeout fired 2.1 s late and a hang-up looked like a slow daemon.
+        const init = args[1];
+        const sig = (init && init.signal) || (args[0] && typeof args[0] === 'object' && args[0].signal) || null;
+        if ((sig && sig.aborted) || (e && (e.name === 'AbortError' || e.name === 'TimeoutError'))) throw e;
         lastErr = e;
         await new Promise((r) => setTimeout(r, 100 * (i + 1)));
       }
