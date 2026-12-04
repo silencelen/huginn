@@ -149,6 +149,15 @@ function strandedHold(server) {
 }
 
 /**
+ * Whether a probe's verdict is a living server's "no current target": it has
+ * no sessions at all. Proof of an end only from the server the session lived
+ * in — a new, empty server says the same to every name.
+ */
+function saysNoSessions(verdict) {
+  return verdict.gone === null && /^no current target/i.test(String(verdict.why || ''));
+}
+
+/**
  * A probe's `{ gone, why }` (lib/tmux-socket.js probeVerdict), read against the
  * server the row was last seen in. `here` is the identity of the server that
  * answered the probe, printed in the same tmux call ([parseServer]); `row` is
@@ -157,6 +166,13 @@ function strandedHold(server) {
  *   * a row marked lost: held for restore, whatever a probe said (the daemon
  *     does not even ask);
  *   * tmux has the session: kept, in whichever server;
+ *   * NO ROW AT ALL: the verdict as it was — unless [ended], an end proved
+ *     from the server its row named before the row went (endMemory's recall,
+ *     `{ pid, start, at }`), names the server that answered, and that server
+ *     has no sessions left ("no current target"): the server it ended in is
+ *     still up and still empty, so it ended. Nothing else changes: another
+ *     server, an unknown one or a timeout holds as before, and "can't find
+ *     session" with no row was already an end;
  *   * no server recorded (an older daemon's row): the verdict as it was;
  *   * the answering server unknown: a "gone" is held — it cannot be compared;
  *   * the SAME server: the verdict as it was — a real end is an end;
@@ -168,12 +184,18 @@ function strandedHold(server) {
  *     socket was swept, a second server started on its path, and the first
  *     ran on with every session in it).
  */
-function endedVerdict(v, here, row, serverRuns = null) {
+function endedVerdict(v, here, row, serverRuns = null, ended = null) {
   if (isLost(row)) return lostHold(row, serverFrom(row.lostServer && row.lostServer.pid, row.lostServer && row.lostServer.start));
   const verdict = v && typeof v === 'object' ? v : { gone: null, why: 'not probed' };
   if (verdict.gone === false) return verdict;
   const was = serverOf(row);
-  if (!was) return verdict;
+  if (!was) {
+    const endedIn = !row && ended && typeof ended === 'object' ? serverFrom(ended.pid, ended.start) : null;
+    if (sameServer(endedIn, here) && saysNoSessions(verdict)) {
+      return { gone: true, why: `the tmux server it ended in has no sessions left (the end was confirmed ${localTime(ended.at)})` };
+    }
+    return verdict;
+  }
   if (!here) {
     return verdict.gone === true ? { gone: null, why: 'tmux did not say which server answered' } : verdict;
   }
@@ -184,7 +206,7 @@ function endedVerdict(v, here, row, serverRuns = null) {
     // same to every name). From the SAME server it is: the session really
     // ended. Held instead, the row of a host's last session stayed forever, and
     // the next restore would bring back a session somebody had ended.
-    if (verdict.gone === null && /^no current target/i.test(String(verdict.why || ''))) {
+    if (saysNoSessions(verdict)) {
       return { gone: true, why: 'the tmux server it lived in has no sessions left' };
     }
     return verdict;
@@ -194,6 +216,59 @@ function endedVerdict(v, here, row, serverRuns = null) {
   // run there, and the title found would be the new server's own.
   if (typeof serverRuns === 'function' && here.pid !== was.pid && serverRuns(was.pid)) return strandedHold(was);
   return lostHold(row, was);
+}
+
+// ---- an end, remembered past its row (2026-12-04) --------------------------
+//
+// ⚠ THE LEAD THAT WAS ITS SERVER'S LAST SESSION. A server outlives its last
+// session (exit-empty off) and then answers every name with "no current
+// target": an end only from the server the session lived in, which its row
+// names (endedVerdict). The registry reconcile pruned the row on that word;
+// the projects reconcile asked about the lead next, found no row to compare
+// servers with, and held, so the project read "active" with a dead lead for
+// as long as the empty server ran. Which reconcile asked first decided it.
+//
+// So an end proved from the server the row named is remembered, in memory,
+// for ENDED_KEEP_S: that server and the time. A name with NO row is read
+// against it (endedVerdict's `ended`), and only that same server, alive and
+// still empty, confirms the end; nothing else it says changes. A crash, a
+// swept socket or a new server never writes one (none of them is the row's
+// own server confirming an end), a name live again is forgotten, and a
+// restart forgets everything: never a write sooner than the row would have
+// allowed, only the one the race between the two reconciles lost.
+
+/** How long an end proved from the same server is remembered after the proof, in seconds. */
+const ENDED_KEEP_S = 10 * 60;
+
+/**
+ * The daemon's memory of the ends it proved from the same server:
+ * `note(name, server, now)` records one (a whole `{ pid, start }` and a time
+ * in unix seconds, or nothing: false), `recall(name, now)` gives a copy of
+ * `{ pid, start, at }` while it is at most `keepS` old (a clock that went back
+ * reads as not recent), `forget(name)` drops one. A note drops the stale ones.
+ */
+function endMemory(keepS = ENDED_KEEP_S) {
+  const ends = new Map();   // name -> { pid, start, at }
+  const fresh = (e, now) => {
+    const t = Number(now);
+    return Number.isFinite(t) && t >= e.at && t - e.at <= keepS;
+  };
+  return {
+    note(name, server, now) {
+      const srv = server && typeof server === 'object' ? serverFrom(server.pid, server.start) : null;
+      const at = posInt(now);
+      if (typeof name !== 'string' || !name || !srv || !at) return false;
+      for (const [n, e] of ends) if (!fresh(e, at)) ends.delete(n);
+      ends.set(name, { pid: srv.pid, start: srv.start, at });
+      return true;
+    },
+    recall(name, now) {
+      const e = ends.get(name);
+      return e && fresh(e, now) ? { ...e } : null;
+    },
+    forget(name) { ends.delete(name); },
+    get size() { return ends.size; },
+  };
 }
 
 /**
@@ -435,5 +510,5 @@ function resumeCommand(entry, hasTranscript, { autocompact = null, name = null }
 module.exports = {
   mergeLive, pruneDead, restorePlan, newestFirst, resumeCommand, isReserved, RESERVED, UUID_RE,
   LOST_KEEP_S, serverOf, sameServer, parseServer, isLost, lostExpired, localTime, endedVerdict, markLost, lostRows,
-  setLostFields, pendingRows, lostCauseOf, LOST_MARKS,
+  setLostFields, pendingRows, lostCauseOf, LOST_MARKS, ENDED_KEEP_S, endMemory,
 };

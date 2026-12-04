@@ -84,6 +84,7 @@ function world({ listProjects } = {}) {
     rememberBorn: () => {},
     underRestart: () => false,
     registryAbsence: absenceLedger(WINDOW_MS),
+    recentEnds: sessreg.endMemory(),   // the daemon's memory of proved ends: its own per daemon
     // reconcileProjectsPass's world: the session list is the listing's names.
     listSessions: async () => (w.server ? [...w.sessions.keys()].map((name) => ({ name, claudeSessionId: null })) : null),
     withRestartingPresent: (rows) => rows,

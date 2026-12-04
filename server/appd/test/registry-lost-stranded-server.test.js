@@ -98,6 +98,7 @@ function world(proc) {
     saveRegistry: (s) => { reg = JSON.parse(JSON.stringify(s)); },
     readSessionState: () => null, rememberBorn: () => {}, underRestart: () => false,
     registryAbsence: absenceLedger(WINDOW_MS), log: (l) => w.logs.push(l), Date: { now: () => w.clock },
+    recentEnds: sessreg.endMemory(),   // the daemon's memory of proved ends: its own per daemon
   }, PRELUDE);
   w.pass = () => w.box.reconcileSessionRegistryPass();
   /** `a` lives in X; the socket is swept and Y is started on its path; the daemon talks to Y from then on. */

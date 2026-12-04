@@ -3212,6 +3212,17 @@ async function probeSessionGone(name) {
  * (pid N) still runs but is not the one answering' }` — held, and nothing
  * marks it lost, because its session has not died and a restore would run its
  * conversation a second time.
+ *
+ * ⚠ AND AN END OUTLIVES ITS ROW, BRIEFLY (2026-12-04). When a project's lead
+ * was its server's last session, that server stayed up empty and answered
+ * "no current target"; from the server the row named that is an end, and the
+ * registry reconcile pruned the row. The projects reconcile asked next, found
+ * no row, and held, so the project read "active" with a dead lead. Each end
+ * this probe proves from the server the row named is now noted in
+ * [recentEnds] (that server, the time), and a name with no row is read
+ * against the note (sessreg endedVerdict's `ended`): only that same server,
+ * still empty, confirms the end, and only for sessreg.ENDED_KEEP_S. A crash, a
+ * swept socket or a new server proves nothing here, so it notes nothing.
  */
 async function probeSessionEnded(name) {
   const row = loadRegistry()[name] || null;
@@ -3219,8 +3230,21 @@ async function probeSessionEnded(name) {
   const r = await run('tmux', ['display-message', '-p', '#{pid}\t#{start_time}', ';', 'has-session', '-t', `=${name}`]);
   const here = sessreg.parseServer(r.stdout);
   if (here) await sawTmuxServer(here);
-  return sessreg.endedVerdict(tmuxSockLib.probeVerdict(r), here, row, tmuxServerRuns);
+  const now = Math.floor(Date.now() / 1000);
+  const v = sessreg.endedVerdict(tmuxSockLib.probeVerdict(r), here, row, tmuxServerRuns,
+    row ? null : recentEnds.recall(name, now));
+  if (v.gone === true && row && sessreg.sameServer(sessreg.serverOf(row), here)) recentEnds.note(name, here, now);
+  return v;
 }
+
+/**
+ * The ends [probeSessionEnded] proved from the server the registry row named,
+ * kept past the row for sessreg.ENDED_KEEP_S (sessreg endMemory). In memory on
+ * purpose: a restarted daemon remembers none, which can only hold a project
+ * open longer, never archive one sooner. A name back in a session listing is
+ * forgotten (reconcileSessionRegistryPass): the session that ended was not it.
+ */
+const recentEnds = sessreg.endMemory();
 
 /**
  * Whether a tmux server still runs as [pid]: tmux's own process title, `tmux:
@@ -6241,8 +6265,10 @@ async function reconcileSessionRegistryPass() {
   registryAbsence.retain(new Set(recorded));
   const current = loadRegistry();
   // A lost name in the listing again (restored, or made again): mergeLive does
-  // not carry the marks, so this pass is where they go.
+  // not carry the marks, so this pass is where they go. And an end remembered
+  // for the name (recentEnds) was another session's: forgotten.
   for (const name of liveNames) {
+    recentEnds.forget(name);
     if (sessreg.isLost(current[name])) log(`session registry: ${name} is in the session list again — no longer marked lost`);
   }
   let merged = sessreg.mergeLive(current, live, now);
@@ -13718,6 +13744,13 @@ function watchProject(project, nowMs, reg) {
  * the records were rebuilt by hand. The probe is probeSessionEnded: for a
  * session lost with its server it answers `gone: null` ("kept for restore"),
  * which confirmPlan holds like any probe that cannot confirm an end.
+ *
+ * ⚠ A LEAD THAT WAS ITS SERVER'S LAST SESSION (2026-12-04). Its server stays
+ * up empty and answers "no current target"; the registry reconcile prunes the
+ * row on that same-server word, often before this pass asks, and with no row
+ * the probe held for good. The probe now remembers the end it proved from the
+ * row's server for a few minutes (recentEnds), and believes it only from that
+ * same server, still empty, asked just before the write: the bar above, kept.
  */
 const projectAbsence = absenceLib.absenceLedger(ABSENT_CONFIRM_MS);
 let projectsReconcileBusy = false;

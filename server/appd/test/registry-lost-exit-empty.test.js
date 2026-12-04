@@ -98,6 +98,7 @@ function world({ socket = '' } = {}) {
     rememberBorn: () => {},
     underRestart: () => false,
     registryAbsence: absenceLedger(WINDOW_MS),
+    recentEnds: sessreg.endMemory(),   // the daemon's memory of proved ends: its own per daemon
     log: (l) => w.logs.push(l),
     Date: { now: () => w.clock },
   }, PRELUDE);
