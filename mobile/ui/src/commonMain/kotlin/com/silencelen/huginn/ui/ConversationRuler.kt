@@ -25,6 +25,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -44,6 +45,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -162,21 +164,40 @@ fun ConversationRuler(
             view.target = Float.NaN
         }
     }
-    fun browse(v: Float) {
-        view.browsed = true
-        setStart(v)
-    }
-    // The stretch goes where the band stays inside it (RulerStretch.follow); a
-    // move of more than a few messages glides there.
-    fun follow(glide: Boolean) {
+    // Where follow would put a stretch starting at [at] (RulerStretch.follow): [at]
+    // itself while the band lies inside it, a few messages from its ends.
+    fun followFrom(at: Float): Float {
         val g = geoNow
         val rowsOnScreen = span
-        if (g.n <= 0 || rowsOnScreen == null || view.start.isNaN()) return
+        if (g.n <= 0 || rowsOnScreen == null || at.isNaN()) return at
         val a = anchorsNow
         val top = g.stretch.orderOf(RulerMarks.byteAt(a, rowsOnScreen.first))
         val bottom = g.stretch.orderOf(RulerMarks.byteAt(a, rowsOnScreen.second))
+        return RulerStretch.follow(at.toDouble(), top, bottom, g.n, g.maxStart.toDouble()).toFloat()
+    }
+    // A stretch at [at] is where following would keep it: around the band, or at the
+    // newest end while the conversation follows the newest.
+    fun settled(at: Float): Boolean = (followingNow && at >= geoNow.maxStart) || followFrom(at) == at
+    // The person moves the stretch. It counts as moved away only when it did move,
+    // and not when it lands where following would put it.
+    fun browse(v: Float) {
+        val was = view.start
+        setStart(v)
+        if (view.start != was) view.browsed = true
+        if (settled(view.start)) view.browsed = false
+    }
+    // A chip pages the stretch [by] messages, gliding.
+    fun page(by: Int) {
+        val to = (view.start + by).coerceIn(0f, geoNow.maxStart)
+        view.browsed = !settled(to)
+        glideTo(to)
+    }
+    // The stretch goes where the band stays inside it; a move of more than a few
+    // messages glides there.
+    fun follow(glide: Boolean) {
+        if (view.start.isNaN()) return
         val base = if (view.target.isNaN()) view.start else view.target
-        val t = RulerStretch.follow(base.toDouble(), top, bottom, g.n, g.maxStart.toDouble()).toFloat()
+        val t = followFrom(base)
         if (t == base) return
         if (glide && abs(t - view.start) > GLIDE_OVER) glideTo(t) else setStart(t)
     }
@@ -198,46 +219,65 @@ fun ConversationRuler(
         if (!view.start.isNaN()) view.start = view.start.coerceIn(0f, geoNow.maxStart)
     }
     // The conversation scrolled: the stretch follows, unless it is the tail moving
-    // by itself under a stretch the person moved.
+    // by itself under a stretch the person moved. The rows on screen tell a scroll
+    // (the first one's key and place): an earlier page landing above them moves only
+    // their index in the list.
     LaunchedEffect(view, listState) {
-        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }.collect {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.firstOrNull()?.let { it.key to it.offset } }.collect {
             if (followingNow && view.browsed) return@collect
             view.browsed = false
             follow(glide = true)
         }
     }
+    // While the conversation follows the newest, a stretch at the newest end is where
+    // following keeps it: the tail's own scrolling carries it on again.
+    LaunchedEffect(view) {
+        snapshotFlow { followingNow && view.start >= geoNow.maxStart }.collect { if (it) view.browsed = false }
+    }
 
     // The tick a mouse is near; a new index forgets it.
     val hover = remember(marks) { mutableIntStateOf(-1) }
     val hoverNow by rememberUpdatedState(hover)
-    // Where a finger is on the strip (pixels from its top), kept a moment after it
-    // lifts; -1 none. Its label is the tick nearest it on the ruler as it is now,
-    // so one that moves under a still finger moves the label with it.
+    // Where a finger is on the strip (pixels from its top); -1 none. Its label is the
+    // tick nearest it on the ruler as it is now, so one that moves under a still
+    // finger moves the label with it.
     var finger by remember { mutableFloatStateOf(-1f) }
     var down by remember { mutableStateOf(false) }
+    // The finger has left the end zone it landed in, or landed in none.
+    var roamed by remember { mutableStateOf(false) }
+    // The message a lift jumped to, by its byte, its label held a moment; -1 none.
+    var picked by remember { mutableLongStateOf(-1L) }
     var lifted by remember { mutableIntStateOf(0) }
     LaunchedEffect(lifted) {
         if (lifted == 0) return@LaunchedEffect
         delay(TIP_HOLD_MS)
-        if (!down) finger = -1f
+        picked = -1L
     }
     val s = view.start
     val shown = !s.isNaN() && geo.n > 0
-    // A finger held in an end zone rolls the stretch on, faster nearer the edge.
+    // A finger held in an end zone rolls the stretch on, faster nearer the edge: at
+    // once when dragged there, after a rest when it landed there, so a tap near an
+    // end jumps to the tick it touched. The rest is counted on the frames' clock, as
+    // the roll is, and the roll covers only the time after it.
     val roll = if (down && finger >= 0f && shown) RulerStretch.edgeSpeed(finger, geo.h, zone) else 0f
     val rolling = (roll < 0f && s > 0f) || (roll > 0f && s < geo.maxStart)
-    LaunchedEffect(rolling) {
+    LaunchedEffect(rolling, roamed) {
         if (!rolling) return@LaunchedEffect
         var last = withFrameNanos { it }
+        val from = if (roamed) last else last + EDGE_HOLD_MS * 1_000_000L
         while (true) {
             val now = withFrameNanos { it }
             val speed = if (down && finger >= 0f) RulerStretch.edgeSpeed(finger, geoNow.h, zone) else 0f
             if (speed == 0f) break
-            browse(view.start + speed * ROLL_PER_FRAME * (now - last) / FRAME_NANOS)
+            if (now > from) browse(view.start + speed * ROLL_PER_FRAME * (now - maxOf(last, from)) / FRAME_NANOS)
             last = now
         }
     }
-    val tip = if (finger >= 0f) (if (shown) geo.nearest(finger, s) else -1) else hover.intValue
+    val tip = when {
+        finger >= 0f -> if (shown) geo.nearest(finger, s) else -1
+        picked >= 0L -> marks.binarySearchBy(picked) { it.at }.coerceAtLeast(-1)
+        else -> hover.intValue
+    }
     val band = if (shown && topByte != null && bottomByte != null) geo.y(topByte, s) to geo.y(bottomByte, s) else null
     val bandAbove = band != null && band.second < 0f
     val bandBelow = band != null && band.first > geo.h
@@ -262,8 +302,13 @@ fun ConversationRuler(
                 val slop = HOVER_SLOP.toPx()
                 val dragStart = DRAG_START.toPx()
                 val notch = WHEEL_NOTCH.toPx()
+                val edge = (if (touch) TOUCH_EDGE else DESK_EDGE).toPx()
+                // Which end zone [y] is in on a strip [h] tall: -1 the top, 1 the bottom, 0 neither.
+                fun side(y: Float, h: Float): Int = RulerStretch.edgeSpeed(y, h, edge).let { if (it < 0f) -1 else if (it > 0f) 1 else 0 }
                 var pressed = false
                 var scrub = false
+                // The end zone a finger landed in.
+                var landed = 0
                 // A mouse press: where it began, the stretch then, and whether it became a drag.
                 var from = 0f
                 var fromStart = 0f
@@ -280,11 +325,17 @@ fun ConversationRuler(
                             val ready = !at.isNaN() && g.n > 0
                             when (e.type) {
                                 PointerEventType.Press -> {
+                                    val mouse = c.type == PointerType.Mouse
+                                    // A mouse takes only its main button: a right or middle click neither jumps nor drags.
+                                    if (mouse && (!e.buttons.isPrimaryPressed || (pressed && !scrub))) continue
                                     pressed = true
-                                    scrub = c.type != PointerType.Mouse
+                                    scrub = !mouse
                                     if (scrub) {
                                         down = true
                                         finger = y
+                                        picked = -1L
+                                        landed = side(y, g.h)
+                                        roamed = landed == 0
                                     } else {
                                         from = c.position.y
                                         fromStart = at
@@ -295,6 +346,7 @@ fun ConversationRuler(
                                 PointerEventType.Move, PointerEventType.Enter -> when {
                                     pressed && scrub -> {
                                         finger = y
+                                        if (side(y, g.h) != landed) roamed = true
                                         c.consume()
                                     }
                                     // A mouse drag scrolls the ruler, not the conversation.
@@ -309,20 +361,22 @@ fun ConversationRuler(
                                     }
                                     c.type == PointerType.Mouse -> hoverNow.intValue = if (ready) g.nearest(y, at, slop) else -1
                                 }
-                                PointerEventType.Release -> if (pressed) {
+                                // A mouse's press ends when its main button is up.
+                                PointerEventType.Release -> if (pressed && (scrub || !e.buttons.isPrimaryPressed)) {
                                     pressed = false
                                     // A platform cancel arrives as a release already consumed: no lift, no jump.
                                     val cancelled = c.isConsumed
                                     c.consume()
                                     if (scrub) {
                                         down = false
+                                        finger = -1f
                                         val pick = if (cancelled || !ready) -1 else g.nearest(y, at)
-                                        if (pick >= 0) {
+                                        // The label stays a moment on the message picked, wherever the stretch then goes.
+                                        val mark = marksNow.getOrNull(pick)
+                                        if (mark != null) {
                                             jump(pick)
-                                            finger = y
+                                            picked = mark.at
                                             lifted++
-                                        } else {
-                                            finger = -1f
                                         }
                                     } else if (!dragged && !cancelled && ready) {
                                         val pick = g.nearest(y, at, slop)
@@ -345,6 +399,7 @@ fun ConversationRuler(
                     if (pressed && scrub) {
                         down = false
                         finger = -1f
+                        picked = -1L
                     }
                     hoverNow.intValue = -1
                 }
@@ -401,8 +456,7 @@ fun ConversationRuler(
                         view.browsed = false
                         follow(glide = true)
                     } else {
-                        view.browsed = true
-                        glideTo(view.start - (geoNow.n - 2))
+                        page(-(geoNow.n - 2))
                     }
                 }
             }
@@ -412,8 +466,7 @@ fun ConversationRuler(
                         view.browsed = false
                         follow(glide = true)
                     } else {
-                        view.browsed = true
-                        glideTo(view.start + (geoNow.n - 2))
+                        page(geoNow.n - 2)
                     }
                 }
             }
@@ -516,7 +569,10 @@ private class StretchView {
     var target = Float.NaN
     var glide: Job? = null
 
-    /** The person moved the stretch (wheel, drag, chip, an end held): the tail's own scrolling leaves it there. */
+    /**
+     * The person moved the stretch (wheel, drag, chip, an end held) away from where following would
+     * put it: the tail's own scrolling leaves it there.
+     */
     var browsed = false
 }
 
@@ -565,6 +621,9 @@ private val TIP_MAX_WIDTH = 240.dp
 
 /** How long the label stays after the finger lifts. */
 private const val TIP_HOLD_MS = 900L
+
+/** How long a finger that landed in an end zone rests there before it rolls the stretch: longer than a tap. */
+private const val EDGE_HOLD_MS = 300L
 
 /** A message's slot on a long session's stretch: a mouse's, a finger's. */
 private val DESK_SLOT = 14.dp
