@@ -63,6 +63,8 @@ import com.silencelen.huginn.data.localTimeFormat
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -177,14 +179,20 @@ fun ConversationRuler(
     }
     // A stretch at [at] is where following would keep it: around the band, or at the
     // newest end while the conversation follows the newest.
-    fun settled(at: Float): Boolean = (followingNow && at >= geoNow.maxStart) || followFrom(at) == at
+    // Both compare as the chips do, rounded to a whole message: a stretch half a message
+    // short of the newest end shows no "newer" chip, so it is at the end.
+    fun atNewest(at: Float): Boolean = followingNow && at.roundToInt() >= geoNow.maxStart.roundToInt()
+    fun settled(at: Float): Boolean = atNewest(at) || followFrom(at).roundToInt() == at.roundToInt()
     // The person moves the stretch. It counts as moved away only when it did move,
     // and not when it lands where following would put it.
     fun browse(v: Float) {
         val was = view.start
         setStart(v)
         if (view.start != was) view.browsed = true
-        if (settled(view.start)) view.browsed = false
+        if (settled(view.start)) {
+            view.browsed = false
+            if (atNewest(view.start)) setStart(geoNow.maxStart)
+        }
     }
     // A chip pages the stretch [by] messages, gliding.
     fun page(by: Int) {
@@ -223,7 +231,17 @@ fun ConversationRuler(
     // (the first one's key and place): an earlier page landing above them moves only
     // their index in the list.
     LaunchedEffect(view, listState) {
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.firstOrNull()?.let { it.key to it.offset } }.collect {
+        var seen = emptySet<Any>()
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { Pair(it.key, it.offset) } }.map { rowsNow ->
+            // None of the rows seen before still on screen: a jump, or another conversation
+            // in this list (a session switch keeps the list's state). Either way it is the
+            // reader's, not the tail's own scrolling, so a stretch held for the tail lets go.
+            val keys = rowsNow.mapTo(HashSet()) { it.first }
+            val fresh = seen.isNotEmpty() && keys.isNotEmpty() && keys.none { it in seen }
+            seen = keys
+            fresh to rowsNow.firstOrNull()
+        }.distinctUntilChanged().collect { (fresh, _) ->
+            if (fresh) view.browsed = false
             if (followingNow && view.browsed) return@collect
             view.browsed = false
             follow(glide = true)
