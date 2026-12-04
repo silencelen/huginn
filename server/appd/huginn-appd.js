@@ -826,13 +826,20 @@ function run(cmd, args, opts = {}) {
   const typedInto = inputTargets(cmd, args);
   if (cmd === 'tmux') args = tmuxArgs(args);
   if (changes) tmuxSetGen += 1;
+  // opts.stdin === 'ignore': the child's stdin is closed at once (EOF), for a probe whose
+  // answer must not wait on a program that reads stdin. Not an execFile option.
+  const { stdin: stdinMode, ...execOpts } = opts;
   return new Promise((resolve) => {
-    execFile(cmd, args, { timeout: 10_000, maxBuffer: 4 * 1024 * 1024, ...opts },
+    const child = execFile(cmd, args, { timeout: 10_000, maxBuffer: 4 * 1024 * 1024, ...execOpts },
       (err, stdout, stderr) => {
         if (changes) tmuxSetGen += 1;
         if (typedInto) for (const n of typedInto) wakePane(n);
         resolve({ err, stdout: stdout ?? '', stderr: stderr ?? '' });
       });
+    if (stdinMode === 'ignore' && child.stdin) {
+      child.stdin.on('error', () => { /* the child exited first */ });
+      child.stdin.end();
+    }
   });
 }
 
@@ -7826,7 +7833,7 @@ function learnVersionAtStart() {
   if (claudeVersionKnown()) return (versionAtStart = Promise.resolve(true));
   const env = { ...process.env, TMUX_TMPDIR: path.join(os.tmpdir(), `huginn-appd-no-tmux-${process.pid}`) };
   delete env.TMUX; delete env.TMUX_PANE;
-  versionAtStart = run('claude', ['--version'], { timeout: VERSION_PROBE_TIMEOUT_MS, env }).then((r) => {
+  versionAtStart = run('claude', ['--version'], { timeout: VERSION_PROBE_TIMEOUT_MS, env, stdin: 'ignore' }).then((r) => {
     const line = String((r && r.stdout) || '').split('\n').map((l) => l.trim()).find((l) => shortClaudeVersion(l)) || '';
     const v = shortClaudeVersion(line);
     if (!v) {
@@ -14725,7 +14732,7 @@ let claudeVersionAsk = null;
 async function claudeVersion() {
   if (cachedClaudeVersion && Date.now() - claudeVersionAt < CLAUDE_VERSION_TTL_MS) return cachedClaudeVersion;
   if (!claudeVersionAsk) {
-    claudeVersionAsk = run('claude', ['--version']).then(({ stdout }) => {
+    claudeVersionAsk = run('claude', ['--version'], { stdin: 'ignore' }).then(({ stdout }) => {
       // Only a version-shaped line is the version (the first such: a wrapper's banner may come
       // before it); a banner alone is 'unknown'.
       const line = String(stdout || '').split('\n').map((l) => l.trim()).find((l) => shortClaudeVersion(l));
