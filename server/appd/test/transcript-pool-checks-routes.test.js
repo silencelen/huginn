@@ -138,7 +138,13 @@ test('attack 4 + 6: 18 slow pages whose clients hang up free their slots; anothe
   await wait(400);                       // all 18 inside the daemon: two reading, sixteen waiting
   const abortAt = performance.now();
   for (const c of ctrls) c.abort();
-  await Promise.all(fired);
+  // The 18 rejections are NOT what is timed: retry-fetch.js retries an AbortError
+  // like a connection that failed and backs off 100+200+...+600 ms before giving
+  // up, so on this side they settle ~2.1 s after the hang-up, long after the
+  // daemon has dropped the dead pages (within ~10 ms). The next page goes out
+  // once the hang-ups have reached the daemon, and the clock runs from the abort.
+  const hungUp = Promise.all(fired).then(() => performance.now() - abortAt);
+  await wait(100);
 
   const other = `/v1/sessions/${SESS}/transcript?until=${L.sess.starts[Math.floor(L.sess.starts.length / 2)]}`;
   const first = await d.api(other);
@@ -153,7 +159,8 @@ test('attack 4 + 6: 18 slow pages whose clients hang up free their slots; anothe
   }
   t.diagnostic(`after the hang-ups: the other session's page answered ${first.status} at ${Math.round(firstMs)} ms `
     + `(${first.status !== 200 ? first.text.slice(0, 140) : 'ok'}); first 200 at ${freedMs == null ? 'never' : `${Math.round(freedMs)} ms`}; `
-    + `statuses ${[...new Set(statuses)].join('/')} over ${statuses.length} tries`);
+    + `statuses ${[...new Set(statuses)].join('/')} over ${statuses.length} tries; `
+    + `the 18 hung-up fetches settled here at ${Math.round(await hungUp)} ms`);
   if (first.status !== 200) {
     assert.ok(first.body && typeof first.body.error === 'string', 'a JSON {error} the clients decode');
     assert.ok(!first.body.error.includes(d.tmp) && !first.body.error.includes('/'), `no path in "${first.body.error}"`);
