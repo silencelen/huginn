@@ -47,7 +47,7 @@ object SessionRestart {
      */
     fun titleWord(state: String?, backgroundWork: Boolean, runtime: SessionRuntime?): String = when {
         restarting(runtime) -> RESTARTING
-        state != "running" && backgroundWork -> "background work"
+        state != "running" && state != "attention" && backgroundWork -> "background work"
         else -> stateWord(state)
     }
 

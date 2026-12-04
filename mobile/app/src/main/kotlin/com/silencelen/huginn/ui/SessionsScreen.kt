@@ -479,7 +479,8 @@ private fun SessionRow(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalHuginnColors.current
-    val backgroundWork = s.bgShells > 0 || s.bgAgents > 0
+    val look = SessionRowLook.of(s.state, s.bgShells, s.bgAgents, s.runtime)
+    val backgroundWork = look.showBackgroundLine
     // The daemon is cycling this session's Claude Code (appd 3.19): drawn as a
     // session that is starting up — the busy word and the breathing dot — and
     // the stale mark below stays off, because the restart IS its answer.
@@ -501,13 +502,12 @@ private fun SessionRow(
         // shells was a lie of omission — the list is where "looks stalled" started.
         titleSuffix = {
             Text(
-                SessionRestart.titleWord(s.state, backgroundWork, s.runtime),
+                look.word,
                 style = MaterialTheme.typography.labelSmall,
-                color = when {
-                    restarting -> MaterialTheme.colorScheme.primary
-                    s.state == "attention" -> c.stateAttention
-                    s.state == "running" || backgroundWork -> MaterialTheme.colorScheme.primary
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                color = when (look.tone) {
+                    SessionRowLook.Tone.WORKING -> MaterialTheme.colorScheme.primary
+                    SessionRowLook.Tone.ATTENTION -> c.stateAttention
+                    SessionRowLook.Tone.MUTED -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
                 maxLines = 1,
             )
@@ -518,11 +518,8 @@ private fun SessionRow(
         leading = {
             // One 8 dp dot column, so the quiet 6 dp waiting dot does not shift the name.
             Box(Modifier.size(Scale.dot), contentAlignment = Alignment.Center) {
-                if (restarting || s.state == "running" || backgroundWork) {
-                    PulsingDot(
-                        if (s.state == "attention") c.stateAttention
-                        else MaterialTheme.colorScheme.primary
-                    )
+                if (look.dot == SessionRowLook.Dot.PULSE_WORKING) {
+                    PulsingDot(MaterialTheme.colorScheme.primary)
                 } else {
                     // The shared state dot: 8 dp live, the quiet 6 dp for waiting.
                     com.silencelen.huginn.ui.theme.StateDot(s.state)
@@ -606,7 +603,7 @@ private fun SessionRow(
                         if (s.bgAgents > 0) add("${s.bgAgents} agent${if (s.bgAgents == 1) "" else "s"}")
                     }.joinToString("  ·  "),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

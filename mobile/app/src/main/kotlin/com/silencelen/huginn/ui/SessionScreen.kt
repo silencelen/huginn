@@ -721,6 +721,7 @@ private fun SessionConversation(
                             activity = if (working) page?.activity else null,
                             tasks = page?.tasks ?: emptyList(),
                             bgAgents = page?.bgAgents ?: 0,
+                            working = working,
                             onClick = { showWork = true },
                         )
                     }
@@ -1124,6 +1125,8 @@ private fun WorkStrip(
     activity: com.silencelen.huginn.data.Activity?,
     tasks: List<com.silencelen.huginn.data.BgTask>,
     bgAgents: Int,
+    /** The session is working right now; background work alone gets the quiet dot, not the green pulse. */
+    working: Boolean,
     onClick: () -> Unit,
 ) {
     val headline = spinner ?: activity?.let { a ->
@@ -1162,7 +1165,7 @@ private fun WorkStrip(
             Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PulsingDot(MaterialTheme.colorScheme.primary)
+            if (working) PulsingDot(MaterialTheme.colorScheme.primary) else StateDot("idle")
             Spacer(Modifier.width(8.dp))
             Text(
                 headline,

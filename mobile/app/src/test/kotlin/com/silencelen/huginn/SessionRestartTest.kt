@@ -129,8 +129,8 @@ class SessionRestartTest {
     @Test
     fun `the session row draws the restarting state on its title line and no stale mark`() {
         val row = read("ui/SessionsScreen.kt").substringAfter("private fun SessionRow(")
-        assertTrue("the state word ignores restarting", row.contains("SessionRestart.titleWord(s.state, backgroundWork, s.runtime)"))
-        assertTrue("a restarting row must breathe like a starting one", row.contains("if (restarting || s.state == \"running\" || backgroundWork)"))
+        assertTrue("the state word ignores restarting", row.contains("SessionRowLook.of(s.state, s.bgShells, s.bgAgents, s.runtime)") && row.contains("look.word"))
+        assertTrue("a restarting row must breathe like a starting one", row.contains("look.dot == SessionRowLook.Dot.PULSE_WORKING"))
     }
 
     @Test
