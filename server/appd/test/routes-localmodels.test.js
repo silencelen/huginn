@@ -110,11 +110,23 @@ before(async () => {
       // Never the real Models API: a closed loopback port answers "unreachable" at once.
       HUGINN_APPD_MODELS_API_URL: 'http://127.0.0.1:9/v1/models',
     },
-    stdio: 'ignore',
+    // A pipe the test drains, so a daemon that dies at start says why (it was
+    // 'ignore': the hook then spun for eleven minutes on a daemon that was gone).
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let daemonOut = '';
+  daemon.stdout.on('data', (c) => { daemonOut += c; });
+  daemon.stderr.on('data', (c) => { daemonOut += c; });
   daemon.on('error', (e) => { throw e; });
-  for (let i = 0; i < 300; i++) { // 30s cap: parallel gradle load on this host has pushed daemon start past 10s
+  // A wall-clock cap (parallel gradle load on this host has pushed daemon start
+  // past 10s), and an exited daemon ends the wait at once with its own output.
+  const upBy = Date.now() + 60_000;
+  for (;;) {
+    if (daemon.exitCode !== null || daemon.signalCode !== null) {
+      throw new Error(`the daemon exited during start (${daemon.exitCode ?? daemon.signalCode}): ${daemonOut}`);
+    }
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
+    if (Date.now() > upBy) throw new Error(`the daemon never answered on ${PORT}: ${daemonOut}`);
     await wait(100);
   }
   // ⚠ IS THE DAEMON ON THIS PORT ACTUALLY OURS? Ask an authenticated question

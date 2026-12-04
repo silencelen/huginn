@@ -56,14 +56,22 @@ function stage(count) {
 }
 
 test('the async listing is the same rows as the sync one', async () => {
-  const a = stage(9);
-  const b = stage(9);
-  const sync = agents.listAgents(a, NOW, fs, 200, { all: true });
-  const asyncRows = await agents.listAgentsAsync(b, NOW, fs, 200, { all: true });
+  // ONE folder for both listings: a row's startedAt is the file's birth time,
+  // which utimes cannot set, so two separately staged folders can be born in
+  // different seconds under load. The caches are emptied before each listing so
+  // neither one is answered from what the other remembered.
+  const dir = stage(9);
+  agents.resetAgentCaches();
+  const sync = agents.listAgents(dir, NOW, fs, 200, { all: true });
+  agents.resetAgentCaches();
+  const asyncRows = await agents.listAgentsAsync(dir, NOW, fs, 200, { all: true });
   assert.equal(sync.length, 9);
   assert.deepEqual(asyncRows, sync);
   // And the default window too: it is one implementation behind both.
-  assert.deepEqual(await agents.listAgentsAsync(b, NOW, fs, 24, {}), agents.listAgents(a, NOW, fs, 24, {}));
+  agents.resetAgentCaches();
+  const syncDefault = agents.listAgents(dir, NOW, fs, 24, {});
+  agents.resetAgentCaches();
+  assert.deepEqual(await agents.listAgentsAsync(dir, NOW, fs, 24, {}), syncDefault);
 });
 
 test('it gives the loop a turn after every file it reads, and none when it reads nothing', async () => {

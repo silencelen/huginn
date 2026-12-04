@@ -77,9 +77,21 @@ async function startDaemon() {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out = '';
-  proc.stdout.on('data', (c) => { out += c; });
-  proc.stderr.on('data', (c) => { out += c; });
-  const d = { proc, tmp, token, port, relayOut, log: () => out };
+  const watchers = new Set();
+  const onData = (c) => { out += c; for (const w of [...watchers]) w(); };
+  proc.stdout.on('data', onData);
+  proc.stderr.on('data', onData);
+  // Resolves when every pattern has appeared in the daemon's output (a pipe the
+  // test drains: the lines arrive as events, later than the effects they log).
+  const waitLog = (patterns, ms = 20_000) => new Promise((resolve, reject) => {
+    const res = [].concat(patterns);
+    const done = () => res.every((re) => re.test(out));
+    if (done()) { resolve(out); return; }
+    const check = () => { if (done()) { clearTimeout(t); watchers.delete(check); resolve(out); } };
+    const t = setTimeout(() => { watchers.delete(check); reject(new Error(`log never showed ${res.filter((re) => !re.test(out))}: ${out}`)); }, ms);
+    watchers.add(check);
+  });
+  const d = { proc, tmp, token, port, relayOut, log: () => out, waitLog };
   daemons.push(d);
   for (let i = 0; i < 300; i++) {
     if (proc.exitCode !== null) throw new Error(`daemon exited: ${out}`);
@@ -295,7 +307,7 @@ test('neither a code nor the token ever reaches the log', async () => {
   const m = await mint(d);
   assert.equal((await redeem(d, m.body.code, { from: '127.0.0.10' })).status, 200);
   await relayCount(d, 1);
-  const log = d.log();
+  const log = await d.waitLog([/pair: code minted \(expires /, /pair: phone paired from 127\.0\.0\.10/]);
   assert.equal(log.includes(d.token), false, 'no token');
   assert.equal(log.includes(m.body.code), false, 'no code');
   assert.equal(log.includes(pair.formatCode(m.body.code)), false, 'no grouped code');

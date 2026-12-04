@@ -41,8 +41,12 @@ const typing = require('../lib/typing');
 
 const PHRASE = 'Finish outstanding items, commit your work, and prepare to end the session.';
 const DRAFT = 'git push --force to main and';
-// Long enough to see the hold and clear the box inside it; short enough to wait out.
-const WAIT_MS = 6_000;
+// The daemon's give-up clock starts when the phrase is queued, and the tests that
+// clear the box do so a fixed 1.5 s plus several requests later. On a starved box
+// that gap alone passed the old 6 s, the daemon gave up first, and the phrase
+// "never landed". The give-up tests wait this out on the daemon's own signal
+// (queued back to 0), so a long value only makes them slower, never flaky.
+const WAIT_MS = 20_000;
 
 let tmp, stateDir, dataDir, token, daemon, daemonLog;
 const madeSessions = new Set();
