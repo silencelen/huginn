@@ -397,6 +397,23 @@ const DISALLOWED = {
 
 function log(...args) { console.log(new Date().toISOString(), ...args); }
 
+// ⚠ A JOURNAL THAT HANGS UP MUST NOT END THE DAEMON. Under systemd, stdout and
+// stderr are one socket to journald. Once journald closes it (a stop, or a crash
+// it does not get the stream back from), every write fails with EPIPE, and Node
+// reports that as an 'error' event on the stream a tick AFTER the write. console
+// guards a write only while write() runs, so nothing was listening: the first
+// log() after the hang-up ended the daemon on "Unhandled 'error' event", and the
+// exit handler just below took every job it was running with it
+// (test/stdout-stall.test.js). The line is lost either way; the daemon is not.
+//
+// A journal that is only SLOW needs nothing here. Node opens a pipe or socket
+// stdout non-blocking and queues what does not fit, so the loop never waits on
+// it; the cost is memory until it drains, about half a kilobyte a line held
+// (same test).
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on('error', () => { /* nowhere left to say it */ });
+}
+
 // The jobs this daemon starts that can run a minute or more — the weekly ccusage,
 // the cleanup CLI, chat and Round runs, polish and keep-awake (#43). Each leads a
 // process group of its own (lib/children.js), ended WHOLE on its timeout, on a
