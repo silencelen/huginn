@@ -85,6 +85,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import com.silencelen.huginn.ui.ArchiveRules
+import com.silencelen.huginn.ui.LockedScreen
 import com.silencelen.huginn.ui.bottomNavInsets
 import com.silencelen.huginn.ui.sideNavInsets
 import com.silencelen.huginn.ui.systemNavPadding
@@ -596,44 +597,6 @@ private fun rememberStillHere(): () -> Boolean {
     val activity = LocalContext.current as? android.app.Activity
     return {
         activity?.isChangingConfigurations == true || (activity as? MainActivity)?.lockShowing == true
-    }
-}
-
-/**
- * What a locked app shows: nothing. No chat titles, no session names — the lock
- * would mean little if the surface underneath kept narrating.
- */
-@Composable
-private fun LockedScreen(error: String?, onUnlock: () -> Unit) {
-    // Offer the sheet as soon as the screen appears; the button is for after a
-    // dismissal, not the primary path.
-    LaunchedEffect(Unit) { onUnlock() }
-    Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
-        Column(
-            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
-            modifier = Modifier.padding(horizontal = 32.dp),
-        ) {
-            Icon(
-                Icons.Filled.Lock,
-                contentDescription = null,
-                modifier = Modifier.size(40.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(14.dp))
-            Text("Huginn is locked", style = MaterialTheme.typography.titleMedium)
-            // A prompt that cannot show must SAY so: an invisible failure here is
-            // exactly how the first version of this feature disappeared.
-            if (error != null) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    error,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-            Spacer(Modifier.height(18.dp))
-            Button(onClick = onUnlock) { Text("Unlock") }
-        }
     }
 }
 
