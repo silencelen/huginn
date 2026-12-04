@@ -79,6 +79,8 @@ class EarlierHistoryControllerTest {
         c.loadEarlier(retry = true)
         withTimeout(5_000) { c.page.first { it!!.events.size == 2 } }
         assertEquals(listOf("older", "tail"), c.page.value!!.events.map { it.text })
+        // The pager emits the page before it settles; wait for the settled state itself.
+        withTimeout(5_000) { c.historyLoad.first { it == EarlierLoad.IDLE } }
         assertEquals(EarlierLoad.IDLE, c.historyLoad.value)
     }
 
@@ -99,6 +101,7 @@ class EarlierHistoryControllerTest {
         assertNull(c.personIndex.value, "an older daemon: no index, no error")
         c.loadEarlier()
         withTimeout(5_000) { c.page.first { it!!.events.any { e -> e.text == "older" } } }
+        withTimeout(5_000) { c.historyLoad.first { it == EarlierLoad.IDLE } }
         assertEquals(EarlierLoad.IDLE, c.historyLoad.value)
     }
 
