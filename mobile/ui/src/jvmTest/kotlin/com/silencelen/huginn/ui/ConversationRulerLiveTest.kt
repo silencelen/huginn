@@ -19,7 +19,6 @@ import androidx.compose.ui.test.MouseButton
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.runComposeUiTest
@@ -31,6 +30,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
 
 /**
  * The long-session ruler beside a live conversation (D3c): it keeps following the
@@ -111,24 +112,24 @@ class ConversationRulerLiveTest {
     fun `at the live tail the stretch keeps the newest messages as the session grows`() = runComposeUiTest {
         val count = mutableStateOf(200)
         val rig = live(count, following = mutableStateOf(true), first = 390, touch = false)
-        onNodeWithText("↑ 173 earlier").assertExists()
+        assertEquals(173, earlier())
         grow(rig, count, 3)
-        onNodeWithText("↑ 176 earlier").assertExists()
-        onNodeWithText("newer", substring = true).assertDoesNotExist()
+        assertEquals(176, earlier())
+        assertEquals(0, newer())
     }
 
     @Test
     fun `a wheel toward newer that moved nothing does not stop the stretch following the live tail`() = runComposeUiTest {
         val count = mutableStateOf(200)
         val rig = live(count, following = mutableStateOf(true), first = 390, touch = false)
-        onNodeWithText("↑ 173 earlier").assertExists()
+        assertEquals(173, earlier())
         // The stretch already ends at the newest: this wheel moves nothing.
         onNodeWithTag(RULER_TAG).performMouseInput { moveTo(percentOffset(0.5f, 0.5f)); scroll(3f) }
         waitForIdle()
-        onNodeWithText("↑ 173 earlier").assertExists()
+        assertEquals(173, earlier())
         grow(rig, count, 3)
-        onNodeWithText("newer", substring = true).assertDoesNotExist()
-        onNodeWithText("↑ 176 earlier").assertExists()
+        assertEquals(0, newer())
+        assertEquals(176, earlier())
     }
 
     @Test
@@ -137,38 +138,21 @@ class ConversationRulerLiveTest {
         val rig = live(count, following = mutableStateOf(true), first = 390, touch = false)
         onNodeWithTag(RULER_TAG).performMouseInput { moveTo(percentOffset(0.5f, 0.5f)); scroll(-3f) }
         waitForIdle()
-        onNodeWithText("↑ 165 earlier").assertExists()
+        assertEquals(165, earlier())
         onNodeWithTag(RULER_TAG).performMouseInput { moveTo(percentOffset(0.5f, 0.5f)); scroll(6f) }
         waitForIdle()
-        onNodeWithText("↑ 173 earlier").assertExists()
-        onNodeWithText("newer", substring = true).assertDoesNotExist()
+        assertEquals(173, earlier())
+        assertEquals(0, newer())
         grow(rig, count, 3)
-        onNodeWithText("newer", substring = true).assertDoesNotExist()
-        onNodeWithText("↑ 176 earlier").assertExists()
-    }
-
-    @Test
-    fun `a newer chip that pages the stretch to the newest end follows the live tail again`() = runComposeUiTest {
-        val count = mutableStateOf(200)
-        val rig = live(count, following = mutableStateOf(true), first = 390, touch = false)
-        // About one message back: the rows on screen stay inside the stretch, so the chip pages.
-        onNodeWithTag(RULER_TAG).performMouseInput { moveTo(percentOffset(0.5f, 0.5f)); scroll(-0.36f) }
-        waitForIdle()
-        onNodeWithText("↑ 172 earlier").assertExists()
-        onNodeWithTag(RULER_HERE_TAG, useUnmergedTree = true).assertDoesNotExist()
-        onNodeWithText("↓ 1 newer").performClick()
-        waitForIdle()
-        onNodeWithText("↑ 173 earlier").assertExists()
-        grow(rig, count, 3)
-        onNodeWithText("newer", substring = true).assertDoesNotExist()
-        onNodeWithText("↑ 176 earlier").assertExists()
+        assertEquals(0, newer())
+        assertEquals(176, earlier())
     }
 
     @Test
     fun `a quick tap on the top tick of the phone strip jumps to that tick, not one the end roll brought`() = runComposeUiTest {
         val jumped = mutableListOf<PersonMark>()
         live(mutableStateOf(200), following = mutableStateOf(false), first = 390, touch = true, jumped = jumped)
-        onNodeWithText("↑ 181 earlier").assertExists()
+        assertEquals(181, earlier())
         // Message 181 is the stretch's first tick, 8 dp from the top (pad), inside the 36 dp end zone.
         mainClock.autoAdvance = false
         val strip = onNodeWithTag(RULER_TAG)
@@ -186,16 +170,16 @@ class ConversationRulerLiveTest {
     fun `a finger resting where it landed in an end zone rolls the stretch on after a moment, not at once`() = runComposeUiTest {
         val jumped = mutableListOf<PersonMark>()
         live(mutableStateOf(200), following = mutableStateOf(false), first = 0, touch = true, jumped = jumped)
-        onNodeWithText("↓ 181 newer").assertExists()
+        assertEquals(181, newer())
         mainClock.autoAdvance = false
         val strip = onNodeWithTag(RULER_TAG)
         // Landed in the bottom end zone, 4 dp from the edge, and held there.
         strip.performTouchInput { down(Offset(width / 2f, height - 4.dp.toPx())) }
         mainClock.advanceTimeBy(250)
-        onNodeWithText("↓ 181 newer").assertExists()
+        assertEquals(181, newer())
         mainClock.advanceTimeBy(1_000)
-        onNodeWithText("↓ 181 newer").assertDoesNotExist()
-        onNodeWithText("earlier", substring = true).assertExists()
+        assertNotEquals(181, newer(), "held past the rest, the stretch rolls on")
+        assertTrue(earlier() > 0, "it rolled on toward the newest")
         assertEquals(emptyList(), jumped, "no jump while the finger is down")
         strip.performTouchInput { up() }
         mainClock.advanceTimeBy(50)
@@ -206,7 +190,7 @@ class ConversationRulerLiveTest {
     fun `the label held after a lift names the message jumped to while the stretch follows the jump`() = runComposeUiTest {
         val jumped = mutableListOf<PersonMark>()
         live(mutableStateOf(200), following = mutableStateOf(false), first = 390, touch = true, jumped = jumped, scrollOnJump = true)
-        onNodeWithText("↑ 181 earlier").assertExists()
+        assertEquals(181, earlier())
         mainClock.autoAdvance = false
         val strip = onNodeWithTag(RULER_TAG)
         // 40 dp: outside the end zone (36 dp), nearest message 183 (48.4 dp) over 182 (28.2 dp).
@@ -226,23 +210,23 @@ class ConversationRulerLiveTest {
         val from = mutableStateOf(100)
         live(mutableStateOf(200), from = from, following = mutableStateOf(false), first = 0, touch = false)
         // The rows on screen are messages 100 to 105: the stretch starts three before them.
-        onNodeWithText("↑ 97 earlier").assertExists()
+        assertEquals(97, earlier())
         onNodeWithTag(RULER_TAG).performMouseInput { moveTo(percentOffset(0.5f, 0.5f)); scroll(6f) }
         waitForIdle()
-        onNodeWithText("↑ 114 earlier").assertExists()
+        assertEquals(114, earlier())
         // The reader is at the top of the window: the next earlier page lands above, the rows
         // on screen stay where they are (keyed), only their index in the list moves.
         from.value = 80
         waitForIdle()
         onNodeWithText("row 200").assertExists()
-        onNodeWithText("↑ 114 earlier").assertExists()
+        assertEquals(114, earlier())
     }
 
     @Test
     fun `only the main mouse button jumps from the ruler`() = runComposeUiTest {
         val jumped = mutableListOf<PersonMark>()
         live(mutableStateOf(200), following = mutableStateOf(false), first = 390, touch = false, jumped = jumped)
-        onNodeWithText("↑ 173 earlier").assertExists()
+        assertEquals(173, earlier())
         // The stretch is messages 173 to 199, a tick each 384 / 27 dp from 8 dp: 186 at 192.9 dp.
         val strip = onNodeWithTag(RULER_TAG)
         strip.performMouseInput { moveTo(Offset(width / 2f, 193.dp.toPx())); press(MouseButton.Secondary); release(MouseButton.Secondary) }

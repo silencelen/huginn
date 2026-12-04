@@ -40,8 +40,8 @@
   agent ran, and keeps the rows you scrolled to while it works.
 - Your messages are marked on a strip beside the conversation, loaded or not; on a long session it
   shows your latest messages and follows the conversation; touch and drag along it with a label
-  following your finger and lift to jump; hold a finger at its top or bottom, or tap "↑ N
-  earlier", to go back for more. Dragging along it is not taken for Android's Back gesture. After
+  following your finger and lift to jump; hold a finger at its top or bottom to go back for more.
+  Dragging along it is not taken for Android's Back gesture. After
   a jump, scrolling down loads later messages by itself as scrolling up does earlier ones, and
   "Jump to latest" goes back to the newest. A jump that cannot show its message says so in a quiet
   line.

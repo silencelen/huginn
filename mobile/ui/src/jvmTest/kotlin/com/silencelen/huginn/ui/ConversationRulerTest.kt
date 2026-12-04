@@ -28,7 +28,6 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.runComposeUiTest
@@ -48,7 +47,7 @@ import kotlin.test.assertEquals
  * to jump, nothing away from a tick; a finger scrubs the strip with the label
  * following and jumps on lifting; no messages draws no ruler. On a long session
  * (D3c) it shows a stretch of the newest messages that follows the conversation,
- * and the wheel, a mouse drag, a finger held at an end and the chips scroll it
+ * and the wheel, a mouse drag, or a finger held at an end scroll it
  * back for more without moving the conversation.
  */
 @OptIn(ExperimentalTestApi::class)
@@ -324,18 +323,18 @@ class ConversationRulerTest {
         // At the end of the conversation: 400 dp on a desk is (400 - 16) / 14 = 27 of 200.
         runComposeUiTest {
             long(touch = false, jumped = mutableListOf(), first = 390)
-            onNodeWithText("↑ 173 earlier").assertExists()
-            onNodeWithText("newer", substring = true).assertDoesNotExist()
+            assertEquals(173, earlier())
+            assertEquals(0, newer())
         }
         // The phone's strip, 20 dp a message: 19.
         runComposeUiTest {
             long(touch = true, jumped = mutableListOf(), first = 390)
-            onNodeWithText("↑ 181 earlier").assertExists()
+            assertEquals(181, earlier())
         }
         // A 700 dp pane on a desk (the test's window is smaller than 900): 684 / 14 = 48.
         runComposeUiTest {
             long(touch = false, jumped = mutableListOf(), first = 390, height = 700.dp)
-            onNodeWithText("↑ 152 earlier").assertExists()
+            assertEquals(152, earlier())
         }
     }
 
@@ -343,15 +342,15 @@ class ConversationRulerTest {
     fun `the stretch follows the conversation as it scrolls`() = runComposeUiTest {
         val rig = long(touch = false, jumped = mutableListOf())
         // At the top: the stretch is the oldest 27.
-        onNodeWithText("↓ 173 newer").assertExists()
-        onNodeWithText("earlier", substring = true).assertDoesNotExist()
+        assertEquals(173, newer())
+        assertEquals(0, earlier())
         // Rows 200 to 210 are messages 100 to 105: the stretch ends three past them.
         scrollList(rig, 200)
-        onNodeWithText("↑ 81 earlier").assertExists()
-        onNodeWithText("↓ 92 newer").assertExists()
+        assertEquals(81, earlier())
+        assertEquals(92, newer())
         scrollList(rig, 390)
-        onNodeWithText("↑ 173 earlier").assertExists()
-        onNodeWithText("newer", substring = true).assertDoesNotExist()
+        assertEquals(173, earlier())
+        assertEquals(0, newer())
     }
 
     @Test
@@ -362,7 +361,7 @@ class ConversationRulerTest {
         // Three notches down: 3 x 100 dp / (384 / 27 dp a message) x 0.4 = 8.4 messages on.
         strip.performMouseInput { moveTo(percentOffset(0.5f, 0.5f)); scroll(3f) }
         waitForIdle()
-        onNodeWithText("↑ 8 earlier").assertExists()
+        assertEquals(8, earlier())
         assertEquals(0, rig.list.firstVisibleItemIndex, "the wheel on the ruler leaves the conversation be")
         // A drag 100 dp up carries the stretch 7 messages further on.
         strip.performMouseInput {
@@ -373,7 +372,7 @@ class ConversationRulerTest {
             release()
         }
         waitForIdle()
-        onNodeWithText("↑ 15 earlier").assertExists()
+        assertEquals(15, earlier())
         assertEquals(0, rig.list.firstVisibleItemIndex, "a drag on the ruler leaves the conversation be")
         assertEquals(emptyList(), jumped, "a drag is no click")
         // A click with no drag jumps to the tick under it, as the stretch now is.
@@ -387,27 +386,6 @@ class ConversationRulerTest {
     }
 
     @Test
-    fun `the chips page the stretch, and the one toward the rows on screen brings them back`() = runComposeUiTest {
-        val rig = long(touch = false, jumped = mutableListOf())
-        onNodeWithText("↓ 173 newer").performClick()
-        waitForIdle()
-        // Paged by 27 - 2: the rows on screen (messages 0 to 5) are now above the stretch.
-        onNodeWithText("↑ 25 earlier").assertExists()
-        onNodeWithText("↓ 148 newer").assertExists()
-        onNodeWithTag(RULER_HERE_TAG, useUnmergedTree = true).assertExists()
-        onNodeWithText("↓ 148 newer").performClick()
-        waitForIdle()
-        onNodeWithText("↑ 50 earlier").assertExists()
-        // Toward the rows on screen: straight back to them, not one page.
-        onNodeWithText("↑ 50 earlier").performClick()
-        waitForIdle()
-        onNodeWithText("earlier", substring = true).assertDoesNotExist()
-        onNodeWithText("↓ 173 newer").assertExists()
-        onNodeWithTag(RULER_HERE_TAG, useUnmergedTree = true).assertDoesNotExist()
-        assertEquals(0, rig.list.firstVisibleItemIndex, "the chips leave the conversation be")
-    }
-
-    @Test
     fun `a finger rolls the stretch on held at an end and lifts to the tick under it, its label then cleared`() = runComposeUiTest {
         val jumped = mutableListOf<PersonMark>()
         long(touch = true, jumped = jumped)
@@ -417,7 +395,7 @@ class ConversationRulerTest {
         // Held in the bottom end zone: the stretch rolls on to the newest.
         strip.performTouchInput { moveTo(Offset(width / 2f, 398.dp.toPx())) }
         waitForIdle()
-        onNodeWithText("↑ 181 earlier").assertExists()
+        assertEquals(181, earlier())
         onNodeWithText("ask 199").assertExists()
         assertEquals(emptyList(), jumped, "no jump while the finger is down")
         strip.performTouchInput { up() }
@@ -432,17 +410,17 @@ class ConversationRulerTest {
     fun `the tail's own scrolling leaves a stretch the person moved, their scrolling brings it back`() = runComposeUiTest {
         val following = mutableStateOf(true)
         val rig = long(touch = false, jumped = mutableListOf(), first = 380, following = following)
-        onNodeWithText("↑ 173 earlier").assertExists()
+        assertEquals(173, earlier())
         onNodeWithTag(RULER_TAG).performMouseInput { moveTo(percentOffset(0.5f, 0.5f)); scroll(-3f) }
         waitForIdle()
-        onNodeWithText("↑ 165 earlier").assertExists()
+        assertEquals(165, earlier())
         // Following a working session's tail: the list moves under the reader's eyes.
         scrollList(rig, 381)
-        onNodeWithText("↑ 165 earlier").assertExists()
+        assertEquals(165, earlier())
         // The reader scrolls the conversation: the stretch comes back to the rows on screen.
         following.value = false
         waitForIdle()
         scrollList(rig, 382)
-        onNodeWithText("↑ 172 earlier").assertExists()
+        assertEquals(172, earlier())
     }
 }

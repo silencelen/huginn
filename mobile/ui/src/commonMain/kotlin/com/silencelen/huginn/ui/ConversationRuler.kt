@@ -1,20 +1,16 @@
 package com.silencelen.huginn.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -34,23 +30,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,13 +59,16 @@ import androidx.compose.ui.unit.sp
 import com.silencelen.huginn.data.PersonIndex
 import com.silencelen.huginn.data.PersonMark
 import com.silencelen.huginn.data.localTimeFormat
-import com.silencelen.huginn.ui.theme.LocalHuginnColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
@@ -75,12 +77,16 @@ import kotlin.math.roundToInt
  * screen as a band; the tick nearest above the band brighter. It stands where the
  * conversation's scroll bar was: the screens draw no bar of their own beside it.
  *
- * On a long session (D3c, variant A of the owner's mockup "Ruler on long
- * sessions") it shows a STRETCH of the person's messages at a usable spacing
- * ([RulerStretch]), the newest at first. The stretch follows the conversation: as
- * the conversation scrolls, it moves so the band stays inside it. It scrolls back
- * for more WITHOUT moving the conversation: a mouse's wheel or drag, a finger
- * held at either end, or the chips beside it, "↑ N earlier" and "↓ N newer".
+ * On a long session (D3c, variant A of the mockup "Ruler on long sessions") it
+ * shows a STRETCH of the person's messages at a usable spacing ([RulerStretch]),
+ * the newest at first. The stretch follows the conversation: as the conversation
+ * scrolls, it moves so the band stays inside it. It scrolls back for more WITHOUT
+ * moving the conversation: a mouse's wheel or drag, or a finger held at either end.
+ *
+ * The band (D3d) is a tinted thumb, never shorter than [BAND_MIN]. A mouse drag
+ * that starts on it scrolls the CONVERSATION, as a scroll bar's thumb does: the
+ * band's middle follows the mouse, and pushed to an end of the strip it stops
+ * there while the stretch rolls on. A drag that starts off it scrolls the stretch.
  *
  * A mouse hovers a tick for its first words and clicks to jump. A finger has no
  * hover, so the whole strip is the target: touch, drag along it with a label
@@ -93,6 +99,10 @@ import kotlin.math.roundToInt
  * @param touch the phone's strip: wider, with larger ticks and slots.
  * @param following the conversation follows its tail (`FollowNewest`): its own
  *   scrolling as the tail grows leaves a stretch the person moved where it is.
+ * @param bandDrags where a dragged band's drags are reported. A transcript hands
+ *   its follow latch the same one (`FollowNewest(scrollbar = …)`): the list sees
+ *   no event when the band moves it, and a reader who dragged the band up to read
+ *   was otherwise still "following".
  */
 @Composable
 fun ConversationRuler(
@@ -106,6 +116,7 @@ fun ConversationRuler(
     onJump: (PersonMark) -> Unit,
     modifier: Modifier = Modifier,
     following: Boolean = false,
+    bandDrags: MutableInteractionSource? = null,
 ) {
     val marks = index.messages
     val total = RulerMarks.total(index, end)
@@ -141,8 +152,12 @@ fun ConversationRuler(
     val marksNow by rememberUpdatedState(marks)
     val followingNow by rememberUpdatedState(following)
     val jumpNow by rememberUpdatedState(onJump)
+    val dragsNow by rememberUpdatedState(bandDrags)
     val view = remember(listState) { StretchView() }
     val scope = rememberCoroutineScope()
+    // A band dragged by the mouse: where its middle is asked to be, pixels from the
+    // strip's top (beyond either end when pushed there); NaN while none is.
+    var grab by remember { mutableFloatStateOf(Float.NaN) }
 
     fun setStart(v: Float) {
         view.glide?.cancel()
@@ -179,8 +194,8 @@ fun ConversationRuler(
     }
     // A stretch at [at] is where following would keep it: around the band, or at the
     // newest end while the conversation follows the newest.
-    // Both compare as the chips do, rounded to a whole message: a stretch half a message
-    // short of the newest end shows no "newer" chip, so it is at the end.
+    // Both compare rounded to a whole message: a stretch half a message short of the
+    // newest end has no newer message left below it, so it is at the end.
     fun atNewest(at: Float): Boolean = followingNow && at.roundToInt() >= geoNow.maxStart.roundToInt()
     fun settled(at: Float): Boolean = atNewest(at) || followFrom(at).roundToInt() == at.roundToInt()
     // The person moves the stretch. It counts as moved away only when it did move,
@@ -193,12 +208,6 @@ fun ConversationRuler(
             view.browsed = false
             if (atNewest(view.start)) setStart(geoNow.maxStart)
         }
-    }
-    // A chip pages the stretch [by] messages, gliding.
-    fun page(by: Int) {
-        val to = (view.start + by).coerceIn(0f, geoNow.maxStart)
-        view.browsed = !settled(to)
-        glideTo(to)
     }
     // The stretch goes where the band stays inside it; a move of more than a few
     // messages glides there.
@@ -241,6 +250,9 @@ fun ConversationRuler(
             seen = keys
             fresh to rowsNow.firstOrNull()
         }.distinctUntilChanged().collect { (fresh, _) ->
+            // A dragged band moves the conversation; the stretch stays put under it until
+            // it is let go (an end pushed rolls it on).
+            if (!grab.isNaN()) return@collect
             if (fresh) view.browsed = false
             if (followingNow && view.browsed) return@collect
             view.browsed = false
@@ -297,30 +309,118 @@ fun ConversationRuler(
         else -> hover.intValue
     }
     val band = if (shown && topByte != null && bottomByte != null) geo.y(topByte, s) to geo.y(bottomByte, s) else null
-    val bandAbove = band != null && band.second < 0f
-    val bandBelow = band != null && band.first > geo.h
+    val dragging = !grab.isNaN()
+    // The band as drawn: never shorter than BAND_MIN, kept inside the strip while the
+    // rows on screen lie in the stretch or it is dragged; none while they lie wholly
+    // beyond the stretch (the person scrolled the ruler away from them).
+    val bandMin = with(density) { BAND_MIN.toPx() }
+    val place = band?.let { (y0, y1) ->
+        if (!dragging && (y1 < 0f || y0 > geo.h)) return@let null
+        val bh = maxOf(bandMin, y1 - y0)
+        var top = (y0 + y1) / 2f - bh / 2f
+        if ((y0 >= 0f && y1 <= geo.h) || dragging) top = top.coerceIn(1f, maxOf(1f, geo.h - 1f - bh))
+        BandPlace((y0 + y1) / 2f, top, bh)
+    }
+    val placeNow by rememberUpdatedState(place)
+
+    // The conversation follows a dragged band (the mockup's scrollFor): the first row
+    // on screen, as a row position, that puts the band's middle at [y] on the stretch
+    // as it is now, found by halving over the rows as the list lays them out now.
+    suspend fun scrollBandTo(y: Float) {
+        val g = geoNow
+        val on = span ?: return
+        val at = view.start
+        val laid = listState.layoutInfo.visibleItemsInfo
+        if (g.n <= 0 || at.isNaN() || laid.isEmpty()) return
+        val a = anchorsNow
+        val len = on.second - on.first
+        val p = RulerStretch.scrollFor(y, 0.0, maxOf(0.0, rowCount - len)) { first ->
+            (g.y(RulerMarks.byteAt(a, first), at) + g.y(RulerMarks.byteAt(a, first + len), at)) / 2f
+        }
+        val row = floor(p).toInt().coerceIn(0, maxOf(0, rowCount - 1))
+        val item = leadNow + row
+        // A row off screen has no height yet: the rows on screen say what one is like.
+        val size = laid.firstOrNull { it.index == item }?.size?.toDouble() ?: (laid.sumOf { it.size }.toDouble() / laid.size)
+        if (abs(p - on.first) * size < 1.0) return
+        try {
+            listState.scrollToItem(item, ((p - row) * size).roundToInt())
+        } catch (e: CancellationException) {
+            // Another scroll took the list; the drag goes on with the next move.
+            currentCoroutineContext().ensureActive()
+        }
+    }
+    // While a band is dragged the conversation follows the mouse, the rolling stretch and
+    // the rows as they lay out; once the mouse rests, a few passes settle it.
+    LaunchedEffect(dragging) {
+        if (!dragging) return@LaunchedEffect
+        var asked = Float.NaN to Float.NaN
+        var passes = 0
+        snapshotFlow { Triple(grab, view.start, span) }.collect { (to, at, _) ->
+            if (to.isNaN()) return@collect
+            if ((to to at) != asked) {
+                asked = to to at
+                passes = 0
+            } else if (++passes > SETTLE_PASSES) {
+                return@collect
+            }
+            val b = placeNow ?: return@collect
+            val lim = b.h / 2f + 1f
+            scrollBandTo(to.coerceIn(lim, maxOf(lim, geoNow.h - lim)))
+        }
+    }
+    // A dragged band pushed to an end of the strip stops there, and the stretch rolls on.
+    val pushNear = with(density) { BAND_PUSH.toPx() }
+    val pushOver = with(density) { BAND_PUSH_RAMP.toPx() }
+    val push = if (dragging && place != null) RulerStretch.pushSpeed(grab, place.h, geo.h, pushNear, pushOver) else 0f
+    val pushing = (push < 0f && s > 0f) || (push > 0f && s < geo.maxStart)
+    LaunchedEffect(pushing) {
+        if (!pushing) return@LaunchedEffect
+        var last = withFrameNanos { it }
+        while (true) {
+            val now = withFrameNanos { it }
+            val b = placeNow
+            val speed = if (b == null || grab.isNaN()) 0f else RulerStretch.pushSpeed(grab, b.h, geoNow.h, pushNear, pushOver)
+            if (speed == 0f) break
+            setStart(view.start + speed * ROLL_PER_FRAME * (now - last) / FRAME_NANOS)
+            last = now
+        }
+    }
 
     val scheme = MaterialTheme.colorScheme
     val strip = scheme.surfaceContainerLowest
     val tickColor = scheme.primary.copy(alpha = 0.62f)
     val tipTickColor = scheme.primary
     val currentColor = scheme.onPrimaryContainer
-    val bandFill = scheme.onSurface.copy(alpha = 0.11f)
-    val bandEdge = scheme.onSurface.copy(alpha = 0.22f)
+    // The band: the brand green, tinted over the strip, with an edge of its own.
+    val bandColor = scheme.primary
     val count = marks.size + index.dropped
+    // The messages before the stretch and after it, counted whole.
+    val earlier = if (shown) s.roundToInt() else 0
+    val newer = if (shown) maxOf(0, (marks.size - s - geo.n).roundToInt()) else 0
+    // The mouse is over the band: it can be taken, as a scroll bar's thumb is.
+    var overBand by remember { mutableStateOf(false) }
     Box(
         modifier
             .width(if (touch) RULER_TOUCH_WIDTH else RULER_DESK_WIDTH)
             .fillMaxHeight()
             .background(strip)
             .onSizeChanged { height = it.height }
-            .semantics { contentDescription = "$RULER_LABEL: $count" }
+            .semantics {
+                contentDescription = "$RULER_LABEL: $count"
+                if (shown) {
+                    this[RulerEarlierKey] = earlier
+                    this[RulerNewerKey] = newer
+                }
+                if (place != null) this[RulerBandKey] = place.top to place.h
+            }
             .testTag(RULER_TAG)
+            .pointerHoverIcon(if (overBand || dragging) PointerIcon.Hand else PointerIcon.Default)
             .pointerInput(Unit) {
                 val slop = HOVER_SLOP.toPx()
                 val dragStart = DRAG_START.toPx()
                 val notch = WHEEL_NOTCH.toPx()
                 val edge = (if (touch) TOUCH_EDGE else DESK_EDGE).toPx()
+                val bandSlop = BAND_SLOP.toPx()
                 // Which end zone [y] is in on a strip [h] tall: -1 the top, 1 the bottom, 0 neither.
                 fun side(y: Float, h: Float): Int = RulerStretch.edgeSpeed(y, h, edge).let { if (it < 0f) -1 else if (it > 0f) 1 else 0 }
                 var pressed = false
@@ -331,6 +431,23 @@ fun ConversationRuler(
                 var from = 0f
                 var fromStart = 0f
                 var dragged = false
+                // A mouse press on the band takes it (a drag then scrolls the conversation):
+                // how far from the band's middle it took hold, and the drag as reported.
+                var grabbed = false
+                var hold = 0f
+                var held: DragInteraction.Start? = null
+                // The band let go: the stretch follows the conversation again, unless the
+                // gesture itself is being torn down.
+                fun letGo(cancelled: Boolean, follows: Boolean) {
+                    if (grab.isNaN()) return
+                    grab = Float.NaN
+                    held?.let { dragsNow?.tryEmit(if (cancelled) DragInteraction.Cancel(it) else DragInteraction.Stop(it)) }
+                    held = null
+                    if (follows) {
+                        view.browsed = false
+                        follow(glide = true)
+                    }
+                }
                 try {
                     awaitPointerEventScope {
                         while (true) {
@@ -358,6 +475,9 @@ fun ConversationRuler(
                                         from = c.position.y
                                         fromStart = at
                                         dragged = false
+                                        val b = placeNow
+                                        grabbed = ready && b != null && y >= b.top - bandSlop && y <= b.top + b.h + bandSlop
+                                        hold = if (b != null) y - b.mid else 0f
                                     }
                                     c.consume()
                                 }
@@ -367,17 +487,32 @@ fun ConversationRuler(
                                         if (side(y, g.h) != landed) roamed = true
                                         c.consume()
                                     }
-                                    // A mouse drag scrolls the ruler, not the conversation.
+                                    // A mouse drag that took the band scrolls the conversation, its
+                                    // middle following the mouse; any other scrolls the ruler only.
                                     pressed -> {
                                         val dy = c.position.y - from
                                         if (!dragged && abs(dy) > dragStart) {
                                             dragged = true
                                             hoverNow.intValue = -1
+                                            if (grabbed) {
+                                                if (ready) setStart(at)
+                                                val start = DragInteraction.Start()
+                                                held = start
+                                                dragsNow?.tryEmit(start)
+                                            }
                                         }
-                                        if (dragged && ready) browse(fromStart - dy / g.step)
+                                        if (dragged && grabbed) {
+                                            grab = c.position.y - hold
+                                        } else if (dragged && ready) {
+                                            browse(fromStart - dy / g.step)
+                                        }
                                         c.consume()
                                     }
-                                    c.type == PointerType.Mouse -> hoverNow.intValue = if (ready) g.nearest(y, at, slop) else -1
+                                    c.type == PointerType.Mouse -> {
+                                        hoverNow.intValue = if (ready) g.nearest(y, at, slop) else -1
+                                        val b = placeNow
+                                        overBand = ready && b != null && y >= b.top - bandSlop && y <= b.top + b.h + bandSlop
+                                    }
                                 }
                                 // A mouse's press ends when its main button is up.
                                 PointerEventType.Release -> if (pressed && (scrub || !e.buttons.isPrimaryPressed)) {
@@ -396,12 +531,19 @@ fun ConversationRuler(
                                             picked = mark.at
                                             lifted++
                                         }
+                                    } else if (grabbed && dragged) {
+                                        letGo(cancelled, follows = true)
                                     } else if (!dragged && !cancelled && ready) {
+                                        // A click jumps, on the band as anywhere else.
                                         val pick = g.nearest(y, at, slop)
                                         if (pick >= 0) jump(pick)
                                     }
+                                    grabbed = false
                                 }
-                                PointerEventType.Exit -> if (!pressed) hoverNow.intValue = -1
+                                PointerEventType.Exit -> if (!pressed) {
+                                    hoverNow.intValue = -1
+                                    overBand = false
+                                }
                                 // The wheel over the ruler scrolls the ruler, not the conversation.
                                 PointerEventType.Scroll -> if (ready && c.scrollDelta.y != 0f) {
                                     hoverNow.intValue = -1
@@ -419,7 +561,9 @@ fun ConversationRuler(
                         finger = -1f
                         picked = -1L
                     }
+                    letGo(cancelled = true, follows = false)
                     hoverNow.intValue = -1
+                    overBand = false
                 }
             },
     ) {
@@ -427,23 +571,39 @@ fun ConversationRuler(
             if (!shown) return@Canvas
             val h = size.height
             val w = size.width
-            // The band only while the rows on screen lie in the stretch; a chip
-            // says which way they are otherwise.
-            if (band != null && band.second >= 0f && band.first <= h) {
-                val bh = maxOf(BAND_MIN.toPx(), band.second - band.first)
-                val top = (band.first + band.second) / 2f - bh / 2f
-                drawRect(bandFill, Offset(0f, top), Size(w, bh))
-                drawRect(bandEdge, Offset(0f, top), Size(w, 1f))
-                drawRect(bandEdge, Offset(0f, top + bh - 1f), Size(w, 1f))
-            }
             val inset = (if (touch) 5.dp else 3.dp).toPx()
             val th = (if (touch) 5.dp else 3.dp).toPx()
             val grow = 2.dp.toPx()
             val radius = CornerRadius(1.dp.toPx())
             val range = geo.stretch.range(s.toDouble(), geo.n)
-            for (i in range) {
-                if (i == current || i == tip) continue
-                drawRoundRect(tickColor, Offset(inset, geo.tickY(i, s) - th / 2f), Size(w - 2 * inset, th), radius)
+            fun ticks() {
+                for (i in range) {
+                    if (i == current || i == tip) continue
+                    drawRoundRect(tickColor, Offset(inset, geo.tickY(i, s) - th / 2f), Size(w - 2 * inset, th), radius)
+                }
+            }
+            // Outside the band, the ticks; more lies beyond an end, so it fades out there.
+            fun outside() {
+                ticks()
+                val fade = FADE.toPx()
+                if (s > 0.05f) drawRect(Brush.verticalGradient(listOf(strip, strip.copy(alpha = 0f)), 0f, fade), Offset.Zero, Size(w, fade))
+                if (s < geo.maxStart - 0.05f) {
+                    drawRect(Brush.verticalGradient(listOf(strip.copy(alpha = 0f), strip), h - fade, h), Offset(0f, h - fade), Size(w, fade))
+                }
+            }
+            if (place == null) {
+                outside()
+            } else {
+                // The band, a tinted thumb the full width of the strip: its ticks keep
+                // their colour over the tint, and a thin edge in the same green outlines it.
+                clipRect(0f, place.top, w, place.top + place.h, ClipOp.Difference) { outside() }
+                val line = BAND_BORDER.toPx()
+                val corner = CornerRadius(BAND_RADIUS.toPx())
+                val at = Offset(line / 2f, place.top + line / 2f)
+                val box = Size(w - line, place.h - line)
+                drawRoundRect(bandColor.copy(alpha = BAND_ALPHA), at, box, corner)
+                clipRect(0f, place.top, w, place.top + place.h) { ticks() }
+                drawRoundRect(bandColor, at, box, corner, style = Stroke(line))
             }
             if (tip in range && tip != current) {
                 drawRoundRect(
@@ -455,38 +615,6 @@ fun ConversationRuler(
             if (current in range) {
                 val x = if (tip == current) inset - grow else inset
                 drawRoundRect(currentColor, Offset(x, geo.tickY(current, s) - th / 2f), Size(w - 2 * x, th), radius)
-            }
-            // More lies beyond an end: it fades out there.
-            val fade = FADE.toPx()
-            if (s > 0.05f) drawRect(Brush.verticalGradient(listOf(strip, strip.copy(alpha = 0f)), 0f, fade), Offset.Zero, Size(w, fade))
-            if (s < geo.maxStart - 0.05f) {
-                drawRect(Brush.verticalGradient(listOf(strip.copy(alpha = 0f), strip), h - fade, h), Offset(0f, h - fade), Size(w, fade))
-            }
-        }
-        if (shown) {
-            val earlier = s.roundToInt()
-            val newer = maxOf(0, (marks.size - s - geo.n).roundToInt())
-            // A chip pages the stretch by all but two of its messages; the one toward
-            // rows on screen that lie beyond the stretch brings the stretch back to them.
-            if (earlier > 0) {
-                RulerChip("↑ $earlier earlier", here = bandAbove, top = true) {
-                    if (bandAbove) {
-                        view.browsed = false
-                        follow(glide = true)
-                    } else {
-                        page(-(geoNow.n - 2))
-                    }
-                }
-            }
-            if (newer > 0) {
-                RulerChip("↓ $newer newer", here = bandBelow, top = false) {
-                    if (bandBelow) {
-                        view.browsed = false
-                        follow(glide = true)
-                    } else {
-                        page(geoNow.n - 2)
-                    }
-                }
             }
         }
         if (shown && tip in marks.indices && tip < geo.stretch.count) {
@@ -525,59 +653,6 @@ fun ConversationRuler(
     }
 }
 
-/**
- * A chip beside the ruler, on the conversation's side, so it never covers a tick:
- * at the top for earlier messages, at the bottom for newer. [here]: the rows on
- * screen lie that way, beyond the stretch, and a small mark says so.
- */
-@Composable
-private fun RulerChip(text: String, here: Boolean, top: Boolean, onClick: () -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    val accent = scheme.primary
-    Box(
-        Modifier.layout { measurable, constraints ->
-            val gap = CHIP_GAP.roundToPx()
-            val p = measurable.measure(Constraints())
-            val h = constraints.maxHeight
-            layout(0, 0) { p.place(-p.width - gap, if (top) gap else maxOf(gap, h - p.height - gap)) }
-        },
-    ) {
-        Surface(
-            color = scheme.surfaceContainerHighest,
-            contentColor = scheme.onSurface,
-            shape = CircleShape,
-            border = BorderStroke(1.dp, LocalHuginnColors.current.outlineHairline),
-            shadowElevation = 2.dp,
-            modifier = Modifier.clip(CircleShape).clickable(onClick = onClick),
-        ) {
-            Row(Modifier.padding(horizontal = 10.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(text, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1)
-                if (here) {
-                    Spacer(Modifier.width(6.dp))
-                    Canvas(
-                        Modifier.size(8.dp, 6.dp)
-                            .testTag(RULER_HERE_TAG)
-                            .semantics { contentDescription = RULER_HERE_LABEL },
-                    ) {
-                        val p = Path()
-                        if (top) {
-                            p.moveTo(0f, size.height)
-                            p.lineTo(size.width, size.height)
-                            p.lineTo(size.width / 2f, 0f)
-                        } else {
-                            p.moveTo(0f, 0f)
-                            p.lineTo(size.width, 0f)
-                            p.lineTo(size.width / 2f, size.height)
-                        }
-                        p.close()
-                        drawPath(p, accent)
-                    }
-                }
-            }
-        }
-    }
-}
-
 /** Where the stretch starts and how it got there; one per list. */
 private class StretchView {
     /** The stretch's first message (fractional while it moves); NaN until the ruler is measured. */
@@ -588,11 +663,17 @@ private class StretchView {
     var glide: Job? = null
 
     /**
-     * The person moved the stretch (wheel, drag, chip, an end held) away from where following would
+     * The person moved the stretch (wheel, drag, an end held) away from where following would
      * put it: the tail's own scrolling leaves it there.
      */
     var browsed = false
 }
+
+/**
+ * The band as drawn, in pixels from the strip's top: [mid] the middle of the rows on
+ * screen on the ruler, [top] and [h] the band drawn for them (at least [BAND_MIN]).
+ */
+private class BandPlace(val mid: Float, val top: Float, val h: Float)
 
 /** The ruler's geometry as of one composition, in pixels. */
 private class RulerGeometry(val stretch: RulerStretch, val h: Float, val pad: Float, slot: Float) {
@@ -633,8 +714,30 @@ val RULER_TOUCH_WIDTH = 28.dp
 
 /** How near a tick a mouse has to be for its words to show. */
 private val HOVER_SLOP = 10.dp
-private val BAND_MIN = 8.dp
 private val TIP_GAP = 4.dp
+
+/**
+ * The band, a tinted thumb: the brand green at [BAND_ALPHA] over the strip, a
+ * [BAND_BORDER] edge in the same green, [BAND_RADIUS] corners, the full width of
+ * the strip and never shorter than [BAND_MIN], in light and dark.
+ */
+internal val BAND_MIN = 24.dp
+internal const val BAND_ALPHA = 0.28f
+internal val BAND_BORDER = 1.dp
+internal val BAND_RADIUS = 5.dp
+
+/** How near the band a mouse press takes it. */
+internal val BAND_SLOP = 3.dp
+
+/**
+ * A dragged band stops this near an end of the strip, and pushed on toward it the
+ * stretch rolls, at full speed this much further.
+ */
+private val BAND_PUSH = 16.dp
+private val BAND_PUSH_RAMP = 32.dp
+
+/** Passes the conversation takes to settle under a resting dragged band, as rows lay out. */
+private const val SETTLE_PASSES = 3
 private val TIP_MAX_WIDTH = 240.dp
 
 /** How long the label stays after the finger lifts. */
@@ -667,10 +770,14 @@ private const val WHEEL_PACE = 0.4f
 private const val GLIDE_OVER = 3f
 private const val GLIDE_MS = 240
 private val FADE = 12.dp
-private val CHIP_GAP = 6.dp
 
 const val RULER_TAG: String = "conversationRuler"
 const val RULER_TIP_TAG: String = "conversationRulerTip"
-const val RULER_HERE_TAG: String = "conversationRulerHere"
 const val RULER_LABEL: String = "Your messages"
-const val RULER_HERE_LABEL: String = "You are here"
+
+/** For tests: the messages before the ruler's stretch and after it, counted whole. */
+internal val RulerEarlierKey = SemanticsPropertyKey<Int>("RulerEarlier")
+internal val RulerNewerKey = SemanticsPropertyKey<Int>("RulerNewer")
+
+/** For tests: the band as drawn, its top and height in pixels; absent while it is not drawn. */
+internal val RulerBandKey = SemanticsPropertyKey<Pair<Float, Float>>("RulerBand")

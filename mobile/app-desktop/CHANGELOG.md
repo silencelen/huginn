@@ -46,8 +46,9 @@ Desktop 2.17.0 was never released: its changes ship here.
   agent ran, and keeps the rows you scrolled to while it works.
 - Your messages are marked on a ruler in place of the conversation's scroll bar, loaded or not; on
   a long session it shows your latest messages spaced to hover, follows the conversation as you
-  scroll, and the wheel, a drag or "↑ N earlier" goes back for more without moving the
-  conversation. Hover a mark for its first words; a click jumps to the message. After a jump,
+  scroll, and the wheel or a drag goes back for more without moving the conversation. A band shows
+  where you are; drag it to scroll the conversation. Hover a mark for its first words; a click
+  jumps to the message. After a jump,
   scrolling down loads later messages by itself as scrolling up does earlier ones, and "Jump to
   latest" goes back to the newest. A jump that cannot show its message says so in a quiet line.
 

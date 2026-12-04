@@ -116,5 +116,44 @@ class RulerStretch(private val at: List<Long>, val total: Long) {
             y > height - zone -> 1f - (height - y) / zone
             else -> 0f
         }
+
+        /**
+         * The list position, from [lo] to [hi], that puts a dragged band's middle at
+         * [y] (the mockup's scrollFor): [mid] is the band's middle for a position and
+         * never falls as the position grows, so halving finds it; an end when [y] lies
+         * beyond what the list can reach.
+         */
+        fun scrollFor(y: Float, lo: Double, hi: Double, mid: (Double) -> Float): Double {
+            if (hi <= lo || mid(lo) >= y) return lo
+            if (mid(hi) <= y) return hi
+            var a = lo
+            var b = hi
+            repeat(BISECT_STEPS) {
+                val m = (a + b) / 2
+                if (mid(m) < y) a = m else b = m
+            }
+            return (a + b) / 2
+        }
+
+        /**
+         * How fast a dragged band rolls the stretch on, its middle asked to be at [at]
+         * on a ruler [height] tall, the band [band] tall: 0 until it comes within
+         * [near] of where it stops at an end, then rising to -1 at the top (back in
+         * time) or 1 at the bottom over [ramp] more.
+         */
+        fun pushSpeed(at: Float, band: Float, height: Float, near: Float, ramp: Float): Float {
+            if (height <= 0f || ramp <= 0f) return 0f
+            val stop = band / 2f + 1f
+            val over = stop + near - at
+            val under = at - (height - stop - near)
+            return when {
+                over > 0f -> -(over / ramp).coerceIn(0f, 1f)
+                under > 0f -> (under / ramp).coerceIn(0f, 1f)
+                else -> 0f
+            }
+        }
+
+        /** Halvings enough to place a band to well under a pixel on any list. */
+        private const val BISECT_STEPS = 30
     }
 }

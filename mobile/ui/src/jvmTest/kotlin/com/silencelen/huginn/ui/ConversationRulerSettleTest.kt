@@ -13,11 +13,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.runComposeUiTest
@@ -85,15 +83,11 @@ class ConversationRulerSettleTest {
         }
     }
 
-    private fun ComposeUiTest.chip(word: String): String? = runCatching {
-        onNodeWithText(word, substring = true).fetchSemanticsNode().config[SemanticsProperties.Text].joinToString { it.text }
-    }.getOrNull()
-
     @Test
     fun `a stretch brought back to the newest end by a trackpad, no newer chip left, follows the live tail`() = runComposeUiTest {
         val session = mutableStateOf(200)
         val rig = pane(session, mutableStateOf(true), first = 390)
-        onNodeWithText("↑ 173 earlier").assertExists()
+        assertEquals(173, earlier())
         val strip = onNodeWithTag(RULER_TAG)
         // A trackpad's fractional deltas: back about three messages, forward a hair less.
         strip.performMouseInput { moveTo(percentOffset(0.5f, 0.5f)); scroll(-1f) }
@@ -101,35 +95,35 @@ class ConversationRulerSettleTest {
         strip.performMouseInput { moveTo(percentOffset(0.5f, 0.5f)); scroll(0.9f) }
         waitForIdle()
         // The ruler says it is at the newest end: no newer chip, the same count earlier as at the end.
-        assertEquals(null, chip("newer"), "control: the ruler shows its newest end")
-        onNodeWithText("↑ 173 earlier").assertExists()
+        assertEquals(0, newer(), "control: the ruler shows its newest end")
+        assertEquals(173, earlier())
         grow(rig, session, 3)
-        assertEquals(null, chip("newer"), "the stretch froze at the live tail")
-        onNodeWithText("↑ 176 earlier").assertExists()
+        assertEquals(0, newer(), "the stretch froze at the live tail")
+        assertEquals(176, earlier())
     }
 
     @Test
     fun `a stretch wheeled back in one session does not freeze the next session's ruler at the live tail`() = runComposeUiTest {
         val session = mutableStateOf(200)
         val rig = pane(session, mutableStateOf(true), first = 390)
-        onNodeWithText("↑ 173 earlier").assertExists()
+        assertEquals(173, earlier())
         onNodeWithTag(RULER_TAG).performMouseInput { moveTo(percentOffset(0.5f, 0.5f)); scroll(-3f) }
         waitForIdle()
-        onNodeWithText("↑ 165 earlier").assertExists()
+        assertEquals(165, earlier())
         // The pane switches to another session, 300 messages, which follows its newest (a fresh latch).
         session.value = 300
         waitForIdle()
         rig.scope!!.launch { rig.list!!.scrollToItem(2 * 300 - 10) }
         waitForIdle()
-        assertEquals(null, chip("newer"), "the new session's stretch is the old one's place")
-        onNodeWithText("↑ 273 earlier").assertExists()
+        assertEquals(0, newer(), "the new session's stretch is the old one's place")
+        assertEquals(273, earlier())
     }
 
     @Test
     fun `control - a finger dragged into the bottom zone rolls at once and stops when it leaves`() = runComposeUiTest {
         val session = mutableStateOf(200)
         pane(session, mutableStateOf(false), first = 0, touch = true)
-        assertEquals("↓ 181 newer", chip("newer"))
+        assertEquals(181, newer())
         mainClock.autoAdvance = false
         val strip = onNodeWithTag(RULER_TAG)
         strip.performTouchInput { down(Offset(width / 2f, height / 2f)) }
@@ -137,20 +131,20 @@ class ConversationRulerSettleTest {
         strip.performTouchInput { moveTo(Offset(width / 2f, height - 4.dp.toPx())) }
         // The harness shows a frame's result a few frames late, so look frame by frame for the first change.
         var waited = 0
-        var rolled = chip("newer")
-        while (rolled == "↓ 181 newer" && waited < 1500) {
+        var rolled = newer()
+        while (rolled == 181 && waited < 1500) {
             mainClock.advanceTimeBy(16)
             waited += 16
-            rolled = chip("newer")
+            rolled = newer()
         }
-        assertNotEquals("↓ 181 newer", rolled, "dragged into the zone: rolls at once, no rest (nothing rolled in $waited ms)")
+        assertNotEquals(181, rolled, "dragged into the zone: rolls at once, no rest (nothing rolled in $waited ms)")
         assertEquals(true, waited < 300, "dragged into the zone: rolls at once, no rest (first change after $waited ms)")
         mainClock.advanceTimeBy(300)
         strip.performTouchInput { moveTo(Offset(width / 2f, height / 2f)) }
         mainClock.advanceTimeBy(48)
-        val left = chip("newer")
+        val left = newer()
         mainClock.advanceTimeBy(600)
-        assertEquals(left, chip("newer"), "a finger that left the zone stops the roll")
+        assertEquals(left, newer(), "a finger that left the zone stops the roll")
         strip.performTouchInput { up() }
         mainClock.advanceTimeBy(50)
     }

@@ -1235,6 +1235,8 @@ private fun ConversationTab(
                         touch = false,
                         onJump = { mark -> scope.launch { controller.loadUntil(mark.at) } },
                         following = follow.following,
+                        // A dragged band moves the list as the thumb did: the latch hears of it.
+                        bandDrags = thumb,
                     )
                 }
             },
