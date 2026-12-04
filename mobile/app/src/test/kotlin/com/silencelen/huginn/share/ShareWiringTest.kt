@@ -54,6 +54,14 @@ class ShareWiringTest {
     }
 
     @Test
+    fun `the phone's shares write every stop where the next process finds it, on disk before the release`() {
+        val r = code(runtime)
+        assertTrue("PhoneShares is built without the app's stop store", Regex("""PhoneShares\([\s\S]{0,500}?stopStore = PrefsStopStore\(app\)""").containsMatchIn(r))
+        val store = code("app/src/main/kotlin/com/silencelen/huginn/share/ShareStopStore.kt")
+        assertTrue("a stop is not on disk when add returns", Regex("""override fun add\([\s\S]{0,300}?\.commit\(\)""").containsMatchIn(store))
+    }
+
+    @Test
     fun `the session menu offers Share screen through PhoneShares startOwn, only while appd has shares`() {
         val c = code(main)
         assertTrue(

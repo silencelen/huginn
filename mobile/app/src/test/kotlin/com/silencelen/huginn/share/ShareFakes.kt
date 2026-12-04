@@ -9,11 +9,15 @@ import com.silencelen.huginn.data.Share
 import com.silencelen.huginn.data.ShareCalls
 import com.silencelen.huginn.data.ShareClient
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.CoroutineContext
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.fail
@@ -37,9 +41,30 @@ class FakeCalls : ShareCalls {
     @Volatile var stopCode = 500
     @Volatile var frame: FrameSend = FrameSend.Sent
 
+    /** A stop call waits for this once it is written down (on its way); never completed: the process ends first. */
+    @Volatile var stopGate: CompletableDeferred<Unit>? = null
+
+    /** A stop call that throws at once, not an HTTP answer (a broken client). */
+    @Volatile var stopBreaks: Throwable? = null
+
+    /** An upload waits for this once it is written down (in flight); [frameHeld] holds it through a cancellation. */
+    @Volatile var frameGate: CompletableDeferred<Unit>? = null
+    @Volatile var frameHeld = false
+
+    /** The list of shares has no answer. */
+    @Volatile var sharesFail = false
+
+    /** Completed by the first frame and the first stop call: a test waits on these, never on a clock. */
+    val firstFrame = CompletableDeferred<Unit>()
+    val firstStop = CompletableDeferred<Unit>()
+
     fun count(prefix: String) = log.count { it.startsWith(prefix) }
 
-    override suspend fun shares(): List<Share> { log += "shares"; return listed }
+    override suspend fun shares(): List<Share> {
+        log += "shares"
+        if (sharesFail) throw java.io.IOException("no answer")
+        return listed
+    }
     override suspend fun acceptShare(id: String, target: String, name: String?, kind: String?): Share {
         log += "accept:$id"
         acceptGate?.await()
@@ -48,6 +73,9 @@ class FakeCalls : ShareCalls {
     override suspend fun declineShare(id: String): Share { log += "decline:$id"; return Share(id = id, state = "declined") }
     override suspend fun stopShare(id: String): Share {
         log += "stop:$id"
+        firstStop.complete(Unit)
+        stopBreaks?.let { throw it }
+        stopGate?.await()
         if (stopFailures.getAndDecrement() > 0) throw HuginnClient.HuginnException(stopCode, "no")
         return Share(id = id, state = "ended")
     }
@@ -57,6 +85,8 @@ class FakeCalls : ShareCalls {
     }
     override suspend fun sendShareFrame(id: String, frame: EncodedFrame, seq: Long, at: Long): FrameSend {
         log += "frame:$id:$seq"
+        firstFrame.complete(Unit)
+        frameGate?.let { g -> if (frameHeld) withContext(NonCancellable) { g.await() } else g.await() }
         return this.frame
     }
 }
@@ -72,9 +102,17 @@ class FakeProjection(val key: String) : Projection {
     @Volatile override var ended = false
     @Volatile var broken = false
     @Volatile var onEnd: () -> Unit = {}
+
+    /** Every end the app makes (it must make one). */
+    val ends = AtomicInteger()
+
+    /** While set, a look waits for it mid-grab, after completing [holding]. */
+    @Volatile var hold: CompletableDeferred<Unit>? = null
+    val holding = CompletableDeferred<Unit>()
     private val n = AtomicInteger()
 
     override fun grabber() = ScreenGrabber {
+        hold?.let { h -> holding.complete(Unit); h.await() }
         if (ended) { lookedAfterEnd.incrementAndGet(); return@ScreenGrabber ScreenGrabber.ENDED }
         if (broken) error("the projection is gone")
         looks.incrementAndGet()
@@ -87,6 +125,7 @@ class FakeProjection(val key: String) : Projection {
     }
 
     override fun end() {
+        ends.incrementAndGet()
         onEnd()
         ended = true
     }
@@ -106,6 +145,9 @@ class FakeHost : ShareHost {
     @Volatile var appOff = false
     @Volatile var channelBlocked = false
 
+    /** Sees each projection as it is made, before the controller gets it. */
+    @Volatile var made: (FakeProjection) -> Unit = {}
+
     override fun notifyBlock(): NotifyBlock = NotifyBlock.of(permission = notifications, appOn = !appOff, channelOn = !channelBlocked)
 
     override fun askNotifications(key: String) { events += "notifications:$key" }
@@ -118,6 +160,7 @@ class FakeHost : ShareHost {
         events += "service:$key"
         if (!gives) { ready(null); return }
         val p = FakeProjection(key)
+        made(p)
         projections[key] = p
         onStops[key] = onStop
         events += "projection:$key"
@@ -125,9 +168,24 @@ class FakeHost : ShareHost {
     }
 }
 
-class Rig(kind: String = "watch") {
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val calls = FakeCalls()
+/**
+ * One phone. [context] is where its coroutines run (real threads by default;
+ * a test dispatcher makes every step happen on the test's own thread); [store]
+ * is its stop record (one store over two rigs plays a process end); [line]
+ * sees each log line as it is written.
+ */
+class Rig(
+    kind: String = "watch",
+    context: CoroutineContext = Dispatchers.Default,
+    val store: StopStore = MemoryStopStore(),
+    val calls: FakeCalls = FakeCalls(),
+    clock: (() -> Long)? = null,
+    firstDigest: Boolean = true,
+    line: (String) -> Unit = {},
+) {
+    /** Errors that escaped a coroutine: on a phone, a crash. */
+    val escaped = CopyOnWriteArrayList<Throwable>()
+    val scope = CoroutineScope(SupervisorJob() + context + CoroutineExceptionHandler { _, e -> escaped += e })
     val host = FakeHost()
     val lines = CopyOnWriteArrayList<String>()
     val shares = PhoneShares(
@@ -137,15 +195,17 @@ class Rig(kind: String = "watch") {
         clientId = { ME },
         clientName = { "Phone" },
         watchLive = { true },
-        log = { lines += it },
+        clock = clock ?: { System.nanoTime() / 1_000_000 },
+        log = { lines += it; line(it) },
         lookMs = 10,
         gapMs = 30,
         ladder = { 20L },
+        stopStore = store,
     )
     val grant = Grant(-1, null)
 
     init {
-        shares.onDigest(listOf(offered(kind = kind)))
+        if (firstDigest) shares.onDigest(listOf(offered(kind = kind)))
     }
 
     fun projection(key: String = "s1"): FakeProjection = host.projections[key] ?: run { fail("no projection for $key"); error("") }
@@ -169,4 +229,23 @@ fun stays(ms: Long = 250, what: String, check: () -> Boolean) {
         if (!check()) fail(what)
         Thread.sleep(5)
     }
+}
+
+/** A stop record that keeps every write too, and can be made to fail. Shared by two rigs, it plays a process end. */
+class KeptStore : StopStore {
+    val ids: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    val added = CopyOnWriteArrayList<String>()
+    @Volatile var breaks: Throwable? = null
+
+    override fun add(id: String) {
+        breaks?.let { throw it }
+        added += id
+        ids += id
+    }
+
+    override fun remove(id: String) {
+        ids -= id
+    }
+
+    override fun pending(): Set<String> = ids.toSet()
 }

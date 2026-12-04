@@ -158,6 +158,7 @@ object ShareRuntime {
             clientName = { Build.MODEL },
             watchLive = { live },
             log = ::log,
+            stopStore = PrefsStopStore(app),
         )
         scope.launch { s.busy.collect { pumpIfNeeded(app) } }
         return s

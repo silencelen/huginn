@@ -120,7 +120,9 @@ enum class NotifyBlock {
  * the phone's own end of a projection is never taken for the person's Stop.
  * An end of a projection the phone did not make (Android's onStop, or its
  * grabber answering ENDED) is the system's Stop, which is the person's. Every
- * stop is asked through the latch BEFORE the projection is released here.
+ * stop is written down ([StopStore]: it outlives the process) and asked through
+ * the latch BEFORE the projection is released here, whichever thread releases
+ * it; a process start asks every stop still written down again.
  *
  * Android holds one projection at a time, so this phone captures one share at a
  * time: a second Accept meanwhile says so and opens nothing.
@@ -143,6 +145,8 @@ class PhoneShares(
     private val lookMs: Long = Shares.LOOK_MS,
     private val gapMs: Long = Shares.GAP_MS,
     ladder: (Int) -> Long = Backoff::screen,
+    /** Where every stop is written down before its projection goes; it outlives the process ([StopStore]). */
+    private val stopStore: StopStore = MemoryStopStore(),
 ) {
     private class Armed(val share: Share, val n: Long, val projection: Projection) {
         @Volatile var gate: ShareGate = ShareGate.OPEN
@@ -181,7 +185,27 @@ class PhoneShares(
     /** Shares the person declined or stopped here, or that this phone ended: never armed, never read. */
     private val withdrawn = ConcurrentHashMap.newKeySet<String>()
 
-    private val stops = ShareStops(calls, scope, log, failed = { id, e -> note(id, failure("stop", e)) }, ladder = ladder)
+    /** appd's answer to a stop call (its 404 too: nothing is left to stop) crosses the stop off [stopStore]. */
+    private val answered: ShareCalls = object : ShareCalls by calls {
+        override suspend fun stopShare(id: String): Share {
+            val s = try {
+                calls.stopShare(id)
+            } catch (e: HuginnClient.HuginnException) {
+                if (e.code == 404) crossOff(id)
+                throw e
+            }
+            crossOff(id)
+            return s
+        }
+    }
+
+    private val stops = ShareStops(answered, scope, log, failed = { id, e -> note(id, failure("stop", e)) }, ladder = ladder)
+
+    /** Shares whose stop is wanted and not asked yet (true: asked on the caller's thread). Guarded by itself. */
+    private val unasked = HashMap<String, Boolean>()
+
+    /** The stops an earlier process left written down were asked again (once per process). */
+    private val resumed = AtomicBoolean(false)
 
     private val _supported = MutableStateFlow(false)
     /** The daemon has screen shares (its digest carries `shares`): offer "Share screen". */
@@ -217,6 +241,7 @@ class PhoneShares(
     fun onDigest(shares: List<Share>?) {
         digest = shares
         val me = me()
+        if (shares != null) resumeStops()
         if (shares != null && reconciled.compareAndSet(false, true)) reconcile(shares, me)
         _supported.value = shares != null
         for ((key, f) in flights) {
@@ -246,9 +271,12 @@ class PhoneShares(
      * alert service, a restart in the background): the start-up reconcile with
      * ONE GET /v1/shares, without waiting for a share digest, which comes only
      * while the app is on screen. The first digest does it instead when it comes
-     * first, or when this GET got no answer. Never twice in a process.
+     * first, or when this GET got no answer. Never twice in a process. The
+     * stops an earlier process left written down are asked again first, with
+     * or without an answer to the GET.
      */
     suspend fun reconcileAtStart() {
+        resumeStops()
         if (reconciled.get()) return
         val shares = try {
             calls.shares()
@@ -267,7 +295,7 @@ class PhoneShares(
             if (!s.capturing || !s.boundTo(me)) continue
             if (armed.containsKey(s.id) || flights.containsKey(s.id) || !withdrawn.add(s.id)) continue
             log("[huginn] share ${s.id}: bound to this phone but not captured by this run; stopping it")
-            stops.ask(s.id)
+            ask(s.id)
         }
     }
 
@@ -380,7 +408,7 @@ class PhoneShares(
         if (p != null && id !in withdrawn && !f.ended) arm(s, p) else release(id)
         // A Decline or a Stop pressed (or Android ending the projection) while
         // this was on its way: the share is bound here now, so it is stopped.
-        if (id in withdrawn) stops.stopNow(id)
+        if (id in withdrawn) stopNow(id)
     }
 
     /** "Share screen", projected: this phone's own watch, accepted at once. */
@@ -402,8 +430,10 @@ class PhoneShares(
         if (key in withdrawn) {
             withdrawn += s.id
             stops.press(s.id)
+            // Bound here now: its stop is written down and asked before its projection goes.
+            wantStop(s.id)
             release(s.id)
-            stops.stopNow(s.id)
+            stopNow(s.id)
             return
         }
         held[s.id]?.let { arm(s, it) }
@@ -438,22 +468,28 @@ class PhoneShares(
     /**
      * The person's Stop (the notification's, the banner's), for any share. The
      * capture ends FIRST, so no look follows the press; a share whose Accept is
-     * on its way is never armed. The stop is asked through the latch BEFORE the
-     * projection is released: the release takes the capture service out of the
-     * foreground, after which Android may end a background process. Asked again
-     * until it lands.
+     * on its way is never armed. The stop is written down (it outlives the
+     * process) and asked through the latch BEFORE the projection is released,
+     * whichever thread releases it: the release takes the capture service out of
+     * the foreground, after which Android may end a background process. Asked
+     * again until it lands.
      */
     fun stop(key: String) {
         val id = ownIds[key] ?: key
+        // A "Share screen" still on its way has no share id yet: its answer stops it.
+        val known = !id.startsWith(OWN)
+        if (known) {
+            stops.press(id)
+            // Wanted FIRST: whoever lets the projection go from here on (this press, the
+            // capture's own end on its thread, Android's onStop) asks the stop before it does.
+            wantStop(id)
+        }
         withdrawn += id
         withdrawn += key
         armed.remove(id)?.let { it.gate = ShareGate.CLOSED; it.job?.cancel() }
         publish()
-        // A "Share screen" still on its way has no share id yet: its answer stops it.
-        if (!id.startsWith(OWN)) {
-            stops.press(id)
-            stops.ask(id)
-        }
+        // Asked here even when nothing is held here (another device's share).
+        if (known) askWanted(id)
         release(id)
         release(key)
     }
@@ -490,12 +526,17 @@ class PhoneShares(
      */
     fun endHere(why: String) {
         for (id in armed.keys.toList()) {
-            armed.remove(id)?.let { a ->
+            // Taken out and its stop wanted in one step: a capture that ended on its own a
+            // moment before (a screenshot's frame) is not stopped, and whoever lets the
+            // projection go from now on asks the stop first.
+            var taken: Armed? = null
+            armed.computeIfPresent(id) { _, a -> taken = a; wantStop(id, here = false); null }
+            taken?.let { a ->
                 a.gate = ShareGate.CLOSED
                 a.job?.cancel()
                 withdrawn += id
                 log("[huginn] share $id: $why; it is stopped")
-                stops.ask(id, here = false)
+                askWanted(id)
             }
         }
         for (key in flights.keys) withdrawn += key
@@ -528,17 +569,37 @@ class PhoneShares(
                     log = log,
                 ).run()
             } finally {
-                val still = armed.remove(share.id, a)
-                if (still && (end == ShareCapture.End.ENDED || a.sourceEnded)) {
-                    // The projection ended under a capture nobody here ended (Android's end, its
-                    // onStop not seen): the system's Stop, which is the person's. Asked before the release.
-                    log("[huginn] share ${share.id}: the screen capture ended under it; it is the person's Stop")
-                    stop(share.id)
-                } else {
-                    // Every end of a capture (a screenshot's frame, Stop, the share closing,
-                    // a failure) ends its projection: nothing is captured on it again.
-                    release(share.id)
-                    publish()
+                // The projection ended under a capture nobody here ended (Android's end, its
+                // onStop not seen): the system's Stop, which is the person's. Wanted in the same
+                // step that takes the capture out, so Android's onStop meanwhile asks it first too.
+                val system = end == ShareCapture.End.ENDED || a.sourceEnded
+                var still = false
+                armed.computeIfPresent(share.id) { _, v ->
+                    if (v !== a) {
+                        v
+                    } else {
+                        still = true
+                        if (system) {
+                            stops.press(share.id)
+                            wantStop(share.id)
+                        }
+                        null
+                    }
+                }
+                when {
+                    // Taken out by a Stop, the share closing or the service going away: that
+                    // path lets the projection go, after the stop it wants.
+                    !still -> publish()
+                    system -> {
+                        log("[huginn] share ${share.id}: the screen capture ended under it; it is the person's Stop")
+                        stop(share.id)
+                    }
+                    else -> {
+                        // Every end of a capture (a screenshot's frame, the share closing, a
+                        // failure) ends its projection: nothing is captured on it again.
+                        release(share.id)
+                        publish()
+                    }
                 }
             }
         }
@@ -586,7 +647,7 @@ class PhoneShares(
             log("[huginn] share $id: a Decline during the Accept could not be settled: ${t.message}"); null
         } ?: return
         when {
-            s.capturing && s.boundTo(me()) -> stops.stopNow(id)
+            s.capturing && s.boundTo(me()) -> stopNow(id)
             s.state == "offered" -> try { calls.declineShare(id) } catch (c: CancellationException) { throw c } catch (t: Throwable) {
                 note(id, failure("decline", t))
             }
@@ -596,13 +657,93 @@ class PhoneShares(
     /** The one stop a capture that cannot go on makes goes through the latch too, outside the capture's job. */
     private val captureCalls: ShareCalls = object : ShareCalls by calls {
         override suspend fun stopShare(id: String): Share {
-            stops.stopNow(id)
+            stopNow(id)
             return Share(id = id, state = "ended")
         }
     }
 
+    /**
+     * Lets the projection under [key] go. A stop wanted for its share is written
+     * down and asked FIRST, whichever path or thread gets here first; the
+     * projection is ended once, also when that fails.
+     */
     private fun release(key: String) {
-        held.remove(key)?.let { p -> runCatching { p.end() }.onFailure { log("[huginn] share $key: ending its projection failed: ${it.message}") } }
+        try {
+            askWanted(ownIds[key] ?: key)
+        } finally {
+            held.remove(key)?.let { p -> runCatching { p.end() }.onFailure { log("[huginn] share $key: ending its projection failed: ${it.message}") } }
+        }
+    }
+
+    /** Marks the stop of [id] wanted ([here]: asked on the caller's thread), BEFORE anything ends its capture. */
+    private fun wantStop(id: String, here: Boolean = true) {
+        synchronized(unasked) { unasked.putIfAbsent(id, here) }
+    }
+
+    /** Asks a wanted stop of [id], once; a second caller meanwhile waits here until it is asked. */
+    private fun askWanted(id: String) {
+        synchronized(unasked) {
+            val here = unasked.remove(id) ?: return
+            ask(id, here)
+        }
+    }
+
+    /**
+     * Every stop this phone asks: written down where it outlives the process,
+     * then asked through the latch ([here]: on the caller's thread up to its
+     * first suspension; false: the IO pool at once). Never throws: a stop that
+     * cannot be written down is still asked.
+     */
+    private fun ask(id: String, here: Boolean = true) {
+        // Landed already: the latch makes no second call, and nothing is left to write down.
+        if (stops.call(id)?.landed == true) return
+        try {
+            stopStore.add(id)
+        } catch (e: Throwable) {
+            log("[huginn] share $id: its stop could not be written down (${e.message}); it is asked anyway")
+        }
+        try {
+            // Landed meanwhile: its answer may have come before the line was written.
+            if (stops.ask(id, here) == null && stops.call(id)?.landed == true) crossOff(id)
+        } catch (e: Throwable) {
+            log("[huginn] share $id: its stop could not be asked (${e.message})")
+            note(id, failure("stop", e))
+        }
+    }
+
+    /** [ask], then waits for that call (or the one on its way) to end. A cancelled wait leaves the call running. */
+    private suspend fun stopNow(id: String) {
+        ask(id)
+        stops.call(id)?.done?.await()
+    }
+
+    private fun crossOff(id: String) {
+        try {
+            stopStore.remove(id)
+        } catch (e: Throwable) {
+            log("[huginn] share $id: its stop could not be crossed off (${e.message})")
+        }
+    }
+
+    /**
+     * The stops an earlier process wrote down and appd never answered (Android
+     * ended it right after a Stop): asked again, as the person's, until they
+     * land. Once per process, at its first word with appd.
+     */
+    private fun resumeStops() {
+        if (!resumed.compareAndSet(false, true)) return
+        val ids = try {
+            stopStore.pending()
+        } catch (e: Throwable) {
+            log("[huginn] share stops: the stops written down could not be read (${e.message})")
+            return
+        }
+        for (id in ids) {
+            log("[huginn] share $id: its stop was written down by an earlier run and never answered; it is asked again")
+            withdrawn += id
+            stops.press(id)
+            ask(id)
+        }
     }
 
     private fun close(id: String) {
