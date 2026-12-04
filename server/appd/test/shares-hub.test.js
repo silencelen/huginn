@@ -51,7 +51,7 @@ async function harness(opts = {}) {
   hub.boot();
   const server = http.createServer((req, res) => {
     hub.route(req, res, new URL(req.url, 'http://127.0.0.1').pathname)
-      .catch((e) => { try { res.statusCode = 500; res.end(String(e)); } catch { /* gone */ } });
+      .catch((e) => { console.error("stub server:", e); try { res.statusCode = 500; res.end("stub server error"); } catch { /* gone */ } });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const h = { tmp, hub, logs, pushes, clock, state: path.join(tmp, 'state'), base: `http://127.0.0.1:${server.address().port}` };

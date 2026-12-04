@@ -43,7 +43,7 @@ node --check "$SRC/huginn-appd.js"
 install -d "$DEST/lib" "$DEST/hooks" "$DEST/mcp"
 install -m 0644 "$SRC/huginn-appd.js" "$DEST/huginn-appd.js"
 install -m 0644 "$SRC"/lib/*.js "$DEST/lib/"
-# huginn's MCP server (send_file, start_session): chats get it by --mcp-config, sessions by
+# huginn's MCP server (mcp/huginn-mcp.js): chats get it by --mcp-config, sessions by
 # install-hooks' user-scope registration. It requires ../lib/outbox.js.
 install -m 0755 "$SRC"/mcp/*.js "$DEST/mcp/"
 # 0755: a hook without its exec bit fails open, silently, like a missing one.
@@ -120,7 +120,7 @@ node "$DEST/install-hooks.js" --claude-defaults
 # huginn's MCP server for the host's Claude Code SESSIONS (chats get it by
 # --mcp-config on every run): registered at user scope, re-registered on every
 # install so a moved node or $DEST is picked up, plus the allow rules its
-# tools need (send_file, start_session, report, reports). Best-effort: a host without the claude CLI on PATH, or
+# tools need (see mcp/huginn-mcp.js). Best-effort: a host without the claude CLI on PATH, or
 # one whose CLI refuses, still gets a working daemon - and says so.
 node "$DEST/install-hooks.js" --allow-send-file
 if command -v claude >/dev/null 2>&1; then
@@ -130,7 +130,7 @@ if command -v claude >/dev/null 2>&1; then
   # huginn") - which is how 3.16.0 shipped, registering nothing.
   if claude mcp add -s user huginn -e "HUGINN_APPD_DATA=${DATA_DIR:-/var/lib/huginn-appd}" \
        -- "$(command -v node)" "$DEST/mcp/huginn-mcp.js" >/dev/null 2>&1; then
-    say "registered huginn's MCP server (send_file, start_session, report, reports) for Claude Code sessions"
+    say "registered huginn's MCP server for Claude Code sessions"
   else
     say "WARNING: could not register huginn's MCP server with claude; sessions will not have send_file or start_session (chats still do)"
   fi

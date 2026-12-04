@@ -7379,6 +7379,7 @@ async function waitForMemory(name) {
   const began = Date.now();
   let said = false;
   for (;;) {
+    if (shuttingDown) return false;   // the gate says why
     let text = null;
     try { text = fs.readFileSync(MEMINFO_FILE, 'utf8'); } catch { /* unread: no floor known */ }
     const m = lostRestoreLib.parseMeminfo(text);
@@ -7470,7 +7471,9 @@ function startRestoreRun({ reason, auto, names, todo = names, server, incident =
   (async () => {
     try { await restoreRunBody(runRec); } catch (e) { log(`session restore (${reason}): failed: ${e.message}`); } finally {
       lostRestore.run = null;
-      endRestoreRun();
+      // A run the shutdown stopped is left as a killed one is: its rows stay
+      // restorePending and its record stays, so the next start goes on with them.
+      if (!runRec.interrupted) endRestoreRun();
     }
   })();
   return runRec;
@@ -7490,8 +7493,15 @@ async function restoreRunBody(runRec) {
   const out = await restoreEntries(entries, {
     reason,
     gate: async (entry, i) => {
+      // ⚠ A SHUTTING-DOWN DAEMON CREATES NOTHING MORE. The shutdown can outlast
+      // the gap (it ends jobs and sweeps tmux first), so every wait below is
+      // followed by a look, and the last look comes right before the new-session.
+      if (shuttingDown) return 'shutdown';
       if (i > 0) await sleep(RESTORE_GAP_MS);
-      if (!(await waitForMemory(entry.name))) return 'memory';
+      if (shuttingDown) return 'shutdown';
+      const memOk = await waitForMemory(entry.name);
+      if (shuttingDown) return 'shutdown';
+      if (!memOk) return 'memory';
       // Never a new-session without the run's own server answering first.
       const look = await tmuxLookNow();
       if (!runRec.server) {
@@ -7502,9 +7512,15 @@ async function restoreRunBody(runRec) {
         log(`session restore (${reason}): the tmux server it brings sessions back into is gone — stopping`);
         return 'stopped';
       }
+      if (shuttingDown) return 'shutdown';
       return true;
     },
   });
+  if (out.stoppedWhy === 'shutdown') {
+    runRec.interrupted = true;
+    log(`session restore (${reason}): the daemon is shutting down — stopping; ${out.stopped.length} session(s) stay owed for the next start`);
+    return;
+  }
   // What did not come back stays lost — no longer pending: the route brings it back.
   setRestorePending([...out.failed, ...out.stopped, ...out.elsewhere], false);
   // ⚠ BACK = RECREATED BY THIS RUN (its restoredAt, by either process of it),
