@@ -1,0 +1,266 @@
+package com.silencelen.huginn.share
+
+import com.silencelen.huginn.data.EncodedFrame
+import com.silencelen.huginn.data.ScreenGrabber
+import com.silencelen.huginn.data.ScreenLook
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+
+/** A projection like ScreenProjection: a look runs under its lock (LookGuard), and its end takes that lock. */
+class E4LockedProjection : Projection {
+    val lock = Any()
+    @Volatile var holdNext = false
+    val grabbing = CountDownLatch(1)
+    val letGo = CountDownLatch(1)
+    val ends = AtomicInteger()
+    @Volatile var onEnd: () -> Unit = {}
+    @Volatile private var over = false
+    private val n = AtomicInteger()
+    override val ended: Boolean get() = over
+
+    override fun grabber() = ScreenGrabber {
+        withContext(Dispatchers.IO) {
+            synchronized(lock) {
+                if (over) {
+                    ScreenGrabber.ENDED
+                } else {
+                    if (holdNext) {
+                        grabbing.countDown()
+                        letGo.await(20, TimeUnit.SECONDS)
+                    }
+                    val i = n.incrementAndGet()
+                    object : ScreenLook {
+                        override val thumbHash = i.toLong()
+                        override val at = 1_000L + i
+                        override fun encode(longEdge: Int, maxBytes: Int) = EncodedFrame(ByteArray(16), "image/jpeg", 160, 90)
+                    }
+                }
+            }
+        }
+    }
+
+    override fun end() {
+        synchronized(lock) {
+            over = true
+            ends.incrementAndGet()
+            onEnd()
+        }
+    }
+}
+
+class E4LockHost : ShareHost {
+    val projections = ConcurrentHashMap<String, E4LockedProjection>()
+    val onStops = ConcurrentHashMap<String, () -> Unit>()
+    override fun notifyBlock(): NotifyBlock = NotifyBlock.NONE
+    override fun askNotifications(key: String) = Unit
+    override fun openNotificationSettings(channel: Boolean) = Unit
+    override fun askConsent(key: String) = Unit
+    override fun project(key: String, session: String, grant: Grant, onStop: () -> Unit, ready: (Projection?) -> Unit) {
+        val p = E4LockedProjection()
+        projections[key] = p
+        onStops[key] = onStop
+        ready(p)
+    }
+}
+
+/** A stop record whose add (the commit) can be held: the writer then holds PhoneShares' new lock. */
+class E4SlowStore : StopStore {
+    val added = CopyOnWriteArrayList<String>()
+    private val ids = ConcurrentHashMap.newKeySet<String>()
+    @Volatile var gate: CountDownLatch? = null
+    val inAdd = CountDownLatch(1)
+
+    override fun add(id: String) {
+        inAdd.countDown()
+        gate?.await(20, TimeUnit.SECONDS)
+        added += id
+        ids += id
+    }
+
+    override fun remove(id: String) {
+        ids -= id
+    }
+
+    override fun pending(): Set<String> = ids.toSet()
+}
+
+/**
+ * E4 hostile check, attacks 1 (lock order) and 2 (exactly once), on real threads.
+ */
+class ShareStopRaceChecksTest {
+    /** Null while none of [ts] is stuck; else where each stuck one stands (a cycle shows as two BLOCKED threads). */
+    private fun deadlocked(vararg ts: Thread): String? = ts.filter { it.isAlive && it.state == Thread.State.BLOCKED }
+        .takeIf { it.size >= 2 }
+        ?.joinToString("; ") { t -> "${t.name} BLOCKED at ${t.stackTrace.take(4).joinToString(" < ")}" }
+
+    private fun waitState(t: Thread, what: String) = eventually(5_000, what) { t.state == Thread.State.BLOCKED || t.state == Thread.State.WAITING || t.state == Thread.State.TIMED_WAITING }
+
+    private class Phone(val shares: PhoneShares, val host: E4LockHost, val calls: FakeCalls, val store: E4SlowStore, val scope: CoroutineScope, val escaped: List<Throwable>)
+
+    private fun phone(): Phone {
+        val escaped = CopyOnWriteArrayList<Throwable>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> escaped += e })
+        val host = E4LockHost()
+        val calls = FakeCalls()
+        val store = E4SlowStore()
+        val shares = PhoneShares(
+            scope = scope, calls = calls, host = host, clientId = { ME }, log = {}, lookMs = 10, gapMs = 30, ladder = { 20L }, stopStore = store,
+        )
+        shares.onDigest(listOf(offered()))
+        calls.listed = listOf(bound())
+        host.projections.clear()
+        shares.accept("s1")
+        shares.consented("s1", Grant(-1, null))
+        runBlocking { withTimeout(5_000) { calls.firstFrame.await() } }
+        return Phone(shares, host, calls, store, scope, escaped)
+    }
+
+    /** Guard: a cycle here would hang a thread past the bound (or show in the JVM's deadlock finder). */
+    @Test
+    fun `E4-1a guard - Stop on main, the capture blocked mid-grab under the projection's lock, a slow write, Android's onStop during the release - no cycle`() {
+        repeat(10) { run ->
+            val ph = phone()
+            val p = ph.host.projections.getValue("s1")
+            p.onEnd = { ph.calls.log += "end:s1" }
+            p.holdNext = true
+            assertTrue("run $run: mid-grab", p.grabbing.await(5, TimeUnit.SECONDS))
+            ph.store.gate = CountDownLatch(1)
+            val main = thread(name = "main") { ph.shares.stop("s1") }
+            assertTrue(ph.store.inAdd.await(5, TimeUnit.SECONDS))
+            val binder = thread(name = "huginn-share") { ph.host.onStops.getValue("s1").invoke() }
+            waitState(binder, "run $run: onStop waits on the stop being written")
+            assertNull(deadlocked(main, binder))
+            ph.store.gate!!.countDown()
+            // The Stop now lets the projection go and waits for the look in progress (its lock).
+            eventually(5_000, "run $run: the stop is asked") { ph.calls.count("stop:s1") == 1 }
+            stays(100, "run $run: no two of them stuck") { deadlocked(main, binder) == null }
+            p.letGo.countDown()
+            main.join(10_000)
+            binder.join(10_000)
+            assertTrue("run $run: the Stop finished", !main.isAlive)
+            assertTrue("run $run: onStop finished", !binder.isAlive)
+            eventually(5_000, "run $run: the capture ended") { ph.shares.capturing.value.isEmpty() }
+            assertEquals("run $run", 1, p.ends.get())
+            assertEquals("run $run", listOf("stop:s1", "end:s1"), ph.calls.log.filter { it == "stop:s1" || it == "end:s1" })
+            assertTrue(ph.escaped.isEmpty())
+            ph.scope.cancel()
+        }
+    }
+
+    /** Guard: the capture's own end (its thread asks and releases) against the service going away on main, with an upload held and a slow write. */
+    @Test
+    fun `E4-1b guard - the capture's own end and the service going away, with an upload in flight and a slow write - no cycle`() {
+        repeat(10) { run ->
+            val ph = phone()
+            val p = ph.host.projections.getValue("s1")
+            val writtenAtEnd = CopyOnWriteArrayList<Boolean>()
+            p.onEnd = { ph.calls.log += "end:s1"; writtenAtEnd += "s1" in ph.store.added }
+            val upload = CompletableDeferred<Unit>()
+            ph.calls.frameHeld = true
+            ph.calls.frameGate = upload
+            eventually(5_000, "run $run: an upload in flight") { ph.calls.count("frame:s1") >= 2 }
+            ph.store.gate = CountDownLatch(1)
+            val main = thread(name = "main") { ph.shares.endHere("the capture service ended") }
+            assertTrue(ph.store.inAdd.await(5, TimeUnit.SECONDS))
+            val binder = thread(name = "huginn-share") { ph.host.onStops.getValue("s1").invoke() }
+            val again = thread(name = "notification") { ph.shares.stop("s1") }
+            waitState(binder, "run $run: onStop waits")
+            waitState(again, "run $run: the press waits")
+            ph.store.gate!!.countDown()
+            upload.complete(Unit)
+            main.join(10_000)
+            binder.join(10_000)
+            again.join(10_000)
+            assertTrue("run $run: all finished", !main.isAlive && !binder.isAlive && !again.isAlive)
+            eventually(5_000, "run $run: the capture ended") { ph.shares.capturing.value.isEmpty() }
+            assertEquals("run $run", 1, p.ends.get())
+            assertEquals("run $run: written down before the release", listOf(true), writtenAtEnd.toList())
+            eventually(5_000, "run $run: the stop call") { ph.calls.count("stop:s1") == 1 }
+            stays(100, "run $run: one stop call") { ph.calls.count("stop:s1") == 1 }
+            assertTrue(ph.escaped.isEmpty())
+            ph.scope.cancel()
+        }
+    }
+
+    private enum class Path { NOTIFY, IN_APP, REVOKE, DAEMON, DEATH, FAIL }
+
+    private fun act(r: Rig, p: FakeProjection, path: Path) {
+        when (path) {
+            Path.NOTIFY, Path.IN_APP -> r.shares.stop("s1")
+            Path.REVOKE -> {
+                p.ended = true
+                r.host.onStops.getValue("s1").invoke()
+            }
+            Path.DAEMON -> {
+                r.calls.listed = emptyList()
+                r.shares.onDigest(listOf(bound(state = "ended")))
+            }
+            Path.DEATH -> p.ended = true
+            Path.FAIL -> p.broken = true
+        }
+    }
+
+    @Test
+    fun `E4-2 every pair of ends racing on real threads - one release, at most one stop call, and asked and written first`() {
+        val pairs = listOf(
+            Path.NOTIFY to Path.IN_APP, Path.NOTIFY to Path.REVOKE, Path.NOTIFY to Path.DAEMON, Path.NOTIFY to Path.DEATH,
+            Path.NOTIFY to Path.FAIL, Path.IN_APP to Path.REVOKE, Path.IN_APP to Path.DAEMON, Path.IN_APP to Path.DEATH,
+            Path.REVOKE to Path.DAEMON, Path.REVOKE to Path.DEATH, Path.REVOKE to Path.FAIL, Path.DAEMON to Path.DEATH,
+            Path.DAEMON to Path.FAIL,
+        )
+        val bad = CopyOnWriteArrayList<String>()
+        var maxWrites = 0
+        for ((a, b) in pairs) repeat(15) { i ->
+            val store = KeptStore()
+            val r = Rig(store = store)
+            try {
+                val at = CopyOnWriteArrayList<Pair<Boolean, Int>>()
+                r.host.made = { q -> q.onEnd = { r.calls.log += "end:s1"; at += ("s1" in store.added) to r.calls.count("stop:s1") } }
+                r.calls.listed = listOf(bound())
+                r.shares.accept("s1")
+                r.shares.consented("s1", r.grant)
+                runBlocking { withTimeout(5_000) { r.calls.firstFrame.await() } }
+                val p = r.projection()
+                val go = CountDownLatch(1)
+                val t1 = thread { go.await(); act(r, p, a) }
+                val t2 = thread { go.await(); act(r, p, b) }
+                go.countDown()
+                t1.join(5_000)
+                t2.join(5_000)
+                if (t1.isAlive || t2.isAlive) bad += "$a x $b run $i: hung (${deadlocked(t1, t2)})"
+                eventually(3_000, "$a x $b run $i: released") { p.ends.get() >= 1 && r.shares.capturing.value.isEmpty() }
+                Thread.sleep(80)
+                val stops = r.calls.count("stop:s1")
+                maxWrites = maxOf(maxWrites, store.added.count { it == "s1" })
+                if (p.ends.get() != 1) bad += "$a x $b run $i: ${p.ends.get()} releases"
+                if (stops > 1) bad += "$a x $b run $i: $stops stop calls"
+                if (Path.DAEMON !in setOf(a, b)) {
+                    if (stops != 1) bad += "$a x $b run $i: $stops stop calls (the person's Stop)"
+                    if (at.firstOrNull()?.let { it.first && it.second == 1 } != true) bad += "$a x $b run $i: released before the stop (${at.toList()})"
+                }
+                if (r.escaped.isNotEmpty()) bad += "$a x $b run $i: escaped ${r.escaped}"
+            } finally {
+                r.close()
+            }
+        }
+        println("E4-2: most writes of one stop in a run: $maxWrites")
+        assertEquals("", bad.joinToString("\n"))
+    }
+}

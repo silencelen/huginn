@@ -191,11 +191,26 @@ class PhoneShares(
             val s = try {
                 calls.stopShare(id)
             } catch (e: HuginnClient.HuginnException) {
-                if (e.code == 404) crossOff(id)
+                // 404: nothing is left to stop. 401/403: this pairing can never send it.
+                if (e.code == 404 || e.code == 401 || e.code == 403) settle(id)
                 throw e
             }
-            crossOff(id)
+            settle(id)
             return s
+        }
+    }
+
+    /** Guards [settled] with the write of a stop line: a line is never written after its answer. */
+    private val storeLock = Any()
+
+    /** Stops answered (or dropped for good) in this process: no line is written for them again. */
+    private val settled = HashSet<String>()
+
+    /** Marks [id] answered and crosses it off, as one step under [storeLock]. */
+    private fun settle(id: String) {
+        synchronized(storeLock) {
+            settled += id
+            crossOff(id)
         }
     }
 
@@ -698,7 +713,7 @@ class PhoneShares(
         // Landed already: the latch makes no second call, and nothing is left to write down.
         if (stops.call(id)?.landed == true) return
         try {
-            stopStore.add(id)
+            synchronized(storeLock) { if (id !in settled) stopStore.add(id) }
         } catch (e: Throwable) {
             log("[huginn] share $id: its stop could not be written down (${e.message}); it is asked anyway")
         }
