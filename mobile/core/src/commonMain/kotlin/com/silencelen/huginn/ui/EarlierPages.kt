@@ -134,6 +134,8 @@ class EarlierPager(
     @Volatile private var job: Job? = null
     @Volatile private var generation = 0L
     @Volatile private var walk: Job? = null
+    @Volatile private var windowJob: Job? = null
+    @Volatile private var jumps = 0L
     @Volatile private var stopped: Reach? = null
     private var reveals = 0L
 
@@ -235,8 +237,19 @@ class EarlierPager(
      * and its row is no longer asked for, since that stream's list never takes it.
      */
     fun dropJump() {
+        jumps++
         walk?.cancel()
         walk = null
+        // The window read a jump has in flight is the jump's too: it is cancelled, and a
+        // reply that still arrives finds another jump count and lands nothing.
+        windowJob?.let { w ->
+            windowJob = null
+            if (w.isActive && job === w) {
+                w.cancel()
+                job = null
+                _load.value = EarlierLoad.IDLE
+            }
+        }
         _reveal.value = null
     }
 
@@ -268,6 +281,7 @@ class EarlierPager(
         if (job?.isActive == true) return null
         val forward = below?.read
         val gen = generation
+        val jump = jumps
         _load.value = EarlierLoad.LOADING
         val launched = scope.launch {
             val r = runCatching {
@@ -275,13 +289,14 @@ class EarlierPager(
             }
             if (r.isFailure) currentCoroutineContext().ensureActive()
             guard {
-                if (gen == generation) {
+                if (gen == generation && jump == jumps) {
                     r.getOrNull()?.let { got -> around(got, got.last().nextOffset) }
                     _load.value = EarlierLoad.IDLE
                 }
             }
         }
         job = launched
+        windowJob = launched
         return launched
     }
 
