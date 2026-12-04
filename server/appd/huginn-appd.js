@@ -35,6 +35,7 @@ const {
 const { parseAskSidecar, fuseAskPrompt, degradedAskCard, parsePlanSidecar } = require('./lib/ask');
 const { readTranscript, liveActivity, unwrapPasted, lastWorkAt, transcriptHead } = require('./lib/transcript');
 const { personIndex } = require('./lib/personindex');
+const { createTranscriptPool } = require('./lib/transcript-pool');
 const tlsLib = require('./lib/tls');
 const pairLib = require('./lib/paircodes');
 const usageLedgerLib = require('./lib/usageledger');
@@ -19407,6 +19408,29 @@ function noTranscriptMessage(file) {
     : 'no transcript recorded for this session yet — the Claude hook fires on the first prompt';
 }
 
+/**
+ * The reader threads every transcript page a client asks for goes through: the
+ * session, subagent, archive and chat transcript routes, whose `offset`/`until`
+ * the client chooses. A history page is up to a 64 MiB window read and parsed,
+ * and on this loop one held every other request for up to ~1.1 s
+ * (lib/transcript-pool). The small fixed tail reads elsewhere stay as they are.
+ */
+const transcriptPages = createTranscriptPool({ log: (m) => log(m) });
+
+/**
+ * readTranscript(file, opts) for a request, off the loop when it is big. A read
+ * that failed is answered here (its 5xx and sentence) and comes back null.
+ */
+async function readTranscriptPage(res, file, opts) {
+  try {
+    return await transcriptPages.readPage(file, opts);
+  } catch (e) {
+    if (!e || !e.status) throw e;
+    sendErr(res, e.status, e.message);
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------- routing
 
 /** How long a request answered before the token check may go on sending its body. */
@@ -20516,11 +20540,12 @@ async function handleRequest(req, res) {
       const untilParam = u.searchParams.get('until');
       const untilNum = untilParam == null ? null : Number(untilParam);
       if (untilNum !== null && !Number.isFinite(untilNum)) return sendErr(res, 400, 'until must be a number');
-      const t = readTranscript(st.transcript, {
+      const t = await readTranscriptPage(res, st.transcript, {
         offset: offsetNum,
         until: untilNum,
         limit: Math.max(1, Math.min(800, Number(u.searchParams.get('limit')) || 400)),
       });
+      if (!t) return;
       return sendJson(res, 200, {
         ...t,
         modelDisplay: formatModel(t.model),
@@ -20881,11 +20906,12 @@ async function handleRequest(req, res) {
       const untilParam = u.searchParams.get('until');
       const untilNum = untilParam == null ? null : Number(untilParam);
       if (untilNum !== null && !Number.isFinite(untilNum)) return sendErr(res, 400, 'until must be a number');
-      const t = readTranscript(hit.file, {
+      const t = await readTranscriptPage(res, hit.file, {
         offset: offsetNum,
         until: untilNum,
         limit: Math.max(1, Math.min(800, Number(u.searchParams.get('limit')) || 400)),
       });
+      if (!t) return;
       return sendJson(res, 200, {
         ...t,
         agentId,
@@ -22790,11 +22816,12 @@ async function handleRequest(req, res) {
       const untilParam = u.searchParams.get('until');
       const untilNum = untilParam == null ? null : Number(untilParam);
       if (untilNum !== null && !Number.isFinite(untilNum)) return sendErr(res, 400, 'until must be a number');
-      const t = readTranscript(file, {
+      const t = await readTranscriptPage(res, file, {
         offset: offsetNum,
         until: untilNum,
         limit: Math.max(1, Math.min(800, Number(u.searchParams.get('limit')) || 400)),
       });
+      if (!t) return;
       return sendJson(res, 200, {
         ...t,
         modelDisplay: formatModel(t.model),
@@ -24457,11 +24484,12 @@ async function handleRequest(req, res) {
         const untilParam = u.searchParams.get('until');
         const untilNum = untilParam == null ? null : Number(untilParam);
         if (untilNum !== null && !Number.isFinite(untilNum)) return sendErr(res, 400, 'until must be a number');
-        const t = readTranscript(file, {
+        const t = await readTranscriptPage(res, file, {
           offset: offsetNum,
           until: untilNum,
           limit: Math.max(1, Math.min(800, Number(u.searchParams.get('limit')) || 400)),
         });
+        if (!t) return;
         // A headless run records its prompt as an enqueue with no matching
         // removal, so the reader's "queued" marker sticks to messages that were
         // in fact delivered. For a chat the daemon is authoritative: anything in

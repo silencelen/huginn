@@ -160,7 +160,7 @@ token. The full contract is [Daemon TLS protocol](protocol-tls.md).
 
 | Subsystem | What it does | Main code |
 |---|---|---|
-| Sessions | Lists tmux sessions with the state the hook recorded; reads the screen with `capture-pane` and the conversation from the Claude Code transcript; types with `send-keys`; detects numbered prompts and answers them | `lib/pane.js`, `lib/transcript.js`, `lib/ask.js`, `lib/typing.js` |
+| Sessions | Lists tmux sessions with the state the hook recorded; reads the screen with `capture-pane` and the conversation from the Claude Code transcript (pages of history on two reader threads, so a long transcript never holds the daemon); types with `send-keys`; detects numbered prompts and answers them | `lib/pane.js`, `lib/transcript.js`, `lib/transcript-pool.js`, `lib/ask.js`, `lib/typing.js` |
 | Send queue | Every automated line and every client message to a session goes through one per-session queue, released only at a real turn boundary, so nothing is spliced into an answer being written | `lib/typing.js` |
 | Pane lease | A live view may resize a tmux window. The resize is a lease: one holder per session, keyed on `X-Huginn-Client`, renewed while viewing, expiring on its own, released on leave and swept at startup | `huginn-appd.js` |
 | Chats | Headless turns: `claude -p --output-format stream-json` in the configured working directory, in ask or act mode, streamed as server-sent events with a replay buffer so a client that reconnects catches up | `huginn-appd.js`, `lib/chatqueue.js` |
