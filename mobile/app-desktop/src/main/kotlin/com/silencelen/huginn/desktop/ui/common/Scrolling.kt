@@ -63,11 +63,12 @@ fun BoxScope.PaneScrollbar(state: ScrollState) {
 fun BoxScope.PaneScrollbar(
     state: LazyListState,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+    modifier: Modifier = Modifier,
 ) {
     VerticalScrollbar(
         adapter = rememberScrollbarAdapter(state),
         style = deskScrollbar(),
-        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+        modifier = modifier.align(Alignment.CenterEnd).fillMaxHeight(),
         interactionSource = interactionSource,
     )
 }

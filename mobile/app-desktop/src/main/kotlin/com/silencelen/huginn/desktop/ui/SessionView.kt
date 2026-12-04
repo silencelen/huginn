@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -79,6 +81,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
@@ -1214,8 +1217,29 @@ private fun ConversationTab(
                     .padding(horizontal = 16.dp, vertical = 5.dp),
             )
         }
-        Row(Modifier.weight(1f)) {
-        Box(Modifier.weight(1f).fillMaxHeight()) {
+        // The ruler (D3b): a tick per message of the person over the whole
+        // conversation, where its scroll bar was; none from an older daemon.
+        val rulerIndex = personIndex?.takeIf { RulerMarks.shows(it, onAgent) }
+        ConversationEdge(
+            listState = listState,
+            thumb = thumb,
+            ruler = rulerIndex?.let { idx ->
+                {
+                    ConversationRuler(
+                        index = idx,
+                        rows = rows,
+                        lead = lead,
+                        start = current.windowStart,
+                        end = detachedAt ?: current.nextOffset,
+                        listState = listState,
+                        touch = false,
+                        onJump = { mark -> scope.launch { controller.loadUntil(mark.at) } },
+                        following = follow.following,
+                    )
+                }
+            },
+            modifier = Modifier.weight(1f),
+        ) {
             // The gap between rows is a density decision the shell owns, not a
             // property of a transcript row — same seam the chat view reads.
             val metrics = LocalTranscriptMetrics.current
@@ -1261,11 +1285,6 @@ private fun ConversationTab(
                   }
                 }
             }
-            // Over the transcript, beside the SelectionContainer rather than
-            // inside it. Same `listState` the follower drives, so the wheel, the
-            // keyboard and every scrollToNewest keep working exactly as they did;
-            // the follower is told when the thumb moves it (`thumb`).
-            PaneScrollbar(listState, thumb)
             EarlierLoadingLine(earlierLoad)
             LaterLoadingLine(later)
             JumpMissedLine(if (onAgent) null else historyMissed)
@@ -1287,23 +1306,38 @@ private fun ConversationTab(
                 }
             }
         }
-        // The ruler (D3b): a tick per message of the person over the whole
-        // conversation, beside the scroll bar; none from an older daemon.
-        personIndex?.takeIf { RulerMarks.shows(it, onAgent) }?.let { idx ->
-            ConversationRuler(
-                index = idx,
-                rows = rows,
-                lead = lead,
-                start = current.windowStart,
-                end = detachedAt ?: current.nextOffset,
-                listState = listState,
-                touch = false,
-                onJump = { mark -> scope.launch { controller.loadUntil(mark.at) } },
-            )
-        }
-        }
     }
 }
+
+/**
+ * The conversation and its right edge: the [ruler] where there is one, and the
+ * default scroll bar only where there is not. The ruler is the conversation's
+ * scroll control there; a bar beside it was one control too many (owner, D3c).
+ * An older daemon (no index) or an agent's stream keeps the bar.
+ *
+ * The bar rides over the transcript, beside its SelectionContainer rather than
+ * inside it, on the same `listState` the follower drives, so the wheel, the
+ * keyboard and every scrollToNewest work exactly as they did; the follower is told
+ * when the thumb moves it ([thumb]).
+ */
+@Composable
+internal fun ConversationEdge(
+    listState: LazyListState,
+    thumb: MutableInteractionSource,
+    ruler: (@Composable () -> Unit)?,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Row(modifier) {
+        Box(Modifier.weight(1f).fillMaxHeight()) {
+            content()
+            if (ruler == null) PaneScrollbar(listState, thumb, Modifier.testTag(CONVERSATION_SCROLLBAR_TAG))
+        }
+        ruler?.invoke()
+    }
+}
+
+internal const val CONVERSATION_SCROLLBAR_TAG = "conversationScrollbar"
 
 // -------------------------------------------------------------------- screen
 

@@ -850,6 +850,7 @@ private fun SessionConversation(
             }
             // The ruler (D3b): a tick per message of the person over the whole
             // conversation, a finger's strip to scrub; none from an older daemon.
+            // The phone draws no scroll bar of its own beside it.
             personIndex?.takeIf { RulerMarks.shows(it, onAgent) }?.let { idx ->
                 ConversationRuler(
                     index = idx,
@@ -860,6 +861,7 @@ private fun SessionConversation(
                     listState = listState,
                     touch = true,
                     onJump = { onJumpTo(it.at) },
+                    following = follow.following,
                     // The strip sits in Android's right-edge back gesture: a drag along
                     // it is the ruler's, not a Back (API 29+; nothing below that).
                     modifier = Modifier.systemGestureExclusion(),
