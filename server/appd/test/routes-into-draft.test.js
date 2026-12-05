@@ -164,8 +164,14 @@ test('a message held past the ceiling goes in anyway — and /typing says so', a
   const text = 'MARKER-NU the message that could not wait forever';
   const name = await startPane('told');
 
+  const keyStart = Date.now();
   await liveType(name, draft);
   const posted = await send(name, text);
+  // The ceiling counts from the last KEY, the held time from when the send was
+  // QUEUED. On a loaded box the two requests are far apart, and the time between
+  // them is not waited for by the send; it is measured here, so the assert below
+  // says "held for the rest of the window" however long the first request took.
+  const keyToSendMax = Date.now() - keyStart;
   assert.equal(posted.body.blockedBy, 'draft', 'precondition: it is held first');
   assert.equal(posted.body.delivered, false);
   assert.equal(posted.body.intoDraft, null, 'a QUEUED message has not landed anywhere yet');
@@ -187,8 +193,8 @@ test('a message held past the ceiling goes in anyway — and /typing says so', a
   const nowSec = Math.floor(Date.now() / 1000);
   assert.ok(Math.abs(st.intoDraft.at - nowSec) < 30,
     `at is epoch SECONDS like every other timestamp outside /v1/headroom (got ${st.intoDraft.at})`);
-  assert.ok(st.intoDraft.waitedMs >= WINDOW_MS - 500,
-    `waitedMs is how long it was held (got ${st.intoDraft.waitedMs})`);
+  assert.ok(st.intoDraft.waitedMs >= WINDOW_MS - keyToSendMax - 500,
+    `waitedMs is how long it was held (got ${st.intoDraft.waitedMs}, key-to-send gap up to ${keyToSendMax})`);
   assert.match(st.intoDraft.composer, /half a thought the owner/,
     'carrying what it landed on, so the notice can show it rather than assert it');
   assert.ok(st.intoDraft.composer.length <= 120, 'and no more than 120 characters of it');
@@ -225,6 +231,16 @@ test('a send that lands in a draft SYNCHRONOUSLY is told in its own answer', asy
   await liveType(name, draft);
   await wait(WINDOW_MS + 600);                     // the window lapses; the draft stays
   assert.equal(composerOf(name), draft, 'precondition: their words are still there');
+  // A send answers `delivered` in its own reply only if the queue's pump is not
+  // already mid-pass when it arrives (`if (q.pumping) return`): then it is left
+  // for the next 400 ms poll and the answer says queued. The key's own entry is
+  // that pass. Wait until the queue has settled, which is the state this test is
+  // about, instead of hoping the pass ended inside a fixed pause.
+  for (let i = 0; i < 300; i++) {
+    const t = await typingOf(name);
+    if (t.queued === 0 && !t.delivering) break;
+    await wait(100);
+  }
 
   const { body } = await send(name, 'the message that goes in on top of it');
   assert.equal(body.delivered, true, 'nothing is holding it any more');

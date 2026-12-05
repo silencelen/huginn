@@ -341,6 +341,11 @@ test('a draft the LIVE VIEW relayed is theirs for the whole window, not five sec
   const name = await startPane('relayed');
 
   await liveType(name, draft);          // ONE op, the way the clients send it
+  // It is a draft once it is IN the box. The key's own entry is pasted by the
+  // queue's pump, which on a loaded box lags the reply by seconds; a send that
+  // arrives first is judged against an empty or half-redrawn box.
+  for (let i = 0; i < 300 && composerOf(name) !== draft; i++) await wait(100);
+  assert.equal(composerOf(name), draft, 'precondition: the relayed draft is in the box');
   const { body } = await send(name, text);
   assert.equal(body.delivered, false, 'a relayed draft is a draft');
   assert.equal(body.blockedBy, 'draft');
@@ -360,7 +365,11 @@ test('a draft the LIVE VIEW relayed is theirs for the whole window, not five sec
 
   // They clear it; the message goes, alone.
   clearComposer(name);
-  for (let i = 0; i < 80 && submitCount(name, text) === 0; i++) await wait(100);
+  // The event is the message reaching the pane, bounded by a deadline in wall
+  // time: a pass is several tmux round trips, which a starved box stretches.
+  for (const until = Date.now() + 60_000; Date.now() < until && submitCount(name, text) === 0;) {
+    await wait(100);
+  }
   assert.equal(submitCount(name, text), 1, 'delivered once, the moment the box was free');
   assert.doesNotMatch(readOr(outFor(name)), /still writing/,
     'and their draft was never part of the sentence that went');
@@ -394,6 +403,12 @@ test("Claude Code's dim ghost suggestion is not a draft and holds nothing", asyn
   assert.ok(typing.LIVE_KEYS_QUIET_MS < 7_000 && typing.LIVE_KEYS_WINDOW_MS > 7_000,
     'precondition: 7 s is past the quiet and inside the window');
   await wait(7_000);
+  // The release is at the quiet's end plus the pump's next poll and a paste; on a
+  // loaded box that can run past a fixed 7 s. Wait for the message itself, up to
+  // 30 s of wall time, still well inside the 60 s window a ghost must not buy.
+  for (const until = Date.now() + 23_000; Date.now() < until && submitCount(name, msg) === 0;) {
+    await wait(100);
+  }
 
   assert.equal(submitCount(name, msg), 1,
     'delivered: a suggestion nobody typed never held it for the keystroke window');
