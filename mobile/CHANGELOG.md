@@ -2,6 +2,11 @@
 
 ## 3.26.0 — 2026-12-04
 
+### Changed
+- The subsession strip at the top of a session stays one row: every agent's chip while they fit, one
+  chip per run ("Run … · N running", tap it for that run's list) when they don't, and a sideways scroll
+  with Main pinned when even that does not fit. Chips say the agent's own short description.
+
 ### Fixed
 - The session list's green dot means the session is working; background shells and agents show as
   muted words, as on the desktop, and a session that needs you while background work runs says

@@ -11,6 +11,10 @@ version number collided. Entries below are reconstructed from the shipping commi
 
 ## 3.28.0 — 2026-12-04
 
+### Added
+- `GET /v1/sessions/<name>/agents` rows carry `description`: the agent's own short description from its
+  meta file, one clean line of at most 120 characters, or null.
+
 ### Changed
 - History pages are read on background threads, so scrolling back through a very long session no
   longer stalls other clients' requests, streams and hooks; a page whose client has gone away is
@@ -21,6 +25,8 @@ version number collided. Entries below are reconstructed from the shipping commi
 - The install message no longer lists the MCP server's tools.
 
 ### Fixed
+- A subagent's meta file is read only when it is a small regular file: a FIFO or a device in its place
+  could hang the daemon or make it read without end.
 - A session that has only run local commands (a `/rename` or `/context` before its first prompt)
   reads idle for automated messages, which go out at once instead of waiting ten minutes and being
   dropped; restarts still hold such a session as before.

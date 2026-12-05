@@ -2,6 +2,11 @@
 
 ## 2.19.0
 
+### Changed
+- The subsession strip at the top of a session stays one row: every agent's chip while they fit, one
+  chip per run ("Run … · N running", tap it for that run's list) when they don't, and a sideways scroll
+  with Main pinned when even that does not fit. Chips say the agent's own short description.
+
 ### Fixed
 - A background agent's permission request with a long command no longer hides its Allow and Deny
   buttons above the composer: the cards scroll to them, and several requests and a question stack
