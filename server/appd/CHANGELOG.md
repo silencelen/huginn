@@ -9,6 +9,31 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.28.0 — 2026-12-04
+
+### Changed
+- History pages are read on background threads, so scrolling back through a very long session no
+  longer stalls other clients' requests, streams and hooks; a page whose client has gone away is
+  dropped from the queue.
+- Paging up steps over a single record too large to show (over 64 MiB): the page says once that one
+  record was too large to show and goes on to the messages above it. Before, every Retry failed there.
+- `deploy.sh` runs the test suite at `HUGINN_APPD_TEST_CONCURRENCY` files at once when it is set.
+- The install message no longer lists the MCP server's tools.
+
+### Fixed
+- A session that has only run local commands (a `/rename` or `/context` before its first prompt)
+  reads idle for automated messages, which go out at once instead of waiting ten minutes and being
+  dropped; restarts still hold such a session as before.
+- Paging no longer hides a record that follows a blank line in a transcript, and a window that
+  opens exactly on a record boundary shows that record instead of leaving it to the next page.
+- The `claude --version` checks start Claude Code with its input closed, so a wrapper that reads its
+  input can no longer hold them to their 5 s limit.
+- A lost-session restore stops when the daemon shuts down instead of starting one more session; the
+  sessions not yet back are restored at the next start.
+- A project whose lead was the last session on its tmux server is archived once that end is proved,
+  also when the lead was ended from an app; a lead seen alive again never counts as ended.
+- The daemon no longer exits when the system journal closes its log stream.
+
 ## 3.27.0 — 2026-12-03
 
 ### Added

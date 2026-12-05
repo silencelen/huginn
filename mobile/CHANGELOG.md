@@ -1,5 +1,19 @@
 # Huginn changelog
 
+## 3.26.0 — 2026-12-04
+
+### Fixed
+- The session list's green dot means the session is working; background shells and agents show as
+  muted words, as on the desktop, and a session that needs you while background work runs says
+  "needs you".
+- The lock screen's title reads in the dark theme (it was drawn black on black).
+- A background agent's permission request with a long command scrolls to its Allow and Deny
+  buttons; several requests and a question stack and scroll together.
+- A ruler jump cut off by switching to an agent's stream no longer moves the conversation afterwards.
+- Stopping a screen share always records the stop before the capture ends, so it still reaches the
+  server if Android closes the app right after; the list of unsent stops is bounded.
+- Scrolling up through a conversation no longer stops at a single record larger than 64 MiB.
+
 ## 3.25.0 — 2026-12-03
 
 3.24.0 was never released: its changes ship here.

@@ -1,5 +1,20 @@
 # Huginn Desktop changelog
 
+## 2.19.0
+
+### Fixed
+- A background agent's permission request with a long command no longer hides its Allow and Deny
+  buttons above the composer: the cards scroll to them, and several requests and a question stack
+  and scroll together.
+- A ruler jump cut off by switching to an agent's stream no longer moves the conversation when its
+  page arrives afterwards.
+- Scrolling up through a conversation no longer stops at a single record larger than 64 MiB.
+
+### Security
+- Windows: JNA's native library ships signed beside the app's jars and is never unpacked into
+  %TEMP%, so an application-control policy can no longer silently stop the lock check that ends a
+  screen share.
+
 ## 2.18.0
 
 Desktop 2.17.0 was never released: its changes ship here.
