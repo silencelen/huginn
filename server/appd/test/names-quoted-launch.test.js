@@ -17,6 +17,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { budget } = require('./load-budget');
 
 const names = require('../lib/session-names');
 const rt = require('../lib/runtime');
@@ -58,10 +59,13 @@ const want = (n) => (n.startsWith('-') ? [`--name=${n}`] : ['--name', n]);
 
 function runSh(command) {
   try { fs.unlinkSync(ARGV); } catch { /* none yet */ }
+  // The spawn returns as soon as sh exits; the timeout is only the outer bound for a hung one, sized for a loaded
+  // host (the full suite on 12-04 killed a healthy run at a flat 10 s while the box's cpu pressure was ~39).
   const r = spawnSync('/bin/sh', ['-c', command], {
-    cwd: tmp, env: { PATH: `${bin}:/usr/bin:/bin`, SHELL: '/bin/true', HOME: tmp }, encoding: 'utf8', timeout: 10_000,
+    cwd: tmp, env: { PATH: `${bin}:/usr/bin:/bin`, SHELL: '/bin/true', HOME: tmp }, encoding: 'utf8', timeout: budget(10_000),
   });
-  return { status: r.status, argv: fs.existsSync(ARGV) ? JSON.parse(fs.readFileSync(ARGV, 'utf8')) : null, stderr: r.stderr };
+  const why = r.error ? `${r.error.code || r.error.message}` : r.signal ? `killed by ${r.signal}` : '';
+  return { status: r.status, argv: fs.existsSync(ARGV) ? JSON.parse(fs.readFileSync(ARGV, 'utf8')) : null, stderr: `${r.stderr || ''}${why ? ` [${why}]` : ''}` };
 }
 const canaries = () => fs.readdirSync(tmp).filter((f) => f.startsWith('canary'));
 const nameWords = (argv) => argv.filter((a) => a === '--name' || a.startsWith('--name=') || a === '-n');
