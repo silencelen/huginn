@@ -47,6 +47,10 @@ const journal = () => readOr(logFile).split('\n').filter((l) => /dropped|rename:
 const boxHolds = (name) => readOr(logFile).includes(`typing: ${name}: holding`);
 const notTypedLine = (to) => readOr(logFile).split('\n').find((l) => l.includes(`rename: ${to}: the queued /rename ${to} is not typed`)) || '';
 const notTyped = (to) => notTypedLine(to) !== '';
+/** Every "not typed" journal line of a queued `/rename <to>`, with its stamp: [{ at (ms, NaN if unreadable), line }]. */
+const notTypedLines = (to) => readOr(logFile).split('\n')
+  .filter((l) => l.includes(`rename: ${to}: the queued /rename ${to} is not typed`))
+  .map((line) => ({ at: Date.parse(line.slice(0, line.indexOf(' '))), line }));
 /** readdirSync calls on <CLAUDE_DIR>/sessions made from `who` (overtaken | queue | other). */
 const reads = (who) => readOr(readsLog).split('\n').filter((l) => l.endsWith(` ${who}`)).length;
 
@@ -258,6 +262,7 @@ test('A1+A4: no /rename queued: no forced read; messages and a person\'s own /re
   // Two sessions, one renaming (held by its draft), the other talking.
   const d = await readySession('d1a', { typed: 'half a thought' });
   nativeRow('d1row', d.sid, d.name);
+  const o0 = reads('overtaken');
   const r = await rename(d.name, d1b);
   assert.equal(r.body && r.body.addressQueued, true, JSON.stringify(r.body));
   assert.ok(await until(() => boxHolds(d1b), 10_000), `the box never held the queued /rename:\n${journal()}`);
@@ -268,9 +273,20 @@ test('A1+A4: no /rename queued: no forced read; messages and a person\'s own /re
   assert.ok(!notTyped(d1b), `dropped on ANOTHER session's live name:\n${journal()}`);
   tmux(['send-keys', '-t', `=${d1b}:`, 'C-u']);
   assert.ok(await until(() => renamesOf(d.name, d1b) >= 1, 10_000), `the renaming session's /rename never went:\n${journal()}`);
+  // And the reconcile's re-send (Claude Code is still d1a: this session's own row has not moved) goes through
+  // the same check while the other session's row is still the only one called d1b: typed, never let go.
+  assert.ok(await until(() => renamesOf(d.name, d1b) >= 2 || notTyped(d1b), 10_000), `the reconcile's re-send never reached the check:\n${journal()}`);
+  assert.ok(reads('overtaken') > o0, 'the check never read the registry while the other session alone was called d1b');
+  // Only from HERE does this session's OWN row say d1b. A let-go stamped before this moment read a row
+  // that said d1b while its own did not: the other session's. After it, "already called that" is the
+  // right answer on its own row: a re-send the reconcile decided on a read up to 2 s old (ADDRESS_RETRY_MS
+  // after the last) can still be queued and is let go. The name alone cannot tell those two apart.
+  const ownAt = Date.now();
   nativeRow('d1row', d.sid, d1b);
   await wait(1500);
-  assert.ok(!notTyped(d1b), `dropped on ANOTHER session's live name:\n${journal()}`);
+  const lets = notTypedLines(d1b);
+  assert.ok(lets.every((x) => x.at >= ownAt), `dropped on ANOTHER session's live name (before its own row said ${d1b}):\n${journal()}`);
+  assert.ok(lets.every((x) => /already called that/.test(x.line)), `let go on its own row as anything but "already called that":\n${journal()}`);
   for (const t of ['c1 one', 'c1 two', 'c1 three']) assert.equal(linesOf(c.name, t), 1, `"${t}" not exactly once:\n${submitted(c.name)}`);
   assert.equal(renamesOf(c.name, d1b), 1, 'the person\'s own /rename not exactly once');
   assert.ok(tookMs < budget(5_000), `took ${tookMs} ms`);
