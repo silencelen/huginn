@@ -139,7 +139,7 @@ const LINE = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z) ERROR POST \/v1\/session
  * lines are 50k requests; the tests count only the ERROR ones).
  * Resolves { sent, answered, stalled }; stalled once nothing is answered for `idleMs`.
  */
-function flood(d, from, count, { batch = 250, idleMs = budget(5000) } = {}) {
+function flood(d, from, count, { batch = 250, idleMs = budget(5000), alive = null } = {}) {
   return new Promise((resolve) => {
     const sock = net.connect(d.port, '127.0.0.1');
     let sent = 0;
@@ -154,7 +154,20 @@ function flood(d, from, count, { batch = 250, idleMs = budget(5000) } = {}) {
       sock.destroy();
       resolve({ sent, answered, stalled });
     };
-    const arm = () => { clearTimeout(idle); idle = setTimeout(() => finish(true), idleMs); };
+    // Nothing answered for `idleMs` is a stall only when the probe beside the flood
+    // was silent for that long too: a starved box answers slowly, a stopped loop
+    // answers nothing at all. A flood silent for 4 windows is stalled whatever the probe says.
+    let quietSince = Date.now();
+    const arm = () => {
+      clearTimeout(idle);
+      quietSince = Date.now();
+      idle = setTimeout(function check() {
+        const now = Date.now();
+        const probeSilent = !alive || now - alive.at >= idleMs;
+        if (probeSilent || now - quietSince >= 4 * idleMs) finish(true);
+        else idle = setTimeout(check, Math.max(100, idleMs - (now - alive.at)));
+      }, idleMs);
+    };
     const more = () => {
       const n = Math.min(batch, count - sent);
       let s = '';
@@ -183,12 +196,14 @@ function flood(d, from, count, { batch = 250, idleMs = budget(5000) } = {}) {
 }
 
 /** A ping every 100 ms until `work` settles. */
-async function pingsDuring(d, work, ms) {
+async function pingsDuring(d, work, ms, alive = null) {
   let settled = false;
   work.then(() => { settled = true; }, () => { settled = true; });
   const out = [];
   do {
-    out.push(await ping(d, ms));
+    const p = await ping(d, ms);
+    if (p.ok && alive) alive.at = Date.now();
+    out.push(p);
     await wait(100);
   } while (!settled);
   return out;
@@ -203,8 +218,9 @@ function rssKb(pid) {
 
 /** A flood with a ping every 100 ms beside it: the flood's result and the pings' latencies. */
 async function measure(d, from, count) {
-  const work = flood(d, from, count);
-  const pings = await pingsDuring(d, work, budget(2000));
+  const alive = { at: Date.now() };
+  const work = flood(d, from, count, { alive });
+  const pings = await pingsDuring(d, work, budget(2000), alive);
   const f = await work;
   const ms = pings.map((p) => p.ms).sort((a, b) => a - b);
   return { f, pings, worst: ms[ms.length - 1], median: ms[ms.length >> 1] };
@@ -235,8 +251,9 @@ after(async () => {
 
 test('control: with stdout forced blocking, the same flood stops the loop and the probe sees it', async (t) => {
   const c = await start('c', { NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --require ${JSON.stringify(BLOCKING)}`.trim() });
-  const work = flood(c, 0, FILL, { idleMs: 3000 });
-  const pings = await pingsDuring(c, work, 3000);
+  const alive = { at: Date.now() };
+  const work = flood(c, 0, FILL, { idleMs: 3000, alive });
+  const pings = await pingsDuring(c, work, 3000, alive);
   const f = await work;
   fillsAt = f.answered;
   t.diagnostic(`control: the loop stopped after ${f.answered} logged requests of ${f.sent} sent; `
