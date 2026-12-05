@@ -425,6 +425,12 @@ function strippedCodePoint(c) {
     || (c >= 0xe0000 && c <= 0xe007f);
 }
 
+/** Every invisible format character (category Cf) and every lone surrogate. */
+const FORMAT_OR_SURROGATE = /[\p{Cf}\p{Cs}]/u;
+
+/** The most a meta file may weigh before it is not read at all. */
+const META_MAX_BYTES = 64 * 1024;
+
 /**
  * The agent's own short description, as Claude Code recorded it in the meta
  * (the `description` its parent gave the spawn): what the stream strip's chip
@@ -447,7 +453,7 @@ function agentDescription(meta) {
     // bounded walk rather than all of it.
     if (++seen > DESCRIPTION_MAX * 64) break;
     if (/\s/u.test(ch)) { gap = chars.length > 0; continue; }
-    if (strippedCodePoint(ch.codePointAt(0))) continue;
+    if (strippedCodePoint(ch.codePointAt(0)) || FORMAT_OR_SURROGATE.test(ch)) continue;
     if (gap) chars.push(' ');
     gap = false;
     chars.push(ch);
@@ -539,6 +545,12 @@ function agentMetaCached(file, fsImpl = fs) {
   const metaFile = file.replace(/\.jsonl$/, '.meta.json');
   let st;
   try { st = fsImpl.statSync(metaFile); } catch { metas.delete(metaFile); return null; }
+  // Only a small regular file is ever opened: stat follows a symlink, so a
+  // FIFO or a link to a device is seen as what it is and never read.
+  if ((typeof st.isFile === 'function' && !st.isFile()) || st.size > META_MAX_BYTES) {
+    metas.delete(metaFile);
+    return null;
+  }
   const hit = metas.get(metaFile);
   if (sameVersion(hit, st)) { remember(metas, metaFile, hit, FACTS_MAX); return hit.value; }
   const value = agentMeta(file, fsImpl);

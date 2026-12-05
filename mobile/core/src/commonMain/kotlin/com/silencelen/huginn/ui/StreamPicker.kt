@@ -665,6 +665,9 @@ object StreamPicker {
         val t = s.trim()
         if (t.length <= max) return t
         if (max <= 1) return "…"
-        return t.take(max - 1).trimEnd() + "…"
+        var cut = t.take(max - 1)
+        // Never leave half a surrogate pair at the cut.
+        if (cut.isNotEmpty() && cut.last().isHighSurrogate()) cut = cut.dropLast(1)
+        return cut.trimEnd() + "…"
     }
 }

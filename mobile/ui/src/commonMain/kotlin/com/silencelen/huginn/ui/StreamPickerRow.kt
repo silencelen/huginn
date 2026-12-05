@@ -27,6 +27,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -43,6 +45,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /**
  * The strip above a session's conversation that chooses WHICH stream is being
@@ -214,6 +219,7 @@ fun StreamPickerRow(
                 onToggleExpanded = onToggleExpanded,
                 openRun = openRun,
                 onOpenRun = { openRun = it },
+                bounded = constraints.hasBoundedWidth,
             )
         }.map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
         val w = (row.maxOfOrNull { it.width } ?: 0).coerceIn(constraints.minWidth, constraints.maxWidth)
@@ -245,7 +251,9 @@ private fun StripRow(
     onToggleExpanded: () -> Unit,
     openRun: String?,
     onOpenRun: (String?) -> Unit,
+    bounded: Boolean = true,
 ) {
+    val pillGuard = remember { DismissGuard() }
     val chips = if (fit == StreamPicker.Fit.ALL) strip.all.map { StreamPicker.StripChip(it) } else strip.byRun
     // A run's list whose chip is gone — the run settled, or the strip widened to
     // every chip — closes with it, rather than springing open again the next time
@@ -270,11 +278,13 @@ private fun StripRow(
             val share = if (fit == StreamPicker.Fit.BY_RUN_SCROLLS) Modifier.weight(1f, fill = false) else Modifier
             Row(
                 // ⚠ The fade goes BEFORE the scroll, where the viewport is (EdgeFadeRow.kt).
-                share.horizontalEdgeFade(scroll).horizontalScroll(scroll),
+                // No scroll under a parent with no width limit: a scrollable cannot be measured
+                // at infinity, and a row that fit "everywhere" has nothing to scroll anyway.
+                if (bounded) share.horizontalEdgeFade(scroll).horizontalScroll(scroll) else share,
                 horizontalArrangement = Arrangement.spacedBy(STREAM_CHIP_GAP),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                chips.forEach { chip ->
+                chips.forEach { chip -> key(chip.item.key) {
                     if (chip.isRun) {
                         RunChip(
                             chip = chip,
@@ -292,7 +302,7 @@ private fun StripRow(
                             onPick = { onPick(chip.item.agentId) },
                         )
                     }
-                }
+                } }
                 if (note != null) StripNote(note)
             }
         }
@@ -301,13 +311,13 @@ private fun StripRow(
             // The pill is the ANCHOR as well as the control: the sheet opens over
             // it, where the reader's pointer or thumb already is.
             Box {
-                OverflowPill(pill, expanded, onToggleExpanded)
+                OverflowPill(pill, expanded) { if (!pillGuard.recentlyDismissed()) onToggleExpanded() }
                 StreamOverflowSheet(
                     rows = strip.folded,
                     expanded = expanded,
                     selected = selected,
                     enabled = enabled,
-                    onDismiss = onToggleExpanded,
+                    onDismiss = { pillGuard.dismissed(); onToggleExpanded() },
                     onPick = { id -> onToggleExpanded(); onPick(id) },
                 )
             }
@@ -331,19 +341,36 @@ private fun RunChip(
     onOpen: (Boolean) -> Unit,
     onPick: (String?) -> Unit,
 ) {
+    val guard = remember { DismissGuard() }
     Box {
-        StreamChip(chip.item, streamRunSelected(chip, selected), enabled = true) { onOpen(!open) }
+        StreamChip(chip.item, streamRunSelected(chip, selected), enabled = true, role = Role.Button) {
+            if (!guard.recentlyDismissed()) onOpen(!open)
+        }
         StreamOverflowSheet(
             rows = chip.members,
             expanded = open,
             selected = selected,
             enabled = enabled,
-            onDismiss = { onOpen(false) },
+            onDismiss = { guard.dismissed(); onOpen(false) },
             onPick = { id -> onOpen(false); onPick(id) },
             filterLabel = streamRunFilterLabel(chip.item),
         )
     }
 }
+
+/**
+ * A tap on the chip that owns an open list reaches the list first as "outside":
+ * it dismisses, and then the same tap lands on the chip, which would open it
+ * again. The chip ignores a tap that follows its own list's dismissal by a
+ * moment, so a second tap closes and stays closed.
+ */
+private class DismissGuard {
+    private var mark: TimeMark? = null
+    fun dismissed() { mark = TimeSource.Monotonic.markNow() }
+    fun recentlyDismissed(): Boolean = mark?.let { it.elapsedNow() < DISMISS_TAP_WINDOW } == true
+}
+
+private val DISMISS_TAP_WINDOW = 250.milliseconds
 
 /** Why the chips are disabled, said once at the end of the strip: one line, never a second row. */
 @Composable
@@ -398,6 +425,9 @@ private fun StreamOverflowSheet(
     // list that looks empty for no reason anybody can see.
     var query by remember(expanded) { mutableStateOf("") }
     val shown = remember(rows, query) { rows.filter { it.header || StreamPicker.matchesFilter(it, query) } }
+    // Closed is NOT composed: a menu left to fade out is still on screen (and still
+    // answers a search) for frames after the tap that closed it.
+    if (!expanded) return
 
     DropdownMenu(
         expanded = expanded,
@@ -555,7 +585,7 @@ private fun OverflowPill(item: StreamPicker.Item, expanded: Boolean, onToggle: (
                 if (expanded) scheme.surfaceContainerHigh
                 else scheme.surfaceContainerHighest,
             )
-            .clickable(onClick = onToggle)
+            .clickable(role = Role.Button, onClick = onToggle)
             .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -593,6 +623,7 @@ private fun StreamChip(
     item: StreamPicker.Item,
     selected: Boolean,
     enabled: Boolean,
+    role: Role = Role.Tab,
     onPick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -607,7 +638,7 @@ private fun StreamChip(
                     else -> scheme.surfaceContainerHighest
                 },
             )
-            .clickable(enabled = enabled, onClick = onPick)
+            .clickable(enabled = enabled, role = role, onClick = onPick)
             // Said to the semantics tree as well as in weight and tint, so a screen
             // reader — and a test — can tell which stream is on screen.
             .semantics { this.selected = selected }
