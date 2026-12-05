@@ -25,6 +25,8 @@ version number collided. Entries below are reconstructed from the shipping commi
 - The install message no longer lists the MCP server's tools.
 
 ### Fixed
+- A `/rename` the daemon queued is checked against Claude Code's live name just before it is typed, so a
+  name the person typed by hand in the meantime is no longer overwritten.
 - A subagent's meta file is read only when it is a small regular file: a FIFO or a device in its place
   could hang the daemon or make it read without end.
 - A session that has only run local commands (a `/rename` or `/context` before its first prompt)
