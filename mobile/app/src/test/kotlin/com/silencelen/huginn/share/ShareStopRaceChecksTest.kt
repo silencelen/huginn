@@ -102,6 +102,13 @@ class E4SlowStore : StopStore {
 }
 
 /**
+ * The outer bound of every wait below that returns on its event (a frame captured, a thread blocked, a stop asked,
+ * a join): sized for a loaded host. A healthy run never waits for it; on 12-04 a full Gradle run on a busy host
+ * timed out at a flat 5 s waiting for two frames of a real capture thread.
+ */
+private const val EVENT_MS = 30_000L
+
+/**
  * E4 hostile check, attacks 1 (lock order) and 2 (exactly once), on real threads.
  */
 class ShareStopRaceChecksTest {
@@ -110,7 +117,7 @@ class ShareStopRaceChecksTest {
         .takeIf { it.size >= 2 }
         ?.joinToString("; ") { t -> "${t.name} BLOCKED at ${t.stackTrace.take(4).joinToString(" < ")}" }
 
-    private fun waitState(t: Thread, what: String) = eventually(5_000, what) { t.state == Thread.State.BLOCKED || t.state == Thread.State.WAITING || t.state == Thread.State.TIMED_WAITING }
+    private fun waitState(t: Thread, what: String) = eventually(EVENT_MS, what) { t.state == Thread.State.BLOCKED || t.state == Thread.State.WAITING || t.state == Thread.State.TIMED_WAITING }
 
     private class Phone(val shares: PhoneShares, val host: E4LockHost, val calls: FakeCalls, val store: E4SlowStore, val scope: CoroutineScope, val escaped: List<Throwable>)
 
@@ -128,7 +135,7 @@ class ShareStopRaceChecksTest {
         host.projections.clear()
         shares.accept("s1")
         shares.consented("s1", Grant(-1, null))
-        runBlocking { withTimeout(5_000) { calls.firstFrame.await() } }
+        runBlocking { withTimeout(EVENT_MS) { calls.firstFrame.await() } }
         return Phone(shares, host, calls, store, scope, escaped)
     }
 
@@ -140,23 +147,23 @@ class ShareStopRaceChecksTest {
             val p = ph.host.projections.getValue("s1")
             p.onEnd = { ph.calls.log += "end:s1" }
             p.holdNext = true
-            assertTrue("run $run: mid-grab", p.grabbing.await(5, TimeUnit.SECONDS))
+            assertTrue("run $run: mid-grab", p.grabbing.await(EVENT_MS, TimeUnit.MILLISECONDS))
             ph.store.gate = CountDownLatch(1)
             val main = thread(name = "main") { ph.shares.stop("s1") }
-            assertTrue(ph.store.inAdd.await(5, TimeUnit.SECONDS))
+            assertTrue(ph.store.inAdd.await(EVENT_MS, TimeUnit.MILLISECONDS))
             val binder = thread(name = "huginn-share") { ph.host.onStops.getValue("s1").invoke() }
             waitState(binder, "run $run: onStop waits on the stop being written")
             assertNull(deadlocked(main, binder))
             ph.store.gate!!.countDown()
             // The Stop now lets the projection go and waits for the look in progress (its lock).
-            eventually(5_000, "run $run: the stop is asked") { ph.calls.count("stop:s1") == 1 }
+            eventually(EVENT_MS, "run $run: the stop is asked") { ph.calls.count("stop:s1") == 1 }
             stays(100, "run $run: no two of them stuck") { deadlocked(main, binder) == null }
             p.letGo.countDown()
-            main.join(10_000)
-            binder.join(10_000)
+            main.join(EVENT_MS)
+            binder.join(EVENT_MS)
             assertTrue("run $run: the Stop finished", !main.isAlive)
             assertTrue("run $run: onStop finished", !binder.isAlive)
-            eventually(5_000, "run $run: the capture ended") { ph.shares.capturing.value.isEmpty() }
+            eventually(EVENT_MS, "run $run: the capture ended") { ph.shares.capturing.value.isEmpty() }
             assertEquals("run $run", 1, p.ends.get())
             assertEquals("run $run", listOf("stop:s1", "end:s1"), ph.calls.log.filter { it == "stop:s1" || it == "end:s1" })
             assertTrue(ph.escaped.isEmpty())
@@ -175,24 +182,24 @@ class ShareStopRaceChecksTest {
             val upload = CompletableDeferred<Unit>()
             ph.calls.frameHeld = true
             ph.calls.frameGate = upload
-            eventually(5_000, "run $run: an upload in flight") { ph.calls.count("frame:s1") >= 2 }
+            eventually(EVENT_MS, "run $run: an upload in flight") { ph.calls.count("frame:s1") >= 2 }
             ph.store.gate = CountDownLatch(1)
             val main = thread(name = "main") { ph.shares.endHere("the capture service ended") }
-            assertTrue(ph.store.inAdd.await(5, TimeUnit.SECONDS))
+            assertTrue(ph.store.inAdd.await(EVENT_MS, TimeUnit.MILLISECONDS))
             val binder = thread(name = "huginn-share") { ph.host.onStops.getValue("s1").invoke() }
             val again = thread(name = "notification") { ph.shares.stop("s1") }
             waitState(binder, "run $run: onStop waits")
             waitState(again, "run $run: the press waits")
             ph.store.gate!!.countDown()
             upload.complete(Unit)
-            main.join(10_000)
-            binder.join(10_000)
-            again.join(10_000)
+            main.join(EVENT_MS)
+            binder.join(EVENT_MS)
+            again.join(EVENT_MS)
             assertTrue("run $run: all finished", !main.isAlive && !binder.isAlive && !again.isAlive)
-            eventually(5_000, "run $run: the capture ended") { ph.shares.capturing.value.isEmpty() }
+            eventually(EVENT_MS, "run $run: the capture ended") { ph.shares.capturing.value.isEmpty() }
             assertEquals("run $run", 1, p.ends.get())
             assertEquals("run $run: written down before the release", listOf(true), writtenAtEnd.toList())
-            eventually(5_000, "run $run: the stop call") { ph.calls.count("stop:s1") == 1 }
+            eventually(EVENT_MS, "run $run: the stop call") { ph.calls.count("stop:s1") == 1 }
             stays(100, "run $run: one stop call") { ph.calls.count("stop:s1") == 1 }
             assertTrue(ph.escaped.isEmpty())
             ph.scope.cancel()
@@ -236,16 +243,16 @@ class ShareStopRaceChecksTest {
                 r.calls.listed = listOf(bound())
                 r.shares.accept("s1")
                 r.shares.consented("s1", r.grant)
-                runBlocking { withTimeout(5_000) { r.calls.firstFrame.await() } }
+                runBlocking { withTimeout(EVENT_MS) { r.calls.firstFrame.await() } }
                 val p = r.projection()
                 val go = CountDownLatch(1)
                 val t1 = thread { go.await(); act(r, p, a) }
                 val t2 = thread { go.await(); act(r, p, b) }
                 go.countDown()
-                t1.join(5_000)
-                t2.join(5_000)
+                t1.join(EVENT_MS)
+                t2.join(EVENT_MS)
                 if (t1.isAlive || t2.isAlive) bad += "$a x $b run $i: hung (${deadlocked(t1, t2)})"
-                eventually(3_000, "$a x $b run $i: released") { p.ends.get() >= 1 && r.shares.capturing.value.isEmpty() }
+                eventually(EVENT_MS, "$a x $b run $i: released") { p.ends.get() >= 1 && r.shares.capturing.value.isEmpty() }
                 Thread.sleep(80)
                 val stops = r.calls.count("stop:s1")
                 maxWrites = maxOf(maxWrites, store.added.count { it == "s1" })
