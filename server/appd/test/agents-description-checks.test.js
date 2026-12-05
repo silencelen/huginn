@@ -146,7 +146,9 @@ test('a 10 MB description: bounded time, at most 120 characters out', () => {
   const t0 = process.hrtime.bigint();
   const d = describe('x'.repeat(10 * 1024 * 1024));
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-  assert.ok([...d].length <= 120, `${[...d].length}`);
+  // A meta file over 64 KiB is not read at all (a FIFO, /dev/zero or a huge file must never be), so this one comes
+  // back without a description; either way nothing longer than 120 characters reaches the wire.
+  assert.ok(d === null || [...d].length <= 120, `${d === null ? 'null' : [...d].length}`);
   assert.ok(ms < 3000, `${ms.toFixed(0)} ms for one 10 MB meta`);
   console.log(`# 10 MB description: ${ms.toFixed(0)} ms`);
 });
