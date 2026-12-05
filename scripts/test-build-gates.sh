@@ -174,6 +174,32 @@ JS
       ok "$n: a test that hangs every time is refused (exit $RC, ${TOOK}s)"
     fi
   done
+
+  # The suite runs at a bounded concurrency: a stub node records its argv, and
+  # the first (full) run must carry --test-concurrency, 6 when the knob is unset
+  # and the knob's value when it is set.
+  mkdir -p "$T/stub"
+  printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$STUB_LOG"\nexit 0\n' > "$T/stub/node"
+  chmod +x "$T/stub/node"
+  for f in "${GATES[@]}"; do
+    n="${f#"$TREE"/}"
+    cut_gate "$f" > "$T/gate.sh"
+    for want in unset 3; do
+      rm -f "$T/stub.log"; touch "$T/stub.log"
+      if [ "$want" = unset ]; then
+        STUB_LOG="$T/stub.log" PATH="$T/stub:$PATH" timeout 30 bash "$T/gate.sh" >/dev/null 2>&1 || true
+        exp=6
+      else
+        STUB_LOG="$T/stub.log" HUGINN_APPD_TEST_CONCURRENCY=3 PATH="$T/stub:$PATH" timeout 30 bash "$T/gate.sh" >/dev/null 2>&1 || true
+        exp=3
+      fi
+      if grep -q -- "--test-concurrency=$exp " <(head -1 "$T/stub.log"); then
+        ok "$n: the suite runs with --test-concurrency=$exp (knob $want)"
+      else
+        bad "$n: knob $want: expected --test-concurrency=$exp, got: $(head -1 "$T/stub.log")"
+      fi
+    done
+  done
 fi
 
 echo
