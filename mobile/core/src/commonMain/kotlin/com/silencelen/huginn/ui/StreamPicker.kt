@@ -33,6 +33,9 @@ import com.silencelen.huginn.data.AgentRun
  *    needs a LIVE member to be worth the line; expanded, a finished-only run
  *    gets one too, under its own key.
  *
+ * The strip draws these rows in ONE row, never two: every stream's own chip
+ * while they fit, and one chip per run when they do not — see [Fit] and [strip].
+ *
  * Keys must be unique or LazyColumn throws — that is not a style rule, it is a
  * crash — so a duplicate agent id is DROPPED rather than rendered twice.
  */
@@ -414,16 +417,23 @@ object StreamPicker {
      *
      * In order of how well it identifies the agent TO A PERSON:
      *
-     * 1. the agent's own summary — the one string on an `AgentRun` that was
+     * 1. its own short description, as Claude Code recorded it in the meta file —
+     *    the few words its parent gave the spawn ("Read the changelog"), which is
+     *    exactly a name for it. "general-purpose · a5d71968" tells two agents
+     *    apart only to somebody holding both ids;
+     * 2. the agent's own summary — the one string on an `AgentRun` that was
      *    written as an account of the work rather than as instructions for it;
-     * 2. its task, but only when that does not read as a prompt body — see
+     * 3. its task, but only when that does not read as a prompt body — see
      *    [DIRECTIVE_OPENERS]. A chip must never be the prompt: it is the same
      *    boilerplate on every sibling of a fan-out;
-     * 3. its type and short id, which are never the same for two rows.
+     * 4. its type and short id, which are never the same for two rows.
      *
-     * Never nothing, because a blank chip cannot be picked on purpose.
+     * Never nothing, because a blank chip cannot be picked on purpose. Two rows
+     * that end up saying the same words are told apart by [disambiguate].
      */
     private fun labelFor(a: AgentRun): String {
+        val description = firstLine(a.description)
+        if (description.isNotEmpty()) return clip(description)
         val summary = firstLine(a.summary)
         if (summary.isNotEmpty()) return clip(summary)
         val task = firstLine(a.task)
@@ -463,8 +473,10 @@ object StreamPicker {
         return if (bare.length <= 8) bare else bare.take(8)
     }
 
-    /** [labelFor] without the chip's width budget, for the fold's overlay. */
+    /** [labelFor] without the chip's width budget, for the overlay list: the whole description. */
     private fun fullLabelFor(a: AgentRun): String {
+        val description = firstLine(a.description)
+        if (description.isNotEmpty()) return description
         val summary = firstLine(a.summary)
         if (summary.isNotEmpty()) return summary
         val task = firstLine(a.task)
@@ -494,6 +506,153 @@ object StreamPicker {
         val q = query.trim().lowercase()
         if (q.isEmpty()) return true
         return sheetLabel(item).lowercase().contains(q) || item.agentId.orEmpty().lowercase().contains(q)
+    }
+
+    // ------------------------------------------------------ one row, always
+
+    /**
+     * How the strip is drawn. ONE ROW, ALWAYS, on the phone and the desktop alike.
+     *
+     * ⚠⚠ IT WAS A FLOW OF CHIPS THAT WRAPPED. One chip per running agent made a
+     * big fan-out three, five, eight rows tall — on a phone, the top third of the
+     * screen gone before the conversation started. Every chip is shown while they
+     * all fit, and the moment they do not the strip groups by run: a desktop window
+     * mostly shows [ALL], a phone mostly [BY_RUN]. Decided by [fit] from the chips'
+     * measured widths, never by a breakpoint, so a narrow desktop window and a
+     * wide tablet both get the answer their own width gives.
+     */
+    enum class Fit {
+        /** Main, every stream's own chip, the pill: it all fits. */
+        ALL,
+
+        /** Main, one chip per run, the lone agents' own chips, the pill: [ALL] did not fit, this does. */
+        BY_RUN,
+
+        /** [BY_RUN], and even that does not fit: the row scrolls sideways, Main pinned first. */
+        BY_RUN_SCROLLS,
+    }
+
+    /**
+     * One chip of the strip when it is drawn [by run][Fit.BY_RUN].
+     *
+     * A single row — Main, a lone agent, the only running member of its run, the
+     * pill — is [item] as it is, with no [members]. A run with TWO OR MORE running
+     * members on the strip is one chip: [item] is the run's own ("Run 9030-31f · 3
+     * running", keyed `run:<id>`, never an agent and never a header, so it can never
+     * be the stream on screen) and [members] are the streams it stands for, running
+     * first and in the strip's own order — the list it opens.
+     */
+    data class StripChip(val item: Item, val members: List<Item> = emptyList()) {
+        val isRun: Boolean get() = members.isNotEmpty()
+    }
+
+    /**
+     * The strip's pieces, from [items]' rows.
+     *
+     * @property main pinned first, always: the way back to the session's own
+     *   transcript is never a scroll away.
+     * @property all every stream on the strip in its order — WITHOUT the run
+     *   headers: a label in a one-row strip is width spent on something nobody can
+     *   pick, and a run's members sit next to each other anyway.
+     * @property byRun the same streams as [StripChip]s, a run of two or more
+     *   running as one chip.
+     * @property pill the `…` pill, or null when nothing has settled.
+     * @property folded what the pill unfolds: every row after it.
+     */
+    data class Strip(
+        val main: Item,
+        val all: List<Item>,
+        val byRun: List<StripChip>,
+        val pill: Item?,
+        val folded: List<Item>,
+    )
+
+    /** [items], cut into the pieces the one-row strip draws. */
+    fun strip(items: List<Item>): Strip {
+        val pillAt = items.indexOfFirst { it.overflow }
+        val head = if (pillAt >= 0) items.subList(0, pillAt) else items
+        return Strip(
+            main = head.firstOrNull { it.key == MAIN_KEY } ?: Item(key = MAIN_KEY, label = "Main"),
+            all = head.filter { it.key != MAIN_KEY && !it.header },
+            byRun = byRun(head),
+            pill = if (pillAt >= 0) items[pillAt] else null,
+            folded = if (pillAt >= 0) items.drop(pillAt + 1) else emptyList(),
+        )
+    }
+
+    /**
+     * A header and the members that follow it — [lay] keeps a run together under
+     * its header — become one chip when two or more of them are running. One
+     * running member is just that member's chip: a run of one says nothing a
+     * chip does not, and it would hide the agent's own words behind a tap.
+     */
+    private fun byRun(head: List<Item>): List<StripChip> {
+        val out = ArrayList<StripChip>(head.size)
+        var i = 0
+        while (i < head.size) {
+            val row = head[i++]
+            if (row.key == MAIN_KEY) continue
+            if (!row.header) {
+                out += StripChip(row)
+                continue
+            }
+            val wf = row.workflowId
+            val members = ArrayList<Item>()
+            while (i < head.size && !head[i].header && head[i].agentId != null && head[i].workflowId == wf) {
+                members += head[i++]
+            }
+            val running = members.count { it.running }
+            if (wf == null || running < 2) {
+                for (m in members) out += StripChip(m)
+                continue
+            }
+            val name = runLabel(wf)
+            out += StripChip(
+                item = Item(
+                    key = "run:$wf",
+                    label = clip("$name · $running running"),
+                    fullLabel = name,
+                    running = true,
+                    count = running,
+                    workflowId = wf,
+                    updatedAt = row.updatedAt,
+                    startedAt = row.startedAt,
+                ),
+                members = members,
+            )
+        }
+        return out
+    }
+
+    /**
+     * Which way the strip is drawn, from widths measured in one unit.
+     *
+     * The row is [main], then the middle chips, then [tail], with [gap] between
+     * every two neighbours. [ALL][Fit.ALL] when that row with [all] in the middle
+     * fits [width]; else [BY_RUN][Fit.BY_RUN] when it fits with [byRun]; else
+     * [BY_RUN_SCROLLS][Fit.BY_RUN_SCROLLS]. An exact fit fits.
+     *
+     * @param main Main's chip, pinned first.
+     * @param all every stream's own chip ([Strip.all]).
+     * @param byRun the chips drawn by run ([Strip.byRun]).
+     * @param tail what follows the chips: the pill, the note.
+     * @param width the room inside the strip's padding. `Int.MAX_VALUE` is a row
+     *   with no width limit, which every row fits.
+     */
+    fun fit(main: Int, all: List<Int>, byRun: List<Int>, tail: List<Int>, gap: Int, width: Int): Fit {
+        if (width == Int.MAX_VALUE) return Fit.ALL
+        // Long: two hundred chips of a wide label must not wrap negative and "fit".
+        fun row(middle: List<Int>): Long {
+            var sum = main.toLong()
+            for (w in middle) sum += gap.toLong() + w
+            for (w in tail) sum += gap.toLong() + w
+            return sum
+        }
+        return when {
+            row(all) <= width -> Fit.ALL
+            row(byRun) <= width -> Fit.BY_RUN
+            else -> Fit.BY_RUN_SCROLLS
+        }
     }
 
     /**

@@ -1163,6 +1163,13 @@ data class AgentRun(
     /** e.g. `workflow-subagent`, from the agent's meta file when it has one. */
     val agentType: String? = null,
     /**
+     * The agent's own short description, as Claude Code recorded it in the meta
+     * file ("Auth smoke test"): what its chip says first. The daemon sends it as
+     * one clean line of at most 120 characters, or null; absent from an older
+     * daemon, where the chip keeps saying its type and id.
+     */
+    val description: String? = null,
+    /**
      * The agent's settled outcome word: `running` | `done` | `failed` |
      * `orphan` | null.
      *

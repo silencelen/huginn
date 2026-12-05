@@ -408,6 +408,56 @@ function agentMeta(file, fsImpl = fs) {
   } catch { return null; }
 }
 
+/** The longest description a row carries. A chip shows far less; the list shows this. */
+const DESCRIPTION_MAX = 120;
+
+/**
+ * Code points a description never carries onto the wire: the C0 and C1
+ * controls, the Arabic letter mark, zero-width and direction marks, the line
+ * and paragraph separators, the bidi embeddings, overrides and isolates, the
+ * word joiner and its block, the BOM, and the tag block. Each one either breaks
+ * the single row a chip is drawn in or makes the chip read differently from
+ * what it says.
+ */
+function strippedCodePoint(c) {
+  return c < 0x20 || (c >= 0x7f && c <= 0x9f) || c === 0x061c || (c >= 0x200b && c <= 0x200f)
+    || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c === 0xfeff
+    || (c >= 0xe0000 && c <= 0xe007f);
+}
+
+/**
+ * The agent's own short description, as Claude Code recorded it in the meta
+ * (the `description` its parent gave the spawn): what the stream strip's chip
+ * says instead of "type · id".
+ *
+ * ONE CLEAN LINE OR NULL. Whitespace of any kind, line breaks included, is one
+ * space between words; the characters in strippedCodePoint are removed; past
+ * DESCRIPTION_MAX characters it is cut, with an ellipsis inside the budget, and
+ * a character is never cut in half. Not a string, or nothing left once
+ * cleaned, is null — never a coerced `"42"` or an empty chip.
+ */
+function agentDescription(meta) {
+  const raw = meta && typeof meta.description === 'string' ? meta.description : null;
+  if (raw === null) return null;
+  const chars = [];
+  let gap = false;
+  let seen = 0;
+  for (const ch of raw) {
+    // Bounded, so a meta that is megabytes of removable characters costs a
+    // bounded walk rather than all of it.
+    if (++seen > DESCRIPTION_MAX * 64) break;
+    if (/\s/u.test(ch)) { gap = chars.length > 0; continue; }
+    if (strippedCodePoint(ch.codePointAt(0))) continue;
+    if (gap) chars.push(' ');
+    gap = false;
+    chars.push(ch);
+    if (chars.length > DESCRIPTION_MAX) break;
+  }
+  if (chars.length === 0) return null;
+  if (chars.length <= DESCRIPTION_MAX) return chars.join('');
+  return `${chars.slice(0, DESCRIPTION_MAX - 1).join('').trimEnd()}…`;
+}
+
 // ---------------------------------------------------- what a file already said
 //
 // A listing used to derive every row from scratch on every call: the head read
@@ -607,8 +657,8 @@ function agentStatus({ fresh, meta, workflow, journal, id }) {
  * asking a different question — "what ran in this session" — and a 45-minute
  * window hides most of the answer to it.
  *
- * @returns {Array<{id, workflow, workflowId, agentType, status, depth, task,
- *                  lastLine, summary, active, updatedAt, startedAt, bytes}>}
+ * @returns {Array<{id, workflow, workflowId, agentType, description, status, depth,
+ *                  task, lastLine, summary, active, updatedAt, startedAt, bytes}>}
  */
 function listAgents(dir, nowSec, fsImpl = fs, max = 24, opts = {}) {
   const steps = listAgentsSteps(dir, nowSec, fsImpl, max, opts);
@@ -704,6 +754,9 @@ function* listAgentsSteps(dir, nowSec, fsImpl, max, opts) {
     // `workflow` stays because clients on 2.88.0 read that one.
     a.workflowId = a.workflow;
     a.agentType = (meta && typeof meta.agentType === 'string') ? meta.agentType : null;
+    // The agent's own short description, cleaned: what its chip says. Null,
+    // never absent, so every row has one shape; clients before it ignore it.
+    a.description = agentDescription(meta);
     // ⚠ A NUMBER, NEVER null — unlike `status`, which the client declares
     // nullable. `AgentRun.depth` is a non-nullable `Int` and nothing in the
     // client tree sets `coerceInputValues`, so ONE orphan agent (a file with no
@@ -720,7 +773,7 @@ function* listAgentsSteps(dir, nowSec, fsImpl, max, opts) {
 }
 
 module.exports = {
-  agentsDirFor, workflowDirs, listAgentFiles, agentTask, agentLastLine, agentMeta,
+  agentsDirFor, workflowDirs, listAgentFiles, agentTask, agentLastLine, agentMeta, agentDescription,
   journalSummaries, journalSettled, journalIndex, agentStatus, listAgents, listAgentsAsync,
   agentTaskCached, agentMetaCached, journalIndexCached, resetAgentCaches, nextTurn, isRequestLine,
   ACTIVE_S, RECENT_S,

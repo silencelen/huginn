@@ -2,11 +2,10 @@ package com.silencelen.huginn.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,8 +34,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 
@@ -102,7 +107,41 @@ fun streamChipSelected(item: StreamPicker.Item, selected: String?): Boolean {
 }
 
 /**
- * The chip row.
+ * Whether a chip of the strip drawn BY RUN is the one being read.
+ *
+ * A run's chip is, when the stream on screen is one of the members it stands
+ * for: the run is where the reader's agent went, and a strip with nothing marked
+ * reads as if Main were on screen. Any other chip is marked as [streamChipSelected]
+ * says.
+ */
+fun streamRunSelected(chip: StreamPicker.StripChip, selected: String?): Boolean =
+    if (chip.isRun) chip.members.any { streamChipSelected(it, selected) } else streamChipSelected(chip.item, selected)
+
+/** The search box's label in one run's own list: what it searches. */
+fun streamRunFilterLabel(run: StreamPicker.Item): String = "Filter " + run.fullLabel.ifBlank { run.label }
+
+/** The strip's padding and the gap between two chips: the measuring and the drawing share them. */
+private val STREAM_STRIP_PAD_H = 16.dp
+private val STREAM_STRIP_PAD_V = 6.dp
+private val STREAM_CHIP_GAP = 6.dp
+
+/**
+ * The chip row: ONE ROW, ALWAYS, on the phone and the desktop alike.
+ *
+ * ⚠⚠ IT WAS A FLOW THAT WRAPPED, and a fan-out wrapped it to three, five, eight
+ * rows: on a phone, the top third of the screen before the conversation started.
+ * Now, decided by [StreamPicker.fit] from the chips' MEASURED widths in the same
+ * layout pass that draws them:
+ *
+ * 1. every stream's own chip while they all fit ([StreamPicker.Fit.ALL]);
+ * 2. one chip per run when they do not — "Run 9030-31f · 5 running", which opens
+ *    that run's own list; a lone agent keeps its own chip ([StreamPicker.Fit.BY_RUN]);
+ * 3. and when even that does not fit, the same row scrolls sideways with the edge
+ *    fade ([StreamPicker.Fit.BY_RUN_SCROLLS]). Main stays pinned first and the pill
+ *    pinned last, so neither the way back nor the finished list is a scroll away.
+ *
+ * A desktop window mostly shows (1) and a phone mostly (2), because of their
+ * widths — not because of which client it is.
  *
  * @param selected the picked agent id, or null for the session's own transcript.
  * @param onPick called with the agent id, or null for Main.
@@ -115,7 +154,6 @@ fun streamChipSelected(item: StreamPicker.Item, selected: String?): Boolean {
  *   when the session has settled agents; this only says which way it points.
  * @param onToggleExpanded the pill was tapped.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StreamPickerRow(
     items: List<StreamPicker.Item>,
@@ -133,56 +171,191 @@ fun StreamPickerRow(
 
     // ⚠ THE STRIP IS ALWAYS A STRIP. Everything up to and including the `…` pill
     // is the row above the transcript; everything after it is what the pill
-    // stands for, and that goes in an OVERLAY rather than in the flow. See
+    // stands for, and that goes in an OVERLAY rather than in the row. See
     // [StreamOverflowSheet].
-    val pillAt = items.indexOfFirst { it.overflow }
-    val strip = if (pillAt >= 0) items.take(pillAt + 1) else items
-    val sheet = if (pillAt >= 0) items.drop(pillAt + 1) else emptyList()
+    val strip = remember(items) { StreamPicker.strip(items) }
+    // Which run's own list is open, by its chip's key.
+    var openRun by remember { mutableStateOf<String?>(null) }
 
-    Box(modifier) {
-        FlowRow(
-            Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            strip.forEach { item ->
-                if (item.header) {
-                    RunHeader(item)
-                } else if (item.overflow) {
-                    // The pill is the ANCHOR as well as the control: the sheet
-                    // opens over it, where the reader's pointer or thumb already is.
-                    Box {
-                        OverflowPill(item, expanded, onToggleExpanded)
-                        StreamOverflowSheet(
-                            rows = sheet,
-                            expanded = expanded,
+    SubcomposeLayout(modifier) { constraints ->
+        val padH = STREAM_STRIP_PAD_H.roundToPx()
+        val gap = STREAM_CHIP_GAP.roundToPx()
+        // Each piece measured at the width it wants, by the same composable that
+        // draws it — a font weight or a "finished" hint is width, and a second
+        // opinion about a chip's width is a row that wraps by a pixel. Never placed.
+        fun widths(slot: String, pieces: @Composable () -> Unit): List<Int> =
+            subcompose(slot, pieces).map { it.measure(Constraints()).width }
+
+        val main = widths("measure:main") {
+            Measured { StreamChip(strip.main, streamChipSelected(strip.main, selected), enabled = false) {} }
+        }.sum()
+        val all = widths("measure:all") {
+            strip.all.forEach { Measured { StreamChip(it, streamChipSelected(it, selected), enabled = false) {} } }
+        }
+        val byRun = widths("measure:byRun") {
+            strip.byRun.forEach { Measured { StreamChip(it.item, streamRunSelected(it, selected), enabled = false) {} } }
+        }
+        val tail = widths("measure:tail") {
+            strip.pill?.let { Measured { OverflowPill(it, expanded) {} } }
+            note?.let { Measured { StripNote(it) } }
+        }
+        val room = if (constraints.hasBoundedWidth) (constraints.maxWidth - 2 * padH).coerceAtLeast(0) else Int.MAX_VALUE
+        val fit = StreamPicker.fit(main, all, byRun, tail, gap, room)
+
+        val row = subcompose("row") {
+            StripRow(
+                strip = strip,
+                fit = fit,
+                selected = selected,
+                onPick = onPick,
+                enabled = enabled,
+                note = note,
+                expanded = expanded,
+                onToggleExpanded = onToggleExpanded,
+                openRun = openRun,
+                onOpenRun = { openRun = it },
+            )
+        }.map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
+        val w = (row.maxOfOrNull { it.width } ?: 0).coerceIn(constraints.minWidth, constraints.maxWidth)
+        val h = (row.maxOfOrNull { it.height } ?: 0).coerceIn(constraints.minHeight, constraints.maxHeight)
+        layout(w, h) { row.forEach { it.place(0, 0) } }
+    }
+}
+
+/**
+ * A piece composed only to be measured. It has NO SEMANTICS: it is never placed,
+ * and a screen reader or a test that found every chip twice would be reading a
+ * strip that is not on screen.
+ */
+@Composable
+private fun Measured(content: @Composable () -> Unit) {
+    Box(Modifier.clearAndSetSemantics { }) { content() }
+}
+
+/** The row [StreamPickerRow] decided on: Main, the chips the [fit] says, the pill. */
+@Composable
+private fun StripRow(
+    strip: StreamPicker.Strip,
+    fit: StreamPicker.Fit,
+    selected: String?,
+    onPick: (String?) -> Unit,
+    enabled: Boolean,
+    note: String?,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    openRun: String?,
+    onOpenRun: (String?) -> Unit,
+) {
+    val chips = if (fit == StreamPicker.Fit.ALL) strip.all.map { StreamPicker.StripChip(it) } else strip.byRun
+    // A run's list whose chip is gone — the run settled, or the strip widened to
+    // every chip — closes with it, rather than springing open again the next time
+    // that chip comes back.
+    if (openRun != null && chips.none { it.isRun && it.item.key == openRun }) SideEffect { onOpenRun(null) }
+
+    Row(
+        Modifier.padding(horizontal = STREAM_STRIP_PAD_H, vertical = STREAM_STRIP_PAD_V),
+        horizontalArrangement = Arrangement.spacedBy(STREAM_CHIP_GAP),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // PINNED FIRST, and always pickable: getting BACK to the session's own
+        // transcript must never be a scroll away, nor depend on a route the host
+        // may not have.
+        StreamChip(strip.main, streamChipSelected(strip.main, selected), enabled = true) { onPick(strip.main.agentId) }
+        if (chips.isNotEmpty() || note != null) {
+            val scroll = rememberScrollState()
+            // Its own width while the row fits, so the pill sits right after the last
+            // chip. Only when it does not is it held to what Main and the pill leave,
+            // and scrolls: a weight in a row that fits would hang the chips' width on
+            // the parent's bound, and on an unbounded parent squeeze them to nothing.
+            val share = if (fit == StreamPicker.Fit.BY_RUN_SCROLLS) Modifier.weight(1f, fill = false) else Modifier
+            Row(
+                // ⚠ The fade goes BEFORE the scroll, where the viewport is (EdgeFadeRow.kt).
+                share.horizontalEdgeFade(scroll).horizontalScroll(scroll),
+                horizontalArrangement = Arrangement.spacedBy(STREAM_CHIP_GAP),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                chips.forEach { chip ->
+                    if (chip.isRun) {
+                        RunChip(
+                            chip = chip,
                             selected = selected,
                             enabled = enabled,
-                            onDismiss = onToggleExpanded,
-                            onPick = { id -> onToggleExpanded(); onPick(id) },
+                            open = openRun == chip.item.key,
+                            onOpen = { open -> onOpenRun(if (open) chip.item.key else null) },
+                            onPick = onPick,
+                        )
+                    } else {
+                        StreamChip(
+                            item = chip.item,
+                            selected = streamChipSelected(chip.item, selected),
+                            enabled = enabled || chip.item.agentId == null,
+                            onPick = { onPick(chip.item.agentId) },
                         )
                     }
-                } else {
-                    StreamChip(
-                        item = item,
-                        selected = streamChipSelected(item, selected),
-                        // Main is always pickable: getting BACK to the session's own
-                        // transcript must never depend on a route the host may not have.
-                        enabled = enabled || item.agentId == null,
-                        onPick = { onPick(item.agentId) },
-                    )
                 }
+                if (note != null) StripNote(note)
             }
-            if (note != null) {
-                Text(
-                    note,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
+        }
+        val pill = strip.pill
+        if (pill != null) {
+            // The pill is the ANCHOR as well as the control: the sheet opens over
+            // it, where the reader's pointer or thumb already is.
+            Box {
+                OverflowPill(pill, expanded, onToggleExpanded)
+                StreamOverflowSheet(
+                    rows = strip.folded,
+                    expanded = expanded,
+                    selected = selected,
+                    enabled = enabled,
+                    onDismiss = onToggleExpanded,
+                    onPick = { id -> onToggleExpanded(); onPick(id) },
                 )
             }
         }
     }
+}
+
+/**
+ * A whole run as ONE chip: "Run 9030-31f · 5 running".
+ *
+ * It opens that run's own list — the members it stands for, running first, with
+ * the search box — anchored on itself, where the thumb already is. Marked when
+ * the stream on screen is one of its members ([streamRunSelected]).
+ */
+@Composable
+private fun RunChip(
+    chip: StreamPicker.StripChip,
+    selected: String?,
+    enabled: Boolean,
+    open: Boolean,
+    onOpen: (Boolean) -> Unit,
+    onPick: (String?) -> Unit,
+) {
+    Box {
+        StreamChip(chip.item, streamRunSelected(chip, selected), enabled = true) { onOpen(!open) }
+        StreamOverflowSheet(
+            rows = chip.members,
+            expanded = open,
+            selected = selected,
+            enabled = enabled,
+            onDismiss = { onOpen(false) },
+            onPick = { id -> onOpen(false); onPick(id) },
+            filterLabel = streamRunFilterLabel(chip.item),
+        )
+    }
+}
+
+/** Why the chips are disabled, said once at the end of the strip: one line, never a second row. */
+@Composable
+private fun StripNote(note: String) {
+    Text(
+        note,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        softWrap = false,
+        modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
+    )
 }
 
 /**
@@ -219,6 +392,7 @@ private fun StreamOverflowSheet(
     enabled: Boolean,
     onDismiss: () -> Unit,
     onPick: (String?) -> Unit,
+    filterLabel: String = STREAM_SHEET_FILTER_LABEL,
 ) {
     // Cleared every time the sheet opens: a filter left over from last time is a
     // list that looks empty for no reason anybody can see.
@@ -236,7 +410,7 @@ private fun StreamOverflowSheet(
                     value = query,
                     onValueChange = { query = it },
                     singleLine = true,
-                    label = { Text(STREAM_SHEET_FILTER_LABEL) },
+                    label = { Text(filterLabel) },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
                 )
                 HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
@@ -271,7 +445,10 @@ private fun StreamOverflowSheet(
     }
 }
 
-/** One finished stream, at the width a chip never had. */
+/**
+ * One stream in a list, at the width a chip never had: a finished one under the
+ * pill, or a member of a run under its chip.
+ */
 @Composable
 private fun SheetRow(
     item: StreamPicker.Item,
@@ -287,14 +464,23 @@ private fun SheetRow(
             .height(STREAM_SHEET_ROW_HEIGHT)
             .background(if (selected) scheme.surfaceContainerHigh else scheme.surface)
             .clickable(enabled = enabled, onClick = onPick)
+            .semantics { this.selected = selected }
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // A run's list holds RUNNING members: the live dot and full strength, as on
+        // the strip. Only a finished row is dimmed, which every row under the pill is.
+        if (item.running) {
+            Spacer(Modifier.size(5.dp).clip(CircleShape).background(scheme.primary))
+            Spacer(Modifier.width(6.dp))
+        }
         Text(
             StreamPicker.sheetLabel(item),
             style = MaterialTheme.typography.labelMedium,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = scheme.onSurface.copy(alpha = streamChipTextAlpha(finished = !selected, enabled = enabled)),
+            color = scheme.onSurface.copy(
+                alpha = streamChipTextAlpha(finished = item.finished && !selected, enabled = enabled),
+            ),
             maxLines = 1,
             // Ellipsised at the OVERLAY's width rather than at a chip's 28
             // characters — which is the whole difference between a list you can
@@ -393,36 +579,6 @@ private fun OverflowPill(item: StreamPicker.Item, expanded: Boolean, onToggle: (
 }
 
 /**
- * A run's label, not a chip.
- *
- * Deliberately a different shape from the things beside it: a workflow run is not
- * a stream, it is the reason the next few chips belong together, and drawing it
- * as a chip invites a click that can only do nothing.
- */
-@Composable
-private fun RunHeader(item: StreamPicker.Item) {
-    Row(
-        Modifier.padding(start = 2.dp, top = 3.dp, bottom = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (item.running) {
-            Spacer(
-                Modifier.size(5.dp).clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary),
-            )
-            Spacer(Modifier.width(4.dp))
-        }
-        Text(
-            item.label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
-    }
-}
-
-/**
  * Selection is weight and a surface tint — the same vernacular as the tab strip.
  *
  * A [StreamPicker.Item.finished] chip is one the strip is not offering as live
@@ -452,6 +608,9 @@ private fun StreamChip(
                 },
             )
             .clickable(enabled = enabled, onClick = onPick)
+            // Said to the semantics tree as well as in weight and tint, so a screen
+            // reader — and a test — can tell which stream is on screen.
+            .semantics { this.selected = selected }
             .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -189,6 +189,9 @@ test('?all=1 is the picker view: every agent, with the fields it needs', async (
   assert.equal(member.depth, 1);
   assert.equal(member.status, 'failed', 'from the run journal, not from a graph walk');
   assert.equal(body.agents.find((a) => a.id === 'af7ca864cee1939de').status, 'running');
+  // The agent's own short description, from its meta file: what a chip says.
+  assert.equal(body.agents.find((a) => a.id === 'af7ca864cee1939de').description, 'Auth smoke test');
+  assert.strictEqual(member.description, null, 'a workflow meta records none: null, not absent');
 });
 
 // ------------------------------------------------------- one agent's stream
