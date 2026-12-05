@@ -5549,7 +5549,11 @@ async function pumpQueue(name) {
       if (q.entries[0] !== entry) continue;   // taken out while the gate was read (above)
       // A queued `/rename` that Claude Code's live name has overtaken (a name
       // typed by hand, or the one it would give) is let go, never typed. Asked
-      // on every pass; no await between here and the paste below.
+      // on every pass, after the gate and with no await before sendTextToPane;
+      // that call still waits on a few tmux round trips (the pane capture, the
+      // buffer load) before its paste, so a name that reaches the record inside
+      // that last moment is not seen (a known, narrow gap: the test
+      // "A3 (seam)" in routes-rename-overtaken-checks pins it, skipped).
       if (entry.kind === 'rename') {
         const overtaken = queuedRenameOvertaken(name, entry, gate.sessionState);
         if (overtaken) {
