@@ -100,6 +100,10 @@ test('a run with no shutdown brings every session back, unchanged', async () => 
     h.meminfo(8);
     await h.boot({ ...slow, HUGINN_APPD_RESTORE_GAP_MS: '300' });
     await h.until(() => created(h, P).length === 3, 30_000, 'all three sessions');
-    assert.equal(Object.values(h.registry()).filter((r) => P.includes(r.name) && r.restorePending).length, 0);
+    // The run clears each row's restorePending after that session settles, a moment after it is created: wait for
+    // that as the event it is (the full suite on 12-04 looked straight after the third creation and saw one left).
+    const pending = () => Object.values(h.registry()).filter((r) => P.includes(r.name) && r.restorePending).length;
+    await h.until(() => pending() === 0, 30_000, 'every restored row cleared');
+    assert.equal(pending(), 0);
   } finally { await h.cleanup(); }
 });
