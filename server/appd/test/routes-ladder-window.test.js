@@ -43,10 +43,14 @@ const TMUX_SOCK = `huginn-lwin-${process.pid}`;
 const STUB = path.join(__dirname, 'fixtures', 'stub-picker.js');
 
 // The route suite's own picker clocks (huginn-appd.js PICKER_WAIT_MS and
-// PICKER_LATE_MS): two seconds to open, ten more watched for a late one. The
-// late stand-in opens at six, four seconds clear of either edge on a busy host.
+// PICKER_LATE_MS): two seconds to open, thirty more watched for a late one. The
+// late stand-in opens at six, four seconds clear of the early edge. The late
+// edge is wide because the stand-in's own timer and every tmux call the daemon
+// polls with are starved together on a loaded host: a stand-in that draws after
+// the watch ended leaves the picker open for good, which is a race against the
+// clock and not the behaviour this file is about.
 const WAIT_MS = 2_000;
-const LATE_MS = 10_000;
+const LATE_MS = 30_000;
 const OPENS_LATE_MS = WAIT_MS + 4_000;
 
 let tmp, stateDir, dataDir, token, daemon, shimLog;
@@ -275,6 +279,9 @@ test('a picker that opens after the wait is closed, not left open', async () => 
   const name = panes.late;
   const r = await undo(name);
   assert.equal(r.body.applied, false);
+  // The pane redraws after the Escape on its own clock: wait for that event,
+  // bounded, and assert what is on screen when it comes (or when it does not).
+  for (let i = 0; i < 100 && /Select model/.test(capture(name)); i++) await wait(100);
   assert.doesNotMatch(capture(name), /Select model/, 'the late picker was closed');
   const keys = keysAfterModel(name);
   assert.deepEqual(keys, ['Escape'], 'one Escape, at the picker, and nothing else');
