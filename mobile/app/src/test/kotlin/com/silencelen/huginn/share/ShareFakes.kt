@@ -47,9 +47,15 @@ class FakeCalls : ShareCalls {
     /** A stop call that throws at once, not an HTTP answer (a broken client). */
     @Volatile var stopBreaks: Throwable? = null
 
+    /** Runs as a stop call starts, before [log] has it: a test pauses the call there (on its way, not made yet). */
+    @Volatile var beforeStop: () -> Unit = {}
+
     /** An upload waits for this once it is written down (in flight); [frameHeld] holds it through a cancellation. */
     @Volatile var frameGate: CompletableDeferred<Unit>? = null
     @Volatile var frameHeld = false
+
+    /** Uploads waiting at [frameGate] now: an upload in flight, whichever frame it carries. */
+    val atGate = AtomicInteger()
 
     /** The list of shares has no answer. */
     @Volatile var sharesFail = false
@@ -72,6 +78,7 @@ class FakeCalls : ShareCalls {
     }
     override suspend fun declineShare(id: String): Share { log += "decline:$id"; return Share(id = id, state = "declined") }
     override suspend fun stopShare(id: String): Share {
+        beforeStop()
         log += "stop:$id"
         firstStop.complete(Unit)
         stopBreaks?.let { throw it }
@@ -86,7 +93,14 @@ class FakeCalls : ShareCalls {
     override suspend fun sendShareFrame(id: String, frame: EncodedFrame, seq: Long, at: Long): FrameSend {
         log += "frame:$id:$seq"
         firstFrame.complete(Unit)
-        frameGate?.let { g -> if (frameHeld) withContext(NonCancellable) { g.await() } else g.await() }
+        frameGate?.let { g ->
+            atGate.incrementAndGet()
+            try {
+                if (frameHeld) withContext(NonCancellable) { g.await() } else g.await()
+            } finally {
+                atGate.decrementAndGet()
+            }
+        }
         return this.frame
     }
 }
@@ -247,5 +261,6 @@ class KeptStore : StopStore {
         ids -= id
     }
 
-    override fun pending(): Set<String> = ids.toSet()
+    /** A copy that never throws while a stop is crossed off meanwhile (toSet() of one id reads size, then next()). */
+    override fun pending(): Set<String> = HashSet(ids)
 }

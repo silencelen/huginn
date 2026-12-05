@@ -106,7 +106,7 @@ class E4SlowStore : StopStore {
  * a join): sized for a loaded host. A healthy run never waits for it; on 12-04 a full Gradle run on a busy host
  * timed out at a flat 5 s waiting for two frames of a real capture thread.
  */
-private const val EVENT_MS = 30_000L
+internal const val EVENT_MS = 30_000L
 
 /**
  * E4 hostile check, attacks 1 (lock order) and 2 (exactly once), on real threads.
@@ -121,7 +121,8 @@ class ShareStopRaceChecksTest {
 
     private class Phone(val shares: PhoneShares, val host: E4LockHost, val calls: FakeCalls, val store: E4SlowStore, val scope: CoroutineScope, val escaped: List<Throwable>)
 
-    private fun phone(): Phone {
+    /** One phone capturing s1, its first frame sent; [prime] sees its calls before the capture starts. */
+    private fun phone(prime: (FakeCalls) -> Unit = {}): Phone {
         val escaped = CopyOnWriteArrayList<Throwable>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> escaped += e })
         val host = E4LockHost()
@@ -133,6 +134,7 @@ class ShareStopRaceChecksTest {
         shares.onDigest(listOf(offered()))
         calls.listed = listOf(bound())
         host.projections.clear()
+        prime(calls)
         shares.accept("s1")
         shares.consented("s1", Grant(-1, null))
         runBlocking { withTimeout(EVENT_MS) { calls.firstFrame.await() } }
@@ -176,34 +178,56 @@ class ShareStopRaceChecksTest {
     fun `E4-1b guard - the capture's own end and the service going away, with an upload in flight and a slow write - no cycle`() {
         repeat(10) { run ->
             val ph = phone()
-            val p = ph.host.projections.getValue("s1")
-            val writtenAtEnd = CopyOnWriteArrayList<Boolean>()
-            p.onEnd = { ph.calls.log += "end:s1"; writtenAtEnd += "s1" in ph.store.added }
             val upload = CompletableDeferred<Unit>()
             ph.calls.frameHeld = true
             ph.calls.frameGate = upload
-            eventually(EVENT_MS, "run $run: an upload in flight") { ph.calls.count("frame:s1") >= 2 }
-            ph.store.gate = CountDownLatch(1)
-            val main = thread(name = "main") { ph.shares.endHere("the capture service ended") }
-            assertTrue(ph.store.inAdd.await(EVENT_MS, TimeUnit.MILLISECONDS))
-            val binder = thread(name = "huginn-share") { ph.host.onStops.getValue("s1").invoke() }
-            val again = thread(name = "notification") { ph.shares.stop("s1") }
-            waitState(binder, "run $run: onStop waits")
-            waitState(again, "run $run: the press waits")
-            ph.store.gate!!.countDown()
-            upload.complete(Unit)
-            main.join(EVENT_MS)
-            binder.join(EVENT_MS)
-            again.join(EVENT_MS)
-            assertTrue("run $run: all finished", !main.isAlive && !binder.isAlive && !again.isAlive)
-            eventually(EVENT_MS, "run $run: the capture ended") { ph.shares.capturing.value.isEmpty() }
-            assertEquals("run $run", 1, p.ends.get())
-            assertEquals("run $run: written down before the release", listOf(true), writtenAtEnd.toList())
-            eventually(EVENT_MS, "run $run: the stop call") { ph.calls.count("stop:s1") == 1 }
-            stays(100, "run $run: one stop call") { ph.calls.count("stop:s1") == 1 }
-            assertTrue(ph.escaped.isEmpty())
-            ph.scope.cancel()
+            serviceGoesAway(ph, upload, "run $run")
         }
+    }
+
+    /**
+     * E4-1b's failure in the desktop 2.19.0 gate, deterministic: the upload gate
+     * is set the moment the first frame goes out, before that upload looks for
+     * it (the order a loaded host gives when the test's thread, woken by that
+     * frame, runs first). The FIRST upload is then the one held in flight.
+     */
+    @Test
+    fun `E4-1b guard with the upload gate set as the first frame goes - the first upload is the one in flight`() {
+        val upload = CompletableDeferred<Unit>()
+        val ph = phone { calls -> calls.firstFrame.invokeOnCompletion { calls.frameHeld = true; calls.frameGate = upload } }
+        serviceGoesAway(ph, upload, "first upload held")
+    }
+
+    /**
+     * E4-1b once [upload] holds the capture's uploads: the service goes away with one in flight and a slow write.
+     * In flight = waiting at the gate, whichever frame it carries: a gate set after the first frame went out can
+     * catch that frame's own upload, and then no second upload ever comes.
+     */
+    private fun serviceGoesAway(ph: Phone, upload: CompletableDeferred<Unit>, run: String) {
+        val p = ph.host.projections.getValue("s1")
+        val writtenAtEnd = CopyOnWriteArrayList<Boolean>()
+        p.onEnd = { ph.calls.log += "end:s1"; writtenAtEnd += "s1" in ph.store.added }
+        eventually(EVENT_MS, "$run: an upload in flight") { ph.calls.atGate.get() >= 1 }
+        ph.store.gate = CountDownLatch(1)
+        val main = thread(name = "main") { ph.shares.endHere("the capture service ended") }
+        assertTrue(ph.store.inAdd.await(EVENT_MS, TimeUnit.MILLISECONDS))
+        val binder = thread(name = "huginn-share") { ph.host.onStops.getValue("s1").invoke() }
+        val again = thread(name = "notification") { ph.shares.stop("s1") }
+        waitState(binder, "$run: onStop waits")
+        waitState(again, "$run: the press waits")
+        ph.store.gate!!.countDown()
+        upload.complete(Unit)
+        main.join(EVENT_MS)
+        binder.join(EVENT_MS)
+        again.join(EVENT_MS)
+        assertTrue("$run: all finished", !main.isAlive && !binder.isAlive && !again.isAlive)
+        eventually(EVENT_MS, "$run: the capture ended") { ph.shares.capturing.value.isEmpty() }
+        assertEquals(run, 1, p.ends.get())
+        assertEquals("$run: written down before the release", listOf(true), writtenAtEnd.toList())
+        eventually(EVENT_MS, "$run: the stop call") { ph.calls.count("stop:s1") == 1 }
+        stays(100, "$run: one stop call") { ph.calls.count("stop:s1") == 1 }
+        assertTrue(ph.escaped.isEmpty())
+        ph.scope.cancel()
     }
 
     private enum class Path { NOTIFY, IN_APP, REVOKE, DAEMON, DEATH, FAIL }
@@ -253,6 +277,11 @@ class ShareStopRaceChecksTest {
                 t2.join(EVENT_MS)
                 if (t1.isAlive || t2.isAlive) bad += "$a x $b run $i: hung (${deadlocked(t1, t2)})"
                 eventually(EVENT_MS, "$a x $b run $i: released") { p.ends.get() >= 1 && r.shares.capturing.value.isEmpty() }
+                // The person's stop lands; its call may be made a moment after the release, on the thread of
+                // another path whose call was on its way (PhoneSharesStopOrderRepeatTest shows one, deterministic).
+                if (Path.DAEMON !in setOf(a, b)) {
+                    eventually(EVENT_MS, "$a x $b run $i: the stop lands") { store.pending().isEmpty() && r.calls.count("stop:s1") >= 1 }
+                }
                 Thread.sleep(80)
                 val stops = r.calls.count("stop:s1")
                 maxWrites = maxOf(maxWrites, store.added.count { it == "s1" })
@@ -260,7 +289,7 @@ class ShareStopRaceChecksTest {
                 if (stops > 1) bad += "$a x $b run $i: $stops stop calls"
                 if (Path.DAEMON !in setOf(a, b)) {
                     if (stops != 1) bad += "$a x $b run $i: $stops stop calls (the person's Stop)"
-                    if (at.firstOrNull()?.let { it.first && it.second == 1 } != true) bad += "$a x $b run $i: released before the stop (${at.toList()})"
+                    if (at.firstOrNull()?.first != true) bad += "$a x $b run $i: released before the stop was written down (${at.toList()})"
                 }
                 if (r.escaped.isNotEmpty()) bad += "$a x $b run $i: escaped ${r.escaped}"
             } finally {
