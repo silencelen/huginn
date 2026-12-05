@@ -1108,6 +1108,9 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
         // One record longer than the whole window. It is SKIPPED, the way a cold
         // open never shows one either: find its newline in bounded chunks (never one
         // big allocation), put nextOffset past it and carry on with what follows.
+        // Backlog: a forward read over a run of records each over the window
+        // recurses through all of them (six 70 MB records read 420 MiB, ~385 MiB
+        // alive at once). Known, the same before paging up stepped over records.
         const nl = nextNewlineAfter(path, end);
         if (nl === -1) return emptyResult(start, truncated);   // still being written
         return readTranscript(path, { offset: nl + 1, limit, until, peerIds, _resuming: true });
@@ -1347,6 +1350,10 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
    */
   const notifySeen = [];
   let lineOffset = windowStart;
+  // Where the previous line ended in the buffer (its newline not counted): the
+  // empty lines between two records are real bytes, and an offset that skipped
+  // them came out short for every record after one.
+  let prevEnd = windowStart - start - 1;
   // The lines [ignoredRecord] sent past unparsed, and the last PARSED line that
   // set each of the three fields every record sets before its switch — the
   // skipped ones after it are read once the loop is done. See below.
@@ -1356,6 +1363,11 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
   for (let li = 0; li < lines.length; li++) {
     const [a, b] = lines[li];
     const eventsBefore = out.events.length;
+    // The empty lines before this one, one byte each (the newline), counted as
+    // the file has them. The first line of a window whose start was moved up to it
+    // has no gap; one with blank lines in front of it does.
+    if (a > prevEnd + 1) lineOffset += a - prevEnd - 1;
+    prevEnd = b;
     const recordOffset = lineOffset;
     // The DECODED length, as it always was: a line a window cut mid-character
     // opens with stray continuation bytes, and each decodes to three. Whole lines
