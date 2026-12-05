@@ -392,7 +392,7 @@ if [ "$SKIP_TESTS" = 0 ]; then
   # would fail it twice and refuse every run.
   TEST_TIMEOUT_MS="${HUGINN_APPD_TEST_TIMEOUT_MS:-900000}"
   NODE_LOG="$(mktemp)"
-  if ! node --test --test-concurrency="${HUGINN_APPD_TEST_CONCURRENCY:-6}" --test-timeout="$TEST_TIMEOUT_MS" "$APPD_DIR"/test/*.test.js > "$NODE_LOG" 2>&1; then
+  if ! node --test ${HUGINN_APPD_TEST_CONCURRENCY:+--test-concurrency=$HUGINN_APPD_TEST_CONCURRENCY} --test-timeout="$TEST_TIMEOUT_MS" "$APPD_DIR"/test/*.test.js > "$NODE_LOG" 2>&1; then
     # ONE flaky FILE gets ONE more chance, and only when it is the only one that
     # failed. Four suites have each failed exactly once here while parallel
     # gradle builds held the host at load 11-23 on eight cores, each passing

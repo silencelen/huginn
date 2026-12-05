@@ -175,8 +175,8 @@ JS
     fi
   done
 
-  # The suite runs at a bounded concurrency: a stub node records its argv, and
-  # the first (full) run must carry --test-concurrency, 6 when the knob is unset
+  # The knob: a stub node records its argv. The first (full) run carries no
+  # --test-concurrency when HUGINN_APPD_TEST_CONCURRENCY is unset (node's default)
   # and the knob's value when it is set.
   mkdir -p "$T/stub"
   printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$STUB_LOG"\nexit 0\n' > "$T/stub/node"
@@ -188,15 +188,22 @@ JS
       rm -f "$T/stub.log"; touch "$T/stub.log"
       if [ "$want" = unset ]; then
         STUB_LOG="$T/stub.log" PATH="$T/stub:$PATH" timeout 30 bash "$T/gate.sh" >/dev/null 2>&1 || true
-        exp=6
-      else
-        STUB_LOG="$T/stub.log" HUGINN_APPD_TEST_CONCURRENCY=3 PATH="$T/stub:$PATH" timeout 30 bash "$T/gate.sh" >/dev/null 2>&1 || true
-        exp=3
+        if head -1 "$T/stub.log" | grep -q -- '--test '; then
+          if head -1 "$T/stub.log" | grep -q -- '--test-concurrency'; then
+            bad "$n: knob unset: expected node's default (no --test-concurrency), got: $(head -1 "$T/stub.log")"
+          else
+            ok "$n: the suite runs at node's default concurrency (knob unset)"
+          fi
+        else
+          bad "$n: knob unset: the suite did not run: $(head -1 "$T/stub.log")"
+        fi
+        continue
       fi
-      if grep -q -- "--test-concurrency=$exp " <(head -1 "$T/stub.log"); then
-        ok "$n: the suite runs with --test-concurrency=$exp (knob $want)"
+      STUB_LOG="$T/stub.log" HUGINN_APPD_TEST_CONCURRENCY=3 PATH="$T/stub:$PATH" timeout 30 bash "$T/gate.sh" >/dev/null 2>&1 || true
+      if grep -q -- "--test-concurrency=3 " <(head -1 "$T/stub.log"); then
+        ok "$n: the suite runs with --test-concurrency=3 (knob 3)"
       else
-        bad "$n: knob $want: expected --test-concurrency=$exp, got: $(head -1 "$T/stub.log")"
+        bad "$n: knob 3: expected --test-concurrency=3, got: $(head -1 "$T/stub.log")"
       fi
     done
   done

@@ -165,7 +165,7 @@ if command -v node >/dev/null 2>&1; then
   # could ever run either. Disarmed around the pipeline only, so `tee` can keep
   # showing the run live, which is why this gate is a pipeline at all.
   set +e
-  node --test --test-concurrency="${HUGINN_APPD_TEST_CONCURRENCY:-6}" --test-timeout="$TEST_TIMEOUT_MS" "$APPD_DIR"/test/*.test.js | tee "$NODE_LOG"
+  node --test ${HUGINN_APPD_TEST_CONCURRENCY:+--test-concurrency=$HUGINN_APPD_TEST_CONCURRENCY} --test-timeout="$TEST_TIMEOUT_MS" "$APPD_DIR"/test/*.test.js | tee "$NODE_LOG"
   NODE_RC="${PIPESTATUS[0]}"
   set -e
   # '# pass', not '# tests': the latter counts failures too. Matches deploy.sh and

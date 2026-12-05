@@ -66,12 +66,14 @@ passed_names() { sed -nE '/# (SKIP|TODO)/d; s/^[[:space:]]*ok [0-9]+ - (.*)$/\1/
 # about eight on a loaded host (routes-tmux-health), and a limit under that
 # would fail it twice and refuse every run.
 TEST_TIMEOUT_MS="${HUGINN_APPD_TEST_TIMEOUT_MS:-900000}"
-# Files run at a bounded concurrency (node's default is cores - 1 files at once,
-# each with its own daemon, tmux shim and children; that self-inflicted load
-# made timed tests lose on a busy host). One knob for every gate that runs the suite.
-TEST_CONCURRENCY="${HUGINN_APPD_TEST_CONCURRENCY:-6}"
+# Files at once: node's default (cores - 1) unless HUGINN_APPD_TEST_CONCURRENCY says
+# otherwise; one knob for every gate that runs the suite. Measured 2026-12-04: the whole
+# suite took 368 s at the default and 718 s at 6 on a quiet host, and the flaky files
+# were mended instead (their timed waits now wait on the event), so the default stays;
+# set the knob (6) on a host that other work keeps busy.
+TEST_CONCURRENCY="${HUGINN_APPD_TEST_CONCURRENCY:-}"
 TEST_LOG="$(mktemp)"
-if ! node --test --test-concurrency="$TEST_CONCURRENCY" --test-timeout="$TEST_TIMEOUT_MS" "$SRC"/test/*.test.js > "$TEST_LOG" 2>&1; then
+if ! node --test ${TEST_CONCURRENCY:+--test-concurrency=$TEST_CONCURRENCY} --test-timeout="$TEST_TIMEOUT_MS" "$SRC"/test/*.test.js > "$TEST_LOG" 2>&1; then
   # ONE flaky FILE gets ONE more chance, and only when it is the only one that
   # failed. Four suites have each failed exactly once on this host while parallel
   # gradle builds held it at load 11-23 on eight cores, each passing alone
