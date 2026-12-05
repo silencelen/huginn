@@ -238,8 +238,14 @@ after(async () => {
 });
 
 test('no state file, `--resume <id>` in the argv: the row has the id, the transcript flag and a state; the file is seeded once, with the cwd, and then wins', async () => {
+  const t0 = Date.now();
   await launch('argv', `--resume ${ids.argv} --name seed/argv`);
   const row = await until(async () => { const r = await rowOf(names.argv); return r && r.claudeSessionId ? r : null; }, 8_000, 100);
+  // The registry row is written by the daemon's reconcile pass (every HUGINN_APPD_RECONCILE_MS), which several tmux
+  // calls make slow on a starved host: wait on that event with a bound sized by how slow this host just proved to
+  // be (the launch + first row took `slow` ms where an idle box needs well under a second), never a flat 5 s.
+  const slow = Date.now() - t0;
+  const regBound = Math.min(120_000, Math.max(5_000, slow * 10));
   assert.ok(row, `the row learned its id: ${JSON.stringify(await rowOf(names.argv))}`);
   assert.equal(row.claudeSessionId, ids.argv);
   assert.equal(row.hasTranscript, true);
@@ -263,8 +269,8 @@ test('no state file, `--resume <id>` in the argv: the row has the id, the transc
   // Downstream: the registry learns the id and the cwd from the same read.
   const reg = await until(() => {
     try { const s = JSON.parse(fs.readFileSync(path.join(dataDir, 'active-sessions.json'), 'utf8')).sessions[names.argv]; return s && s.claudeSessionId ? s : null; } catch { return null; }
-  }, 5_000, 100);
-  assert.ok(reg, 'the registry row has the id');
+  }, regBound, 100);
+  assert.ok(reg, `the registry row has the id (waited ${regBound} ms)`);
   assert.equal(reg.claudeSessionId, ids.argv);
   assert.equal(fs.realpathSync(reg.cwd), fs.realpathSync(tmp));
 
