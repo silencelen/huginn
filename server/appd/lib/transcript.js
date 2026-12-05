@@ -1043,7 +1043,12 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
     forwardCapped = true;
   }
   const win = _win || openWindow(path, st, end);
+  // A history page a reader asked for (`until` alone), as opposed to a window-size
+  // probe below or a read that resumes: the one read that may step over a record no
+  // window can hold (see the step further down).
+  let pagingUp = false;
   if (start == null || start < 0 || start > st.size) {
+    pagingUp = until != null && !_win && _resuming == null;
     // Tail by EVENTS, not by a fixed byte count. A transcript row that Read an
     // image carries the whole image as base64 — megabytes per photo — so a
     // fixed window measured in bytes holds an arbitrary, sometimes zero, number
@@ -1137,11 +1142,34 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
     // Where the fragment ends, in bytes — decoded length lies here for exactly
     // the reason it lies above, and this number is what a reader pages BACKWARDS
     // with, so a wrong one leaves a gap or an overlap between two pages.
-    let at = 0;
-    while (at < buf.length && buf[at] === 0x0a) at += 1;
-    const nl = buf.indexOf(0x0a, at);
-    windowStart = nl === -1 ? start + consumed : start + nl + 1;
-    lines = lines.slice(1);
+    //
+    // The fragment runs to the FIRST newline in the window. A window that opens
+    // on that newline holds nothing of the record before it but its end, and its
+    // first line is a whole record. That record used to be dropped as the
+    // fragment; when it was the only one in the window (a record a byte under
+    // WINDOW_MAX_BYTES, right above `until`), the page came back empty at
+    // windowStart = `until`, and every Retry asked the same thing again.
+    const nl = buf.indexOf(0x0a);
+    if (nl === 0) {
+      windowStart = start + lines[0][0];
+    } else {
+      windowStart = nl === -1 ? start + consumed : start + nl + 1;
+      lines = lines.slice(1);
+    }
+  }
+
+  // ⚠ A RECORD NO WINDOW CAN HOLD, RIGHT ABOVE `until`. A record longer than
+  // WINDOW_MAX_BYTES leaves the history page that ends below it nothing but its
+  // own fragment: no record, and windowStart back at `until`, so the reader's next
+  // page asked the very same thing, forever. The forward direction skips such a
+  // record (forwardCapped above); paging up steps over it too. The page starts
+  // where the record starts and ends at `until`, and holds one line at its place
+  // saying a record was too large to show; the next page goes on above it. One
+  // record per page, so a page never reads more than one window and one record's
+  // bytes. The tail and the window-size probes are left as they were.
+  if (pagingUp && truncated && !lines.length && windowStart === end && end - start >= WINDOW_MAX_BYTES) {
+    const nl = lastNewlineBefore(path, start);
+    if (nl !== null && nl + 1 < start) return tooLargePage(nl + 1, end);
   }
 
   const out = {
@@ -1956,12 +1984,46 @@ function nextNewlineAfter(path, from) {
   } finally { fs.closeSync(fd); }
 }
 
+/**
+ * The position of the last newline before `pos`, read backwards in 1 MiB chunks;
+ * -1 when there is none; null when the file reads short (it changed under the read).
+ */
+function lastNewlineBefore(path, pos) {
+  const chunk = Buffer.alloc(1024 * 1024);
+  const fd = fs.openSync(path, 'r');
+  try {
+    for (let hi = pos; hi > 0;) {
+      const lo = Math.max(0, hi - chunk.length);
+      const n = fs.readSync(fd, chunk, 0, hi - lo, lo);
+      if (n !== hi - lo) return null;
+      const i = chunk.subarray(0, n).lastIndexOf(0x0a);
+      if (i !== -1) return lo + i;
+      hi = lo;
+    }
+    return -1;
+  } finally { fs.closeSync(fd); }
+}
+
 function emptyResult(offset, truncated) {
   return {
     events: [], deliveredQueued: [], nextOffset: offset, windowStart: offset, truncated,
     title: null, customTitle: null, customTitles: [], permissionMode: null, model: null, gitBranch: null, cwd: null,
     effort: null, fast: null, lastActivityTs: null,
   };
+}
+
+/**
+ * The history page that steps over ONE record longer than the whole read window,
+ * the record [at, end): it starts where the record starts and ends at `until`, and
+ * says in one system line, which every client draws as a note, that the record was
+ * too large to show.
+ */
+function tooLargePage(at, end) {
+  const out = emptyResult(at, at > 0);
+  out.nextOffset = end;
+  const mb = Math.round((end - at) / (1024 * 1024));
+  out.events = [{ seq: 1, kind: 'system', ts: null, sidechain: false, text: `One record was too large to show (${mb} MB)` }];
+  return out;
 }
 
 
