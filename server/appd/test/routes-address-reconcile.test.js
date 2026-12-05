@@ -42,6 +42,10 @@ const submitted = (name) => readOr(path.join(tmp, `${name}.submitted`));
 const shellRan = (name) => readOr(path.join(tmp, `${name}.submitted.shell`));
 const renamesOf = (name, to) => submitted(name).split('\n').filter((l) => l.trim() === `/rename ${to}`).length;
 const journal = () => readOr(logFile).split('\n').filter((l) => /dropped|rename:|typing:/.test(l)).slice(-40).join('\n');
+/** The daemon's word that the box holds its queued `/rename` back (the event, not a sleep). */
+const boxHolds = (name) => readOr(logFile).includes(`typing: ${name}: holding`);
+/** The daemon's word that it let its queued `/rename <to>` go untyped. */
+const notTyped = (to) => readOr(logFile).includes(`rename: ${to}: the queued /rename ${to} is not typed`);
 
 async function api(pathname, init = {}) {
   const res = await fetch(BASE + pathname, {
@@ -234,6 +238,49 @@ test('a name the person typed by hand wins: no /rename after Claude Code shows i
   const later = await watchRenames(a, b, 8_000);
   assert.equal(later.length, 0, `fought the person's own /rename:\n${journal()}`);
   assert.ok(!(registry()[b] && registry()[b].address), `the wanted address was kept: ${JSON.stringify(registry()[b])}`);
+  fs.rmSync(path.join(claudeDir, 'sessions', `${rowPid}.json`), { force: true });
+});
+
+test('a /rename still queued when the person names the session by hand is never typed after their name is on record', async () => {
+  // The person's own `/rename` sits in the box, so the daemon's queued one waits
+  // behind it (it goes only into an empty box). They press Enter: Claude Code
+  // shows their name first, and only then is the box empty.
+  const { name: a, sid } = await readySession('t6a', { typed: '/rename what the person typed' });
+  const rowPid = process.pid;
+  nativeRow(rowPid, sid, a);
+  const b = `${PFX}-t6b`;
+  const r = await rename(a, b);
+  assert.equal(r.body && r.body.addressQueued, true, JSON.stringify(r.body));
+  assert.ok(await until(() => boxHolds(b), 10_000), `the box never held the queued /rename:\n${journal()}`);
+  assert.equal(renamesOf(a, b), 0, `typed over the person's box:\n${journal()}`);
+  nativeRow(rowPid, sid, 'what the person typed');
+  tmux(['send-keys', '-t', `=${b}:`, 'Enter']);
+  assert.ok(await until(() => submitted(a).includes('/rename what the person typed'), 8_000), `the person's /rename never went in:\n${journal()}`);
+  // The daemon's answer: its own /rename is let go (and it says so), or typed.
+  await until(() => renamesOf(a, b) > 0 || notTyped(b), 15_000);
+  assert.equal(renamesOf(a, b), 0, `typed /rename ${b} after the person's own name was on record:\n${journal()}`);
+  assert.ok(notTyped(b), `never said what became of its queued /rename:\n${journal()}`);
+  assert.ok(await until(() => !(registry()[b] && registry()[b].address), 10_000), `the wanted address was kept: ${JSON.stringify(registry()[b])}`);
+  const later = await watchRenames(a, b, 2 * RETRY_MS + 1000);
+  assert.equal(later.length, 0, `fought the person's own /rename:\n${journal()}`);
+  fs.rmSync(path.join(claudeDir, 'sessions', `${rowPid}.json`), { force: true });
+});
+
+test('a /rename still queued when Claude Code already has that name is not typed', async () => {
+  // As in the first test: a /rename taken late, while a re-send waits in the queue.
+  const { name: a, sid } = await readySession('t7a', { typed: 'half a thought' });
+  const rowPid = process.pid;
+  nativeRow(rowPid, sid, a);
+  const b = `${PFX}-t7b`;
+  const r = await rename(a, b);
+  assert.equal(r.body && r.body.addressQueued, true, JSON.stringify(r.body));
+  assert.ok(await until(() => boxHolds(b), 10_000), `the box never held the queued /rename:\n${journal()}`);
+  nativeRow(rowPid, sid, b);
+  tmux(['send-keys', '-t', `=${b}:`, 'C-u']);
+  await until(() => renamesOf(a, b) > 0 || notTyped(b), 15_000);
+  assert.equal(renamesOf(a, b), 0, `typed /rename ${b} into a Claude Code already called that:\n${journal()}`);
+  assert.ok(notTyped(b), `never said what became of its queued /rename:\n${journal()}`);
+  assert.ok(await until(() => !(registry()[b] && registry()[b].address), 10_000), `the wanted address was kept: ${JSON.stringify(registry()[b])}`);
   fs.rmSync(path.join(claudeDir, 'sessions', `${rowPid}.json`), { force: true });
 });
 

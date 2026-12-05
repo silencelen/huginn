@@ -1142,10 +1142,14 @@ async function queueAddressRename(name, { record = true } = {}) {
   // behind a long turn, refused in shell mode, or with the daemon's restart.
   // The address reconcile (reconcileAddresses) sends it again until Claude
   // Code's live name is this one. Only the latest wanted name is kept.
+  let from = null;
   if (record) {
     const st = readSessionState(name);
-    const row = sessionNames.liveRowFor(readNativeRegistry(), st && st.sessionId);
-    registryAddress(name, { want: send.text.slice('/rename '.length), from: row && row.name ? row.name : null, at: Date.now(), triedAt: 0 });
+    // A FRESH read (E19): the memo can be two seconds older than a row, and a
+    // `from` missed here makes the person's earlier name look newly typed.
+    const row = sessionNames.liveRowFor(readNativeRegistry(Date.now(), { force: true }), st && st.sessionId);
+    from = row && row.name ? row.name : null;
+    registryAddress(name, { want: send.text.slice('/rename '.length), from, at: Date.now(), triedAt: 0 });
   }
   // Version not known yet: recorded, and the reconcile sends it once it is.
   if (!nameSupported()) return false;
@@ -1167,7 +1171,10 @@ async function queueAddressRename(name, { record = true } = {}) {
   registryOwnName(name, want);
   const s = loadRegistry();
   if (s[name] && s[name].address) registryAddress(name, { ...s[name].address, triedAt: Date.now() });
-  enqueueSend(name, send.text, send.opts).catch(() => { });
+  // The name it is renamed FROM, as the address rule reads it (the record's), so
+  // the pump can ask the rule again just before typing (queuedRenameOvertaken).
+  const renameFrom = (s[name] && s[name].address && s[name].address.from) || from;
+  enqueueSend(name, send.text, { ...send.opts, renameFrom }).catch(() => { });
   log(`rename: ${name}: ${send.text} queued, so Claude Code's own name follows`);
   return true;
 }
@@ -1225,6 +1232,42 @@ async function reconcileAddresses(liveNames) {
     log(`rename: ${name}: Claude Code is still "${row.name}"; sending /rename ${a.want} again`);
     await queueAddressRename(name, { record: false });
   }
+}
+
+/**
+ * A queued `/rename`, asked again the moment before it is typed (pumpQueue).
+ *
+ * ⚠ THE DAEMON TYPED OVER A NAME IT HAD JUST SAID STANDS (E19). The reconcile
+ * decides on a native-registry read up to two seconds old, and the queue then
+ * holds the send for as long as it must: behind the last delivery's record,
+ * behind a turn, behind the box, where the person's OWN `/rename` may be the
+ * very text holding it. A name typed by hand that reached Claude Code in that
+ * wait was logged as standing and then overwritten by the queued one. So the
+ * same rule (sessionNames.addressStep) is applied once more, to a FRESH read:
+ * Claude Code already called what it would be renamed to, or named by hand
+ * since this was queued, and it is not typed. Yielding needs to know the
+ * daemon's own names: the name it was renamed from (`renameFrom`) or a registry
+ * entry, whose own names hold its launches'; with neither, only "already called
+ * that" holds. Null types it; anything else is the drop reason, said in the journal.
+ */
+function queuedRenameOvertaken(name, entry, st) {
+  const want = String(entry.text || '').slice('/rename '.length);
+  const reg = loadRegistry()[name] || null;
+  const row = sessionNames.liveRowFor(readNativeRegistry(Date.now(), { force: true }),
+    (st && st.sessionId) || (reg && reg.claudeSessionId));
+  if (!row) return null;
+  const step = sessionNames.addressStep({
+    want, from: entry.renameFrom, own: reg && reg.claudeNames, live: row.name, liveSource: row.nameSource, retryMs: 0,
+  });
+  if (step === 'done') {
+    log(`rename: ${name}: the queued /rename ${want} is not typed: Claude Code is already called that`);
+    return 'named';
+  }
+  if (step === 'yielded' && (entry.renameFrom || reg)) {
+    log(`rename: ${name}: the queued /rename ${want} is not typed: Claude Code was named "${row.name}" by hand; that name stands`);
+    return 'yielded';
+  }
+  return null;
 }
 
 /**
@@ -5504,6 +5547,18 @@ async function pumpQueue(name) {
       const heldBefore = q.blockedBy;
       const gate = await checkGates(name);
       if (q.entries[0] !== entry) continue;   // taken out while the gate was read (above)
+      // A queued `/rename` that Claude Code's live name has overtaken (a name
+      // typed by hand, or the one it would give) is let go, never typed. Asked
+      // on every pass; no await between here and the paste below.
+      if (entry.kind === 'rename') {
+        const overtaken = queuedRenameOvertaken(name, entry, gate.sessionState);
+        if (overtaken) {
+          q.entries.shift();
+          draftHeld.delete(name);
+          entry.settle({ delivered: false, dropped: overtaken });
+          continue;
+        }
+      }
       const now = Date.now();
       const reason = typing.dropReason(entry, {
         humanSpoke: entry.automated ? humanSpokeSince(entry, name) : false,
@@ -5928,6 +5983,9 @@ function enqueueSend(name, text, opts = {}) {
     midTurn: opts.midTurn === true,
     // A local command (`/rename`): never dropped because the person spoke (typing.dropReason).
     localCommand: opts.localCommand === true,
+    // A queued `/rename`'s name it renames FROM (queueAddressRename): what
+    // queuedRenameOvertaken needs to tell a name typed by hand since.
+    renameFrom: typeof opts.renameFrom === 'string' && opts.renameFrom ? opts.renameFrom : null,
     // A ceiling of this entry's own on the wait for a turn boundary, in ms
     // (typing.dropReason); the lane's ten minutes without one. The restart
     // sweep's job carries a minute.
