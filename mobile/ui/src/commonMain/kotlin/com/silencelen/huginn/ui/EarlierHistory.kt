@@ -222,11 +222,17 @@ private const val REVEAL_STEPS: Int = 4
 private fun LazyListLayoutInfo.seen(): List<EarlierRows.Seen> =
     visibleItemsInfo.mapNotNull { item -> EarlierRows.seqOfKey(item.key)?.let { EarlierRows.Seen(it, item.offset) } }
 
-/** The slim line over the top of the list while a page is on its way. Never a row: see [EarlierHistory]. */
+/**
+ * The slim line while a page is on its way. Never a row: see [EarlierHistory].
+ *
+ * Over the top of the list by default (the phone). The desktop draws it at the
+ * BOTTOM edge of the session's fixed header instead ([alignment] BottomCenter,
+ * over the header's own last pixels), where showing it or not moves nothing (E20).
+ */
 @Composable
-fun BoxScope.EarlierLoadingLine(load: EarlierLoad) {
+fun BoxScope.EarlierLoadingLine(load: EarlierLoad, alignment: Alignment = Alignment.TopCenter) {
     if (load != EarlierLoad.LOADING) return
-    LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(2.dp).testTag(EARLIER_LOADING_TAG))
+    LinearProgressIndicator(Modifier.align(alignment).fillMaxWidth().height(2.dp).testTag(EARLIER_LOADING_TAG))
 }
 
 /**

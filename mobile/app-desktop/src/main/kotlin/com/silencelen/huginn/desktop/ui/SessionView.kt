@@ -159,6 +159,7 @@ import com.silencelen.huginn.ui.EdgeFadeRow
 import com.silencelen.huginn.ui.LocalTranscriptMetrics
 import com.silencelen.huginn.ui.FollowNewest
 import com.silencelen.huginn.ui.ConversationRuler
+import com.silencelen.huginn.ui.RULER_DESK_WIDTH
 import com.silencelen.huginn.ui.RulerMarks
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
@@ -213,9 +214,19 @@ import androidx.compose.material3.ButtonDefaults
  * therefore costs nothing and, critically, does not churn the tmux size lease.
  */
 @Composable
-fun SessionView(store: AppStore, name: String, onRestart: ((com.silencelen.huginn.data.Session) -> Unit)? = null) {
+fun SessionView(
+    store: AppStore,
+    name: String,
+    onRestart: ((com.silencelen.huginn.data.Session) -> Unit)? = null,
+    /**
+     * Builds this view's controller; null builds the real one over [store]'s client.
+     * A test's seam: a controller over a mock daemon opens the session through its
+     * real phases (SessionOpenShiftTest).
+     */
+    newController: (() -> SessionController)? = null,
+) {
     val controller = remember(name) {
-        SessionController(
+        newController?.invoke() ?: SessionController(
             store.client, name, store.presence, store.paneLease, store.metaSaver, store.scope,
             questionDraftBook = store.questionDrafts,
             // This session's row says whether its Claude is up, which is what
@@ -431,6 +442,23 @@ fun SessionView(store: AppStore, name: String, onRestart: ((com.silencelen.hugin
         // hook behind it, `fallback: "screen"`).
         val cardQuestion = PromptGate.cardQuestion(screen?.questions.orEmpty())
         val hasQuestion = PromptGate.hasQuestion(prompt, ask, planPending, screen?.questions.orEmpty())
+        // ⚠ THE HISTORY LOADING LINE LIVES IN THE HEADER (E20, 2026-12-04):
+        // "we should have the loading bar live inside the top predefined header, so
+        // whether its there or not it doesnt effect the chat." It is drawn over the
+        // header's own bottom edge (the tabs' last pixel and the hairline under
+        // them), so the header is the same height with it or without it; over the
+        // list it covered the rows the reader had just opened onto. The Conversation
+        // face's load only: the stream on screen, the session's or a picked agent's.
+        val shownStream by controller.selectedStream.collectAsState()
+        val mainHistoryLoad by controller.historyLoad.collectAsState()
+        val agentHistoryLoad by controller.agentHistoryLoad.collectAsState()
+        val historyLoad = when {
+            tab != SessionTab.CONVERSATION -> EarlierLoad.IDLE
+            shownStream != null -> agentHistoryLoad
+            else -> mainHistoryLoad
+        }
+        Box(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth()) {
         TabStrip(
             tab,
             { controller.openTab(it) },
@@ -460,6 +488,9 @@ fun SessionView(store: AppStore, name: String, onRestart: ((com.silencelen.hugin
             }
         }
         HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
+        }
+        EarlierLoadingLine(historyLoad, Alignment.BottomCenter)
+        }
 
         // Weight on a plain Box, never on the scrolling container itself: handing
         // it straight to a SelectionContainer let the scroll area take the whole
@@ -1084,6 +1115,30 @@ private fun ConversationTab(
         )
     }
 
+    // ⚠ LAID OVER THE CONVERSATION, NEVER ABOVE IT (E20). The strip comes with the
+    // agents list, which is asked for only once the history has answered
+    // (SessionHistoryFirstTest): in a row ABOVE the list it arrived under a reader
+    // who was already reading and pushed every row down by its height, the
+    // "layout shifting" of 2.18.1 (SessionOpenShiftTest). Over the list's top edge,
+    // on the view's own ground, it moves nothing; the list keeps [STRIP_ROOM] above
+    // its first row at all times, so at the very top of a conversation the strip
+    // never covers a row. The refresh banner goes over the list the same way: it
+    // comes and goes with a failure.
+    @Composable
+    fun BoxScope.Over(banner: String?) {
+        Column(Modifier.align(Alignment.TopStart).fillMaxWidth()) {
+            Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) { Picker() }
+            if (banner != null) {
+                Muted(
+                    "transcript refresh failing: $banner",
+                    Modifier.fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(horizontal = 16.dp, vertical = 5.dp),
+                )
+            }
+        }
+    }
+
     // Which stream this body is actually showing.
     val onAgent = stream != null
     val current = if (onAgent) agentPage else page
@@ -1093,9 +1148,8 @@ private fun ConversationTab(
     // the fix.
     val note = if (onAgent) streamNote else error
     if (current == null) {
-        Column(Modifier.fillMaxSize()) {
-            Picker()
-            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().testTag(SESSION_CONVERSATION_TAG).padding(24.dp), contentAlignment = Alignment.Center) {
                 when {
                     // A session that has never prompted Claude has no transcript. That
                     // is a fact about the session, not a failure of this client, and
@@ -1108,6 +1162,7 @@ private fun ConversationTab(
                     else -> CircularProgressIndicator(strokeWidth = 2.dp)
                 }
             }
+            Over(null)
         }
         return
     }
@@ -1219,22 +1274,18 @@ private fun ConversationTab(
 
     // A refresh that started failing after a page landed is a banner, not a
     // replacement: the transcript already on screen is still the best thing known.
-    Column(Modifier.fillMaxSize()) {
-        Picker()
-        if (note != null) {
-            Muted(
-                "transcript refresh failing: $note",
-                Modifier.fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .padding(horizontal = 16.dp, vertical = 5.dp),
-            )
-        }
+    // It and the strip are laid over the list ([Over]), not stacked above it.
+    run {
         // The ruler (D3b): a tick per message of the person over the whole
         // conversation, where its scroll bar was; none from an older daemon.
         val rulerIndex = personIndex?.takeIf { RulerMarks.shows(it, onAgent) }
         ConversationEdge(
             listState = listState,
             thumb = thumb,
+            // Its lane is the conversation's from the first frame (E20): the index
+            // lands after the first page, and a lane that opened then narrowed the
+            // list under the reader and moved every centred row across.
+            rulerRoom = !onAgent,
             ruler = rulerIndex?.let { idx ->
                 {
                     ConversationRuler(
@@ -1252,7 +1303,7 @@ private fun ConversationTab(
                     )
                 }
             },
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.fillMaxSize().testTag(SESSION_CONVERSATION_TAG),
         ) {
             // The gap between rows is a density decision the shell owns, not a
             // property of a transcript row — same seam the chat view reads.
@@ -1269,7 +1320,9 @@ private fun ConversationTab(
                     LazyColumn(
                         Modifier.fillMaxSize().padding(horizontal = 16.dp).onScrollInput { scrolls.value++ },
                         state = listState,
-                        contentPadding = PaddingValues(vertical = metrics.rowPadding),
+                        // STRIP_ROOM above the first row whether or not a strip is
+                        // shown: the room never changes, so nothing moves (E20).
+                        contentPadding = PaddingValues(top = metrics.rowPadding + STRIP_ROOM, bottom = metrics.rowPadding),
                         verticalArrangement = Arrangement.spacedBy(metrics.rowSpacing),
                     ) {
                         // The conversation IS the history, and it pages back by
@@ -1299,8 +1352,10 @@ private fun ConversationTab(
                   }
                 }
             }
-            EarlierLoadingLine(earlierLoad)
+            // The EARLIER page's line is in the session's header (E20); the later
+            // page's stays over the bottom of the list, which moves nothing either.
             LaterLoadingLine(later)
+            Over(note)
             JumpMissedLine(if (onAgent) null else historyMissed)
             // Scrolling back to read something older must not look like the app has
             // stopped following: without this the reader cannot tell "nothing new"
@@ -1340,18 +1395,39 @@ internal fun ConversationEdge(
     thumb: MutableInteractionSource,
     ruler: (@Composable () -> Unit)?,
     modifier: Modifier = Modifier,
+    /**
+     * The ruler's lane is kept while there is no ruler yet (E20): the index lands
+     * after the first page, and a lane opened then took its width out of the list
+     * under the reader. The bar sits in the kept lane meanwhile, at the same edge.
+     */
+    rulerRoom: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     Row(modifier) {
         Box(Modifier.weight(1f).fillMaxHeight()) {
             content()
-            if (ruler == null) PaneScrollbar(listState, thumb, Modifier.testTag(CONVERSATION_SCROLLBAR_TAG))
+            if (ruler == null && !rulerRoom) PaneScrollbar(listState, thumb, Modifier.testTag(CONVERSATION_SCROLLBAR_TAG))
         }
-        ruler?.invoke()
+        when {
+            ruler != null -> ruler()
+            rulerRoom -> Box(Modifier.width(RULER_DESK_WIDTH).fillMaxHeight()) {
+                PaneScrollbar(listState, thumb, Modifier.testTag(CONVERSATION_SCROLLBAR_TAG))
+            }
+        }
     }
 }
 
+/**
+ * The room the conversation keeps above its first row for the subsession strip,
+ * which is laid over the list's top edge (E20): one chip row, the strip's whole
+ * height under its one-row rule (E14). Kept whether or not a strip is shown.
+ */
+internal val STRIP_ROOM = 34.dp
+
 internal const val CONVERSATION_SCROLLBAR_TAG = "conversationScrollbar"
+
+/** The session's conversation area: the list, or the spinner before its first page. */
+internal const val SESSION_CONVERSATION_TAG = "sessionConversation"
 
 // -------------------------------------------------------------------- screen
 
