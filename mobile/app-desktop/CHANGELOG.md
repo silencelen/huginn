@@ -8,6 +8,9 @@
   with Main pinned when even that does not fit. Chips say the agent's own short description.
 
 ### Fixed
+- Opening a session no longer shifts the conversation: the history loading bar sits in the session's
+  header, and the subsession strip and the scroll ruler no longer take space from the conversation when
+  they appear.
 - A background agent's permission request with a long command no longer hides its Allow and Deny
   buttons above the composer: the cards scroll to them, and several requests and a question stack
   and scroll together.
