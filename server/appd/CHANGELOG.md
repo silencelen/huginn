@@ -9,7 +9,7 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
-## 3.28.0 — 2026-12-04
+## 3.28.0 — 2026-12-05
 
 ### Added
 - `GET /v1/sessions/<name>/agents` rows carry `description`: the agent's own short description from its

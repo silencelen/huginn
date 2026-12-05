@@ -1,6 +1,6 @@
 # Huginn changelog
 
-## 3.26.0 — 2026-12-04
+## 3.26.0 — 2026-12-05
 
 ### Changed
 - The subsession strip at the top of a session stays one row: every agent's chip while they fit, one
