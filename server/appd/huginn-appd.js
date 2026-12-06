@@ -33,7 +33,9 @@ const {
   parseBackgroundHint, exitDialog,
 } = require('./lib/pane');
 const { parseAskSidecar, fuseAskPrompt, degradedAskCard, parsePlanSidecar } = require('./lib/ask');
-const { readTranscript, liveActivity, unwrapPasted, lastWorkAt, transcriptHead } = require('./lib/transcript');
+const {
+  readTranscript, liveActivity, unwrapPasted, lastWorkAt, lastWorkAtAsync, sentMessageSinceAsync, transcriptHead,
+} = require('./lib/transcript');
 const { personIndex } = require('./lib/personindex');
 const { createTranscriptPool } = require('./lib/transcript-pool');
 const tlsLib = require('./lib/tls');
@@ -13467,9 +13469,11 @@ function setLeadNotices(projectId, list) {
  * minutes to now; one that cannot be looked at says what the watch saw — unless
  * the member is GONE: a quiet, stalled or waiting line about a member the record
  * no longer runs (asked to end, or dropped) is never sent; its `ended` line is
- * the truth. [project] is the record when the caller holds it.
+ * the truth. [project] is the record when the caller holds it. [workAt] (the
+ * report tick's, stalledWorkAt) looks a member's last work up, read off the
+ * loop; without it the re-check reads the transcript here (a route's call).
  */
-function liveNotices(projectId, reg, nowMs = Date.now(), project = null) {
+function liveNotices(projectId, reg, nowMs = Date.now(), project = null, workAt = null) {
   const list = leadNotices.get(projectId) || [];
   if (!list.length) return [];
   let running = null;   // names the record runs, read once and only when a line asks
@@ -13488,7 +13492,7 @@ function liveNotices(projectId, reg, nowMs = Date.now(), project = null) {
       if (!st) return null;
       if (n.kind === 'stalled') {
         if (st.state !== 'running') return false;
-        const at = st.transcript ? lastWorkAt(st.transcript) : null;
+        const at = st.transcript ? (workAt ? workAt(st.transcript) : lastWorkAt(st.transcript)) : null;
         return at === null ? null : at * 1000 <= n.sinceAt;
       }
       if (st.state !== 'attention') return false;
@@ -13656,7 +13660,7 @@ async function handleReportRequest(req, reg) {
  * queue's entry. A settle after the project was deleted writes nothing (no
  * store is remade).
  */
-function deliverDigests(nowMs = Date.now()) {
+function deliverDigests(nowMs = Date.now(), workAt = null) {
   let reg = null;
   for (const project of listProjects()) {
     if ((project.status !== 'active' && project.status !== 'paused') || !project.lead) continue;
@@ -13675,7 +13679,7 @@ function deliverDigests(nowMs = Date.now()) {
     // may come back after the member it speaks of, when nothing can tell. That
     // includes `unsure`: true only while reports of the digest it speaks of are
     // still unread (reportsLib.unsureHolds) — a pull may have read them since.
-    const notices = liveNotices(project.id, reg, nowMs, project)
+    const notices = liveNotices(project.id, reg, nowMs, project, workAt)
       .filter((n) => n.kind !== 'unsure' || blind || reportsLib.unsureHolds(n, list));
     if (notices.length !== waiting.length) setLeadNotices(project.id, notices);
     if (sessreg.isLost(reg[project.lead.name])) continue;
@@ -13788,33 +13792,69 @@ async function reportTick() {
         try { await handleReportRequest(req, reg); } catch (e) { log(`reports: ${req.session}: ${e.message}`); }
       }
     }
-    deliverDigests();
+    // Re-checking a waiting `stalled` line reads its member's transcript: off
+    // the loop, here, and the digest pass only looks the answers up.
+    const workAt = await stalledWorkAt();
+    deliverDigests(Date.now(), workAt);
   } finally { reportTickBusy = false; }
 }
 
-/** Whether a member's transcript gained a SendMessage call after byte `offset`. */
-function sentMessageSince(file, offset) {
-  if (!file || !Number.isFinite(offset)) return false;
-  try {
-    const size = fs.statSync(file).size;
-    if (size <= offset) return false;
-    const len = Math.min(size - offset, 8 * 1024 * 1024);
-    const fd = fs.openSync(file, 'r');
-    try {
-      const buf = Buffer.alloc(len);
-      fs.readSync(fd, buf, 0, len, size - len);
-      return buf.toString('utf8').includes('"name":"SendMessage"');
-    } finally { fs.closeSync(fd); }
-  } catch { return false; }
+/**
+ * The last work of each member a waiting `stalled` line is about, read off the
+ * loop (lastWorkAtAsync), as a lookup by transcript for liveNotices. A
+ * transcript not read here (its member's state changed since) answers null,
+ * "cannot be looked at now", which the line already knows how to say.
+ *
+ * ⚠ RE-CHECKED AT THE END (Train F, 2026-12-05). The members are read one after
+ * another (seconds on a slow disk) and the digest goes after the last one: a
+ * member that worked again during a later member's read, or during its own,
+ * would still be told to the lead as stalled. So each transcript is stat'd
+ * BEFORE its read (a stat after the read would not see a write during it), all
+ * are stat'd again together at the end, and those whose size, mtime or inode
+ * moved are read again, together: an answer is as old as one read, not as the
+ * whole pass. Helpers stay inside (the tests lift this function by name).
+ */
+async function stalledWorkAt() {
+  const statOf = (file) => fs.promises.stat(file).catch(() => null);
+  const moved = (a, b) => (!a || !b ? a !== b : a.size !== b.size || a.mtimeMs !== b.mtimeMs || a.ino !== b.ino);
+  const known = new Map();
+  const before = new Map();   // transcript -> its stat taken before its read (null: none)
+  for (const list of [...leadNotices.values()]) {
+    for (const n of list) {
+      if (n.kind !== 'stalled' || !n.name || !Number.isFinite(n.sinceAt)) continue;
+      const st = readSessionState(n.name);
+      if (!st || st.state !== 'running' || !st.transcript || known.has(st.transcript)) continue;
+      before.set(st.transcript, await statOf(st.transcript));
+      known.set(st.transcript, await lastWorkAtAsync(st.transcript));
+    }
+  }
+  const files = [...before.keys()];
+  const after = await Promise.all(files.map(statOf));
+  const again = files.filter((file, i) => moved(before.get(file), after[i]));
+  const fresh = await Promise.all(again.map((file) => lastWorkAtAsync(file)));
+  again.forEach((file, i) => known.set(file, fresh[i]));
+  return (file) => (known.has(file) ? known.get(file) : null);
 }
 
 /**
  * One look of the watch at a running project's members (registry [reg] for
  * the lost marks); notices go to the lead's next digest.
+ *
+ * ⚠ EVERY TRANSCRIPT READ HERE IS OFF THE LOOP (Train F, 2026-12-05): the
+ * stat, the last work (lastWorkAtAsync) and whether a member sent a message
+ * since its run began (sentMessageSinceAsync). They were sync, for every member
+ * of every project on every pass, and a read of a transcript Claude is
+ * appending to can wait in the kernel for the filesystem journal with the
+ * whole daemon behind it. The step (reportsLib.watchStep) is sync and asks
+ * contactSince only about a member gone quiet: it runs once to collect those
+ * questions, they are answered off the loop, and it runs again with the
+ * answers. watchStep copies every row it changes, so the first run changes
+ * nothing.
  */
-function watchProject(project, nowMs, reg) {
+async function watchProject(project, nowMs, reg) {
   if (project.status !== 'active' || !project.lead) return;
-  const members = projectsLib.liveRoster(project).filter((m) => m.name).map((m) => {
+  const members = [];
+  for (const m of projectsLib.liveRoster(project).filter((x) => x.name)) {
     const lost = reportsLib.lostState(reg && reg[m.name]);
     const st = lost ? null : readSessionState(m.name);
     const file = st && st.transcript ? st.transcript : null;
@@ -13824,29 +13864,41 @@ function watchProject(project, nowMs, reg) {
     // rather than read the new file from an offset into the old (watchStep).
     let transcriptId = null;
     if (file) {
-      try { const fst = fs.statSync(file); size = fst.size; transcriptId = `${file}\0${fst.dev}:${fst.ino}`; } catch { size = null; }
+      try { const fst = await fs.promises.stat(file); size = fst.size; transcriptId = `${file}\0${fst.dev}:${fst.ino}`; } catch { size = null; }
     }
-    const at = file ? lastWorkAt(file) : null;
+    const at = file ? await lastWorkAtAsync(file) : null;
     const born = sessionBorn.get(m.name) ?? null;
     const spawned = Number(m.spawnedAt);
     const fromStart = Number.isFinite(spawned) && spawned >= WATCH_STARTED_S && born !== null
       && Math.abs(born - spawned) <= WATCH_SPAWN_SLACK_S;
-    return {
+    members.push({
       key: projectsLib.absenceKey(project.id, m.role), role: m.role, name: m.name, claudeName: m.claudeName,
       state: st ? st.state || null : null, workAt: at === null ? null : at * 1000, transcriptSize: size, transcript: file,
       transcriptId, born, fromStart, startAt: fromStart ? spawned * 1000 : null, lost,
-    };
-  });
+    });
+  }
   const reports = loadReports(project.id);
-  const { rows, notices } = reportsLib.watchStep(projectWatch, members, {
-    now: nowMs, quietMs: WATCH_QUIET_MS, stallMs: WATCH_STALL_MS, waitingMs: WATCH_WAITING_MS,
+  const reported = (m, row) => !reports.unreadable && reports.some((r) => r.role === m.role && r.at >= row.runAt);
+  const step = (contactSince) => reportsLib.watchStep(projectWatch, members, {
+    now: nowMs, quietMs: WATCH_QUIET_MS, stallMs: WATCH_STALL_MS, waitingMs: WATCH_WAITING_MS, contactSince,
+  });
+  const askKey = (m, row) => JSON.stringify([m.transcript, row.runOffset]);
+  const asked = new Map();
+  step((m, row) => {
+    if (reported(m, row)) return true;
+    asked.set(askKey(m, row), [m.transcript, row.runOffset]);
+    return null;
+  });
+  const sent = new Map();
+  for (const [k, [file, offset]] of asked) sent.set(k, await sentMessageSinceAsync(file, offset));
+  const { rows, notices } = step((m, row) => {
     // A store that cannot be read cannot say a member did NOT report: null
     // (not known now), and a later look decides (watchStep) — never a guess.
-    contactSince: (m, row) => {
-      if (!reports.unreadable && reports.some((r) => r.role === m.role && r.at >= row.runAt)) return true;
-      if (sentMessageSince(m.transcript, row.runOffset)) return true;
-      return reports.unreadable ? null : false;
-    },
+    if (reported(m, row)) return true;
+    const k = askKey(m, row);
+    if (!sent.has(k)) return null;   // not asked in the first run: not known now, a later look decides
+    if (sent.get(k)) return true;
+    return reports.unreadable ? null : false;
   });
   const prefix = `${project.id}\t`;
   for (const k of [...projectWatch.keys()]) if (k.startsWith(prefix) && !rows.has(k)) projectWatch.delete(k);
@@ -13939,7 +13991,7 @@ async function reconcileProjectsPass() {
     });
     for (const key of ok.touched) touched.add(key);
     for (const note of ok.notes) log(`project ${project.slug}: ${note}`);
-    try { watchProject(project, nowMs, reg); } catch (e) { log(`project ${project.slug}: watch failed: ${e.message}`); }
+    try { await watchProject(project, nowMs, reg); } catch (e) { log(`project ${project.slug}: watch failed: ${e.message}`); }
     if (!ok.drop.length && !plan.rebind.length && !ok.endProject) continue;
     // Re-read inside updateProject: the probes awaited, and the project may have
     // been changed through a route meanwhile.
@@ -25001,8 +25053,9 @@ resolveBind().then(async (bind) => {
   // manifest the lead wrote while no client was looking — the GETs do it too,
   // but a proposal has to reach the owner's phone whether or not the app is open.
   const firstReconcileMs = Math.min(15_000, RECONCILE_MS);
-  setTimeout(() => { reconcileSessionRegistry().catch(() => { }); }, firstReconcileMs).unref();
-  setTimeout(() => { reconcileProjects().catch((e) => log(`projects: reconcile failed: ${e.message}`)); }, firstReconcileMs).unref();
+  // Marked like the runs that follow: a lag line during the first pass names it.
+  setTimeout(marked('registry reconcile', () => reconcileSessionRegistry().catch(() => { })), firstReconcileMs).unref();
+  setTimeout(marked('projects reconcile', () => reconcileProjects().catch((e) => log(`projects: reconcile failed: ${e.message}`))), firstReconcileMs).unref();
   setInterval(marked('registry reconcile', () => reconcileSessionRegistry().catch(() => { })), RECONCILE_MS).unref();
   setInterval(marked('projects reconcile', () => reconcileProjects().catch((e) => log(`projects: reconcile failed: ${e.message}`))), RECONCILE_MS).unref();
   setInterval(marked('reports', () => reportTick().catch((e) => log(`reports: tick failed: ${e.message}`))), REPORT_TICK_MS).unref();

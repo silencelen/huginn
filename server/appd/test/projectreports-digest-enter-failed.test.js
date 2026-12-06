@@ -32,7 +32,7 @@ const { lift } = require('./lift-appd');
 
 const MIN = 60_000;
 const FNS = ['reportsPath', 'loadReports', 'saveReports', 'addLeadNotices', 'setLeadNotices', 'liveNotices', 'forgetWatch',
-  'deliverDigests', 'watchProject', 'sentMessageSince'];
+  'deliverDigests', 'watchProject'];
 const member = (slug, role) => ({ role, name: `${slug}-${role}`, claudeName: `${slug}/${role}`, sessionId: null, spawnedAt: 1000, endedAt: null });
 const project = (slug, roles) => ({ id: crypto.randomUUID(), name: slug.toUpperCase(), slug, status: 'active', lead: member(slug, 'lead'), members: roles.map((r) => member(slug, r)) });
 const flush = () => new Promise((r) => setImmediate(r));
@@ -49,7 +49,8 @@ function daemon(dir, w) {
     DIGEST_SETTLE_MS: 20_000, NOTICE_GAP_MS: 15 * MIN, WATCH_QUIET_MS: 10 * MIN, WATCH_STALL_MS: 30 * MIN, WATCH_WAITING_MS: 15 * MIN,
     WATCH_STARTED_S: 5000, log: () => { }, listProjects: () => w.projects, loadRegistry: () => w.reg,
     readSessionState: (n) => (w.state[n] ? { state: w.state[n], transcript: null } : null), pendingSendCount: () => 0,
-    sessionBorn: new Map(), lastWorkAt: () => null, sendQueues,
+    sessionBorn: new Map(), lastWorkAt: () => null, lastWorkAtAsync: async () => null, sendQueues,
+    sentMessageSinceAsync: require('../lib/transcript').sentMessageSinceAsync,
     enqueueSend: (name, text, opts) => {
       const s = { name, text, opts, entry: { id: crypto.randomBytes(6).toString('hex'), typedInBox: false } };
       sends.push(s);

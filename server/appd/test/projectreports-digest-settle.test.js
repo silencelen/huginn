@@ -23,7 +23,7 @@ const { lift } = require('./lift-appd');
 
 const MIN = 60_000;
 const FNS = ['reportsPath', 'loadReports', 'saveReports', 'addLeadNotices', 'setLeadNotices', 'liveNotices', 'forgetWatch',
-  'deliverDigests', 'watchProject', 'sentMessageSince'];
+  'deliverDigests', 'watchProject'];
 const member = (slug, role) => ({ role, name: `${slug}-${role}`, claudeName: `${slug}/${role}`, sessionId: null, spawnedAt: 1000, endedAt: null });
 const project = (slug, roles) => ({ id: crypto.randomUUID(), name: slug.toUpperCase(), slug, status: 'active', lead: member(slug, 'lead'), members: roles.map((r) => member(slug, r)) });
 const flush = () => new Promise((r) => setImmediate(r));
@@ -41,7 +41,8 @@ function daemon(dir, w) {
     DIGEST_SETTLE_MS: 20_000, NOTICE_GAP_MS: 15 * MIN, WATCH_QUIET_MS: 10 * MIN, WATCH_STALL_MS: 30 * MIN, WATCH_WAITING_MS: 15 * MIN,
     WATCH_STARTED_S: 5000, log: () => { }, listProjects: () => w.projects, loadRegistry: () => w.reg,
     readSessionState: (n) => (w.state[n] ? { state: w.state[n], transcript: null } : null), pendingSendCount: () => 0,
-    sessionBorn: w.born, lastWorkAt: () => null, sendQueues,
+    sessionBorn: w.born, lastWorkAt: () => null, lastWorkAtAsync: async () => null, sendQueues,
+    sentMessageSinceAsync: require('../lib/transcript').sentMessageSinceAsync,
     enqueueSend: (name, text, opts) => {
       const s = { name, text, opts, entry: { id: crypto.randomBytes(6).toString('hex'), typedInBox: false } };
       sends.push(s);
@@ -174,7 +175,7 @@ test('a digest that settles after its project was deleted remakes no store and n
   } finally { s.done(); }
 });
 
-test('waiting notices survive a daemon restart, and "N min" is counted when the digest goes', () => {
+test('waiting notices survive a daemon restart, and "N min" is counted when the digest goes', async () => {
   const s = scratch('restart');
   try {
     const p = project('one', ['api']);
@@ -182,10 +183,10 @@ test('waiting notices survive a daemon restart, and "N min" is counted when the 
     const a = daemon(s.dir, w);
     const t0 = Date.now() - 60 * MIN;
     const look = (d, t) => d.box.watchProject(p, t, w.reg);
-    look(a, t0);
-    w.state['one-api'] = 'running'; look(a, t0 + MIN);
-    w.state['one-api'] = 'idle'; look(a, t0 + 2 * MIN);
-    look(a, t0 + 13 * MIN);                    // quiet, held for the busy lead
+    await look(a, t0);
+    w.state['one-api'] = 'running'; await look(a, t0 + MIN);
+    w.state['one-api'] = 'idle'; await look(a, t0 + 2 * MIN);
+    await look(a, t0 + 13 * MIN);                    // quiet, held for the busy lead
     a.box.deliverDigests(t0 + 13 * MIN);
     assert.equal(0, a.sends.length);
     // The daemon restarts; the lead goes idle 38 minutes after the member did.
@@ -207,20 +208,20 @@ test('a member lost while a digest is in flight: the watch itself drops its last
     const d = daemon(s.dir, w);
     const t0 = Date.now() - 60 * MIN;
     const look = (t) => d.box.watchProject(p, t, w.reg);
-    look(t0);
+    await look(t0);
     // web files an urgent report: typed at once, and it stays in flight.
     d.box.saveReports(p.id, [reportsLib.newReport(p.members[1], { summary: 'blocked', urgent: true }, t0)]);
     d.box.deliverDigests(t0);
     assert.equal(1, d.sends.length);
-    w.state['one-api'] = 'running'; look(t0 + MIN);
-    w.state['one-api'] = 'idle'; look(t0 + 2 * MIN);
-    look(t0 + 13 * MIN);                       // quiet, queued while the digest is in flight
+    w.state['one-api'] = 'running'; await look(t0 + MIN);
+    w.state['one-api'] = 'idle'; await look(t0 + 2 * MIN);
+    await look(t0 + 13 * MIN);                       // quiet, queued while the digest is in flight
     assert.deepEqual(['api:quiet'], d.box.liveNotices(p.id, w.reg).map((n) => `${n.role}:${n.kind}`));
     // The server takes api (a restore under way) and gives it back; then the digest lands.
     w.reg['one-api'] = { name: 'one-api', lostAt: 77, lostCause: 'oom', restorePending: true };
-    look(t0 + 14 * MIN);
+    await look(t0 + 14 * MIN);
     w.reg['one-api'] = { name: 'one-api' }; w.born.set('one-api', 9000);
-    look(t0 + 20 * MIN);
+    await look(t0 + 20 * MIN);
     await flush();
     d.settle(d.sends[0], { delivered: true, submitted: true });
     w.state['one-lead'] = 'idle';

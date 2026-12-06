@@ -88,14 +88,9 @@ test('the walk\'s own step reads (2 MB at a time) never run on the loop', async 
   assert.equal(slow.big, 0, `${slow.big} step reads of 256 KB+ ran on the loop (of ${slow.calls} sync reads)`);
 });
 
-// TODO (Train F follow-up): buildWire -> lib/agents.js collectAgents still reads
-// each agent's head and tail with fs.readSync (agents.js:117, :323, :593), and
-// finishGraph walks the bytes that landed during the pauses with walkLines. On
-// a slow disk each can hold the loop like the step reads did; this is the test
-// that goes green when they move off the loop too.
-test('attack 3: while the async walk reads a big store on a slow disk, a cheap route answers within 100 ms', {
-  todo: 'collectAgents head/tail reads and finishGraph\'s catch-up walk are still sync',
-}, async () => {
+// Was a todo until Train F P3b moved the rest off the loop too: collectAgents'
+// task head, meta and journal reads, and finishGraph's catch-up walk.
+test('attack 3: while the async walk reads a big store on a slow disk, a cheap route answers within 100 ms', async () => {
   const s = store({ agents: 6, records: 400 });
   sg.resetCache();
   const srv = http.createServer((q, r) => r.end('ok'));

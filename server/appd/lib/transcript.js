@@ -90,6 +90,19 @@ function openWindow(path, st, end) {
 }
 
 /**
+ * A window that already holds the file's bytes [lo, end), read by the caller
+ * OFF THE LOOP (`bytes` is [lo, lo + bytes.length), at least to `end`). Given
+ * to readTranscript as `_win`, a read inside [lo, end) reads nothing more:
+ * windowBytes reads only below `lo`. `st` needs only `size`.
+ */
+function windowOf(path, st, lo, bytes, end) {
+  const cap = bytes.subarray(0, end - lo);
+  const nls = [];
+  for (let i = cap.indexOf(0x0a); i !== -1; i = cap.indexOf(0x0a, i + 1)) nls.push(lo + i);
+  return { path, st, end, lo, cap, capLo: lo, nls, parsed: new Map(), keptBytes: 0 };
+}
+
+/**
  * The non-empty lines of the file's bytes [s, e) — both inside win — as
  * [from, to) offsets from `s`: exactly the pieces `split('\n')` leaves once the
  * empty ones are dropped, the first and the last included whole or not.
@@ -2084,23 +2097,64 @@ const WORK_RECORD_TYPES = new Set(['user', 'assistant', 'system']);
 const TIMESTAMP_KEY = Buffer.from('"timestamp"');
 const lastWorkCache = new Map();
 
+/** One long tool result can be a whole tail on its own, hence the second try. */
+const LAST_WORK_TRIES = [256 * 1024, 4 * 1024 * 1024];
+
 function lastWorkAt(file) {
   let st;
   try { st = fs.statSync(file); } catch { return null; }
-  const hit = lastWorkCache.get(file);
-  if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.at;
+  const hit = lastWorkHit(file, st);
+  if (hit) return hit.at;
   let at = null;
-  // One long tool result can be a whole tail on its own, hence the second try.
-  for (const want of [256 * 1024, 4 * 1024 * 1024]) {
-    at = lastWorkInTail(file, st.size, want);
+  for (const want of LAST_WORK_TRIES) {
+    at = lastWorkInBytes(tailBytesSync(file, st.size, want), st.size);
     if (at !== null || want >= st.size) break;
   }
+  return lastWorkKeep(file, st, at);
+}
+
+/**
+ * lastWorkAt with the stat and the tail read on libuv's pool, never on the loop:
+ * the same cache, the same tries, the same parse over the same bytes.
+ *
+ * ⚠ WHY (Train F, 2026-12-05). The project watch asked this of every member on
+ * every pass, and on this host a read of a transcript Claude is appending to
+ * can wait in the kernel (state D, `__lock_buffer`) for the filesystem journal:
+ * the whole daemon waited with it, for 7-42 s at a time. An unchanged member
+ * costs one async stat. A file that changes during the read is remembered
+ * under the stat taken before it, so the next look reads it again.
+ */
+async function lastWorkAtAsync(file) {
+  let st;
+  try { st = await fs.promises.stat(file); } catch { return null; }
+  const hit = lastWorkHit(file, st);
+  if (hit) return hit.at;
+  let at = null;
+  for (const want of LAST_WORK_TRIES) {
+    at = lastWorkInBytes(await tailBytesAsync(file, st.size, want), st.size);
+    if (at !== null || want >= st.size) break;
+  }
+  // Not kept over a reading another look stored while this one read, of this
+  // version or a later one (the same inode, at least this size, no older):
+  // the next look would find the older one and read the unchanged file again.
+  const cur = lastWorkCache.get(file);
+  if (cur && cur.ino === st.ino && cur.size >= st.size && cur.mtimeMs >= st.mtimeMs) return at;
+  return lastWorkKeep(file, st, at);
+}
+
+function lastWorkHit(file, st) {
+  const hit = lastWorkCache.get(file);
+  return hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs ? hit : null;
+}
+
+function lastWorkKeep(file, st, at) {
   if (lastWorkCache.size > 500) lastWorkCache.clear();
-  lastWorkCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, at });
+  lastWorkCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, at });
   return at;
 }
 
-function lastWorkInTail(file, size, want) {
+/** The last min(size, want) bytes of `file` as of `size`; null when it cannot be read. A short read leaves zeros. */
+function tailBytesSync(file, size, want) {
   const len = Math.min(size, want);
   if (len <= 0) return null;
   const buf = Buffer.alloc(len);
@@ -2109,6 +2163,26 @@ function lastWorkInTail(file, size, want) {
     fd = fs.openSync(file, 'r');
     fs.readSync(fd, buf, 0, len, size - len);
   } catch { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* closed */ } }
+  return buf;
+}
+
+/** tailBytesSync, read on libuv's pool. */
+async function tailBytesAsync(file, size, want) {
+  const len = Math.min(size, want);
+  if (len <= 0) return null;
+  const buf = Buffer.alloc(len);
+  let fh;
+  try {
+    fh = await fs.promises.open(file, 'r');
+    await fh.read(buf, 0, len, size - len);
+  } catch { return null; } finally { if (fh) await fh.close().catch(() => { /* closed */ }); }
+  return buf;
+}
+
+/** The last work record's time in `buf`, the file's last bytes as of `size`. */
+function lastWorkInBytes(buf, size) {
+  if (!buf) return null;
+  const len = buf.length;
   // Line by line from the end, on the raw bytes: only a line that can answer is
   // decoded, and a record that names another type first (the `api-request`
   // records Claude Code now writes between turns, up to MBs each) is passed over
@@ -2132,6 +2206,46 @@ function lastWorkInTail(file, size, want) {
     if (nl === -1) return null;
     b = nl;
   }
+}
+
+/** The most of a member's tail sentMessageSince looks through. */
+const SENT_TAIL_MAX = 8 * 1024 * 1024;
+const SENT_MESSAGE_KEY = '"name":"SendMessage"';
+
+/**
+ * Whether a member's transcript gained a SendMessage call after byte `offset`
+ * (the project watch's "did it make contact"): the last min(new bytes, 8 MB).
+ * Sync, for a caller that must stay sync; the watch uses sentMessageSinceAsync.
+ */
+function sentMessageSince(file, offset) {
+  if (!file || !Number.isFinite(offset)) return false;
+  try {
+    const size = fs.statSync(file).size;
+    if (size <= offset) return false;
+    const len = Math.min(size - offset, SENT_TAIL_MAX);
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, size - len);
+      return buf.toString('utf8').includes(SENT_MESSAGE_KEY);
+    } finally { fs.closeSync(fd); }
+  } catch { return false; }
+}
+
+/** sentMessageSince with the stat and the read on libuv's pool (see lastWorkAtAsync for why). */
+async function sentMessageSinceAsync(file, offset) {
+  if (!file || !Number.isFinite(offset)) return false;
+  try {
+    const size = (await fs.promises.stat(file)).size;
+    if (size <= offset) return false;
+    const len = Math.min(size - offset, SENT_TAIL_MAX);
+    const fh = await fs.promises.open(file, 'r');
+    try {
+      const buf = Buffer.alloc(len);
+      await fh.read(buf, 0, len, size - len);
+      return buf.toString('utf8').includes(SENT_MESSAGE_KEY);
+    } finally { await fh.close().catch(() => { /* closed */ }); }
+  } catch { return false; }
 }
 
 /**
@@ -2159,6 +2273,7 @@ function transcriptHead(file) {
 
 module.exports = { readTranscript, digestToolInput, workflowName, textOf, liveActivity, machineText, describeMachineText, humanRemainder, parseAsk, startsAtBoundary,
   injectedByTool, typedByHuman, notificationEcho, skillNameFromBody,
-  peerBody, peerNote, peerNoteFromQueue, projectRelayNote, unwrapPasted, lastWorkAt, transcriptHead,
+  peerBody, peerNote, peerNoteFromQueue, projectRelayNote, unwrapPasted, lastWorkAt, lastWorkAtAsync,
+  sentMessageSince, sentMessageSinceAsync, transcriptHead, windowOf,
   firstElement, CROSS_TAG, AGENT_TAG, contextBreakdownBody,
 };
