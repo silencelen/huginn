@@ -233,7 +233,14 @@ test('an automated send a moment after another went in alone still waits for tha
   writeState(name, 'idle', transcript);
   const { id, role } = seedProject(name);
   const first = await relay(id, role, 'MARKER-ALONE');
-  assert.equal(first.body.delivered, true, 'an idle session takes the first at once');
+  // "At once" is the pump's answer: not held, nothing left waiting. NOT the
+  // `delivered` flag, which also says the composer emptied within about a second
+  // of the Enter (`submitted`); a loaded box can run the pane's Enter later than
+  // that, and the message is then reported typed-but-unsent though it went in.
+  assert.deepEqual([first.body.queued, first.body.blockedBy, first.body.dropped], [0, null, null],
+    `an idle session takes the first at once: ${JSON.stringify(first.body)}`);
+  await until(() => submitted(name).length === 1 && composerOf(name) === '', 15_000,
+    'the first relay to reach the pane and leave the box');
   const second = await relay(id, role, 'MARKER-AFTER');
   assert.equal(second.body.delivered, false, 'the second must not follow it into its turn');
   assert.equal(second.body.blockedBy, 'turn');
@@ -296,6 +303,10 @@ test('an automated send into a session nobody has typed into lately still goes a
   writeState(name, 'idle', transcript);
   const { id, role } = seedProject(name);
   const r = await relay(id, role, 'MARKER-FRESH');
-  assert.equal(r.body.delivered, true, JSON.stringify(r.body));
+  // The pump's answer (not held, not dropped), not `delivered`: that flag also
+  // needs the box emptied within about a second of the Enter, which a loaded box
+  // can miss for a message that went in.
+  assert.deepEqual([r.body.queued, r.body.blockedBy, r.body.dropped], [0, null, null], JSON.stringify(r.body));
+  await until(() => submitted(name).length === 1, 15_000, 'the relay to reach the pane');
   assert.match(submitted(name)[0], /MARKER-FRESH/);
 });
