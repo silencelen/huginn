@@ -13059,6 +13059,7 @@ async function applyPendingChange(project) {
       const m = (p.members || []).find((x) => x.role === r.role);
       if (m) m.endedAt = now;
     });
+    watchEndedMember(member.name, project.id);
     ended.push(member.claudeName);
   }
 
@@ -14018,15 +14019,87 @@ const projectAbsence = absenceLib.absenceLedger(ABSENT_CONFIRM_MS);
 let projectsReconcileBusy = false;
 async function reconcileProjects() {
   // One pass at a time: the probes can take tmux's whole timeout on a loaded
-  // host, and two passes would each decide the same write.
-  if (projectsReconcileBusy) return;
+  // host, and two passes would each decide the same write. True when this call
+  // ran a pass that had a session list to work from (endedWatchTick counts it).
+  if (projectsReconcileBusy) return false;
   projectsReconcileBusy = true;
-  try { await reconcileProjectsPass(); } finally { projectsReconcileBusy = false; }
+  try { return (await reconcileProjectsPass()) !== false; } finally { projectsReconcileBusy = false; }
+}
+
+/**
+ * ⚠ A MEMBER ASKED TO WRAP UP LEAVES WHEN ITS SESSION DOES (2026-12-05).
+ *
+ * Three members were asked to end five seconds apart; their sessions exited a
+ * minute later, and their rows stayed on the roster, reading "ended", for three
+ * minutes more: the next pass of the reconcile clock, then the whole absence
+ * window. A tap on one of those rows opened a session that was gone. A member
+ * stamped `endedAt` has nothing left to wait for once tmux has no such session,
+ * so its name is watched here — one has-session each, every ENDED_WATCH_MS —
+ * and a pass runs the moment one is gone. In that pass confirmPlan lets an
+ * asked-to-end member skip the window, never the direct probe. A member that
+ * was NOT asked is never watched here: it keeps the whole window, because a
+ * session that vanishes for a moment (a restart, a resume) must not cost it its
+ * place. A name leaves the watch once no live project holds it as an ended
+ * member (dropped, or the project archived or deleted).
+ *
+ * ⚠ A GONE NAME STARTS A PASS WHEN IT TURNS GONE, NOT AT EVERY TICK (2026-12-05).
+ * A member whose session is gone but whose end the pass will not confirm (the
+ * end probe gets no answer, another tmux server answers) is held by every pass,
+ * and the watch saw it gone at every tick: a whole pass over every project every
+ * 2 s for as long as the hold lasted. A name now starts a pass when it turns
+ * gone, then once per RECONCILE_MS while the pass keeps holding it
+ * (endedWatchPassAt, forgotten when its session is seen again). A name whose
+ * registry row is lost (held for a restore after a tmux restart or a reboot) is
+ * not asked: the restore and the clock settle it. Each project is read once a
+ * tick, and at most ENDED_WATCH_MAX names are asked a tick, in turn.
+ */
+const ENDED_WATCH_MS = 2_000;
+const ENDED_WATCH_MAX = 64;
+const endedWatch = new Map();   // tmux name -> project id
+const endedWatchPassAt = new Map();   // tmux name -> when its being gone last started a pass (ms)
+let endedWatchBusy = false;
+function watchEndedMember(name, projectId) {
+  if (typeof name !== 'string' || !name || !projectId) return;
+  endedWatch.set(name, projectId);
+  endedWatchPassAt.delete(name);   // a fresh end starts its own turn
+}
+async function endedWatchTick() {
+  if (!endedWatch.size || endedWatchBusy) return;
+  endedWatchBusy = true;
+  try {
+    const projects = new Map();   // project id -> its record, read once this tick
+    const registry = loadRegistry();
+    const starts = [];
+    let asked = 0;
+    for (const [name, projectId] of [...endedWatch]) {
+      if (!projects.has(projectId)) projects.set(projectId, loadProject(projectId));
+      const p = projects.get(projectId);
+      const held = !!p && p.status !== 'archived' && (p.members || []).some((m) => m && m.name === name && m.endedAt);
+      if (!held) { endedWatch.delete(name); endedWatchPassAt.delete(name); continue; }
+      if (sessreg.isLost(registry[name])) continue;
+      if (asked >= ENDED_WATCH_MAX) break;
+      asked += 1;
+      // false only on tmux's own "no such session"; null (tmux not answering) waits.
+      const there = await sessionExists(name);
+      // Asked: to the back of the line, so the names past the cap go first next tick.
+      if (endedWatch.get(name) === projectId) { endedWatch.delete(name); endedWatch.set(name, projectId); }
+      if (there === true) { endedWatchPassAt.delete(name); continue; }
+      if (there !== false) continue;
+      const last = endedWatchPassAt.get(name);
+      if (last === undefined || Date.now() - last >= RECONCILE_MS) starts.push(name);
+    }
+    // A pass that did not run (another was under way) or had no session list
+    // leaves these names to try again next tick.
+    if (starts.length && await reconcileProjects()) {
+      const at = Date.now();
+      for (const name of starts) endedWatchPassAt.set(name, at);
+    }
+  } finally { endedWatchBusy = false; }
 }
 
 async function reconcileProjectsPass() {
   const live = await listSessions();
-  if (live === null) return;   // listSessions has said why, once
+  if (live === null) return false;   // listSessions has said why, once
   // Every name this listing shows alive forgets its end note (recentEnds): the
   // decision below is made from this listing, not from the registry pass's.
   for (const row of live) recentEnds.forget(row.name);
@@ -14094,7 +14167,12 @@ async function reconcileProjectsPass() {
     }
     if (ok.endProject) for (const key of ok.touched) projectAbsence.forget(key);
     const why = `missing from the session list for at least ${+(ABSENT_CONFIRM_MS / 1000).toFixed(1)} s, and tmux has no such session`;
-    if (ok.drop.length) log(`project ${project.slug}: dropped ${ok.drop.join(', ')} (session gone: ${why})`);
+    // An asked-to-end member skipped the window (confirmPlan), so it is said apart.
+    const asked = new Set((project.members || []).filter((m) => m.endedAt).map((m) => m.role));
+    const endedNow = ok.drop.filter((role) => asked.has(role));
+    const goneNow = ok.drop.filter((role) => !asked.has(role));
+    if (endedNow.length) log(`project ${project.slug}: dropped ${endedNow.join(', ')} (asked to wrap up, and its session is gone: tmux has no such session)`);
+    if (goneNow.length) log(`project ${project.slug}: dropped ${goneNow.join(', ')} (session gone: ${why})`);
     if (archivedHere) log(`project ${project.slug}: archived — the lead session is gone (${why})`);
   }
   // What this pass did not look at has left the store some other way: an
@@ -23585,6 +23663,7 @@ async function handleRequest(req, res) {
             rejudgeWaiting(proj);
           });
           if (!saved) return sendErr(res, 404, 'no such project');
+          watchEndedMember(member.name, projectId);
           if (project.lead) {
             enqueueSend(project.lead.name,
               `[Huginn] The owner asked ${member.claudeName} to wrap up and end; it is leaving the project.`,
@@ -25172,6 +25251,15 @@ resolveBind().then(async (bind) => {
   setTimeout(marked('projects reconcile', () => reconcileProjects().catch((e) => log(`projects: reconcile failed: ${e.message}`))), firstReconcileMs).unref();
   setInterval(marked('registry reconcile', () => reconcileSessionRegistry().catch(() => { })), RECONCILE_MS).unref();
   setInterval(marked('projects reconcile', () => reconcileProjects().catch((e) => log(`projects: reconcile failed: ${e.message}`))), RECONCILE_MS).unref();
+  // Members asked to wrap up before this start are watched too (endedWatchTick).
+  try {
+    for (const row of listProjects()) {
+      if (row.status === 'archived') continue;
+      const p = loadProject(row.id);
+      for (const m of (p && p.members) || []) if (m && m.endedAt) watchEndedMember(m.name, p.id);
+    }
+  } catch (e) { log(`projects: ended-member watch could not read the store: ${e.message}`); }
+  setInterval(marked('ended members', () => endedWatchTick().catch((e) => log(`projects: ended-member watch failed: ${e.message}`))), ENDED_WATCH_MS).unref();
   setInterval(marked('reports', () => reportTick().catch((e) => log(`reports: tick failed: ${e.message}`))), REPORT_TICK_MS).unref();
   // Screen shares: a restart ends every open one ("daemon"), then the spool and the clock.
   try { shareHub.boot(); } catch (e) { log(`shares: could not read the store: ${e.message}`); }

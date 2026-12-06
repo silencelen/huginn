@@ -433,7 +433,8 @@ private fun DashboardMemberRow(
     var open by remember(member.name) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().clickable(onClick = onOpen)
+            // Static for an ended member whose session is gone (ProjectRules.opensSession).
+            Modifier.fillMaxWidth().let { if (ProjectRules.opensSession(member)) it.clickable(onClick = onOpen) else it }
                 .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -636,11 +637,13 @@ fun spendShareWords(share: Double): String {
 
 /** The line under a member's role: what it is doing and when it last did anything. */
 fun memberSubtitle(member: ProjectDashboardMember, nowMs: Long): String {
-    val bits = mutableListOf(ProjectRules.memberWords(member))
+    // An ended row says when it ended, and that is its only time.
+    val endedWords = ProjectRules.endedWords(member, nowMs)
+    val bits = mutableListOf(endedWords ?: ProjectRules.memberWords(member))
     member.pendingSends.takeIf { it > 0 }?.let {
         bits += if (it == 1) "1 send waiting" else "$it sends waiting"
     }
-    agoWords(member.lastActivityTs, nowMs).takeIf { it.isNotBlank() }?.let { bits += it }
+    if (endedWords == null) agoWords(member.lastActivityTs, nowMs).takeIf { it.isNotBlank() }?.let { bits += it }
     return bits.joinToString(" · ")
 }
 

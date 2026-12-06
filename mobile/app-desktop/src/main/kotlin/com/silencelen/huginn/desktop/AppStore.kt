@@ -559,6 +559,14 @@ class AppStore(
      * [com.silencelen.huginn.desktop.ui.common.archiveFor].
      */
     fun noteSessionEnded(name: String, title: String?) {
+        // ⚠ A PROJECT MEMBER'S SESSION CLOSES ONTO ITS PROJECT (2026-12-05). Left
+        // set, the member was mounted again on every return to Projects: a 404,
+        // thrown to Sessions, and again. That was the loop. The dashboard row
+        // says "ended", and when.
+        if (_projectMember.value == name) {
+            _projectMember.value = null
+            if (_view.value == View.PROJECTS) return
+        }
         openSession(null)
         _sessionEnded.value = EndedSession(name, title, System.currentTimeMillis())
     }
@@ -1047,6 +1055,25 @@ class AppStore(
     private val _projectMember = MutableStateFlow<String?>(null)
     val projectMember: StateFlow<String?> = _projectMember.asStateFlow()
 
+    init {
+        // ⚠ AN OPEN MEMBER WHOSE ROW NO LONGER OPENS IS LET GO (2026-12-05). The
+        // members poll can see the open member ended and gone before the view's
+        // own read 404s: the view stops drawing it and nothing calls
+        // noteSessionEnded. Left set, Escape did nothing visible and a later live
+        // session of that name mounted without a click. Every write of the
+        // membership (the poll, a fold, a project leaving) is checked here.
+        scope.launch { _projectMembers.collect { letGoUnopenableMember(it) } }
+    }
+
+    /** Clears the open member when the open project's loaded rows have no openable row of its name. */
+    private fun letGoUnopenableMember(members: Map<String, List<ProjectLive>>) {
+        val name = _projectMember.value ?: return
+        val rows = members[_projectId.value ?: return] ?: return   // not loaded yet: nothing to judge by
+        if (rows.none { it.name == name && com.silencelen.huginn.ui.ProjectRules.opensSession(it) }) {
+            _projectMember.value = null
+        }
+    }
+
     /** The open project's whole record — what the manifest card is drawn from. */
     private val _project = MutableStateFlow<Project?>(null)
     val project: StateFlow<Project?> = _project.asStateFlow()
@@ -1117,6 +1144,20 @@ class AppStore(
 
     /** Show one member's ordinary session detail, without leaving Projects. */
     fun openProjectMember(tmuxName: String?) {
+        // ⚠ NEVER A SESSION THAT IS GONE (2026-12-05). An ended member whose
+        // session has exited has no session view to show: mounting one 404'd and
+        // threw the reader out of Projects. Its row is static; this holds the
+        // same line for every other way in (the menus, the dashboard).
+        // The OPEN project's rows decide (every caller opens the project first): a
+        // folded project's cached "ended and gone" row of the same tmux name must
+        // not refuse a live member here. Its rows not loaded yet, any cached row of
+        // that name that opens is enough; only rows that all read gone refuse.
+        if (tmuxName != null) {
+            val all = _projectMembers.value
+            val own = _projectId.value?.let { all[it] }?.filter { it.name == tmuxName }.orEmpty()
+            val rows = own.ifEmpty { all.values.flatten().filter { it.name == tmuxName } }
+            if (rows.isNotEmpty() && rows.none { com.silencelen.huginn.ui.ProjectRules.opensSession(it) }) return
+        }
         _view.value = View.PROJECTS
         _projectMember.value = tmuxName
     }
