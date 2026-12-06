@@ -2649,8 +2649,12 @@ async function backgroundCount(name, panePid, { lines = null, st = undefined } =
 // window_activity, NOT session_activity: the latter does not move when a pane
 // produces output, so it read ~8 hours stale on sessions that had been busy
 // continuously and the list ordered by it was effectively frozen.
+// The fields after pane_pid are the active pane's own look, for the preview memo's key only
+// (lib/previewmemo): its size, its cursor and whether it is dead. Always appended LAST: other
+// readers of this listing take fields by position.
 const TMUX_LIST_FMT = '#{session_name}\t#{session_created}\t#{session_attached}\t#{window_activity}\t' +
-  '#{session_windows}\t#{window_width}\t#{window_height}\t#{window-size}\t#{session_activity}\t#{pane_pid}';
+  '#{session_windows}\t#{window_width}\t#{window_height}\t#{window-size}\t#{session_activity}\t#{pane_pid}\t' +
+  '#{pane_width}\t#{pane_height}\t#{cursor_x}\t#{cursor_y}\t#{pane_dead}';
 const TMUX_LIST_TTL_MS = 3000;
 let tmuxListHeld = null;     // { gen, at, r }: the last answer
 let tmuxListFlight = null;   // { gen, p }: the call in flight
@@ -2721,6 +2725,8 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
   const transcriptReads = [];
   // Each row's state as this listing read it, for the preview's pieces: one read per row per call.
   const stateOf = new Map();
+  // Each row's active pane as this listing saw it, for the preview memo's key only (never on the wire).
+  const paneLooks = new Map();
   // The headroom settings, once per listing rather than once per row (headroomForSession).
   const headroomSettings = loadHeadroomSettings();
   const seen = new Set();
@@ -2731,7 +2737,9 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
   const membership = projectsLib.membershipIndex(listProjects());
   for (const line of stdout.trim().split('\n')) {
     if (!line) continue;
-    const [name, created, attached, activity, windows, w, h, wsize, sessActivity, panePid] = line.split('\t');
+    const [name, created, attached, activity, windows, w, h, wsize, sessActivity, panePid,
+      paneW, paneH, cursorX, cursorY, paneDead] = line.split('\t');
+    paneLooks.set(name, { width: paneW, height: paneH, cursorX, cursorY, dead: paneDead });
     // Before the state read below, which needs it to tell this session's state
     // from that of a dead session that had the same name — and the pane pid,
     // which a session with no state file is read through (derivedSessionState).
@@ -2935,11 +2943,12 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
     //
     // ⚠ ONLY THE PANES THAT CAN HAVE CHANGED (Train F, F-b). A pane's text is remembered under
     // what moves whenever it can have changed (lib/previewmemo: the pane, its last activity, the
-    // window's size, the state word); every poll used to capture every pane.
+    // window's size, the state word, the pane's own size, cursor and death); every poll used to
+    // capture every pane.
     const panes = new Map();
     const paneKeys = new Map();
     for (const r of rows) {
-      paneKeys.set(r.name, paneKey(r, r.state));
+      paneKeys.set(r.name, paneKey(r, r.state, paneLooks.get(r.name)));
       const kept = previewMemo.lines(r.name, paneKeys.get(r.name));
       if (kept) panes.set(r.name, kept);
     }

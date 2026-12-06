@@ -229,7 +229,7 @@ after(async () => {
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
-test('an unchanged store: the next list calls read no transcript, capture no pane and hold the loop under 20 ms', async (t) => {
+test('an unchanged store: the next list calls read no transcript, capture no pane and hold the loop about as long as the plain list', async (t) => {
   const first = await measured(warm);
   t.diagnostic(`first call: ${fmt(first)}`);
   assert.equal(Object.keys(first.rows).length, N);
@@ -263,7 +263,14 @@ test('an unchanged store: the next list calls read no transcript, capture no pan
     for (let k = 0; k < 5; k++) await api(warm, '/v1/sessions?preview=1');
     for (const line of await ask('stop')) t.diagnostic(`profile (5 unchanged calls): ${line}`);
   }
-  assert.ok(held[1] - ping[1] < 20, `the loop was held ${f(held)} ms (by a ping: ${f(ping)} ms)`);
+  // Relative to the plain list measured in the same run, not an absolute bound: under a loaded host
+  // every hold grows (39-48 ms seen at load 72-84 with 0 captures and 0 opens). The exact checks
+  // are the 0 captures and 0 opens above; this one says an unchanged preview list costs about
+  // what the plain list does. It does a little more on the loop (the memo, the background
+  // counts, the transcripts' stats): 1.2 to 1.5 times the plain list's hold seen, so the margin
+  // scales with it (half of it) plus 10 ms for the noise between two medians of three.
+  assert.ok(held[1] <= plain[1] * 1.5 + 10,
+    `the loop was held ${f(held)} ms (by the plain list: ${f(plain)} ms, by a ping: ${f(ping)} ms)`);
   await assertSameAsCold(first.rows, 'unchanged');
 });
 
@@ -378,6 +385,13 @@ test('the memo is bounded: 1,000 sessions over time leave only the live ones, ne
   }
   assert.notEqual(paneKey(row, 'running'), k);
   assert.notEqual(paneKey(row, null), k);
+  // ... and so does every part of the pane's own look (the listing's strings, as tmux prints them).
+  const pane = { width: '80', height: '24', cursorX: '0', cursorY: '3', dead: '0' };
+  const kp = paneKey(row, 'idle', pane);
+  for (const [f, v] of [['width', '40'], ['height', '12'], ['cursorX', '1'], ['cursorY', '0'], ['dead', '1']]) {
+    assert.notEqual(paneKey(row, 'idle', { ...pane, [f]: v }), kp, f);
+  }
+  assert.equal(paneKey(row, 'idle', { ...pane }), kp, 'the same look, the same key');
 });
 
 test('with sync transcript reads slowed, a cheap route answers within ~100 ms during a list call', async (t) => {

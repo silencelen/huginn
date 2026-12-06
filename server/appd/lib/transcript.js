@@ -121,13 +121,15 @@ function openWindow(path, st, end) {
  * A window that already holds the file's bytes [lo, end), read by the caller
  * OFF THE LOOP (`bytes` is [lo, lo + bytes.length), at least to `end`). Given
  * to readTranscript as `_win`, a read inside [lo, end) reads nothing more:
- * windowBytes reads only below `lo`. `st` needs only `size`.
+ * windowBytes reads only below `lo`, and with `readsBelow: false` not even
+ * that: it throws WindowShort instead (the caller widens its read and asks
+ * again, off the loop). `st` needs only `size`.
  */
-function windowOf(path, st, lo, bytes, end) {
+function windowOf(path, st, lo, bytes, end, { readsBelow = true } = {}) {
   const cap = bytes.subarray(0, end - lo);
   const nls = [];
   for (let i = cap.indexOf(0x0a); i !== -1; i = cap.indexOf(0x0a, i + 1)) nls.push(lo + i);
-  return { path, st, end, lo, cap, capLo: lo, nls, parsed: new Map(), keptBytes: 0 };
+  return { path, st, end, lo, cap, capLo: lo, nls, parsed: new Map(), keptBytes: 0, readsBelow };
 }
 
 /**
@@ -169,9 +171,30 @@ const WINDOW_RESERVE = 16;
  */
 const WINDOW_MAX_BYTES = 64 * 1024 * 1024;
 
+/** What windowBytes throws for a read below a window that may not read (windowOf's `readsBelow: false`). */
+class WindowShort extends Error {
+  constructor(start) {
+    super('transcript window: a read below the bytes read ahead');
+    this.start = start;
+  }
+}
+
+/**
+ * startsAtBoundary(path, start), answered from win's bytes when it holds the byte before `start`
+ * (no open on the loop). A window that may not read (readsBelow: false) throws WindowShort rather
+ * than read that byte from the file.
+ */
+function windowAtBoundary(win, path, start) {
+  if (start <= 0) return true;
+  if (start - 1 >= win.lo && start - 1 < win.end) return win.cap[start - 1 - win.capLo] === 0x0a;
+  if (win.readsBelow === false) throw new WindowShort(start - 1);
+  return startsAtBoundary(path, start);
+}
+
 /** win's bytes [start, end), reading only what it does not hold yet. */
 function windowBytes(win, start, end) {
   if (start < win.lo) {
+    if (win.readsBelow === false) throw new WindowShort(start);
     if (start < win.capLo) {
       // Out of room: a bigger buffer, the bytes held so far copied to its end.
       let want = Math.min(win.end, Math.max(win.end - start, (win.end - win.lo) * WINDOW_RESERVE));
@@ -1196,7 +1219,7 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
   // whole, and dropping it unconditionally lost a real message from the top of
   // the view. Ask the file instead of assuming: the byte before the window is a
   // newline exactly when the window starts at a boundary.
-  if (truncated && lines.length && (offset == null || clamped) && !startsAtBoundary(path, start)) {
+  if (truncated && lines.length && (offset == null || clamped) && !windowAtBoundary(win, path, start)) {
     // Where the fragment ends, in bytes — decoded length lies here for exactly
     // the reason it lies above, and this number is what a reader pages BACKWARDS
     // with, so a wrong one leaves a gap or an overlap between two pages.
@@ -2542,16 +2565,29 @@ const TAIL_READ_AHEAD_BYTES = 4 * TAIL_BYTES;
 /**
  * readTranscript(file, { limit }) of the tail, with its bytes read on libuv's pool first: the last
  * TAIL_READ_AHEAD_BYTES as of `st` (the caller's stat; its size is the end), handed over as the
- * window (windowOf), so the cold open's window probe reads nothing itself. ⚠ The one read that
- * can still happen on the loop: a tail whose last TAIL_READ_AHEAD_BYTES hold too few events (a
- * run of base64 images), where the probe widens below what was read. Throws when the file cannot
- * be read, as readTranscript does.
+ * window (windowOf), so the cold open's window probe reads nothing itself.
+ *
+ * A tail whose last bytes hold too few events (one base64 image line, a run of them) has the
+ * probe widen below what was read. That read was made on the loop; now the window refuses it
+ * (WindowShort) and the tail is read again with the read-ahead at least doubled, off the loop
+ * too, up to the cap the probe itself stops at (WINDOW_MAX_BYTES): a read-ahead of the whole
+ * file or of the cap holds every byte the probe can ask for, and is the last try. One byte more
+ * than `want` is read: the byte before a window of exactly `want`, which says whether its first
+ * line is whole (windowAtBoundary). Throws when the file cannot be read, as readTranscript does.
  */
 async function readTranscriptTailAsync(file, st, { limit }) {
-  const bytes = st.size > 0 ? await tailBytesAsync(file, st.size, TAIL_READ_AHEAD_BYTES) : Buffer.alloc(0);
-  if (!bytes) throw new Error('transcript unreadable');
-  const lo = st.size - bytes.length;
-  return readTranscript(file, { limit, _win: windowOf(file, st, lo, bytes, st.size) });
+  for (let want = TAIL_READ_AHEAD_BYTES; ;) {
+    const bytes = st.size > 0 ? await tailBytesAsync(file, st.size, want + 1) : Buffer.alloc(0);
+    if (!bytes) throw new Error('transcript unreadable');
+    const lo = st.size - bytes.length;
+    const last = lo === 0 || want >= WINDOW_MAX_BYTES;
+    try {
+      return readTranscript(file, { limit, _win: windowOf(file, st, lo, bytes, st.size, { readsBelow: last }) });
+    } catch (e) {
+      if (!(e instanceof WindowShort)) throw e;
+      want = Math.min(WINDOW_MAX_BYTES, Math.max(2 * want, st.size - e.start));
+    }
+  }
 }
 
 module.exports = { readTranscript, digestToolInput, workflowName, textOf, liveActivity, machineText, describeMachineText, humanRemainder, parseAsk, startsAtBoundary,

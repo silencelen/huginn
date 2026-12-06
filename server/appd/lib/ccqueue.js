@@ -332,6 +332,11 @@ function prefetched(real, file, stat, lo, bytes) {
   };
 }
 
+/** Whether tracker entry `e` reads `file` for session `sid` (poll() keeps it rather than starting cold). */
+function sameRun(e, file, sid) {
+  return !!e && e.transcript === file && !(sid && e.sessionId && sid !== e.sessionId);
+}
+
 /** How many departed ids a name remembers (the oldest go first). */
 const DEPARTED_MAX = 200;
 function noteDeparted(map, id, kind) {
@@ -420,16 +425,29 @@ class QueueTracker {
    * F-b: the session list polls every row's queue, and a read of a transcript Claude is appending
    * to can wait in the kernel for the filesystem journal). The bytes poll() is about to read are
    * read first, and poll() then replays over them (prefetched), so the answer is the one it gives
-   * over the file. When another look moved this name past what was read in the meantime, or the
-   * read came up short, it is polled over the file as before.
+   * over the file. When the read came up short, or anything else touched this name while the look
+   * waited, it is polled over the file as before (a fresh stat, on the loop: the rare case).
+   *
+   * ⚠ THE REPLAY RUNS ONLY OVER THE ENTRY AS IT WAS BEFORE THE STAT: the same object at the same
+   * scannedTo. A look that ran while this one waited at its stat or its read (/screen's sync
+   * poll, a second list call) may have read past this stat; a replay over the older, smaller
+   * stat reads that as a file that shrank and RESETS the name: a queued message lost, a proven
+   * queue turned uncertain, and still wrong on the next look. Comparing where the read would
+   * begin was not enough: once the file grew by more than the cold lookback, the reset's own
+   * start passes it. For the same file and session a stat below scannedTo is never replayed
+   * either: a file that really shrank is polled over the file, as poll() alone would.
    */
   async pollAsync(name, st = {}) {
     const fsp = this.fs.promises;
     const file = st && st.transcript ? st.transcript : null;
     if (!file || !fsp) return this.poll(name, st);
     const sid = st.sessionId || null;
+    const before = this.byName.get(name);
+    const at = before ? before.scannedTo : null;
+    const untouched = () => this.byName.get(name) === before && (!before || before.scannedTo === at);
     let stat;
     try { stat = await fsp.stat(file); } catch { return this.poll(name, st); }
+    if (!untouched() || (sameRun(before, file, sid) && before.scannedTo > stat.size)) return this.poll(name, st);
     const from = this.readFrom(name, file, sid, stat.size);
     let bytes = Buffer.alloc(0);
     if (from !== null && from < stat.size) {
@@ -441,14 +459,16 @@ class QueueTracker {
         if (bytesRead !== bytes.length) return this.poll(name, st);
       } catch { return this.poll(name, st); } finally { if (fh) await fh.close().catch(() => { /* closed */ }); }
     }
-    const now = this.readFrom(name, file, sid, stat.size);
-    if (!(now === null || (from !== null && now >= from))) return this.poll(name, st);
+    // Checked again after the read, which waited too; from here to the replay's end nothing awaits.
+    if (!untouched() || this.readFrom(name, file, sid, stat.size) !== from) return this.poll(name, st);
     const held = this.fs;
     this.fs = prefetched(held, file, stat, from === null ? stat.size : from, bytes);
     try {
       return this.poll(name, st);
     } catch {
+      // A replay that failed part-way: the name as it was, then polled over the file.
       this.fs = held;
+      if (before) this.byName.set(name, before); else this.byName.delete(name);
       return this.poll(name, st);
     } finally { this.fs = held; }
   }
@@ -459,7 +479,7 @@ class QueueTracker {
    */
   readFrom(name, file, sid, size) {
     const e = this.byName.get(name);
-    if (!e || e.transcript !== file || (sid && e.sessionId && sid !== e.sessionId) || size < e.scannedTo) {
+    if (!sameRun(e, file, sid) || size < e.scannedTo) {
       const from = coldStart(size, this.coldLookback);
       return from > 0 ? from - 1 : 0;
     }

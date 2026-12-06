@@ -11,7 +11,11 @@
 // THE KEY (paneKey): the session's birth and its pane's pid (a new session, a respawned pane or
 // another window under the same name), tmux's window_activity (moves with every byte the pane
 // prints), the window's size (a resize re-wraps the text without printing anything) and the
-// session's state word (a state change always redraws; belt and braces).
+// session's state word (a state change always redraws; belt and braces). And the captured pane's
+// own look, from the same listing (`pane`), for what changes its text while none of the above
+// moves: its size (a split beside it shrinks it, the window keeps its size), its cursor (a
+// terminal reset, `send-keys -R`, clears the screen and prints nothing) and whether it is dead
+// (remain-on-exit: tmux writes "Pane is dead" into the pane, which is no output of it).
 //
 // ⚠ window_activity COUNTS WHOLE SECONDS. Output later in the same second as a capture leaves it
 // where it was, so a capture that began before its activity's second was over may have missed
@@ -22,9 +26,14 @@
 
 const PANE_MEMO_MAX = 512;
 
-/** What a row's pane text is remembered under. */
-function paneKey(row, stateWord) {
-  return JSON.stringify([row.createdAt, row.panePid, row.paneActivityAt, row.cols, row.rows, stateWord == null ? null : String(stateWord)]);
+/**
+ * What a row's pane text is remembered under. `pane`: the captured pane as the same listing saw
+ * it, { width, height, cursorX, cursorY, dead } (tmux's pane_width, pane_height, cursor_x,
+ * cursor_y and pane_dead).
+ */
+function paneKey(row, stateWord, pane = null) {
+  const look = pane ? [pane.width, pane.height, pane.cursorX, pane.cursorY, pane.dead] : null;
+  return JSON.stringify([row.createdAt, row.panePid, row.paneActivityAt, row.cols, row.rows, stateWord == null ? null : String(stateWord), look]);
 }
 
 class PreviewMemo {
