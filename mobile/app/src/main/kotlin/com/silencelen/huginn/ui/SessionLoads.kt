@@ -158,6 +158,17 @@ internal class SessionLoads(
      */
     private var firstAnswer: CompletableDeferred<Unit> = CompletableDeferred(Unit)
 
+    private val _opens = MutableStateFlow(0L)
+
+    /**
+     * Which open of the history this is, moved by every [startHistory] (after
+     * the page is cleared). The screen keys its "first answer drawn" effect on
+     * it: a first answer EQUAL to the previous open's (a data class, after a
+     * return from the background) changes no other key, so it was never said
+     * drawn and the map waited for [awaitOpened]'s ceiling.
+     */
+    val opens: StateFlow<Long> = _opens.asStateFlow()
+
     /** Tails the session's Claude transcript: the structured conversation view. */
     fun startHistory(name: String) {
         tailJob?.cancel()
@@ -173,6 +184,7 @@ internal class SessionLoads(
         firstAnswer = answered
         drawnGate.complete(Unit)
         drawnGate = CompletableDeferred()
+        _opens.value += 1
         tailJob = scope.launch {
             tailOffset = null
             try {
@@ -275,10 +287,14 @@ internal class SessionLoads(
     suspend fun awaitOpened(name: String) {
         if (openFor != name) return
         val drawnNow = drawnGate
-        firstAnswer.await()
-        drawnNow.await()
-        agentsAnswer.await()
-        indexFeed.awaitIdle()
+        // A ceiling: an open that is never done (a page never drawn, a load the
+        // host never answers) must not keep the map from ever starting.
+        withTimeoutOrNull(OverviewCadence.OPEN_CEILING_MS) {
+            firstAnswer.await()
+            drawnNow.await()
+            agentsAnswer.await()
+            indexFeed.awaitIdle()
+        }
     }
 
     /**

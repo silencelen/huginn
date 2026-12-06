@@ -1852,8 +1852,11 @@ fun HuginnApp(
             // after the conversation's first answer, a page or the sentence in its
             // place, was drawn (SessionLoads.awaitOpened). Said for later pages
             // too, so a reopen whose blank frame was never composed is still
-            // heard; only the first answer of each open counts.
-            LaunchedEffect(name, transcript, transcriptError) {
+            // heard; only the first answer of each open counts. Keyed on the
+            // open too: back from the background, a first answer EQUAL to the one
+            // already shown (a data class) changes no other key.
+            val transcriptOpen by vm.transcriptOpens.collectAsState()
+            LaunchedEffect(name, transcriptOpen, transcript, transcriptError) {
                 if (transcript != null || transcriptError != null) {
                     androidx.compose.runtime.withFrameNanos { }
                     vm.conversationDrawn(name)

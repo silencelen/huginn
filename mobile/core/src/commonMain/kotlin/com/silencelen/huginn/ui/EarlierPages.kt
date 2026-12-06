@@ -479,15 +479,19 @@ class PersonIndexFeed(
     private val _index = MutableStateFlow<PersonIndex?>(null)
     val index: StateFlow<PersonIndex?> = _index.asStateFlow()
 
+    /** The ask in flight, or the last one. Each ask is its own job: see [awaitIdle]. */
     @Volatile private var job: Job? = null
     @Volatile private var again = false
     @Volatile private var generation = 0L
     private var supported = true
 
     /**
-     * Returns once no ask is in flight: at once when none is, else when the one in
-     * flight has answered (a failure and an older daemon's null count) or was let
-     * go. What a session's open waits on before its map (OverviewCadence).
+     * Returns once the ask in flight WHEN CALLED has answered (a failure and an
+     * older daemon's null count) or was let go; at once when none is. An ask
+     * folded in after the call is not waited for: while the person's messages
+     * keep landing, each one folds in a new ask before the last has answered,
+     * and a wait on all of them never ended. What a session's open waits on
+     * before its map (OverviewCadence).
      */
     suspend fun awaitIdle() {
         job?.join()
@@ -499,19 +503,21 @@ class PersonIndexFeed(
             again = true
             return
         }
+        again = false
         val gen = generation
-        job = scope.launch {
-            do {
-                again = false
-                val r = runCatching { fetch() }
-                if (r.isFailure) currentCoroutineContext().ensureActive()
-                if (gen != generation) return@launch
-                r.onSuccess { got ->
-                    if (got == null) supported = false
-                    _index.value = got
-                }
-            } while (again && supported)
+        val ask = scope.launch {
+            val r = runCatching { fetch() }
+            if (r.isFailure) currentCoroutineContext().ensureActive()
+            if (gen != generation) return@launch
+            r.onSuccess { got ->
+                if (got == null) supported = false
+                _index.value = got
+            }
         }
+        job = ask
+        // The asks that arrived meanwhile fold into ONE more, as its own job. Not
+        // after a reset (it cancels this one) or once another refresh has started it.
+        ask.invokeOnCompletion { cause -> if (cause == null && again && job === ask) refresh() }
     }
 
     fun reset() {

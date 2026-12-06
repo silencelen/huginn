@@ -152,10 +152,14 @@ class SessionController(
      * and then [overviewSettleMs].
      */
     private suspend fun awaitOpened() {
-        historyAnswered.first { it }
-        drawn.first { it }
-        agentsAnswered.first { it }
-        indexFeed.awaitIdle()
+        // A ceiling: an open that is never done (a page never drawn, a load the
+        // host never answers) must not keep the map from ever starting.
+        withTimeoutOrNull(OverviewCadence.OPEN_CEILING_MS) {
+            historyAnswered.first { it }
+            drawn.first { it }
+            agentsAnswered.first { it }
+            indexFeed.awaitIdle()
+        }
     }
 
     /**
