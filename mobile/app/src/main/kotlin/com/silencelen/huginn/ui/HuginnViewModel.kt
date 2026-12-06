@@ -322,6 +322,7 @@ internal fun gatedClient(
     ready: StateFlow<Boolean>,
     transport: com.silencelen.huginn.data.DaemonTransport = com.silencelen.huginn.data.huginnTransport(),
     pins: com.silencelen.huginn.data.PinBook = com.silencelen.huginn.data.PinBook.process,
+    workDispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.Default,
 ): HuginnClient = HuginnClient(
     baseUrlProvider = baseUrl,
     tokenProvider = token,
@@ -329,6 +330,7 @@ internal fun gatedClient(
     transport = transport,
     pins = pins,
     settingsLoaded = { if (!ready.value) ready.first { it } },
+    workDispatcher = workDispatcher,
 )
 
 /**

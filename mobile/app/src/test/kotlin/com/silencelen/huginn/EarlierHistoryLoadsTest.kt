@@ -51,7 +51,7 @@ class EarlierHistoryLoadsTest {
 
     private fun TestScope.loads(wire: OrderedTransport) = SessionLoads(
         scope = backgroundScope,
-        client = gatedClient({ BASE }, { TOKEN }, { "" }, MutableStateFlow(true), wire, PinBook()),
+        client = gatedClient({ BASE }, { TOKEN }, { "" }, MutableStateFlow(true), wire, PinBook(), wire.dispatcher),
         errText = ::errorTextFor,
     )
 

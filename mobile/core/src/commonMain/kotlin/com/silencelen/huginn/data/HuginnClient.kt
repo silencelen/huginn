@@ -26,6 +26,9 @@ import io.ktor.http.isSuccess
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
@@ -172,6 +175,12 @@ class HuginnClient(
      * desktop, the phone's receivers and workers) has nothing to wait for.
      */
     private val settingsLoaded: suspend () -> Unit = {},
+    /**
+     * Where a body is read and decoded. [Dispatchers.Default] everywhere real; a
+     * test that runs on virtual time passes its own dispatcher so the work is
+     * part of the time it advances.
+     */
+    private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ShareCalls {
     class HuginnException(val code: Int, override val message: String) : Exception(message)
 
@@ -665,12 +674,19 @@ class HuginnClient(
     /**
      * A 2xx body into a model — or [NotHuginnException] if it is not one. The
      * raw text is never carried into the message; see that type for why.
+     *
+     * Decoded on [workDispatcher], not on the caller's thread: a call made
+     * from a view model runs on the UI thread, and a session list or a graph is
+     * megabytes of JSON. The result comes back on the caller's context, so the
+     * caller still writes its own state from where it was.
      */
-    private inline fun <reified T> decode(body: String): T =
-        try {
-            json.decodeFromString(body)
-        } catch (e: SerializationException) {
-            throw NotHuginnException()
+    private suspend inline fun <reified T> decode(body: String): T =
+        withContext(workDispatcher) {
+            try {
+                json.decodeFromString<T>(body)
+            } catch (e: SerializationException) {
+                throw NotHuginnException()
+            }
         }
 
     private fun errorFrom(code: Int, body: String): HuginnException {
@@ -685,9 +701,11 @@ class HuginnClient(
         body: Any? = null,
     ): String {
         val resp = http().request { build(path, method, tier, body) }
-        val text = resp.bodyAsText()
-        if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, text)
-        return text
+        return withContext(workDispatcher) {
+            val text = resp.bodyAsText()
+            if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, text)
+            text
+        }
     }
 
     private suspend fun post(path: String, tier: Tier = Tier.NORMAL, body: Any? = null) =
@@ -1479,7 +1497,7 @@ class HuginnClient(
      * has not scanned yet — an empty state with a Scan button. Any other 404 is
      * a daemon without the route, whose page says which version it needs.
      */
-    private fun cleanupLoad(code: Int, text: String): CleanupLoad {
+    private suspend fun cleanupLoad(code: Int, text: String): CleanupLoad {
         if (code == 404) {
             val body = runCatching { json.decodeFromString<CleanupNoReportBody>(text) }.getOrNull()
             return if (body?.error == "no_report") {
@@ -2725,7 +2743,7 @@ class HuginnClient(
         if (resp.status.value == 409) {
             val current = runCatching { decode<Project>(text) }.getOrNull()?.takeIf { it.id.isNotBlank() }
             if (current != null) return ProjectSave(current, conflict = true)
-            val why = runCatching { decode<ApiError>(text).error }.getOrNull()
+            val why = runCatching { json.decodeFromString<ApiError>(text).error }.getOrNull()
             return ProjectSave(null, conflict = false, refusal = why ?: "that change was refused")
         }
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, text)
@@ -2929,7 +2947,7 @@ class HuginnClient(
 
     /** The daemon's own sentence out of an error body, or a plain fallback. */
     private fun refusalOf(text: String, fallback: String = "that change was refused"): String =
-        runCatching { decode<ApiError>(text).error }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallback
+        runCatching { json.decodeFromString<ApiError>(text).error }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallback
 
     /**
      * Type a line into one member, from another.

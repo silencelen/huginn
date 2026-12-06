@@ -37,7 +37,7 @@ class NoTokenWordsTest {
         }
 
     private fun client(token: String, wire: OrderedTransport) =
-        gatedClient({ BASE }, { token }, { "" }, MutableStateFlow(true), wire, PinBook())
+        gatedClient({ BASE }, { token }, { "" }, MutableStateFlow(true), wire, PinBook(), wire.dispatcher)
 
     @Test
     fun `no token set says so, and nothing was sent`() = runTest {
