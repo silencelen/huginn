@@ -121,8 +121,6 @@ function hookedFsp(onRead) {
   return fsp;
 }
 
-/** The rows with `from` spelled `to`, to compare a listing of a copied folder. */
-const renamed = (rows, from, to) => JSON.parse(JSON.stringify(rows).split(from).join(to));
 
 // ------------------------------------------------------------------ attack 2
 
@@ -194,10 +192,12 @@ test('attack 2: a file appended or replaced between the async reader\'s reads an
 
 test('attack 2: a 200-agent async listing whose files are appended mid-listing equals the sync listing of the files as listed', async () => {
   const s = agentStore(200);
-  const copy = path.join(scratch('offloop-chk-copy-'), 'subagents');
-  fs.cpSync(s.dir, copy, { recursive: true, preserveTimestamps: true });
+  // The sync listing of the files as listed, taken before anything is appended.
+  // It was taken from a copy, and a copy is born when it is copied
+  // (preserveTimestamps carries only mtime and atime): its rows' startedAt made
+  // this test red whenever the store and its copy straddled a second.
   agents.resetAgentCaches();
-  const want = renamed(agents.listAgents(copy, NOW, fs, 200, { all: true }), copy, s.dir);
+  const want = agents.listAgents(s.dir, NOW, fs, 200, { all: true });
   const fsp = hookedFsp((n, file) => {
     if (/agent-[^/]+\.jsonl$/.test(file)) fs.appendFileSync(file, say(NOW, 'landed mid-listing'));
   });

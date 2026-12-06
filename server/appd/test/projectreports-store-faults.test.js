@@ -38,7 +38,7 @@ const { lift } = require('./lift-appd');
 
 const MIN = 60_000;
 const FNS = ['reportsPath', 'loadReports', 'saveReports', 'addLeadNotices', 'setLeadNotices', 'liveNotices', 'forgetWatch',
-  'handleReportRequest', 'deliverDigests', 'watchProject', 'sentMessageSince'];
+  'handleReportRequest', 'deliverDigests', 'watchProject'];
 const member = (slug, role) => ({ role, name: `${slug}-${role}`, claudeName: `${slug}/${role}`, sessionId: null, spawnedAt: 1000, endedAt: null });
 const project = (slug) => ({
   id: crypto.randomUUID(), name: slug.toUpperCase(), slug, status: 'active',
@@ -83,7 +83,8 @@ function daemon(dir, p, w = {}) {
     REPORTS_STORE: store, STATE_DIR: path.join(dir, 'state'),
     reportsCache: new Map(), leadNotices: new Map(), lastNoticeDigest: new Map(), digestInFlight: new Map(), projectWatch: new Map(),
     DIGEST_SETTLE_MS: 20_000, NOTICE_GAP_MS: 15 * MIN, WATCH_QUIET_MS: 10 * MIN, WATCH_STALL_MS: 30 * MIN, WATCH_WAITING_MS: 15 * MIN,
-    WATCH_STARTED_S: 5000, sessionBorn: new Map(), lastWorkAt: () => null, sendQueues: new Map(),
+    WATCH_STARTED_S: 5000, sessionBorn: new Map(), lastWorkAt: () => null, lastWorkAtAsync: async () => null, sendQueues: new Map(),
+    sentMessageSinceAsync: require('../lib/transcript').sentMessageSinceAsync,
     log: (l) => logs.push(String(l)), listProjects: () => [p], loadRegistry: () => w.reg,
     readSessionState: (n) => (w.state[n] ? { state: w.state[n], transcript: null } : null), pendingSendCount: () => 0,
     reportRequester: async () => null,
@@ -261,7 +262,7 @@ test('2: while the store cannot be read, the digest neither drops nor says its `
   assert.deepEqual(['first'], (await d.ask('one-lead', 'pull')).reports.map((r) => r.summary), 'and `reports` lists it');
 });
 
-test('2: the watch never tells the lead "has not reported" from a store it could not read', (t) => {
+test('2: the watch never tells the lead "has not reported" from a store it could not read', async (t) => {
   const p = project('one');
   const w = { reg: {}, state: { 'one-api': 'idle', 'one-web': 'idle' } };
   const d = daemon(scratch(t), p, w);
@@ -269,22 +270,22 @@ test('2: the watch never tells the lead "has not reported" from a store it could
   const t0 = Date.now() - 60 * MIN;
   const look = (at) => d.box.watchProject(p, at, w.reg);
   const said = () => d.box.liveNotices(p.id, w.reg).map((n) => `${n.role}:${n.kind}`);
-  look(t0);
+  await look(t0);
   // Both run; api files its report in that run, web does not.
   d.box.saveReports(p.id, [reportsLib.newReport(p.members[0], { summary: 'api: done' }, t0 + 20_000)]);
   w.state['one-api'] = 'running';
   w.state['one-web'] = 'running';
-  look(t0 + MIN);
+  await look(t0 + MIN);
   w.state['one-api'] = 'idle';
   w.state['one-web'] = 'idle';
-  look(t0 + 2 * MIN);
+  await look(t0 + 2 * MIN);
   d.box.reportsCache.delete(p.id);   // a fresh look at the file, as after a write
   const opens = fault.opens;
   fault.open = 'EMFILE';
-  try { look(t0 + 13 * MIN); } finally { fault.open = null; }
+  try { await look(t0 + 13 * MIN); } finally { fault.open = null; }
   assert.ok(fault.opens > opens, 'precondition: the look read the store, and the read failed');
   assert.deepEqual(said(), [], 'from a store that could not be read, the lead is told a member "has not reported"');
-  look(t0 + 14 * MIN);
+  await look(t0 + 14 * MIN);
   assert.deepEqual(said(), ['web:quiet'], 'once it can be read: the member that did not report, and only it');
 });
 

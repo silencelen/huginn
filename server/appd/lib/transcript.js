@@ -2134,6 +2134,11 @@ async function lastWorkAtAsync(file) {
     at = lastWorkInBytes(await tailBytesAsync(file, st.size, want), st.size);
     if (at !== null || want >= st.size) break;
   }
+  // Not kept over a reading another look stored while this one read, of this
+  // version or a later one (the same inode, at least this size, no older):
+  // the next look would find the older one and read the unchanged file again.
+  const cur = lastWorkCache.get(file);
+  if (cur && cur.ino === st.ino && cur.size >= st.size && cur.mtimeMs >= st.mtimeMs) return at;
   return lastWorkKeep(file, st, at);
 }
 
@@ -2144,7 +2149,7 @@ function lastWorkHit(file, st) {
 
 function lastWorkKeep(file, st, at) {
   if (lastWorkCache.size > 500) lastWorkCache.clear();
-  lastWorkCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, at });
+  lastWorkCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, at });
   return at;
 }
 

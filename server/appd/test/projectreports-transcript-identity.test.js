@@ -86,10 +86,10 @@ test('the same file, growing: the watch still counts the run (control)', () => {
 });
 
 const FNS = ['reportsPath', 'loadReports', 'saveReports', 'addLeadNotices', 'setLeadNotices', 'liveNotices', 'forgetWatch',
-  'watchProject', 'sentMessageSince'];
+  'watchProject'];
 const member = (slug, role) => ({ role, name: `${slug}-${role}`, claudeName: `${slug}/${role}`, sessionId: null, spawnedAt: 1000, endedAt: null });
 
-test('through the daemon: /clear between two looks — the SendMessage in the new transcript is not missed', () => {
+test('through the daemon: /clear between two looks — the SendMessage in the new transcript is not missed', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-tid-'));
   try {
     const a = path.join(dir, 'a.jsonl');
@@ -105,13 +105,14 @@ test('through the daemon: /clear between two looks — the SendMessage in the ne
       reportsCache: new Map(), leadNotices, lastNoticeDigest: new Map(), digestInFlight: new Map(), projectWatch: new Map(),
       WATCH_QUIET_MS: 10 * MIN, WATCH_STALL_MS: 30 * MIN, WATCH_WAITING_MS: 15 * MIN, WATCH_STARTED_S: 5000, WATCH_SPAWN_SLACK_S: 300,
       log: () => { }, readSessionState: (n) => (n === 'p-api' ? { state: w.state, transcript: w.transcript } : null),
-      sessionBorn: new Map(), lastWorkAt: () => null,
+      sessionBorn: new Map(), lastWorkAt: () => null, lastWorkAtAsync: async () => null,
+      sentMessageSinceAsync: require('../lib/transcript').sentMessageSinceAsync,
     });
     const t0 = Date.now() - 60 * MIN;
-    box.watchProject(p, t0, {});
-    w.state = 'running'; w.transcript = b; box.watchProject(p, t0 + MIN, {});
-    w.state = 'idle'; box.watchProject(p, t0 + 2 * MIN, {});
-    box.watchProject(p, t0 + 13 * MIN, {});
+    await box.watchProject(p, t0, {});
+    w.state = 'running'; w.transcript = b; await box.watchProject(p, t0 + MIN, {});
+    w.state = 'idle'; await box.watchProject(p, t0 + 2 * MIN, {});
+    await box.watchProject(p, t0 + 13 * MIN, {});
     assert.deepEqual([], (leadNotices.get(p.id) || []).map((n) => n.kind),
       'told the lead it "has not reported or messaged" — measured from an offset into the old transcript');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }

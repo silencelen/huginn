@@ -23,7 +23,7 @@ const { lift } = require('./lift-appd');
 
 const MIN = 60_000;
 const FNS = ['reportsPath', 'loadReports', 'saveReports', 'addLeadNotices', 'setLeadNotices', 'liveNotices', 'forgetWatch',
-  'handleReportRequest', 'deliverDigests', 'watchProject', 'sentMessageSince'];
+  'handleReportRequest', 'deliverDigests', 'watchProject'];
 
 const member = (slug, role, extra = {}) => ({ role, name: `${slug}-${role}`, claudeName: `${slug}/${role}`, sessionId: null, spawnedAt: 1000, endedAt: null, ...extra });
 function project(slug, status, roles, extra = {}) {
@@ -59,7 +59,8 @@ function daemon(dir, w) {
     readSessionState: (name) => (w.state[name] ? { state: w.state[name], transcript: null } : null),
     pendingSendCount: () => 0,
     sessionBorn: w.born || new Map(),
-    lastWorkAt: () => null,
+    lastWorkAt: () => null, lastWorkAtAsync: async () => null,
+    sentMessageSinceAsync: require('../lib/transcript').sentMessageSinceAsync,
     reportRequester: async (req) => (w.forged && w.forged.has(req.id) ? 'the request did not come from inside the session its spool names' : null),
     enqueueSend: (name, text, opts) => { const s = { name, text, opts }; sends.push(s); return new Promise((resolve) => { s.resolve = resolve; }); },
   });
@@ -220,21 +221,21 @@ test('B5/B6: the watch on main\'s lost, restored and reopened members; old items
     const t0 = Date.now();
     const look = (t) => d.box.watchProject(p, t, w.reg);
     w.state['one-api'] = 'idle'; w.state['one-web'] = 'idle'; w.state['one-lead'] = 'running';
-    look(t0);
+    await look(t0);
     w.state['one-api'] = 'running'; w.state['one-web'] = 'running';
-    look(t0 + MIN);
+    await look(t0 + MIN);
     // The server dies: both lost; api's restore is under way, web is kept for the route.
     w.reg['one-api'] = { name: 'one-api', lostAt: 77, lostCause: 'oom', restorePending: true };
     w.reg['one-web'] = { name: 'one-web', lostAt: 77, lostCause: 'normal' };
-    for (let t = 2; t < 90; t += 5) look(t0 + t * MIN);
+    for (let t = 2; t < 90; t += 5) await look(t0 + t * MIN);
     const said = (d.box.liveNotices(p.id, w.reg)).map((x) => `${x.role}:${x.kind}`).sort();
     assert.deepEqual(['api:lost', 'web:kept'], said, 'once each, never quiet, stalled or gone');
     // api comes back (a new incarnation) before the lead hears: its line is no longer true.
     w.reg['one-api'] = { name: 'one-api' };
     w.born.set('one-api', 9000);
     w.state['one-api'] = 'idle';
-    look(t0 + 91 * MIN);
-    look(t0 + 200 * MIN);
+    await look(t0 + 91 * MIN);
+    await look(t0 + 200 * MIN);
     assert.deepEqual(['web:kept'], d.box.liveNotices(p.id, w.reg).map((x) => `${x.role}:${x.kind}`), 'back: first seen again, not news');
     w.state['one-lead'] = 'idle';
     w.reg['one-lead'] = { name: 'one-lead' };
@@ -250,10 +251,10 @@ test('B5/B6: the watch on main\'s lost, restored and reopened members; old items
     w.born.set('one-api', 9500); w.born.set('one-web', 9500);
     w.reg['one-web'] = { name: 'one-web' };
     w.state['one-api'] = 'running'; w.state['one-web'] = 'running';
-    look(t0 + 300 * MIN);
+    await look(t0 + 300 * MIN);
     w.state['one-api'] = 'idle'; w.state['one-web'] = 'idle';
-    look(t0 + 301 * MIN);
-    look(t0 + 400 * MIN);
+    await look(t0 + 301 * MIN);
+    await look(t0 + 400 * MIN);
     d.box.deliverDigests(t0 + 401 * MIN);
     assert.equal(1, d.sends.length, 'nothing re-delivered, and a reopened member first seen running is not news');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }

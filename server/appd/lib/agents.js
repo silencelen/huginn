@@ -613,6 +613,18 @@ function sameVersion(hit, st) {
 }
 
 /**
+ * Whether the remembered [cur] is the version [st] of its file or a later one,
+ * stored by another call while [mine] was read off the loop: the same inode, at
+ * least this size, and no older. What such a read found answers its own call
+ * and is not kept, or the next look would find the older version and read the
+ * unchanged file again. A version from BEFORE the file was rewritten in place
+ * (larger, but older) is not later, and is replaced as before.
+ */
+function newerHeld(cur, mine, st) {
+  return !!cur && cur !== mine && cur.ino === st.ino && cur.size >= st.size && cur.mtimeMs >= st.mtimeMs;
+}
+
+/**
  * The remembered facts for this version of an agent file, filling in what is
  * missing. `st` is the caller's own stat of the file — every caller has one
  * already, for the mtime and the size it reports.
@@ -746,7 +758,10 @@ async function journalIndexForAsync(journalFile, fsp, again = 0) {
   if (again < 2 && (journals.get(journalFile) !== held || e.at !== from)) {
     return journalIndexForAsync(journalFile, fsp, again + 1);
   }
-  applyJournalBytes(journalFile, e, st, buf);
+  // ⚠ On EVERY try (Train F checks, 2026-12-05): the third reads into an entry
+  // of its own without asking again, and stored it over whatever another call
+  // had stored meanwhile, a newer version included.
+  applyJournalBytes(journalFile, e, st, buf, !newerHeld(journals.get(journalFile), e, st));
   return { index: e.view, read: true };
 }
 
@@ -760,7 +775,7 @@ function newJournalEntry(st) {
 }
 
 /** The bytes from `e.at` to the stat's end, applied to entry `e`, which is then remembered. */
-function applyJournalBytes(journalFile, e, st, buf) {
+function applyJournalBytes(journalFile, e, st, buf, keep = true) {
   const lastNl = buf.lastIndexOf(0x0a);
   if (lastNl >= 0) {
     for (const line of buf.toString('utf8', 0, lastNl).split('\n')) applyJournalLine(e.index, line);
@@ -784,7 +799,7 @@ function applyJournalBytes(journalFile, e, st, buf) {
   }
   e.size = st.size;
   e.mtimeMs = st.mtimeMs;
-  remember(journals, journalFile, e, JOURNALS_MAX);
+  if (keep) remember(journals, journalFile, e, JOURNALS_MAX);
 }
 
 /**
@@ -831,7 +846,10 @@ async function agentMetaCachedAsync(file, fsp = fs.promises) {
   const hit = metas.get(metaFile);
   if (sameVersion(hit, st)) { remember(metas, metaFile, hit, FACTS_MAX); return hit.value; }
   const value = await agentMetaAsync(file, fsp);
-  remember(metas, metaFile, { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, value }, FACTS_MAX);
+  // Not kept over a version another call stored while this one read (newerHeld).
+  if (!newerHeld(metas.get(metaFile), null, st)) {
+    remember(metas, metaFile, { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, value }, FACTS_MAX);
+  }
   return value;
 }
 
