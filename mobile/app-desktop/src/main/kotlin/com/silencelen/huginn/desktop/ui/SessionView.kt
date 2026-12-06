@@ -194,6 +194,7 @@ import com.silencelen.huginn.ui.TranscriptGroups
 import com.silencelen.huginn.ui.LocalQueuedMessages
 import com.silencelen.huginn.ui.QueuedEditNotes
 import com.silencelen.huginn.ui.QueuedEdits
+import com.silencelen.huginn.ui.rememberPolledQueue
 import com.silencelen.huginn.ui.rememberQueuedMessages
 import com.silencelen.huginn.ui.TranscriptRowItem
 import com.silencelen.huginn.ui.scrollToNewest
@@ -1172,13 +1173,15 @@ private fun ConversationTab(
     // The session's queued messages laid over the transcript, ONE bubble each
     // (QueuedEdits.withQueued: the transcript already draws a waiting message,
     // the queue lends it its id); never on an agent's stream.
-    val screenNow by controller.screen.collectAsState()
+    // The polled queue is READ from the pane's state, never written in while this
+    // composes (F2: that composed this whole tab twice for every pane frame), and
+    // this tab reads the queue alone, not the pane.
     val queuedMessages = rememberQueuedMessages(
         controller.name, chat = false,
         onDelete = { id -> controller.deleteQueued(id) },
         onEdit = { id, text -> controller.editQueued(id, text) },
+        polled = rememberPolledQueue(controller.screen.collectAsState()),
     )
-    queuedMessages.polled = screenNow?.ccQueue
     val shownQueue = queuedMessages.queue
     val events = remember(current.events, onAgent, shownQueue) {
         if (onAgent) current.events.map { if (it.sidechain) it.copy(sidechain = false) else it }

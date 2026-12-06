@@ -15,6 +15,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.referentialEqualityPolicy
@@ -28,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.CcQueue
 import com.silencelen.huginn.data.QueueEditResult
+import com.silencelen.huginn.data.Screen
 import com.silencelen.huginn.data.TranscriptEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -62,11 +65,20 @@ class QueuedMessageController internal constructor(
         internal set
 
     /**
-     * The session's polled queue, set by the shell on every composition. By
-     * IDENTITY: a new poll is a new instance, and that is what retires the
-     * answer's queue ([QueuedEdits.State.queue]).
+     * The session's polled queue. By IDENTITY: a new poll is a new instance, and
+     * that is what retires the answer's queue ([QueuedEdits.State.queue]).
+     *
+     * ⚠ READ FROM THE SHELL'S OWN STATE ([rememberPolledQueue]), NEVER WRITTEN
+     * HERE WHILE THE SHELL COMPOSES (F2). It was a state the shell set on every
+     * composition, and every pane frame brings a new `ccQueue` from the daemon
+     * (one a second behind a working session), so each frame composed the
+     * conversation twice: once for the frame, then again because composing it
+     * had written this.
      */
-    var polled: CcQueue? by mutableStateOf(null, referentialEqualityPolicy())
+    val polled: CcQueue? get() = polledFrom?.value
+
+    /** Where [polled] is read from: null for a chat, which has no polled queue. */
+    internal var polledFrom: State<CcQueue?>? = null
 
     internal var onDelete: suspend (String) -> QueueEditResult = { QueueEditResult.unsupported() }
     internal var onEdit: suspend (String, String) -> QueueEditResult = { _, _ -> QueueEditResult.unsupported() }
@@ -108,6 +120,9 @@ class QueuedMessageController internal constructor(
  * One controller per [key] (a session name, a chat id). [onAnswered] runs after
  * every answer — a chat reloads its transcript there; a session's fresh queue is
  * already applied through [QueuedMessageController.queue].
+ *
+ * @param polled a session's polled queue, as a state the shell already holds
+ *   ([rememberPolledQueue] over its pane); none for a chat.
  */
 @Composable
 fun rememberQueuedMessages(
@@ -116,6 +131,7 @@ fun rememberQueuedMessages(
     onDelete: suspend (String) -> QueueEditResult,
     onEdit: suspend (String, String) -> QueueEditResult,
     onAnswered: () -> Unit = {},
+    polled: State<CcQueue?>? = null,
 ): QueuedMessageController {
     val scope = rememberCoroutineScope()
     val c = remember(key, chat) { QueuedMessageController(scope, chat) }
@@ -125,8 +141,19 @@ fun rememberQueuedMessages(
     c.onDelete = { id -> del(id) }
     c.onEdit = { id, text -> ed(id, text) }
     c.onAnswered = { after() }
+    // Where to read it, not the value: no snapshot write while composing.
+    c.polledFrom = polled
     return c
 }
+
+/**
+ * A session's polled queue out of its pane's state, for [rememberQueuedMessages]:
+ * by the queue's own IDENTITY, so whatever reads it recomposes for a new queue
+ * and not for every other change to the pane.
+ */
+@Composable
+fun rememberPolledQueue(screen: State<Screen?>): State<CcQueue?> =
+    remember(screen) { derivedStateOf(referentialEqualityPolicy()) { screen.value?.ccQueue } }
 
 /**
  * The quiet line under a queued bubble: `queued`, then Edit and Delete when the

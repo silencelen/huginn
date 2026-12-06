@@ -130,6 +130,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import com.silencelen.huginn.ui.OverviewDensity
 import com.silencelen.huginn.ui.SessionOverviewView
 import com.silencelen.huginn.ui.SessionScreen
+import com.silencelen.huginn.ui.rememberPolledQueue
 import com.silencelen.huginn.ui.SessionSubtitle
 import com.silencelen.huginn.ui.SessionsScreen
 import com.silencelen.huginn.ui.settings.SettingsPhoneScreen
@@ -1049,7 +1050,10 @@ fun HuginnApp(
     val streamingText by vm.streamingText.collectAsState()
     val activeTool by vm.activeTool.collectAsState()
     val sending by vm.sending.collectAsState()
-    val screen by vm.screen.collectAsState()
+    // Kept as a state too: the conversation reads its polled queue from it
+    // (rememberPolledQueue) instead of having it written in while it composes.
+    val screenState = vm.screen.collectAsState()
+    val screen by screenState
     val scrollback by vm.scrollback.collectAsState()
     val loadingScrollback by vm.loadingScrollback.collectAsState()
     val chatModel by vm.chatModel.collectAsState()
@@ -1882,6 +1886,7 @@ fun HuginnApp(
                 onAutoResume = { vm.setSessionAutoResume(name, it) },
                 transcriptError = transcriptError,
                 screen = screen,
+                polledQueue = rememberPolledQueue(screenState),
                 scrollback = scrollback,
                 loadingScrollback = loadingScrollback,
                 onLoadScrollback = { vm.loadScrollback(name) },
