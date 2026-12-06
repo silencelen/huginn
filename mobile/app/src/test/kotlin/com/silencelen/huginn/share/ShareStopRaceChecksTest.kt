@@ -108,15 +108,62 @@ class E4SlowStore : StopStore {
  */
 internal const val EVENT_MS = 30_000L
 
+/** Null while none of [ts] is stuck; else where each stuck one stands (a cycle shows as two BLOCKED threads). */
+internal fun deadlocked(vararg ts: Thread): String? = ts.filter { it.isAlive && it.state == Thread.State.BLOCKED }
+    .takeIf { it.size >= 2 }
+    ?.joinToString("; ") { t -> "${t.name} BLOCKED at ${t.stackTrace.take(4).joinToString(" < ")}" }
+
+/**
+ * No cycle among [ts]: waits for the moment two of them are not BLOCKED at once. Two threads BLOCKED at one instant is
+ * what a loaded host shows while a chain of waits unwinds (the one that won a monitor is still marked BLOCKED a while);
+ * a real cycle never leaves that state, so it fails at the bound, a generous one.
+ */
+internal fun settlesUnstuck(what: String, ms: Long = EVENT_MS, vararg ts: Thread) = eventually(ms, what) { deadlocked(*ts) == null }
+
+/**
+ * The deadlock finder of the stop guards, on threads that wait for other threads' monitors: a chain of waits is not a
+ * cycle, however many of its threads show BLOCKED at the instant it is read.
+ */
+class DeadlockFinderChecksTest {
+    private fun blockedOn(m: Any, name: String): Thread = thread(name = name, isDaemon = true) { synchronized(m) { } }
+
+    private fun holder(m: Any, name: String, held: CountDownLatch, release: CountDownLatch): Thread = thread(name = name, isDaemon = true) {
+        synchronized(m) { held.countDown(); release.await(EVENT_MS, TimeUnit.MILLISECONDS) }
+    }
+
+    /** Two threads each waiting for a monitor a THIRD thread holds, which lets go a while later: no cycle, and the check says so. */
+    @Test
+    fun `two threads blocked on monitors others hold are no cycle once the chain unwinds`() {
+        val m1 = Any(); val m2 = Any()
+        val h1 = CountDownLatch(1); val h2 = CountDownLatch(1); val rel = CountDownLatch(1)
+        holder(m1, "h1", h1, rel); holder(m2, "h2", h2, rel)
+        assertTrue(h1.await(EVENT_MS, TimeUnit.MILLISECONDS) && h2.await(EVENT_MS, TimeUnit.MILLISECONDS))
+        val a = blockedOn(m1, "a"); val b = blockedOn(m2, "b")
+        eventually(EVENT_MS, "both blocked") { a.state == Thread.State.BLOCKED && b.state == Thread.State.BLOCKED }
+        assertTrue("at that instant both show BLOCKED", deadlocked(a, b) != null)
+        thread(isDaemon = true) { Thread.sleep(200); rel.countDown() }
+        settlesUnstuck("the chain unwinds", EVENT_MS, a, b)
+    }
+
+    /** A real cycle (each holds one monitor and wants the other's) never settles. */
+    @Test
+    fun `two threads each holding what the other wants never settle`() {
+        val m1 = Any(); val m2 = Any()
+        val both = CountDownLatch(2)
+        fun cross(first: Any, second: Any, name: String) = thread(name = name, isDaemon = true) {
+            synchronized(first) { both.countDown(); both.await(EVENT_MS, TimeUnit.MILLISECONDS); synchronized(second) { } }
+        }
+        val a = cross(m1, m2, "a"); val b = cross(m2, m1, "b")
+        eventually(EVENT_MS, "both blocked") { a.state == Thread.State.BLOCKED && b.state == Thread.State.BLOCKED }
+        val failed = runCatching { settlesUnstuck("a cycle", 400, a, b) }.exceptionOrNull()
+        assertTrue("a cycle must not settle", failed is AssertionError)
+    }
+}
+
 /**
  * E4 hostile check, attacks 1 (lock order) and 2 (exactly once), on real threads.
  */
 class ShareStopRaceChecksTest {
-    /** Null while none of [ts] is stuck; else where each stuck one stands (a cycle shows as two BLOCKED threads). */
-    private fun deadlocked(vararg ts: Thread): String? = ts.filter { it.isAlive && it.state == Thread.State.BLOCKED }
-        .takeIf { it.size >= 2 }
-        ?.joinToString("; ") { t -> "${t.name} BLOCKED at ${t.stackTrace.take(4).joinToString(" < ")}" }
-
     private fun waitState(t: Thread, what: String) = eventually(EVENT_MS, what) { t.state == Thread.State.BLOCKED || t.state == Thread.State.WAITING || t.state == Thread.State.TIMED_WAITING }
 
     private class Phone(val shares: PhoneShares, val host: E4LockHost, val calls: FakeCalls, val store: E4SlowStore, val scope: CoroutineScope, val escaped: List<Throwable>)
@@ -159,7 +206,7 @@ class ShareStopRaceChecksTest {
             ph.store.gate!!.countDown()
             // The Stop now lets the projection go and waits for the look in progress (its lock).
             eventually(EVENT_MS, "run $run: the stop is asked") { ph.calls.count("stop:s1") == 1 }
-            stays(100, "run $run: no two of them stuck") { deadlocked(main, binder) == null }
+            settlesUnstuck("run $run: no two of them stuck", EVENT_MS, main, binder)
             p.letGo.countDown()
             main.join(EVENT_MS)
             binder.join(EVENT_MS)
