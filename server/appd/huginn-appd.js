@@ -74,7 +74,7 @@ const appsLib = require('./lib/apps');           // next to devices on purpose: 
 const { taskDirFor, parsePs, scanTasks, extractBgIds } = require('./lib/tasks');
 const { agentsDirFor, listAgentsAsync, listAgentFiles } = require('./lib/agents');
 const {
-  sessionGraphAsync, sessionOverviewAsync, agentBytesOf, CACHE_MAX: GRAPH_CACHE_MAX,
+  sessionGraphAsync, sessionOverviewAsync, sessionCursorAsync, agentBytesOf, CACHE_MAX: GRAPH_CACHE_MAX,
 } = require('./lib/sessiongraph');
 // Projects: the name grammars, the manifest contract and its parser, the
 // membership join across three registries, and the dashboard rollup. Pure, so
@@ -20751,9 +20751,7 @@ async function handleRequest(req, res) {
       // parent writes nothing at all while six agents run, so a parent-size
       // cursor reports "unchanged" for as long as the fan-out lasts — which is
       // exactly the stretch the map is worth watching.
-      const g = await sessionGraphAsync(st.transcript, st.sessionId);
-      if (!g) return sendErr(res, 409, noTranscriptMessage(st.transcript));
-      rememberTranscript(st.transcript);
+      //
       // ⚠ has() BEFORE Number(), because `Number(null)` is 0 and an EMPTY
       // transcript's cursor is also 0 — so a cursor-less first fetch of a
       // session that has not written a byte yet was answered `unchanged`, and
@@ -20763,17 +20761,28 @@ async function handleRequest(req, res) {
       const hasSize = u.searchParams.has('size');
       const size = Number(u.searchParams.get('size'));
       const agentBytes = Number(u.searchParams.get('agentBytes'));
-      if (hasSize && Number.isFinite(size) && size === g.cursor.size
-        && (!u.searchParams.has('agentBytes') || agentBytes === g.cursor.agentBytes)) {
-        // ⚠ THE META RIDES BOTH SHAPES. Goals and notes are edited on a phone
-        // while the desktop watches an IDLE session, and an idle session is
-        // precisely the one whose cursor never moves — so a short-circuit that
-        // carried only the cursor meant an edit made on one device reached the
-        // other only when the run happened to write something. The contract the
-        // clients are built against is: `meta` is present on the unchanged reply
-        // and on the full one, and is applied from either.
-        return sendJson(res, 200, { unchanged: true, cursor: g.cursor, meta: sessionMetaView(st.sessionId) });
+      const same = (c) => hasSize && Number.isFinite(size) && size === c.size
+        && (!u.searchParams.has('agentBytes') || agentBytes === c.agentBytes);
+      // ⚠ THE META RIDES BOTH SHAPES. Goals and notes are edited on a phone
+      // while the desktop watches an IDLE session, and an idle session is
+      // precisely the one whose cursor never moves — so a short-circuit that
+      // carried only the cursor meant an edit made on one device reached the
+      // other only when the run happened to write something. The contract the
+      // clients are built against is: `meta` is present on the unchanged reply
+      // and on the full one, and is applied from either.
+      const unchanged = (c) => sendJson(res, 200, { unchanged: true, cursor: c, meta: sessionMetaView(st.sessionId) });
+      // A cursored poll is answered BEFORE anything is walked: one stat and the
+      // agents' kept listing say where the session is (lib/agentdir.js). It
+      // used to walk and stat all of it first — 323-479 ms for "unchanged" on a
+      // session with 2,823 agent files.
+      if (hasSize) {
+        const where = await sessionCursorAsync(st.transcript, st.sessionId);
+        if (where && same(where)) { rememberTranscript(st.transcript); return unchanged(where); }
       }
+      const g = await sessionGraphAsync(st.transcript, st.sessionId);
+      if (!g) return sendErr(res, 409, noTranscriptMessage(st.transcript));
+      rememberTranscript(st.transcript);
+      if (same(g.cursor)) return unchanged(g.cursor);
       return sendJson(res, 200, { name, ...g, meta: sessionMetaView(st.sessionId) });
     }
 

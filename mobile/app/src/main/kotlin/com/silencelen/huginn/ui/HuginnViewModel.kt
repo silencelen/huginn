@@ -2534,14 +2534,22 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         }
         overviewJob = viewModelScope.launch {
             awaitReady()
+            // Whether this open's first fetch behind another tab has waited its turn.
+            var opened = false
             // collectLatest: a change of tab cancels the wait in progress, so
             // arriving on Overview is a refresh NOW, not at the end of 30 s.
             overviewOnTab.collectLatest { onTab ->
-                // Behind another tab the map is optional and the HISTORY goes
-                // first: the header and the map are a whole-transcript walk on the
-                // host, and they used to be answered ahead of it (SessionLoads).
-                // On its own tab the map IS what is on screen, so it does not wait.
-                if (!onTab) sessionLoads.awaitHistory(name)
+                // ⚠ Behind another tab the map waits until OPENING IS DONE (12-05):
+                // the conversation's first page on screen and the open's own first
+                // loads answered (SessionLoads), then a settle. The header and the
+                // map are a whole-transcript walk on the host, and they used to be
+                // answered beside the open. Once per open. On its own tab the map
+                // IS what is on screen, so it does not wait.
+                if (!onTab && !opened) {
+                    sessionLoads.awaitOpened(name)
+                    delay(OverviewCadence.SETTLE_MS)
+                    opened = true
+                }
                 var first = true
                 while (isActive) {
                     // The generation is captured BEFORE each fetch: what comes back
@@ -2582,6 +2590,12 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         // The tab is gone; the sentence that was still in the air is not.
         if (!shown) metaSaver.flush()
     }
+
+    /**
+     * The session screen drew [name]'s conversation's first answer: the map's wait
+     * behind the other tabs may end ([SessionLoads.drawn]).
+     */
+    fun conversationDrawn(name: String) = sessionLoads.drawn(name)
 
     fun stopOverviewPolling() {
         overviewJob?.cancel()

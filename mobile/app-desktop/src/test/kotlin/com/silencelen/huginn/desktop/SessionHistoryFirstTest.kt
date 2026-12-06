@@ -66,7 +66,14 @@ class SessionHistoryFirstTest {
         )
         val presence = Presence()
         val meta = SessionMetaSaver(scope, { _, _, _ -> SessionMeta() })
-        val c = SessionController(client, "s1", presence, PaneLeaseHolder(client, scope), meta, scope)
+        val c = SessionController(client, "s1", presence, PaneLeaseHolder(client, scope), meta, scope, overviewSettleMs = 200)
+        // The view's part (12-05): it says the first answer is drawn once it has
+        // landed, and the map behind the tab waits for that (OverviewAfterOpenTest).
+        Thread {
+            val end = System.currentTimeMillis() + 20_000
+            while (System.currentTimeMillis() < end && c.page.value == null && c.transcriptError.value == null) Thread.sleep(5)
+            c.conversationDrawn()
+        }.apply { isDaemon = true }.start()
         return Rig(c, presence, seen, scope)
     }
 

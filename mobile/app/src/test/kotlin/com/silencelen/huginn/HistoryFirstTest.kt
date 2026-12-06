@@ -151,11 +151,12 @@ class HistoryFirstTest {
     fun `behind another tab the overview's first fetch waits for the history too`() {
         // The overview loop lives in the view model, which cannot be built here;
         // its wait is held against the source, as OverviewMetaOwedShapeTest holds
-        // the rest of that loop.
+        // the rest of that loop. Since 12-05 it waits for the whole open, the
+        // history first among it (OverviewAfterOpenTest holds that wait).
         val vm = File(mobileRoot(), "app/src/main/kotlin/com/silencelen/huginn/ui/HuginnViewModel.kt").readText()
         val start = vm.indexOf("fun startOverviewPolling(")
         val body = vm.substring(start, vm.indexOf("fun overviewTabShown(", start))
-        val wait = body.indexOf("if (!onTab) sessionLoads.awaitHistory(name)")
+        val wait = body.indexOf("sessionLoads.awaitOpened(name)")
         assertTrue("the overview no longer waits for the history behind another tab", wait >= 0)
         assertTrue("it waits before its first fetch", wait < body.indexOf("client.sessionOverview(name)"))
         assertTrue("and before the map", wait < body.indexOf("client.sessionGraph(name"))

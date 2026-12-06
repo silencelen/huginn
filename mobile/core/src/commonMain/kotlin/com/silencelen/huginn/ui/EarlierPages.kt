@@ -484,6 +484,15 @@ class PersonIndexFeed(
     @Volatile private var generation = 0L
     private var supported = true
 
+    /**
+     * Returns once no ask is in flight: at once when none is, else when the one in
+     * flight has answered (a failure and an older daemon's null count) or was let
+     * go. What a session's open waits on before its map (OverviewCadence).
+     */
+    suspend fun awaitIdle() {
+        job?.join()
+    }
+
     fun refresh() {
         if (!supported) return
         if (job?.isActive == true) {
