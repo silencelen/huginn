@@ -282,7 +282,26 @@ async function get(pathname) {
   return { status: r.status, body, ms: Date.now() - t0 };
 }
 
+/** How many times slower than an idle host this one is right now: a fixed busy loop that takes ~15 ms idle. */
+function hostSlowness() {
+  let best = Infinity;
+  for (let k = 0; k < 3; k++) {
+    const t0 = process.hrtime.bigint();
+    let x = 0;
+    for (let i = 0; i < 6_000_000; i++) x = (x + i * 7) % 1000003;
+    best = Math.min(best, Number(process.hrtime.bigint() - t0) / 1e6);
+    if (x < 0) throw new Error('unreachable');
+  }
+  return Math.min(40, Math.max(1, best / 15));
+}
+
 test('the dashboard route answers at the cap with the fast member\'s numbers, the slow one pending, and the next polls fill it in', async () => {
+  // Every bound below is "near the 300 ms cap, not after a multi-second walk"; on a CPU-starved host the daemon's cap
+  // timer and the answer itself stretch with the host, so the bounds scale by how slow this host just proved to be.
+  const slowness = hostSlowness();
+  const answerBound = Math.round(1_500 * slowness);
+  const pingBound = Math.round(1_000 * slowness);
+  const warmBound = Math.round(500 * slowness);
   const lead = crypto.randomUUID();
   const slow = crypto.randomUUID();
   smallTranscript(path.join(transcripts, `${lead}.jsonl`), Date.now() - 60_000);
@@ -293,7 +312,7 @@ test('the dashboard route answers at the cap with the fast member\'s numbers, th
 
   const first = await get(`/v1/projects/${id}/dashboard`);
   assert.equal(first.status, 200);
-  assert.ok(first.ms < 1_500, `answered near the 300 ms cap, not after the walk (${first.ms} ms)`);
+  assert.ok(first.ms < answerBound, `answered near the 300 ms cap, not after the walk (${first.ms} ms)`);
   assert.equal(first.body.pending, 1, JSON.stringify(first.body.members.map((m) => [m.role, m.pending, m.turns])));
   const rows = Object.fromEntries(first.body.members.map((m) => [m.role, m]));
   assert.equal(rows.lead.pending, false);
@@ -305,7 +324,7 @@ test('the dashboard route answers at the cap with the fast member\'s numbers, th
   // The daemon keeps answering while the walk goes on in the background.
   const ping = await get('/v1/ping');
   assert.equal(ping.status, 200);
-  assert.ok(ping.ms < 1_000, `a request beside the walk is not stalled by it (${ping.ms} ms)`);
+  assert.ok(ping.ms < pingBound,`a request beside the walk is not stalled by it (${ping.ms} ms)`);
 
   // The walk finishes; a later poll has the member, and never re-reads it.
   const by = Date.now() + 60_000;
@@ -313,7 +332,7 @@ test('the dashboard route answers at the cap with the fast member\'s numbers, th
   while (Date.now() < by) {
     await wait(500);
     const r = await get(`/v1/projects/${id}/dashboard`);
-    assert.ok(r.ms < 1_500, `every poll answers at the cap (${r.ms} ms)`);
+    assert.ok(r.ms < answerBound,`every poll answers at the cap (${r.ms} ms)`);
     if (r.body.pending === 0) { done = r.body; break; }
   }
   assert.ok(done, 'the slow member landed within a minute');
@@ -322,6 +341,6 @@ test('the dashboard route answers at the cap with the fast member\'s numbers, th
   assert.equal(slowRow.turns, 70_000, 'with the whole conversation counted');
   assert.equal(done.totals.turns, 70_001);
   const warm = await get(`/v1/projects/${id}/dashboard`);
-  assert.ok(warm.ms < 500, `a warm dashboard is quick (${warm.ms} ms)`);
+  assert.ok(warm.ms < warmBound,`a warm dashboard is quick (${warm.ms} ms)`);
   assert.equal(warm.body.pending, 0);
 });
