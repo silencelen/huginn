@@ -70,7 +70,17 @@ func (v *sessionView) Get(string) (*tls.ClientSessionState, bool) {
 	if !ok {
 		return nil, false
 	}
-	if v.s.now().Sub(e.full) >= sessionWindow {
+	// Both clocks: the monotonic one (immune to wall-clock jumps) and the wall
+	// clock (Round(0) strips the monotonic reading), because the monotonic clock
+	// stops while the machine sleeps, so a laptop waking after hours would
+	// otherwise still offer a session from before it slept. A negative wall age
+	// (the clock went back) also ends the session.
+	now := v.s.now()
+	if now.Sub(e.full) >= sessionWindow {
+		delete(v.s.by, v.addr)
+		return nil, false
+	}
+	if wall := now.Round(0).Sub(e.full.Round(0)); wall >= sessionWindow || wall < 0 {
 		delete(v.s.by, v.addr)
 		return nil, false
 	}
@@ -85,8 +95,10 @@ func (v *sessionView) Put(_ string, cs *tls.ClientSessionState) {
 		delete(v.s.by, v.addr)
 		return
 	}
-	// ⚠ Never a session from a connection whose leaf did not pass. crypto/tls
-	// stores only after a completed handshake; this does not lean on that.
+	// ⚠ Never a session from a connection whose leaf did not pass the pin. A
+	// handshake that fails AFTER the pin passed (a pinned certificate replayed
+	// without its key) relies on crypto/tls storing sessions only after a
+	// completed handshake; resume_checks_test.go proves that end to end.
 	if v.judged.IsZero() {
 		return
 	}
