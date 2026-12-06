@@ -30,6 +30,16 @@
 //    read instead (three at most), and its appearance drops the snapshot;
 //  - with no watch to be had (a limit reached, a filesystem without them) nothing
 //    is kept: every read lists and stats, which is what every read did before;
+//    a session over the cap is known by a count taken before anything is armed,
+//    so it never arms watches only to close them again on every poll;
+//  - two changes that no watch here reports are looked at on every read instead.
+//    A write through a HARD LINK is told only to the directory of the name it
+//    was made through, so a file with more than one link at the sweep is stat'd
+//    on every read (normally none is); a link made AFTER the sweep is covered by
+//    RECHECK_MS only. And a folder above the agents directory renamed away takes
+//    the watched directories with it without a word, so the inodes of the agents
+//    directory and of the session folder are taken before the arm and compared
+//    on every read (two stats): another folder under the name, or none, drops it;
 //  - and no snapshot is trusted for longer than RECHECK_MS whatever the watches
 //    say: the kernel drops events when its queue overflows, and libuv drops the
 //    overflow notice without a word.
@@ -100,25 +110,52 @@ function arm(snap, dir) {
   openWatches++;
 }
 
+/** The run directories under the workflow roots [roots]. */
+function runDirs(roots) {
+  const runs = [];
+  for (const root of roots) {
+    let entries = [];
+    try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { continue; }
+    for (const e of entries) if (e.isDirectory()) runs.push(path.join(root, e.name));
+  }
+  return runs;
+}
+
+/** Which directory [p] is now (device and inode), or null when there is none. */
+function folderId(p) {
+  try {
+    const st = fs.statSync(p);
+    return `${st.dev}:${st.ino}`;
+  } catch { return null; }
+}
+
 /** Lists and stats every agent file under [dir], arming the watches first. */
 function sweep(dir, now) {
   const snap = {
     dir, files: [], agentBytes: 0, takenAt: now, usedAt: now,
-    dirty: false, unwatched: false, watchers: [], missing: [],
+    dirty: false, unwatched: false, watchers: [], missing: [], linked: [],
+    // Taken BEFORE the arm: a folder replaced after this is a mismatch on the
+    // next read; one replaced before it is the one the arm and the listing see.
+    anchors: [dir, path.dirname(dir)].map((p) => ({ p, id: folderId(p) })),
   };
   const roots = workflowDirs(dir);
+  // Counted before anything is armed: a session over the cap is listed on every
+  // read anyway, and arming its watches only to close them again cost each poll
+  // more than that plain listing.
+  const want = 1 + roots.length + runDirs(roots).length;
+  if (want > DIRS_MAX || openWatches + want > WATCH_MAX) unwatch(snap);
   arm(snap, dir);
   for (const root of roots) arm(snap, root);
-  for (const root of roots) {
-    let runs = [];
-    try { runs = fs.readdirSync(root, { withFileTypes: true }); } catch { continue; }
-    for (const e of runs) if (e.isDirectory()) arm(snap, path.join(root, e.name));
-  }
+  // Read again once the roots are armed: a run made since is an event on its root.
+  for (const run of runDirs(roots)) arm(snap, run);
   for (const f of listAgentFiles(dir)) {
     let st;
     try { st = fs.statSync(f.file); } catch { continue; }
-    snap.files.push({ file: f.file, workflow: f.workflow, st: { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino } });
+    const kept = { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino };
+    snap.files.push({ file: f.file, workflow: f.workflow, st: kept });
     snap.agentBytes += st.size;
+    // Another name elsewhere: a write through it reaches no watch of ours.
+    if (st.nlink > 1) snap.linked.push({ file: f.file, st: kept });
   }
   return snap;
 }
@@ -129,6 +166,16 @@ function trusted(snap, now) {
   if (now < snap.takenAt || now - snap.takenAt > RECHECK_MS) return false;
   for (const d of snap.missing) {
     try { fs.statSync(d); return false; } catch { /* still not there */ }
+  }
+  // The agents directory and the session folder are still the ones swept: a
+  // folder above them moved away takes their watches along, and says nothing.
+  for (const a of snap.anchors) if (folderId(a.p) !== a.id) return false;
+  // Files with a second name (hard links), looked at themselves. A link made
+  // after the sweep is not known here: RECHECK_MS covers it.
+  for (const { file, st } of snap.linked) {
+    let cur;
+    try { cur = fs.statSync(file); } catch { return false; }
+    if (cur.size !== st.size || cur.mtimeMs !== st.mtimeMs || cur.ino !== st.ino) return false;
   }
   return true;
 }

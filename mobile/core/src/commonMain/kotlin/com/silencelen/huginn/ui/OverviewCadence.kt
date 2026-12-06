@@ -43,6 +43,15 @@ object OverviewCadence {
      */
     const val SETTLE_MS: Long = 2_000
 
+    /**
+     * The longest the map behind the other tabs waits for opening to be done
+     * ([SETTLE_MS] still follows). An open is normally done in a second or two;
+     * a page that is never drawn (the app sent to the background mid-open), a
+     * load the host never answers, or the ruler's index asked again for every
+     * message that lands must not keep the map from ever starting.
+     */
+    const val OPEN_CEILING_MS: Long = 15_000
+
     /** How long to wait between graph polls. */
     fun intervalMs(onTab: Boolean): Long = if (onTab) FOREGROUND_MS else BACKGROUND_MS
 

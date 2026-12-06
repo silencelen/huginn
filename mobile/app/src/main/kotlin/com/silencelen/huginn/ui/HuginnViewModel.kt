@@ -4189,6 +4189,9 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
 
     val transcriptError: StateFlow<String?> = sessionLoads.historyError
 
+    /** Which open of the transcript this is (SessionLoads.opens): the screen's drawn signal is keyed on it. */
+    val transcriptOpens: StateFlow<Long> = sessionLoads.opens
+
     private var screenJob: Job? = null
 
 
