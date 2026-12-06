@@ -23,26 +23,34 @@
 // `/context` cache (lib/contextusage.js): a poll with no new bytes is one stat.
 //
 // CERTAINTY. The replay is only as good as the records it saw. An operation
-// that does not fit (a dequeue with nothing queued, a remove/popAll naming a
-// typed message that is not there, an unknown operation, a broken queue record)
-// makes the queue `certain: false`; it becomes certain again when a consistent
-// operation leaves no typed message in it, because an empty queue has no
-// history to be wrong about. Nothing uncertain is offered for editing.
+// that does not fit (a dequeue with nothing queued and nothing let go of, a
+// remove/popAll naming a typed message that is not there, an unknown operation,
+// a broken queue record) makes the queue `certain: false`; it becomes certain
+// again when a consistent operation leaves no typed message in it, because an
+// empty queue has no history to be wrong about. Nothing uncertain is offered
+// for editing.
 //
-// NO PHANTOMS (appd 3.29). A `dequeue` names no message, and Claude Code takes
-// the first item of the HIGHEST priority, not the head of the line: a typed
-// message (`next`) before a background task's notification (`later`). Taking
-// the head kept, at every such turn, the item that really left; the later
-// `remove` naming the one taken found nothing, and the leftovers piled up (a
-// busy lead showed 317 system items, 18 of 21 sessions uncertain for good).
-// Now: a dequeue takes the first TYPED item when there is one; system items
-// (harness text, `isMeta` records) are kept only to pair records against, are
-// bounded, never leave this module and never decide certainty. A read that
-// began mid-file stays uncertain (`blind`) whatever it replays: an empty replay
-// of half a file proves nothing. And a session that has sat idle for more than
-// IDLE_STALE_MS drained its queue (Claude Code takes the queue the moment a
-// turn ends), so an item enqueued before that idle began is not pending: it is
-// dropped, and an empty queue there is known empty, blind read or not.
+// THE DEQUEUE (appd 3.29). A `dequeue` names no message. Claude Code (2.1.322)
+// takes the first item of the LOWEST rank (now 0, next 1, later 2): a background
+// task's notification is `later`, everything else `next` (a typed message and a
+// peer's message alike, so a peer's message ahead of a typed one leaves first).
+// A poll event (`<event …>`) leaves by a dequeue of its own, filtered to poll
+// events. Taking the head of the line kept, at every such turn, the item that
+// really left, and the leftovers piled up (a busy lead showed 317 system items,
+// 18 of 21 sessions uncertain for good). When a dequeue may have taken either a
+// typed message or something not listed (a poll event, an item let go of past
+// SYSTEM_KEEP_MAX), the typed one stays listed and the queue uncertain: no
+// typed message is hidden on a guess. System items (harness text) are kept to
+// replay that order, bounded, and never leave this module. A read that began
+// mid-file stays uncertain (`blind`) whatever it replays: an empty replay of
+// half a file proves nothing.
+//
+// IDLE. A session idle for more than IDLE_STALE_MS ended its turn, but a turn
+// Claude Code starts itself (a peer's message, a queued /compact) runs with the
+// state still idle, and what waits behind it is still pending. So an idle never
+// drops a typed message: it stays listed and, with no queue record for that
+// long, is not trusted (see [wire]). A queue holding no typed message is known
+// drained there, blind read or not; that much is kept for the next look.
 
 const crypto = require('node:crypto');
 const realFs = require('node:fs');
@@ -70,8 +78,14 @@ function empty(certain = true, blind = false) { return { items: [], certain: cer
 /** System items kept for pairing (the oldest go first); never on the wire. */
 const SYSTEM_KEEP_MAX = 64;
 
-// Harness text Claude Code queues beside the person's messages.
-const SYSTEM_PREFIX_RE = /^<(task-notification|cross-session-message)[\s>]/;
+// Harness text Claude Code queues beside the person's messages; `event` is a
+// poll event's envelope (`<event nonce="…">…</event>`, or the JSON form that
+// ends `</event nonce="…">`).
+const SYSTEM_PREFIX_RE = /^<(task-notification|cross-session-message|event)[\s>]/;
+const NOTIFICATION_RE = /^<task-notification[\s>]/;
+const POLL_EVENT_RE = /^<event[\s>]/;
+/** Claude Code's rank for a queued item: a task notification `later` (2), all else `next` (1). */
+const rank = (item) => (NOTIFICATION_RE.test(item.text) ? 2 : 1);
 const TAG_WRAPPED_RE = /^<([a-z][a-z0-9_-]*)(?:\s[^>]*)?>[\s\S]*<\/\1>\s*$/;
 /** Whether a queued text is the harness's rather than the person's. */
 function isSystemText(text) {
@@ -117,26 +131,39 @@ function apply(state, record) {
       while (s.items.some((i) => i.id === id)) id = itemId(record.sessionId, record.timestamp, text, ++n);
       const at = typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : NaN;
       const system = record.isMeta === true || isSystemText(text);
-      let items = [...s.items, { id, text, at: Number.isFinite(at) ? at : null, system }];
-      if (system && items.filter((i) => i.system).length > SYSTEM_KEEP_MAX) items = without(items, items.findIndex((i) => i.system));
-      return { ...s, items };
+      const items = [...s.items, { id, text, at: Number.isFinite(at) ? at : null, system }];
+      if (!system || items.filter((i) => i.system).length <= SYSTEM_KEEP_MAX) return { ...s, items };
+      // Let go of the oldest system item; `evicted` counts those Claude Code may still hold.
+      return { ...s, items: without(items, items.findIndex((i) => i.system)), evicted: (s.evicted || 0) + 1 };
     }
     case 'dequeue': {
-      if (s.items.length === 0) return uncertain(s);
-      // Claude Code takes the highest priority first: a typed message before
-      // anything the harness queued. A wrong guess here can hide a typed
-      // message for a while; it can never invent one.
-      const typed = s.items.findIndex((i) => !i.system);
-      return settled(without(s.items, typed === -1 ? 0 : typed), s);
+      // Nothing here: an item let go of left, or a record was missed.
+      if (s.items.length === 0) return s.evicted > 0 ? { ...s, evicted: s.evicted - 1 } : uncertain(s);
+      let at = -1;     // a turn's dequeue: the first item of the lowest rank
+      let poll = -1;   // a poll events' dequeue: the first poll event
+      s.items.forEach((i, k) => {
+        if (POLL_EVENT_RE.test(i.text)) { if (poll === -1) poll = k; } else if (at === -1 || rank(i) < rank(s.items[at])) at = k;
+      });
+      if (at === -1) return settled(without(s.items, poll), s);
+      if (!s.items[at].system) {
+        // A typed message, unless the record was a poll events' dequeue or took
+        // an item let go of: then the typed one stays, and is not trusted.
+        if (poll !== -1) return settled(without(s.items, poll), uncertain(s));
+        if (s.evicted > 0) return { ...uncertain(s), evicted: s.evicted - 1 };
+      }
+      return settled(without(s.items, at), s);
     }
     case 'remove':
     case 'popAll':
     case 'popOne': {
       if (text === null) return uncertain(s);
       const at = s.items.findIndex((i) => i.text === text);
-      // A system item that is not here was taken by an earlier dequeue or
-      // queued before the read began: nothing typed is in doubt.
-      if (at === -1) return isSystemText(text) ? s : uncertain(s);
+      // A system item that is not here was let go of, taken by an earlier
+      // dequeue or queued before the read began: nothing typed is in doubt.
+      if (at === -1) {
+        if (!isSystemText(text)) return uncertain(s);
+        return s.evicted > 0 ? { ...s, evicted: s.evicted - 1 } : s;
+      }
       return settled(without(s.items, at), s);
     }
     default:
@@ -145,14 +172,15 @@ function apply(state, record) {
 }
 
 /**
- * Idle past IDLE_STALE_MS since `idleSinceMs`: Claude Code drained its queue
- * when that turn ended, so what was enqueued before is not pending (dropped,
- * never listed), and an empty queue there is known empty.
+ * The queue as an idle session shows it, for one look (see IDLE): idle past
+ * IDLE_STALE_MS since `stateSinceMs`, the system items queued before are
+ * dropped, and a queue holding no typed message is certain. A typed message is
+ * never dropped here. [QueueTracker.poll] never stores the result.
  */
 function drainedByIdle(state, { sessionState = null, stateSinceMs = null, now = Date.now() } = {}) {
   if (sessionState !== 'idle' || !Number.isFinite(stateSinceMs) || now - stateSinceMs <= IDLE_STALE_MS) return state;
-  const items = state.items.filter((i) => Number.isFinite(i.at) && i.at >= stateSinceMs);
-  if (items.length === 0) return empty(true);
+  const items = state.items.filter((i) => !i.system || (Number.isFinite(i.at) && i.at >= stateSinceMs));
+  if (!typedIn(items)) return { ...state, items, certain: true };
   return items.length === state.items.length ? state : { ...state, items };
 }
 
@@ -178,7 +206,7 @@ function capText(text, max = WIRE_TEXT_MAX) {
 /**
  * What the session list row and `/screen` carry as `ccQueue`.
  *
- * STALENESS: Claude Code takes the head of its queue the moment a turn ends. If
+ * STALENESS: Claude Code takes from its queue the moment a turn ends. If
  * the session has been idle for more than 10 s, items are still listed, and no
  * queue record has arrived in that time, a record was missed — the list is
  * reported uncertain (and so nothing on it is editable).
@@ -358,8 +386,12 @@ class QueueTracker {
       lastOpAt: e.lastOpAt,
       now: this.now(),
     };
-    e.state = drainedByIdle(e.state, look);
-    return wire(e.state, look);
+    const view = drainedByIdle(e.state, look);
+    // What an idle look proves is kept, or a read that began mid-file would
+    // never be trusted again: no typed message was waiting. The replay itself
+    // is never cut.
+    if (view.certain && !e.state.certain && !typedIn(e.state.items)) e.state = { ...e.state, certain: true, blind: false };
+    return wire(view, look);
   }
 
   read(e, from, to, aligned) {

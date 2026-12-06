@@ -152,17 +152,14 @@ test('new queue records are picked up on the next look; Up pulls the typed one b
   assert.equal(row.ccQueue.items.length, 1);
 });
 
-test('idle for more than 10 s: what was queued before the idle began is not pending, and the queue is known empty', async () => {
+test('idle for more than 10 s with items still listed: not certain, nothing editable', async () => {
   // Stamped now (a stamp from before the tmux session was made would read as a
   // dead session's state file), then the guard waited out: the idle state and
-  // the last queue record are both more than 10 s old. Claude Code takes its
-  // queue the moment a turn ends, so an item from before is not waiting
-  // (appd 3.29: it used to stay listed, uncertain, for as long as it sat).
+  // the last queue record are both more than 10 s old.
   writeState(QUEUED, { state: 'idle', sessionId: SID, transcript });
   await wait(10_500);
   const scr = await api(`/v1/sessions/${QUEUED}/screen`);
-  assert.deepEqual(scr.body.ccQueue.items, []);
-  assert.equal(scr.body.ccQueue.certain, true);
-  const row = (await api('/v1/sessions?queue=count')).body.sessions.find((r) => r.name === QUEUED);
-  assert.deepEqual(row.ccQueue, { certain: true, count: 0 });
+  assert.equal(scr.body.ccQueue.certain, false);
+  assert.ok(scr.body.ccQueue.items.length > 0);
+  assert.ok(scr.body.ccQueue.items.every((i) => i.editable === false));
 });

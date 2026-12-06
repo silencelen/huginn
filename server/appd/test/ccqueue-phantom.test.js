@@ -262,3 +262,38 @@ test('system items kept for pairing are bounded', () => {
   tr.poll('s', { transcript: file, sessionId: SID, ...RUNNING });
   assert.ok(tr.items('s').length <= cq.SYSTEM_KEEP_MAX, `kept ${tr.items('s').length}`);
 });
+
+// ---- what a dequeue record cannot tell: a poll event's own dequeue, an item let go of -
+
+const replayed = (t) => t.lines.reduce((s, r) => cq.apply(s, r), cq.empty());
+
+test('a dequeue with a poll event queued beside a typed message may have been the poll events\' own: the typed one stays listed, not trusted; an event alone leaves without doubt', () => {
+  const ev = '<event nonce="UGhhbnRvbQ" kind="repl-eval">{"eval":1,"result":"ok"}</event nonce="UGhhbnRvbQ">';
+  for (const order of [['wait for me', ev], [ev, 'wait for me']]) {
+    const t = tail();
+    for (const text of order) t.enqueue(text);
+    const w = cq.wire(replayed(t.dequeue()));
+    noPhantoms(w, ['wait for me'], order[0].slice(0, 12));
+    assert.equal(w.certain, false, 'the record does not say which dequeue it was');
+    assert.ok(w.items.every((i) => i.editable === false));
+  }
+  const w2 = cq.wire(replayed(tail().enqueue(ev).dequeue().enqueue('next one')));
+  noPhantoms(w2, ['next one'], 'after an event alone');
+  assert.equal(w2.certain, true);
+});
+
+test('a dequeue that may have taken an item let go of past SYSTEM_KEEP_MAX never leaves a typed message hidden and certain; guard: once those leave by name, nothing is in doubt', () => {
+  // A peer's message, then SYSTEM_KEEP_MAX notifications: the peer's is let go of,
+  // but Claude Code still holds it, first in line at rank `next`: the dequeue takes it.
+  const t = tail().enqueue(peer(0));
+  for (let k = 0; k < cq.SYSTEM_KEEP_MAX; k++) t.enqueue(note(k));
+  const w = cq.wire(replayed(t.enqueue('typed after the burst').dequeue()));
+  const shown = JSON.stringify(w.items.map((i) => i.text));
+  assert.ok(!w.certain || shown === '["typed after the burst"]', `certain=${w.certain} with ${shown}: Claude Code still holds the typed one`);
+  const g = tail();
+  for (let k = 0; k <= cq.SYSTEM_KEEP_MAX; k++) g.enqueue(note(`g${k}`));
+  for (let k = 0; k <= cq.SYSTEM_KEEP_MAX; k++) g.remove(note(`g${k}`), 'absorbed_mid_turn');
+  const wg = cq.wire(replayed(g.enqueue('typed A').enqueue('typed B').dequeue()));
+  noPhantoms(wg, ['typed B'], 'after the burst left by name');
+  assert.equal(wg.certain, true);
+});

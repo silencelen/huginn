@@ -258,17 +258,9 @@ test('the tracker applies the idle staleness guard with the last queue record ti
   fs.writeFileSync(file, JSON.stringify(rec) + '\n');
   const at = Date.parse(rec.timestamp);
   const tr = new cq.QueueTracker({ now: () => at + 60_000 });
-  // Queued BEFORE the idle began (appd 3.29): the queue was drained when that
-  // turn ended, so it is not pending — not listed, and the queue is known empty.
   const w = tr.poll('s', { transcript: file, sessionId: SID, state: 'idle', stateSinceMs: at + 1_000 });
-  assert.deepEqual(w.items, [], 'an unpaired enqueue older than the idle window is not pending');
-  assert.equal(w.certain, true);
-  // Queued AFTER it began (a notification's turn runs with the state still idle)
-  // and no record for 10 s: still listed, just not trusted.
-  const tr2 = new cq.QueueTracker({ now: () => at + 60_000 });
-  const w2 = tr2.poll('s', { transcript: file, sessionId: SID, state: 'idle', stateSinceMs: at - 1_000 });
-  assert.equal(w2.certain, false);
-  assert.equal(w2.items.length, 1, 'still listed, just not trusted');
+  assert.equal(w.certain, false);
+  assert.equal(w.items.length, 1, 'still listed, just not trusted');
 });
 
 test('cost: a poll with no new bytes is one stat and no read', () => {
