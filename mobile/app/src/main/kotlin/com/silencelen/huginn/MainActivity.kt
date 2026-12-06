@@ -1098,7 +1098,6 @@ fun HuginnApp(
         if (appLock) w.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         else w.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
-    val agents by vm.agents.collectAsState()
     val suggestions by vm.suggestions.collectAsState()
     // ONE list for every composer; each item names its owner, and `chipsFor`
     // is the filter — the single slot used to need a separate owner flow here.
@@ -1912,9 +1911,6 @@ fun HuginnApp(
                 // tmux window; leaving it hands the window straight back.
                 onLiveMode = { vm.setLiveView(it) },
                 onScreenTab = { vm.screenTabShown(it) },
-                agents = agents,
-                onAgentsOpen = { vm.startAgentsPolling(name) },
-                onAgentsClose = { vm.stopAgentsPolling() },
                 suggestions = suggestions,
                 micGranted = voiceReady,
                 onRequestMic = { voicePermission.launch(Manifest.permission.RECORD_AUDIO) },
