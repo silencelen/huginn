@@ -76,6 +76,45 @@ class ComposerGrowTest {
     private fun SkikoComposeUiTest.boxHeight(): Float =
         onNodeWithTag("composer.box").fetchSemanticsNode().size.height.toFloat()
 
+    /**
+     * A GUARD for both views (F6b): under a card stack that takes 0.7 of what it
+     * is handed, laid out by [com.silencelen.huginn.desktop.ui.common.CardsOverComposer]
+     * as the session and chat views do, twelve lines draw the box exactly as tall
+     * as with no card, inside the window. A plain column there handed the frame
+     * the 0.3 the stack left, and the box stayed one line tall at 360 px.
+     */
+    @Test
+    fun `under a card stack the box grows as it does with no card`() {
+        for (h in listOf(360, 720)) {
+            var bare = 0f
+            window(1280, h) { frame { draft(12) }; bare = boxHeight() }
+            window(1280, h) {
+                setContent {
+                    HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop, rootSurface = true) {
+                        Column(Modifier.fillMaxSize()) {
+                            Box(Modifier.weight(1f).fillMaxWidth())
+                            com.silencelen.huginn.desktop.ui.common.CardsOverComposer(cards = {
+                                com.silencelen.huginn.ui.PinnedCards(share = 0.7f) { Box(Modifier.fillMaxSize()) }
+                            }) {
+                                Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                                    ComposerFrame(
+                                        value = TextFieldValue(draft(12)), onValueChange = {}, placeholder = { "Send" },
+                                        attach = {}, interruptLabel = "Interrupt", showInterrupt = false,
+                                        onInterrupt = {}, canSend = true, onSend = {},
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                waitForIdle()
+                assertEquals(bare, boxHeight(), 1f, "$h px: under the card the box drew ${boxHeight()}, with none $bare")
+                val box = onNodeWithTag("composer.box").fetchSemanticsNode().boundsInRoot
+                assertTrue(box.bottom <= h + 1f, "$h px: the box was drawn past the window: $box")
+            }
+        }
+    }
+
     @Test
     fun `one line is one line tall at every width`() {
         for (w in widths) window(w) {

@@ -89,6 +89,7 @@ import com.silencelen.huginn.desktop.ui.common.PaneScrollbar
 import com.silencelen.huginn.desktop.ui.common.TranscriptColumn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.text.style.TextAlign
+import com.silencelen.huginn.desktop.ui.common.CardsOverComposer
 import com.silencelen.huginn.desktop.ui.common.ComposerFrame
 import com.silencelen.huginn.desktop.ui.common.Frame
 import com.silencelen.huginn.desktop.attach.AttachButton
@@ -474,6 +475,10 @@ fun ChatView(
         // composer like a session's. The clock is for the expiry line.
         val questions by controller.questions.collectAsState()
         val cardQuestion = PromptGate.cardQuestion(questions)
+        // The composer is measured BEFORE the card (see [CardsOverComposer]): after
+        // it, the composer had the 0.3 the card left, and its field's cap fell to a
+        // line. The card's 0.7 is of what is left under the composer.
+        CardsOverComposer(cards = {
         if (cardQuestion != null) {
             val answering by controller.answering.collectAsState()
             val answerNote by controller.answerNote.collectAsState()
@@ -491,7 +496,7 @@ fun ChatView(
                 )
             }
         }
-
+        }) {
         HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
         Composer(
             // Same rule as the phone, read off the detail this view already holds.
@@ -523,6 +528,7 @@ fun ChatView(
                 store?.setPadRef(padRefKey, null)
             },
         )
+        }
     }
     // `store` is what publishes padsAvailable, so a true there already proves it
     // is present — but the panel needs the object, not the flag.
