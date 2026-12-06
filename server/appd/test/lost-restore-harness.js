@@ -26,6 +26,7 @@ require('./no-owner-contact');
 const { spawn, execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
@@ -137,6 +138,15 @@ globalThis.fetch = async (input, init) => {
   }
   return real(input, init);
 };
+// Test-only, off unless HUGINN_TEST_HOLD_LOOP_MS is set (lost-restore-harness-held-loop.test.js):
+// SIGUSR2 holds this daemon's event loop that long in ONE callback, as a long synchronous pass does
+// on a loaded box, after writing HUGINN_TEST_HOLD_LOOP_MARK so the test knows the hold has begun.
+if (process.env.HUGINN_TEST_HOLD_LOOP_MS) {
+  process.on('SIGUSR2', () => {
+    fs.writeFileSync(process.env.HUGINN_TEST_HOLD_LOOP_MARK, String(Date.now()));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.HUGINN_TEST_HOLD_LOOP_MS));
+  });
+}
 `);
   const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
   const fcmKey = path.join(tmp, 'fcm-service-account.json');
@@ -391,15 +401,38 @@ globalThis.fetch = async (input, init) => {
       const child = spawn(process.execPath, [DAEMON], { env, stdio: ['ignore', fd, fd] });
       fs.closeSync(fd);
       const base = `http://127.0.0.1:${port}`;
-      const call = async (pathname, init = {}, auth = true) => {
-        const res = await fetch(`${base}${pathname}`, {
-          ...init,
-          headers: { ...(auth ? { authorization: `Bearer ${token}` } : {}), 'content-type': 'application/json', ...(init.headers || {}) },
+      // ⚠ A FRESH CONNECTION FOR EVERY CALL, NEVER A KEPT-ALIVE ONE. fetch kept the connection
+      // alive and a test's next call went out on it at once; when the daemon's loop was then held
+      // past its keep-alive (5 s + Node's 1 s buffer) by one long synchronous callback — a loaded
+      // box — its keep-alive timer ran before the read and the socket closed with the request
+      // unread: `fetch failed` (ECONNRESET) from a live daemon that never saw it (the deploy gate,
+      // 2026-12-05; lost-restore-harness-held-loop.test.js). A new connection waits in the
+      // listener's queue and is read when the loop is free. fetch drops `connection: close`, so
+      // this is http.request with no agent.
+      const call = (pathname, init = {}, auth = true) => new Promise((resolve, reject) => {
+        const payload = init.body === undefined || init.body === null ? null : Buffer.from(String(init.body));
+        const req = http.request(`${base}${pathname}`, {
+          method: init.method || 'GET',
+          agent: false,
+          headers: {
+            ...(auth ? { authorization: `Bearer ${token}` } : {}),
+            'content-type': 'application/json',
+            ...(init.headers || {}),
+            ...(payload ? { 'content-length': payload.length } : {}),
+          },
+        }, (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('error', reject);
+          res.on('end', () => {
+            let body = null;
+            try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { /* no body */ }
+            resolve({ status: res.statusCode, body });
+          });
         });
-        let body = null;
-        try { body = await res.json(); } catch { /* no body */ }
-        return { status: res.status, body };
-      };
+        req.on('error', reject);
+        req.end(payload || undefined);
+      });
       const d = {
         child,
         log: () => { try { return fs.readFileSync(logFile, 'utf8'); } catch { return ''; } },
