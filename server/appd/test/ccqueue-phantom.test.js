@@ -124,17 +124,26 @@ test('a cold read stays uncertain when its window empties: an empty replay of ha
   assert.equal(w.certain, false, 'the dequeue may have taken an item from before the window');
 });
 
-test('a cold read becomes certain once the session has sat idle: Claude Code had drained its queue', () => {
+test('a cold read holding no typed message becomes certain once the session has sat idle, and stays so for the next message; a typed one stays listed, not trusted', () => {
   const dir = scratch();
   const file = path.join(dir, 'idle.jsonl');
   const t = busyRounds(tail().prompt('go'), 30);
-  t.toolRound().enqueue('stale from an earlier turn');
+  t.toolRound().enqueue(note('stale'));
   const size = write(file, t);
   const idleSince = t.at() + 5_000;
   const tr = tracker({ coldLookback: Math.floor(size / 2) });
   const w = tr.poll('s', { transcript: file, sessionId: SID, state: 'idle', stateSinceMs: idleSince });
   noPhantoms(w, [], 'idle for hours');
-  assert.equal(w.certain, true, 'idle past the window: the queue is known empty');
+  assert.equal(w.certain, true, 'idle past the window with no typed message: none is waiting');
+  // The same cold read with a typed message from an earlier turn: an idle never drops it.
+  const file2 = path.join(dir, 'idle-typed.jsonl');
+  const t2 = busyRounds(tail().prompt('go'), 30);
+  t2.toolRound().enqueue('stale from an earlier turn');
+  const size2 = write(file2, t2);
+  const w3 = tracker({ coldLookback: Math.floor(size2 / 2) })
+    .poll('s', { transcript: file2, sessionId: SID, state: 'idle', stateSinceMs: t2.at() + 5_000 });
+  noPhantoms(w3, ['stale from an earlier turn'], 'idle for hours, typed');
+  assert.equal(w3.certain, false, 'listed, not trusted');
   // And a message queued after that is tracked with certainty.
   fs.appendFileSync(file, JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: new Date(NOW - 1000).toISOString(), sessionId: SID, content: 'a new one' }) + '\n');
   const w2 = tr.poll('s', { transcript: file, sessionId: SID, state: 'running', stateSinceMs: NOW - 2000 });
@@ -143,17 +152,20 @@ test('a cold read becomes certain once the session has sat idle: Claude Code had
   assert.equal(w2.items[0].editable, true);
 });
 
-// ---- the idle window: an unpaired enqueue older than it is unknown, not pending -----
+// ---- the idle window: a turn Claude Code starts itself runs with the state idle -----
 
-test('an enqueue from before an idle period of more than 10 s is not pending; one queued since still is', () => {
+test('an enqueue from before an idle period of more than 10 s stays listed, not trusted; one queued since is listed too', () => {
   const dir = scratch();
   const file = path.join(dir, 'w.jsonl');
   const t = tail().prompt('go').enqueue('never paired');
   const idleSince = t.at() + 2_000;
   write(file, t);
-  const long = tracker().poll('s', { transcript: file, sessionId: SID, state: 'idle', stateSinceMs: idleSince });
-  assert.deepEqual(long.items, [], 'not listed');
-  assert.equal(long.count, 0);
+  const tr = tracker();
+  const long = tr.poll('s', { transcript: file, sessionId: SID, state: 'idle', stateSinceMs: idleSince });
+  assert.deepEqual(long.items.map((i) => i.text), ['never paired'], 'still listed');
+  assert.equal(long.count, 1);
+  assert.equal(long.certain, false, 'no queue record for hours: not trusted');
+  assert.deepEqual(tr.items('s').map((i) => i.text), ['never paired'], 'the idle view is per look: the replay keeps it');
   const t2 = tail().prompt('go').enqueue('typed while a notification turn ran');
   write(file, t2);
   const since = tracker().poll('s', { transcript: file, sessionId: SID, state: 'idle', stateSinceMs: T0 });
