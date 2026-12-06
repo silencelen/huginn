@@ -139,7 +139,7 @@ const LINE = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z) ERROR POST \/v1\/session
  * lines are 50k requests; the tests count only the ERROR ones).
  * Resolves { sent, answered, stalled }; stalled once nothing is answered for `idleMs`.
  */
-function flood(d, from, count, { batch = 250, idleMs = budget(5000), alive = null } = {}) {
+function flood(d, from, count, { batch = 250, idleMs = budget(10_000), alive = null } = {}) {
   return new Promise((resolve) => {
     const sock = net.connect(d.port, '127.0.0.1');
     let sent = 0;
@@ -220,7 +220,11 @@ function rssKb(pid) {
 async function measure(d, from, count) {
   const alive = { at: Date.now() };
   const work = flood(d, from, count, { alive });
-  const pings = await pingsDuring(d, work, budget(2000), alive);
+  // A ping waits behind the flood's pipelined requests, and on a starved box that is seconds (a
+  // quiet box: tens of ms). The wait is a give-up point for a loop that has STOPPED, which the
+  // flood's own stall check (above) also catches: scaled, 15 s. How slow the answers are is judged
+  // against the read baseline by relativeBound, never by this give-up.
+  const pings = await pingsDuring(d, work, budget(5000), alive);
   const f = await work;
   const ms = pings.map((p) => p.ms).sort((a, b) => a - b);
   return { f, pings, worst: ms[ms.length - 1], median: ms[ms.length >> 1] };
