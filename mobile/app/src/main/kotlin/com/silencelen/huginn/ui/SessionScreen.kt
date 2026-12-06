@@ -10,27 +10,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.foundation.background
-import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -40,14 +31,12 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
@@ -96,9 +85,6 @@ fun SessionScreen(
     onLiveMode: (Boolean) -> Unit = {},
     /** The Screen tab came on screen or went away: the pane poll's pace (PanePace). */
     onScreenTab: (Boolean) -> Unit = {},
-    agents: com.silencelen.huginn.data.AgentsInfo?,
-    onAgentsOpen: () -> Unit,
-    onAgentsClose: () -> Unit,
     suggestions: List<String>,
     micGranted: Boolean,
     onRequestMic: () -> Unit,
@@ -246,6 +232,19 @@ fun SessionScreen(
         // question (2026-10-23). Null keeps the link bar.
         val cardQuestion = PromptGate.cardQuestion(screen?.questions.orEmpty())
         val hasQuestion = PromptGate.hasQuestion(readablePrompt, degradedAsk, planPending, screen?.questions.orEmpty())
+        // ⚠ THE HISTORY LOADING LINE LIVES IN THE HEADER (F3, the desktop's E20):
+        // "we should have the loading bar live inside the top predefined header, so
+        // whether its there or not it doesnt effect the chat." Drawn over the
+        // header's own bottom edge, the context strip's last pixels, so the header
+        // is the same height with it or without it; over the list it covered the
+        // rows the reader had just opened onto. The Conversation face's load only:
+        // the stream on screen, the session's or a picked agent's.
+        val headerLoad = when {
+            tab != 0 -> EarlierLoad.IDLE
+            selectedStream != null -> agentHistoryLoad
+            else -> historyLoad
+        }
+        SessionHeaderFrame(headerLoad) {
         TabRow(selectedTabIndex = tab) {
             Tab(selected = tab == 0, onClick = { onTab(0) }, text = { Text("Conversation") })
             Tab(
@@ -302,6 +301,7 @@ fun SessionScreen(
             nowMs = nowMs,
             onAutoResume = onAutoResume,
         )
+        }
         Box(Modifier.weight(1f)) {
             if (tab == 2) {
                 overviewPane()
@@ -364,11 +364,6 @@ fun SessionScreen(
                     side = screen?.side,
                     onDismissSide = onDismissSide,
                     spinner = screen?.spinner,
-                    statusLines = screen?.statusLines ?: emptyList(),
-                    transientLine = screen?.transientLine,
-                    agents = agents,
-                    onAgentsOpen = onAgentsOpen,
-                    onAgentsClose = onAgentsClose,
                     suggestions = suggestions,
                     micGranted = micGranted,
                     onRequestMic = onRequestMic,
@@ -483,11 +478,6 @@ private fun SessionConversation(
     /** A side question (`/btw`) open on the pane (the /screen poll's `side`), drawn as a card above the composer. */
     side: com.silencelen.huginn.data.SideQuestion? = null,
     spinner: String?,
-    statusLines: List<String>,
-    transientLine: String?,
-    agents: com.silencelen.huginn.data.AgentsInfo?,
-    onAgentsOpen: () -> Unit,
-    onAgentsClose: () -> Unit,
     suggestions: List<String>,
     draft: String,
     onDraft: (String) -> Unit,
@@ -662,92 +652,83 @@ private fun SessionConversation(
     // Answer button and the composer were all laid out under the keyboard and
     // typing went in blind. See `keyboardPadding` and ComposerStack below.
     Column(Modifier.fillMaxSize().keyboardPadding()) {
-        // What the session is doing RIGHT NOW, folded into the secondary row at the top. The
+        // What the session is doing RIGHT NOW, as ONE sentence under the pills. The
         // transcript stays silent until whole blocks complete, so without this the
         // conversation looked dead exactly when the most was happening — right
-        // after sending a message. The pane's own status line is the best source;
-        // the transcript's unresolved tool is the fallback; "working" is the floor.
-        // Shown while the turn runs, and ALSO while background work continues after
-        // it — a session blocked on a twenty-minute build used to read as stalled
-        // from here, with the truth visible only on the tmux screen.
-        // The transient per-tool row turns over constantly and vanishes between
-        // tools; shown from memory while the turn runs so the strip changes text
-        // in place instead of growing a line and losing it again on repeat.
-        var lastTransient by remember(name) { mutableStateOf<String?>(null) }
-        LaunchedEffect(transientLine, working) {
-            if (transientLine != null) lastTransient = transientLine
-            if (!working) lastTransient = null
-        }
-        var showWork by rememberSaveable(name) { mutableStateOf(false) }
-
-        // Pane-derived rows are trusted only while the session is actually
-        // working. The TUI keeps workflow and board rows in its persistent
-        // footer after the run ends — truthful on a terminal where they read as
-        // history, but mirrored into this strip they claimed a workflow was
-        // still running when it was long finished. The hook state knows better;
-        // background shells and agents are exempt because their liveness is
-        // already measured, not read off a screen.
-        val paneRows = if (working) statusLines else emptyList()
+        // after sending a message. Shown while the turn runs, and ALSO while
+        // background work continues after it — a session blocked on a
+        // twenty-minute build used to read as stalled from here.
+        //
+        // ⚠ ONE SENTENCE, NOT A CONTROL (12-05): "the status bar should only show
+        // the main sentence line like 'waiting for 4 background agents to finish'
+        // 'crafting response, etc.'" The agents, shells and "x of x agents" rows
+        // it used to carry, and the sheet it opened, repeated the pills above it,
+        // and its growing with them was part of the shift on open.
+        //
+        // The pane's spinner is trusted only while the session is actually
+        // working: the TUI keeps rows in its persistent footer after a run ends,
+        // and the hook state knows better.
         val paneSpinner = if (working) spinner else null
         val bgWork = page?.tasks?.isNotEmpty() == true || (page?.bgAgents ?: 0) > 0
-
         val showWorkStrip = working || bgWork
-        // THE SECONDARY ROW (PR 4): the stream picker and the work strip, which
-        // used to be two strips at opposite ends of this tab, are one band under
-        // the context strip, and it exists only when there is something in it —
+        // THE SECONDARY ROW (PR 4): the stream picker and the work line, one band
+        // under the context strip that exists only when there is something in it —
         // streams to pick between, or work going on.
         //
-        // ABOVE everything else in this tab, including the empty states: a picked
+        // OVER everything else in this tab, including the empty states: a picked
         // agent that has written nothing yet must still offer the way back to
         // Main, and a strip that disappears with the content is a trap.
         val showStreams = streamItems.size > 1 || (!streamsSupported && streamNote != null)
-        if (showStreams || showWorkStrip) {
-            Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                Column(Modifier.fillMaxWidth()) {
-                    StreamPickerRow(
-                        items = streamItems,
-                        selected = selectedStream,
-                        onPick = onSelectStream,
-                        enabled = streamsSupported,
-                        note = streamNote.takeIf { !streamsSupported },
-                        expanded = streamsExpanded,
-                        onToggleExpanded = onToggleStreamsExpanded,
+        // ⚠ LAID OVER THE CONVERSATION, NEVER ABOVE IT (F3, the desktop's E20). The
+        // pills come with the agents list, which is asked for only once the history
+        // has answered: in a row ABOVE the list they arrived under a reader already
+        // reading and pushed every row down, and the work line pushed again each
+        // time a turn started or ended. Over the list's top edge they move
+        // nothing; the list keeps [conversationBandRoom] above its first row at all
+        // times, so at the very top of a conversation the band never covers a row.
+        val bandRoom = conversationBandRoom()
+        // The ruler (D3b): a tick per message of the person over the whole
+        // conversation, a finger's strip to scrub; none from an older daemon.
+        // The phone draws no scroll bar of its own beside it.
+        val rulerIndex = personIndex?.takeIf { RulerMarks.shows(it, onAgent) }
+        val ruler: (@Composable () -> Unit)? = if (shown == null || rulerIndex == null) null else {
+                {
+                    ConversationRuler(
+                        index = rulerIndex,
+                        rows = rows,
+                        lead = headerItems,
+                        start = shown.windowStart,
+                        end = historyDetachedAt ?: shown.nextOffset,
+                        listState = listState,
+                        touch = true,
+                        onJump = { onJumpTo(it.at) },
+                        following = follow.following,
+                        bandDrags = bandDrags,
+                        // The strip sits in Android's right-edge back gesture: a drag along
+                        // it is the ruler's, not a Back (API 29+; nothing below that).
+                        modifier = Modifier.systemGestureExclusion(),
                     )
-                    if (showWorkStrip) {
-                        WorkStrip(
-                            spinner = paneSpinner,
-                            statusLines = paneRows,
-                            transient = if (working) lastTransient else null,
-                            activity = if (working) page?.activity else null,
-                            tasks = page?.tasks ?: emptyList(),
-                            bgAgents = page?.bgAgents ?: 0,
-                            working = working,
-                            onClick = { showWork = true },
-                        )
-                    }
                 }
             }
-        }
 
-        if (showWork) {
-            WorkSheet(
-                name = name,
-                spinner = paneSpinner,
-                statusLines = paneRows,
-                tasks = page?.tasks ?: emptyList(),
-                agents = agents,
-                onOpen = onAgentsOpen,
-                onClose = onAgentsClose,
-                // Closing the sheet is a navigation decision; stopping the poll is
-                // bookkeeping and belongs to the sheet's lifetime, above.
-                onDismiss = { showWork = false },
-            )
-        }
-
-
+        // ⚠ THE WEIGHT LIVES ON THE PLAIN FRAME, never on the SelectionContainer.
+        // Handed it directly, the scroll area takes the whole remaining height
+        // and the composer is laid out past the bottom edge and clipped away —
+        // a screen with no way to type into it, and nothing in the logs. The
+        // desktop learned this at ChatView.kt:314 and SessionView.kt:278; the
+        // phone's first SelectionContainer inherits it rather than rediscovers.
+        //
+        // The ruler's lane is the conversation's from the first frame (F3): the
+        // index lands after the first page, and a lane that opened then narrowed
+        // the list under the reader and re-wrapped every row.
+        ConversationFrame(
+            ruler = ruler,
+            rulerRoom = if (onAgent) 0.dp else RULER_TOUCH_WIDTH,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
         when {
             shownError != null && shown == null ->
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     EmptyState(
                         if (onAgent) "Nothing from this agent" else "No conversation yet",
                         // The mapping is written by a hook that fires on the first
@@ -755,17 +736,10 @@ private fun SessionConversation(
                         shownError,
                     )
                 }
-            shown == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            shown == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(strokeWidth = 2.dp)
             }
-            // ⚠ THE WEIGHT LIVES ON THE PLAIN BOX, never on the SelectionContainer.
-            // Handed it directly, the scroll area takes the whole remaining height
-            // and the composer is laid out past the bottom edge and clipped away —
-            // a screen with no way to type into it, and nothing in the logs. The
-            // desktop learned this at ChatView.kt:314 and SessionView.kt:278; the
-            // phone's first SelectionContainer inherits it rather than rediscovers.
-            else -> androidx.compose.foundation.layout.Row(Modifier.weight(1f).fillMaxWidth()) {
-            Box(Modifier.weight(1f).fillMaxHeight()) {
+            else -> Box(Modifier.fillMaxSize()) {
               // ⚠⚠ THE GATED TOOLBAR IS PROVIDED **OUTSIDE** THE SelectionContainer.
               // It was inside for 3.1.1 through 3.5.0 and did nothing at all:
               // SelectionContainer reads `LocalTextToolbar.current` in its OWN
@@ -805,8 +779,10 @@ private fun SessionConversation(
               LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
+                // The band's room above the first row whether or not a band is
+                // shown: the room never changes, so nothing moves (F3).
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                    start = 14.dp, end = 14.dp, top = 8.dp, bottom = 10.dp,
+                    start = 14.dp, end = 14.dp, top = 8.dp + bandRoom, bottom = 10.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
@@ -834,12 +810,48 @@ private fun SessionConversation(
               }
               }
               }
+              // The EARLIER page's line is in the session's header (F3); the later
+              // page's stays over the bottom of the list, which moves nothing either.
+              LaterLoadingLine(laterLoad)
+            }
+        }
+        if (showStreams || showWorkStrip) {
+            ConversationBand {
+                Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                    Column(Modifier.fillMaxWidth()) {
+                        StreamPickerRow(
+                            items = streamItems,
+                            selected = selectedStream,
+                            onPick = onSelectStream,
+                            enabled = streamsSupported,
+                            note = streamNote.takeIf { !streamsSupported },
+                            expanded = streamsExpanded,
+                            onToggleExpanded = onToggleStreamsExpanded,
+                        )
+                        if (showWorkStrip) {
+                            WorkLine(
+                                // The spinner's words while a turn runs; else the
+                                // background sentence (the desktop's status bar's one).
+                                WorkSummary.sentence(
+                                    spinner = paneSpinner,
+                                    working = working,
+                                    tasks = page?.tasks ?: emptyList(),
+                                    bgAgents = page?.bgAgents ?: 0,
+                                    live = working || bgWork,
+                                ),
+                                // Background work alone gets the quiet dot, not the pulse.
+                                live = working,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (shown != null) {
+              JumpMissedLine(if (onAgent) null else historyMissed)
               // The shared pill, floating over the list's bottom edge (`:ui`
               // Follow.kt): "Back to bottom" while scrolled up, "New messages"
               // once something landed below. Same scrollToNewest as the latch.
-              EarlierLoadingLine(stripLoad)
-              LaterLoadingLine(laterLoad)
-              JumpMissedLine(if (onAgent) null else historyMissed)
               // Detached (a ruler jump far back, or history read past the window's
               // ceiling), the pill reads "Jump to latest" and the tail is read afresh
               // before the same landing as the latch.
@@ -852,28 +864,7 @@ private fun SessionConversation(
                       listState.scrollToNewest(itemCountNow, animate = !detached)
                   }
               }
-            }
-            // The ruler (D3b): a tick per message of the person over the whole
-            // conversation, a finger's strip to scrub; none from an older daemon.
-            // The phone draws no scroll bar of its own beside it.
-            personIndex?.takeIf { RulerMarks.shows(it, onAgent) }?.let { idx ->
-                ConversationRuler(
-                    index = idx,
-                    rows = rows,
-                    lead = headerItems,
-                    start = shown.windowStart,
-                    end = historyDetachedAt ?: shown.nextOffset,
-                    listState = listState,
-                    touch = true,
-                    onJump = { onJumpTo(it.at) },
-                    following = follow.following,
-                    bandDrags = bandDrags,
-                    // The strip sits in Android's right-edge back gesture: a drag along
-                    // it is the ruler's, not a Back (API 29+; nothing below that).
-                    modifier = Modifier.systemGestureExclusion(),
-                )
-            }
-            }
+        }
         }
 
         // Suggested next messages, at the turn boundary only. A live prompt's
@@ -1115,291 +1106,6 @@ fun SessionSubtitle(page: TranscriptPage?, screen: Screen?) {
     )
 }
 
-
-/**
- * The "what is it doing right now" strip. Priority of sources: the pane's own
- * status line (verbatim-ish, the way Claude Code shows it), then the transcript's
- * unresolved tool, then the bare fact of running. Tapping it jumps to the newest
- * content, since "what is happening" and "show me" are the same impulse.
- */
-@Composable
-private fun WorkStrip(
-    spinner: String?,
-    statusLines: List<String>,
-    transient: String?,
-    activity: com.silencelen.huginn.data.Activity?,
-    tasks: List<com.silencelen.huginn.data.BgTask>,
-    bgAgents: Int,
-    /** The session is working right now; background work alone gets the quiet dot, not the green pulse. */
-    working: Boolean,
-    onClick: () -> Unit,
-) {
-    val headline = spinner ?: activity?.let { a ->
-        buildString {
-            append(a.tool ?: "working")
-            a.detail?.takeIf { it.isNotBlank() }?.let { append("  ").append(it) }
-            if (a.subagents > 0) append("  ·  ${a.subagents} subagent${if (a.subagents == 1) "" else "s"}")
-        }
-    } ?: if (tasks.isNotEmpty() || bgAgents > 0) "background work" else "working"
-
-    // Durable rows first (workflow phases, agent counts), then background shells,
-    // then the in-place transient slot — which changes text but never appears and
-    // disappears mid-turn, because that made the strip pump up and down.
-    val detailRows = buildList {
-        addAll(statusLines)
-        tasks.take(2).forEach { t ->
-            add("◦ ${t.command}" + if (t.forSeconds > 0) " · ${agoShort(t.forSeconds)}" else "")
-        }
-        if (bgAgents > 0 && statusLines.none { it.contains("agent") }) {
-            add("$bgAgents background agent${if (bgAgents == 1) "" else "s"}")
-        }
-        transient?.let { add(it) }
-    }.take(3)
-
-    // ONE LINE (PR 4): the strip is half of the secondary row now, and a band
-    // that grows to four lines mid-turn is the pumping the transient slot was
-    // already built to avoid. The headline leads; the freshest detail follows on
-    // the same line; everything else is one tap away in the work sheet.
-    val detail = detailRows.lastOrNull()
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth(),
-        onClick = onClick,
-    ) {
-        Row(
-            Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (working) PulsingDot(MaterialTheme.colorScheme.primary) else StateDot("idle")
-            Spacer(Modifier.width(8.dp))
-            Text(
-                headline,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = detail == null),
-            )
-            if (detail != null) {
-                Text(
-                    "  ·  $detail",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Icon(
-                Icons.Filled.ExpandLess,
-                contentDescription = "Open work details",
-                modifier = Modifier.size(16.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-/** "12s", "4m", "1h 12m" — elapsed for a background task, kept short. */
-private fun agoShort(seconds: Long): String = when {
-    seconds < 60 -> "${seconds}s"
-    seconds < 3600 -> "${seconds / 60}m"
-    else -> "${seconds / 3600}h ${(seconds % 3600) / 60}m"
-}
-
-
-/**
- * How many agents the fan-out PLANNED, read off the TUI's own progress row
- * ("0/4 agents done"), or null when no row says so.
- *
- * It has to come from here rather than from the agent files: a planned agent has
- * no file until it starts, so counting files undercounts the total for exactly
- * as long as the fan-out is interesting to look at. Takes the largest total on
- * screen, since several workflow rows can be present and the widest is the job.
- */
-internal fun plannedAgents(statusLines: List<String>): Int? {
-    val re = Regex("(\\d+)\\s*/\\s*(\\d+)\\s+agents?\\s+done")
-    return statusLines
-        .mapNotNull { re.find(it)?.groupValues?.get(2)?.toIntOrNull() }
-        .maxOrNull()
-}
-
-/**
- * The work strip, opened. Everything the strip compresses: the TUI's progress
- * rows, background shells, and — the reason it exists — the individual agents
- * behind "0/4 agents done", each with its task and what it is doing right now.
- * Polled only while open; agents are files on huginn, and reading two dozen
- * transcript tails every three seconds is a cost worth paying only while
- * somebody is actually looking.
- */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-@Composable
-private fun WorkSheet(
-    name: String,
-    spinner: String?,
-    statusLines: List<String>,
-    tasks: List<com.silencelen.huginn.data.BgTask>,
-    agents: com.silencelen.huginn.data.AgentsInfo?,
-    onOpen: () -> Unit,
-    onClose: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    // Started and stopped by the SHEET'S OWN existence. Stopping only in
-    // onDismissRequest meant every other way the sheet can go — back navigation, the
-    // session being killed, a rail switch, the destination changing while
-    // backgrounded — left a 3-second agents poll running in viewModelScope forever,
-    // against a session no longer on screen.
-    DisposableEffect(name) {
-        onOpen()
-        onDispose { onClose() }
-    }
-    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
-        LazyColumn(
-            Modifier.fillMaxWidth(),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                start = 18.dp, end = 18.dp, bottom = 28.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            item {
-                Text(
-                    spinner ?: "Work in $name",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            items(statusLines.size) { i ->
-                Text(
-                    statusLines[i],
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (tasks.isNotEmpty()) {
-                item {
-                    Text(
-                        "Background shells",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                }
-                items(tasks.size) { i ->
-                    val t = tasks[i]
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        PulsingDot(MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(9.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                t.command,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 2,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            agoShort(t.forSeconds),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-            val list = agents?.agents ?: emptyList()
-            // The TUI's own denominator, which counts agents that have not started
-            // yet. Ours came from the agent FILES on huginn, and a planned agent has
-            // no file until it runs — so "1 of 2 agents" sat beside the pane's
-            // "1/6 agents done" and read as a different fan-out. Same number, same
-            // phrasing, taken from the row Claude Code already prints.
-            val planned = plannedAgents(statusLines)
-            val done = list.count { !it.active }
-            item {
-                Text(
-                    when {
-                        agents == null -> "Agents…"
-                        list.isEmpty() && planned == null -> "No agents in this session recently"
-                        else -> "$done of ${maxOf(planned ?: list.size, list.size)} agents done"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
-            items(list.size) { i -> AgentRow(list[i]) }
-        }
-    }
-}
-
-@Composable
-private fun AgentRow(a: com.silencelen.huginn.data.AgentRun) {
-    Surface(
-        color = if (a.active) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(10.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (a.active) PulsingDot(MaterialTheme.colorScheme.primary)
-                else Box(
-                    Modifier.size(8.dp)
-                        .clip(androidx.compose.foundation.shape.CircleShape)
-                        .background(MaterialTheme.colorScheme.outline)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (a.active) "working" else "settled",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (a.active) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                a.workflow?.let { wf ->
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        // wf_b3db6247-567 → b3db6247: enough to tell runs apart.
-                        wf.removePrefix("wf_").substringBefore("-"),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = com.silencelen.huginn.ui.theme.LocalMonoStyle.current.fontFamily,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                Text(
-                    relTime(a.updatedAt),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            a.task?.let { task ->
-                Spacer(Modifier.size(3.dp))
-                Text(
-                    // The boilerplate context header buries the actual ask.
-                    task.removePrefix("CONTEXT:").trim(),
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 2,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                )
-            }
-            // A settled agent's own conclusion beats its last tool call as an
-            // epitaph; the live line stays for agents still working.
-            val closing = if (!a.active && !a.summary.isNullOrBlank()) a.summary else a.lastLine
-            closing?.let { last ->
-                Spacer(Modifier.size(3.dp))
-                Text(
-                    last,
-                    style = if (last == a.summary) MaterialTheme.typography.bodySmall
-                    else com.silencelen.huginn.ui.theme.LocalMonoStyle.current,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
 
 /** How long the pill waits for the tail read afresh before landing anyway. */
 private const val BACK_TO_LATEST_WAIT_MS: Long = 10_000
