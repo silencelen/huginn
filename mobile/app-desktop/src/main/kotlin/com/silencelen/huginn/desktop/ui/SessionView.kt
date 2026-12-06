@@ -1349,6 +1349,14 @@ private fun ConversationTab(
             // The gap between rows is a density decision the shell owns, not a
             // property of a transcript row — same seam the chat view reads.
             val metrics = LocalTranscriptMetrics.current
+            // ⚠ THE END'S ROOM ONLY WHILE THE LINE SHOWS (F5d, 12-06: "margin only while
+            // it shows"). Kept at all times, the line's room was a line of empty gap above
+            // the chips whenever the session was idle; idle, the last line now sits right
+            // above them. At the end the line coming takes its height from the end and the
+            // end is kept (FollowNewest, KeepEnd), so the last lines move up by about a
+            // line, and the line going gives it back. A reader higher up keeps the row
+            // they read: the list keeps its first visible row, nothing moves.
+            val statusRoom = if (statusLine != null) STATUS_ROOM else 0.dp
             // The four selection verbs, over the transcript and NOWHERE else: this
             // provides LocalTextContextMenu, which every TextField reads, so wrapping
             // any higher would put "Explain" in the right-click menu of the composer
@@ -1362,10 +1370,10 @@ private fun ConversationTab(
                         Modifier.fillMaxSize().padding(horizontal = 16.dp).onScrollInput { scrolls.value++ },
                         state = listState,
                         // STRIP_ROOM above the first row whether or not a strip is
-                        // shown, and STATUS_ROOM below the last whether or not a
-                        // status line is: neither room ever changes, so nothing moves
-                        // (E20). At the end, the bottom room is the list's end margin.
-                        contentPadding = PaddingValues(top = metrics.rowPadding + STRIP_ROOM, bottom = STATUS_ROOM),
+                        // shown: that room never changes, so nothing moves (E20). The
+                        // status line's below the last only while the line shows (F5d).
+                        // At the end, the bottom room is the list's end margin.
+                        contentPadding = PaddingValues(top = metrics.rowPadding + STRIP_ROOM, bottom = statusRoom),
                         verticalArrangement = Arrangement.spacedBy(metrics.rowSpacing),
                     ) {
                         // The conversation IS the history, and it pages back by
@@ -1398,7 +1406,8 @@ private fun ConversationTab(
             // ⚠ THE STATUS LINE LIES OVER THE LIST'S BOTTOM EDGE (2026-12-06), as the
             // strip lies over its top. As a slot under the list it drew an empty band
             // above the chips whenever there was nothing to say; now nothing is drawn
-            // then, and STATUS_ROOM is where it lands when there is. First of the
+            // then, and the list's end makes room for it (statusRoom) only while it is
+            // drawn. First of the
             // overlays, so the later page's line and the pill are drawn over it.
             StatusBar(statusLine?.sentence, statusLine?.live == true, Modifier.align(Alignment.BottomStart))
             // The EARLIER page's line is in the session's header (E20); the later
@@ -1415,8 +1424,8 @@ private fun ConversationTab(
             // ceiling), the pill reads "Jump to latest" and the tail is read afresh
             // before the same landing as the latch.
             val detached = detachedShown != null
-            // Above the status line's room, so the two never meet.
-            BackToBottomPill(follow.away, follow.unseen, Modifier.padding(bottom = STATUS_ROOM), detached = detached) {
+            // Above the status line's room while the line shows, so the two never meet.
+            BackToBottomPill(follow.away, follow.unseen, Modifier.padding(bottom = statusRoom), detached = detached) {
                 if (detached) { if (onAgent) controller.agentBackToLatest() else controller.backToLatest() }
                 scope.launch {
                     if (detached) withTimeoutOrNull(BACK_TO_LATEST_WAIT_MS) { snapshotFlow { detachedNow }.first { it == null } }
@@ -1476,15 +1485,18 @@ internal val STRIP_ROOM = 34.dp
 
 /**
  * The room the conversation keeps below its last row for the status line, which is
- * laid over the list's bottom edge: the line's whole height, kept whether or not a
- * line is shown, so the line never covers the last row and its coming and going moves
- * nothing. Higher up, rows scroll under the line.
+ * laid over the list's bottom edge: the line's whole height, ONLY WHILE THE LINE SHOWS
+ * (F5d, 12-06: "margin only while it shows"; kept at all times, it was a line of empty
+ * gap above the chips whenever the session was idle). So the line never covers the
+ * last row at the end (the end is kept as it comes: FollowNewest, [KeepEnd]), and
+ * higher up rows scroll under it.
  */
 internal val STATUS_ROOM: Dp = STATUS_BAR_HEIGHT
 
 /**
  * Keeps a reader who was at the end of [listState] at the end when its viewport
- * changes height (chips, the composer, a card, the window). Judged by the measure
+ * changes height (chips, the composer, a card, the window) or the room at its end
+ * does (the status line coming, F5d). Judged by the measure
  * just BEFORE the change, whatever the follow latch says: there, the last row ended
  * inside the viewport. A reader higher up is left exactly where they were (the list
  * keeps its top), and a scroll already under way is left to land: the reader's own,
@@ -1498,7 +1510,10 @@ private fun KeepEnd(listState: LazyListState, key: Any?, itemCount: Int) {
         snapshotFlow { listState.layoutInfo }.collect { after ->
             val prev = before
             before = after
-            if (prev == null || prev.viewportSize.height == after.viewportSize.height) return@collect
+            if (prev == null) return@collect
+            if (prev.viewportSize.height == after.viewportSize.height && prev.afterContentPadding == after.afterContentPadding) {
+                return@collect
+            }
             if (!prev.endInView() || listState.isScrollInProgress) return@collect
             // Out of the layout pass first: a scroll from inside it is a re-entrant measure.
             withFrameNanos { }

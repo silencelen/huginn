@@ -54,13 +54,15 @@ import kotlinx.coroutines.launch
  * status line on mobile back to above the chat input box like it is on desktop"),
  * the way the desktop's status line does since F5b: OVER the conversation's bottom
  * edge ([ConversationFoot]), just above the suggestion chips and the composer,
- * nothing drawn while there is nothing to say, and a FIXED room below the list's
- * last row ([workLineRoom]), so the line coming or going moves nothing. The pills
- * stay over the top edge, in a room of their own height.
+ * nothing drawn while there is nothing to say, and the line's room below the list's
+ * last row ([workLineRoom]) ONLY WHILE THE LINE SHOWS (F5d, 12-06: "margin only while
+ * it shows"): idle, the last line sits right above the chips. The pills stay over the
+ * top edge, in a room of their own height.
  *
  * And the end stays the end: while the reader is at the end, the chips coming or
  * going, the input growing and the keyboard opening or closing keep the LAST LINE
- * fully in view, with no "Back to bottom"; a reader scrolled up keeps the row they
+ * fully in view, with no "Back to bottom", and so does the line coming or going (the
+ * last line may move by the line's height); a reader scrolled up keeps the row they
  * are reading where it is.
  *
  * Measured in `SessionScreen.kt`'s arrangement of the shared pieces (`:app` has no
@@ -92,9 +94,10 @@ class PhoneStatusLineTest {
         val last = lastRow(l)
         val chips = assertNotNull(l.chips, "no chips after the turn:\n${table()}")
         val gap = chips.top - last.bottom
+        // F5d: no room is kept while there is no line. RED on 56fdf921 (the fixed room).
         assertTrue(
-            gap <= screen.lineRoom + 8f + SLACK,
-            "a blank band of $gap px between the last line and the chips (room ${screen.lineRoom} + 8):\n${table()}",
+            gap <= 8f + ROW_SPACING + SLACK,
+            "a blank band of $gap px between the last line and the chips (at most 8 + the row spacing $ROW_SPACING):\n${table()}",
         )
         assertEquals(null, l.strip, "the line is drawn while there is nothing to say:\n${table()}")
         assertEquals(null, l.pill, "\"Back to bottom\" while the reader is at the end:\n${table()}")
@@ -172,9 +175,28 @@ class PhoneStatusLineTest {
             still("sent, work started")
         }
 
-    /** GUARD (F3 already laid the line over the list): the line coming and going moves no row, at the end and scrolled up. */
+    /**
+     * F5d (12-06, "margin only while it shows"): at the end the last line sits right
+     * above the list's end while there is no line and right above the line while it
+     * shows; the line coming may move it by the line's height, the line going puts it
+     * back; never cut, never "Back to bottom". RED on 56fdf921 at "idle at the end": the
+     * fixed room left a line's gap under the last line. Scrolled up, the line coming or
+     * going moves no row (a GUARD: the list keeps its first visible row).
+     */
     @Test
-    fun `the work line coming and going moves no row, at the end and scrolled up`() = session(360, 740) {
+    fun `at the end the last line sits right above the line while it shows, scrolled up nothing moves`() = session(360, 740) {
+        fun atEnd(phase: String, shows: Boolean): Rect {
+            val l = settle(phase)
+            assertEquals(shows, l.strip != null, "$phase: the work line is ${if (shows) "missing" else "still drawn"}:\n${table()}")
+            val last = lastRow(l)
+            val floor = l.strip?.top ?: l.list.bottom
+            assertTrue(
+                floor - last.bottom <= 8f + ROW_SPACING + SLACK,
+                "$phase: an empty band of ${floor - last.bottom} px under the last line (bottom ${last.bottom}, floor $floor):\n${table()}",
+            )
+            assertEquals(null, l.pill, "$phase: \"Back to bottom\" while the reader is at the end:\n${table()}")
+            return last
+        }
         fun noMove(before: Look, phase: String): Look {
             val l = settle(phase)
             before.rows.forEach { (name, box) ->
@@ -185,12 +207,19 @@ class PhoneStatusLineTest {
             return l
         }
         screen.working = false
-        val idle = settle("idle at the end")
+        val idle = atEnd("idle at the end", shows = false)
         screen.working = true
-        val working = noMove(idle, "work started at the end")
+        val on = atEnd("work started at the end", shows = true)
+        assertTrue(
+            abs(on.top - idle.top) <= screen.lineRoom + SLACK,
+            "work starting moved the last line ${idle.top} -> ${on.top}, more than the line's ${screen.lineRoom}:\n${table()}",
+        )
         screen.working = false
-        noMove(working, "work ended at the end")
+        val off = atEnd("work ended at the end", shows = false)
+        assertTrue(abs(off.top - idle.top) <= SLACK, "work ending left the last line at ${off.top}, not ${idle.top}:\n${table()}")
         screen.working = true
+        val again = atEnd("work started again at the end", shows = true)
+        assertTrue(abs(again.top - on.top) <= SLACK, "work starting again put the last line at ${again.top}, not ${on.top}:\n${table()}")
         val up = readerScrollsTo(12)
         screen.working = false
         val upIdle = noMove(up, "work ended, scrolled up")
@@ -240,7 +269,7 @@ class PhoneStatusLineTest {
         var composerLines by mutableStateOf(1)
         var keyboard by mutableStateOf(0.dp)
         var agents by mutableStateOf(agents)
-        /** The room the list keeps below its last row ([workLineRoom]) as composed, in px (density 1). */
+        /** The line's height, the room the list keeps below its last row while the line shows ([workLineRoom]), in px (density 1). */
         var lineRoom = 0f
     }
 
@@ -383,14 +412,16 @@ class PhoneStatusLineTest {
             val items = StreamPicker.items(if (s.agents) AGENTS else emptyList(), NOW, null, false)
             val sentence = WorkSummary.sentence("Crafting response… · 12s", true, emptyList(), 2, true)
             val bandRoom = conversationBandRoom()
-            val lineRoom = workLineRoom()
-            s.lineRoom = lineRoom.value
+            val lineHeight = workLineRoom()
+            s.lineRoom = lineHeight.value
+            // F5d: the line's room only while the line is drawn, as SessionScreen keeps it.
+            val lineRoom = if (s.working) lineHeight else 0.dp
             ConversationFrame(ruler = null, rulerRoom = RULER_TOUCH_WIDTH, modifier = Modifier.weight(1f).fillMaxWidth()) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize().testTag(LIST),
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp + bandRoom, bottom = 4.dp + lineRoom),
-                    verticalArrangement = Arrangement.spacedBy(9.dp),
+                    verticalArrangement = Arrangement.spacedBy(ROW_SPACING.dp),
                 ) {
                     items(ROWS, key = { it }) { i -> Text("$ROW_HEAD$i. $FILLER", Modifier.fillMaxWidth()) }
                 }
@@ -421,6 +452,8 @@ class PhoneStatusLineTest {
         /** Long enough for the pill's slide in or out to finish. */
         const val PILL_FRAMES = 40
         const val SLACK = 0.5f
+        /** The gap between rows, as the screen's list sets it. */
+        const val ROW_SPACING = 9f
         val KEYBOARD = 300.dp
         val COMPOSER = 56.dp
         val COMPOSER_LINE = 20.dp

@@ -431,7 +431,9 @@ class PhoneSessionShiftTest {
                 ContextStrip()
             }
             val room = conversationBandRoom()
-            val lineRoom = workLineRoom()
+            val lineHeight = workLineRoom()
+            // F5d: the line's room only while the line is drawn, as SessionScreen keeps it.
+            val lineRoom = if (o.working) lineHeight else 0.dp
             val rows = o.rows
             val index = o.index
             ConversationFrame(
