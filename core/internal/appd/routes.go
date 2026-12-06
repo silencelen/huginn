@@ -335,7 +335,9 @@ func (c *Client) TryPreferred(ctx context.Context) bool {
 	if len(pins) == 0 {
 		return false
 	}
-	conn, err := c.dialPinned(pins)(ctx, "tcp", hostPort(pref))
+	// A session cache of its own, thrown away: this check is always a full
+	// handshake, so it judges the live leaf and keeps nothing.
+	conn, err := c.dialPinned(pins, newSessionCache())(ctx, "tcp", hostPort(pref))
 	if err != nil {
 		c.note(0, gen, err)
 		return false

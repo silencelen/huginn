@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -298,6 +299,37 @@ func TestE2ERealAppd(t *testing.T) {
 		if !IsPermanent(err) {
 			t.Fatalf("events for a missing run: want permanent, got %v (%v)", err, Classify(err))
 		}
+	})
+
+	// Resumption against appd's own TLS (Node), each handshake timed: the
+	// measurement behind sessionCache. Every connection is judged on appd's leaf.
+	t.Run("a pinned connection resumes its TLS session with appd", func(t *testing.T) {
+		c := client(a.url())
+		handshake := func(sessions *sessionCache, wantResumed bool) time.Duration {
+			t.Helper()
+			start := time.Now()
+			conn, err := c.dialPinned([]string{a.fp()}, sessions)(ctx, "tcp", strings.TrimPrefix(a.url(), "https://"))
+			took := time.Since(start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cs := conn.(*tls.Conn).ConnectionState()
+			if cs.DidResume != wantResumed || Fingerprint(cs.PeerCertificates[0].Raw) != a.fp() {
+				t.Fatalf("resumed=%v, want %v, on appd's own leaf", cs.DidResume, wantResumed)
+			}
+			exchangeOnce(t, conn)
+			return took
+		}
+		warm := newSessionCache()
+		handshake(warm, false)
+		var full, resumed []time.Duration
+		for range 8 {
+			full = append(full, handshake(newSessionCache(), false))
+			resumed = append(resumed, handshake(warm, true))
+		}
+		slices.Sort(full)
+		slices.Sort(resumed)
+		t.Logf("pinned handshake with appd on loopback, median of 8: full %v, resumed %v", full[4], resumed[4])
 	})
 
 	// How a core on the server itself was paired. The same

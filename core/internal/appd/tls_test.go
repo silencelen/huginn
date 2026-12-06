@@ -40,7 +40,7 @@ type testCert struct {
 }
 
 // mintCert is a self-signed P-256 pair of our own, like appd mints.
-func mintCert(t *testing.T, cn string) testCert {
+func mintCert(t testing.TB, cn string) testCert {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

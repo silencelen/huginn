@@ -398,6 +398,8 @@ func (c *Client) probe(ctx context.Context, tok string, pinned bool) (string, er
 		ServerName:         sni(base.Hostname()),
 		NextProtos:         []string{"http/1.1"},
 		MinVersion:         tls.VersionTLS12,
+		// ⚠ NO ClientSessionCache, EVER: this channel trusts anyone, so it
+		// neither asks for, offers nor keeps a ticket (resume_test.go).
 	})
 	defer tc.Close()
 	// The handshake and the exchange share one deadline; a peer that stalls
@@ -498,8 +500,12 @@ func (c *Client) probe(ctx context.Context, tok string, pinned bool) (string, er
 // parallel list loads and the desktop's polls, beside the long-lived watch
 // stream, screen long poll and device poll. It used to keep 4: every connection
 // above that was closed the moment it went idle and dialled again by the next
-// burst, a full TLS handshake each (no resumption, see dialPinned), which is
-// ~45 ms against appd on loopback and two round trips more over a mesh link.
+// burst, a TLS handshake each, and two round trips more over a mesh link. A
+// full one was measured at ~45 ms against appd on loopback when this was
+// written; an idle test appd does one in 3-4 ms, and a resumed one
+// (sessionCache) in about a quarter less: TLS 1.3 resumption still costs a key
+// exchange and the round trip, it only skips the certificate. TestE2ERealAppd
+// logs both against appd, BenchmarkPinnedHandshake against a Go server.
 // appd closes a connection idle for ~6 s itself, so a bigger pool holds nothing
 // for long.
 const idlePerHost = 16
@@ -520,7 +526,8 @@ const poolIdleTimeout = 4 * time.Second
 // all after a token change (whose new token has proved NOTHING about that
 // peer), it must not carry another request. So the transport is keyed by the
 // token's tag and the exact set, and replaced — idle connections closed — the
-// moment either differs.
+// moment either differs. Its TLS sessions go with it: each transport has a
+// sessionCache of its own, so no ticket crosses a pin set or a token either.
 func (c *Client) pinnedTransport(tok string, pins []string) *http.Transport {
 	key := PinTag(tok) + "|" + strings.Join(pins, ",")
 	c.mu.Lock()
@@ -537,7 +544,7 @@ func (c *Client) pinnedTransport(tok string, pins []string) *http.Transport {
 		// box. The pin would still hold, but nothing here should ever route
 		// through a third party.
 		Proxy:          nil,
-		DialTLSContext: c.dialPinned(snapshot),
+		DialTLSContext: c.dialPinned(snapshot, newSessionCache()),
 		// Only https goes through this transport; refuse rather than dial a
 		// cleartext connection if anything ever asks it to.
 		DialContext: func(context.Context, string, string) (net.Conn, error) {
@@ -563,11 +570,19 @@ func (c *Client) pinnedTransport(tok string, pins []string) *http.Transport {
 // it to that.) InsecureSkipVerify only turns off the CA/hostname check, which
 // the pin replaces (rule 4): the cert is named `huginn-appd` and dialled by IP.
 //
+// ⚠⚠ A RESUMED CONNECTION IS JUDGED TOO. crypto/tls calls VerifyConnection on
+// a resumption as well, with PeerCertificates restored from the session —
+// before the client's Finished in both versions — so the same check refuses
+// it, still before any request byte. The leaf it judges is the one judged at
+// the session's full handshake; sessionWindow bounds how long that stands in
+// for the live one. resume_test.go proves all of it against crypto/tls rather
+// than its documentation.
+//
 // ⚠ THE HANDSHAKE HAS A DEADLINE. A peer that accepts TCP and
 // never finishes TLS would otherwise hold the request — and the serve loop
 // waiting on it — for as long as the caller's context allows, which for a
 // background context is forever.
-func (c *Client) dialPinned(pins []string) func(context.Context, string, string) (net.Conn, error) {
+func (c *Client) dialPinned(pins []string, sessions *sessionCache) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		hctx, cancel := context.WithTimeout(ctx, c.hs)
 		defer cancel()
@@ -579,6 +594,7 @@ func (c *Client) dialPinned(pins []string) func(context.Context, string, string)
 		}
 		host, _, _ := net.SplitHostPort(addr)
 		var refused *PinMismatchError
+		cache := sessions.at(raw.RemoteAddr().String())
 		tc := tls.Client(raw, &tls.Config{
 			InsecureSkipVerify: true, // ⚠ ONLY because VerifyConnection below is the check
 			VerifyConnection: func(cs tls.ConnectionState) error {
@@ -588,6 +604,7 @@ func (c *Client) dialPinned(pins []string) func(context.Context, string, string)
 				}
 				fp := Fingerprint(cs.PeerCertificates[0].Raw)
 				if slices.Contains(pins, fp) {
+					cache.passed(cs.DidResume)
 					return nil
 				}
 				refused = &PinMismatchError{FP: fp}
@@ -596,8 +613,10 @@ func (c *Client) dialPinned(pins []string) func(context.Context, string, string)
 			ServerName: sni(host),
 			NextProtos: []string{"http/1.1"},
 			MinVersion: tls.VersionTLS12,
-			// No ClientSessionCache, so no resumption: a ticket cached under
-			// one pin set must never shortcut a handshake under another.
+			// This transport's own sessions, for this address only: a ticket
+			// cached under one pin set never shortcuts a handshake under
+			// another (sessionCache).
+			ClientSessionCache: cache,
 		})
 		if err := tc.HandshakeContext(hctx); err != nil {
 			raw.Close()
