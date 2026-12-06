@@ -223,7 +223,9 @@ function walkLines(file, from, to, onLine, clock = null) {
 /**
  * walkLines over any byte source `{read(buf, off, len, pos) -> n}`: the file
  * itself (sync), or bytes already read off the loop (memSource). The same walk
- * either way, so the two can never compute different things.
+ * either way, so the two can never compute different things. A source with
+ * `view(pos, len)` (memSource) is walked in place, as one chunk: no copy per
+ * CHUNK, and no carry grown a CHUNK at a time to the length of a long line.
  */
 function walkSource(src, from, to, onLine, clock = null) {
   if (to <= from) return from;
@@ -235,9 +237,13 @@ function walkSource(src, from, to, onLine, clock = null) {
   let pending = [];
   try {
     while (pos < to) {
-      const want = Math.min(CHUNK, to - pos);
-      const buf = Buffer.allocUnsafe(want);
-      const n = fd.read(buf, 0, want, pos);
+      let buf;
+      let n;
+      if (fd.view) { buf = fd.view(pos, to - pos); n = buf.length; } else {
+        const want = Math.min(CHUNK, to - pos);
+        buf = Buffer.allocUnsafe(want);
+        n = fd.read(buf, 0, want, pos);
+      }
       if (n <= 0) break;
       const base = pos - carry.length;               // where chunk[0] sits in the file
       pos += n;
@@ -1074,20 +1080,14 @@ const STEP = 2 * 1024 * 1024;
 
 /**
  * Advances `target` (anything with a `parsedBytes` cursor and a clock) to
- * `size`, a STEP at a time. A line longer than a step widens the step until it
- * completes; an unfinished line at the end is left for the next call, as the
- * sync walk leaves it. Pauses only after a step that parsed something.
+ * `size`, a STEP at a time. A line longer than a step is read on, a STEP more
+ * at a time, until it completes; an unfinished line at the end is left for the
+ * next call, as the sync walk leaves it. Pauses only after a step that parsed
+ * something.
  */
 async function advance(target, file, size, onLine, pause) {
   while (target.parsedBytes < size) {
-    const from = target.parsedBytes;
-    let to = Math.min(size, from + STEP);
-    let r;
-    for (;;) {
-      r = await stepOffLoop(target, file, from, to, onLine);
-      if (r !== 'short' || to >= size) break;
-      to = Math.min(size, from + (to - from) * 2);
-    }
+    const r = await stepOffLoop(target, file, target.parsedBytes, size, onLine);
     // 'moved': another walk parsed this step meanwhile; the loop gets its turn as
     // after any step that parsed something, then this walk goes on from the cursor.
     if (r !== 'parsed' && r !== 'moved') return;
@@ -1107,31 +1107,65 @@ async function advance(target, file, size, onLine, pause) {
  * in ONE synchronous stretch after the read returns, and only if the cursor is
  * still where the read began ('moved' otherwise: the caller starts again from
  * where it is now, so a walk that ran meanwhile is never parsed twice).
- * 'short': no whole line in [from, to). 'parsed': the cursor moved.
+ * 'short': no whole line between `from` and the end (`size`, or less if the
+ * file is shorter now). 'parsed': the cursor moved.
  */
-async function stepOffLoop(target, file, from, to, onLine) {
-  const mem = await readRange(file, from, to);
+async function stepOffLoop(target, file, from, size, onLine) {
+  const mem = await readWholeLines(file, from, size);
   if (target.parsedBytes !== from) return 'moved';
   if (!mem) return 'short';
-  const at = walkSource(memSource(mem, from), from, to, onLine, target);
+  const at = walkSource(memSource(mem, from), from, from + mem.length, onLine, target);
   if (at <= from) return 'short';
   target.parsedBytes = at;
   return 'parsed';
 }
 
-/** Bytes [from, to) of `file` read on libuv's pool (fewer at its end); null when it cannot be opened. */
-async function readRange(file, from, to) {
+/**
+ * The bytes of `file` from `from` through the last newline of the first STEP
+ * that has one, read on libuv's pool; null when no line ends before the end,
+ * or the file cannot be opened.
+ *
+ * ⚠ BOUNDED BY WHAT IS THERE (Train F checks, 2026-12-05). The end is `limit`
+ * (the size the walk began with) or the file's size NOW, whichever is less, and
+ * a short read is the end: sized from the stale size alone, a 1 GB
+ * file cut to nothing mid-walk got buffers doubled up to 1022 MB for 0 bytes.
+ * And a line longer than a step keeps the bytes already read and reads only
+ * the next STEP, so a step holds the line and at most one STEP more, never a
+ * doubled window on top of the walk's carry (128 MB for a 70 MB line): the
+ * pieces are joined once, cut at the last newline, and walked in place.
+ */
+async function readWholeLines(file, from, limit) {
   let fh;
   try { fh = await fs.promises.open(file, 'r'); } catch { return null; }
   try {
-    const buf = Buffer.allocUnsafe(Math.max(0, to - from));
-    let got = 0;
-    while (got < buf.length) {
-      const { bytesRead } = await fh.read(buf, got, buf.length - got, from + got);
-      if (bytesRead <= 0) break;
-      got += bytesRead;
+    // The path's size, not the handle's: the step opened the path just now, so
+    // it is the same file, and only read() and close() are asked of the handle.
+    let now;
+    try { now = (await fs.promises.stat(file)).size; } catch { return null; }   // gone since the open
+    const end = Math.min(limit, now);
+    const pieces = [];
+    let held = 0;                                    // bytes in `pieces`: no newline in any
+    for (let pos = from; pos < end;) {
+      const want = Math.min(STEP, end - pos);
+      const buf = Buffer.allocUnsafe(want);
+      let got = 0;
+      while (got < want) {
+        const { bytesRead } = await fh.read(buf, got, want - got, pos + got);
+        if (bytesRead <= 0) break;
+        got += bytesRead;
+      }
+      const nl = buf.subarray(0, got).lastIndexOf(0x0a);
+      if (nl !== -1) {
+        if (!pieces.length) return buf.subarray(0, nl + 1);
+        pieces.push(buf);
+        return Buffer.concat(pieces, held + nl + 1);
+      }
+      if (got < want) return null;                   // the end came first, and no line ended
+      pieces.push(buf);
+      held += got;
+      pos += got;
     }
-    return buf.subarray(0, got);
+    return null;
   } finally { await fh.close().catch(() => { }); }
 }
 
@@ -1142,6 +1176,12 @@ function memSource(mem, base) {
       const at = pos - base;
       if (at < 0 || at >= mem.length) return 0;
       return mem.copy(buf, off, at, Math.min(mem.length, at + len));
+    },
+    /** Bytes [pos, pos + len) as a view of `mem`, no copy (fewer at its end, none past it). */
+    view(pos, len) {
+      const at = pos - base;
+      if (at < 0 || at >= mem.length) return mem.subarray(0, 0);
+      return mem.subarray(at, Math.min(mem.length, at + len));
     },
   };
 }

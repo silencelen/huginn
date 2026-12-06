@@ -12,9 +12,11 @@
  *
  * What was in flight: periodic jobs and routes mark themselves with `begin(name)`
  * (a cheap Map insert; the returned `done()` deletes it). The line names the
- * jobs still running when the stretch is noticed and the jobs that ENDED since
- * the previous tick, i.e. that ran across the stretch: a sync job finishes
- * before the late tick can run, so "still running" alone would never name it.
+ * jobs that ENDED since the previous tick, i.e. that ran across the stretch,
+ * first, then the jobs still running when the stretch is noticed: a sync job
+ * finishes before the late tick can run, so "still running" alone would never
+ * name it, and an open stream must not push it into "and N more". A stream or
+ * a long-poll ends its mark once it only waits (the daemon's routeIdle).
  *
  * Costs: one unref()'d 100 ms interval (it never holds shutdown) and O(1) work
  * per tick unless a stretch is found. A job that ends with the timer off is not
@@ -67,12 +69,19 @@ function createLoopLag({
   }
 
   function describe(wallEnd, dueWall) {
-    const rows = [];
-    for (const r of live.values()) rows.push({ name: r.name, ms: wallEnd - r.at, running: true });
+    // ENDED FIRST, then the running ones; longest first within each. A job that
+    // ended during the stretch ran across it: a sync stretch ends before the late
+    // tick runs, so that is where the cause is. A job still running may be one
+    // that only waits (a stream the daemon failed to unmark, a slow child), and
+    // nine of those listed longest-first once hid the cause in "and N more".
     // A job that ended before the tick was even due did not hold it.
-    for (const r of ended) if (r.end >= dueWall) rows.push({ name: r.name, ms: r.end - r.at, running: false });
-    // Longest first: the job that held the loop ran at least as long as the stretch.
-    rows.sort((a, b) => b.ms - a.ms);
+    const done = ended.filter((r) => r.end >= dueWall)
+      .map((r) => ({ name: r.name, ms: r.end - r.at, running: false }))
+      .sort((a, b) => b.ms - a.ms);
+    const running = [...live.values()]
+      .map((r) => ({ name: r.name, ms: wallEnd - r.at, running: true }))
+      .sort((a, b) => b.ms - a.ms);
+    const rows = done.concat(running);
     const named = rows.slice(0, NAMED_MAX)
       .map((r) => `${r.name} (${(r.ms / 1000).toFixed(1)} s${r.running ? ', running' : ''})`);
     const more = rows.length - named.length;

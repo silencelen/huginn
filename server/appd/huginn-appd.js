@@ -400,12 +400,16 @@ const DISALLOWED = {
 function log(...args) { console.log(new Date().toISOString(), ...args); }
 
 // Event-loop lag (lib/looplag): ONE line when the loop was held past
-// HUGINN_APPD_LOOP_LAG_MS (default 1000; 0 turns it off), naming the routes and
-// periodic jobs in flight. Routes mark themselves in handleRequest, the timers
-// through `marked`. Started once the server listens; the timer is unref()'d.
+// HUGINN_APPD_LOOP_LAG_MS (default 1000; 0 turns it off; above 0 it is at least
+// 100, the timer's tick: any less and every tick's ordinary jitter is a line),
+// naming the routes and periodic jobs in flight. Routes mark themselves in
+// handleRequest (a stream or long-poll ends its mark once it only waits:
+// routeIdle), the timers through `marked`. Started once the server listens; the
+// timer is unref()'d.
 const LOOP_LAG_MS = (() => {
   const v = Number(process.env.HUGINN_APPD_LOOP_LAG_MS);
-  return Number.isFinite(v) && v >= 0 ? Math.min(v, 600_000) : 1000;
+  if (!Number.isFinite(v) || v < 0) return 1000;
+  return v === 0 ? 0 : Math.min(Math.max(v, 100), 600_000);
 })();
 const loopLag = createLoopLag({ thresholdMs: LOOP_LAG_MS || 1000, log: (s) => log(s) });
 /**
@@ -421,6 +425,16 @@ const marked = (name, fn) => function markedTick(...args) {
   done();
   return r;
 };
+
+/**
+ * Each response's route mark, so a route that goes on to wait can end it early:
+ * the all-day /v1/watch stream, a long-poll parked up to 300 s, a chat stream.
+ * Marked until close, they rode on every lag line, and nine of them pushed the
+ * job that held the loop into "and N more". Other routes end it at 'close'.
+ */
+const routeMarks = new WeakMap();
+/** Ends `res`'s lag mark now: from here the route only waits or streams (a second call is a no-op). */
+function routeIdle(res) { const done = routeMarks.get(res); if (done) done(); }
 
 // ⚠ A JOURNAL THAT HANGS UP MUST NOT END THE DAEMON. Under systemd, stdout and
 // stderr are one socket to journald. Once journald closes it (a stop, or a crash
@@ -19550,8 +19564,11 @@ async function handleRequest(req, res) {
   const peer = req.socket.remoteAddress;
   const plainOffHost = !req.socket.encrypted && !tlsLib.isLoopback(peer);
   res.on('finish', () => log(`${req.method} ${p} ${res.statusCode} ${Date.now() - t0}ms${plainOffHost ? ` PLAIN ${peer}` : ''}`));
-  // In flight for the lag logger until the response closes (finished or abandoned).
-  res.on('close', loopLag.begin(`${req.method} ${p}`));
+  // In flight for the lag logger until the response closes (finished or
+  // abandoned), or until the route only waits or streams (routeIdle).
+  const routeDone = loopLag.begin(`${req.method} ${p}`);
+  routeMarks.set(res, routeDone);
+  res.on('close', routeDone);
   // ⚠ AN ANSWER GIVEN BEFORE THE TOKEN CHECK DOES NOT HOLD ITS CONNECTION OPEN
   // FOR THE BODY. After any response Node goes on reading the rest of the body
   // to throw it away, and with requestTimeout off (see HTTP_TIMEOUTS) nothing
@@ -20057,6 +20074,8 @@ async function handleRequest(req, res) {
             res.write('event: bye\ndata: {"reason":"rotate"}\n\n');
             break;
           }
+          // An open stream is not work: off the lag logger's list from its first wait.
+          routeIdle(res);
           await sleep(3000);
         }
         if (!res.writableEnded) res.end();
@@ -20080,6 +20099,8 @@ async function handleRequest(req, res) {
       // finds nothing new, until the hold ends.
       let d = withShares(watchDigestFor(installId, sess, digest(sess ?? [], chatStates(), headroomFacts())), shareHub.openViews());
       while (known && (sess === null || d.hash === known) && Date.now() < deadline && !req.destroyed) {
+        // Parked: from here the poll waits (up to 300 s), it does not work.
+        routeIdle(res);
         await sleep(3000);
         sess = await listSessions({ shared: true });
         d = withShares(watchDigestFor(installId, sess, digest(sess ?? [], chatStates(), headroomFacts())), shareHub.openViews());
@@ -24494,6 +24515,8 @@ async function handleRequest(req, res) {
             'X-Accel-Buffering': 'no',
           });
           started.run.subscribe(res, 0);
+          // The run is started; the stream now waits on it, off the lag list.
+          routeIdle(res);
           return;
         }
         return sendJson(res, 202, { ok: true, running: true });
@@ -24637,6 +24660,8 @@ async function handleRequest(req, res) {
         const behind = run_.seq - since;
         log(`chat ${id}: stream attach since=${since} (replaying ${behind > 0 ? behind : 0} of ${run_.seq})`);
         run_.subscribe(res, since);
+        // The replay is written; the stream now waits on the run, off the lag list.
+        routeIdle(res);
         return;
       }
       if (req.method === 'POST' && sub === '/cancel') {

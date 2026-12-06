@@ -10,9 +10,12 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
 const path = require('node:path');
 
 const { createLoopLag } = require('../lib/looplag');
+
+const DAEMON_SRC = fs.readFileSync(path.join(__dirname, '..', 'huginn-appd.js'), 'utf8');
 
 /** A logger on a hand-driven clock: `at(ms)` moves the clock, then checks. */
 function fakeLag(opts = {}) {
@@ -138,4 +141,45 @@ test('stop() ends the timer and start() twice keeps one timer', () => {
   assert.equal(f.lag.timer(), t);
   f.lag.stop();
   assert.equal(f.lag.timer(), null);
+});
+
+test('HUGINN_APPD_LOOP_LAG_MS below the 100 ms tick is raised to it (1 ms would log every tick); 0 still turns it off', () => {
+  const src = (/const LOOP_LAG_MS = \(\(\) => \{[\s\S]*?\n\}\)\(\);\n/.exec(DAEMON_SRC) || [''])[0];
+  assert.ok(src, 'LOOP_LAG_MS not found in huginn-appd.js');
+  const parse = (v) => new Function('process', `${src}\nreturn LOOP_LAG_MS;`)({ env: { HUGINN_APPD_LOOP_LAG_MS: v } });
+  assert.equal(parse('0'), 0);
+  for (const v of ['1', '0.5', '50', '99']) assert.equal(parse(v), 100, `HUGINN_APPD_LOOP_LAG_MS=${v}`);
+  assert.equal(parse('100'), 100);
+  assert.equal(parse('250'), 250);
+  // At the clamped threshold, ticks up to 90 ms late (ordinary jitter) log nothing.
+  const f = fakeLag({ thresholdMs: parse('1') });
+  f.lag.check();
+  for (let i = 0; i < 200; i++) f.tick(100 + (i % 10) * 10);
+  assert.deepStrictEqual(f.lines, []);
+  f.tick(250);                                            // held 150 ms: over the clamped threshold
+  assert.equal(f.lines.length, 1);
+});
+
+test('streams and long-polls end their route mark once they wait or stream; other routes end it at close', () => {
+  // handleRequest: one mark per request, kept by its response, ended at close.
+  assert.match(DAEMON_SRC, /const routeDone = loopLag\.begin\(`\$\{req\.method\} \$\{p\}`\);\n\s+routeMarks\.set\(res, routeDone\);\n\s+res\.on\('close', routeDone\);/);
+  // GET /v1/watch: the all-day stream and the long poll end it before each of their sleeps.
+  const start = DAEMON_SRC.indexOf("if (req.method === 'GET' && p === '/v1/watch') {");
+  assert.ok(start > 0);
+  const watch = DAEMON_SRC.slice(start, DAEMON_SRC.indexOf('const pushSt = installId ? loadPushState() : null;', start));
+  assert.equal((watch.match(/await sleep\(3000\);/g) || []).length, 2, 'the watch route has two waits');
+  assert.equal((watch.match(/routeIdle\(res\);\n\s+await sleep\(3000\);/g) || []).length, 2, 'a watch wait keeps its route mark');
+  // The chat streams (GET .../stream and a send with ?stream=1) end it once subscribed.
+  assert.equal((DAEMON_SRC.match(/\.subscribe\(res, [^)]*\);\n(?:\s*\/\/[^\n]*\n)*\s+routeIdle\(res\);/g) || []).length, 2, 'a chat stream keeps its route mark');
+  // routeIdle ends the mark at once and close is then a no-op.
+  const marks = /const routeMarks = new WeakMap\(\);\n[\s\S]*?\nfunction routeIdle\(res\) \{[^\n]*\}\n/.exec(DAEMON_SRC);
+  assert.ok(marks, 'routeMarks/routeIdle not found');
+  const lag = createLoopLag();
+  const { routeMarks, routeIdle } = new Function('loopLag', `${marks[0]}\nreturn { routeMarks, routeIdle };`)(lag);
+  const res = {};
+  routeMarks.set(res, lag.begin('GET /v1/watch'));
+  assert.deepStrictEqual(lag.inFlight(), ['GET /v1/watch']);
+  routeIdle(res);
+  assert.deepStrictEqual(lag.inFlight(), []);
+  routeIdle({});                                          // a response never marked: nothing happens
 });
