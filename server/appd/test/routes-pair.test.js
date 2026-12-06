@@ -156,7 +156,9 @@ const redeem = (d, code, opts = {}) =>
   call(d, { path: '/v1/pair/redeem', body: { code }, auth: false, ...opts });
 const relayLines = (d) => (fs.existsSync(d.relayOut)
   ? fs.readFileSync(d.relayOut, 'utf8').split('\n').filter(Boolean) : []);
-async function relayCount(d, atLeast, ms = 5_000) {
+// Returns the moment the count is reached, so a long bound costs nothing when the box is quiet; the
+// notice is a spawned script, which a loaded box can hold for many seconds.
+async function relayCount(d, atLeast, ms = 30_000) {
   const t0 = Date.now();
   while (Date.now() - t0 < ms && relayLines(d).length < atLeast) await wait(50);
   return relayLines(d).length;
