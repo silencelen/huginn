@@ -661,7 +661,7 @@ private fun SessionConversation(
     // Answer button and the composer were all laid out under the keyboard and
     // typing went in blind. See `keyboardPadding` and ComposerStack below.
     Column(Modifier.fillMaxSize().keyboardPadding()) {
-        // What the session is doing RIGHT NOW, as ONE sentence under the pills. The
+        // What the session is doing RIGHT NOW, as ONE sentence above the input box. The
         // transcript stays silent until whole blocks complete, so without this the
         // conversation looked dead exactly when the most was happening — right
         // after sending a message. Shown while the turn runs, and ALSO while
@@ -680,9 +680,9 @@ private fun SessionConversation(
         val paneSpinner = if (working) spinner else null
         val bgWork = page?.tasks?.isNotEmpty() == true || (page?.bgAgents ?: 0) > 0
         val showWorkStrip = working || bgWork
-        // THE SECONDARY ROW (PR 4): the stream picker and the work line, one band
-        // under the context strip that exists only when there is something in it —
-        // streams to pick between, or work going on.
+        // THE SECONDARY ROW (PR 4): the stream picker, a band under the context
+        // strip that exists only when there are streams to pick between. The work
+        // line has its own place since F3c, over the list's bottom edge (below).
         //
         // OVER everything else in this tab, including the empty states: a picked
         // agent that has written nothing yet must still offer the way back to
@@ -695,7 +695,18 @@ private fun SessionConversation(
         // time a turn started or ended. Over the list's top edge they move
         // nothing; the list keeps [conversationBandRoom] above its first row at all
         // times, so at the very top of a conversation the band never covers a row.
+        //
+        // ⚠ THE WORK LINE SITS ABOVE THE INPUT BOX (F3c, 12-06: "lets also move the
+        // status line on mobile back to above the chat input box like it is on
+        // desktop"): over the list's BOTTOM edge, just above the chips and the
+        // composer, as the desktop's since F5b. The list keeps [workLineRoom] below
+        // its last row at all times, so the line coming or going moves nothing and
+        // at the end of the conversation it never covers the last row; nothing is
+        // drawn while there is nothing to say. A change of the list's height (the
+        // chips, the composer growing, the keyboard) is the shared latch's: while
+        // the reader follows, FollowNewest puts the end back in view.
         val bandRoom = conversationBandRoom()
+        val lineRoom = workLineRoom()
         // The ruler (D3b): a tick per message of the person over the whole
         // conversation, a finger's strip to scrub; none from an older daemon.
         // The phone draws no scroll bar of its own beside it.
@@ -788,10 +799,11 @@ private fun SessionConversation(
               LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                // The band's room above the first row whether or not a band is
-                // shown: the room never changes, so nothing moves (F3).
+                // The band's room above the first row and the work line's below
+                // the last, whether or not either is shown: the rooms never change,
+                // so nothing moves (F3, F3c).
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                    start = 14.dp, end = 14.dp, top = 8.dp + bandRoom, bottom = 10.dp,
+                    start = 14.dp, end = 14.dp, top = 8.dp + bandRoom, bottom = 4.dp + lineRoom,
                 ),
                 verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
@@ -824,7 +836,7 @@ private fun SessionConversation(
               LaterLoadingLine(laterLoad)
             }
         }
-        if (showStreams || showWorkStrip) {
+        if (showStreams) {
             ConversationBand {
                 Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
                     Column(Modifier.fillMaxWidth()) {
@@ -837,23 +849,26 @@ private fun SessionConversation(
                             expanded = streamsExpanded,
                             onToggleExpanded = onToggleStreamsExpanded,
                         )
-                        if (showWorkStrip) {
-                            WorkLine(
-                                // The spinner's words while a turn runs; else the
-                                // background sentence (the desktop's status bar's one).
-                                WorkSummary.sentence(
-                                    spinner = paneSpinner,
-                                    working = working,
-                                    tasks = page?.tasks ?: emptyList(),
-                                    bgAgents = page?.bgAgents ?: 0,
-                                    live = working || bgWork,
-                                ),
-                                // Background work alone gets the quiet dot, not the pulse.
-                                live = working,
-                            )
-                        }
                     }
                 }
+            }
+        }
+        // Over the list's bottom edge, just above the chips and the input box (F3c).
+        if (showWorkStrip) {
+            ConversationFoot {
+                WorkLine(
+                    // The spinner's words while a turn runs; else the
+                    // background sentence (the desktop's status bar's one).
+                    WorkSummary.sentence(
+                        spinner = paneSpinner,
+                        working = working,
+                        tasks = page?.tasks ?: emptyList(),
+                        bgAgents = page?.bgAgents ?: 0,
+                        live = working || bgWork,
+                    ),
+                    // Background work alone gets the quiet dot, not the pulse.
+                    live = working,
+                )
             }
         }
         if (shown != null) {
@@ -865,7 +880,8 @@ private fun SessionConversation(
               // ceiling), the pill reads "Jump to latest" and the tail is read afresh
               // before the same landing as the latch.
               val detached = detachedAtShown != null
-              BackToBottomPill(follow.away, follow.unseen, detached = detached) {
+              // Lifted by the work line's room, so it never lies over the line (F3c).
+              BackToBottomPill(follow.away, follow.unseen, modifier = Modifier.padding(bottom = lineRoom), detached = detached) {
                   if (detached) { if (onAgent) onAgentBackToLatest() else onBackToLatest() }
                   scope.launch {
                       if (detached) withTimeoutOrNull(BACK_TO_LATEST_WAIT_MS) { snapshotFlow { detachedNow }.first { it == null } }

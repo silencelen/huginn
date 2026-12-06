@@ -1,5 +1,6 @@
 package com.silencelen.huginn.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -38,6 +39,13 @@ import com.silencelen.huginn.ui.work.SettledDot
 // These pieces lay the conversation area out so that none of that moves it; the
 // phone's screen is in `:app`, which has no Compose test runner, so they live here
 // and PhoneSessionShiftTest measures them in the phone's arrangement.
+//
+// ⚠ THE WORK LINE SITS ABOVE THE INPUT BOX (F3c, 12-06: "lets also move the status
+// line on mobile back to above the chat input box like it is on desktop"). F3 laid it
+// in the band over the top edge, under the pills; it is over the BOTTOM edge now,
+// just above the suggestion chips and the composer, as the desktop's status line since
+// F5b, in a fixed room of its own below the list's last row. The pills keep the top,
+// in a room of their own height. PhoneStatusLineTest measures it.
 
 /**
  * A session's fixed header (the tabs and the context strip) with the history
@@ -80,11 +88,11 @@ fun ConversationFrame(
 }
 
 /**
- * The band of pills and the work line, laid OVER the conversation's top edge,
- * never above it: it comes and goes with the agents list and the turn, and in a
- * row above the list each arrival pushed every row down under the reader. The
- * list keeps [conversationBandRoom] above its first row at all times, so at the
- * very top of a conversation the band never covers a row.
+ * The band of pills, laid OVER the conversation's top edge, never above it: it
+ * comes and goes with the agents list, and in a row above the list each arrival
+ * pushed every row down under the reader. The list keeps [conversationBandRoom]
+ * above its first row at all times, so at the very top of a conversation the band
+ * never covers a row. The work line is not in it since F3c: see [ConversationFoot].
  */
 @Composable
 fun BoxScope.ConversationBand(content: @Composable ColumnScope.() -> Unit) {
@@ -92,9 +100,31 @@ fun BoxScope.ConversationBand(content: @Composable ColumnScope.() -> Unit) {
 }
 
 /**
+ * The work line's place (F3c): OVER the conversation's BOTTOM edge, just above the
+ * suggestion chips and the input box, as the desktop draws its status line. The
+ * list keeps [workLineRoom] below its last row at all times, so the line coming or
+ * going moves nothing and at the end of a conversation it never covers the last
+ * row; higher up the conversation scrolls under it, so it is drawn on an opaque
+ * strip. The caller draws it only while there is something to say.
+ *
+ * A background, not a Surface: a Surface takes the pointer, and a drag that starts
+ * on the line belongs to the list (the line is not a control).
+ */
+@Composable
+fun BoxScope.ConversationFoot(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.align(Alignment.BottomStart).fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .testTag(CONVERSATION_FOOT_TAG),
+        content = content,
+    )
+}
+
+/**
  * What the session is doing, as ONE sentence on ONE line ([WorkSummary.sentence]):
  * the spinner's words while a turn runs, "background work" after it. Not a
  * control: the agents and shells behind it are the pills' and the Screen tab's.
+ * The phone draws it in [ConversationFoot].
  *
  * @param live whether the dot breathes: background work alone gets the quiet dot.
  */
@@ -117,13 +147,14 @@ fun WorkLine(sentence: String, live: Boolean, modifier: Modifier = Modifier) {
 }
 
 /**
- * The room the conversation keeps above its first row for [ConversationBand] at
- * its tallest: the pills' one row (E14) and the work line's one. Kept whether or
- * not a band is shown, so the band coming or going moves nothing.
+ * The room the conversation keeps above its first row for [ConversationBand]: the
+ * pills' one row (E14), and since F3c nothing else (the work line has its own room
+ * at the bottom, [workLineRoom]). Kept whether or not a band is shown, so the band
+ * coming or going moves nothing.
  *
- * Each row's line is MEASURED, the way a Text in that style lays out here: a
- * single line follows the font's own metrics on one platform and the style's
- * line height on another, and the font scale moves both.
+ * The row's line is MEASURED, the way a Text in that style lays out here: a single
+ * line follows the font's own metrics on one platform and the style's line height
+ * on another, and the font scale moves both.
  */
 @Composable
 fun conversationBandRoom(): Dp {
@@ -131,10 +162,23 @@ fun conversationBandRoom(): Dp {
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
     return remember(measurer, type, density) {
-        with(density) {
-            measurer.lineOf(type.labelSmall).toDp() + STRIP_ROW_PADS +
-                measurer.lineOf(type.labelMedium).toDp() + WORK_LINE_PAD_V * 2
-        }
+        with(density) { measurer.lineOf(type.labelSmall).toDp() + STRIP_ROW_PADS }
+    }
+}
+
+/**
+ * The room the conversation keeps below its last row for [ConversationFoot]: the
+ * work line's one line and its padding, measured as [conversationBandRoom]'s row
+ * is. Kept whether or not the line is shown, so the line coming or going moves
+ * nothing.
+ */
+@Composable
+fun workLineRoom(): Dp {
+    val type = MaterialTheme.typography
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    return remember(measurer, type, density) {
+        with(density) { measurer.lineOf(type.labelMedium).toDp() + WORK_LINE_PAD_V * 2 }
     }
 }
 
@@ -151,6 +195,9 @@ private val WORK_LINE_PAD_V = 6.dp
 
 /** The band laid over the conversation's top edge. */
 const val CONVERSATION_BAND_TAG: String = "conversationBand"
+
+/** The strip laid over the conversation's bottom edge, holding the work line. */
+const val CONVERSATION_FOOT_TAG: String = "conversationFoot"
 
 /** The one-sentence work line. */
 const val WORK_LINE_TAG: String = "workLine"
