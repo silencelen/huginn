@@ -521,12 +521,10 @@ fun SessionView(
         // look.
         val onConversation = tab == SessionTab.CONVERSATION
         WorkPanel(
-            name = name,
             page = page,
             screen = screen,
             working = working,
-            client = store.client,
-            scope = viewScope,
+            name = name,
             draw = onConversation,
         )
 

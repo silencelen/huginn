@@ -113,6 +113,22 @@ object WorkSummary {
     }
 
     /**
+     * THE ONE SENTENCE the desktop's status bar says: no rows, no per-task or
+     * per-agent text, nothing to open.
+     *
+     * The turn's own spinner words while a turn runs; else the background agents
+     * as Claude Code words them; else a short background line; else the lingering
+     * "just finished". A spinner is believed only while [working] is true.
+     */
+    fun sentence(spinner: String?, working: Boolean, tasks: List<BgTask>, bgAgents: Int, live: Boolean): String = when {
+        working -> spinner?.takeIf { it.isNotBlank() } ?: "Working"
+        bgAgents > 0 -> "Waiting for $bgAgents background agent${if (bgAgents == 1) "" else "s"} to finish"
+        tasks.isNotEmpty() -> "Background work"
+        !live -> "Just finished"
+        else -> "Working"
+    }
+
+    /**
      * "2 of 6 agents done", in the TUI's own phrasing and with the TUI's own
      * denominator — see [TranscriptGroups.plannedAgents] for why the file count
      * cannot be it. Null while nothing is known yet, so a caller can say "Agents…"
