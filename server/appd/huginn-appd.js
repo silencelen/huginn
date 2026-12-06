@@ -35,7 +35,9 @@ const {
 const { parseAskSidecar, fuseAskPrompt, degradedAskCard, parsePlanSidecar } = require('./lib/ask');
 const {
   readTranscript, liveActivity, unwrapPasted, lastWorkAt, lastWorkAtAsync, sentMessageSinceAsync, transcriptHead,
+  transcriptHeadAsync, readTranscriptTailAsync,
 } = require('./lib/transcript');
+const { PreviewMemo, paneKey } = require('./lib/previewmemo');
 const { personIndex } = require('./lib/personindex');
 const { createTranscriptPool } = require('./lib/transcript-pool');
 const tlsLib = require('./lib/tls');
@@ -1683,6 +1685,24 @@ function knownBackgroundIds(st) {
   return ids;
 }
 
+/**
+ * knownBackgroundIds with the stat and the tail read on libuv's pool (readTranscriptTailAsync),
+ * never on the loop: backgroundWork asks it for every row of the preview list whose session has
+ * a shell's output file, and a grown transcript is one Claude is appending to (Train F, F-b).
+ */
+async function knownBackgroundIdsAsync(st) {
+  if (!st || !st.transcript || !st.sessionId) return new Set();
+  let stat;
+  try { stat = await fs.promises.stat(st.transcript); } catch { return new Set(); }
+  const hit = bgIdCache.get(st.sessionId);
+  if (hit && hit.size === stat.size) return hit.ids;
+  let t;
+  try { t = await readTranscriptTailAsync(st.transcript, stat, { limit: 600 }); } catch { return new Set(); }
+  const ids = extractBgIds(t.events);
+  bgIdCache.set(st.sessionId, { size: stat.size, ids });
+  return ids;
+}
+
 // -------------------------------------------------------- per-session notes
 //
 // The goals and notes a PERSON writes against a session — the overview surface
@@ -2574,8 +2594,9 @@ function registryCached() {
 }
 
 /** Background shells + agents for one session, or the empty shape. */
-async function backgroundWork(name, panePid) {
-  const st = readSessionState(name);
+async function backgroundWork(name, panePid, known = undefined) {
+  // `known`: the session's state as the caller already read it (the preview list), else read here.
+  const st = known === undefined ? readSessionState(name) : known;
   const dir = st ? taskDirFor(st.transcript, st.sessionId, process.getuid()) : null;
   if (!dir || !panePid) return { shells: [], agents: 0 };
   // ⚠ THE PROCESS TABLE AND THE TRANSCRIPT ONLY WHEN A SHELL COULD BE RUNNING.
@@ -2589,7 +2610,7 @@ async function backgroundWork(name, panePid) {
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return { shells: [], agents: 0 }; }
   const shells = entries.some((e) => e.name.endsWith('.output') && !e.isSymbolicLink());
   return scanTasks(dir, shells ? await psSnapshot() : new Map(), panePid, Math.floor(Date.now() / 1000),
-    fs, shells ? knownBackgroundIds(st) : null);
+    fs, shells ? await knownBackgroundIdsAsync(st) : null);
 }
 
 /**
@@ -2611,8 +2632,8 @@ async function backgroundWork(name, panePid) {
  * truth about what Claude Code will refuse to leave, the files say which
  * command.
  */
-async function backgroundCount(name, panePid, { lines = null } = {}) {
-  const found = await backgroundWork(name, panePid);
+async function backgroundCount(name, panePid, { lines = null, st = undefined } = {}) {
+  const found = await backgroundWork(name, panePid, st);
   const hint = lines ? parseBackgroundHint(lines) : null;
   const counts = {
     shells: Math.max(found.shells.length, hint ? hint.shells : 0),
@@ -2628,8 +2649,12 @@ async function backgroundCount(name, panePid, { lines = null } = {}) {
 // window_activity, NOT session_activity: the latter does not move when a pane
 // produces output, so it read ~8 hours stale on sessions that had been busy
 // continuously and the list ordered by it was effectively frozen.
+// The fields after pane_pid are the active pane's own look, for the preview memo's key only
+// (lib/previewmemo): its size, its cursor and whether it is dead. Always appended LAST: other
+// readers of this listing take fields by position.
 const TMUX_LIST_FMT = '#{session_name}\t#{session_created}\t#{session_attached}\t#{window_activity}\t' +
-  '#{session_windows}\t#{window_width}\t#{window_height}\t#{window-size}\t#{session_activity}\t#{pane_pid}';
+  '#{session_windows}\t#{window_width}\t#{window_height}\t#{window-size}\t#{session_activity}\t#{pane_pid}\t' +
+  '#{pane_width}\t#{pane_height}\t#{cursor_x}\t#{cursor_y}\t#{pane_dead}';
 const TMUX_LIST_TTL_MS = 3000;
 let tmuxListHeld = null;     // { gen, at, r }: the last answer
 let tmuxListFlight = null;   // { gen, p }: the call in flight
@@ -2666,6 +2691,9 @@ async function tmuxListSessions({ fresh = false } = {}) {
   return p;
 }
 
+// The preview list's pane text per row, until the row changes (lib/previewmemo; Train F, F-b).
+const previewMemo = new PreviewMemo();
+
 async function listSessions({ preview = false, shared = false, queue = 'items' } = {}) {
   // Fresh unless the caller can live with an answer up to TMUX_LIST_TTL_MS old:
   // the list routes are a live view; the watch digests and the ticks share.
@@ -2694,6 +2722,13 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
   }
   noteListing('ok');
   let rows = [];
+  const transcriptReads = [];
+  // Each row's state as this listing read it, for the preview's pieces: one read per row per call.
+  const stateOf = new Map();
+  // Each row's active pane as this listing saw it, for the preview memo's key only (never on the wire).
+  const paneLooks = new Map();
+  // The headroom settings, once per listing rather than once per row (headroomForSession).
+  const headroomSettings = loadHeadroomSettings();
   const seen = new Set();
   // One registry read for every row's runtime generation (runtimeOf).
   const reg = registryCached();
@@ -2702,7 +2737,9 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
   const membership = projectsLib.membershipIndex(listProjects());
   for (const line of stdout.trim().split('\n')) {
     if (!line) continue;
-    const [name, created, attached, activity, windows, w, h, wsize, sessActivity, panePid] = line.split('\t');
+    const [name, created, attached, activity, windows, w, h, wsize, sessActivity, panePid,
+      paneW, paneH, cursorX, cursorY, paneDead] = line.split('\t');
+    paneLooks.set(name, { width: paneW, height: paneH, cursorX, cursorY, dead: paneDead });
     // Before the state read below, which needs it to tell this session's state
     // from that of a dead session that had the same name — and the pane pid,
     // which a session with no state file is read through (derivedSessionState).
@@ -2715,17 +2752,18 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
     // explanation on the host instead of being a mystery on the phone.
     const addressable = NAME_RE.test(name);
     if (!addressable) log(`sessions: "${name}" cannot be addressed by the app (name shape)`);
-    const st = readSessionState(name) || {};
+    const stRaw = readSessionState(name);
+    const st = stRaw || {};
+    stateOf.set(name, stRaw);
     // LAST REAL WORK, not the pane's last output: window_activity moves on every
     // TUI redraw and every title the state hook writes, which put a session idle
     // since yesterday at "5 minutes ago". A Claude session answers from its
     // transcript; while it is running, the pane counts too, because a long tool
     // call writes nothing to the transcript until it returns. A session with no
     // transcript (a plain shell) has only the pane to go on.
+    // Filled once every row is listed, by reads off the event loop (transcriptReads below).
     const paneAt = Number(activity);
-    const workAt = st.transcript ? lastWorkAt(st.transcript) : null;
-    const activityAt = workAt === null ? paneAt
-      : st.state === 'running' ? Math.max(workAt, paneAt) : workAt;
+    const activityAt = null;
     rows.push({
       name,
       // ⚠ LISTED BUT NOT OPENABLE. A session tmux made outside the daemon's name
@@ -2760,7 +2798,7 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
       // A list asked with `queue=count` (appd 3.29) gets {certain, count} only:
       // the row draws a count, and the items were most of the list's bytes. The
       // queue editor reads the items from /screen.
-      ccQueue: queue === 'count' ? ccqueue.countOnly(ccQueueFor(name, st)) : ccQueueFor(name, st),
+      ccQueue: null,
       // What Claude Code's own status line last reported for this session
       // (lib/statusline.js, from `.status/<name>`): the context window, the
       // model's display name, effort, fast mode, the account's rate limits and
@@ -2786,7 +2824,7 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
       // Which model this run is on, whether the daemon moved it there, and
       // whether it is waiting for a window. Cheap by construction: headroom.json
       // in memory plus one session-meta read, never a transcript walk.
-      headroom: headroomForSession(st.sessionId ?? null),
+      headroom: headroomForSession(st.sessionId ?? null, { settings: headroomSettings }),
       hasTranscript: !!(st.transcript && fs.existsSync(st.transcript)),
       title: null,
       preview: [],
@@ -2801,6 +2839,7 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
       // "restart to update" mark; `restarting` while its Claude is being cycled.
       runtime: runtimeOf(name, Number(created), reg),
     });
+    transcriptReads.push({ row: rows[rows.length - 1], st, paneAt });
   }
 
   // A successful listing is the complete set of live sessions, so anything else
@@ -2808,6 +2847,20 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
   // must be born-stamped afresh rather than inheriting its predecessor's stamp.
   for (const name of [...sessionBorn.keys()]) if (!seen.has(name)) sessionBorn.delete(name);
   for (const name of [...panePids.keys()]) if (!seen.has(name)) { panePids.delete(name); derivedStates.delete(name); }
+  previewMemo.prune(seen);
+
+  // ⚠ THE TRANSCRIPTS ARE READ OFF THE EVENT LOOP (Train F, F-b). Every row's last work and
+  // Claude Code's queue come from its transcript, and a moved transcript is one Claude is
+  // appending to: on this host a sync read of it can wait in the kernel for the filesystem
+  // journal, and with every client polling this list the daemon waited with it. An unchanged
+  // transcript costs one async stat for each; the same caches and the same parses as before.
+  await Promise.all(transcriptReads.map(async ({ row, st, paneAt }) => {
+    const workAt = st.transcript ? await lastWorkAtAsync(st.transcript) : null;
+    row.activityAt = workAt === null ? paneAt
+      : st.state === 'running' ? Math.max(workAt, paneAt) : workAt;
+    const q = await ccQueueForAsync(row.name, st);
+    row.ccQueue = queue === 'count' ? ccqueue.countOnly(q) : q;
+  }));
 
   // Which project, if any, each session belongs to — joined HERE, where the
   // store lives, so a client does not have to read every project's detail to
@@ -2887,9 +2940,31 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
     // The panes first: the preview lines come from them, and so does Claude
     // Code's own background count (backgroundWork), which the tasks directory
     // cannot give for a Monitor.
-    const panes = await capturePanes(rows.map((r) => r.name));
+    //
+    // ⚠ ONLY THE PANES THAT CAN HAVE CHANGED (Train F, F-b). A pane's text is remembered under
+    // what moves whenever it can have changed (lib/previewmemo: the pane, its last activity, the
+    // window's size, the state word, the pane's own size, cursor and death); every poll used to
+    // capture every pane.
+    const panes = new Map();
+    const paneKeys = new Map();
+    for (const r of rows) {
+      paneKeys.set(r.name, paneKey(r, r.state, paneLooks.get(r.name)));
+      const kept = previewMemo.lines(r.name, paneKeys.get(r.name));
+      if (kept) panes.set(r.name, kept);
+    }
+    const toCapture = rows.filter((r) => !panes.has(r.name));
+    if (toCapture.length) {
+      const capturedAtMs = Date.now();
+      const fresh = await capturePanes(toCapture.map((r) => r.name));
+      for (const r of toCapture) {
+        const lines = fresh.get(r.name);
+        if (!lines) continue;
+        panes.set(r.name, lines);
+        previewMemo.keep(r.name, paneKeys.get(r.name), lines, { activityAt: r.paneActivityAt, capturedAtMs });
+      }
+    }
     await Promise.all(rows.map(async (r) => {
-      const bg = await backgroundCount(r.name, r.panePid, { lines: panes.get(r.name) || null });
+      const bg = await backgroundCount(r.name, r.panePid, { lines: panes.get(r.name) || null, st: stateOf.get(r.name) });
       r.bgShells = bg.counts.shells;
       r.bgAgents = bg.counts.agents;
       r.bgMonitors = bg.counts.monitors;
@@ -2899,15 +2974,18 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
     // better label than the tmux name); the preview lines come from the pane,
     // because the spinner/progress state a user wants at a glance is drawn by the
     // TUI and never lands in the transcript.
+    // The registry once for every row: a title write (registryDescription) touches only its own row.
+    const regNow = registryCached();
     await Promise.all(rows.map(async (r) => {
-      const st = readSessionState(r.name);
+      const st = stateOf.has(r.name) ? stateOf.get(r.name) : readSessionState(r.name);
       if (st && st.transcript) {
         try {
-          // Cached on the file's size and mtime: an idle session costs a stat.
-          const t = transcriptHead(st.transcript);
+          // Cached on the file's inode, size and mtime: an idle session costs an async stat,
+          // and a moved one is read off the loop.
+          const t = await transcriptHeadAsync(st.transcript);
           // A /rename title is the description; the session's own names never are.
           const hit = membership.get(r.name);
-          const entry = registryCached()[r.name] || {};
+          const entry = regNow[r.name] || {};
           // ...nor any name this daemon gave its Claude Code before (claudeNames).
           const selfNames = [r.name, hit && hit.member ? hit.member.claudeName : null, ...(entry.claudeNames || [])];
           const seen = { selfNames, renamed: renamedTitle(st.transcript), customTitles: t.customTitles, customTitle: t.customTitle };
@@ -3888,6 +3966,15 @@ const ccQueueTracker = new ccqueue.QueueTracker();
 function ccQueueFor(name, st) {
   if (!st || !st.transcript) { ccQueueTracker.forget(name); return null; }
   return ccQueueTracker.poll(name, {
+    transcript: st.transcript, sessionId: st.sessionId || null,
+    state: st.state || null, stateSinceMs: st.stateSinceMs ?? null,
+  });
+}
+
+/** ccQueueFor with the transcript's stat and read on libuv's pool (QueueTracker.pollAsync): the list's. */
+async function ccQueueForAsync(name, st) {
+  if (!st || !st.transcript) { ccQueueTracker.forget(name); return null; }
+  return ccQueueTracker.pollAsync(name, {
     transcript: st.transcript, sessionId: st.sessionId || null,
     state: st.state || null, stateSinceMs: st.stateSinceMs ?? null,
   });
@@ -18935,12 +19022,13 @@ function familyOfSession(name) {
 setFamilyProbe(familyOfSession);
 
 /** The per-row block on `GET /v1/sessions`. Cheap: memory only, no transcript walk. */
-function headroomForSession(claudeSessionId) {
+function headroomForSession(claudeSessionId, { settings: given = null } = {}) {
   if (!claudeSessionId) return null;
   const st = hstate();
   const rec = st.sessions[claudeSessionId];
   const meta = loadSessionMeta(claudeSessionId);
-  const settings = loadHeadroomSettings();
+  // `given`: loaded once by a caller asking for many sessions (the list).
+  const settings = given || loadHeadroomSettings();
   const autoResume = meta && typeof meta.autoResume === 'boolean' ? meta.autoResume : settings.autoResume;
   return {
     family: (rec && rec.family) || null,
