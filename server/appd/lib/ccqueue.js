@@ -311,6 +311,27 @@ function scanQueueOps(fsImpl, file, from, to, { aligned = true } = {}) {
   return { records, scannedTo, broken };
 }
 
+/**
+ * An fs for one QueueTracker.poll() replay: `file` stats as `stat` and reads from `bytes`, its
+ * bytes from offset `lo` on; every other path is `real`'s. A read before `lo` throws (pollAsync
+ * then polls over the file).
+ */
+function prefetched(real, file, stat, lo, bytes) {
+  const fd = { prefetched: file };   // never a real descriptor
+  return {
+    statSync: (p, ...a) => (p === file ? stat : real.statSync(p, ...a)),
+    openSync: (p, ...a) => (p === file ? fd : real.openSync(p, ...a)),
+    closeSync: (f, ...a) => (f === fd ? undefined : real.closeSync(f, ...a)),
+    readSync: (f, buf, off, len, pos) => {
+      if (f !== fd) return real.readSync(f, buf, off, len, pos);
+      if (pos < lo) throw new Error('read before the prefetched bytes');
+      const s = pos - lo;
+      if (s >= bytes.length) return 0;
+      return bytes.copy(buf, off, s, Math.min(bytes.length, s + len));
+    },
+  };
+}
+
 /** How many departed ids a name remembers (the oldest go first). */
 const DEPARTED_MAX = 200;
 function noteDeparted(map, id, kind) {
@@ -392,6 +413,57 @@ class QueueTracker {
     // is never cut.
     if (view.certain && !e.state.certain && !typedIn(e.state.items)) e.state = { ...e.state, certain: true, blind: false };
     return wire(view, look);
+  }
+
+  /**
+   * poll() with the transcript's stat and read on libuv's pool, never on the event loop (Train F,
+   * F-b: the session list polls every row's queue, and a read of a transcript Claude is appending
+   * to can wait in the kernel for the filesystem journal). The bytes poll() is about to read are
+   * read first, and poll() then replays over them (prefetched), so the answer is the one it gives
+   * over the file. When another look moved this name past what was read in the meantime, or the
+   * read came up short, it is polled over the file as before.
+   */
+  async pollAsync(name, st = {}) {
+    const fsp = this.fs.promises;
+    const file = st && st.transcript ? st.transcript : null;
+    if (!file || !fsp) return this.poll(name, st);
+    const sid = st.sessionId || null;
+    let stat;
+    try { stat = await fsp.stat(file); } catch { return this.poll(name, st); }
+    const from = this.readFrom(name, file, sid, stat.size);
+    let bytes = Buffer.alloc(0);
+    if (from !== null && from < stat.size) {
+      bytes = Buffer.alloc(stat.size - from);
+      let fh;
+      try {
+        fh = await fsp.open(file, 'r');
+        const { bytesRead } = await fh.read(bytes, 0, bytes.length, from);
+        if (bytesRead !== bytes.length) return this.poll(name, st);
+      } catch { return this.poll(name, st); } finally { if (fh) await fh.close().catch(() => { /* closed */ }); }
+    }
+    const now = this.readFrom(name, file, sid, stat.size);
+    if (!(now === null || (from !== null && now >= from))) return this.poll(name, st);
+    const held = this.fs;
+    this.fs = prefetched(held, file, stat, from === null ? stat.size : from, bytes);
+    try {
+      return this.poll(name, st);
+    } catch {
+      this.fs = held;
+      return this.poll(name, st);
+    } finally { this.fs = held; }
+  }
+
+  /**
+   * Where poll() would begin reading `file` for `name` when it is `size` bytes long (the byte
+   * before a mid-file start included: the newline check), or null when it would read nothing.
+   */
+  readFrom(name, file, sid, size) {
+    const e = this.byName.get(name);
+    if (!e || e.transcript !== file || (sid && e.sessionId && sid !== e.sessionId) || size < e.scannedTo) {
+      const from = coldStart(size, this.coldLookback);
+      return from > 0 ? from - 1 : 0;
+    }
+    return size > e.scannedTo ? e.scannedTo : null;
   }
 
   read(e, from, to, aligned) {

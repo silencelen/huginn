@@ -2373,7 +2373,8 @@ async function lastWorkAtAsync(file) {
 
 function lastWorkHit(file, st) {
   const hit = lastWorkCache.get(file);
-  return hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs ? hit : null;
+  // The inode too: a transcript replaced by another of the same size and mtime is another file.
+  return hit && hit.ino === st.ino && hit.size === st.size && hit.mtimeMs === st.mtimeMs ? hit : null;
 }
 
 function lastWorkKeep(file, st, at) {
@@ -2489,20 +2490,73 @@ async function sentMessageSinceAsync(file, offset) {
  */
 const headCache = new Map();
 
+/** The kept head of `file` when `st` (a stat of it) is the version it was read from, else null. */
+function headHit(file, st) {
+  const hit = headCache.get(file);
+  // The inode too: a transcript replaced by another of the same size and mtime is another file.
+  return hit && hit.ino === st.ino && hit.size === st.size && hit.mtimeMs === st.mtimeMs ? hit.head : null;
+}
+
+function headOf(t) {
+  return { title: t.title, customTitle: t.customTitle, customTitles: t.customTitles || [], permissionMode: t.permissionMode };
+}
+
+function headKeep(file, st, head) {
+  if (headCache.size > 500) headCache.clear();
+  headCache.set(file, { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, head });
+  return head;
+}
+
 function transcriptHead(file) {
   const st = fs.statSync(file);
-  const hit = headCache.get(file);
-  if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.head;
-  const t = readTranscript(file, { limit: 1 });
-  const head = { title: t.title, customTitle: t.customTitle, customTitles: t.customTitles || [], permissionMode: t.permissionMode };
-  if (headCache.size > 500) headCache.clear();
-  headCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, head });
-  return head;
+  const hit = headHit(file, st);
+  if (hit) return hit;
+  return headKeep(file, st, headOf(readTranscript(file, { limit: 1 })));
+}
+
+/**
+ * transcriptHead with the stat and the read on libuv's pool, never on the loop: the same cache,
+ * and the same readTranscript over the same bytes, handed to it already read.
+ *
+ * ⚠ WHY (Train F, F-b). The session list asks this of every row on every poll of every client,
+ * and a moved transcript is one Claude is appending to: on this host such a read can wait in the
+ * kernel for the filesystem journal, and the whole daemon waited with it (lastWorkAtAsync). A
+ * file that changed while it was read is not kept, so the next look reads it again.
+ */
+async function transcriptHeadAsync(file) {
+  const st = await fs.promises.stat(file);
+  const hit = headHit(file, st);
+  if (hit) return hit;
+  const head = headOf(await readTranscriptTailAsync(file, st, { limit: 1 }));
+  const now = await fs.promises.stat(file).catch(() => null);
+  if (!now || now.ino !== st.ino || now.size !== st.size || now.mtimeMs !== st.mtimeMs) return head;
+  // Not kept over a reading another look stored meanwhile, of this version or a later one.
+  const cur = headCache.get(file);
+  if (cur && cur.ino === st.ino && cur.size >= st.size && cur.mtimeMs >= st.mtimeMs) return head;
+  return headKeep(file, st, head);
+}
+
+/** How much of a transcript's end readTranscriptTailAsync reads first: four of the cold open's first windows. */
+const TAIL_READ_AHEAD_BYTES = 4 * TAIL_BYTES;
+
+/**
+ * readTranscript(file, { limit }) of the tail, with its bytes read on libuv's pool first: the last
+ * TAIL_READ_AHEAD_BYTES as of `st` (the caller's stat; its size is the end), handed over as the
+ * window (windowOf), so the cold open's window probe reads nothing itself. ⚠ The one read that
+ * can still happen on the loop: a tail whose last TAIL_READ_AHEAD_BYTES hold too few events (a
+ * run of base64 images), where the probe widens below what was read. Throws when the file cannot
+ * be read, as readTranscript does.
+ */
+async function readTranscriptTailAsync(file, st, { limit }) {
+  const bytes = st.size > 0 ? await tailBytesAsync(file, st.size, TAIL_READ_AHEAD_BYTES) : Buffer.alloc(0);
+  if (!bytes) throw new Error('transcript unreadable');
+  const lo = st.size - bytes.length;
+  return readTranscript(file, { limit, _win: windowOf(file, st, lo, bytes, st.size) });
 }
 
 module.exports = { readTranscript, digestToolInput, workflowName, textOf, liveActivity, machineText, describeMachineText, humanRemainder, parseAsk, startsAtBoundary,
   injectedByTool, typedByHuman, notificationEcho, skillNameFromBody,
   peerBody, peerNote, peerNoteFromQueue, projectRelayNote, unwrapPasted, lastWorkAt, lastWorkAtAsync,
-  sentMessageSince, sentMessageSinceAsync, transcriptHead, windowOf,
+  sentMessageSince, sentMessageSinceAsync, transcriptHead, transcriptHeadAsync, readTranscriptTailAsync, windowOf,
   firstElement, CROSS_TAG, AGENT_TAG, contextBreakdownBody,
 };
