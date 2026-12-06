@@ -335,7 +335,8 @@ fun ProjectsDetail(store: AppStore) {
         return
     }
     val live = allMembers[row.id].orEmpty()
-    val member = memberName?.let { name -> live.firstOrNull { it.name == name } }
+    // Never a gone session's view, however the name got here (ProjectRules.opensSession).
+    val member = memberName?.let { name -> live.firstOrNull { it.name == name } }?.takeIf { ProjectRules.opensSession(it) }
 
     val verbs = ProjectVerbs(
         open = { store.openProject(it.id) },

@@ -559,6 +559,14 @@ class AppStore(
      * [com.silencelen.huginn.desktop.ui.common.archiveFor].
      */
     fun noteSessionEnded(name: String, title: String?) {
+        // ⚠ A PROJECT MEMBER'S SESSION CLOSES ONTO ITS PROJECT (2026-12-05). Left
+        // set, the member was mounted again on every return to Projects: a 404,
+        // thrown to Sessions, and again. That was the loop. The dashboard row
+        // says "ended", and when.
+        if (_projectMember.value == name) {
+            _projectMember.value = null
+            if (_view.value == View.PROJECTS) return
+        }
         openSession(null)
         _sessionEnded.value = EndedSession(name, title, System.currentTimeMillis())
     }
@@ -1117,6 +1125,14 @@ class AppStore(
 
     /** Show one member's ordinary session detail, without leaving Projects. */
     fun openProjectMember(tmuxName: String?) {
+        // ⚠ NEVER A SESSION THAT IS GONE (2026-12-05). An ended member whose
+        // session has exited has no session view to show: mounting one 404'd and
+        // threw the reader out of Projects. Its row is static; this holds the
+        // same line for every other way in (the menus, the dashboard).
+        if (tmuxName != null) {
+            val m = _projectMembers.value.values.asSequence().flatten().firstOrNull { it.name == tmuxName }
+            if (m != null && !com.silencelen.huginn.ui.ProjectRules.opensSession(m)) return
+        }
         _view.value = View.PROJECTS
         _projectMember.value = tmuxName
     }

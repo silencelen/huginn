@@ -237,14 +237,18 @@ private fun ProjectRowItem(
                 )
                 return@Column
             }
-            ordered.forEach { m -> MemberRow(m, onClick = { onOpenMember(m) }) }
+            // An ended member whose session is gone is a static row: no link to a
+            // session that no longer exists (ProjectRules.opensSession).
+            ordered.forEach { m ->
+                MemberRow(m, nowMs, onClick = if (ProjectRules.opensSession(m)) ({ onOpenMember(m) }) else null)
+            }
             Spacer(Modifier.height(4.dp))
         }
     }
 }
 
 @Composable
-private fun MemberRow(member: ProjectLive, onClick: () -> Unit) {
+private fun MemberRow(member: ProjectLive, nowMs: Long, onClick: (() -> Unit)?) {
     // The house row, inset one step past the project it belongs to.
     ListRow(
         title = memberLabel(member),
@@ -258,7 +262,7 @@ private fun MemberRow(member: ProjectLive, onClick: () -> Unit) {
         // split it and both ellipsize.
         trailing = {
             Text(
-                ProjectRules.memberWords(member),
+                ProjectRules.endedWords(member, nowMs) ?: ProjectRules.memberWords(member),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

@@ -1284,13 +1284,13 @@ async function confirmPlan(project, plan, { ledger, now, windowMs, probe }) {
   if (plan.endProject) missing.add(LEAD_ROLE);
   const roster = [];
   if (project.lead) roster.push({ role: LEAD_ROLE, name: project.lead.name });
-  for (const m of project.members || []) roster.push({ role: m.role, name: m.name });
+  for (const m of project.members || []) roster.push({ role: m.role, name: m.name, ended: !!m.endedAt });
 
   const confirmed = new Set();
   const notes = [];
   const touched = [];
   const secs = +(windowMs / 1000).toFixed(1);
-  for (const { role, name } of roster) {
+  for (const { role, name, ended } of roster) {
     const key = absenceKey(project.id, role);
     touched.push(key);
     const who = role === LEAD_ROLE ? `the lead (${name})` : `${role} (${name})`;
@@ -1300,12 +1300,20 @@ async function confirmPlan(project, plan, { ledger, now, windowMs, probe }) {
     }
     const step = ledger.missing(key, now);
     const row = ledger.row(key);
-    if (step === 'new') {
-      notes.push(`${who} is missing from the session list — ${role === LEAD_ROLE ? 'the project is archived' : 'it is dropped'}`
-        + ` only if it is still missing in ${secs} s and tmux confirms the session is gone`);
-      continue;
+    // ⚠ ASKED TO END: NO WINDOW (2026-12-05). A member stamped `endedAt` was
+    // leaving; once tmux confirms its session is gone there is nothing left to
+    // wait for, and its "ended" row kept for the window was a link to a session
+    // that no longer existed. The probe below is still the whole bar. A member
+    // NOT asked keeps the window: a restart or a resume can hide a session for
+    // a moment, and that must never cost it its place.
+    if (!ended) {
+      if (step === 'new') {
+        notes.push(`${who} is missing from the session list — ${role === LEAD_ROLE ? 'the project is archived' : 'it is dropped'}`
+          + ` only if it is still missing in ${secs} s and tmux confirms the session is gone`);
+        continue;
+      }
+      if (step !== 'due') continue;
     }
-    if (step !== 'due') continue;
     const missingFor = Math.round((now - row.since) / 1000);
     // A member with no tmux name has no session to probe and none it could be.
     const p = name ? await probe(name) : { gone: true, why: 'it has no tmux name' };

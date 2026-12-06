@@ -445,6 +445,31 @@ object ProjectRules {
     /** Neither a tmux session nor a live process: nothing to say a state about. */
     fun gone(member: ProjectMemberState): Boolean = !member.present && !member.alive
 
+    /**
+     * Whether a tap on this member opens its session.
+     *
+     * ⚠⚠ AN ENDED MEMBER WHOSE SESSION IS GONE IS NOT A SESSION LINK (2026-12-05).
+     * The daemon keeps an asked-to-end row (`endedAt`) until it sees the session
+     * gone, and for those minutes the row read "ended" and a tap opened a session
+     * view of a session that no longer existed: it 404'd and threw the reader out
+     * of the project, and every way back to the row did it again. Both shells'
+     * rows ask this, so the row is static on both. A member still WINDING DOWN
+     * (session present) opens as before, and so does every member not asked to
+     * end: a live join that missed a session for a moment must not take a working
+     * member's link away.
+     */
+    fun opensSession(member: ProjectMemberState): Boolean = !(ended(member) && gone(member))
+
+    /**
+     * "ended 3m ago": an ended row says when, from `endedAt` (unix seconds). Null
+     * for a member that is not ended, or is still winding down.
+     */
+    fun endedWords(member: ProjectMemberState, nowMs: Long): String? {
+        if (!ended(member) || PendingChangeRules.windingDown(member)) return null
+        val ago = agoWords(member.endedAt, nowMs)
+        return if (ago.isBlank()) "ended" else "ended $ago"
+    }
+
     /** True when this member is the reason the owner is being asked to look. */
     fun needsYou(member: ProjectMemberState): Boolean = stateWord(member) == "attention"
 

@@ -2054,7 +2054,8 @@ fun HuginnApp(
                 members = projectMembers,
                 nowMs = nowMs,
                 onOpenProject = { row -> vm.openProject(row.id); dest = Dest.Project(row.id) },
-                onOpenMember = { live -> dest = Dest.SessionView(live.name) },
+                // Never into a session that is gone (ProjectRules.opensSession).
+                onOpenMember = { live -> if (com.silencelen.huginn.ui.ProjectRules.opensSession(live)) dest = Dest.SessionView(live.name) },
                 // The fold lives in the view model: the list poll re-fetches the
                 // members of every open row each tick, so the header and the
                 // rows under it are read at the same moment.
@@ -2095,7 +2096,7 @@ fun HuginnApp(
                 nowMs = nowMs,
                 busy = projectBusy,
                 refusal = projectRefusal,
-                onOpenMember = { m -> dest = Dest.SessionView(m.name) },
+                onOpenMember = { m -> if (com.silencelen.huginn.ui.ProjectRules.opensSession(m)) dest = Dest.SessionView(m.name) },
                 // Adopt and drop. Both are edits to the RECORD: nothing is
                 // launched and nothing is ended — see ProjectMemberActions.
                 membership = remember(id, sessions, projectBusy, projectRefusal) {
