@@ -77,8 +77,8 @@ class QueuedOnceTest {
                         key = name, chat = chat,
                         onDelete = { id -> calls += "delete $id"; answer(id, null) },
                         onEdit = { id, t -> calls += "edit $id $t"; answer(id, t) },
+                        polled = conv.queue,
                     )
-                    c.polled = conv.queue.value
                     // A chat's transcript carries its own pending bubbles; a
                     // session's queue is laid over its transcript, as in
                     // SessionScreen and SessionView.

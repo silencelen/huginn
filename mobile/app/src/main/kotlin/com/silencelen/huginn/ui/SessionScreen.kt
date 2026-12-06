@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,6 +79,11 @@ fun SessionScreen(
     transcript: TranscriptPage?,
     transcriptError: String?,
     screen: Screen?,
+    /**
+     * The pane's ccQueue as a state ([rememberPolledQueue]): the conversation reads
+     * it from there, so nothing writes it in while the conversation composes.
+     */
+    polledQueue: State<com.silencelen.huginn.data.CcQueue?>? = null,
     scrollback: List<String>,
     loadingScrollback: Boolean,
     onLoadScrollback: () -> Unit,
@@ -358,7 +364,7 @@ fun SessionScreen(
                     onDismissDraftNotice = onDismissDraftNotice,
                     wrapUpNotice = wrapUpNotice,
                     onDismissWrapUpNotice = onDismissWrapUpNotice,
-                    ccQueue = screen?.ccQueue,
+                    polledQueue = polledQueue,
                     onDeleteQueued = onDeleteQueued,
                     onEditQueued = onEditQueued,
                     side = screen?.side,
@@ -472,7 +478,7 @@ private fun SessionConversation(
     agentRequestAnswering: Set<String> = emptySet(),
     onAnswerAgentRequest: (com.silencelen.huginn.data.AgentRequest, Boolean) -> Unit = { _, _ -> },
     /** Claude Code's own input queue (the /screen poll's), drawn after the transcript. */
-    ccQueue: com.silencelen.huginn.data.CcQueue? = null,
+    polledQueue: State<com.silencelen.huginn.data.CcQueue?>? = null,
     onDeleteQueued: suspend (String) -> com.silencelen.huginn.data.QueueEditResult =
         { com.silencelen.huginn.data.QueueEditResult.unsupported() },
     onEditQueued: suspend (String, String) -> com.silencelen.huginn.data.QueueEditResult =
@@ -567,8 +573,11 @@ private fun SessionConversation(
     // The session's queued messages laid over the transcript, ONE bubble each
     // (QueuedEdits.withQueued: the transcript already draws a waiting message,
     // the queue lends it its id); never on an agent's stream.
-    val queuedMessages = rememberQueuedMessages(name, chat = false, onDelete = onDeleteQueued, onEdit = onEditQueued)
-    queuedMessages.polled = ccQueue
+    // The polled queue is READ from the shell's state, never written in while this
+    // composes (F2: that composed the conversation twice for every pane frame).
+    val queuedMessages = rememberQueuedMessages(
+        name, chat = false, onDelete = onDeleteQueued, onEdit = onEditQueued, polled = polledQueue,
+    )
     val shownQueue = queuedMessages.queue
     val events = remember(shown?.events, onAgent, shownQueue) {
         val raw = shown?.events ?: emptyList()
