@@ -59,7 +59,7 @@ class ChatOpenOrderTest {
     private val shown = mutableListOf<String>()
 
     private fun TestScope.open(wire: OrderedTransport) = backgroundScope.openChatReads(
-        client = gatedClient({ BASE }, { TOKEN }, { "" }, MutableStateFlow(true), wire, PinBook()),
+        client = gatedClient({ BASE }, { TOKEN }, { "" }, MutableStateFlow(true), wire, PinBook(), wire.dispatcher),
         id = "c1",
         applyMeta = { shown += "meta:${it?.mode}" },
         applyPage = { r -> shown += r.fold({ "page:${it.title}" }, { "failed:${it.message}" }) },

@@ -25,7 +25,7 @@ import kotlinx.coroutines.CoroutineDispatcher
  * Every request is recorded in [wire] as path and query, in order.
  */
 class OrderedTransport(
-    private val dispatcher: CoroutineDispatcher,
+    val dispatcher: CoroutineDispatcher,
     private val token: String,
     private val handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData,
 ) : DaemonTransport {

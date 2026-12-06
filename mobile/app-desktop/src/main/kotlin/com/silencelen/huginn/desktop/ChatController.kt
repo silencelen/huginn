@@ -269,9 +269,11 @@ class ChatController(
         loadJob = scope.launch {
             val read = runCatching { client.chatTranscript(chatId) }
             read.onSuccess {
-                _page.value = it
+                // What is decided about a page lands BEFORE the page: see the
+                // refused branch below.
                 _error.value = null
                 _messagesGone.value = false
+                _page.value = it
                 val pending = _pendingSend.value
                 if (pending != null && it.events.any { e -> e.kind == "user" && e.text?.trim() == pending }) {
                     _pendingSend.value = null
@@ -285,13 +287,18 @@ class ChatController(
                     val refused = e is HuginnClient.HuginnException && e.code == 409
                     if (_page.value == null) {
                         if (refused) {
-                            _page.value = TranscriptPage()
                             // The chat's own record is what tells the two 409s
                             // apart: turns, or a Claude session id, is the
                             // daemon's own evidence that this chat ran.
                             val d = _detail.value
                             val hasRun = (d?.turns ?: 0) > 0 || !d?.claudeSessionId.isNullOrBlank()
+                            // ⚠ THE DECISION FIRST, THEN THE PAGE. They are two
+                            // flows, written from a worker thread, and a reader
+                            // draws on the page: written page first, it can
+                            // draw the old "never ran" under a chat that ran
+                            // (ChatGoneDecidedFirstTest, ChatHistoryFirstTest).
                             _messagesGone.value = chatMessagesGone(hasRun, true)
+                            _page.value = TranscriptPage()
                         } else {
                             _error.value = e.message ?: "could not load this conversation"
                         }

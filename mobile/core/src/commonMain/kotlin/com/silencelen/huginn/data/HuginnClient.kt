@@ -26,6 +26,9 @@ import io.ktor.http.isSuccess
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
@@ -172,6 +175,12 @@ class HuginnClient(
      * desktop, the phone's receivers and workers) has nothing to wait for.
      */
     private val settingsLoaded: suspend () -> Unit = {},
+    /**
+     * What [decodeLane] runs on: a body's text and its decode, one at a time.
+     * [Dispatchers.Default] everywhere real; a test that runs on virtual time
+     * passes its own dispatcher so the work is part of the time it advances.
+     */
+    private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ShareCalls {
     class HuginnException(val code: Int, override val message: String) : Exception(message)
 
@@ -665,12 +674,57 @@ class HuginnClient(
     /**
      * A 2xx body into a model — or [NotHuginnException] if it is not one. The
      * raw text is never carried into the message; see that type for why.
+     *
+     * Decoded on [decodeLane], not on the caller's thread: a call made
+     * from a view model runs on the UI thread, and a session list or a graph is
+     * megabytes of JSON. The result comes back on the caller's context, so the
+     * caller still writes its own state from where it was.
      */
-    private inline fun <reified T> decode(body: String): T =
+    private suspend inline fun <reified T> decode(body: String): T =
+        withContext(decodeLane) {
+            try {
+                json.decodeFromString<T>(body)
+            } catch (e: SerializationException) {
+                throw NotHuginnException()
+            }
+        }
+
+    /**
+     * ONE lane for every answer's text and decode, in the order the answers
+     * came in.
+     *
+     * ⚠ NOT [workDispatcher] itself. On the UI thread answers were decoded one
+     * at a time, in the order they arrived, so the last answer in was the last
+     * one a caller applied, and the session and chat lists are applied "last
+     * write wins". Decoded in parallel, a big older answer finishes after a
+     * small newer one and puts the older rows back (an archived session
+     * returns). On one lane each finishes in the order it was queued, and a
+     * caller on one thread (the UI's) gets them back in that order.
+     *
+     * The cost: one big decode (a graph, a long session list) holds every other
+     * answer's decode behind it until it is done. The UI thread stays free.
+     *
+     * The wire is not read on the lane: `request` returns once the whole body
+     * is in memory (Ktor saves a body that is not streamed), so a slow body holds
+     * its own call, never the lane.
+     */
+    private val decodeLane: CoroutineDispatcher = workDispatcher.limitedParallelism(1)
+
+    /**
+     * [runCatching] for a [decode]: a body that is not that model is a failure,
+     * and a cancelled caller STAYS cancelled. [decode] hops to [decodeLane], and
+     * the hop is where a cancelled caller hears it; [runCatching] caught that
+     * too and handed the cancelled caller a made-up answer ([queue]'s "busy",
+     * [restartSession]'s 409) for its own onSuccess or onFailure to write.
+     */
+    private inline fun <R> decodeCatching(block: () -> R): Result<R> =
         try {
-            json.decodeFromString(body)
-        } catch (e: SerializationException) {
-            throw NotHuginnException()
+            Result.success(block())
+        } catch (e: NotHuginnException) {
+            Result.failure(e)
+        } catch (e: IllegalArgumentException) {
+            // A SerializationException is one; a CancellationException is not.
+            Result.failure(e)
         }
 
     private fun errorFrom(code: Int, body: String): HuginnException {
@@ -685,9 +739,14 @@ class HuginnClient(
         body: Any? = null,
     ): String {
         val resp = http().request { build(path, method, tier, body) }
-        val text = resp.bodyAsText()
-        if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, text)
-        return text
+        // The answer is in: its place on the lane is taken now. Its text is
+        // built there too, or a small newer answer overtakes a big one before
+        // the big one's decode is even queued.
+        return withContext(decodeLane) {
+            val text = resp.bodyAsText()
+            if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, text)
+            text
+        }
     }
 
     private suspend fun post(path: String, tier: Tier = Tier.NORMAL, body: Any? = null) =
@@ -978,7 +1037,7 @@ class HuginnClient(
         val resp = http().request { build("/v1/sessions/${seg(session)}/answer", HttpMethod.Post, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         if (resp.status.isSuccess() || resp.status.value == 409) {
-            runCatching { decode<AnswerResult>(text) }.getOrNull()?.let { return it }
+            decodeCatching { decode<AnswerResult>(text) }.getOrNull()?.let { return it }
         }
         throw errorFrom(resp.status.value, text)
     }
@@ -1070,7 +1129,7 @@ class HuginnClient(
         val text = resp.bodyAsText()
         val code = resp.status.value
         if (resp.status.isSuccess() || code == 409 || code == 400) {
-            val decoded = runCatching { decode<QuestionAnswerResult>(text) }.getOrNull()
+            val decoded = decodeCatching { decode<QuestionAnswerResult>(text) }.getOrNull()
             if (decoded != null) {
                 // A create refusal has no `reason` and no `ok`; its `question`
                 // is the fact that keeps the card up.
@@ -1132,7 +1191,7 @@ class HuginnClient(
                         line.startsWith("data:") -> data.appendSseData(line.removePrefix("data:").trim())
                         line.isEmpty() -> {
                             when (event) {
-                                "state" -> runCatching { decode<Watch>(data.toString()) }
+                                "state" -> decodeCatching { decode<Watch>(data.toString()) }
                                     .getOrNull()?.let { emit(WatchEvent.State(it)) }
                                 // The server rotates a long-lived stream. Not
                                 // an error, and must not be treated as one:
@@ -1412,7 +1471,7 @@ class HuginnClient(
         val resp = http().request { build(path, HttpMethod.Post, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         if (resp.status.value == 409) {
-            val refusal = runCatching { decode<Queued>(text) }.getOrNull()
+            val refusal = decodeCatching { decode<Queued>(text) }.getOrNull()
             // The daemon's own sentence rides along: it is the whole note a card shows.
             return Queued(queued = false, reason = refusal?.reason ?: "busy", error = refusal?.error)
         }
@@ -1440,7 +1499,7 @@ class HuginnClient(
         val resp = http().request { build("/v1/sessions/${seg(name)}/restart", HttpMethod.Post, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         if (resp.status.value == 409) {
-            val refusal = runCatching { decode<RestartResult>(text) }.getOrNull()
+            val refusal = decodeCatching { decode<RestartResult>(text) }.getOrNull()
             if (refusal?.alreadyQueued == true) return refusal.copy(queued = true)
             throw errorFrom(resp.status.value, text)
         }
@@ -1486,7 +1545,7 @@ class HuginnClient(
      * has not scanned yet — an empty state with a Scan button. Any other 404 is
      * a daemon without the route, whose page says which version it needs.
      */
-    private fun cleanupLoad(code: Int, text: String): CleanupLoad {
+    private suspend fun cleanupLoad(code: Int, text: String): CleanupLoad {
         if (code == 404) {
             val body = runCatching { json.decodeFromString<CleanupNoReportBody>(text) }.getOrNull()
             return if (body?.error == "no_report") {
@@ -2695,7 +2754,7 @@ class HuginnClient(
             // trust the directory, pick another name, or end the tmux session
             // squatting the lead's name — and it is nullable because an older
             // daemon sends the sentence alone, which is still the whole fix.
-            val refusal = runCatching { decode<ProjectRefusal>(text) }.getOrNull()
+            val refusal = decodeCatching { decode<ProjectRefusal>(text) }.getOrNull()
             return ProjectCreated(
                 null,
                 refusal?.error ?: "that project could not be created",
@@ -2738,9 +2797,9 @@ class HuginnClient(
         val resp = http().request { build("/v1/projects/${seg(id)}", HttpMethod.Patch, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         if (resp.status.value == 409) {
-            val current = runCatching { decode<Project>(text) }.getOrNull()?.takeIf { it.id.isNotBlank() }
+            val current = decodeCatching { decode<Project>(text) }.getOrNull()?.takeIf { it.id.isNotBlank() }
             if (current != null) return ProjectSave(current, conflict = true)
-            val why = runCatching { decode<ApiError>(text).error }.getOrNull()
+            val why = runCatching { json.decodeFromString<ApiError>(text).error }.getOrNull()
             return ProjectSave(null, conflict = false, refusal = why ?: "that change was refused")
         }
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, text)
@@ -2770,10 +2829,10 @@ class HuginnClient(
         val resp = http().request { build("/v1/projects/${seg(id)}/spawn", HttpMethod.Post, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         if (resp.status.value == 409) {
-            val why = runCatching { decode<ApiError>(text).error }.getOrNull()
+            val why = decodeCatching { decode<ApiError>(text).error }.getOrNull()
             // A stale rev carries the CURRENT project, so the card can redraw
             // itself around the plan that is actually on offer.
-            val current = runCatching { decode<SpawnResult>(text).project }.getOrNull()
+            val current = decodeCatching { decode<SpawnResult>(text).project }.getOrNull()
             return SpawnOutcome(null, why ?: "the host is not spawning sessions right now", current)
         }
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, text)
@@ -2908,7 +2967,7 @@ class HuginnClient(
         val text = resp.bodyAsText()
         if (resp.status.value == 409) return MemberOutcome(null, null, refusalOf(text))
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, text)
-        val added = runCatching { decode<ProjectMemberAdded>(text) }.getOrNull()
+        val added = decodeCatching { decode<ProjectMemberAdded>(text) }.getOrNull()
         return MemberOutcome(added?.member, added?.project, null)
     }
 
@@ -2924,11 +2983,11 @@ class HuginnClient(
         val resp = http().request { build("/v1/projects/${seg(id)}/approve-change", HttpMethod.Post, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         if (resp.status.value == 409) {
-            val refusal = runCatching { decode<ChangeRefusal>(text) }.getOrNull()
+            val refusal = decodeCatching { decode<ChangeRefusal>(text) }.getOrNull()
             return ChangeOutcome(refusal?.error?.takeIf { it.isNotBlank() } ?: "that change is no longer on offer", refusal?.project)
         }
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, text)
-        return ChangeOutcome(null, runCatching { decode<ChangeRefusal>(text).project }.getOrNull())
+        return ChangeOutcome(null, decodeCatching { decode<ChangeRefusal>(text).project }.getOrNull())
     }
 
     /**
@@ -2944,7 +3003,7 @@ class HuginnClient(
 
     /** The daemon's own sentence out of an error body, or a plain fallback. */
     private fun refusalOf(text: String, fallback: String = "that change was refused"): String =
-        runCatching { decode<ApiError>(text).error }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallback
+        runCatching { json.decodeFromString<ApiError>(text).error }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallback
 
     /**
      * Type a line into one member, from another.
@@ -3076,7 +3135,7 @@ class HuginnClient(
         val resp = http().request { build("/v1/apps", HttpMethod.Post, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         if (resp.status.value == 422) {
-            val r = runCatching { decode<AppRefusal>(text) }.getOrNull()
+            val r = decodeCatching { decode<AppRefusal>(text) }.getOrNull()
             return AppCreate(
                 app = null,
                 refusal = r?.error ?: "that app is not reachable from your devices yet",
@@ -3085,7 +3144,7 @@ class HuginnClient(
         }
         if (resp.status.value == 409) {
             // `{error, app}`: the refusal AND the row that already holds the id.
-            val c = runCatching { decode<AppConflict>(text) }.getOrNull()
+            val c = decodeCatching { decode<AppConflict>(text) }.getOrNull()
             return AppCreate(
                 app = null,
                 refusal = c?.error ?: "an app with that name is already listed",
@@ -3131,7 +3190,7 @@ class HuginnClient(
             // The body is `{error, app}`: the refusal AND the current row. The row
             // is what the editor adopts; the sentence is the daemon's, kept so a
             // caller that wants to say why can.
-            val c = runCatching { decode<AppConflict>(text) }.getOrNull()
+            val c = decodeCatching { decode<AppConflict>(text) }.getOrNull()
             return AppSave(c?.app ?: App(id = id), conflict = true, refusal = c?.error)
         }
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, text)
@@ -3164,7 +3223,7 @@ class HuginnClient(
         return when {
             resp.status.value == 404 -> RouteReportAnswer(supported = false)
             resp.status.value == 400 -> {
-                val r = runCatching { decode<RouteRefusal>(text) }.getOrNull()
+                val r = decodeCatching { decode<RouteRefusal>(text) }.getOrNull()
                 if (r == null || r.refused.isEmpty()) throw errorFrom(400, text)
                 RouteReportAnswer(supported = true, refused = r.refused.map { it.addr })
             }
@@ -3173,7 +3232,7 @@ class HuginnClient(
             // valid rest and names the refused ones in the 200.
             else -> RouteReportAnswer(
                 supported = true,
-                refused = runCatching { decode<RouteRefusal>(text) }.getOrNull()?.refused?.map { it.addr }.orEmpty(),
+                refused = decodeCatching { decode<RouteRefusal>(text) }.getOrNull()?.refused?.map { it.addr }.orEmpty(),
             )
         }
     }
