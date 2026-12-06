@@ -215,6 +215,19 @@ function walkLines(file, from, to, onLine, clock = null) {
   if (to <= from) return from;
   let fd;
   try { fd = fs.openSync(file, 'r'); } catch { return from; }
+  try {
+    return walkSource({ read: (b, off, len, at) => fs.readSync(fd, b, off, len, at) }, from, to, onLine, clock);
+  } finally { try { fs.closeSync(fd); } catch { } }
+}
+
+/**
+ * walkLines over any byte source `{read(buf, off, len, pos) -> n}`: the file
+ * itself (sync), or bytes already read off the loop (memSource). The same walk
+ * either way, so the two can never compute different things.
+ */
+function walkSource(src, from, to, onLine, clock = null) {
+  if (to <= from) return from;
+  const fd = src;
   let pos = from;
   let carry = Buffer.alloc(0);
   // Request lines met since the last record that moved the clock, as file
@@ -224,7 +237,7 @@ function walkLines(file, from, to, onLine, clock = null) {
     while (pos < to) {
       const want = Math.min(CHUNK, to - pos);
       const buf = Buffer.allocUnsafe(want);
-      const n = fs.readSync(fd, buf, 0, want, pos);
+      const n = fd.read(buf, 0, want, pos);
       if (n <= 0) break;
       const base = pos - carry.length;               // where chunk[0] sits in the file
       pos += n;
@@ -262,7 +275,7 @@ function walkLines(file, from, to, onLine, clock = null) {
     // A clock with `settle: false` (the budget's ledger) wants the request
     // lines stepped over and nothing else: their timestamps are never read back.
     if (pending.length && clock.settle !== false) settleLast(fd, pending, clock);
-  } finally { try { fs.closeSync(fd); } catch { } }
+  } finally { /* the source's owner closes it */ }
   return pos - carry.length;
 }
 
@@ -270,7 +283,7 @@ function walkLines(file, from, to, onLine, clock = null) {
 function requestTs(fd, [start, end]) {
   const buf = Buffer.allocUnsafe(end - start);
   let d;
-  try { d = JSON.parse(buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, start))); } catch { return null; }
+  try { d = JSON.parse(buf.toString('utf8', 0, fd.read(buf, 0, buf.length, start))); } catch { return null; }
   return tsOf(d);
 }
 
@@ -1069,15 +1082,68 @@ async function advance(target, file, size, onLine, pause) {
   while (target.parsedBytes < size) {
     const from = target.parsedBytes;
     let to = Math.min(size, from + STEP);
-    let at = walkLines(file, from, to, onLine, target);
-    while (at === from && to < size) {
+    let r;
+    for (;;) {
+      r = await stepOffLoop(target, file, from, to, onLine);
+      if (r !== 'short' || to >= size) break;
       to = Math.min(size, from + (to - from) * 2);
-      at = walkLines(file, from, to, onLine, target);
     }
-    if (at <= from) return;
-    target.parsedBytes = at;
+    // 'moved': another walk parsed this step meanwhile; the loop gets its turn as
+    // after any step that parsed something, then this walk goes on from the cursor.
+    if (r !== 'parsed' && r !== 'moved') return;
     await pause();
   }
+}
+
+/**
+ * ⚠ THE BYTES ARE READ OFF THE LOOP (Train F, 2026-12-05). A step used to read
+ * with fs.readSync, and on this host's disk a read of an agent transcript that
+ * Claude is appending to can sit in the kernel (state D, `__lock_buffer`) while
+ * the filesystem journal commits: measured 7.6 s of one 8.1 s /graph, every
+ * other request held behind it. Now the step's bytes come from libuv's pool, and
+ * only the parse runs on the loop, over those bytes, by the same walk.
+ *
+ * The cursor rule above still holds: the bytes are parsed, and the cursor moved,
+ * in ONE synchronous stretch after the read returns, and only if the cursor is
+ * still where the read began ('moved' otherwise: the caller starts again from
+ * where it is now, so a walk that ran meanwhile is never parsed twice).
+ * 'short': no whole line in [from, to). 'parsed': the cursor moved.
+ */
+async function stepOffLoop(target, file, from, to, onLine) {
+  const mem = await readRange(file, from, to);
+  if (target.parsedBytes !== from) return 'moved';
+  if (!mem) return 'short';
+  const at = walkSource(memSource(mem, from), from, to, onLine, target);
+  if (at <= from) return 'short';
+  target.parsedBytes = at;
+  return 'parsed';
+}
+
+/** Bytes [from, to) of `file` read on libuv's pool (fewer at its end); null when it cannot be opened. */
+async function readRange(file, from, to) {
+  let fh;
+  try { fh = await fs.promises.open(file, 'r'); } catch { return null; }
+  try {
+    const buf = Buffer.allocUnsafe(Math.max(0, to - from));
+    let got = 0;
+    while (got < buf.length) {
+      const { bytesRead } = await fh.read(buf, got, buf.length - got, from + got);
+      if (bytesRead <= 0) break;
+      got += bytesRead;
+    }
+    return buf.subarray(0, got);
+  } finally { await fh.close().catch(() => { }); }
+}
+
+/** A byte source over `mem`, which holds the file's bytes from `base` on; past it reads as the end. */
+function memSource(mem, base) {
+  return {
+    read(buf, off, len, pos) {
+      const at = pos - base;
+      if (at < 0 || at >= mem.length) return 0;
+      return mem.copy(buf, off, at, Math.min(mem.length, at + len));
+    },
+  };
 }
 
 /**

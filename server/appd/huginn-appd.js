@@ -61,6 +61,7 @@ const { createHub: createShareHub } = require('./lib/sharehub');
 const { decideAlerts, routeAlerts, telegramText, pruneSent, carryRunStarts, projectSessions, carryProjectBursts } = require('./lib/alerts');
 const alertHoldLib = require('./lib/alerthold');
 const stateWatch = require('./lib/statewatch');
+const { createLoopLag } = require('./lib/looplag');
 const screenWait = require('./lib/screenwait');
 const clientsLib = require('./lib/clients');
 const roundsLib = require('./lib/rounds');
@@ -397,6 +398,29 @@ const DISALLOWED = {
 // ---------------------------------------------------------------- utilities
 
 function log(...args) { console.log(new Date().toISOString(), ...args); }
+
+// Event-loop lag (lib/looplag): ONE line when the loop was held past
+// HUGINN_APPD_LOOP_LAG_MS (default 1000; 0 turns it off), naming the routes and
+// periodic jobs in flight. Routes mark themselves in handleRequest, the timers
+// through `marked`. Started once the server listens; the timer is unref()'d.
+const LOOP_LAG_MS = (() => {
+  const v = Number(process.env.HUGINN_APPD_LOOP_LAG_MS);
+  return Number.isFinite(v) && v >= 0 ? Math.min(v, 600_000) : 1000;
+})();
+const loopLag = createLoopLag({ thresholdMs: LOOP_LAG_MS || 1000, log: (s) => log(s) });
+/**
+ * A timer callback that marks itself in flight as `name` while `fn` runs: its
+ * sync part, and the promise it returns until that settles. Errors pass through
+ * unchanged (`finally`, never a catch): wrapping does not swallow anything.
+ */
+const marked = (name, fn) => function markedTick(...args) {
+  const done = loopLag.begin(name);
+  let r;
+  try { r = fn.apply(this, args); } catch (e) { done(); throw e; }
+  if (r && typeof r.finally === 'function') return r.finally(done);
+  done();
+  return r;
+};
 
 // ⚠ A JOURNAL THAT HANGS UP MUST NOT END THE DAEMON. Under systemd, stdout and
 // stderr are one socket to journald. Once journald closes it (a stop, or a crash
@@ -8955,15 +8979,15 @@ async function softEndTick() {
 // A floor tick independent of the alert watcher: auto-end must not be coupled to
 // whether alerts are enabled. The state-file fs.watch also calls softEndTick for
 // sub-second response (wired where alertTick is).
-setInterval(() => { softEndTick().catch(() => { }); }, 10_000).unref();
+setInterval(marked('soft-end tick', () => softEndTick().catch(() => { })), 10_000).unref();
 // Expired start_session requests (an hour old) name nothing on any card already
 // (lib/sessionreq.liveRequests); this removes their files.
-setInterval(() => {
+setInterval(marked('cleanup notice', () => {
   try { sessionreq.sweepExpired(STATE_DIR); } catch { /* best effort */ }
   // The storage notice rides this slow tick: the timer writes the report at
   // 04:30, and ten minutes late is on time for "the disk is filling".
-  cleanupNoticeTick().catch((e) => log(`cleanup: notice failed: ${e.message}`));
-}, 10 * 60_000).unref();
+  return cleanupNoticeTick().catch((e) => log(`cleanup: notice failed: ${e.message}`));
+}), 10 * 60_000).unref();
 
 /**
  * Releases EVERY window left at a manual size, across all sessions. Runs at
@@ -9297,7 +9321,7 @@ async function agentReqTick() {
   }
 }
 {
-  const t = setInterval(() => { agentReqTick(); }, AGENT_REQ_TICK_MS);
+  const t = setInterval(marked('agent requests', () => agentReqTick()), AGENT_REQ_TICK_MS);
   if (t.unref) t.unref();
 }
 
@@ -10742,7 +10766,7 @@ function devicesTick() {
     }
   }
 }
-setInterval(() => { try { devicesTick(); } catch (e) { log('devices: tick failed', e.message); } }, 30_000).unref();
+setInterval(marked('devices', () => { try { devicesTick(); } catch (e) { log('devices: tick failed', e.message); } }), 30_000).unref();
 
 /** Stop a run: ask, then insist. Shared by the cancel route and a Round timeout. */
 function cancelRun(run_) {
@@ -11526,7 +11550,7 @@ async function roundsTick() {
    }
   }
 }
-setInterval(() => { roundsTick().catch((e) => log('rounds: tick failed', e.message)); }, ROUNDS_TICK_MS).unref();
+setInterval(marked('rounds', () => roundsTick().catch((e) => log('rounds: tick failed', e.message))), ROUNDS_TICK_MS).unref();
 
 /**
  * Starts a run wherever the chat says it belongs.
@@ -12033,7 +12057,7 @@ async function refreshTick() {
     refreshBusy = false;
   }
 }
-setInterval(() => { refreshTick().catch(() => { }); }, REFRESH_TICK_MS).unref();
+setInterval(marked('oauth refresh', () => refreshTick().catch(() => { })), REFRESH_TICK_MS).unref();
 
 // -------------------------------------------------------------- scratchpads
 //
@@ -14893,7 +14917,7 @@ setTimeout(() => { sweepUsage('startup').catch(() => { }); }, 20_000).unref();
 setTimeout(() => {
   usageState.correlation = loadUsageCorrelation();
   usageCorrelationTick();
-  setInterval(usageCorrelationTick, USAGE_CORRELATION_TICK_MS).unref();
+  setInterval(marked('usage correlation', usageCorrelationTick), USAGE_CORRELATION_TICK_MS).unref();
 }, Math.min(90_000, USAGE_CORRELATION_TICK_MS)).unref();
 
 // ---------------------------------------------------------------- status
@@ -15132,7 +15156,7 @@ function flushClients() {
     fs.renameSync(`${CLIENT_STATE}.tmp`, CLIENT_STATE);
   } catch (e) { log('clients: could not persist', e.message); }
 }
-setInterval(flushClients, CLIENT_FLUSH_MS).unref();
+setInterval(marked('client flush', flushClients), CLIENT_FLUSH_MS).unref();
 
 /**
  * Stamps the calling app as still listening. Headers rather than query parameters
@@ -15416,7 +15440,7 @@ async function pushReconcileTick() {
 if (fcm) {
   setTimeout(() => {
     pushReconcileTick().catch((e) => log('push: reconcile failed', e.message));
-    setInterval(() => { pushReconcileTick().catch((e) => log('push: reconcile failed', e.message)); },
+    setInterval(marked('push reconcile', () => pushReconcileTick().catch((e) => log('push: reconcile failed', e.message))),
       PUSH_RECONCILE_MS).unref();
   }, PUSH_RECONCILE_FIRST_MS).unref();
 }
@@ -18651,7 +18675,7 @@ async function resumeTick() {
     resumeBusy = false;
   }
 }
-resumeTimer = setInterval(() => { resumeTick().catch(() => { }); }, RESUME_POLL_MS);
+resumeTimer = setInterval(marked('resume', () => resumeTick().catch(() => { })), RESUME_POLL_MS);
 if (resumeTimer.unref) resumeTimer.unref();
 
 /**
@@ -19322,7 +19346,7 @@ function startStateWatch() {
       // Debounced: a single state change is several filesystem events (write,
       // rename, attribute), and each should not spawn its own tick.
       if (watchDebounce) return;
-      watchDebounce = setTimeout(() => {
+      watchDebounce = setTimeout(marked('state watch', () => {
         watchDebounce = null;
         const names = [...watchNames];
         watchNames.clear();
@@ -19346,13 +19370,13 @@ function startStateWatch() {
           now: Date.now(),
           lastTickAt: lastAlertTickAt,
           quietMs: STATE_WATCH_QUIET_MS,
-        }) === 'tick') alertTick().catch((e) => log('alerts: watch tick failed', e.message));
+        }) === 'tick') marked('alerts (watch)', () => alertTick().catch((e) => log('alerts: watch tick failed', e.message)))();
         // Every burst drives auto-end, so a settled session is killed within the
         // debounce window rather than on the 10s floor tick. NOT gated: a settle
         // needs two idle readings 3 s apart, and the second is often a rewrite
         // of the same word. It returns at once when no wind-down is pending.
         softEndTick().catch((e) => log('soft-end: watch tick failed', e.message));
-      }, 120);
+      }), 120);
       watchDebounce.unref();
     });
     // A watch can also DIE later — the directory being removed and recreated
@@ -19425,7 +19449,7 @@ function retryStatusWatch() {
 
 function startAlertWatcher() {
   if (alertTimer) return;
-  alertTimer = setInterval(() => { alertTick().catch((e) => log('alerts: tick failed', e.message)); },
+  alertTimer = setInterval(marked('alerts', () => alertTick().catch((e) => log('alerts: tick failed', e.message))),
     ALERT_POLL_MS);
   alertTimer.unref();
   startStateWatch();
@@ -19526,6 +19550,8 @@ async function handleRequest(req, res) {
   const peer = req.socket.remoteAddress;
   const plainOffHost = !req.socket.encrypted && !tlsLib.isLoopback(peer);
   res.on('finish', () => log(`${req.method} ${p} ${res.statusCode} ${Date.now() - t0}ms${plainOffHost ? ` PLAIN ${peer}` : ''}`));
+  // In flight for the lag logger until the response closes (finished or abandoned).
+  res.on('close', loopLag.begin(`${req.method} ${p}`));
   // ⚠ AN ANSWER GIVEN BEFORE THE TOKEN CHECK DOES NOT HOLD ITS CONNECTION OPEN
   // FOR THE BODY. After any response Node goes on reading the rest of the body
   // to throw it away, and with requestTimeout off (see HTTP_TIMEOUTS) nothing
@@ -24902,15 +24928,14 @@ resolveBind().then(async (bind) => {
   // socket answers, so a socket lost later is recovered in the right unit — and
   // looked at again every RECONCILE_MS, in case somebody replaced the server.
   await learnTmuxServerUnit('startup').catch((e) => log(`tmux: could not read the server's unit: ${e.message}`));
-  setInterval(() => { learnTmuxServerUnit('a periodic look').catch(() => { }); }, RECONCILE_MS).unref();
+  setInterval(marked('tmux unit look', () => learnTmuxServerUnit('a periodic look').catch(() => { })), RECONCILE_MS).unref();
   // ⚠ AFTER THE RESTORE, NEVER BEFORE IT. A session this daemon is about to
   // bring back is not live yet, and the sweep's whole safety argument is that it
   // only takes what tmux says is gone. Daily after that — the leak is measured in
   // files per week, so anything faster is just more chances to be wrong.
   await sweepStateDir('startup').catch((e) => log(`state sweep failed: ${e.message}`));
-  setInterval(() => {
-    sweepStateDir('daily').catch((e) => log(`state sweep failed: ${e.message}`));
-  }, STATE_SWEEP_EVERY_MS).unref();
+  setInterval(marked('state sweep', () => sweepStateDir('daily').catch((e) => log(`state sweep failed: ${e.message}`))),
+    STATE_SWEEP_EVERY_MS).unref();
   // Keep the durable registry in step with live tmux: learn ids the hook writes
   // late, pick up sessions started outside the daemon, drop the ones that ended. The
   // early tick catches a just-restored session's fresh id; the interval carries it.
@@ -24922,18 +24947,18 @@ resolveBind().then(async (bind) => {
   const firstReconcileMs = Math.min(15_000, RECONCILE_MS);
   setTimeout(() => { reconcileSessionRegistry().catch(() => { }); }, firstReconcileMs).unref();
   setTimeout(() => { reconcileProjects().catch((e) => log(`projects: reconcile failed: ${e.message}`)); }, firstReconcileMs).unref();
-  setInterval(() => { reconcileSessionRegistry().catch(() => { }); }, RECONCILE_MS).unref();
-  setInterval(() => { reconcileProjects().catch((e) => log(`projects: reconcile failed: ${e.message}`)); }, RECONCILE_MS).unref();
-  setInterval(() => { reportTick().catch((e) => log(`reports: tick failed: ${e.message}`)); }, REPORT_TICK_MS).unref();
+  setInterval(marked('registry reconcile', () => reconcileSessionRegistry().catch(() => { })), RECONCILE_MS).unref();
+  setInterval(marked('projects reconcile', () => reconcileProjects().catch((e) => log(`projects: reconcile failed: ${e.message}`))), RECONCILE_MS).unref();
+  setInterval(marked('reports', () => reportTick().catch((e) => log(`reports: tick failed: ${e.message}`))), REPORT_TICK_MS).unref();
   // Screen shares: a restart ends every open one ("daemon"), then the spool and the clock.
   try { shareHub.boot(); } catch (e) { log(`shares: could not read the store: ${e.message}`); }
-  setInterval(() => { shareHub.tick().catch((e) => log(`shares: tick failed: ${e.message}`)); }, SHARE_TICK_MS).unref();
+  setInterval(marked('shares', () => shareHub.tick().catch((e) => log(`shares: tick failed: ${e.message}`))), SHARE_TICK_MS).unref();
   // The runtime generation, re-read cheaply (two file digests and a stat of the
   // `claude` binary) so a `claude update` or a re-run of install-hooks shows up
   // within a minute; and the sweep that cycles stale sessions one at a time
   // while `cycleOnDeploy` is on (lib/runtime.js).
-  setInterval(() => { refreshRuntimeGen('re-read').catch((e) => log(`runtime: refresh failed: ${e.message}`)); }, RUNTIME_RECHECK_MS).unref();
-  setInterval(() => { cycleSweepTick().catch((e) => log(`restart sweep: tick failed: ${e.message}`)); }, Math.min(CYCLE_GAP_MS, 30_000)).unref();
+  setInterval(marked('runtime re-read', () => refreshRuntimeGen('re-read').catch((e) => log(`runtime: refresh failed: ${e.message}`))), RUNTIME_RECHECK_MS).unref();
+  setInterval(marked('restart sweep', () => cycleSweepTick().catch((e) => log(`restart sweep: tick failed: ${e.message}`))), Math.min(CYCLE_GAP_MS, 30_000)).unref();
   // A restart kills any run that was in flight, and delivery of a chat's queue is
   // triggered by that run closing — so without this, messages queued before a
   // restart would sit on disk unanswered forever.
@@ -24974,6 +24999,7 @@ resolveBind().then(async (bind) => {
   warnIfGateDetached();
   listener.listen(PORT, bind, () => {
     log(`huginn-appd ${VERSION} listening on ${bind}:${PORT} (https + http; tls sha256 ${TLS.fp})`);
+    if (LOOP_LAG_MS > 0) loopLag.start();
     if (PLAINTEXT === 'any') {
       log('⚠ HUGINN_APPD_PLAINTEXT=any — plain HTTP is honoured from ANY address, so a token sent that way crosses the network in the clear. Meant for a migration window only; remove it once every client is 3.11 or newer.');
     }
@@ -24994,6 +25020,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
   process.on(sig, async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    loopLag.stop();
     log(`${sig}: releasing ${leases.size} pane size lease(s)`);
     const stopping = kids.stopAll(sig);
     try { await sweepStrandedSizes('shutdown'); } catch { }
