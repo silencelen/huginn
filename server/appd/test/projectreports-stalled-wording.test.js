@@ -73,11 +73,14 @@ test('noticesNow `still`: false leaves the line out, true counts to the check, u
 });
 
 const FNS = ['reportsPath', 'loadReports', 'saveReports', 'addLeadNotices', 'setLeadNotices', 'liveNotices', 'forgetWatch',
-  'deliverDigests', 'watchProject'];
+  'deliverDigests', 'watchProject', 'stalledWorkAt'];
 const member = (slug, role) => ({ role, name: `${slug}-${role}`, claudeName: `${slug}/${role}`, sessionId: null, spawnedAt: 1000, endedAt: null });
 
-/** The daemon's watch and digest over a scratch store; `work[name]` is the member's last transcript record (s). */
-function daemon(dir, w) {
+/**
+ * The daemon's watch and digest over a scratch store; `work[name]` is the member's last transcript record (s).
+ * [extra] replaces any of the sandbox's names (a test's own readSessionState or lastWorkAtAsync).
+ */
+function daemon(dir, w, extra = {}) {
   const sends = [];
   const box = lift(FNS, {
     fs, path, crypto, reportsLib: rp, projectsLib, sessreg, Buffer, process,
@@ -90,6 +93,7 @@ function daemon(dir, w) {
     lastWorkAtAsync: async (file) => (file && w.work[w.reading] != null ? w.work[w.reading] : null),
     sentMessageSinceAsync: require('../lib/transcript').sentMessageSinceAsync,
     enqueueSend: (name, text, opts) => { sends.push({ name, text, opts }); return new Promise(() => { }); },
+    ...extra,
   });
   return { box, sends };
 }
@@ -163,3 +167,46 @@ test('through the daemon: a stalled line that waited for a busy lead is left out
     assert.equal(0, d.sends.length, 'the only line is no longer true: nothing to type');
   } finally { fs.rmSync(dir2, { recursive: true, force: true }); }
 });
+
+// Hostile check (P3b, R1): stalledWorkAt reads the members one after another
+// before deliverDigests looks the answers up, seconds on a slow disk. A member
+// that works again meanwhile is no longer stalled when the lead is told, so its
+// reading is taken again at the end when its transcript moved: during another
+// member's read, or during its own (after its bytes were taken, which a stat
+// after the read would not see).
+async function stalledDuringPrefetch(during) {
+  const readWork = require('../lib/transcript').lastWorkAtAsync;
+  const rec = (ms) => `${JSON.stringify({ type: 'assistant', timestamp: new Date(ms).toISOString() })}\n`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rp-stall-prefetch-'));
+  try {
+    const p = { id: crypto.randomUUID(), name: 'P', slug: 'p', status: 'active', lead: member('p', 'lead'), members: [member('p', 'a'), member('p', 'b')] };
+    const t0 = Date.now() - 120 * MIN;
+    const file = { 'p-a': path.join(dir, 'a.jsonl'), 'p-b': path.join(dir, 'b.jsonl') };
+    fs.writeFileSync(file['p-a'], rec(t0 + MIN));
+    fs.writeFileSync(file['p-b'], rec(t0 + MIN));
+    const w = { projects: [p], reg: {}, state: { 'p-lead': 'idle', 'p-a': 'running', 'p-b': 'running' }, transcript: null, work: {}, reading: null };
+    let wrote = false;
+    const aWorks = () => { if (!wrote) { wrote = true; fs.appendFileSync(file['p-a'], rec(t0 + 100 * MIN)); } };
+    const reads = [];
+    const d = daemon(dir, w, {
+      readSessionState: (n) => (w.state[n] ? { state: w.state[n], transcript: file[n] || null } : null),
+      lastWorkAtAsync: async (f) => {
+        reads.push(path.basename(f));
+        if (during === 'next' && f === file['p-b']) aWorks();
+        const at = await readWork(f);
+        if (during === 'own' && f === file['p-a']) aWorks();
+        return at;
+      },
+    });
+    const stalled = (role) => ({ key: projectsLib.absenceKey(p.id, role), role, name: `p-${role}`, claudeName: `p/${role}`, kind: 'stalled', forMs: 39 * MIN, sinceAt: t0 + MIN, at: t0 + 40 * MIN });
+    d.box.setLeadNotices(p.id, [stalled('a'), stalled('b')]);
+    d.box.deliverDigests(Date.now(), await d.box.stalledWorkAt());
+    assert.ok(wrote, 'p/a wrote again during the prefetch');
+    assert.equal(1, d.sends.length, 'p/b is still stalled, so a digest goes');
+    assert.match(d.sends[0].text, /p\/b has been working for \d+ min with nothing new/);
+    assert.doesNotMatch(d.sends[0].text, /p\/a has been working/, `p/a worked again before delivery (reads: ${reads.join(', ')})`);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('through the daemon: a stalled line is re-checked at delivery: its member wrote during the next member\'s read', () => stalledDuringPrefetch('next'));
+test('through the daemon: a stalled line is re-checked at delivery: its member wrote during its own read', () => stalledDuringPrefetch('own'));

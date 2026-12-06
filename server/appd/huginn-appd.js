@@ -13794,17 +13794,35 @@ async function reportTick() {
  * loop (lastWorkAtAsync), as a lookup by transcript for liveNotices. A
  * transcript not read here (its member's state changed since) answers null,
  * "cannot be looked at now", which the line already knows how to say.
+ *
+ * ⚠ RE-CHECKED AT THE END (Train F, 2026-12-05). The members are read one after
+ * another (seconds on a slow disk) and the digest goes after the last one: a
+ * member that worked again during a later member's read, or during its own,
+ * would still be told to the lead as stalled. So each transcript is stat'd
+ * BEFORE its read (a stat after the read would not see a write during it), all
+ * are stat'd again together at the end, and those whose size, mtime or inode
+ * moved are read again, together: an answer is as old as one read, not as the
+ * whole pass. Helpers stay inside (the tests lift this function by name).
  */
 async function stalledWorkAt() {
+  const statOf = (file) => fs.promises.stat(file).catch(() => null);
+  const moved = (a, b) => (!a || !b ? a !== b : a.size !== b.size || a.mtimeMs !== b.mtimeMs || a.ino !== b.ino);
   const known = new Map();
+  const before = new Map();   // transcript -> its stat taken before its read (null: none)
   for (const list of [...leadNotices.values()]) {
     for (const n of list) {
       if (n.kind !== 'stalled' || !n.name || !Number.isFinite(n.sinceAt)) continue;
       const st = readSessionState(n.name);
       if (!st || st.state !== 'running' || !st.transcript || known.has(st.transcript)) continue;
+      before.set(st.transcript, await statOf(st.transcript));
       known.set(st.transcript, await lastWorkAtAsync(st.transcript));
     }
   }
+  const files = [...before.keys()];
+  const after = await Promise.all(files.map(statOf));
+  const again = files.filter((file, i) => moved(before.get(file), after[i]));
+  const fresh = await Promise.all(again.map((file) => lastWorkAtAsync(file)));
+  again.forEach((file, i) => known.set(file, fresh[i]));
   return (file) => (known.has(file) ? known.get(file) : null);
 }
 
