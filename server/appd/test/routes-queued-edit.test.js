@@ -199,13 +199,16 @@ test('a draft in the prompt: the job waits and gives up with busy; the draft is 
   assert.equal(readOr(DRAFT.keys), '', 'no C-u, no Up, no text');
 });
 
-test('a system item is not_editable; an id nobody has seen is unknown; nothing typed', async () => {
+test('a system item is never on the wire and is not_editable; an id nobody has seen is unknown; nothing typed', async () => {
   const note = '<task-notification>\n<task-id>t1</task-id>\n</task-notification>';
-  queuedTurn(MODAL.name, [note, 'typed one']);
+  const file = queuedTurn(MODAL.name, [note, 'typed one']);
   const items = await ccIds(MODAL.name);
-  const sys = items.find((i) => i.system);
-  assert.equal(sys.editable, false);
-  const a = await post(`/v1/sessions/${MODAL.name}/queued/${sys.id}/delete`);
+  assert.deepEqual(items.map((i) => i.text), ['typed one'], 'the harness item is not a queued message (appd 3.29)');
+  // Its id as lib/ccqueue.js makes it: no client has it from the wire, and one
+  // that sends it anyway is told it is not a message of theirs.
+  const r = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((o) => o.content === note);
+  const sysId = crypto.createHash('sha256').update(`${r.sessionId}\0${r.timestamp}\0${note}`).digest('hex').slice(0, 12);
+  const a = await post(`/v1/sessions/${MODAL.name}/queued/${sysId}/delete`);
   assert.deepEqual([a.status, a.body.ok, a.body.result], [200, false, 'not_editable']);
   const b = await post(`/v1/sessions/${MODAL.name}/queued/ffffffffffff/delete`);
   assert.deepEqual([b.status, b.body.ok, b.body.result], [200, false, 'unknown']);
@@ -312,8 +315,9 @@ test('Claude Code\'s own queue, end to end: delete one, then edit another by its
     state: 'running', sessionId: SID, transcript, cwd: tmp, ts: Date.now(),
   }));
   const items = await ccIds(name);
-  assert.deepEqual(items.map((i) => i.text), ['one', note, 'two\nwith a second line', 'three']);
-  const [one, , two, three] = items;
+  // The notification is queued too, but it is the harness's: not on the wire (appd 3.29).
+  assert.deepEqual(items.map((i) => i.text), ['one', 'two\nwith a second line', 'three']);
+  const [one, two, three] = items;
   assert.ok(two.editable && three.editable);
   const lines = () => readOr(submitted).split('\n').filter(Boolean).map((l) => JSON.parse(l));
 
@@ -321,13 +325,13 @@ test('Claude Code\'s own queue, end to end: delete one, then edit another by its
   assert.deepEqual([del.status, del.body.ok, del.body.result], [200, true, 'deleted'], JSON.stringify(del.body));
   assert.deepEqual(lines(), ['one', 'three'], 'the survivors typed back, one message each, in order');
   assert.ok(del.body.ccQueue, 'the fresh queue rides on the answer');
-  assert.deepEqual(del.body.ccQueue.items.map((i) => i.text), [note, 'one', 'three']);
+  assert.deepEqual(del.body.ccQueue.items.map((i) => i.text), ['one', 'three']);
 
   // The old id of `three` — retyped, so it has a new one now — still finds it.
   const ed = await post(`/v1/sessions/${name}/queued/${three.id}/edit`, { text: 'three, reworded' });
   assert.deepEqual([ed.body.ok, ed.body.result], [true, 'edited'], JSON.stringify(ed.body));
   assert.deepEqual(lines(), ['one', 'three', 'one', 'three, reworded']);
-  assert.deepEqual(ed.body.ccQueue.items.map((i) => i.text), [note, 'one', 'three, reworded']);
+  assert.deepEqual(ed.body.ccQueue.items.map((i) => i.text), ['one', 'three, reworded']);
   assert.ok(!lines().includes('INTERRUPTED'), 'never an Escape');
   // `one`'s first id went back into the input with Up: it is not a delivered message.
   const stale = await post(`/v1/sessions/${name}/queued/${one.id}/delete`);

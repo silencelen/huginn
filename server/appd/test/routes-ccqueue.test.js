@@ -110,12 +110,13 @@ after(async () => {
 function checkQueue(q, where) {
   assert.ok(q, `${where}: ccQueue present`);
   assert.equal(q.certain, true, where);
-  assert.equal(q.items.length, 3, where);
-  const [typed, note, long] = q.items;
+  // The notification is the harness's, never a queued message (appd 3.29).
+  assert.equal(q.items.length, 2, where);
+  assert.equal(q.count, 2, where);
+  const [typed, long] = q.items;
   assert.equal(typed.text, 'please also do this');
   assert.equal(typed.editable, true, `${where}: a typed message is editable`);
-  assert.equal(note.editable, false, `${where}: a system item never is`);
-  assert.equal(note.system, true);
+  assert.ok(q.items.every((i) => i.system === false), `${where}: no system item on the wire`);
   assert.equal(long.truncated, true, `${where}: over 4 KB is cut on the wire`);
   assert.ok(Buffer.byteLength(long.text) <= 4096);
   assert.equal(typed.truncated, false);
@@ -145,20 +146,23 @@ test('the session row and /screen carry ccQueue; a session with no transcript sa
 test('new queue records are picked up on the next look; Up pulls the typed one back out', async () => {
   fs.appendFileSync(transcript, rec('popAll', 'please also do this', Date.now()) + '\n');
   const scr = await api(`/v1/sessions/${QUEUED}/screen`);
-  assert.equal(scr.body.ccQueue.items.length, 2);
+  assert.equal(scr.body.ccQueue.items.length, 1);
   assert.ok(scr.body.ccQueue.items.every((i) => i.text !== 'please also do this'));
   const row = (await api('/v1/sessions')).body.sessions.find((r) => r.name === QUEUED);
-  assert.equal(row.ccQueue.items.length, 2);
+  assert.equal(row.ccQueue.items.length, 1);
 });
 
-test('idle for more than 10 s with items still listed: not certain, nothing editable', async () => {
+test('idle for more than 10 s: what was queued before the idle began is not pending, and the queue is known empty', async () => {
   // Stamped now (a stamp from before the tmux session was made would read as a
   // dead session's state file), then the guard waited out: the idle state and
-  // the last queue record are both more than 10 s old.
+  // the last queue record are both more than 10 s old. Claude Code takes its
+  // queue the moment a turn ends, so an item from before is not waiting
+  // (appd 3.29: it used to stay listed, uncertain, for as long as it sat).
   writeState(QUEUED, { state: 'idle', sessionId: SID, transcript });
   await wait(10_500);
   const scr = await api(`/v1/sessions/${QUEUED}/screen`);
-  assert.equal(scr.body.ccQueue.certain, false);
-  assert.ok(scr.body.ccQueue.items.length > 0);
-  assert.ok(scr.body.ccQueue.items.every((i) => i.editable === false));
+  assert.deepEqual(scr.body.ccQueue.items, []);
+  assert.equal(scr.body.ccQueue.certain, true);
+  const row = (await api('/v1/sessions?queue=count')).body.sessions.find((r) => r.name === QUEUED);
+  assert.deepEqual(row.ccQueue, { certain: true, count: 0 });
 });

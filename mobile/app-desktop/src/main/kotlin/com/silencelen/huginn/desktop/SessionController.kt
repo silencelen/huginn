@@ -6,6 +6,7 @@ import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.data.PaneLease
 import com.silencelen.huginn.data.PanePrompt
 import com.silencelen.huginn.data.Screen
+import com.silencelen.huginn.data.ScreenQueueFeed
 import com.silencelen.huginn.data.Session
 import com.silencelen.huginn.data.SessionGraph
 import com.silencelen.huginn.data.SessionMeta
@@ -1035,6 +1036,9 @@ class SessionController(
      */
     private suspend fun screenLoop(report: PaneLease.Want?, live: Boolean = false, drawn: Boolean = true) {
         var known: String? = _screen.value?.hash
+        // The queue this poll holds (appd 3.29): echoed as `qheld`, so a frame
+        // carries the queued items only when they changed.
+        val queueFeed = ScreenQueueFeed()
         var failures = 0
         while (currentCoroutineContext().isActive) {
             val useForce = forceResize
@@ -1051,8 +1055,10 @@ class SessionController(
                     // for up to 25 seconds.
                     waitMs = if (known == null) 0 else SCREEN_WAIT_MS,
                     force = useForce,
+                    queueHash = queueFeed.echo(),
                 )
-            }.onSuccess { s ->
+            }.onSuccess { answer ->
+                val s = queueFeed.take(answer)
                 failures = 0
                 _screenError.value = null
                 // ONE SHOT. A force that stuck would renew the lease forcibly on

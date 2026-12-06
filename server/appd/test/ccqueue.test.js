@@ -119,13 +119,15 @@ test('system items: task-notification, cross-session-message, other tag-wrapped 
 
 // ---- the wire view ---------------------------------------------------------
 
-test('system items are never editable; an uncertain queue makes nothing editable', () => {
+test('system items never reach the wire (appd 3.29); an uncertain queue makes nothing editable', () => {
   const s = replay(OPS.slice(0, 5));
+  assert.ok(s.items.some((i) => i.system), 'kept inside, to pair records against');
   const w = cq.wire(s, { now: Date.parse('2026-11-29T02:40:22Z') });
   assert.equal(w.certain, true);
   const byText = Object.fromEntries(w.items.map((i) => [i.text.slice(0, 12), i]));
   assert.equal(byText['queued three'].editable, true);
-  assert.equal(byText['<task-notifi'].editable, false);
+  assert.equal(byText['<task-notifi'], undefined, 'a harness item is never a queued message');
+  assert.equal(w.count, 2);
   const u = cq.wire({ ...s, certain: false }, { now: Date.parse('2026-11-29T02:40:22Z') });
   assert.equal(u.certain, false);
   assert.ok(u.items.every((i) => i.editable === false));
@@ -164,14 +166,14 @@ test('idle for more than 10 s with items listed and no new queue records: certai
 function tracker(extra = {}) { return new cq.QueueTracker({ now: () => Date.parse('2026-11-29T02:40:22Z'), ...extra }); }
 const STATE = { state: 'running', stateSinceMs: null };
 
-test('from offset 0 the queue is certain; a cold start mid-file is not, until it is next seen empty', () => {
+test('from offset 0 the queue is certain; a cold start mid-file is not, even once its replay empties (appd 3.29)', () => {
   const dir = scratch();
   const file = path.join(dir, 't.jsonl');
   const fromZero = OPS.slice(0, 5).map((r) => JSON.stringify(r)).join('\n') + '\n';
   fs.writeFileSync(file, fromZero);
   const w0 = tracker().poll('s', { transcript: file, sessionId: SID, ...STATE });
   assert.equal(w0.certain, true);
-  assert.equal(w0.items.length, 3);
+  assert.equal(w0.items.length, 2, 'the two typed ones; the notification is not a queued message');
 
   // Big padding ahead of the queue records puts a cold start mid-file.
   const pad = JSON.stringify({ type: 'user', message: { content: 'x'.repeat(5000) } });
@@ -183,11 +185,16 @@ test('from offset 0 the queue is certain; a cold start mid-file is not, until it
   const w1 = tr.poll('s', { transcript: file, sessionId: SID, ...STATE });
   assert.equal(w1.certain, false, 'began mid-file');
   assert.ok(w1.items.every((i) => !i.editable));
-  // The rest of the fixture: popAll x2 + dequeue empties the queue consistently.
+  // The rest of the fixture: popAll x2 + dequeue empties the replay consistently,
+  // but half a file cannot vouch for the queue: what came before may still wait.
   fs.appendFileSync(file, OPS.slice(5).map((r) => JSON.stringify(r)).join('\n') + '\n');
   const w2 = tr.poll('s', { transcript: file, sessionId: SID, ...STATE });
   assert.deepEqual(w2.items, []);
-  assert.equal(w2.certain, true, 'seen empty by a consistent op');
+  assert.equal(w2.certain, false, 'an empty replay of half a file proves nothing');
+  // Idle past the guard: Claude Code drained its queue; now it is known empty.
+  const idle = tr.poll('s', { transcript: file, sessionId: SID, state: 'idle', stateSinceMs: Date.parse('2026-11-29T02:40:00Z') });
+  assert.deepEqual(idle.items, []);
+  assert.equal(idle.certain, true, 'seen drained by an idle session');
 });
 
 test('a new transcript or sessionId for the same name starts empty; the old items never leak', () => {
@@ -251,9 +258,17 @@ test('the tracker applies the idle staleness guard with the last queue record ti
   fs.writeFileSync(file, JSON.stringify(rec) + '\n');
   const at = Date.parse(rec.timestamp);
   const tr = new cq.QueueTracker({ now: () => at + 60_000 });
+  // Queued BEFORE the idle began (appd 3.29): the queue was drained when that
+  // turn ended, so it is not pending — not listed, and the queue is known empty.
   const w = tr.poll('s', { transcript: file, sessionId: SID, state: 'idle', stateSinceMs: at + 1_000 });
-  assert.equal(w.certain, false);
-  assert.equal(w.items.length, 1, 'still listed, just not trusted');
+  assert.deepEqual(w.items, [], 'an unpaired enqueue older than the idle window is not pending');
+  assert.equal(w.certain, true);
+  // Queued AFTER it began (a notification's turn runs with the state still idle)
+  // and no record for 10 s: still listed, just not trusted.
+  const tr2 = new cq.QueueTracker({ now: () => at + 60_000 });
+  const w2 = tr2.poll('s', { transcript: file, sessionId: SID, state: 'idle', stateSinceMs: at - 1_000 });
+  assert.equal(w2.certain, false);
+  assert.equal(w2.items.length, 1, 'still listed, just not trusted');
 });
 
 test('cost: a poll with no new bytes is one stat and no read', () => {

@@ -31,6 +31,7 @@ import com.silencelen.huginn.data.ProjectManifest
 import com.silencelen.huginn.data.ProjectRow
 import com.silencelen.huginn.ui.ModelLabels
 import com.silencelen.huginn.data.Screen
+import com.silencelen.huginn.data.ScreenQueueFeed
 import com.silencelen.huginn.data.Session
 import com.silencelen.huginn.data.SettingsStore
 import com.silencelen.huginn.data.Status
@@ -4283,6 +4284,9 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         screenJob?.cancel()
         screenJob = viewModelScope.launch {
             var known: String? = _screen.value?.hash
+            // The queue this poll holds (appd 3.29): echoed as `qheld`, so a frame
+            // carries the queued items only when they changed.
+            val queueFeed = ScreenQueueFeed()
             var backoff = 1000L
             while (isActive) {
                 val useForce = forceResize
@@ -4301,9 +4305,11 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                         knownHash = known,
                         waitMs = if (known == null) 0 else 25_000,
                         force = useForce,
+                        queueHash = queueFeed.echo(),
                     )
                 }
-                r.onSuccess { s ->
+                r.onSuccess { answer ->
+                    val s = queueFeed.take(answer)
                     backoff = 1000L
                     // One shot: a forced resize must not keep renewing the lease
                     // on every subsequent poll, or its expiry can never fire.

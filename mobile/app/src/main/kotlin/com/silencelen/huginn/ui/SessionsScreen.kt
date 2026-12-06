@@ -633,9 +633,10 @@ private fun SessionRow(
             // A waiting Claude Code update is NOT said here (owner, 12-02): the daemon applies it
             // by itself, and the session's Overview tab has the one quiet line.
             val meta = buildList {
-                // FIRST: a message this person typed is still waiting to reach the
-                // pane, and every other fact on this line is about the terminal.
-                SendQueue.rowMark(s.pendingSends)?.let { add(it) }
+                // FIRST: a message this person typed is still waiting — to reach the
+                // pane, or in Claude Code's own queue — and every other fact on this
+                // line is about the terminal.
+                SendQueue.rowMark(s.pendingSends, SendQueue.ccQueued(s.ccQueue))?.let { add(it) }
                 // A background agent waiting on an answer: quiet, never yellow —
                 // its request has no dialog on this session's pane.
                 AgentRequestLabels.rowMark(s.agentRequests)?.let { add(it) }

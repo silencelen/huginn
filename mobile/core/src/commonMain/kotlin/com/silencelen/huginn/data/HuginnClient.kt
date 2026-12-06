@@ -1269,9 +1269,16 @@ class HuginnClient(
 
     // ---------------------------------------------------------- sessions
 
-    /** @param preview include per-session titles and activity previews (costlier). */
+    /**
+     * @param preview include per-session titles and activity previews (costlier).
+     *
+     * Always asks `queue=count` (appd 3.29): a row's [Session.ccQueue] is then the
+     * count and `certain` with no items — the row draws a count, and the queued
+     * bodies were most of the list's bytes. The queue editor reads the items from
+     * [screen]. An older daemon ignores the flag and sends the items.
+     */
     suspend fun sessions(preview: Boolean = false): List<Session> =
-        decode<SessionList>(call("/v1/sessions${if (preview) "?preview=1" else ""}")).sessions
+        decode<SessionList>(call("/v1/sessions?${if (preview) "preview=1&" else ""}queue=count")).sessions
 
     /**
      * Creates a tmux session and returns the name it ACTUALLY got, which is not
@@ -1670,6 +1677,10 @@ class HuginnClient(
      * @param knownHash  long-poll: return only once the screen differs from this.
      * @param waitMs     how long the server may hold the request.
      * @param force      resize even though another client is attached.
+     * @param queueHash  the [Screen.ccQueueHash] whose items this poll holds
+     *   ([ScreenQueueFeed.echo]), sent as `qheld`: appd 3.29+ then leaves
+     *   [Screen.ccQueue] out while the queue is unchanged. Null (nothing held) asks
+     *   as before: the items on every frame.
      */
     suspend fun screen(
         name: String,
@@ -1680,11 +1691,15 @@ class HuginnClient(
         waitMs: Int = 0,
         force: Boolean = false,
         live: Boolean = false,
+        queueHash: String? = null,
     ): Screen {
         val q = buildList {
             if (cols != null && rows != null) { add("cols=$cols"); add("rows=$rows") }
             if (history > 0) add("history=$history")
             if (knownHash != null) add("hash=$knownHash")
+            // Not `qhash`: a name with `hash=` inside reads as the long poll's
+            // `hash=` to anything that looks for that (a test's fake daemon did).
+            if (queueHash != null) add("qheld=${queueHash.encodeURLParameter()}")
             if (waitMs > 0) add("wait=$waitMs")
             if (force) add("force=1")
             // ABSENT, not `live=0`, for the negative case: absent is what every

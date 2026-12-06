@@ -23,11 +23,26 @@
 // `/context` cache (lib/contextusage.js): a poll with no new bytes is one stat.
 //
 // CERTAINTY. The replay is only as good as the records it saw. An operation
-// that does not fit (a dequeue/remove/popAll with nothing matching, an unknown
-// operation, a broken queue record) or a read that began mid-file makes the
-// queue `certain: false`; it becomes certain again when a consistent operation
-// leaves it empty, because an empty queue has no history to be wrong about.
-// Nothing uncertain is offered for editing.
+// that does not fit (a dequeue with nothing queued, a remove/popAll naming a
+// typed message that is not there, an unknown operation, a broken queue record)
+// makes the queue `certain: false`; it becomes certain again when a consistent
+// operation leaves no typed message in it, because an empty queue has no
+// history to be wrong about. Nothing uncertain is offered for editing.
+//
+// NO PHANTOMS (appd 3.29). A `dequeue` names no message, and Claude Code takes
+// the first item of the HIGHEST priority, not the head of the line: a typed
+// message (`next`) before a background task's notification (`later`). Taking
+// the head kept, at every such turn, the item that really left; the later
+// `remove` naming the one taken found nothing, and the leftovers piled up (a
+// busy lead showed 317 system items, 18 of 21 sessions uncertain for good).
+// Now: a dequeue takes the first TYPED item when there is one; system items
+// (harness text, `isMeta` records) are kept only to pair records against, are
+// bounded, never leave this module and never decide certainty. A read that
+// began mid-file stays uncertain (`blind`) whatever it replays: an empty replay
+// of half a file proves nothing. And a session that has sat idle for more than
+// IDLE_STALE_MS drained its queue (Claude Code takes the queue the moment a
+// turn ends), so an item enqueued before that idle began is not pending: it is
+// dropped, and an empty queue there is known empty, blind read or not.
 
 const crypto = require('node:crypto');
 const realFs = require('node:fs');
@@ -46,8 +61,14 @@ const realFs = require('node:fs');
 const QUEUE_DISCARD_REASONS = new Set(['cleared_on_cancel', 'rewound', 'agent_stopped', 'not_carried_to_background',
   'dropped_by_hook', 'cancelled_by_sender', 'resume_failed', 'session_ended']);
 
-/** A queue with nothing in it. `certain` false for a read that began mid-file. */
-function empty(certain = true) { return { items: [], certain }; }
+/**
+ * A queue with nothing in it. `blind`: the read began mid-file, so the replay
+ * cannot vouch for an empty queue (see CERTAINTY).
+ */
+function empty(certain = true, blind = false) { return { items: [], certain: certain && !blind, blind }; }
+
+/** System items kept for pairing (the oldest go first); never on the wire. */
+const SYSTEM_KEEP_MAX = 64;
 
 // Harness text Claude Code queues beside the person's messages.
 const SYSTEM_PREFIX_RE = /^<(task-notification|cross-session-message)[\s>]/;
@@ -70,9 +91,13 @@ function itemId(sessionId, timestamp, text, n) {
     .digest('hex').slice(0, 12);
 }
 
-function uncertain(state) { return state.certain ? { items: state.items, certain: false } : state; }
-/** After a consistent operation: an empty queue is certain again. */
-function settled(items, state) { return { items, certain: items.length === 0 ? true : state.certain }; }
+function uncertain(state) { return state.certain ? { ...state, certain: false } : state; }
+const typedIn = (items) => items.some((i) => !i.system);
+/** After a consistent operation: no typed message left is certain again (never for a blind read). */
+function settled(items, state) {
+  return { ...state, items, certain: !typedIn(items) && !state.blind ? true : state.certain };
+}
+const without = (items, at) => [...items.slice(0, at), ...items.slice(at + 1)];
 
 /**
  * The queue after one transcript record. Records that are not queue operations
@@ -91,23 +116,44 @@ function apply(state, record) {
       let id = itemId(record.sessionId, record.timestamp, text, 0);
       while (s.items.some((i) => i.id === id)) id = itemId(record.sessionId, record.timestamp, text, ++n);
       const at = typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : NaN;
-      const item = { id, text, at: Number.isFinite(at) ? at : null, system: isSystemText(text) };
-      return { items: [...s.items, item], certain: s.certain };
+      const system = record.isMeta === true || isSystemText(text);
+      let items = [...s.items, { id, text, at: Number.isFinite(at) ? at : null, system }];
+      if (system && items.filter((i) => i.system).length > SYSTEM_KEEP_MAX) items = without(items, items.findIndex((i) => i.system));
+      return { ...s, items };
     }
-    case 'dequeue':
+    case 'dequeue': {
       if (s.items.length === 0) return uncertain(s);
-      return settled(s.items.slice(1), s);
+      // Claude Code takes the highest priority first: a typed message before
+      // anything the harness queued. A wrong guess here can hide a typed
+      // message for a while; it can never invent one.
+      const typed = s.items.findIndex((i) => !i.system);
+      return settled(without(s.items, typed === -1 ? 0 : typed), s);
+    }
     case 'remove':
     case 'popAll':
     case 'popOne': {
       if (text === null) return uncertain(s);
       const at = s.items.findIndex((i) => i.text === text);
-      if (at === -1) return uncertain(s);
-      return settled([...s.items.slice(0, at), ...s.items.slice(at + 1)], s);
+      // A system item that is not here was taken by an earlier dequeue or
+      // queued before the read began: nothing typed is in doubt.
+      if (at === -1) return isSystemText(text) ? s : uncertain(s);
+      return settled(without(s.items, at), s);
     }
     default:
       return uncertain(s);
   }
+}
+
+/**
+ * Idle past IDLE_STALE_MS since `idleSinceMs`: Claude Code drained its queue
+ * when that turn ended, so what was enqueued before is not pending (dropped,
+ * never listed), and an empty queue there is known empty.
+ */
+function drainedByIdle(state, { sessionState = null, stateSinceMs = null, now = Date.now() } = {}) {
+  if (sessionState !== 'idle' || !Number.isFinite(stateSinceMs) || now - stateSinceMs <= IDLE_STALE_MS) return state;
+  const items = state.items.filter((i) => Number.isFinite(i.at) && i.at >= stateSinceMs);
+  if (items.length === 0) return empty(true);
+  return items.length === state.items.length ? state : { ...state, items };
 }
 
 // ---- the wire ------------------------------------------------------------------
@@ -143,18 +189,39 @@ function capText(text, max = WIRE_TEXT_MAX) {
  */
 function wire(state, { sessionState = null, stateSinceMs = null, lastOpAt = null, now = Date.now() } = {}) {
   const s = state && Array.isArray(state.items) ? state : empty(false);
+  // Only what a person typed: harness items are never a queued message, and
+  // were most of the bytes (system items are paired here, never shipped).
+  const typed = s.items.filter((i) => !i.system);
   let certain = !!s.certain;
-  if (certain && s.items.length && sessionState === 'idle' && Number.isFinite(stateSinceMs)
+  if (certain && typed.length && sessionState === 'idle' && Number.isFinite(stateSinceMs)
       && now - stateSinceMs > IDLE_STALE_MS && (!Number.isFinite(lastOpAt) || now - lastOpAt > IDLE_STALE_MS)) {
     certain = false;
   }
   return {
     certain,
-    items: s.items.map((i) => {
+    count: typed.length,
+    items: typed.map((i) => {
       const c = capText(i.text);
-      return { id: i.id, text: c.text, at: i.at, system: !!i.system, editable: !i.system && certain, truncated: c.truncated };
+      return { id: i.id, text: c.text, at: i.at, system: false, editable: certain, truncated: c.truncated };
     }),
   };
+}
+
+/**
+ * One hash per wire queue (16 hex): the same queue gives the same hash on every
+ * look; a change of text, order, an item or certainty gives a new one. What
+ * /screen sends as `ccQueueHash` and a client echoes back as `qheld`. Null for
+ * no queue.
+ */
+function wireHash(w) {
+  if (!w || !Array.isArray(w.items)) return null;
+  return crypto.createHash('sha256').update(JSON.stringify([!!w.certain, w.items])).digest('hex').slice(0, 16);
+}
+
+/** What a list row asked with `queue=count` carries: the count and certain, no bodies. */
+function countOnly(w) {
+  if (!w || !Array.isArray(w.items)) return null;
+  return { certain: !!w.certain, count: Number.isFinite(w.count) ? w.count : w.items.length };
 }
 
 // ---- reading the transcript -------------------------------------------------------
@@ -182,6 +249,11 @@ function scanQueueOps(fsImpl, file, from, to, { aligned = true } = {}) {
   try {
     let pos = from;
     let skipFirst = !aligned && from > 0;
+    if (skipFirst) {
+      // A start that lands exactly on a line keeps that line: only a fragment is dropped.
+      const prev = Buffer.alloc(1);
+      if (fsImpl.readSync(fd, prev, 0, 1, from - 1) === 1 && prev[0] === 0x0a) skipFirst = false;
+    }
     let carry = Buffer.alloc(0);
     while (pos < to) {
       const buf = Buffer.alloc(Math.min(SCAN_CHUNK, to - pos));
@@ -271,7 +343,7 @@ class QueueTracker {
     if (!e || e.transcript !== file || (sid && e.sessionId && sid !== e.sessionId) || size < e.scannedTo) {
       const from = coldStart(size, this.coldLookback);
       e = {
-        transcript: file, sessionId: sid, scannedTo: from, state: empty(from === 0), recordSid: null, lastOpAt: null,
+        transcript: file, sessionId: sid, scannedTo: from, state: empty(true, from > 0), recordSid: null, lastOpAt: null,
         departed: new Map(),
       };
       this.byName.set(name, e);
@@ -280,12 +352,14 @@ class QueueTracker {
       if (!e.sessionId) e.sessionId = sid;
       this.read(e, e.scannedTo, size, true);
     }
-    return wire(e.state, {
+    const look = {
       sessionState: st.state || null,
       stateSinceMs: Number.isFinite(st.stateSinceMs) ? st.stateSinceMs : null,
       lastOpAt: e.lastOpAt,
       now: this.now(),
-    });
+    };
+    e.state = drainedByIdle(e.state, look);
+    return wire(e.state, look);
   }
 
   read(e, from, to, aligned) {
@@ -342,7 +416,7 @@ function planRetype(poppedTexts, { targetId = null, targetText = null, action, n
 }
 
 module.exports = {
-  QUEUE_DISCARD_REASONS, empty, apply, isSystemText, wire, capText, planRetype,
+  QUEUE_DISCARD_REASONS, empty, apply, isSystemText, wire, wireHash, countOnly, drainedByIdle, capText, planRetype,
   scanQueueOps, coldStart, QueueTracker,
-  WIRE_TEXT_MAX, IDLE_STALE_MS, COLD_LOOKBACK, DEPARTED_MAX,
+  WIRE_TEXT_MAX, IDLE_STALE_MS, COLD_LOOKBACK, DEPARTED_MAX, SYSTEM_KEEP_MAX,
 };
