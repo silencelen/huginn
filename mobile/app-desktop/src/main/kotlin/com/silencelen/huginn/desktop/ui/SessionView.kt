@@ -112,6 +112,7 @@ import com.silencelen.huginn.desktop.attach.rememberAttachmentController
 import com.silencelen.huginn.ui.AttachChipRow
 import com.silencelen.huginn.ui.PANE_SEPARATOR
 import com.silencelen.huginn.ui.composeMessage
+import com.silencelen.huginn.desktop.ui.common.CardsOverComposer
 import com.silencelen.huginn.desktop.ui.common.ComposerFrame
 import com.silencelen.huginn.desktop.ui.common.DeskType
 import com.silencelen.huginn.desktop.ui.common.PaneScrollbar
@@ -599,8 +600,17 @@ fun SessionView(
         // one or the question card under it got the rest, and at a short window
         // the composer was squeezed to nothing. PinnedCards hands each card the
         // stack's whole room (a tall one scrolls inside it) and scrolls the stack
-        // when they are taller together; the composer keeps 0.3 of the height,
-        // as the question card's own 0.7 cap left it before.
+        // when they are taller together.
+        //
+        // ⚠ AND THE COMPOSER IS MEASURED BEFORE THEM (2026-12-05). Measured after
+        // the stack, the composer was handed the 0.3 it left, and its field's cap
+        // (0.4 of that) fell to one line at a short window, so a draft past it
+        // stayed the same size. [CardsOverComposer] measures the composer first,
+        // with the height it has when no card shows; the stack takes 0.7 of what
+        // is left under it.
+        CardsOverComposer(cards = {
+        // The tag is for tests; a Box hands the stack the very height it is handed.
+        Box(Modifier.testTag("session.cards")) {
         com.silencelen.huginn.ui.PinnedCards(share = 0.7f) {
         if (agentRequests.isNotEmpty()) {
             val agentNotes by controller.agentRequestNotes.collectAsState()
@@ -655,7 +665,8 @@ fun SessionView(
             }
         }
         }
-
+        }
+        }) {
         Composer(
             controller = controller,
             client = store.client,
@@ -682,6 +693,7 @@ fun SessionView(
             wrapUpNotice = wrapUpNotices[name],
             onDismissWrapUpNotice = { store.dismissWrapUpNotice(name) },
         )
+        }
     }
     if (showPanel) ScratchpadSidePanel(store, PadTarget.Session(name))
     }

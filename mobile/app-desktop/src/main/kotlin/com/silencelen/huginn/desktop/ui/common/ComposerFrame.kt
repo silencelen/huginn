@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -167,7 +168,8 @@ private fun ComposerBox(
                     latestChange.value(v.copy(selection = androidx.compose.ui.text.TextRange(v.text.length)))
                 }
             }
-            .border(if (focused) 2.dp else 1.dp, edge, RoundedCornerShape(Scale.s20)),
+            .border(if (focused) 2.dp else 1.dp, edge, RoundedCornerShape(Scale.s20))
+            .testTag("composer.box"),
         verticalAlignment = Alignment.Top,
     ) {
         Box(Modifier.padding(start = Composer.controlInset().dp, top = top)) { attach() }
