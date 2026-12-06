@@ -26,7 +26,8 @@ import kotlin.test.assertTrue
  */
 class HistoryJumpChecksTest {
 
-    private class Appd(sizes: List<Long>, val users: Set<Int>, val window: Long? = null) {
+    /** [pageBytes]: an earlier page (`until` alone) also stops at that many bytes of records, as appd's 256 KB pages do. */
+    private class Appd(sizes: List<Long>, val users: Set<Int>, val window: Long? = null, val pageBytes: Long? = null) {
         val count = sizes.size
         val starts = LongArray(count + 1).also { s -> sizes.forEachIndexed { i, b -> s[i + 1] = s[i] + b } }
         val size: Long get() = starts[count]
@@ -71,7 +72,9 @@ class HistoryJumpChecksTest {
             reads++
             log += -1L to u
             val end = wholeBefore(minOf(u, size))
-            val from = maxOf(0, end - LIMIT)
+            var from = maxOf(0, end - LIMIT)
+            val cap = pageBytes
+            if (cap != null) while (from < end - 1 && starts[end] - starts[from] > cap) from++
             return page(from, end, starts[from], minOf(u, size))
         }
 
@@ -103,7 +106,8 @@ class HistoryJumpChecksTest {
         val index: PersonIndex get() = PersonIndex(users.sorted().map { PersonMark(starts[it], text = "r$it") }, size = size)
     }
 
-    private class Screen(scope: CoroutineScope, val a: Appd, withIndex: Boolean, var w: TranscriptWindow) {
+    /** [forward] false: a stream with no forward read, whose window around an entry pages back ([EarlierPager]'s readBack). */
+    private class Screen(scope: CoroutineScope, val a: Appd, withIndex: Boolean, var w: TranscriptWindow, forward: Boolean = true) {
         val idx: PersonIndex? = if (withIndex) a.index else null
         val pager = EarlierPager(
             scope = scope,
@@ -116,7 +120,7 @@ class HistoryJumpChecksTest {
             index = { idx },
             far = { at -> if (HistoryWindow.isFar(w, at)) HistoryWindow.farEnd(idx, at) else null },
             around = { pages, end -> w = HistoryWindow.around(w, pages, end) },
-            below = EarlierPager.Below(
+            below = if (!forward) null else EarlierPager.Below(
                 end = { w.end },
                 until = { HistoryWindow.nextBelow(w, idx, a.size) },
                 read = { from, until ->
@@ -136,7 +140,7 @@ class HistoryJumpChecksTest {
     fun `a ruler jump that walks its three pages first still lands in a turn whose opening is denser than its end`() = runTest {
         // HistoryUnevenReadsTest's dense-opening turn, with a tail of big records: the
         // tail's own density says the entry is near, so the tap walks WALK_PAGES pages
-        // and its window then has MAX_ACTION_READS - 3 = 4 reads, not 7.
+        // and its window then has MAX_ACTION_READS - 3 = 8 reads, not 11.
         val a = Appd(
             sizes(100 to 1000L, 1 to 600L, 1200 to 600L, 1000 to 3000L, 300 to 50_000L, 1 to 600L, 400 to 50_000L),
             users = setOf(100, 2601),
@@ -370,6 +374,28 @@ class HistoryJumpChecksTest {
         assertTrue(walk.await())
         assertEquals(at, s.pager.reveal.value?.at)
         assertTrue(s.w.page!!.events.any { it.at == at })
+    }
+
+    @Test
+    fun `a far jump that pages back over 256 KB pages still lands`() = runTest {
+        // appd's earlier pages stop at 256 KB. The turn between the entry and the next
+        // person's message (1,500 records of 830 bytes, about 1.2 MB) now takes five of
+        // them, where four of the old 300-600 KB pages held it. A stream with no forward
+        // read pages back from that message, and must not give up before the entry.
+        val a = Appd(
+            sizes(100 to 1000L, 1 to 600L, 1500 to 830L, 1 to 600L, 2000 to 50_000L),
+            users = setOf(100, 1601),
+            pageBytes = 256L * 1024,
+        )
+        val s = Screen(backgroundScope, a, withIndex = true, w = HistoryWindow.tail(TranscriptWindow(), a.tail(), reading = false), forward = false)
+        val at = a.starts[100]
+        val before = a.reads
+        val got = async { s.pager.loadUntil(at) }
+        runCurrent()
+        val reads = a.reads - before
+        assertTrue(got.await(), "the jump did not land: $reads reads (${a.log.takeLast(reads)})")
+        assertTrue(s.w.page!!.events.any { it.at == at }, "the entry is in the window")
+        assertTrue(reads <= EarlierPager.MAX_ACTION_READS, "$reads reads for one tap")
     }
 
     private companion object {
