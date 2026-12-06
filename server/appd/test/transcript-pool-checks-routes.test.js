@@ -121,6 +121,10 @@ test('attack 1 (routes): session, subagent, archive and chat pages are the inlin
 
 test('attack 4 + 6: 18 slow pages whose clients hang up free their slots; another session\'s page still answers; the busy answer names no path', async (t) => {
   const pid = d.child.pid;
+  // Since Train F the daemon reads transcripts with fs.promises, which starts libuv's own thread pool
+  // (4 threads, kept for the process's life by design) on first use: start it before the baseline, so
+  // the count below measures the transcript pool's workers only.
+  await d.api('/v1/sessions?preview=1');
   const threads0 = threadsOf(pid);
   const one0 = performance.now();
   const one = await d.api(`/v1/sessions/${BIG}/transcript?until=${L.big.starts[20]}&limit=800`);

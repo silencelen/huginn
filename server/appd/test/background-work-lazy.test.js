@@ -29,6 +29,8 @@ function setup(dir) {
     scanTasks: tasksLib.scanTasks,
     psSnapshot: async () => { calls.ps += 1; return new Map(); },
     knownBackgroundIds: () => { calls.ids += 1; return new Set(); },
+    // The list reads the ids off the loop since Train F (P8): the same stub, async.
+    knownBackgroundIdsAsync: async () => { calls.ids += 1; return new Set(); },
   });
   return { backgroundWork: fns.backgroundWork, calls };
 }

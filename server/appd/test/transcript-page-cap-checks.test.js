@@ -284,7 +284,7 @@ function readBack(reader, file, at, end, max = 50) {
   return { reads: Infinity };
 }
 
-test('attack 5: a ruler jump to a message at 10 % of a 200 MB file, a long turn after it, lands within the app's MAX_READS = 8', () => {
+test('attack 5: a ruler jump to a message at 10 % of a 200 MB file, a long turn after it, lands within the app\'s MAX_READS = 8', () => {
   const w = writer();
   for (let i = 0; i < 3; i++) w.hole(8 * MiB);
   for (let i = 0; i < 50; i++) { const m = mk(); w.line(person(`${m} earlier`), [m]); }
