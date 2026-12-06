@@ -115,19 +115,27 @@ class PhoneSessionShiftTest {
         assertTrue(shifts.any { "loading line lies over the conversation" in it }, "the line over the list went unseen:\n$all")
     }
 
-    /** GUARD (new with F3): the room above the first row holds the band at its tallest, at every text size. */
+    /**
+     * GUARD (new with F3; F3c moved the work line to the bottom edge, 12-06): the room
+     * above the first row holds the pills' band, and the room below the last row the
+     * work line's strip, each at its own height, at every text size.
+     */
     @Test
-    fun `the room above the first row holds the pills and the work line, at every text size`() {
+    fun `the rooms above the first row and below the last hold the pills and the work line, at every text size`() {
         for (scale in listOf(1f, 1.3f, 2f)) {
             var room = 0.dp
+            var lineRoom = 0.dp
             runSkikoComposeUiTest(Size(360f, 400f), Density(1f, scale)) {
                 setContent {
                     HuginnTheme(darkTheme = true, rootSurface = true) {
                         room = conversationBandRoom()
+                        lineRoom = workLineRoom()
                         // At the width the band has on a 360 dp phone: beside the ruler's lane.
                         ConversationFrame(ruler = null, rulerRoom = RULER_TOUCH_WIDTH, modifier = Modifier.fillMaxSize()) {
                             ConversationBand {
                                 StreamPickerRow(items = StreamPicker.items(FAN_OUT, NOW, null, false), selected = null, onPick = {})
+                            }
+                            ConversationFoot {
                                 WorkLine(WorkSummary.sentence("Crafting response… · 12s", true, emptyList(), 2, true), live = false)
                             }
                         }
@@ -138,6 +146,11 @@ class PhoneSessionShiftTest {
                 assertTrue(
                     room.value >= band.height - SLACK && room.value <= band.height + 2f,
                     "at font scale $scale the band is ${band.height} high and the room ${room.value}",
+                )
+                val foot = onNodeWithTag(CONVERSATION_FOOT_TAG).fetchSemanticsNode().unclipped
+                assertTrue(
+                    lineRoom.value >= foot.height - SLACK && lineRoom.value <= foot.height + 2f,
+                    "at font scale $scale the work line's strip is ${foot.height} high and its room ${lineRoom.value}",
                 )
             }
         }
@@ -345,11 +358,11 @@ class PhoneSessionShiftTest {
     private fun Composer() = Box(Modifier.fillMaxWidth().height(56.dp))
 
     @Composable
-    private fun Rows(listState: LazyListState, rows: Int, top: androidx.compose.ui.unit.Dp) {
+    private fun Rows(listState: LazyListState, rows: Int, top: androidx.compose.ui.unit.Dp, bottom: Dp = 10.dp) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().testTag(CONTENT),
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = top, bottom = 10.dp),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = top, bottom = bottom),
             verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             items(rows, key = { it }) { i -> Text("$ROW_HEAD$i. $FILLER", Modifier.fillMaxWidth()) }
@@ -404,7 +417,10 @@ class PhoneSessionShiftTest {
         }
     }
 
-    /** The phone's session screen since F3: SessionScreen.kt's arrangement of the shared pieces. */
+    /**
+     * The phone's session screen since F3: SessionScreen.kt's arrangement of the shared
+     * pieces, with the work line over the bottom edge since F3c (12-06).
+     */
     @Composable
     private fun PhoneSessionNow(o: Open, lane: Dp) {
         val listState = rememberLazyListState()
@@ -415,6 +431,7 @@ class PhoneSessionShiftTest {
                 ContextStrip()
             }
             val room = conversationBandRoom()
+            val lineRoom = workLineRoom()
             val rows = o.rows
             val index = o.index
             ConversationFrame(
@@ -427,16 +444,20 @@ class PhoneSessionShiftTest {
                         CircularProgressIndicator(strokeWidth = 2.dp)
                     }
                 } else {
-                    Rows(listState, rows, 8.dp + room)
+                    Rows(listState, rows, 8.dp + room, 4.dp + lineRoom)
                 }
-                if (items.size > 1 || o.working) {
+                if (items.size > 1) {
                     ConversationBand {
                         Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
                             Column(Modifier.fillMaxWidth()) {
                                 StreamPickerRow(items = items, selected = null, onPick = {})
-                                if (o.working) WorkLine(WorkSummary.sentence("Crafting response… · 12s", true, emptyList(), 2, true), live = true)
                             }
                         }
+                    }
+                }
+                if (o.working) {
+                    ConversationFoot {
+                        WorkLine(WorkSummary.sentence("Crafting response… · 12s", true, emptyList(), 2, true), live = true)
                     }
                 }
             }

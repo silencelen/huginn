@@ -45,6 +45,19 @@ class SessionOpenShiftSourceTest {
         assertTrue("the room is not the shared one", "val bandRoom = conversationBandRoom()" in screen)
     }
 
+    /** F3c (12-06): "move the status line on mobile back to above the chat input box like it is on desktop". */
+    @Test
+    fun `the work line is laid over the list's bottom edge, which keeps its room`() {
+        val foot = screen.indexOf("ConversationFoot {")
+        assertTrue("the work line is not laid over the list's bottom edge", foot >= 0)
+        assertTrue("the list does not keep the line's room below its last row", "bottom = 4.dp + lineRoom" in screen)
+        assertTrue("the line's room is not the shared one", "val lineRoom = workLineRoom()" in screen)
+        val band = screen.indexOf("ConversationBand {")
+        assertTrue("the pills' band is gone or comes after the line", band in 0 until foot)
+        assertFalse("the work line is back in the band at the top", "WorkLine(" in screen.substring(band, foot))
+        assertTrue("\"Back to bottom\" lies over the work line", "modifier = Modifier.padding(bottom = lineRoom)" in screen)
+    }
+
     @Test
     fun `the ruler's lane is kept from the first frame`() {
         assertTrue("the lane is not reserved", "rulerRoom = if (onAgent) 0.dp else RULER_TOUCH_WIDTH" in screen)
