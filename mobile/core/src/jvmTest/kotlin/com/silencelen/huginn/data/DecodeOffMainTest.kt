@@ -26,6 +26,10 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class, kotlinx.coroutines.DelicateCoroutinesApi::class)
 class DecodeOffMainTest {
 
+    /** Total collector time so far, every collector of this JVM (ms). */
+    private fun gcMillis(): Long =
+        java.lang.management.ManagementFactory.getGarbageCollectorMXBeans().sumOf { maxOf(0L, it.collectionTime) }
+
     private fun bigList(n: Int): String =
         buildString(n * 24) {
             append("""{"sessions":[""")
@@ -79,15 +83,23 @@ class DecodeOffMainTest {
             maxGap = 0
             last = System.nanoTime()
             val started = System.nanoTime()
+            // A stop-the-world collection pauses EVERY thread, the caller's too, and a 36 MB body
+            // on a loaded box can take seconds of them (seen: a 5.7 s gap under a full suite run).
+            // That is not the decode holding the caller's thread, so it is measured and taken out.
+            val gcBefore = gcMillis()
             val got = c.sessions()
             // the ticker may not have run since the call began: count that wait too
             maxGap = maxOf(maxGap, System.nanoTime() - last)
+            val gcMs = gcMillis() - gcBefore
             val total = (System.nanoTime() - started) / 1_000_000
             ticker.cancelAndJoin()
             assertEquals(1_500_000, got.size)
             val gapMs = maxGap / 1_000_000
             assertTrue(decodeMs > 150, "the body must be big enough to matter, a bare decode took $decodeMs ms")
-            assertTrue(gapMs < decodeMs / 3, "the caller's thread was blocked $gapMs ms; a decode takes $decodeMs ms")
+            assertTrue(
+                gapMs - gcMs < decodeMs / 3,
+                "the caller's thread was blocked $gapMs ms ($gcMs ms of it collector pauses, call $total ms); a decode takes $decodeMs ms",
+            )
         }
     }
 
