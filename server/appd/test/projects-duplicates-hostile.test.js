@@ -111,13 +111,18 @@ test('UNDER-REFUSAL is asymmetric: the description refuses what the role lets th
   // The same words, once as the role and once in the description.
   const asDescription = projectsLib.duplicateOf(reported(), S('helper', 'Run appstores-2 beside the first one.'));
   const asRole = projectsLib.duplicateOf(reported(), S('appstores-2', 'Run beside the first one.'));
-  assert.ok(asDescription, 'a description naming appstores is refused');
-  assert.ok(asRole, 'the ROLE appstores-2 is not refused although its description twin is');
+  // The rule changed (owner, 12-05): a description that names a member is a NOTE on the card, never a refusal;
+  // only the role or its session name refuses. Both sides of the old asymmetry are now judged on purpose.
+  assert.ok(!asDescription, 'a description naming appstores is not refused');
+  assert.ok(projectsLib.mentionOf(reported(), S('helper', 'Run appstores-2 beside the first one.')), 'it is noted on the card');
+  assert.ok(asRole, 'the ROLE appstores-2 is refused');
 });
 
-test('GUARD: case and punctuation in a description, and a clash only by claudeName, are refused', () => {
-  assert.ok(projectsLib.duplicateOf(reported(), S('continue', 'Continue the ANDVARI.RELEASE lane')));
-  assert.ok(projectsLib.duplicateOf(reported(), S('continue', 'continue the Andvari Release lane')));
+test('GUARD: case and punctuation in a description are noted, and a clash only by claudeName is refused', () => {
+  // A description mention is a note, not a refusal (owner, 12-05); case and punctuation still fold.
+  assert.ok(projectsLib.mentionOf(reported(), S('continue', 'Continue the ANDVARI.RELEASE lane')));
+  assert.ok(projectsLib.mentionOf(reported(), S('continue', 'continue the Andvari Release lane')));
+  assert.equal(projectsLib.duplicateOf(reported(), S('continue', 'continue the Andvari Release lane')), null);
   const byPeer = { slug: 'p', manifest: { rev: 1 }, members: [{ role: 'merge', name: 's-17', claudeName: 'iphone-lane' }] };
   const d = projectsLib.duplicateOf(byPeer, S('iphone-lane', 'Merge the phone builds.'));
   assert.ok(d, 'a role named after a member\'s peer name is refused');
