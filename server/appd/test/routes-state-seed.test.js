@@ -241,11 +241,12 @@ test('no state file, `--resume <id>` in the argv: the row has the id, the transc
   const t0 = Date.now();
   await launch('argv', `--resume ${ids.argv} --name seed/argv`);
   const row = await until(async () => { const r = await rowOf(names.argv); return r && r.claudeSessionId ? r : null; }, 8_000, 100);
-  // The registry row is written by the daemon's reconcile pass (every HUGINN_APPD_RECONCILE_MS), which several tmux
-  // calls make slow on a starved host: wait on that event with a bound sized by how slow this host just proved to
-  // be (the launch + first row took `slow` ms where an idle box needs well under a second), never a flat 5 s.
+  // The registry row is written by the daemon's reconcile pass (every HUGINN_APPD_RECONCILE_MS), and a pass is
+  // several tmux calls, each allowed up to tmux's own 10 s timeout on a starved host. `slow` (launch + first row)
+  // does not include the pass, so it cannot size this wait alone (forced: a 9 s `list-sessions` made the old
+  // bound, ~8 s, expire first). It waits on the event, so a generous floor costs nothing unless it fails.
   const slow = Date.now() - t0;
-  const regBound = Math.min(120_000, Math.max(5_000, slow * 10));
+  const regBound = Math.min(120_000, Math.max(45_000, slow * 10));
   assert.ok(row, `the row learned its id: ${JSON.stringify(await rowOf(names.argv))}`);
   assert.equal(row.claudeSessionId, ids.argv);
   assert.equal(row.hasTranscript, true);
