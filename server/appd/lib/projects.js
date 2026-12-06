@@ -786,15 +786,27 @@ function spawnedFrame(project, claudeNames) {
  * ones are "asked to wrap up", which is the truth — a soft-end is a request
  * and the member decides when it has finished (owner decision 2026-11-02).
  */
-function changeAppliedFrame(project, { spawned = [], ended = [], reroled = [], failed = [], refused = [] } = {}) {
+function changeAppliedFrame(project, { spawned = [], ended = [], reroled = [], failed = [], refused = [], duplicates = [] } = {}) {
   const parts = [];
   if (spawned.length) parts.push(`spawned ${spawned.join(', ')}`);
+  if (duplicates.length) parts.push(`did not spawn ${duplicates.map((d) => `${d.role} (${d.reason})`).join(', ')}`);
   if (reroled.length) parts.push(`re-roled ${reroled.join(', ')}`);
   if (ended.length) parts.push(`asked ${ended.join(', ')} to wrap up and end`);
   if (failed.length) parts.push(`could not spawn ${failed.map((f) => `${f.role} (${f.reason})`).join(', ')}`);
   if (refused.length) parts.push(`could not wind down ${refused.map((f) => `${f.role} (${f.reason})`).join(', ')}`);
   return `[Huginn] Roster change rev ${project.manifest ? project.manifest.rev || 0 : 0} approved: `
     + `${parts.join('; ') || 'nothing to do'}. Address members by their names with SendMessage.`;
+}
+
+/**
+ * What the lead is told when a member joining ended the draft its proposal was
+ * waiting in: the proposal will not be spawned, and why, and how its next block
+ * is read. Without it the lead waits for an approval that is not coming.
+ */
+function proposalDiscardedFrame(rev, joined) {
+  return `[Huginn] Your proposal (rev ${rev}) was discarded and will not be spawned: ${joined} joined the project `
+    + 'as a member, so the roster is no longer a draft. A new tagged block is read as a change to the running '
+    + 'members; never propose a role for a session that is already one of them.';
 }
 
 function changeDeclinedFrame() {
@@ -900,6 +912,174 @@ function liveRoster(project) {
 }
 
 /**
+ * A name as the words it is made of: lower case, every run of anything that is
+ * not a letter or a digit one break, and letters and digits apart. So
+ * `andvari-release`, `Andvari Release`, `ANDVARI_RELEASE` and `andvari.release`
+ * are the same name, `appstores2` is `appstores 2`, and `appstoresque` is not
+ * `appstores`.
+ */
+function nameWords(s) {
+  if (typeof s !== 'string') return [];
+  const out = [];
+  for (const w of s.toLowerCase().split(/[^a-z0-9]+/)) if (w) out.push(...w.match(/[a-z]+|[0-9]+/g));
+  return out;
+}
+
+/**
+ * A name's words without the leading words it shares with the project's slug.
+ * A spawned member is `<slug>-<role>`, and a lane adopted into a project often
+ * starts with the project's own word (`andvari-release` into `andvari-1-0-0`),
+ * so what tells it apart is the rest. A name that is nothing but those words is
+ * kept whole.
+ */
+function withoutSlug(words, slugWords) {
+  let k = 0;
+  while (k < words.length && k < slugWords.length && words[k] === slugWords[k]) k++;
+  return k > 0 && k < words.length ? words.slice(k) : words;
+}
+
+/** Only digits: a default tmux session (`0`); in a role or a description, a version or a count. */
+function onlyDigits(words) {
+  return words.length > 0 && words.every((w) => /^[0-9]+$/.test(w));
+}
+
+/** The names a running member answers to: its tmux name, its peer name and its role. */
+function memberNames(m) {
+  return [...new Set([m.name, m.claudeName, m.role].filter((x) => typeof x === 'string' && x))];
+}
+function sameWords(a, b) {
+  return a.length > 0 && a.length === b.length && a.every((w, i) => w === b[i]);
+}
+function hasWords(text, name) {
+  for (let i = 0; name.length && i + name.length <= text.length; i++) {
+    if (name.every((w, j) => text[i + j] === w)) return true;
+  }
+  return false;
+}
+
+/**
+ * The running member a proposed role would DUPLICATE, or null: the role, or the
+ * tmux name or the peer name it would get, names a running member — its tmux
+ * name, peer name or role. The answer says which member and why, because the
+ * card and the lead are both told.
+ *
+ * ⚠ THE CASE THIS EXISTS FOR (2026-12-05). Three running sessions were adopted
+ * into a new project; the lead, told the roster was complete, still wrote a
+ * block whose roles were named after those sessions, and Spawn made three new
+ * sessions duplicating lanes that were already members. A second session on a
+ * lane that merges is a real hazard, so a role that names a running member is
+ * refused for that role, whatever else the block says.
+ *
+ * ⚠ A NAME INSIDE THE ROLE COUNTS (2026-12-05). The member's name words as a
+ * whole-word run anywhere in the role's words is a duplicate, once both have
+ * lost the leading words they share with the project's slug ([withoutSlug]):
+ * `appstores-2`, `new-appstores` and `appstores-lane` duplicate the running
+ * `appstores`, and `release` duplicates `andvari-release` adopted into
+ * `andvari-1-0-0`. A name made only of digits (a default tmux session `0`)
+ * counts only as the whole role, or it would refuse every role with a number.
+ *
+ * ⚠ A DESCRIPTION IS NEVER A REFUSAL (2026-12-05). A word-level reader cannot
+ * tell "you are the release lane" from "hand your builds to release": refusing
+ * on the description refused four of five genuinely new roles in a realistic
+ * block. What a description mentions is a NOTE on the card ([mentionOf]), and
+ * the person decides. The lead is never matched (it is not a member), and
+ * neither is a member winding down (`endedAt`): its replacement is legitimate.
+ */
+function duplicateOf(project, session, roster = liveRoster(project)) {
+  if (!session || typeof session.role !== 'string' || !session.role) return null;
+  const slug = (project && project.slug) || '';
+  const slugWords = nameWords(slug);
+  const roleWords = nameWords(session.role);
+  const role = withoutSlug(roleWords, slugWords);
+  const tmux = tmuxNameFor(slug, session.role);
+  const asSession = nameWords(tmux);
+  const asPeer = nameWords(claudeNameFor(slug, session.role));
+  // The STRONGEST match wins, not the first member in roster order: the role
+  // `appstores2` is the running `appstores2`, though `appstores` is inside it
+  // too. Exact name, then the session it would get, then the longest run.
+  let best = null;
+  for (const m of roster || []) {
+    if (!m || !m.role || m.role === LEAD_ROLE) continue;
+    for (const n of memberNames(m)) {
+      const whole = nameWords(n);
+      const w = withoutSlug(whole, slugWords);
+      let hit = null;
+      if (sameWords(roleWords, whole)) hit = { tier: 0, why: `the role ${session.role} is its name` };
+      else if (sameWords(asSession, whole) || sameWords(asPeer, whole)) hit = { tier: 1, why: `the session it would get, ${tmux}, is that member's` };
+      else if (!onlyDigits(w) && hasWords(role, w)) hit = { tier: 2, why: `the role ${session.role} holds its name ${n}` };
+      if (!hit) continue;
+      hit.m = m;
+      hit.len = w.length;
+      if (!best || hit.tier < best.tier || (hit.tier === best.tier && hit.len > best.len)) best = hit;
+    }
+  }
+  if (!best) return null;
+  const { m, why } = best;
+  const peer = m.claudeName || m.name || m.role;
+  const who = m.name && m.name !== peer ? `${peer} (session ${m.name})` : peer;
+  return {
+    role: session.role,
+    member: peer,
+    name: m.name || null,
+    memberRole: m.role,
+    reason: `duplicates ${who}, already running as ${m.role}: ${why}`,
+  };
+}
+
+/**
+ * The note for a proposed role whose DESCRIPTION mentions running members, or
+ * null: `{ role, members, note }`, the note in the card's words — "mentions
+ * appstores, already running". Never a refusal ([duplicateOf]): a description
+ * that names a member is most often coordination ("check with release"), so the
+ * card says what it saw and the person decides. Matched the way a role is (a
+ * whole-word run, the project's leading words aside), except that a name made
+ * only of digits never counts: in a description it is a version or a count.
+ */
+function mentionOf(project, session, roster = liveRoster(project)) {
+  if (!session || typeof session.role !== 'string') return null;
+  const text = nameWords(session.firstPrompt);
+  if (!text.length) return null;
+  const slugWords = nameWords((project && project.slug) || '');
+  const members = [];
+  for (const m of roster || []) {
+    if (!m || !m.role || m.role === LEAD_ROLE) continue;
+    const peer = m.claudeName || m.name || m.role;
+    if (members.includes(peer)) continue;
+    const named = memberNames(m).some((n) => {
+      const w = withoutSlug(nameWords(n), slugWords);
+      return !onlyDigits(w) && hasWords(text, w);
+    });
+    if (named) members.push(peer);
+  }
+  if (!members.length) return null;
+  const list = members.length === 1 ? members[0] : `${members.slice(0, -1).join(', ')} and ${members[members.length - 1]}`;
+  return { role: session.role, members, note: `mentions ${list}, already running` };
+}
+
+/**
+ * The roles a change would add, judged against the running `roster`: each is
+ * added or refused as a duplicate ([duplicateOf]), and an added one whose
+ * description mentions running members carries a note ([mentionOf]).
+ */
+function judgeAdded(project, wanted, roster) {
+  const added = [];
+  const duplicates = [];
+  const mentions = [];
+  for (const a of wanted) {
+    const d = duplicateOf(project, a, roster);
+    if (d) { duplicates.push(d); continue; }
+    added.push(a);
+    const n = mentionOf(project, a, roster);
+    if (n) mentions.push(n);
+  }
+  return { added, duplicates, mentions };
+}
+
+/** Why Approve has nothing to do when every role a change would add is a duplicate. */
+const NOTHING_TO_APPROVE = 'nothing here can be approved: every role this change would add duplicates a member '
+  + 'already running. Decline it, or ask the lead for a block without them.';
+
+/**
  * The difference between the running roster and a proposed one.
  *
  *   added    sessions whose role nobody holds — spawned exactly as a first spawn
@@ -930,10 +1110,7 @@ function manifestDiff(roster, sessions) {
   for (const [role, s] of want) {
     const m = have.get(role);
     if (!m) {
-      const add = { role, firstPrompt: s.firstPrompt, cwd: s.cwd ?? null, model: s.model ?? null, effort: s.effort ?? null, mode: s.mode ?? null };
-      // Only when set: an added row without it spells, and so tokens, exactly as before.
-      if (typeof s.context === 'number') add.context = s.context;
-      added.push(add);
+      added.push(addedRow(role, s));
       continue;
     }
     if ((m.firstPrompt || '') !== (s.firstPrompt || '')) changed.push({ role, firstPrompt: s.firstPrompt });
@@ -941,6 +1118,14 @@ function manifestDiff(roster, sessions) {
   const removed = [];
   for (const [role] of have) if (!want.has(role)) removed.push({ role });
   return { added, removed, changed };
+}
+
+/** A role of the lead's block as a change would add it. */
+function addedRow(role, s) {
+  const add = { role, firstPrompt: s.firstPrompt, cwd: s.cwd ?? null, model: s.model ?? null, effort: s.effort ?? null, mode: s.mode ?? null };
+  // Only when set: an added row without it spells, and so tokens, exactly as before.
+  if (typeof s.context === 'number') add.context = s.context;
+  return add;
 }
 
 function diffIsEmpty(d) {
@@ -994,13 +1179,18 @@ function canonicalJson(value) {
  * and refuses when the card's token differs.
  */
 function changeToken(pc) {
-  const body = canonicalJson({
+  const shown = {
     added: (pc && pc.added) || [],
     removed: (pc && pc.removed) || [],
     changed: (pc && pc.changed) || [],
     summary: (pc && pc.summary) ?? null,
-  });
-  return crypto.createHash('sha256').update(body).digest('hex');
+  };
+  // The refused duplicates are on the card too, and so are the notes of the
+  // members a description mentions. Only when there are any: a change without
+  // them spells, and so tokens, exactly as before.
+  if (pc && Array.isArray(pc.duplicates) && pc.duplicates.length) shown.duplicates = pc.duplicates;
+  if (pc && Array.isArray(pc.mentions) && pc.mentions.length) shown.mentions = pc.mentions;
+  return crypto.createHash('sha256').update(canonicalJson(shown)).digest('hex');
 }
 
 /**
@@ -1014,30 +1204,91 @@ function changeToken(pc) {
  * drawn cannot be approved from that card.
  */
 function pendingChangeFor(project, manifest, now = Math.floor(Date.now() / 1000)) {
-  const diff = manifestDiff(liveRoster(project), manifest && manifest.sessions);
-  if (diffIsEmpty(diff)) return null;
-  const cap = memberCapProblem(project, diff.added.length - diff.removed.length);
-  const summary = (manifest && manifest.summary) || null;
-  return {
+  const live = liveRoster(project);
+  const diff = manifestDiff(live, manifest && manifest.sessions);
+  // ⚠ NEVER A DUPLICATE OF A RUNNING MEMBER (2026-12-05, [duplicateOf]). An
+  // added role that names a running member is refused for that role and listed
+  // with the member it duplicates; the member it names is the one the lead
+  // meant, so it is not a removal either — approving the reported block would
+  // otherwise have spawned three duplicates AND asked the three originals to
+  // wrap up. A new role beside the refused ones is still added.
+  const judgement = judgeAdded(project, diff.added, live);
+  const named = new Set(judgement.duplicates.map((d) => d.memberRole));
+  const removed = diff.removed.filter((r) => !named.has(r.role));
+  const changed = diff.changed;
+  if (!judgement.added.length && !removed.length && !changed.length && !judgement.duplicates.length) return null;
+  return judged(project, {
     rev: ((project.manifest && Number(project.manifest.rev)) || 0) + 1,
-    token: changeToken({ added: diff.added, removed: diff.removed, changed: diff.changed, summary }),
-    summary,
-    added: diff.added,
-    removed: diff.removed,
-    changed: diff.changed,
+    token: null,
+    summary: (manifest && manifest.summary) || null,
+    added: [],
+    removed,
+    changed,
+    duplicates: [],
     // Kept whole so the approve can replace the manifest with it.
     manifest: {
       type: manifest.type, scope: manifest.scope, summary: manifest.summary, sessions: manifest.sessions,
     },
-    problem: cap,
+    problem: null,
     receivedAt: now,
-  };
+  }, judgement);
+}
+
+/** `pc` with its added roles as [judgeAdded] judged them, and the problem and the token that follow. */
+function judged(project, pc, { added, duplicates, mentions }) {
+  const removed = pc.removed || [];
+  const changed = pc.changed || [];
+  const nothing = !added.length && !removed.length && !changed.length;
+  const out = { ...pc, added, duplicates };
+  delete out.mentions;
+  // The notes of the members a description mentions: only when there are any.
+  if (mentions.length) out.mentions = mentions;
+  out.problem = nothing ? NOTHING_TO_APPROVE : memberCapProblem(project, added.length - removed.length);
+  out.token = changeToken(out);
+  return out;
+}
+
+/**
+ * A waiting change judged AGAIN against the roster as it is now, without the
+ * lead's block being read again: the roster moved under it (a member adopted,
+ * dropped or winding down), the block did not. Null for no change.
+ *
+ * ⚠ ONLY THE NEW ROLES ARE JUDGED AGAIN (2026-12-05). The removed and changed
+ * lists stay exactly as the lead's block made them: diffing the block against
+ * the roster again made a member who joined AFTER the block was written a
+ * removal the lead never wrote, and Approve wound it down. What moves is which
+ * of the block's new roles are refused as duplicates — one that now names a
+ * running member is refused, one refused for a member that has ended since is
+ * offered again — and the notes. The token is recomputed, so a card drawn
+ * before cannot approve a change that moved.
+ */
+function redrawChange(project, pc, roster = liveRoster(project)) {
+  if (!pc || typeof pc !== 'object') return null;
+  // The stored added rows are the roles on offer, as they were drawn; the block
+  // is read only to offer a refused role again, in the block's own words.
+  const block = new Map();
+  const sessions = (pc.manifest && Array.isArray(pc.manifest.sessions)) ? pc.manifest.sessions : [];
+  for (const s of sessions) if (s && s.role && s.role !== LEAD_ROLE) block.set(s.role, s);
+  const wanted = (pc.added || []).filter((a) => a && a.role);
+  const kept = [];
+  for (const d of pc.duplicates || []) {
+    if (!d || !d.role || wanted.some((a) => a.role === d.role)) continue;
+    if (block.has(d.role)) wanted.push(addedRow(d.role, block.get(d.role)));
+    else kept.push(d); // no block to offer it from: it stays refused as it was
+  }
+  // In the block's order; a row the block does not hold keeps its place.
+  const order = [...block.keys()];
+  const at = (role) => { const i = order.indexOf(role); return i < 0 ? order.length : i; };
+  wanted.sort((a, b) => at(a.role) - at(b.role));
+  const judgement = judgeAdded(project, wanted, roster);
+  judgement.duplicates.push(...kept);
+  return judged(project, pc, judgement);
 }
 
 /** The pending change as a client reads it: no manifest body, every field definite. */
 function pendingChangeRow(pc) {
   if (!pc || typeof pc !== 'object') return null;
-  return {
+  const row = {
     rev: Number(pc.rev) || 0,
     token: typeof pc.token === 'string' ? pc.token : changeToken(pc),
     summary: pc.summary ?? null,
@@ -1047,6 +1298,15 @@ function pendingChangeRow(pc) {
     problem: pc.problem ?? null,
     receivedAt: pc.receivedAt ?? null,
   };
+  // The roles refused as duplicates of running members, each with the member
+  // and the reason: the card lists them, and Approve never spawns them. Only
+  // when there are any, so a change without them is the row it always was
+  // (clients read an absent list as empty).
+  if (Array.isArray(pc.duplicates) && pc.duplicates.length) row.duplicates = pc.duplicates;
+  // The added roles whose description mentions running members, each with its
+  // note: the card shows the note beside the role. Absent when there are none.
+  if (Array.isArray(pc.mentions) && pc.mentions.length) row.mentions = pc.mentions;
+  return row;
 }
 
 // --------------------------------------------------------- membership join
@@ -1915,8 +2175,9 @@ module.exports = {
   manifestContract, manifestBlocks, parseManifest, untaggedManifest, containedIn,
   leadPersona, memberPersona, workingAgreement, peerNames, rosterFrame,
   briefFrame, firstPromptFrame, spawnedFrame, peerMessageFrame,
-  changeAppliedFrame, changeDeclinedFrame, reroleFrame, changePush, LEAD_TEXT_RULE,
-  liveRoster, manifestDiff, diffIsEmpty, memberCapProblem, pendingChangeFor, pendingChangeRow, changeToken, canonicalJson,
+  changeAppliedFrame, changeDeclinedFrame, proposalDiscardedFrame, reroleFrame, changePush, LEAD_TEXT_RULE,
+  liveRoster, nameWords, duplicateOf, mentionOf, NOTHING_TO_APPROVE, manifestDiff, diffIsEmpty, memberCapProblem, pendingChangeFor,
+  redrawChange, pendingChangeRow, changeToken, canonicalJson,
   memberList, pickNativeRows, membershipIndex, sessionProjectTag, joinMembers, reconcilePlan, confirmPlan, absenceKey,
   aggregateDashboard, rollupMembers, rollupMembersAsync, rollupMembersConcurrent, dashboardMemberRow, dashboardMemberRows,
   memberRow, projectRow, publicProject, sortProjects,

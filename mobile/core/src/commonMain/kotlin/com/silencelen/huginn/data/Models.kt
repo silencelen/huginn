@@ -3393,9 +3393,48 @@ data class ProjectPendingChange(
     val added: List<PendingAdded> = emptyList(),
     val removed: List<PendingRemoved> = emptyList(),
     val changed: List<PendingChanged> = emptyList(),
+    /**
+     * Roles the lead proposed that the daemon REFUSED because each duplicates a
+     * member already running; Approve never spawns them. Absent (an older
+     * daemon, or nothing refused) reads as empty.
+     */
+    val duplicates: List<PendingDuplicate> = emptyList(),
+    /**
+     * Added roles whose first prompt mentions members already running: they
+     * ARE spawned on Approve (a mention is not a duplicate), and the card shows
+     * each one's note beside the role so the person can decide. Absent (an
+     * older daemon, or no mention) reads as empty.
+     */
+    val mentions: List<PendingMention> = emptyList(),
     val problem: String? = null,
     /** Unix seconds. */
     val receivedAt: Long? = null,
+)
+
+/**
+ * A proposed role refused because it names a running member: [member] is that
+ * member's peer name, [name] its tmux name, [memberRole] its role, and [reason]
+ * the daemon's own words for what matched, drawn on the card as sent.
+ */
+@Serializable
+data class PendingDuplicate(
+    val role: String = "",
+    val member: String = "",
+    val name: String? = null,
+    val memberRole: String = "",
+    val reason: String = "",
+)
+
+/**
+ * An added [role] whose first prompt mentions running [members] (their peer
+ * names); [note] is the daemon's own words, "mentions appstores, already
+ * running", drawn beside the role as sent.
+ */
+@Serializable
+data class PendingMention(
+    val role: String = "",
+    val members: List<String> = emptyList(),
+    val note: String = "",
 )
 
 /** A role the change would spawn, with the whole first message it would get. */

@@ -125,7 +125,8 @@ fun PendingChangeCard(
                     section.rows.forEach { row -> ChangeRow(row, onAtEnd = { if (it) read[row.role] = true }) }
                 }
             }
-            change.problem?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            // Not when only refused duplicates are left: the reason beside Approve says it.
+            change.problem?.trim()?.takeIf { it.isNotEmpty() && !PendingChangeRules.nothingLeft(change) }?.let {
                 Spacer(Modifier.height(6.dp))
                 Text(
                     it,

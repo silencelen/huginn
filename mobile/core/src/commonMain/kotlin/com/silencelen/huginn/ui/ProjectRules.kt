@@ -740,10 +740,17 @@ object ProjectRules {
      * would be offering to create a cluster that is already running.
      */
     fun hasProposal(project: Project): Boolean =
-        statusWord(project.status) == "proposed" && project.manifest?.sessions.orEmpty().isNotEmpty()
+        statusWord(project.status) == "proposed" && project.manifest?.sessions.orEmpty().isNotEmpty() &&
+            project.members.none { it.endedAt == null }
 
+    /**
+     * The row form. ⚠ NEVER BESIDE MEMBERS: a first-spawn proposal is drawn for
+     * an empty roster, and the daemon refuses its Spawn once anyone is a member
+     * (adopting one ends the draft). The row has only the count, so any member
+     * hides the card — the safe side of the daemon's rule.
+     */
     fun hasProposal(row: ProjectRow): Boolean =
-        statusWord(row.status) == "proposed" && row.manifestRev > 0
+        statusWord(row.status) == "proposed" && row.manifestRev > 0 && row.memberCount == 0
 
     /**
      * True when this proposal has already been carried out at this rev — the

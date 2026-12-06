@@ -43,14 +43,26 @@ object PendingChangeRules {
     fun headline(change: ProjectPendingChange): String =
         change.summary?.trim()?.takeIf { it.isNotEmpty() } ?: "The lead proposes a change to the roster."
 
-    /** "2 added · 1 removed · 1 re-roled", the parts that are non-zero. */
+    /** "2 added · 1 removed · 1 re-roled · 1 not spawned", the parts that are non-zero. */
     fun countWords(change: ProjectPendingChange): String {
         val bits = mutableListOf<String>()
         change.added.size.takeIf { it > 0 }?.let { bits += "$it added" }
         change.removed.size.takeIf { it > 0 }?.let { bits += "$it removed" }
         change.changed.size.takeIf { it > 0 }?.let { bits += "$it re-roled" }
+        change.duplicates.size.takeIf { it > 0 }?.let { bits += "$it not spawned" }
         return if (bits.isEmpty()) "nothing changes" else bits.joinToString(" · ")
     }
+
+    /**
+     * Why Approve is disabled when every role the lead proposed duplicates a
+     * running member: the daemon refuses those roles, so nothing is left to do.
+     */
+    const val NOTHING_LEFT: String =
+        "Every role this change would add duplicates a member already running, so there is nothing to approve."
+
+    /** True when the change has nothing Approve would carry out (only refused duplicates). */
+    fun nothingLeft(change: ProjectPendingChange): Boolean =
+        change.duplicates.isNotEmpty() && change.added.isEmpty() && change.removed.isEmpty() && change.changed.isEmpty()
 
     /**
      * One role on the card.
@@ -78,10 +90,17 @@ object PendingChangeRules {
     const val FIRST_PROMPT: String = "First prompt"
     const val NEW_TASK: String = "New task"
 
+    /** The roles the daemon refused, each with the running member it duplicates (its reason, as sent). */
+    const val NOT_SPAWNED: String = "Not spawned (duplicates a running member)"
+
     fun sections(change: ProjectPendingChange): List<Section> {
         val out = mutableListOf<Section>()
+        // First, so a card whose roles were all refused says so before anything else.
+        if (change.duplicates.isNotEmpty()) out += Section(NOT_SPAWNED, change.duplicates.map { Row(it.role, meta = it.reason) })
         if (change.added.isNotEmpty()) {
-            out += Section(ADDED, change.added.map { a -> Row(a.role, meta = metaLine(a), text = a.firstPrompt, textLabel = FIRST_PROMPT) })
+            out += Section(ADDED, change.added.map { a ->
+                Row(a.role, meta = noted(metaLine(a), noteFor(change, a.role)), text = a.firstPrompt, textLabel = FIRST_PROMPT)
+            })
         }
         if (change.removed.isNotEmpty()) out += Section(REMOVED, change.removed.map { Row(it.role) })
         if (change.changed.isNotEmpty()) {
@@ -89,6 +108,16 @@ object PendingChangeRules {
         }
         return out
     }
+
+    /**
+     * The daemon's note for an added role whose first prompt mentions members
+     * already running ("mentions appstores, already running"), or null. The role
+     * is still spawned; the note is there so the person can decide.
+     */
+    fun noteFor(change: ProjectPendingChange, role: String): String? =
+        change.mentions.firstOrNull { it.role == role }?.note?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun noted(meta: String, note: String?): String = if (note == null) meta else "$meta · $note"
 
     /**
      * An added role's mode, working directory and model — every one said, with
@@ -141,6 +170,7 @@ object PendingChangeRules {
      */
     fun approvable(change: ProjectPendingChange, scrolledToEnd: Boolean = true): String? {
         val blank = { s: String? -> s == null || s.isBlank() }
+        if (nothingLeft(change)) return NOTHING_LEFT
         if (change.added.any { blank(it.firstPrompt) } || change.changed.any { blank(it.firstPrompt) }) return UNSHOWN_TEXT
         if (!scrolledToEnd) return SCROLL_FIRST
         return null
