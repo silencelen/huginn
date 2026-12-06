@@ -284,7 +284,7 @@ function readBack(reader, file, at, end, max = 50) {
   return { reads: Infinity };
 }
 
-test('attack 5: a ruler jump to a message at 10 % of a 200 MB file, a long turn after it, lands in MAX_READS = 4 as before', () => {
+test('attack 5: a ruler jump to a message at 10 % of a 200 MB file, a long turn after it, lands within the app's MAX_READS = 8', () => {
   const w = writer();
   for (let i = 0; i < 3; i++) w.hole(8 * MiB);
   for (let i = 0; i < 50; i++) { const m = mk(); w.line(person(`${m} earlier`), [m]); }
@@ -310,7 +310,9 @@ test('attack 5: a ruler jump to a message at 10 % of a 200 MB file, a long turn 
   assert.ok(!base.failed && base.reads <= 4, `precondition: the base reader lands in ${base.reads} reads`);
   const now = readBack(NEW, l.file, at, end);
   assert.ok(!now.failed, 'a read failed');
-  assert.ok(now.reads <= 4, `the jump needs ${now.reads} reads now (base ${base.reads}); EarlierPages.readBack gives up after 4`);
+  // 4 → 8 (owner, 12-05): with 256 KB pages this turn (~1.21 MB of events) cannot fit in 4 pages (≤ ~1.04 MB);
+  // the app's readBack now allows MAX_READS = 8, which is what a jump must land within.
+  assert.ok(now.reads <= 8, `the jump needs ${now.reads} reads now (base ${base.reads}); EarlierPages.readBack gives up after 8`);
 });
 
 // ---- attack 6: what a page reads ---------------------------------------------
