@@ -23,7 +23,11 @@
  *                                        lands that much later — Claude Code
  *                                        flushes its transcript in batches, after
  *                                        any synchronous UserPromptSubmit hook.
- *              HG_FAKE_WRAP_CHARS        a prompt this long or longer is recorded
+ *              HG_FAKE_HOOK_STATE_FILE / HG_FAKE_HOOK_STATE_JSON
+ *                                        on every submit, write the JSON (its
+ *                                        `"ts":0` becomes now) to that state file,
+ *                                        as the title hook's `running` mark.
+ *              HG_FAKE_WRAP_CHARS       a prompt this long or longer is recorded
  *                                        the way Claude Code records a paste it
  *                                        collapsed in the box: `\n\n<pasted_content
  *                                        id="d842">\n…\n</pasted_content id="d842">\n`
@@ -35,6 +39,8 @@ const fs = require('node:fs');
 const OUT = process.env.HG_FAKE_CLAUDE_OUT || '/dev/null';
 const TRANSCRIPT = process.env.HG_FAKE_TRANSCRIPT || '';
 const DELAY = Number(process.env.HG_FAKE_RECORD_DELAY_MS || 0);
+const HOOK_STATE_FILE = process.env.HG_FAKE_HOOK_STATE_FILE || '';
+const HOOK_STATE_JSON = process.env.HG_FAKE_HOOK_STATE_JSON || '';
 const WRAP = Number(process.env.HG_FAKE_WRAP_CHARS || 0);
 const RULE = '─'.repeat(70);
 let buf = '';
@@ -62,6 +68,12 @@ function record(text) {
     promptSource: 'typed',
     timestamp: new Date().toISOString(),
   })}\n`;
+  // The title hook runs synchronously on UserPromptSubmit, before any record:
+  // mark the session `running` in the same breath as the submit, not whenever
+  // a test's poll gets round to it.
+  if (HOOK_STATE_FILE) {
+    try { fs.writeFileSync(HOOK_STATE_FILE, HOOK_STATE_JSON.replace('"ts":0', `"ts":${Date.now()}`)); } catch { /* best effort */ }
+  }
   if (DELAY > 0) setTimeout(() => fs.appendFileSync(TRANSCRIPT, line), DELAY);
   else fs.appendFileSync(TRANSCRIPT, line);
 }
