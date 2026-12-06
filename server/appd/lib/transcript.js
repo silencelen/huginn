@@ -21,6 +21,18 @@ const TAIL_BYTES = 256 * 1024;
 // giant row (an embedded image) and must grow. Small on purpose: it only has
 // to distinguish "a screenful of conversation" from "half a base64 blob".
 const MIN_TAIL_EVENTS = 12;
+/**
+ * The most an earlier-history page (`until`, no offset) SENDS: its events as
+ * JSON, with the page's other fields. The first page reads TAIL_BYTES; an
+ * earlier page stops at the same size, at the record where its events would pass
+ * it, and always holds the newest record that draws something (one larger than
+ * this is sent whole). Nothing is lost: the next page starts where this one stops.
+ */
+const HISTORY_PAGE_BYTES = TAIL_BYTES;
+/** What the window guess ([historyStart]) leaves of HISTORY_PAGE_BYTES for a page's other fields. */
+const HISTORY_PAGE_REST = 2 * 1024;
+/** What the guess takes one event to cost besides its text: the fields every event has, a card's more. */
+const GUESS_EVENT_BYTES = 128;
 
 /**
  * The record types readTranscript has a case for. Every other type falls
@@ -1010,7 +1022,7 @@ function drainAbove(path, start) {
   return drain;
 }
 
-function readTranscript(path, { offset = null, limit = 400, until = null, peerIds = null, _resuming = null, _win = null } = {}) {
+function readTranscript(path, { offset = null, limit = 400, until = null, peerIds = null, _resuming = null, _win = null, _from = null } = {}) {
   // A window-size probe (below) reads the file as the open that asked for it saw
   // it: one stat, one end, and the bytes already read.
   const st = _win ? _win.st : fs.statSync(path);
@@ -1045,10 +1057,20 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
   const win = _win || openWindow(path, st, end);
   // A history page a reader asked for (`until` alone), as opposed to a window-size
   // probe below or a read that resumes: the one read that may step over a record no
-  // window can hold (see the step further down).
+  // window can hold (see the step further down). `_from` is the same page built
+  // again from a later record boundary, when the first build sent too much (pageCut).
+  //
+  // It starts where ONE pass backwards over the records above `end` stopped,
+  // at about HISTORY_PAGE_BYTES of events or `limit` of them (historyStart). It
+  // used to try window sizes like the tail below, building the page once per
+  // size, toward a 64 MB window of records it never shows.
   let pagingUp = false;
+  if ((start == null || start < 0 || start > st.size) && until != null && _resuming == null && (!_win || _from != null)) {
+    pagingUp = true;
+    start = _from != null ? _from : historyStart(path, win, end, limit);
+    truncated = start > 0;
+  }
   if (start == null || start < 0 || start > st.size) {
-    pagingUp = until != null && !_win && _resuming == null;
     // Tail by EVENTS, not by a fixed byte count. A transcript row that Read an
     // image carries the whole image as base64 — megabytes per photo — so a
     // fixed window measured in bytes holds an arbitrary, sometimes zero, number
@@ -1951,6 +1973,16 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
     out.events = out.events.filter((e) => !e.queued).concat(waiting);
   }
 
+  // ⚠ A HISTORY PAGE IS MEASURED AS IT WILL BE SENT. historyStart sized its
+  // window on a guess. A page whose events still pass HISTORY_PAGE_BYTES or
+  // `limit` is built again from the record where they fit, out of the bytes and
+  // parsed records this read already holds (nothing is read again), and is never
+  // cut INSIDE a record: the trim below keeps the newest `limit` events, and the
+  // older events of a record it cut through were then on no page at all.
+  if (pagingUp) {
+    const cut = pageCut(out, recordAt, limit, pulled);
+    if (cut !== null) return readTranscript(path, { until, limit, peerIds, _from: cut, _win: win });
+  }
   if (out.events.length > limit) {
     const kept = out.events.slice(-limit);
     // windowStart MOVES with the trim. It is the promise that paging backwards
@@ -2036,6 +2068,153 @@ function tooLargePage(at, end) {
   const mb = Math.round((end - at) / (1024 * 1024));
   out.events = [{ seq: 1, kind: 'system', ts: null, sidechain: false, text: `One record was too large to show (${mb} MB)` }];
   return out;
+}
+
+/**
+ * Where an earlier-history page that ends at `end` starts, found in ONE pass
+ * backwards over the records above `end`.
+ *
+ * ⚠ WHY ONE PASS. A page used to try window sizes (256 KB, 512 KB, 1 MB … up to
+ * WINDOW_MAX_BYTES) and build itself from each until one held `limit` events.
+ * The bytes were read once (openWindow), but each size built the page again from
+ * every record in it, and a window of records that draw nothing (`api-request`:
+ * 25 to 86% of a 2.1.300 transcript) grew to 64 MB for a few events. Pages were
+ * 300-600 KB and took 150-530 ms.
+ *
+ * Here the records are walked newest first, each byte read once: the window
+ * grows downwards as it needs to. A record no page draws is told by its
+ * first key on the raw bytes ([ignoredRecord]) and passed over undecoded, at no
+ * cost. Every other one is parsed once (the page's build takes it from the same
+ * cache) and [drawGuess] says about what it draws. The page stops BELOW the
+ * first record that would take it past HISTORY_PAGE_BYTES or `limit`, and holds
+ * at least the newest record that draws something, whatever its size. A guess
+ * that came out low is caught when the built page is measured ([pageCut]).
+ *
+ * At WINDOW_MAX_BYTES with a record still open below, the window starts where it
+ * always did, `end - WINDOW_MAX_BYTES`: the caller drops that record's fragment,
+ * or steps over the record when the fragment is all the window holds.
+ */
+function historyStart(path, win, end, limit) {
+  const budget = HISTORY_PAGE_BYTES - HISTORY_PAGE_REST;
+  const answered = new Set();
+  let bytes = 0;
+  let events = 0;
+  // The line looked at ends at `top` (its newline, or `end`); win.nls[j] is the
+  // newest newline not yet passed.
+  let top = end;
+  let j = win.nls.length - 1;
+  for (;;) {
+    while (j >= 0 && win.nls[j] >= top) j--;
+    let from;
+    if (j >= 0) {
+      from = win.nls[j] + 1;
+    } else if (win.lo > 0 && end - win.lo < WINDOW_MAX_BYTES) {
+      // Nothing held below `top`: read on downwards, the window doubling through
+      // the sizes the probes used (TAIL_BYTES, twice that …), so its buffer grows
+      // in the same few steps (windowBytes reserves WINDOW_RESERVE times ahead)
+      // and never holds more than one window. windowBytes puts the newlines it
+      // finds in front of the ones held, so j moves up by as many.
+      const size = Math.min(WINDOW_MAX_BYTES, win.lo === end ? TAIL_BYTES : 2 * (end - win.lo));
+      const had = win.nls.length;
+      windowBytes(win, Math.max(0, end - size), end);
+      j += win.nls.length - had;
+      continue;
+    } else if (win.lo === 0 || startsAtBoundary(path, win.lo)) {
+      from = win.lo;   // the first record of the file, or one that starts exactly at the window
+    } else {
+      return win.lo;   // a record longer than what is left of the window: as it always was
+    }
+    if (from < top && !ignoredRecord(win.cap, from - win.capLo, top - win.capLo)) {
+      const g = drawGuess(parseRecord(win, from, win.cap, from - win.capLo, top - win.capLo), answered);
+      if (events > 0 && (bytes + g.bytes > budget || events + g.events > limit)) return top + 1;
+      bytes += g.bytes;
+      events += g.events;
+      if (events >= limit) return from;
+    }
+    if (from === win.lo) return from;
+    top = from - 1;
+  }
+}
+
+/**
+ * About what one parsed record draws, for sizing a history page before it is
+ * built ([historyStart]): { bytes, events }. A guide only, since the built page is
+ * measured exactly ([pageCut]); it errs high on bytes, which only makes a page
+ * shorter. A tool result counts as its own event until the card it belongs to
+ * turns up further back (`answered`: the tool_use ids whose result a newer record
+ * holds); the card then counts once, with the result's bytes.
+ */
+function drawGuess(d, answered) {
+  const g = { bytes: 0, events: 0 };
+  if (!d || typeof d !== 'object') return g;
+  const draw = (s) => {
+    g.events += 1;
+    g.bytes += GUESS_EVENT_BYTES + Buffer.byteLength(JSON.stringify(typeof s === 'string' ? s : ''));
+  };
+  const c = d.message && d.message.content;
+  switch (d.type) {
+    case 'user':
+    case 'assistant':
+      if (!Array.isArray(c)) { draw(textOf(c)); break; }
+      for (const b of c) {
+        if (!b || typeof b !== 'object') continue;
+        if (b.type === 'text') draw(b.text);
+        else if (b.type === 'thinking') draw(b.thinking);
+        else if (b.type === 'tool_result') {
+          if (b.tool_use_id) answered.add(b.tool_use_id);
+          draw(clip(textOf(b.content) || '', 600));   // as the `user` case cuts a result
+        } else if (b.type === 'tool_use') {
+          if (b.id && answered.delete(b.id)) { g.events -= 1; g.bytes -= GUESS_EVENT_BYTES; }
+          draw(digestToolInput(b.input));
+          g.bytes += GUESS_EVENT_BYTES;   // a card's name, detail, result and ok
+        } else {
+          draw('');
+        }
+      }
+      break;
+    case 'system':
+      draw(typeof d.content === 'string' ? d.content : '');
+      break;
+    case 'queue-operation':
+      if (typeof d.content === 'string') draw(d.content);
+      break;
+    default:
+      break;
+  }
+  return g;
+}
+
+/**
+ * Where an earlier-history page has to start instead, when the page built from
+ * its window would send more than HISTORY_PAGE_BYTES or more than `limit` events:
+ * the start of the oldest record whose events, with every newer record's, still
+ * fit. Null when the page fits, and when its events all come from one record: a
+ * page starts on a record boundary, so a record is never split between pages.
+ */
+function pageCut(out, recordAt, limit, pulled) {
+  const rest = Buffer.byteLength(JSON.stringify({ ...out, events: [], pulledQueued: pulled.length ? pulled : undefined }));
+  const room = HISTORY_PAGE_BYTES - rest;
+  const per = new Map();
+  let total = 0;
+  for (const e of out.events) {
+    // As it will be sent: a person's bubble still gains its `at`, and no seq grows.
+    const n = Buffer.byteLength(JSON.stringify(e)) + 1 + (e.kind === 'user' ? 24 : 0);
+    total += n;
+    const at = recordAt.get(e);
+    const s = per.get(at);
+    if (s) { s.bytes += n; s.count += 1; } else per.set(at, { bytes: n, count: 1 });
+  }
+  if (out.events.length <= limit && total <= room) return null;
+  const starts = [...per.keys()].filter((x) => x != null).sort((a, b) => b - a);
+  let bytes = 0;
+  let count = 0;
+  for (let i = 0; i < starts.length; i++) {
+    const s = per.get(starts[i]);
+    if (i > 0 && (bytes + s.bytes > room || count + s.count > limit)) return starts[i - 1];
+    bytes += s.bytes;
+    count += s.count;
+  }
+  return null;
 }
 
 
