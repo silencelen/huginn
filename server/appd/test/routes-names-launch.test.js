@@ -144,8 +144,15 @@ before(async () => {
     + `require('fs').writeFileSync(${JSON.stringify(path.join(tmp, 'argv'))} + '/' + process.pid + '.json', JSON.stringify({ pane: process.env.TMUX_PANE, argv: process.argv.slice(2) }));\n`
     + 'process.stdin.resume();\n', { mode: 0o755 });
   fs.writeFileSync(path.join(tmp, 'bin', 'package.json'), JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.1.322' }));
+  // The restore waits for the host's free memory (a floor of a fifth of it) and spaces its sessions: on a loaded host
+  // that held "-dash" past every bound, and the 55 s absence rule then wrote the project members off before the
+  // create/revive tests ran. This file is about names, so the memory it sees is plenty and the spacing is short.
+  fs.writeFileSync(path.join(tmp, 'meminfo'), 'MemTotal:       50331648 kB\nMemAvailable:   40265318 kB\n');
   const env = {
     ...process.env,
+    HUGINN_APPD_MEMINFO: path.join(tmp, 'meminfo'),
+    HUGINN_APPD_RESTORE_SETTLE_MS: '100',
+    HUGINN_APPD_RESTORE_GAP_MS: '50',
     PATH: `${path.join(tmp, 'bin')}:${process.env.PATH}`,
     HOME: path.join(tmp, 'home'),
     SHELL: '/bin/sh',
