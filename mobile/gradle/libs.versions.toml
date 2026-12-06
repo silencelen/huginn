@@ -34,7 +34,7 @@ glance = "1.1.1"
 play-services-code-scanner = "16.1.0"
 # The desktop's Windows lock check (WTSQuerySessionInformationW through jna-platform's
 # Wtsapi32). JNA 5 unpacks its own native (jnidispatch) from the jna jar at first use.
-jna = "5.14.0"
+jna = "5.19.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version = "1.19.1" }
