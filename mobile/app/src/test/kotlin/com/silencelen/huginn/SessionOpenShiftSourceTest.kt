@@ -47,11 +47,14 @@ class SessionOpenShiftSourceTest {
 
     /** F3c (12-06): "move the status line on mobile back to above the chat input box like it is on desktop". */
     @Test
-    fun `the work line is laid over the list's bottom edge, which keeps its room`() {
+    fun `the work line is laid over the list's bottom edge, which keeps its room while it shows`() {
         val foot = screen.indexOf("ConversationFoot {")
         assertTrue("the work line is not laid over the list's bottom edge", foot >= 0)
         assertTrue("the list does not keep the line's room below its last row", "bottom = 4.dp + lineRoom" in screen)
-        assertTrue("the line's room is not the shared one", "val lineRoom = workLineRoom()" in screen)
+        assertTrue("the line's height is not the shared one", "val lineHeight = workLineRoom()" in screen)
+        // F5d (12-06, "margin only while it shows"): no room while no line is drawn.
+        assertTrue("the room is kept while no line is drawn", "val lineRoom = if (showWorkStrip) lineHeight else 0.dp" in screen)
+        assertTrue("the room and the line are not decided together", "if (showWorkStrip) {\n            ConversationFoot {" in screen)
         val band = screen.indexOf("ConversationBand {")
         assertTrue("the pills' band is gone or comes after the line", band in 0 until foot)
         assertFalse("the work line is back in the band at the top", "WorkLine(" in screen.substring(band, foot))

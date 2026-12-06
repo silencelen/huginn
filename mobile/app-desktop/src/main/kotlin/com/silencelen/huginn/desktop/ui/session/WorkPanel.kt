@@ -35,7 +35,7 @@ import kotlinx.coroutines.delay
 /**
  * The line's height, in dp: one line of `labelMedium` with its dot, and the hairline
  * over it. Fixed so nothing about its text can change the layout, and it is also the
- * room the conversation keeps below its last row at all times (`STATUS_ROOM`).
+ * room the conversation keeps below its last row while the line shows (`STATUS_ROOM`, F5d).
  */
 val STATUS_BAR_HEIGHT: Dp = 24.dp
 
@@ -54,9 +54,9 @@ data class StatusLine(val sentence: String, val live: Boolean)
  * between the conversation and the suggestion chips, and while the session was idle
  * that reserved line drew as an empty band above the chips. Now nothing at all is
  * drawn while there is nothing to say, and the conversation keeps the line's height
- * as a fixed room at the end of its list instead: the line coming or going moves no
- * row, never covers the last one, and rows scroll under it (it is opaque) when the
- * reader is higher up.
+ * as room at the end of its list only while the line shows (F5d, 12-06: "margin only
+ * while it shows"): at the end it never covers the last row (the end is kept as it
+ * comes), and higher up it moves no row and rows scroll under it (it is opaque).
  *
  * Not a control: no click target, no detail, no hover mark. The session's
  * subsessions are in the strip of pills, and this line must not repeat them.

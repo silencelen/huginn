@@ -102,10 +102,11 @@ fun BoxScope.ConversationBand(content: @Composable ColumnScope.() -> Unit) {
 /**
  * The work line's place (F3c): OVER the conversation's BOTTOM edge, just above the
  * suggestion chips and the input box, as the desktop draws its status line. The
- * list keeps [workLineRoom] below its last row at all times, so the line coming or
- * going moves nothing and at the end of a conversation it never covers the last
- * row; higher up the conversation scrolls under it, so it is drawn on an opaque
- * strip. The caller draws it only while there is something to say.
+ * list keeps [workLineRoom] below its last row only while the line is drawn (F5d,
+ * 12-06: "margin only while it shows"; idle, the last row sits right above the
+ * chips): at the end it never covers the last row (FollowNewest keeps the end as
+ * it comes), and higher up the conversation scrolls under it, so it is drawn on an
+ * opaque strip. The caller draws it only while there is something to say.
  *
  * A background, not a Surface: a Surface takes the pointer, and a drag that starts
  * on the line belongs to the list (the line is not a control).
@@ -169,8 +170,8 @@ fun conversationBandRoom(): Dp {
 /**
  * The room the conversation keeps below its last row for [ConversationFoot]: the
  * work line's one line and its padding, measured as [conversationBandRoom]'s row
- * is. Kept whether or not the line is shown, so the line coming or going moves
- * nothing.
+ * is. The caller keeps it only while the line is drawn (F5d), so an idle
+ * conversation's last row sits right above the chips.
  */
 @Composable
 fun workLineRoom(): Dp {

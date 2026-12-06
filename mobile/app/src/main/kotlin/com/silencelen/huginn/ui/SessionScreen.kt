@@ -699,14 +699,17 @@ private fun SessionConversation(
         // ⚠ THE WORK LINE SITS ABOVE THE INPUT BOX (F3c, 12-06: "lets also move the
         // status line on mobile back to above the chat input box like it is on
         // desktop"): over the list's BOTTOM edge, just above the chips and the
-        // composer, as the desktop's since F5b. The list keeps [workLineRoom] below
-        // its last row at all times, so the line coming or going moves nothing and
-        // at the end of the conversation it never covers the last row; nothing is
-        // drawn while there is nothing to say. A change of the list's height (the
-        // chips, the composer growing, the keyboard) is the shared latch's: while
-        // the reader follows, FollowNewest puts the end back in view.
+        // composer, as the desktop's since F5b; nothing is drawn while there is
+        // nothing to say. The list keeps [workLineRoom] below its last row ONLY
+        // WHILE THE LINE IS DRAWN (F5d, 12-06: "margin only while it shows"): idle,
+        // the last row sits right above the chips. A change of the list's height
+        // (the chips, the composer growing, the keyboard) or of that room is the
+        // shared latch's: while the reader follows, FollowNewest puts the end back
+        // in view (the last lines move by about a line as the line comes); a reader
+        // higher up keeps the row they read.
         val bandRoom = conversationBandRoom()
-        val lineRoom = workLineRoom()
+        val lineHeight = workLineRoom()
+        val lineRoom = if (showWorkStrip) lineHeight else 0.dp
         // The ruler (D3b): a tick per message of the person over the whole
         // conversation, a finger's strip to scrub; none from an older daemon.
         // The phone draws no scroll bar of its own beside it.
@@ -799,9 +802,9 @@ private fun SessionConversation(
               LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                // The band's room above the first row and the work line's below
-                // the last, whether or not either is shown: the rooms never change,
-                // so nothing moves (F3, F3c).
+                // The band's room above the first row whether or not it is shown
+                // (it never changes, so nothing moves: F3), and the work line's
+                // below the last only while the line is (F5d).
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
                     start = 14.dp, end = 14.dp, top = 8.dp + bandRoom, bottom = 4.dp + lineRoom,
                 ),

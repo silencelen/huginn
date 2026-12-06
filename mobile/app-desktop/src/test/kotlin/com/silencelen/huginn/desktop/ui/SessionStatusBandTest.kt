@@ -69,8 +69,10 @@ import kotlin.test.fail
  * conversation and the suggestion chips (the line's slot, reserved and blank), and the
  * conversation's last line cut off with "Back to bottom" showing although the reader was
  * at the end. The line is laid over the conversation's bottom edge now, nothing at all
- * while it has nothing to say, and the list keeps the line's height as a fixed room at
- * its end; a reader at the end stays at the end whatever changes the viewport.
+ * while it has nothing to say, and the list keeps the line's height as room at its end
+ * ONLY WHILE THE LINE SHOWS (F5d, 12-06: "margin only while it shows"): idle, the last
+ * line sits right above the chips. A reader at the end stays at the end whatever changes
+ * the viewport or the room; a reader scrolled up sees nothing move.
  *
  * The test clock never advances by itself (a live dot and a whole SessionView never go
  * idle under autoAdvance): every frame is stepped by hand.
@@ -94,9 +96,10 @@ class SessionStatusBandTest {
         val chip = checkNotNull(l.chip)
         val gap = chip.top - last.bottom
         // Every property at once, so a red run says which of them failed.
+        // F5d: no room is kept while there is no line. RED on 56fdf921 (the fixed 24 px room).
         val wrong = listOfNotNull(
-            "an empty band of $gap px between the last line and the chips (room ${STATUS_BAR_HEIGHT.value} + 8)"
-                .takeIf { gap > STATUS_BAR_HEIGHT.value + 8f + SLACK },
+            "an empty band of $gap px between the last line and the chips (at most 8 + the row spacing $ROW_SPACING)"
+                .takeIf { gap > 8f + ROW_SPACING + SLACK },
             "the last line is cut at the conversation's bottom".takeIf { last.bottom > l.list.bottom + SLACK },
             "Back to bottom shows at the end".takeIf { l.pill },
         )
@@ -131,6 +134,7 @@ class SessionStatusBandTest {
         }
         step("the window 200 px shorter") { k.height.value -= 200f }
         step("the line came") { k.working(true) }
+        step("the line went") { k.idleLongAgo() }
         println("STATUS-BAND at the end:\n" + log.joinToString("\n"))
     }
 
@@ -165,25 +169,43 @@ class SessionStatusBandTest {
         println("STATUS-BAND scrolled up:\n" + log.joinToString("\n"))
     }
 
+    /**
+     * F5d (12-06, "margin only while it shows"): at the end the last line sits right above
+     * the conversation's bottom while there is no line, and right above the line while it
+     * shows; the line coming may move it by the line's height, the line going puts it
+     * back. Never cut, never "Back to bottom". RED on 56fdf921: idle, the fixed room left
+     * a line's gap under the last line. (Scrolled up, nothing moves: the test above.)
+     */
     @Test
-    fun `the line coming and going moves no row at the end`() = open(1280, 800) { k ->
-        val off0 = look()
-        val base = off0.row(LAST) ?: fail("the last row is not on screen: $off0")
-        k.working(true)
-        settle()
-        val on = look()
-        val onLast = on.row(LAST) ?: fail("the last row left the screen as the line came: $on")
-        val line = on.line ?: fail("no line while working: $on")
-        assertTrue(abs(onLast.top - base.top) <= SLACK, "the line coming moved the last row ${base.top} -> ${onLast.top}: $on")
-        assertTrue(onLast.bottom <= line.top + SLACK, "the line covers the last line: $on")
-        k.idleLongAgo()
-        settle()
-        val off = look()
-        println("STATUS-BAND line at the end: before $off0\n  on $on\n  off $off")
-        assertTrue(off.line == null, "the line (or a blank slot for it) is still drawn with nothing to say: $off")
-        val offLast = off.row(LAST) ?: fail("the last row left the screen as the line went: $off")
-        assertTrue(abs(offLast.top - base.top) <= SLACK, "the line going moved the last row ${base.top} -> ${offLast.top}: $off")
-    }
+    fun `at the end the last line sits right above the line while it shows and right above the end without it`() =
+        open(1280, 800) { k ->
+            val log = mutableListOf<String>()
+            fun step(name: String, shows: Boolean, act: () -> Unit): Rect {
+                act()
+                settle()
+                val l = look()
+                log += "$name: $l"
+                val all = log.joinToString("\n")
+                assertTrue((l.line != null) == shows, "$name: the line is ${if (shows) "missing" else "still drawn"}\n$all")
+                val last = l.row(LAST) ?: fail("$name: the last row left the screen\n$all")
+                val floor = l.line?.top ?: l.list.bottom
+                assertTrue(last.bottom <= floor + SLACK, "$name: the last line is cut (bottom ${last.bottom}, visible to $floor)\n$all")
+                assertTrue(
+                    floor - last.bottom <= 8f + ROW_SPACING + SLACK,
+                    "$name: an empty band of ${floor - last.bottom} px under the last line (bottom ${last.bottom}, floor $floor)\n$all",
+                )
+                assertTrue(!l.pill, "$name: Back to bottom shows at the end\n$all")
+                return last
+            }
+            val idle = step("idle at the end", shows = false) {}
+            val on = step("the line came", shows = true) { k.working(true) }
+            val off = step("the line went", shows = false) { k.idleLongAgo() }
+            val again = step("the line came again", shows = true) { k.working(true) }
+            println("STATUS-BAND line at the end:\n" + log.joinToString("\n"))
+            assertTrue(abs(on.top - idle.top) <= STATUS_BAR_HEIGHT.value + SLACK, "the line coming moved the last line more than a line\n$log")
+            assertTrue(abs(off.top - idle.top) <= SLACK, "the line going left the last line at ${off.top}, not ${idle.top}\n$log")
+            assertTrue(abs(again.top - on.top) <= SLACK, "the line coming again put the last line at ${again.top}, not ${on.top}\n$log")
+        }
 
     @Test
     fun `the line lies over the conversation's bottom edge, one line, not a control`() = open(1280, 800) { k ->
@@ -387,7 +409,7 @@ class SessionStatusBandTest {
                     HuginnTheme(darkTheme = true, rowMetrics = DesktopRowMetrics, monoStyle = MonoStyleDesktop, rootSurface = true) {
                         CompositionLocalProvider(
                             LocalTranscriptMetrics provides TranscriptMetrics(
-                                userBubbleFraction = 1f, userBubbleMaxWidth = 640.dp, rowSpacing = 6.dp, rowPadding = 4.dp,
+                                userBubbleFraction = 1f, userBubbleMaxWidth = 640.dp, rowSpacing = ROW_SPACING.dp, rowPadding = 4.dp,
                             ),
                             LocalWorkClock provides { k.now },
                         ) {
@@ -423,6 +445,8 @@ class SessionStatusBandTest {
         const val WAIT_FRAMES = 600
         const val SETTLE_FRAMES = 40
         const val SLACK = 0.5f
+        /** The gap between rows, as the rig's metrics set it. */
+        const val ROW_SPACING = 6f
         const val ROW_HEAD = "Message "
         const val LAST = "Message 39"
         const val CHIP = "Run the parser tests"

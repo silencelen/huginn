@@ -209,9 +209,11 @@ object Follow {
 
     /**
      * The list as measured, with where it is scrolled to taken out: the
-     * viewport, and how tall each row on screen came out, by its key.
+     * viewport, and how tall each row on screen came out, by its key. [end] is
+     * the room kept below the last row (the list's after-content padding): the
+     * status line's, which exists only while the line shows (F5d).
      */
-    data class Shape(val width: Int, val height: Int, val rows: Map<Any, Int>)
+    data class Shape(val width: Int, val height: Int, val rows: Map<Any, Int>, val end: Int = 0)
 
     /**
      * The list was measured again: whether to put the reader back on the newest.
@@ -240,7 +242,10 @@ object Follow {
      */
     fun relaid(s: State, before: Shape, after: Shape, canScrollFurther: Boolean, settling: Boolean): Boolean {
         if (!s.following || !canScrollFurther) return false
-        if (before.width != after.width || before.height != after.height) return true
+        // The room at the end counts as the viewport does (F5d, 12-06: "margin only
+        // while it shows"): the status line coming takes its height from the end of
+        // the list as a bar arriving under it does, and the last line went under it.
+        if (before.width != after.width || before.height != after.height || before.end != after.end) return true
         return settling && before.rows.any { (key, height) -> after.rows[key].let { it != null && it != height } }
     }
 }
@@ -458,9 +463,9 @@ private const val SCROLL_START_MS: Long = 120
  */
 private const val SETTLE_MS: Long = 1_500
 
-/** This measure's [Follow.Shape]: the viewport, and each row on screen by key. */
+/** This measure's [Follow.Shape]: the viewport, each row on screen by key, and the room at the end. */
 private fun LazyListLayoutInfo.shape(): Follow.Shape =
-    Follow.Shape(viewportSize.width, viewportSize.height, visibleItemsInfo.associate { it.key to it.size })
+    Follow.Shape(viewportSize.width, viewportSize.height, visibleItemsInfo.associate { it.key to it.size }, afterContentPadding)
 
 /**
  * Counts real scroll input — a wheel detent, a trackpad glide — on the list it
