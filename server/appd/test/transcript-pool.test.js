@@ -19,6 +19,7 @@ const path = require('node:path');
 const { readTranscript } = require('../lib/transcript');
 const { createTranscriptPool, INLINE_MAX_BYTES } = require('../lib/transcript-pool');
 const { writeTranscript, block, payloadOf } = require('./synthetic-transcript');
+const { budget } = require('./load-budget');
 
 const STEER = path.join(__dirname, 'fixtures', 'transcript-worker-steer.js');
 
@@ -132,7 +133,14 @@ test('a read readTranscript throws on fails with a 500 naming the error; the rea
 });
 
 test('a stuck reader is given up on after its time; the read after it gets a fresh thread', async () => {
-  const pool = createTranscriptPool({ size: 1, timeoutMs: 300, workerFile: STEER });
+  // The pool has ONE give-up time, and the read after the stuck one runs under it too: on a
+  // fresh thread, so its time includes that thread's start. On a loaded host the start alone
+  // took longer than 300 ms and the next read was given up on as well ("took longer than
+  // 0 s"). Nothing here asserts how long the give-up takes, only that it comes, so it is a
+  // wait budget, scaled for load (test/load-budget.js); HUGINN_TEST_TIME_SCALE=1 is the old
+  // 300 ms. The product's give-up rightly counts a thread's start: one that never starts must
+  // not hold a read for ever.
+  const pool = createTranscriptPool({ size: 1, timeoutMs: budget(300), workerFile: STEER });
   try {
     const stuck = pool.read(SMALL, { gate: sab() });   // never let go
     const next = pool.read(SMALL, {});
