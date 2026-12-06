@@ -4,8 +4,10 @@
 
 ### Changed
 - Opening a session no longer shifts the conversation: the history loading bar sits in the header,
-  the pills and the status line lie over the conversation, and the ruler's column is kept from the
-  start. The status line says one sentence and no longer opens a sheet.
+  the pills lie over the conversation, and the ruler's column is kept from the start.
+- The status line is back above the input box, over the conversation's bottom edge as on the
+  desktop: it says one sentence, no longer opens a sheet, and takes no room while the session is idle.
+- A cold start asks for the session list at once instead of after the other first reads.
 - A session's map loads in the background once its conversation is on screen.
 - Answers from the daemon are read and decoded off the UI thread, in the order they arrived.
 

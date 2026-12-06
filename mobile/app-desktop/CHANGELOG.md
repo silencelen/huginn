@@ -3,11 +3,14 @@
 ## 2.20.0
 
 ### Changed
-- The status bar above the composer says one sentence ("Crafting response…", "Waiting for 4
-  background agents to finish"); it no longer lists subsessions and does not open.
+- The status line above the composer says one sentence ("Crafting response…", "Waiting for 4
+  background agents to finish"); it no longer lists subsessions and does not open. It floats over
+  the conversation's bottom edge and takes no room while the session is idle, so no empty band sits
+  above the suggestions.
 - A session's map loads in the background once its conversation is on screen; the Overview tab
   still loads at once when you open it first.
 - Answers from the daemon are read and decoded off the UI thread, in the order they arrived.
+- Start-up asks for the session list at once, beside the other first reads.
 
 ### Fixed
 - The message box grows with your draft again while a request or question card sits above it.
