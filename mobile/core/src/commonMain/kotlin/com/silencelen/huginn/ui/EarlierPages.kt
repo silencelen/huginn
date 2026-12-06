@@ -448,8 +448,12 @@ class EarlierPager(
         /** Pages a walk of [loadUntil] reads one by one before it reads a window around the entry instead. */
         const val WALK_PAGES: Int = 3
 
-        /** The reads a window around an entry has after a walk of [WALK_PAGES] pages ([readBack]'s bound too). */
-        const val MAX_READS: Int = 4
+        /**
+         * The reads a window around an entry has after a walk of [WALK_PAGES] pages ([readBack]'s bound too).
+         * Eight since appd's earlier pages stop at 256 KB: about the 2 MB that four of its old
+         * 300-600 KB pages reached, so a jump back over one long turn still lands.
+         */
+        const val MAX_READS: Int = 8
 
         /**
          * The most reads one action takes: a ruler tap (its walk, then one window with
