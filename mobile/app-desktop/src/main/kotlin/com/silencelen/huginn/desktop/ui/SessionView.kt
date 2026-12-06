@@ -38,6 +38,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import androidx.compose.material3.OutlinedButton
@@ -124,7 +125,13 @@ import com.silencelen.huginn.desktop.ui.common.Space
 import com.silencelen.huginn.desktop.ui.common.Tip
 import com.silencelen.huginn.desktop.ui.session.ControlAction
 import com.silencelen.huginn.desktop.ui.session.ControlPicker
-import com.silencelen.huginn.desktop.ui.session.WorkPanel
+import com.silencelen.huginn.desktop.ui.session.STATUS_BAR_HEIGHT
+import com.silencelen.huginn.desktop.ui.session.StatusBar
+import com.silencelen.huginn.desktop.ui.session.StatusLine
+import com.silencelen.huginn.desktop.ui.session.rememberStatusLine
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
+import kotlinx.coroutines.currentCoroutineContext
+import kotlin.coroutines.cancellation.CancellationException
 import com.silencelen.huginn.desktop.ui.session.rememberModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ensureActive
@@ -508,9 +515,14 @@ fun SessionView(
         // it straight to a SelectionContainer let the scroll area take the whole
         // remaining height and the composer was laid out past the bottom edge and
         // clipped away — a session with no way to type into it, and nothing logged.
+        //
+        // The status line's state is remembered here, on every tab (see
+        // rememberStatusLine); the line itself is drawn by the Conversation tab, OVER
+        // its list's bottom edge, and takes no height from this column at all.
+        val statusLine = rememberStatusLine(page = page, screen = screen, working = working, name = name)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
-                SessionTab.CONVERSATION -> ConversationTab(controller, selectionVerbs, quickActions)
+                SessionTab.CONVERSATION -> ConversationTab(controller, selectionVerbs, quickActions, statusLine)
                 SessionTab.SCREEN -> ScreenTab(controller)
                 SessionTab.OVERVIEW -> OverviewTab(controller, store, row, onRestart)
             }
@@ -525,20 +537,12 @@ fun SessionView(
         // their pane through two shapes a turn. The pane also already shows its own
         // status lines, which is most of what the strip says.
         //
-        // Both are CALLED on either tab and draw nothing on the Screen tab, rather
-        // than being composed conditionally: their state is what makes them work —
-        // how long ago work was last seen, which turn was already asked about — and
-        // taking them out of the composition throws it away, so glancing at the
-        // pane mid-run and coming back would lose the strip that was the reason to
-        // look.
+        // The suggestions are CALLED on either tab and draw nothing on the Screen
+        // tab, rather than being composed conditionally: their state is what makes
+        // them work (which turn was already asked about), and taking them out of the
+        // composition throws it away. The status line's state is kept the same way,
+        // above the weighted Box, and the line is laid over the conversation.
         val onConversation = tab == SessionTab.CONVERSATION
-        WorkPanel(
-            page = page,
-            screen = screen,
-            working = working,
-            name = name,
-            draw = onConversation,
-        )
 
         // Suggested next messages, at the turn boundary only. Asked for when the
         // transcript grows while nothing is running; a live prompt outranks them,
@@ -550,7 +554,13 @@ fun SessionView(
         val suggestions by cue.suggestions.collectAsState()
         LaunchedEffect(page?.nextOffset, working) { cue.onTurnBoundary(page?.nextOffset, working) }
         if (onConversation && screen?.prompt == null && cardQuestion == null && Suggest.visible(suggestions, working, draft)) {
-            SuggestionChips(suggestions, onPick = setDraft)
+            // ⚠ NO TOUCH MARGIN ON A POINTER'S SCREEN (2026-12-06). Each 32 dp chip sat in
+            // a 48 dp touch target, which drew 8 dp of nothing above the chips: the
+            // bottom of the blank band between the conversation and them. A mouse
+            // needs no margin round a chip it can see.
+            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+                SuggestionChips(suggestions, onPick = setDraft)
+            }
         }
         // A SIDE QUESTION (`/btw`) open on the pane, on the Conversation face only:
         // Claude Code shows it in an overlay and nowhere else, and the Screen face
@@ -1094,6 +1104,7 @@ private fun ConversationTab(
     controller: SessionController,
     selectionVerbs: SelectionVerbs,
     quickActions: QuickActions?,
+    statusLine: StatusLine?,
 ) {
     val page by controller.page.collectAsState()
     val agentPage by controller.agentPage.collectAsState()
@@ -1262,6 +1273,13 @@ private fun ConversationTab(
         prepends = current.windowStart,
         appends = detachedShown,
     )
+    // ⚠ THE END STAYS THE END (2026-12-06). The chips arriving as a turn ends, the
+    // composer growing, a card above it or a smaller window all take height from
+    // this list's viewport, and a LazyColumn keeps its TOP where it was: the last
+    // line went under the fold, with "Back to bottom" up, for a reader who had not
+    // moved. FollowNewest scrolls on such a change only while its latch says
+    // following; this keeps the end for any reader who WAS at the end.
+    KeepEnd(listState, followKey, itemCount)
     // Earlier history loads BY ITSELF as the reader nears the top, keeping their
     // place (`:ui` EarlierHistory); a row the ruler asks for is scrolled to.
     EarlierHistory(
@@ -1344,8 +1362,10 @@ private fun ConversationTab(
                         Modifier.fillMaxSize().padding(horizontal = 16.dp).onScrollInput { scrolls.value++ },
                         state = listState,
                         // STRIP_ROOM above the first row whether or not a strip is
-                        // shown: the room never changes, so nothing moves (E20).
-                        contentPadding = PaddingValues(top = metrics.rowPadding + STRIP_ROOM, bottom = metrics.rowPadding),
+                        // shown, and STATUS_ROOM below the last whether or not a
+                        // status line is: neither room ever changes, so nothing moves
+                        // (E20). At the end, the bottom room is the list's end margin.
+                        contentPadding = PaddingValues(top = metrics.rowPadding + STRIP_ROOM, bottom = STATUS_ROOM),
                         verticalArrangement = Arrangement.spacedBy(metrics.rowSpacing),
                     ) {
                         // The conversation IS the history, and it pages back by
@@ -1375,6 +1395,12 @@ private fun ConversationTab(
                   }
                 }
             }
+            // ⚠ THE STATUS LINE LIES OVER THE LIST'S BOTTOM EDGE (2026-12-06), as the
+            // strip lies over its top. As a slot under the list it drew an empty band
+            // above the chips whenever there was nothing to say; now nothing is drawn
+            // then, and STATUS_ROOM is where it lands when there is. First of the
+            // overlays, so the later page's line and the pill are drawn over it.
+            StatusBar(statusLine?.sentence, statusLine?.live == true, Modifier.align(Alignment.BottomStart))
             // The EARLIER page's line is in the session's header (E20); the later
             // page's stays over the bottom of the list, which moves nothing either.
             LaterLoadingLine(later)
@@ -1389,7 +1415,8 @@ private fun ConversationTab(
             // ceiling), the pill reads "Jump to latest" and the tail is read afresh
             // before the same landing as the latch.
             val detached = detachedShown != null
-            BackToBottomPill(follow.away, follow.unseen, detached = detached) {
+            // Above the status line's room, so the two never meet.
+            BackToBottomPill(follow.away, follow.unseen, Modifier.padding(bottom = STATUS_ROOM), detached = detached) {
                 if (detached) { if (onAgent) controller.agentBackToLatest() else controller.backToLatest() }
                 scope.launch {
                     if (detached) withTimeoutOrNull(BACK_TO_LATEST_WAIT_MS) { snapshotFlow { detachedNow }.first { it == null } }
@@ -1446,6 +1473,52 @@ internal fun ConversationEdge(
  * height under its one-row rule (E14). Kept whether or not a strip is shown.
  */
 internal val STRIP_ROOM = 34.dp
+
+/**
+ * The room the conversation keeps below its last row for the status line, which is
+ * laid over the list's bottom edge: the line's whole height, kept whether or not a
+ * line is shown, so the line never covers the last row and its coming and going moves
+ * nothing. Higher up, rows scroll under the line.
+ */
+internal val STATUS_ROOM: Dp = STATUS_BAR_HEIGHT
+
+/**
+ * Keeps a reader who was at the end of [listState] at the end when its viewport
+ * changes height (chips, the composer, a card, the window). Judged by the measure
+ * just BEFORE the change, whatever the follow latch says: there, the last row ended
+ * inside the viewport. A reader higher up is left exactly where they were (the list
+ * keeps its top), and a scroll already under way is left to land: the reader's own,
+ * or the follower's, which ends at the end by itself.
+ */
+@Composable
+private fun KeepEnd(listState: LazyListState, key: Any?, itemCount: Int) {
+    val count by rememberUpdatedState(itemCount)
+    LaunchedEffect(key, listState) {
+        var before: LazyListLayoutInfo? = null
+        snapshotFlow { listState.layoutInfo }.collect { after ->
+            val prev = before
+            before = after
+            if (prev == null || prev.viewportSize.height == after.viewportSize.height) return@collect
+            if (!prev.endInView() || listState.isScrollInProgress) return@collect
+            // Out of the layout pass first: a scroll from inside it is a re-entrant measure.
+            withFrameNanos { }
+            if (!listState.canScrollForward || listState.isScrollInProgress) return@collect
+            try {
+                listState.scrollToNewest(count, animate = false)
+            } catch (e: CancellationException) {
+                // Another scroll took the list; that is not this collector ending.
+                currentCoroutineContext().ensureActive()
+            }
+        }
+    }
+}
+
+/** The last row ends inside the viewport: the reader is at the end. */
+private fun LazyListLayoutInfo.endInView(): Boolean {
+    if (totalItemsCount == 0) return true
+    val last = visibleItemsInfo.lastOrNull() ?: return true
+    return last.index == totalItemsCount - 1 && last.offset + last.size <= viewportEndOffset
+}
 
 internal const val CONVERSATION_SCROLLBAR_TAG = "conversationScrollbar"
 
