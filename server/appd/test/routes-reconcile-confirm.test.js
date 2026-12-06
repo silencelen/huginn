@@ -268,7 +268,10 @@ test('a session that really ended is dropped, and a lead that really ended archi
   assert.ok(Date.now() - endedAt >= WINDOW_MS, 'not before the window');
   assert.equal(dropped.status, 'active', 'the lead is alive, and so is the project');
   assert.deepEqual(dropped.members.map((m) => m.role), ['qa'], 'only the member that ended');
-  assert.match(daemonLog(), new RegExp(`project ${esc(p.slug)}: dropped docs \\(session gone: missing from the session list for at least 1\\.5 s, and tmux has no such session\\)`));
+  // The daemon saves the project, then says so: a loaded box can let this poll read the file in between.
+  const droppedLine = new RegExp(`project ${esc(p.slug)}: dropped docs \\(session gone: missing from the session list for at least 1\\.5 s, and tmux has no such session\\)`);
+  await until(() => droppedLine.test(daemonLog()), 10_000, 'the drop to be logged');
+  assert.match(daemonLog(), droppedLine);
 
   tmux(['kill-session', '-t', `=${p.name('lead')}`]);
   const archived = await until(() => {
@@ -276,7 +279,9 @@ test('a session that really ended is dropped, and a lead that really ended archi
     return r.status === 'archived' && r;
   }, 10_000, 'the project to be archived');
   assert.equal(archived.endedReason, 'the lead session is gone');
-  assert.match(daemonLog(), new RegExp(`project ${esc(p.slug)}: archived — the lead session is gone \\(missing`));
+  const archivedLine = new RegExp(`project ${esc(p.slug)}: archived — the lead session is gone \\(missing`);
+  await until(() => archivedLine.test(daemonLog()), 10_000, 'the archive to be logged');
+  assert.match(daemonLog(), archivedLine);
 });
 
 test('missing for the window but the probe cannot reach tmux: the change is HELD', async () => {
