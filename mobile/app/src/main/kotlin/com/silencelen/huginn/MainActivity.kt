@@ -1845,6 +1845,17 @@ fun HuginnApp(
             LaunchedEffect(transcript?.nextOffset, sessionWorking) {
                 vm.maybeSuggest(name, transcript, sessionWorking)
             }
+            // ⚠ The map behind the other tabs waits for this (12-05): the frame
+            // after the conversation's first answer, a page or the sentence in its
+            // place, was drawn (SessionLoads.awaitOpened). Said for later pages
+            // too, so a reopen whose blank frame was never composed is still
+            // heard; only the first answer of each open counts.
+            LaunchedEffect(name, transcript, transcriptError) {
+                if (transcript != null || transcriptError != null) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    vm.conversationDrawn(name)
+                }
+            }
             SessionScreen(
                 name = name,
                 transcript = transcript,

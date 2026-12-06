@@ -48,6 +48,7 @@ const {
 } = require('./agents');
 const { priceTokens, bucketKey } = require('./pricing');
 const { unwrapPasted } = require('./transcript');
+const { agentSnapshot, resetAgentDirs, RECHECK_MS: AGENT_RECHECK_MS } = require('./agentdir');
 
 /** Bytes read per pass. Bounded so a 32MB transcript never lands in RAM whole. */
 const CHUNK = 4 * 1024 * 1024;
@@ -732,14 +733,15 @@ function agentStats(cache, file, fileStat) {
  * One agent file's running summary, created on first sight, with its meta and
  * task brought up to date — the part of agentStats that happens whether or not
  * there is anything new to walk. A SMALLER file than was walked is a different
- * file, and starts again.
+ * file, and starts again; so is one with another inode, which is a file put in
+ * this one's place (a rename over it), whatever its size and mtime say.
  */
 function agentEntry(cache, file, fileStat) {
   const size = fileStat.size;
   const hit = cache.get(file);
-  const st = hit && hit.parsedBytes <= size ? hit : {
+  const st = hit && hit.parsedBytes <= size && hit.ino === fileStat.ino ? hit : {
     parsedBytes: 0, seen: new Set(), tokens: zeroTokens(), byModel: new Map(), toolCalls: 0,
-    firstTs: null, lastTs: null, meta: null, task: null,
+    firstTs: null, lastTs: null, meta: null, task: null, ino: fileStat.ino,
   };
   if (st !== hit) cache.set(file, st);
   // The meta file and the task line live outside the append window — one is a
@@ -802,9 +804,14 @@ function agentLine(st) {
  *
  * An agent with neither join is `orphan` rather than dropped: it ran, it cost
  * tokens, and a map that silently omits work is worse than one with a loose end.
+ *
+ * [snap] is the session's kept listing (lib/agentdir.js) with each file's stat:
+ * given, no file is stat'd here, which used to be the SECOND stat of every agent
+ * per request. [light] is the header's pass: each agent is only its spend and its
+ * status, the two things the totals read, decided by the same lines as the map's.
  */
-function collectAgents(dir, state, nodes, agentCache, nowSec) {
-  const files = listAgentFiles(dir);
+function collectAgents(dir, state, nodes, agentCache, nowSec, snap = null, light = false) {
+  const files = snap ? snap.files : listAgentFiles(dir);
   const agents = [];
   const runs = new Map();
   const agentModelMaps = [];
@@ -814,8 +821,8 @@ function collectAgents(dir, state, nodes, agentCache, nowSec) {
   // a megabyte on a real fan-out.
   const journals = new Map();
   for (const f of files) {
-    let st;
-    try { st = fs.statSync(f.file); } catch { continue; }
+    let st = f.st;
+    if (!st) { try { st = fs.statSync(f.file); } catch { continue; } }
     agentBytes += st.size;
     const id = path.basename(f.file).replace(/^agent-|\.jsonl$/g, '');
     const stats = agentStats(agentCache, f.file, st);
@@ -829,7 +836,6 @@ function collectAgents(dir, state, nodes, agentCache, nowSec) {
       journals.set(f.workflow, journalIndexCached(path.join(path.dirname(f.file), 'journal.jsonl')));
     }
     const journal = f.workflow ? journals.get(f.workflow) : null;
-    const summary = journal ? journal.summaries.get(id) || null : null;
     // An agent leaves no completion marker in its OWN file (see lib/agents.js),
     // so finishing is something a third party has to say. A direct agent's
     // epitaph is the parent's tool_result; a workflow member's is a `result`
@@ -842,6 +848,8 @@ function collectAgents(dir, state, nodes, agentCache, nowSec) {
       : done ? 'done'
         : nowSec - mtime <= ACTIVE_S ? 'running'
           : (spawn || wf) ? 'stalled' : 'orphan';
+    if (light) { agents.push({ tokens: stats.tokens, status }); continue; }
+    const summary = journal ? journal.summaries.get(id) || null : null;
     const spawnTs = spawn ? spawn.ts : (wf ? wf.ts : stats.firstTs);
     if (f.workflow && !runs.has(f.workflow)) {
       runs.set(f.workflow, {
@@ -870,7 +878,7 @@ function collectAgents(dir, state, nodes, agentCache, nowSec) {
       depth: typeof meta.spawnDepth === 'number' ? meta.spawnDepth : 1,
     });
   }
-  agents.sort((a, b) => (a.spawnTs || 0) - (b.spawnTs || 0) || a.id.localeCompare(b.id));
+  if (!light) agents.sort((a, b) => (a.spawnTs || 0) - (b.spawnTs || 0) || a.id.localeCompare(b.id));
   return { agents, workflows: [...runs.values()], agentBytes, agentModelMaps };
 }
 
@@ -921,12 +929,65 @@ function rateOf(state, nowSec) {
   };
 }
 
-function buildWire(state, dir, agentCache, nowSec, size) {
+/** A session with no agents directory: fresh each time, since the wire hands its arrays out. */
+const noAgents = () => ({ agents: [], workflows: [], agentBytes: 0, agentModelMaps: [] });
+
+function buildWire(state, dir, agentCache, nowSec, size, snap = null) {
   const preview = turnNodes(state.turn, state.nodes.length);
   const nodes = preview.length ? state.nodes.concat(preview) : state.nodes;
   const { agents, workflows, agentBytes, agentModelMaps } = dir
-    ? collectAgents(dir, state, nodes, agentCache, nowSec)
-    : { agents: [], workflows: [], agentBytes: 0, agentModelMaps: [] };
+    ? collectAgents(dir, state, nodes, agentCache, nowSec, snap)
+    : noAgents();
+  // The branches are read off the AGENTS, not built during the walk: which node
+  // an agent hangs from is known only once its meta file has been matched to a
+  // tool_use, which happens here. Assigned fresh rather than appended to — the
+  // spine nodes are cached objects and would otherwise collect a duplicate set
+  // of branches on every poll.
+  const byNode = new Map();
+  for (const a of agents) {
+    if (!a.spawnNodeId) continue;
+    if (!byNode.has(a.spawnNodeId)) byNode.set(a.spawnNodeId, []);
+    byNode.get(a.spawnNodeId).push(a.id);
+  }
+  for (const n of nodes) n.agents = byNode.get(n.id) || [];
+  return {
+    v: 1,
+    sessionId: state.sessionId,
+    generatedAt: nowSec,
+    totals: totalsOf(state, preview, agents, agentModelMaps),
+    rate: rateOf(state, nowSec),
+    nodes,
+    agents,
+    workflows,
+    cursor: { size, agentBytes },
+  };
+}
+
+/**
+ * The overview: the wire without its map — what the header draws, and no more.
+ *
+ * It used to BE the wire with nodes, agents and workflows thrown away after
+ * they were built: every agent's object, its merge point found by a scan of the
+ * spine, the branches hung on every node. The totals come from the same
+ * totalsOf over the same agents' spend and status, so the two cannot disagree.
+ */
+function buildHeader(state, dir, agentCache, nowSec, size, snap = null) {
+  const preview = turnNodes(state.turn, state.nodes.length);
+  const { agents, agentBytes, agentModelMaps } = dir
+    ? collectAgents(dir, state, null, agentCache, nowSec, snap, true)
+    : noAgents();
+  return {
+    v: 1,
+    sessionId: state.sessionId,
+    generatedAt: nowSec,
+    totals: totalsOf(state, preview, agents, agentModelMaps),
+    rate: rateOf(state, nowSec),
+    cursor: { size, agentBytes },
+  };
+}
+
+/** The header's numbers, from the spine's state and each agent's spend and status. */
+function totalsOf(state, preview, agents, agentModelMaps) {
   const agentTokens = zeroTokens();
   for (const a of agents) addTokens(agentTokens, a.tokens);
   // The estimate covers the WHOLE session — the parent's own calls and every
@@ -940,56 +1001,34 @@ function buildWire(state, dir, agentCache, nowSec, size) {
   // worth knowing, which is that there is spend nobody could price.
   const byModel = mergeByModel(state.tokensByModel, ...agentModelMaps);
   const estCost = Object.keys(byModel).length ? priceTokens(byModel) : null;
-  // The branches are read off the AGENTS, not built during the walk: which node
-  // an agent hangs from is known only once its meta file has been matched to a
-  // tool_use, which happens here. Assigned fresh rather than appended to — the
-  // spine nodes are cached objects and would otherwise collect a duplicate set
-  // of branches on every poll.
-  const byNode = new Map();
-  for (const a of agents) {
-    if (!a.spawnNodeId) continue;
-    if (!byNode.has(a.spawnNodeId)) byNode.set(a.spawnNodeId, []);
-    byNode.get(a.spawnNodeId).push(a.id);
-  }
-  for (const n of nodes) n.agents = byNode.get(n.id) || [];
   // The turn still in flight is PREVIEWED, not closed, so its failures have not
   // reached state.totals yet — added here for exactly the reason `turns` is, and
   // so the header and the nodes under it never disagree while a turn is running.
   let previewErrors = 0;
   for (const n of preview) previewErrors += n.errors || 0;
   return {
-    v: 1,
-    sessionId: state.sessionId,
-    generatedAt: nowSec,
-    totals: {
-      wallMs: state.firstTs && state.lastTs ? (state.lastTs - state.firstTs) * 1000 : 0,
-      startedAt: state.firstTs,
-      lastActivityTs: state.lastTs,
-      turns: state.totals.turns + (preview.length ? 1 : 0),
-      userMessages: state.totals.userMessages,
-      toolCalls: state.totals.toolCalls,
-      errors: state.totals.errors + previewErrors,
-      tokens: { ...state.totals.tokens },
-      agentCount: agents.length,
-      agentTokens,
-      estCost,
-      agentEstCostUsd: estCost ? priceTokens(mergeByModel(...agentModelMaps)).usd : null,
-      activeAgents: agents.filter((a) => a.status === 'running').length,
-      compactions: state.totals.compactions,
-      droppedTokens: state.totals.droppedTokens,
-      requests: state.totals.requests,
-      avgContext: state.totals.requests ? Math.round(state.totals.contextTokens / state.totals.requests) : 0,
-      messagesIn: state.totals.messagesIn,
-      messagesOut: state.totals.messagesOut,
-      filesTouched: state.files.size,
-      models: [...state.models],
-      efforts: [...state.efforts],
-    },
-    rate: rateOf(state, nowSec),
-    nodes,
-    agents,
-    workflows,
-    cursor: { size, agentBytes },
+    wallMs: state.firstTs && state.lastTs ? (state.lastTs - state.firstTs) * 1000 : 0,
+    startedAt: state.firstTs,
+    lastActivityTs: state.lastTs,
+    turns: state.totals.turns + (preview.length ? 1 : 0),
+    userMessages: state.totals.userMessages,
+    toolCalls: state.totals.toolCalls,
+    errors: state.totals.errors + previewErrors,
+    tokens: { ...state.totals.tokens },
+    agentCount: agents.length,
+    agentTokens,
+    estCost,
+    agentEstCostUsd: estCost ? priceTokens(mergeByModel(...agentModelMaps)).usd : null,
+    activeAgents: agents.filter((a) => a.status === 'running').length,
+    compactions: state.totals.compactions,
+    droppedTokens: state.totals.droppedTokens,
+    requests: state.totals.requests,
+    avgContext: state.totals.requests ? Math.round(state.totals.contextTokens / state.totals.requests) : 0,
+    messagesIn: state.totals.messagesIn,
+    messagesOut: state.totals.messagesOut,
+    filesTouched: state.files.size,
+    models: [...state.models],
+    efforts: [...state.efforts],
   };
 }
 
@@ -1033,14 +1072,19 @@ function agentsDirOf(file, sessionId) {
   return sessionId ? path.join(path.dirname(file), sessionId, 'subagents') : null;
 }
 
-/** Walks whatever is left of the parent and its agents, then builds the wire. */
-function finishGraph(entry, key, file, sessionId, size, nowSec) {
+/**
+ * Walks whatever is left of the parent and its agents, then builds the wire —
+ * or, with [header], only the overview's part of it. [snap] is the agents'
+ * kept listing when the caller has one; without it every agent file is stat'd.
+ */
+function finishGraph(entry, key, file, sessionId, size, nowSec, snap = null, header = false) {
   if (entry.state.parsedBytes < size) {
     entry.state.parsedBytes = walkLines(file, entry.state.parsedBytes, size,
       (d) => consume(entry.state, d), entry.state);
   }
   touch(key, entry);
-  return buildWire(entry.state, agentsDirOf(file, sessionId), entry.agentCache, nowSec, size);
+  const build = header ? buildHeader : buildWire;
+  return build(entry.state, agentsDirOf(file, sessionId), entry.agentCache, nowSec, size, snap);
 }
 
 // ------------------------------------------------------------ without blocking
@@ -1085,7 +1129,24 @@ async function advance(target, file, size, onLine, pause) {
  * done in steps that pause between them. A graph with nothing new to walk never
  * pauses. `opts.pause` replaces the pause, for tests that count them.
  */
-async function sessionGraphAsync(file, sessionId, { now = Date.now(), pause = nextTurn } = {}, again = 0) {
+function sessionGraphAsync(file, sessionId, opts = {}) {
+  return walkAsync(file, sessionId, opts, 0, false);
+}
+
+/** sessionOverview, walked the way sessionGraphAsync walks. */
+function sessionOverviewAsync(file, sessionId, opts = {}) {
+  return walkAsync(file, sessionId, opts, 0, true);
+}
+
+/**
+ * The walk behind both async shapes; [header] picks the overview's.
+ *
+ * The agents come from the session's kept listing (lib/agentdir.js): when
+ * nothing in their directories has changed since it was taken, no agent file is
+ * stat'd at all — they used to be stat'd twice per request, once here and once
+ * in collectAgents.
+ */
+async function walkAsync(file, sessionId, { now = Date.now(), pause = nextTurn } = {}, again = 0, header = false) {
   let st;
   try { st = fs.statSync(file); } catch { return null; }
   const key = sessionId || file;
@@ -1094,38 +1155,57 @@ async function sessionGraphAsync(file, sessionId, { now = Date.now(), pause = ne
   touch(key, entry);
   await advance(entry.state, file, st.size, (d) => consume(entry.state, d), pause);
   const dir = agentsDirOf(file, sessionId);
-  if (dir) {
-    for (const f of listAgentFiles(dir)) {
-      let ast;
-      try { ast = fs.statSync(f.file); } catch { continue; }
-      const stats = agentEntry(entry.agentCache, f.file, ast);
-      await advance(stats, f.file, ast.size, agentLine(stats), pause);
+  // The first listing is taken without waiting for the watches' news (see
+  // agentSnapshot), so this walk steps beside other walks as it always did.
+  let snap = dir ? await agentSnapshot(dir, { wait: false }) : null;
+  // Every agent byte is read here, by advance. Then the listing is taken again
+  // WITH the news delivered: a write that finished before this request, or
+  // landed while the bytes were read, changes it, and the change is walked in
+  // another pass. The finishing pass below is then left to read on the loop only
+  // what landed after the last of these passes.
+  for (let pass = 0; snap && pass < 3; pass++) {
+    for (const f of snap.files) {
+      const stats = agentEntry(entry.agentCache, f.file, f.st);
+      if (stats.parsedBytes < f.st.size) await advance(stats, f.file, f.st.size, agentLine(stats), pause);
     }
+    const latest = await agentSnapshot(dir);
+    if (latest === snap) break;
+    snap = latest;
   }
   // What landed during the pauses is the sync pass's to finish, and is only
   // that. A file that SHRANK meanwhile is another session: start again.
   try { st = fs.statSync(file); } catch { return null; }
   if (entry.state.parsedBytes > st.size) {
-    if (again < 2) return sessionGraphAsync(file, sessionId, { now, pause }, again + 1);
-    return sessionGraph(file, sessionId, { now });
+    if (again < 2) return walkAsync(file, sessionId, { now, pause }, again + 1, header);
+    return (header ? sessionOverview : sessionGraph)(file, sessionId, { now });
   }
-  return finishGraph(entry, key, file, sessionId, st.size, Math.floor(now / 1000));
-}
-
-/** sessionOverview, walked the way sessionGraphAsync walks. */
-async function sessionOverviewAsync(file, sessionId, opts) {
-  const g = await sessionGraphAsync(file, sessionId, opts);
-  if (!g) return null;
-  const { nodes, agents, workflows, ...rest } = g;
-  return rest;
+  return finishGraph(entry, key, file, sessionId, st.size, Math.floor(now / 1000), snap, header);
 }
 
 /** Totals and rate without the map — what the overview card needs, and no more. */
-function sessionOverview(file, sessionId, opts) {
-  const g = sessionGraph(file, sessionId, opts);
-  if (!g) return null;
-  const { nodes, agents, workflows, ...rest } = g;
-  return rest;
+function sessionOverview(file, sessionId, { now = Date.now() } = {}) {
+  let st;
+  try { st = fs.statSync(file); } catch { return null; }
+  const key = sessionId || file;
+  const entry = entryFor(key, file, sessionId, st.size);
+  return finishGraph(entry, key, file, sessionId, st.size, Math.floor(now / 1000), null, true);
+}
+
+/**
+ * Where a session is, as the graph's cursor says it — its transcript's size and
+ * its agents' bytes — without walking anything: one stat and the kept agent
+ * listing. What a cursored /graph poll compares before it builds anything, so a
+ * session that has not moved is answered for the price of the question.
+ *
+ * Null when the transcript is not there. `opts.now` is the clock the kept
+ * listing is aged by (tests).
+ */
+async function sessionCursorAsync(file, sessionId, { now = Date.now() } = {}) {
+  const dir = agentsDirOf(file, sessionId);
+  const snap = dir ? await agentSnapshot(dir, { now }) : null;
+  let st;
+  try { st = fs.statSync(file); } catch { return null; }
+  return { size: st.size, agentBytes: snap ? snap.agentBytes : 0 };
 }
 
 /**
@@ -1145,10 +1225,11 @@ function agentBytesOf(file, sessionId) {
   return total;
 }
 
-function resetCache() { cache.clear(); }
+/** Forgets every walk, and every kept agent listing with its watches. */
+function resetCache() { cache.clear(); resetAgentDirs(); }
 
 module.exports = {
-  sessionGraph, sessionOverview, sessionGraphAsync, sessionOverviewAsync, agentBytesOf, resetCache,
-  walkLines, usageOnce, creationSplit, turnNodes, newState, consume, buildWire, clip,
-  CACHE_MAX, LABEL_MAX,
+  sessionGraph, sessionOverview, sessionGraphAsync, sessionOverviewAsync, sessionCursorAsync, agentBytesOf, resetCache,
+  walkLines, usageOnce, creationSplit, turnNodes, newState, consume, buildWire, buildHeader, clip,
+  CACHE_MAX, LABEL_MAX, AGENT_RECHECK_MS,
 };

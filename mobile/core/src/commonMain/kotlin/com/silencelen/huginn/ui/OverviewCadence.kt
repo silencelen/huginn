@@ -16,6 +16,13 @@ package com.silencelen.huginn.ui
  * Now:
  *  - the loop starts when the SESSION opens, so the first visit to the tab finds
  *    the map already there;
+ *  - ⚠ but its first fetch behind the other tabs waits until opening is DONE
+ *    (12-05: "Keep 10-01, but load later"): the conversation's first page on
+ *    screen and the open's own first loads answered — the history, the strip's
+ *    agents list, the ruler's person index — and then [SETTLE_MS]. The header and
+ *    the map were measured at 0.5-0.6 s of the host's time each on a big session,
+ *    asked for beside the open they only slowed; now they never compete with it.
+ *    The tab shown before that fetches at once;
  *  - behind the other tabs it keeps the map current at [BACKGROUND_MS] — cheap,
  *    because the cursor makes an unchanged session two numbers on the wire;
  *  - arriving on the tab refreshes at once (the header too) and then polls at
@@ -28,6 +35,13 @@ package com.silencelen.huginn.ui
 object OverviewCadence {
     const val FOREGROUND_MS: Long = 5_000
     const val BACKGROUND_MS: Long = 30_000
+
+    /**
+     * How long the map waits, once opening the session is done, before its first
+     * fetch behind the other tabs: the open's own late work (the frames after the
+     * first page, a second tail read) goes first.
+     */
+    const val SETTLE_MS: Long = 2_000
 
     /** How long to wait between graph polls. */
     fun intervalMs(onTab: Boolean): Long = if (onTab) FOREGROUND_MS else BACKGROUND_MS

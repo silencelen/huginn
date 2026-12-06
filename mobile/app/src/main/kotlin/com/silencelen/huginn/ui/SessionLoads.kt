@@ -171,6 +171,8 @@ internal class SessionLoads(
         firstAnswer.complete(Unit)
         val answered = CompletableDeferred<Unit>()
         firstAnswer = answered
+        drawnGate.complete(Unit)
+        drawnGate = CompletableDeferred()
         tailJob = scope.launch {
             tailOffset = null
             try {
@@ -243,6 +245,43 @@ internal class SessionLoads(
     }
 
     /**
+     * Completed once the open session's first answer is ON SCREEN ([drawn]).
+     * Starts completed, like [firstAnswer], and every open replaces it.
+     */
+    private var drawnGate: CompletableDeferred<Unit> = CompletableDeferred(Unit)
+
+    /** Completed by the strip's first answer ([startAgents]). Starts completed. */
+    private var agentsAnswer: CompletableDeferred<Unit> = CompletableDeferred(Unit)
+
+    /**
+     * The screen drew [name]'s first answer: its first page, or the sentence that
+     * stands in for one. Counts only for the session loading here, and only once
+     * that answer has landed: a frame that drew the previous open's page says
+     * nothing about this one. Said again for later pages; only the first counts.
+     */
+    fun drawn(name: String) {
+        if (openFor == name && firstAnswer.isCompleted) drawnGate.complete(Unit)
+    }
+
+    /**
+     * ⚠ THE MAP WAITS FOR THE OPEN TO BE DONE (12-05). Waits until [name]'s first
+     * answer is on screen ([drawn]) and the open's own first loads have answered:
+     * the history, the strip's list ([startAgents]) and the ruler's index, which
+     * is asked once the history answers. The view model's overview poll waits on
+     * this and then [OverviewCadence.SETTLE_MS] before its first fetch behind
+     * another tab. Returns at once for a session that is not loading here, and
+     * leaving the session releases it, like [awaitHistory].
+     */
+    suspend fun awaitOpened(name: String) {
+        if (openFor != name) return
+        val drawnNow = drawnGate
+        firstAnswer.await()
+        drawnNow.await()
+        agentsAnswer.await()
+        indexFeed.awaitIdle()
+    }
+
+    /**
      * Leaving the session. Its handles go with it: kept, they made the NEXT
      * session's first "load earlier" ask for a byte offset into a file it never
      * wrote, and a spinner left true could never be cleared, since only the
@@ -253,6 +292,7 @@ internal class SessionLoads(
         tailJob = null
         openFor = null
         firstAnswer.complete(Unit)
+        drawnGate.complete(Unit)
         _history.value = null
         _historyError.value = null
         clearWindow()
@@ -319,12 +359,22 @@ internal class SessionLoads(
      */
     fun startAgents(name: String) {
         agentsJob?.cancel()
+        // Whatever waited on the previous list is released, never stranded.
+        agentsAnswer.complete(Unit)
+        val answered = CompletableDeferred<Unit>()
+        agentsAnswer = answered
         agentsJob = scope.launch {
-            awaitHistory(name)
-            while (isActive) {
-                runCatching { fetchStreamAgents(client, name) }
-                    .onSuccess { _agents.value = it }
-                delay(agentsMs)
+            try {
+                awaitHistory(name)
+                while (isActive) {
+                    runCatching { fetchStreamAgents(client, name) }
+                        .onSuccess { _agents.value = it }
+                    // A failure is an answer too: a strip that cannot load holds no map.
+                    answered.complete(Unit)
+                    delay(agentsMs)
+                }
+            } finally {
+                answered.complete(Unit)
             }
         }
     }
@@ -332,6 +382,7 @@ internal class SessionLoads(
     fun stopAgents() {
         agentsJob?.cancel()
         agentsJob = null
+        agentsAnswer.complete(Unit)
         _agents.value = emptyList()
     }
 

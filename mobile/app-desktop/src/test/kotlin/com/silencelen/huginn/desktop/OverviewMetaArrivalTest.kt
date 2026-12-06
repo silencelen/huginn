@@ -71,7 +71,14 @@ class OverviewMetaArrivalTest {
             },
         )
         val presence = Presence()
-        val c = SessionController(client, name, presence, PaneLeaseHolder(client, scope), meta, scope)
+        val c = SessionController(client, name, presence, PaneLeaseHolder(client, scope), meta, scope, overviewSettleMs = 200)
+        // The view's part (12-05): it says the first answer is drawn once it has
+        // landed, and the background pass waits for that (OverviewAfterOpenTest).
+        Thread {
+            val end = System.currentTimeMillis() + 20_000
+            while (System.currentTimeMillis() < end && c.page.value == null && c.transcriptError.value == null) Thread.sleep(5)
+            c.conversationDrawn()
+        }.apply { isDaemon = true }.start()
         return Rig(c, presence, seen)
     }
 

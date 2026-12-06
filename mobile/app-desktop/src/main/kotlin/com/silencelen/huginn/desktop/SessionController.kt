@@ -121,7 +121,42 @@ class SessionController(
      * bare controller gets an empty list, which is the ladder as before.
      */
     private val sessions: StateFlow<List<Session>> = MutableStateFlow(emptyList()),
+    /** The map's wait once the open is done, before its first fetch behind the tab; a test shortens it. */
+    private val overviewSettleMs: Long = OverviewCadence.SETTLE_MS,
+    /** The map's pace behind the other tabs; a test shortens it. */
+    private val overviewBackgroundMs: Long = OverviewCadence.BACKGROUND_MS,
 ) {
+    /** The view drew the conversation's first answer ([conversationDrawn]). */
+    private val drawn = MutableStateFlow(false)
+
+    /** The strip's first list has answered, or failed ([agentListLoop]). */
+    private val agentsAnswered = MutableStateFlow(false)
+
+    /** Whether the map's first fetch behind another tab has waited its turn ([overviewSupervisor]). */
+    @Volatile private var overviewOpened = false
+
+    /**
+     * The view drew the conversation's first answer: the first page, or the
+     * sentence in its place. Said on the frame after it, and again for later
+     * pages. This controller is one session's, so no page it holds is another
+     * open's; the history's own answer is still waited for in [awaitOpened].
+     */
+    fun conversationDrawn() {
+        drawn.value = true
+    }
+
+    /**
+     * ⚠ OPENING IS DONE (12-05): the conversation's first answer on screen and
+     * the open's own first loads answered, the history, the strip's list and the
+     * ruler's index. The map's first fetch behind the other tabs waits for this
+     * and then [overviewSettleMs].
+     */
+    private suspend fun awaitOpened() {
+        historyAnswered.first { it }
+        drawn.first { it }
+        agentsAnswered.first { it }
+        indexFeed.awaitIdle()
+    }
 
     /**
      * This controller's OWN scope, a child of the app's.
@@ -619,8 +654,15 @@ class SessionController(
                     meta.open(name, SessionMeta())
                     metaOwed = true
                 }
-                // After the history's first answer, like the strip: see [historyAnswered].
-                historyAnswered.first { it }
+                // ⚠ Behind another tab the map waits until OPENING IS DONE (12-05):
+                // [awaitOpened], then the settle, once per open. It used to wait for
+                // the history's first answer only and then went beside the rest of
+                // the open. On its own tab the map is what is on screen: at once.
+                if (!onTab && !overviewOpened) {
+                    awaitOpened()
+                    delay(overviewSettleMs)
+                    overviewOpened = true
+                }
                 var first = true
                 while (scope.isActive) {
                     // The generation is captured BEFORE each fetch: what comes
@@ -643,7 +685,7 @@ class SessionController(
                             _overviewNote.value = null
                         }
                         .onFailure { _overviewNote.value = overviewNoteFor(it) }
-                    delay(OverviewCadence.intervalMs(onTab))
+                    delay(if (onTab) OverviewCadence.intervalMs(true) else overviewBackgroundMs)
                 }
             }
     }
@@ -945,6 +987,8 @@ class SessionController(
             historyAnswered.first { it }
             while (currentCoroutineContext().isActive) {
                 pollAgentListOnce()
+                // A failure is an answer too: a strip that cannot load holds no map.
+                agentsAnswered.value = true
                 if (stripCanMove()) {
                     delay(agentsPollMs)
                 } else {

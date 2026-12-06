@@ -405,3 +405,42 @@ test('the caps are refusals with a reason, not silent truncation', async () => {
   const o = await api(`/v1/sessions/${SESS}/overview`);
   assert.equal(o.body.meta.goals, 'keyed right', 'a refused save changed nothing');
 });
+
+// ------------------------------------------------------ the cheap cursored poll
+//
+// Last in the file on purpose: these give SESS an agent, and the tests above
+// pin a session with none.
+
+test('an append to an hour-old agent file is seen by the next cursored poll', async () => {
+  // An append moves neither the agent's directory nor (here) the parent, so a
+  // poll that trusted a kept listing without being told of the append would
+  // answer "unchanged" for as long as the agent kept writing.
+  const subs = path.join(tmp, 'projects', CLAUDE_ID, 'subagents');
+  fs.mkdirSync(subs, { recursive: true });
+  const agent = path.join(subs, 'agent-rt1.jsonl');
+  fs.writeFileSync(agent, `${JSON.stringify(assistant('ra1', 20, [{ type: 'text', text: 'agent says' }]))}\n`);
+  const old = new Date(Date.now() - 3600_000);
+  fs.utimesSync(agent, old, old);
+  const first = await api(`/v1/sessions/${SESS}/graph`);
+  const { size, agentBytes } = first.body.cursor;
+  assert.equal(agentBytes, fs.statSync(agent).size);
+  const same = await api(`/v1/sessions/${SESS}/graph?size=${size}&agentBytes=${agentBytes}`);
+  assert.equal(same.body.unchanged, true, 'nothing moved yet');
+  assert.ok(same.body.meta, 'the unchanged reply still carries the notes');
+  const extra = `${JSON.stringify(assistant('ra2', 21, [{ type: 'text', text: 'and more' }]))}\n`;
+  fs.appendFileSync(agent, extra);
+  const moved = await api(`/v1/sessions/${SESS}/graph?size=${size}&agentBytes=${agentBytes}`);
+  assert.equal(moved.body.unchanged, undefined, 'an append to a finished agent was answered unchanged');
+  assert.equal(moved.body.cursor.agentBytes, agentBytes + Buffer.byteLength(extra));
+  assert.ok(moved.body.agents.some((a) => a.id === 'rt1'));
+});
+
+test('the overview\'s totals are the graph\'s totals, agents included', async () => {
+  const g = await api(`/v1/sessions/${SESS}/graph`);
+  const o = await api(`/v1/sessions/${SESS}/overview`);
+  assert.equal(o.status, 200, JSON.stringify(o.body));
+  assert.ok(g.body.totals.agentCount >= 1, 'the session has an agent by now');
+  assert.deepEqual(o.body.totals, g.body.totals);
+  assert.deepEqual(o.body.cursor, g.body.cursor);
+  assert.equal(o.body.nodes, undefined);
+});

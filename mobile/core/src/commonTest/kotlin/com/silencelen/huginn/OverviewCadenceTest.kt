@@ -22,6 +22,14 @@ class OverviewCadenceTest {
     }
 
     @Test
+    fun `behind the tab the first fetch waits a short settle after the open, well inside the background pace`() {
+        // 12-05: the map still loads for every opened session, but after the
+        // conversation has drawn and the open's own loads answered, plus this.
+        assertTrue(OverviewCadence.SETTLE_MS in 1_000L..3_000L, "about two seconds: ${OverviewCadence.SETTLE_MS}")
+        assertTrue(OverviewCadence.SETTLE_MS < OverviewCadence.BACKGROUND_MS, "the settle is not a background period")
+    }
+
+    @Test
     fun `a cached map is kept for its own session and dropped for another`() {
         assertTrue(OverviewCadence.keepCache("jotter", "jotter"))
         assertFalse(OverviewCadence.keepCache("jotter", "main"))

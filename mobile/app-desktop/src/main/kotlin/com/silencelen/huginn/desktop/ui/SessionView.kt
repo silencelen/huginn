@@ -251,6 +251,16 @@ fun SessionView(
 
     val tab by controller.tab.collectAsState()
     val page by controller.page.collectAsState()
+    // ⚠ The map behind the other tabs waits for this (12-05): the frame after the
+    // conversation's first answer, a page or the sentence in its place, was
+    // drawn. Said for later pages too; the controller counts only the first.
+    val firstError by controller.transcriptError.collectAsState()
+    LaunchedEffect(page, firstError) {
+        if (page != null || firstError != null) {
+            androidx.compose.runtime.withFrameNanos { }
+            controller.conversationDrawn()
+        }
+    }
     val screen by controller.screen.collectAsState()
     val fastAsked by store.fastAsked.collectAsState()
     val gone by controller.gone.collectAsState()
