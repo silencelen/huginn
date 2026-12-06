@@ -2276,6 +2276,18 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             awaitReady()
             _loading.value = true
+            // ⚠ THE LIST IS ASKED FOR FIRST AND BESIDE STATUS, NOT BEHIND IT.
+            // This was one serial chain, and on a cold daemon `status` took
+            // 600 ms, so the list the screen waits for started that late. The
+            // steps now run side by side, at most COLD_REFRESH_LIMIT at once
+            // (OkHttp allows five per host), the list first. Each step keeps
+            // its own failure rule exactly as it had in the chain, and none
+            // reads a value another step sets: the route witness comes from
+            // `status` alone, the open project's row follows the projects
+            // inside one step. `_loading` ends when every step has.
+            com.silencelen.huginn.data.runBounded(com.silencelen.huginn.data.COLD_REFRESH_LIMIT, listOf(
+            { runCatching { fetchSessions() }.onSuccess { landSessions(it) } },
+            {
             runCatching { client.status() }
                 .onSuccess {
                     _status.value = it; _statusError.value = null; _connected.value = true
@@ -2299,37 +2311,42 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                         resolveRoute(silent = true)
                     }
                 }
-            runCatching { fetchSessions() }.onSuccess { landSessions(it) }
-            runCatching { client.chats() }.onSuccess { _chats.value = it }
+            },
+            { runCatching { client.chats() }.onSuccess { _chats.value = it } },
             // Silent on failure like the two above: a daemon too old to know about
             // Rounds 404s here, and that must leave the rest of the screen working
             // rather than raising an error about a feature the user never asked for.
-            runCatching { client.rounds() }.onSuccess { _rounds.value = it }
-            runCatching { client.devices() }.onSuccess { _devices.value = it }
+            { runCatching { client.rounds() }.onSuccess { _rounds.value = it } },
+            { runCatching { client.devices() }.onSuccess { _devices.value = it } },
             // The scratchpad probe rides the app-wide refresh: it is the one place
             // that runs once per connection, which is exactly the cadence feature
             // detection wants. A 404 here turns every scratchpad control off.
+            {
             runCatching { client.scratchpads() }
                 .onSuccess { landPads(it) }
                 .onFailure { if (it is HuginnClient.HuginnException && it.code == 404) _scratchpadsAvailable.value = false }
+            },
             // The archive probe rides the same once-per-connection refresh, which
             // is exactly the cadence feature detection wants. Silent on every
             // other failure, like rounds and pages beside it: a status bar that
             // permanently reports a missing feature as a fault is a status bar
             // people stop reading.
-            landArchives()
+            { landArchives() },
             // The projects and apps probes ride the same once-per-connection
             // refresh, for the reason the two above do: it is the one place that
             // runs once per connection, which is exactly the cadence feature
             // detection wants. A 404 at either turns every way in off.
+            {
             landProjects()
             // ...and the project page's own row, when one is open: Refresh there
             // has to bring up a roster change that arrived after it opened.
             dashboardId?.let { landOpenProject(it) }
-            landApps()
+            },
+            { landApps() },
             // The Claude-settings probe rides the same once-per-connection refresh
             // (appd 3.14.0); a 404 turns the one row and the chats' fast option off.
-            landClaudeSettings()
+            { landClaudeSettings() },
+            ))
             _loading.value = false
         }
     }

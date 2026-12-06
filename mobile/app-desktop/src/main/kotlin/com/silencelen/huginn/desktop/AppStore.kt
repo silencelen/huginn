@@ -1,7 +1,9 @@
 package com.silencelen.huginn.desktop
 
+import com.silencelen.huginn.data.COLD_REFRESH_LIMIT
 import com.silencelen.huginn.data.Chat
 import com.silencelen.huginn.data.ClaudeSettings
+import com.silencelen.huginn.data.runBounded
 import com.silencelen.huginn.data.App
 import com.silencelen.huginn.data.AppCreate
 import com.silencelen.huginn.data.AppForm
@@ -2810,6 +2812,37 @@ class AppStore(
                 // poll behind it (a rename that 400'd) ages out on the app's own
                 // clock rather than waiting for a click that may never come.
                 faults.sweep()
+                if (tick == 0) {
+                    // ⚠ THE FIRST PASS ASKS FOR THE SESSION LIST FIRST AND BESIDE THE
+                    // REST, not behind chats. It used to be the serial chain below,
+                    // eleven calls through the core, so the list the window waits for
+                    // started after a chat list and its own handshake. The calls run
+                    // side by side, at most COLD_REFRESH_LIMIT at once, the list
+                    // first; each handles its own failure as it does in the chain.
+                    // The same conditions as the later passes gate the probes, and
+                    // the status read (the host's quick-action wording) and the
+                    // headroom read, which the later passes make at the tail, are
+                    // in this run, so they are not made twice. A reader already on
+                    // Projects gets the members and the rollup after the run, as
+                    // they follow the rows below.
+                    runBounded(COLD_REFRESH_LIMIT, buildList {
+                        add { refreshSessions() }
+                        add { refreshChats() }
+                        add { refreshRounds() }
+                        add { refreshDevices() }
+                        add { refreshPads() }
+                        add { refreshProjects() }
+                        if (shouldProbeApps(_appsAvailable.value, _view.value)) add { refreshApps() }
+                        if (_claudeSettingsAvailable.value == null || _view.value == View.SETTINGS) add { refreshClaudeSettings() }
+                        add { refreshArchives() }
+                        add { refreshStatus() }
+                        add { refreshHeadroom() }
+                    })
+                    if (_view.value == View.PROJECTS) {
+                        refreshProjectMembers()
+                        refreshProjectDashboard()
+                    }
+                } else {
                 refreshChats()
                 refreshSessions()
                 refreshRounds()
@@ -2851,6 +2884,7 @@ class AppStore(
                 // somebody presses something, while the sessions list changes on
                 // its own.
                 if (tick % 4 == 0) refreshArchives()
+                }
                 // Cheap, because start() returns immediately when the runner is
                 // already going. This way it survives a settings file edited
                 // underneath the app as well as a toggle in the UI.
@@ -2862,11 +2896,11 @@ class AppStore(
                 // selection menu in the app offered Quote alone forever, which
                 // looks exactly like the other three verbs not being built. The
                 // per-view poll stays for the figures that actually move.
-                if (tick == 0 || _view.value == View.STATUS) refreshStatus()
+                if (tick != 0 && _view.value == View.STATUS) refreshStatus()  // tick 0 read it in the run above
                 // Every sixth pass, which is thirty seconds — the rate the design
                 // costed. Counted rather than given its own loop so it cannot
                 // outlive the visibility gate the rest of the polling obeys.
-                if (tick % HEADROOM_EVERY == 0) refreshHeadroom()
+                if (tick != 0 && tick % HEADROOM_EVERY == 0) refreshHeadroom()
                 tick += 1
                 delay(POLL_MS)
             }
