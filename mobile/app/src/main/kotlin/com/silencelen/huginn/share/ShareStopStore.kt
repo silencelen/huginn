@@ -2,7 +2,6 @@ package com.silencelen.huginn.share
 
 import android.content.Context
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Where [PhoneShares] writes a share's stop down BEFORE it lets that share's
@@ -29,17 +28,20 @@ interface StopStore {
 
 /** A store that lives as long as the process: the default, and a test's (two PhoneShares over one store play a process end). */
 class MemoryStopStore : StopStore {
-    private val ids = ConcurrentHashMap.newKeySet<String>()
+    private val lock = Any()
+    private val ids = LinkedHashSet<String>()
 
     override fun add(id: String) {
-        ids += id
+        synchronized(lock) { ids += id }
     }
 
     override fun remove(id: String) {
-        ids -= id
+        synchronized(lock) { ids -= id }
     }
 
-    override fun pending(): Set<String> = ids.toSet()
+    // The copy is made under the lock: Collection.toSet() reads size and then the first element, which a thread
+    // crossing the last line off in between turns into a NoSuchElementException.
+    override fun pending(): Set<String> = synchronized(lock) { LinkedHashSet(ids) }
 }
 
 /**

@@ -50,6 +50,7 @@ const crypto = require('node:crypto');
 // 18790-18799.
 //
 // Adding a file? Take the next free block and extend this table, in every file.
+const { budget } = require('./load-budget');
 const PORT = 10050 + (process.pid % 50);
 const BASE = `http://127.0.0.1:${PORT}`;
 require('./retry-fetch');
@@ -120,7 +121,7 @@ before(async () => {
   daemon.on('error', (e) => { throw e; });
   // A wall-clock cap (parallel gradle load on this host has pushed daemon start
   // past 10s), and an exited daemon ends the wait at once with its own output.
-  const upBy = Date.now() + 60_000;
+  const upBy = Date.now() + budget(60_000);
   for (;;) {
     if (daemon.exitCode !== null || daemon.signalCode !== null) {
       throw new Error(`the daemon exited during start (${daemon.exitCode ?? daemon.signalCode}): ${daemonOut}`);

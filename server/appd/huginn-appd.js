@@ -15708,13 +15708,13 @@ const PICKER_WAIT_MS = Number(process.env.HUGINN_APPD_PICKER_WAIT_MS) || 8_000;
  */
 const PICKER_LATE_MS = Number(process.env.HUGINN_APPD_PICKER_LATE_MS) || 10_000;
 /** How long one Up or Down has to show as a moved highlight before the walk gives up. */
-const PICKER_MOVE_MS = 3_000;
+const PICKER_MOVE_MS = Number(process.env.HUGINN_APPD_PICKER_MOVE_MS) || 3_000;
 /** How long a closing picker gets to go before the clean-up looks again (and only then presses). */
 const PICKER_CLOSE_MS = 3_000;
 /** Escapes the clean-up presses on its own, each one only at a picker still on screen. */
 const PICKER_ESCAPES = 2;
 /** How long the `for this session only` line has to appear after `s`. */
-const LADDER_FEEDBACK_MS = 5_000;
+const LADDER_FEEDBACK_MS = Number(process.env.HUGINN_APPD_LADDER_FEEDBACK_MS) || 5_000;
 /**
  * The walk's ceiling, whatever the list says its length is. A windowed picker
  * is walked up to row 1 and then down (applyLadder), which on today's 13 rows is

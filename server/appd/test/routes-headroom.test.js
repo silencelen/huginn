@@ -433,6 +433,10 @@ globalThis.fetch = async (input, init) => {
       // it, which run inside the tick every later test waits on — cost 18 s.
       HUGINN_APPD_PICKER_WAIT_MS: '3000',
       HUGINN_APPD_PICKER_LATE_MS: '1000',
+      // The walk's own per-key and feedback clocks (3 s and 5 s in production) are scaled for load
+      // (test/load-budget.js), so a starved host that draws a picker row late is not raced by a fixed product timer.
+      HUGINN_APPD_PICKER_MOVE_MS: String(budget(3_000)),
+      HUGINN_APPD_LADDER_FEEDBACK_MS: String(budget(5_000)),
       // A downgrade sends a notification; nothing may leave this host.
       HUGINN_APPD_TELEGRAM_SCRIPT: '',
     },

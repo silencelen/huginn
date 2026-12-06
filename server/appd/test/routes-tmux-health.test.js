@@ -508,11 +508,26 @@ test('a claude that cannot be started says so, not "claude exited -13" (#43)', a
   const onlyBin = path.join(scratch, 'bin');
   fs.mkdirSync(onlyBin);
   fs.writeFileSync(path.join(onlyBin, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o644 });
+  // The daemon mints its own TLS pair with `openssl` from ITS path, and that path is the one directory above, so it
+  // would die at start. Mint the pair here, with this process's own path, and hand it over.
+  const certFile = path.join(scratch, 'cert.pem');
+  const keyFile = path.join(scratch, 'key.pem');
+  try {
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
+      '-days', '2', '-subj', '/CN=huginn-appd-test', '-keyout', keyFile, '-out', certFile],
+    { stdio: ['ignore', 'ignore', 'pipe'], timeout: 30_000 });
+  } catch (e) {
+    fs.rmSync(scratch, { recursive: true, force: true });
+    t.skip(`this host cannot mint a test TLS pair (${String(e.code || e.message).slice(0, 60)})`);
+    return;
+  }
   const fd = fs.openSync(path.join(scratch, 'daemon.log'), 'a');
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       PATH: onlyBin,
       HOME: scratch,
+      HUGINN_APPD_TLS_CERT: certFile,
+      HUGINN_APPD_TLS_KEY: keyFile,
       HUGINN_APPD_PORT: String(SPARE_PORT),
       HUGINN_APPD_BIND: '127.0.0.1',
       HUGINN_APPD_DATA: path.join(scratch, 'data'),
