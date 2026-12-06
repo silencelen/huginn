@@ -13027,7 +13027,7 @@ async function applyPendingChange(project) {
 
   if (project.lead) {
     enqueueSend(project.lead.name, projectsLib.changeAppliedFrame(saved, {
-      spawned: spawned.map((m) => m.claudeName), ended, reroled, failed, refused,
+      spawned: spawned.map((m) => m.claudeName), ended, reroled, failed, refused, duplicates: pc.duplicates || [],
     }), { automated: true, origin: 'project', kind: 'changeApplied' }).catch(() => { });
   }
   // The members that stay hear who their peers are now; the new ones already do.
@@ -13100,6 +13100,12 @@ function notifyProposal(project) {
  */
 function detectManifest(project) {
   if (!project || !project.lead || !project.manifest || !project.manifest.tag) return project;
+  // A draft with members running is a record from before an adoption ended
+  // the draft ([endDraft]); it is moved on before its lead's block is read.
+  const running = projectsLib.liveRoster(project);
+  if ((project.status === 'drafting' || project.status === 'proposed') && running.length) {
+    project = endDraft(project.id, running[0].claudeName || running[0].name) || project;
+  }
   if (project.status === 'active') return detectRosterChange(project);
   if (project.status !== 'drafting' && project.status !== 'proposed') return project;
   const text = leadTurnText(project);
@@ -13138,6 +13144,42 @@ function detectManifest(project) {
   }
   if (untagged && !before.untaggedSeen) {
     log(`project ${saved.slug}: the lead wrote an UNTAGGED project block — reported, not acted on`);
+  }
+  return saved;
+}
+
+/**
+ * A member running in a `drafting` or `proposed` project ends the draft: the
+ * project becomes `active`, so the lead's next tagged block is read as a ROSTER
+ * CHANGE against the running members ([detectRosterChange]) and never as a first
+ * spawn. A first-spawn proposal waiting at that moment is DISCARDED: it was
+ * drawn for an empty roster, its block is marked seen so it does not come back
+ * as a change, and the lead is told why. `joined` names the member, for the
+ * lead. Returns the saved project, or null when there was no such project.
+ *
+ * ⚠ THE REPORT (2026-12-05): three running sessions were adopted into a new
+ * project while it was still `drafting`; the lead's block was then read as the
+ * FIRST spawn and approved, and three new sessions duplicated lanes that were
+ * already members. Not a PATCH move: the transition table keeps
+ * `drafting -> active` out, because a PATCH has no member to make it true.
+ */
+function endDraft(projectId, joined) {
+  let discarded = null;
+  const saved = updateProject(projectId, (p) => {
+    if (p.status !== 'drafting' && p.status !== 'proposed') return;
+    if (!projectsLib.liveRoster(p).length) return;
+    if (p.status === 'proposed' && p.manifest) {
+      discarded = Number(p.manifest.rev) || 0;
+      p.manifest.seen = Array.isArray(p.manifest.sessions) ? p.manifest.sessions : [];
+    }
+    p.status = 'active';
+  });
+  if (saved && discarded !== null) {
+    log(`project ${saved.slug}: proposal rev ${discarded} discarded — ${joined} joined, so the roster is no longer a draft`);
+    if (saved.lead) {
+      enqueueSend(saved.lead.name, projectsLib.proposalDiscardedFrame(discarded, joined),
+        { automated: true, origin: 'project', kind: 'discard' }).catch(() => { });
+    }
   }
   return saved;
 }
@@ -23337,11 +23379,21 @@ async function handleRequest(req, res) {
           // stamp — appd did not launch it and has no idea when it started.
           spawnedAt: Math.floor(Date.now() / 1000),
         });
-        const saved = updateProject(projectId, (proj) => {
+        let saved = updateProject(projectId, (proj) => {
           projectsLib.dropMembers(proj, (x) => x.role === role, 'replaced', member.spawnedAt);
           proj.members = [...(proj.members || []), member];
+          // A roster change waiting was diffed against the roster before this
+          // member joined; diffed again now, a role it would add that names the
+          // newcomer is refused, and the token moves, so a card drawn before
+          // the adoption cannot approve it.
+          const waiting = proj.pendingChange;
+          if (proj.status === 'active' && waiting && waiting.manifest) {
+            proj.pendingChange = projectsLib.pendingChangeFor(proj, waiting.manifest, waiting.receivedAt);
+          }
         });
         if (!saved) return sendErr(res, 404, 'no such project');
+        // Adopting into a drafting or proposed project ends the draft ([endDraft]).
+        if (saved.status === 'drafting' || saved.status === 'proposed') saved = endDraft(projectId, member.claudeName || name) || saved;
         announceRoster(projectId);
         log(`project ${project.slug}: adopted ${name} as ${role}`);
         return sendJson(res, 201, { ok: true, member, project: projectsLib.publicProject(saved) });
@@ -23611,6 +23663,17 @@ async function handleRequest(req, res) {
         if (!project) return sendErr(res, 404, 'no such project');
         if (body.approve !== true) return sendErr(res, 400, 'approve must be true — spawning is the owner\'s decision');
         if (project.status !== 'proposed') return sendErr(res, 409, `this project is ${project.status}, not proposed`);
+        // ⚠ NEVER A FIRST SPAWN BESIDE RUNNING MEMBERS: the proposal was drawn
+        // for an empty roster, and spawning it would duplicate them ([endDraft]).
+        if (projectsLib.liveRoster(project).length) {
+          const running = projectsLib.liveRoster(project)[0];
+          const moved = endDraft(projectId, running.claudeName || running.name) || project;
+          return sendJson(res, 409, {
+            error: 'members are already running in this project, so this proposal was discarded — '
+              + 'a new block from the lead is read as a change to the running members',
+            project: projectsLib.publicProject(moved),
+          });
+        }
         const wantRev = Number(body.manifestRev);
         if (!Number.isInteger(wantRev)) return sendErr(res, 400, 'manifestRev is required');
         if (wantRev !== (Number(project.manifest.rev) || 0)) {
@@ -23704,6 +23767,20 @@ async function handleRequest(req, res) {
           return sendJson(res, 409, {
             error: 'the proposal changed since you saw it',
             project: projectsLib.publicProject(project),
+          });
+        }
+        // ⚠ THE ROSTER MAY HAVE MOVED UNDER THE CARD (2026-12-05). A member that
+        // joined since the change was read can make one of its added roles a
+        // duplicate; the adopt route redraws the change, and this catches every
+        // other way in. Redrawn, stored, and refused with the change on offer.
+        const live = projectsLib.liveRoster(project);
+        const clash = (pc.added || []).map((a) => projectsLib.duplicateOf(project, a, live)).find(Boolean);
+        if (clash) {
+          const redrawn = pc.manifest ? projectsLib.pendingChangeFor(project, pc.manifest, pc.receivedAt) : null;
+          const moved = updateProject(projectId, (proj) => { proj.pendingChange = redrawn; }) || project;
+          return sendJson(res, 409, {
+            error: `the roster changed since that card was drawn: ${clash.role} ${clash.reason}`,
+            project: projectsLib.publicProject(moved),
           });
         }
         if (pc.problem) return sendErr(res, 409, pc.problem);

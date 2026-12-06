@@ -786,15 +786,27 @@ function spawnedFrame(project, claudeNames) {
  * ones are "asked to wrap up", which is the truth — a soft-end is a request
  * and the member decides when it has finished (owner decision 2026-11-02).
  */
-function changeAppliedFrame(project, { spawned = [], ended = [], reroled = [], failed = [], refused = [] } = {}) {
+function changeAppliedFrame(project, { spawned = [], ended = [], reroled = [], failed = [], refused = [], duplicates = [] } = {}) {
   const parts = [];
   if (spawned.length) parts.push(`spawned ${spawned.join(', ')}`);
+  if (duplicates.length) parts.push(`did not spawn ${duplicates.map((d) => `${d.role} (${d.reason})`).join(', ')}`);
   if (reroled.length) parts.push(`re-roled ${reroled.join(', ')}`);
   if (ended.length) parts.push(`asked ${ended.join(', ')} to wrap up and end`);
   if (failed.length) parts.push(`could not spawn ${failed.map((f) => `${f.role} (${f.reason})`).join(', ')}`);
   if (refused.length) parts.push(`could not wind down ${refused.map((f) => `${f.role} (${f.reason})`).join(', ')}`);
   return `[Huginn] Roster change rev ${project.manifest ? project.manifest.rev || 0 : 0} approved: `
     + `${parts.join('; ') || 'nothing to do'}. Address members by their names with SendMessage.`;
+}
+
+/**
+ * What the lead is told when a member joining ended the draft its proposal was
+ * waiting in: the proposal will not be spawned, and why, and how its next block
+ * is read. Without it the lead waits for an approval that is not coming.
+ */
+function proposalDiscardedFrame(rev, joined) {
+  return `[Huginn] Your proposal (rev ${rev}) was discarded and will not be spawned: ${joined} joined the project `
+    + 'as a member, so the roster is no longer a draft. A new tagged block is read as a change to the running '
+    + 'members; never propose a role for a session that is already one of them.';
 }
 
 function changeDeclinedFrame() {
@@ -900,6 +912,82 @@ function liveRoster(project) {
 }
 
 /**
+ * A name as the words it is made of: lower case, every run of anything that is
+ * not a letter or a digit one break. So `andvari-release`, `Andvari Release`,
+ * `ANDVARI_RELEASE` and `andvari.release` are the same name, and `appstoresque`
+ * is not `appstores`.
+ */
+function nameWords(s) {
+  return typeof s === 'string' ? s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean) : [];
+}
+function sameWords(a, b) {
+  return a.length > 0 && a.length === b.length && a.every((w, i) => w === b[i]);
+}
+function hasWords(text, name) {
+  for (let i = 0; name.length && i + name.length <= text.length; i++) {
+    if (name.every((w, j) => text[i + j] === w)) return true;
+  }
+  return false;
+}
+
+/**
+ * The running member a proposed role would DUPLICATE, or null: the role, the
+ * tmux name or the peer name it would get, or its description, names a running
+ * member's tmux name, peer name or role. The answer says which member and why,
+ * because the card and the lead are both told.
+ *
+ * ⚠ THE CASE THIS EXISTS FOR (2026-12-05). Three running sessions were adopted
+ * into a new project; the lead, told the roster was complete, still wrote a
+ * block whose roles were named after those sessions, and Spawn made three new
+ * sessions duplicating lanes that were already members. A second session on a
+ * lane that merges is a real hazard, so a role that names a running member is
+ * refused for that role, whatever else the block says.
+ *
+ * ⚠ STRICT ON PURPOSE. A description that only MENTIONS a member (a peer to
+ * coordinate with) is refused too: a word-level reader cannot tell "you are
+ * the release lane" from "hand your builds to release", and the cost of the
+ * wrong guess is a duplicate on one side and a role the lead re-words on the
+ * other. The refusal says which name it saw. The lead is never matched (it is
+ * not a member), and neither is a member winding down (`endedAt`): its
+ * replacement is legitimate.
+ */
+function duplicateOf(project, session, roster = liveRoster(project)) {
+  if (!session || typeof session.role !== 'string' || !session.role) return null;
+  const slug = (project && project.slug) || '';
+  const role = nameWords(session.role);
+  const tmux = tmuxNameFor(slug, session.role);
+  const asSession = nameWords(tmux);
+  const asPeer = nameWords(claudeNameFor(slug, session.role));
+  const text = nameWords(session.firstPrompt);
+  for (const m of roster || []) {
+    if (!m || !m.role || m.role === LEAD_ROLE) continue;
+    const names = [...new Set([m.name, m.claudeName, m.role].filter((x) => typeof x === 'string' && x))];
+    for (const n of names) {
+      const w = nameWords(n);
+      let why = null;
+      if (sameWords(role, w)) why = `the role ${session.role} is its name`;
+      else if (sameWords(asSession, w) || sameWords(asPeer, w)) why = `the session it would get, ${tmux}, is that member's`;
+      else if (hasWords(text, w)) why = `its description names ${n}`;
+      if (!why) continue;
+      const peer = m.claudeName || m.name || m.role;
+      const who = m.name && m.name !== peer ? `${peer} (session ${m.name})` : peer;
+      return {
+        role: session.role,
+        member: peer,
+        name: m.name || null,
+        memberRole: m.role,
+        reason: `duplicates ${who}, already running as ${m.role}: ${why}`,
+      };
+    }
+  }
+  return null;
+}
+
+/** Why Approve has nothing to do when every role a change would add is a duplicate. */
+const NOTHING_TO_APPROVE = 'nothing here can be approved: every role this change would add duplicates a member '
+  + 'already running. Decline it, or ask the lead for a block without them.';
+
+/**
  * The difference between the running roster and a proposed one.
  *
  *   added    sessions whose role nobody holds — spawned exactly as a first spawn
@@ -994,13 +1082,16 @@ function canonicalJson(value) {
  * and refuses when the card's token differs.
  */
 function changeToken(pc) {
-  const body = canonicalJson({
+  const shown = {
     added: (pc && pc.added) || [],
     removed: (pc && pc.removed) || [],
     changed: (pc && pc.changed) || [],
     summary: (pc && pc.summary) ?? null,
-  });
-  return crypto.createHash('sha256').update(body).digest('hex');
+  };
+  // The refused duplicates are on the card too. Only when there are any: a
+  // change without them spells, and so tokens, exactly as before.
+  if (pc && Array.isArray(pc.duplicates) && pc.duplicates.length) shown.duplicates = pc.duplicates;
+  return crypto.createHash('sha256').update(canonicalJson(shown)).digest('hex');
 }
 
 /**
@@ -1014,17 +1105,35 @@ function changeToken(pc) {
  * drawn cannot be approved from that card.
  */
 function pendingChangeFor(project, manifest, now = Math.floor(Date.now() / 1000)) {
-  const diff = manifestDiff(liveRoster(project), manifest && manifest.sessions);
-  if (diffIsEmpty(diff)) return null;
-  const cap = memberCapProblem(project, diff.added.length - diff.removed.length);
+  const live = liveRoster(project);
+  const diff = manifestDiff(live, manifest && manifest.sessions);
+  // ⚠ NEVER A DUPLICATE OF A RUNNING MEMBER (2026-12-05, [duplicateOf]). An
+  // added role that names a running member is refused for that role and listed
+  // with the member it duplicates; the member it names is the one the lead
+  // meant, so it is not a removal either — approving the reported block would
+  // otherwise have spawned three duplicates AND asked the three originals to
+  // wrap up. A new role beside the refused ones is still added.
+  const added = [];
+  const duplicates = [];
+  for (const a of diff.added) {
+    const d = duplicateOf(project, a, live);
+    if (d) duplicates.push(d); else added.push(a);
+  }
+  const named = new Set(duplicates.map((d) => d.memberRole));
+  const removed = diff.removed.filter((r) => !named.has(r.role));
+  const changed = diff.changed;
+  if (!added.length && !removed.length && !changed.length && !duplicates.length) return null;
+  const nothing = !added.length && !removed.length && !changed.length;
+  const cap = nothing ? NOTHING_TO_APPROVE : memberCapProblem(project, added.length - removed.length);
   const summary = (manifest && manifest.summary) || null;
   return {
     rev: ((project.manifest && Number(project.manifest.rev)) || 0) + 1,
-    token: changeToken({ added: diff.added, removed: diff.removed, changed: diff.changed, summary }),
+    token: changeToken({ added, removed, changed, summary, duplicates }),
     summary,
-    added: diff.added,
-    removed: diff.removed,
-    changed: diff.changed,
+    added,
+    removed,
+    changed,
+    duplicates,
     // Kept whole so the approve can replace the manifest with it.
     manifest: {
       type: manifest.type, scope: manifest.scope, summary: manifest.summary, sessions: manifest.sessions,
@@ -1037,7 +1146,7 @@ function pendingChangeFor(project, manifest, now = Math.floor(Date.now() / 1000)
 /** The pending change as a client reads it: no manifest body, every field definite. */
 function pendingChangeRow(pc) {
   if (!pc || typeof pc !== 'object') return null;
-  return {
+  const row = {
     rev: Number(pc.rev) || 0,
     token: typeof pc.token === 'string' ? pc.token : changeToken(pc),
     summary: pc.summary ?? null,
@@ -1047,6 +1156,12 @@ function pendingChangeRow(pc) {
     problem: pc.problem ?? null,
     receivedAt: pc.receivedAt ?? null,
   };
+  // The roles refused as duplicates of running members, each with the member
+  // and the reason: the card lists them, and Approve never spawns them. Only
+  // when there are any, so a change without them is the row it always was
+  // (clients read an absent list as empty).
+  if (Array.isArray(pc.duplicates) && pc.duplicates.length) row.duplicates = pc.duplicates;
+  return row;
 }
 
 // --------------------------------------------------------- membership join
@@ -1915,8 +2030,8 @@ module.exports = {
   manifestContract, manifestBlocks, parseManifest, untaggedManifest, containedIn,
   leadPersona, memberPersona, workingAgreement, peerNames, rosterFrame,
   briefFrame, firstPromptFrame, spawnedFrame, peerMessageFrame,
-  changeAppliedFrame, changeDeclinedFrame, reroleFrame, changePush, LEAD_TEXT_RULE,
-  liveRoster, manifestDiff, diffIsEmpty, memberCapProblem, pendingChangeFor, pendingChangeRow, changeToken, canonicalJson,
+  changeAppliedFrame, changeDeclinedFrame, proposalDiscardedFrame, reroleFrame, changePush, LEAD_TEXT_RULE,
+  liveRoster, nameWords, duplicateOf, NOTHING_TO_APPROVE, manifestDiff, diffIsEmpty, memberCapProblem, pendingChangeFor, pendingChangeRow, changeToken, canonicalJson,
   memberList, pickNativeRows, membershipIndex, sessionProjectTag, joinMembers, reconcilePlan, confirmPlan, absenceKey,
   aggregateDashboard, rollupMembers, rollupMembersAsync, rollupMembersConcurrent, dashboardMemberRow, dashboardMemberRows,
   memberRow, projectRow, publicProject, sortProjects,
