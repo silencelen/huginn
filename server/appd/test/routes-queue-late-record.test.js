@@ -87,13 +87,19 @@ const END_TURN = rec({ type: 'assistant', message: { stop_reason: 'end_turn', co
 const TURN = rec({ type: 'system', subtype: 'turn_duration', durationMs: 4000 });
 const append = (file, ...lines) => fs.appendFileSync(file, `${lines.join('\n')}\n`);
 
-async function startPane(suffix, records, delayMs = RECORD_DELAY_MS) {
+async function startPane(suffix, records, delayMs = RECORD_DELAY_MS, { hookMark = false } = {}) {
   const name = `${PFX}-${suffix}`;
   const transcript = path.join(tmp, `${name}.jsonl`);
+  // hookMark: the pane marks its own state `running` in the same breath as the
+  // submit, as the real title hook does, instead of the test racing to do it.
+  const hookEnv = hookMark
+    ? `HG_FAKE_HOOK_STATE_FILE=${path.join(stateDir, name)} `
+      + `HG_FAKE_HOOK_STATE_JSON='${JSON.stringify({ state: 'running', sessionId: `sid-${name}`, transcript, cwd: tmp, ts: 0 })}' `
+    : '';
   fs.writeFileSync(transcript, `${records.join('\n')}\n`);
   madeSessions.add(name);
   sh('tmux', ['new-session', '-d', '-s', name, '-c', tmp, '-x', '100', '-y', '30',
-    `env HG_FAKE_CLAUDE_OUT=${outFor(name)} HG_FAKE_TRANSCRIPT=${transcript} `
+    `env HG_FAKE_CLAUDE_OUT=${outFor(name)} HG_FAKE_TRANSCRIPT=${transcript} ${hookEnv}`
     + `HG_FAKE_RECORD_DELAY_MS=${delayMs} ${process.execPath} ${FAKE}`]);
   await until(() => composerOf(name) !== null, 10_000, `${name}'s composer`);
   return { name, transcript };
@@ -246,7 +252,7 @@ test('a record slower than the wait\'s bound is still waited for while the hook 
   // a slow synchronous UserPromptSubmit hook is not that pane: the title hook
   // has already marked the turn `running`, and that keeps the wait going.
   const slow = typing.DELIVERY_SHOW_MAX_MS + 3_000;
-  const { name, transcript } = await startPane('slowhook', [PROMPT, TOOL_USE], slow);
+  const { name, transcript } = await startPane('slowhook', [PROMPT, TOOL_USE], slow, { hookMark: true });
   writeState(name, 'running', transcript);
   const { id, role } = seedProject(name);
   await relay(id, role, 'MARKER-SLOW-ONE');
@@ -254,8 +260,9 @@ test('a record slower than the wait\'s bound is still waited for while the hook 
   append(transcript, TOOL_RESULT, END_TURN, TURN);
   writeState(name, 'idle', transcript);
   await until(() => submitted(name).length >= 1, 15_000, 'the first relay to be submitted');
-  writeState(name, 'running', transcript);   // the title hook, on UserPromptSubmit
-
+  // The title hook's `running` mark is written by the pane itself at the submit
+  // (hookMark). Written here, after the poll above had noticed the submit, a
+  // loaded box let the daemon see idle with no record for longer than the bound.
   await wait(slow + 1_500);
   assert.equal(submitted(name).length, 1, 'not past the bound either, while the turn is running');
   append(transcript, END_TURN, TURN);
