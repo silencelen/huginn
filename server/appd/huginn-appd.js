@@ -13171,6 +13171,13 @@ function endDraft(projectId, joined) {
     if (p.status === 'proposed' && p.manifest) {
       discarded = Number(p.manifest.rev) || 0;
       p.manifest.seen = Array.isArray(p.manifest.sessions) ? p.manifest.sessions : [];
+      // What a Spawn still holding this rev is answered (a lock-screen
+      // notification drawn before the adoption): the why, not "not proposed".
+      p.manifest.discarded = {
+        rev: discarded,
+        reason: `this proposal (rev ${discarded}) was discarded and will not be spawned: ${joined} joined the project `
+          + 'as a member, so a new block from the lead is read as a change to the running members',
+      };
     }
     p.status = 'active';
   });
@@ -13182,6 +13189,17 @@ function endDraft(projectId, joined) {
     }
   }
   return saved;
+}
+
+/**
+ * A waiting roster change judged again after the roster moved under it (a
+ * member adopted, dropped or asked to wrap up), inside the `updateProject` that
+ * moved it ([projectsLib.redrawChange]): the lead's removed and changed lists
+ * stay as written, only its new roles are judged again as duplicates, and the
+ * token follows.
+ */
+function rejudgeWaiting(p) {
+  if (p && p.pendingChange) p.pendingChange = projectsLib.redrawChange(p, p.pendingChange);
 }
 
 /**
@@ -13951,7 +13969,13 @@ async function reconcileProjectsPass() {
       }
       // Off the roster, and KEPT: each dropped row goes to formerMembers whole —
       // its conversation id included — which is what a reopen rebuilds from.
-      if (ok.drop.length) projectsLib.dropMembers(p, (m) => ok.drop.includes(m.role), 'gone', now);
+      if (ok.drop.length) {
+        projectsLib.dropMembers(p, (m) => ok.drop.includes(m.role), 'gone', now);
+        // A role a waiting change refused for a member now gone is offered
+        // again ([rejudgeWaiting], spelled out: this pass is lifted into tests
+        // with projectsLib as its only project dependency).
+        if (p.pendingChange) p.pendingChange = projectsLib.redrawChange(p, p.pendingChange);
+      }
       if (ok.endProject && p.status !== 'archived') {
         p.status = 'archived';
         p.endedReason = 'the lead session is gone';
@@ -23382,14 +23406,12 @@ async function handleRequest(req, res) {
         let saved = updateProject(projectId, (proj) => {
           projectsLib.dropMembers(proj, (x) => x.role === role, 'replaced', member.spawnedAt);
           proj.members = [...(proj.members || []), member];
-          // A roster change waiting was diffed against the roster before this
-          // member joined; diffed again now, a role it would add that names the
-          // newcomer is refused, and the token moves, so a card drawn before
-          // the adoption cannot approve it.
-          const waiting = proj.pendingChange;
-          if (proj.status === 'active' && waiting && waiting.manifest) {
-            proj.pendingChange = projectsLib.pendingChangeFor(proj, waiting.manifest, waiting.receivedAt);
-          }
+          // A roster change waiting was judged before this member joined;
+          // judged again now ([rejudgeWaiting]), a role it would add that names
+          // the newcomer is refused and the token moves, so a card drawn before
+          // the adoption cannot approve it. The newcomer is never made a
+          // removal: the lead's block was written before it joined.
+          if (proj.status === 'active') rejudgeWaiting(proj);
         });
         if (!saved) return sendErr(res, 404, 'no such project');
         // Adopting into a drafting or proposed project ends the draft ([endDraft]).
@@ -23430,6 +23452,7 @@ async function handleRequest(req, res) {
           const saved = updateProject(projectId, (proj) => {
             const x = (proj.members || []).find((y) => y.role === roleInPath);
             if (x) x.endedAt = Math.floor(Date.now() / 1000);
+            rejudgeWaiting(proj);
           });
           if (!saved) return sendErr(res, 404, 'no such project');
           if (project.lead) {
@@ -23446,6 +23469,7 @@ async function handleRequest(req, res) {
         const saved = updateProject(projectId, (proj) => {
           // Kept in formerMembers as `removed`: a reopen knows it left on purpose.
           projectsLib.dropMembers(proj, (x) => x.role === roleInPath, 'removed', Math.floor(Date.now() / 1000));
+          rejudgeWaiting(proj);
         });
         if (!saved) return sendErr(res, 404, 'no such project');
         // The persona is the member's copy of its instructions; a readable path
@@ -23662,7 +23686,12 @@ async function handleRequest(req, res) {
         const project = loadProject(projectId);
         if (!project) return sendErr(res, 404, 'no such project');
         if (body.approve !== true) return sendErr(res, 400, 'approve must be true — spawning is the owner\'s decision');
-        if (project.status !== 'proposed') return sendErr(res, 409, `this project is ${project.status}, not proposed`);
+        if (project.status !== 'proposed') {
+          // A Spawn for a proposal an adoption discarded ([endDraft]) hears why.
+          const gone = project.manifest && project.manifest.discarded;
+          if (gone && Number(body.manifestRev) === Number(gone.rev)) return sendErr(res, 409, String(gone.reason));
+          return sendErr(res, 409, `this project is ${project.status}, not proposed`);
+        }
         // ⚠ NEVER A FIRST SPAWN BESIDE RUNNING MEMBERS: the proposal was drawn
         // for an empty roster, and spawning it would duplicate them ([endDraft]).
         if (projectsLib.liveRoster(project).length) {
@@ -23769,17 +23798,25 @@ async function handleRequest(req, res) {
             project: projectsLib.publicProject(project),
           });
         }
-        // ⚠ THE ROSTER MAY HAVE MOVED UNDER THE CARD (2026-12-05). A member that
-        // joined since the change was read can make one of its added roles a
-        // duplicate; the adopt route redraws the change, and this catches every
-        // other way in. Redrawn, stored, and refused with the change on offer.
-        const live = projectsLib.liveRoster(project);
-        const clash = (pc.added || []).map((a) => projectsLib.duplicateOf(project, a, live)).find(Boolean);
-        if (clash) {
-          const redrawn = pc.manifest ? projectsLib.pendingChangeFor(project, pc.manifest, pc.receivedAt) : null;
-          const moved = updateProject(projectId, (proj) => { proj.pendingChange = redrawn; }) || project;
+        // ⚠ THE ROSTER MAY HAVE MOVED UNDER THE CARD (2026-12-05). The change is
+        // judged again against the roster NOW ([projectsLib.redrawChange]: the
+        // lead's removed and changed lists kept as written, only its new roles
+        // judged again): a member that joined since can make an added role a
+        // duplicate, and one that ended since frees a role refused for it. The
+        // roster moves keep the record redrawn ([rejudgeWaiting]); this catches
+        // every other way in. Moved: stored, and refused with the change on offer.
+        const redrawn = projectsLib.redrawChange(project, pc);
+        if (projectsLib.changeToken(redrawn) !== projectsLib.changeToken(pc)) {
+          const moved = updateProject(projectId, rejudgeWaiting) || project;
+          const was = new Set((pc.duplicates || []).map((d) => d.role));
+          const still = new Set((redrawn.duplicates || []).map((d) => d.role));
+          const clash = (redrawn.duplicates || []).find((d) => !was.has(d.role));
+          const freed = [...was].filter((r) => !still.has(r));
+          const why = clash ? `${clash.role} ${clash.reason}`
+            : freed.length ? `${freed.join(', ')} no longer duplicates a running member`
+              : 'the notes on its roles changed';
           return sendJson(res, 409, {
-            error: `the roster changed since that card was drawn: ${clash.role} ${clash.reason}`,
+            error: `the roster changed since that card was drawn: ${why}`,
             project: projectsLib.publicProject(moved),
           });
         }

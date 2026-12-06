@@ -3384,6 +3384,13 @@ data class ProjectPendingChange(
      * daemon, or nothing refused) reads as empty.
      */
     val duplicates: List<PendingDuplicate> = emptyList(),
+    /**
+     * Added roles whose first prompt mentions members already running: they
+     * ARE spawned on Approve (a mention is not a duplicate), and the card shows
+     * each one's note beside the role so the person can decide. Absent (an
+     * older daemon, or no mention) reads as empty.
+     */
+    val mentions: List<PendingMention> = emptyList(),
     val problem: String? = null,
     /** Unix seconds. */
     val receivedAt: Long? = null,
@@ -3401,6 +3408,18 @@ data class PendingDuplicate(
     val name: String? = null,
     val memberRole: String = "",
     val reason: String = "",
+)
+
+/**
+ * An added [role] whose first prompt mentions running [members] (their peer
+ * names); [note] is the daemon's own words, "mentions appstores, already
+ * running", drawn beside the role as sent.
+ */
+@Serializable
+data class PendingMention(
+    val role: String = "",
+    val members: List<String> = emptyList(),
+    val note: String = "",
 )
 
 /** A role the change would spawn, with the whole first message it would get. */

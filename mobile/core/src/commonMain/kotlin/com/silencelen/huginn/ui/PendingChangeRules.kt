@@ -98,7 +98,9 @@ object PendingChangeRules {
         // First, so a card whose roles were all refused says so before anything else.
         if (change.duplicates.isNotEmpty()) out += Section(NOT_SPAWNED, change.duplicates.map { Row(it.role, meta = it.reason) })
         if (change.added.isNotEmpty()) {
-            out += Section(ADDED, change.added.map { a -> Row(a.role, meta = metaLine(a), text = a.firstPrompt, textLabel = FIRST_PROMPT) })
+            out += Section(ADDED, change.added.map { a ->
+                Row(a.role, meta = noted(metaLine(a), noteFor(change, a.role)), text = a.firstPrompt, textLabel = FIRST_PROMPT)
+            })
         }
         if (change.removed.isNotEmpty()) out += Section(REMOVED, change.removed.map { Row(it.role) })
         if (change.changed.isNotEmpty()) {
@@ -106,6 +108,16 @@ object PendingChangeRules {
         }
         return out
     }
+
+    /**
+     * The daemon's note for an added role whose first prompt mentions members
+     * already running ("mentions appstores, already running"), or null. The role
+     * is still spawned; the note is there so the person can decide.
+     */
+    fun noteFor(change: ProjectPendingChange, role: String): String? =
+        change.mentions.firstOrNull { it.role == role }?.note?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun noted(meta: String, note: String?): String = if (note == null) meta else "$meta · $note"
 
     /**
      * An added role's mode, working directory and model — every one said, with

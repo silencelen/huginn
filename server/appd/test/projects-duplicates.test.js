@@ -66,7 +66,7 @@ test('a role whose INTENDED session name is a running member\'s is a duplicate',
   assert.equal(d.name, `${SLUG}-ops`);
 });
 
-test('a DESCRIPTION naming a running member is a duplicate — case and punctuation variants too', () => {
+test('a DESCRIPTION naming a running member is a NOTE, never a refusal — case and punctuation variants too', () => {
   const p = projectOf([member('release', 'andvari-release', 'andvari-release')]);
   for (const text of [
     'Continue andvari-release from where it stopped',
@@ -74,16 +74,61 @@ test('a DESCRIPTION naming a running member is a duplicate — case and punctuat
     'continue ANDVARI_RELEASE',
     'continue (andvari.release)',
   ]) {
-    const d = projectsLib.duplicateOf(p, session('shipper', text));
-    assert.ok(d, `"${text}" names andvari-release`);
-    assert.equal(d.name, 'andvari-release');
+    assert.equal(projectsLib.duplicateOf(p, session('shipper', text)), null, `"${text}" only mentions andvari-release`);
+    const n = projectsLib.mentionOf(p, session('shipper', text));
+    assert.ok(n, `"${text}" names andvari-release`);
+    assert.deepEqual(n.members, ['andvari-release']);
+    assert.equal(n.note, 'mentions andvari-release, already running');
   }
   // By the member's role, a two-word one written with a space.
   const q = projectOf([member('hunt-wording', 'appstores2', 'appstores2')]);
-  assert.ok(projectsLib.duplicateOf(q, session('words', 'Take over Hunt Wording from here')));
+  assert.ok(projectsLib.mentionOf(q, session('words', 'Take over Hunt Wording from here')));
   // By the member's peer name.
   const r = projectOf([member('iphone-merge', 'lane-a', `${SLUG}/iphone-merge`)]);
-  assert.ok(projectsLib.duplicateOf(r, session('merger', `do what ${SLUG}/iphone-merge does`)));
+  assert.ok(projectsLib.mentionOf(r, session('merger', `do what ${SLUG}/iphone-merge does`)));
+  // Two members, one note; a name made only of digits is never a mention.
+  const two = projectOf([member('a', 'appstores', 'appstores'), member('b', 'appstores2', 'appstores2'), member('c', '0', `${SLUG}/c`)]);
+  assert.equal(projectsLib.mentionOf(two, session('qa', 'test what appstores and appstores2 land in 1.0.0')).note,
+    'mentions appstores and appstores2, already running');
+});
+
+test('a block whose new roles mention running members: every role on the card, each mention a note, in the token', () => {
+  const p = reported();
+  const block = { type: 'software', scope: 's', summary: 'two more', sessions: [
+    session('qa', 'Test every build that iphone-merge lands.'), session('translations', 'German strings.')] };
+  const pc = projectsLib.pendingChangeFor(p, block, 1);
+  assert.deepEqual(pc.added.map((a) => a.role), ['qa', 'translations']);
+  assert.deepEqual(pc.duplicates, []);
+  assert.deepEqual(pc.mentions, [{ role: 'qa', members: ['appstores'], note: 'mentions appstores, already running' }]);
+  assert.deepEqual(projectsLib.pendingChangeRow(pc).mentions, pc.mentions);
+  assert.equal(pc.token, projectsLib.changeToken(pc));
+  assert.notEqual(pc.token, projectsLib.changeToken({ ...pc, mentions: [] }), 'the note is part of what the card shows');
+  const plain = projectsLib.pendingChangeFor(p, { ...block, sessions: [block.sessions[1]] }, 1);
+  assert.equal(plain.mentions, undefined, 'no mention, no field: the change spells as before');
+});
+
+test('a waiting change judged again keeps the lead\'s removals: a newcomer is never one, an ended member frees its role', () => {
+  const p = projectOf([member('merge', 'wf-a', 'wf-a')]);
+  const block = { type: 'software', scope: 's', summary: null, sessions: [session('merge'), session('ship', 'pack it')] };
+  const pc = projectsLib.pendingChangeFor(p, block, 1);
+  // A member adopted after the block: not a removal, and the token is unchanged (nothing it shows moved).
+  p.members.push(member('helper', 'wf-helper', 'wf-helper'));
+  const again = projectsLib.redrawChange(p, pc);
+  assert.deepEqual(again.removed, []);
+  assert.deepEqual(again.added.map((a) => a.role), ['ship']);
+  assert.equal(again.token, pc.token);
+  // A newcomer the block's new role names: refused, and the token moves.
+  p.members.push(member('packer', 'ship', 'ship'));
+  const clash = projectsLib.redrawChange(p, pc);
+  assert.deepEqual(clash.duplicates.map((d) => d.role), ['ship']);
+  assert.deepEqual(clash.removed, []);
+  assert.notEqual(clash.token, pc.token);
+  // That member ends: its role is offered again, in the block's order, with the block's words.
+  p.members[2].endedAt = 9;
+  const freed = projectsLib.redrawChange(p, clash);
+  assert.deepEqual(freed.duplicates, []);
+  assert.deepEqual(freed.added, pc.added);
+  assert.equal(freed.token, pc.token);
 });
 
 test('a genuinely new role is not a duplicate; the lead and a member winding down are never matched', () => {

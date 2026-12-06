@@ -308,15 +308,17 @@ test('a roster-change card drawn BEFORE an adoption cannot spawn the role the ad
   const b = await projectUntil(stale.id, (x) => !!(x.row.pendingChange && x.row.pendingChange.added.length));
   const drawn = b.row.pendingChange;
   assert.deepEqual(drawn.added.map((x) => x.role), ['ship']);
-  runningSession('shipit');
-  const a = await post(`/v1/projects/${stale.id}/members`, { name: 'shipit', role: 'rel' });
+  // A running session NAMED like the role (a description that only mentions a
+  // member is a note, never a refusal — see projects-duplicates.test.js).
+  runningSession('ship');
+  const a = await post(`/v1/projects/${stale.id}/members`, { name: 'ship', role: 'rel' });
   assert.equal(201, a.status, JSON.stringify(a.body));
   const ap = await post(`/v1/projects/${stale.id}/approve-change`, { rev: drawn.rev, token: drawn.token });
   assert.equal(409, ap.status, JSON.stringify(ap.body));
   await wait(300);
-  assert.ok(!liveNames().includes('stale-three-ship'), 'the stale card spawned a duplicate of shipit');
+  assert.ok(!liveNames().includes('stale-three-ship'), 'the stale card spawned a duplicate of ship');
   const pc = (await detail(stale.id)).row.pendingChange;
   assert.deepEqual(pc.added, []);
-  assert.deepEqual(pc.duplicates.map((d) => [d.role, d.name]), [['ship', 'shipit']]);
+  assert.deepEqual(pc.duplicates.map((d) => [d.role, d.name]), [['ship', 'ship']]);
   assert.deepEqual(pc.removed, [], 'the member the refused role names is not a removal');
 });
