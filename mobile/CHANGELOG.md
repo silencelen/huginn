@@ -1,6 +1,6 @@
 # Huginn changelog
 
-## 3.27.0 — 2026-12-05
+## 3.27.0 — 2026-12-06
 
 ### Changed
 - Opening a session no longer shifts the conversation: the history loading bar sits in the header,

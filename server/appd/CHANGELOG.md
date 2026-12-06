@@ -9,7 +9,7 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
-## 3.29.0 — 2026-12-05
+## 3.29.0 — 2026-12-06
 
 ### Added
 - A held event loop is logged: any stretch over a second (`HUGINN_APPD_LOOP_LAG_MS`, default 1000,

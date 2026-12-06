@@ -8,7 +8,7 @@ and the daemon ([`server/appd/CHANGELOG.md`](server/appd/CHANGELOG.md)).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions use
 [SemVer](https://semver.org/).
 
-## [2.20.0] - 2026-12-05
+## [2.20.0] - 2026-12-06
 
 ### Changed
 - Reconnections to the daemon resume their TLS session instead of a full handshake. The daemon's
