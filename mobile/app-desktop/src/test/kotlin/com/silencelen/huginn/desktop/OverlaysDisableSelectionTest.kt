@@ -2,6 +2,7 @@ package com.silencelen.huginn.desktop
 
 import java.io.File
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
@@ -54,10 +55,25 @@ import kotlin.test.assertTrue
  * a tooltip, a menu row or an image viewer's caption was never usefully
  * selectable, because the drag that would select it dismisses it.
  *
- * WHY A SOURCE SCAN AND NOT A COMPOSE TEST. There is no compose-ui-test in :ui or
- * :app-desktop, and the crash needs a real pointer press against a real window
- * with a popup already up — it was reproduced with Xvfb + xdotool, which is not
- * something a unit suite can hold. The source text IS the rule.
+ * ⚠⚠ THE MATERIAL FAMILY TOO (2026-12-06). `AlertDialog`, `BasicAlertDialog`,
+ * `DropdownMenu` and `ModalBottomSheet` compose their slots in an overlay root of
+ * their own exactly like a raw `Popup`, and this gate never looked at them: the
+ * queued message's Delete confirm — an `AlertDialog` drawn by a row INSIDE the
+ * conversation's `SelectionContainer` since desktop 2.14.0 — closed the desktop
+ * on the press of its own "Delete" with this very exception. They are held to
+ * the rule in :ui and :app-desktop (everything the desktop draws, where a mouse
+ * press starts a selection), and in the phone's two conversation files; the
+ * phone's other dialogs are screens of their own, reached by touch, where a tap
+ * starts no selection. A family call is compliant when it sits INSIDE a
+ * `DisableSelection { … }` block — around the call, so every slot (title, text,
+ * both buttons) is covered — or, with a trailing content lambda, when that lambda
+ * is exactly one `DisableSelection` block as above. Any overlay may take the
+ * first form.
+ *
+ * THE SOURCE TEXT IS THE RULE; a composition proves one case. `QueuedBubbleTest`
+ * (:ui) presses the queued Delete dialog with a MOUSE under a
+ * `SelectionContainer` and throws without the wrap — a touch `performClick`
+ * never starts a selection, which is how that dialog shipped past every test.
  */
 class OverlaysDisableSelectionTest {
 
@@ -69,14 +85,33 @@ class OverlaysDisableSelectionTest {
      */
     private val knownSites = 4
 
+    /** The same floor for the Material family where it is checked (30 on 2026-12-06). */
+    private val knownFamilySites = 30
+
+    /** The phone's conversation files: the only :app files the family rule reads. */
+    private val phoneConversationFiles = setOf("SessionScreen.kt", "ChatScreen.kt")
+
     // ------------------------------------------------------------------ sources
 
     /** Shipped Kotlin in the four modules. Test sources excluded: a fixture may
      *  legitimately name these constructs without drawing anything. */
-    private fun sources(): List<File> {
-        val root = generateSequence(File("").absoluteFile) { it.parentFile }
+    private val root: File by lazy {
+        generateSequence(File("").absoluteFile) { it.parentFile }
             .firstOrNull { File(it, "settings.gradle.kts").isFile }
             ?: error("cannot find the gradle root from ${File("").absolutePath}")
+    }
+
+    /** The module a source file belongs to: its first path segment under the root. */
+    private fun moduleOf(file: File): String = file.relativeTo(root).path.split(File.separatorChar).first()
+
+    /** Where the Material family is held to the rule (see the class note). */
+    private fun familyChecked(file: File): Boolean = when (moduleOf(file)) {
+        "ui", "app-desktop" -> true
+        "app" -> file.name in phoneConversationFiles
+        else -> false
+    }
+
+    private fun sources(): List<File> {
         return listOf("core", "ui", "app", "app-desktop")
             .map { File(root, "$it/src") }
             .filter { it.isDirectory }
@@ -158,11 +193,23 @@ class OverlaysDisableSelectionTest {
         return i
     }
 
-    /** One overlay's content lambda: where its body starts and ends. */
-    private data class Site(val file: File, val what: String, val bodyStart: Int, val bodyEnd: Int)
+    /**
+     * One overlay: where its call starts, and its content lambda's body when it
+     * has one (-1 when it has none: an `AlertDialog`'s slots are named lambdas).
+     */
+    private data class Site(
+        val file: File,
+        val what: String,
+        val callStart: Int,
+        val bodyStart: Int,
+        val bodyEnd: Int,
+        val family: Boolean = false,
+    )
 
     private val trailingLambdaOverlay = Regex("""(?<![A-Za-z0-9_.])(Popup|Dialog|DialogWindow)\s*\(""")
     private val tooltipOverlay = Regex("""(?<![A-Za-z0-9_.])TooltipArea\s*\(""")
+    private val materialOverlay =
+        Regex("""(?<![A-Za-z0-9_.])(AlertDialog|BasicAlertDialog|DropdownMenu|ModalBottomSheet)\s*\(""")
 
     private fun sites(file: File, s: String): List<Site> {
         val found = mutableListOf<Site>()
@@ -174,7 +221,7 @@ class OverlaysDisableSelectionTest {
             if (brace >= s.length || s[brace] != '{') continue
             val end = closeBrace(s, brace)
             if (end < 0) continue
-            found += Site(file, m.groupValues[1], brace + 1, end)
+            found += Site(file, m.groupValues[1], m.range.first, brace + 1, end)
         }
         // TooltipArea(tooltip = { content }, …) — the TOOLTIP half only; the
         // `content` half is the hovered row and stays selectable.
@@ -186,32 +233,65 @@ class OverlaysDisableSelectionTest {
             val brace = s.indexOf('{', named).takeIf { it in named until afterCall } ?: continue
             val end = closeBrace(s, brace)
             if (end < 0) continue
-            found += Site(file, "TooltipArea tooltip", brace + 1, end)
+            found += Site(file, "TooltipArea tooltip", m.range.first, brace + 1, end)
+        }
+        // AlertDialog(…) · DropdownMenu(…) { content } · … where the family is checked.
+        if (familyChecked(file)) {
+            for (m in materialOverlay.findAll(s)) {
+                val afterCall = closeParen(s, s.indexOf('(', m.range.first))
+                if (afterCall < 0) continue
+                val brace = firstCodeIndex(s, afterCall, s.length)
+                val end = if (brace < s.length && s[brace] == '{') closeBrace(s, brace) else -1
+                found += if (end < 0) Site(file, m.groupValues[1], m.range.first, -1, -1, family = true)
+                else Site(file, m.groupValues[1], m.range.first, brace + 1, end, family = true)
+            }
         }
         return found
     }
 
-    private fun scan(): List<Pair<Site, String?>> = sources().flatMap { file ->
-        val s = blank(file.readText())
-        sites(file, s).map { site ->
-            val first = firstCodeIndex(s, site.bodyStart, site.bodyEnd)
-            val fault: String? = when {
-                !s.startsWith("DisableSelection", first) ->
-                    "does not open with DisableSelection"
-                else -> {
-                    val brace = s.indexOf('{', first)
-                    val end = if (brace in first until site.bodyEnd) closeBrace(s, brace) else -1
-                    when {
-                        end < 0 -> "DisableSelection has no block"
-                        firstCodeIndex(s, end + 1, site.bodyEnd) < site.bodyEnd ->
-                            "draws something after the DisableSelection block"
-                        else -> null
-                    }
+    /** True when a block that encloses [at] is a `DisableSelection { … }` lambda. */
+    private fun enclosedByDisableSelection(s: String, at: Int): Boolean {
+        val name = "DisableSelection"
+        var depth = 0
+        for (i in at - 1 downTo 0) {
+            when (s[i]) {
+                '}' -> depth++
+                '{' -> if (depth > 0) depth-- else {
+                    var j = i - 1
+                    while (j >= 0 && s[j].isWhitespace()) j--
+                    val from = j - name.length + 1
+                    if (from >= 0 && s.regionMatches(from, name, 0, name.length) &&
+                        (from == 0 || !(s[from - 1].isLetterOrDigit() || s[from - 1] == '_' || s[from - 1] == '.'))
+                    ) return true
                 }
             }
-            site to fault
+        }
+        return false
+    }
+
+    /** The content-lambda rule: exactly one `DisableSelection` block, first to last. */
+    private fun contentFault(s: String, site: Site): String? {
+        val first = firstCodeIndex(s, site.bodyStart, site.bodyEnd)
+        if (!s.startsWith("DisableSelection", first)) return "does not open with DisableSelection"
+        val brace = s.indexOf('{', first)
+        val end = if (brace in first until site.bodyEnd) closeBrace(s, brace) else -1
+        return when {
+            end < 0 -> "DisableSelection has no block"
+            firstCodeIndex(s, end + 1, site.bodyEnd) < site.bodyEnd -> "draws something after the DisableSelection block"
+            else -> null
         }
     }
+
+    private fun faults(file: File, s: String): List<Pair<Site, String?>> = sites(file, s).map { site ->
+        site to when {
+            // Around the call: every slot and the content at once.
+            enclosedByDisableSelection(s, site.callStart) -> null
+            site.bodyStart < 0 -> "is not inside a DisableSelection block (its slots compose in its own root)"
+            else -> contentFault(s, site)
+        }
+    }
+
+    private fun scan(): List<Pair<Site, String?>> = sources().flatMap { file -> faults(file, blank(file.readText())) }
 
     private fun line(file: File, index: Int) =
         file.readText().take(index).count { it == '\n' } + 1
@@ -225,25 +305,64 @@ class OverlaysDisableSelectionTest {
 
     @Test
     fun `every overlay in the tree is still found`() {
-        val found = scan()
+        val found = scan().map { it.first }
+        val raw = found.count { !it.family }
+        val family = found.count { it.family }
         assertTrue(
-            found.size >= knownSites,
-            "found ${found.size} overlay content lambdas, expected at least $knownSites — " +
+            raw >= knownSites,
+            "found $raw overlay content lambdas, expected at least $knownSites — " +
                 "the patterns have stopped matching and this gate is scanning nothing",
+        )
+        assertTrue(
+            family >= knownFamilySites,
+            "found $family AlertDialog/DropdownMenu/… calls where they are checked, expected at least " +
+                "$knownFamilySites — the pattern or the module scope has stopped matching",
         )
     }
 
     @Test
     fun `no overlay composes selectable text inside a SelectionContainer`() {
         val offences = scan().filter { it.second != null }.map { (site, fault) ->
-            "${site.file.path}:${line(site.file, site.bodyStart)}  ${site.what} $fault"
+            "${site.file.path}:${line(site.file, site.callStart)}  ${site.what} $fault"
         }
         assertTrue(
             offences.isEmpty(),
             "an overlay's content is a SEPARATE layout root: a Text in it registers with the " +
-                "transcript's selection registrar and the next press-drag throws \"layouts are not " +
-                "part of the same hierarchy\". Wrap the whole content lambda in DisableSelection:\n" +
-                offences.joinToString("\n"),
+                "transcript's selection registrar and the next mouse press or press-drag throws " +
+                "\"layouts are not part of the same hierarchy\". Wrap the call (or its whole content " +
+                "lambda) in DisableSelection:\n" + offences.joinToString("\n"),
         )
+    }
+
+    /** The scanner itself, on snippets: what it must flag and what it must pass. */
+    @Test
+    fun `the family rule flags a bare dialog or menu and passes a wrapped one`() {
+        fun faultsOf(module: String, name: String, src: String) =
+            faults(File(root, "$module/src/main/kotlin/$name"), blank(src)).map { it.first.what to it.second }
+        val bare = """
+            @Composable fun A(open: Boolean) {
+                if (open) AlertDialog(onDismissRequest = {}, text = { Text("Delete?") }, confirmButton = {})
+            }
+        """.trimIndent()
+        val wrapped = """
+            @Composable fun A(open: Boolean) {
+                if (open) {
+                    DisableSelection {
+                        AlertDialog(onDismissRequest = {}, text = { Text("Delete?") }, confirmButton = {})
+                    }
+                }
+            }
+        """.trimIndent()
+        val menuBare = "@Composable fun M() { DropdownMenu(expanded = true, onDismissRequest = {}) { Text(\"row\") } }"
+        val menuContent = "@Composable fun M() { DropdownMenu(expanded = true, onDismissRequest = {}) { DisableSelection { Text(\"row\") } } }"
+        val notThis = "@Composable fun N() { NotADisableSelection { AlertDialog(onDismissRequest = {}, confirmButton = {}) } }"
+        assertTrue(faultsOf("ui", "A.kt", bare).single().second != null, "a bare AlertDialog passed")
+        assertEquals(listOf("AlertDialog" to null), faultsOf("app-desktop", "A.kt", wrapped))
+        assertTrue(faultsOf("ui", "M.kt", menuBare).single().second != null, "a bare DropdownMenu passed")
+        assertEquals(listOf("DropdownMenu" to null), faultsOf("ui", "M.kt", menuContent))
+        assertTrue(faultsOf("ui", "N.kt", notThis).single().second != null, "a look-alike wrapper passed")
+        // The phone: its conversation files only.
+        assertTrue(faultsOf("app", "SessionScreen.kt", bare).single().second != null, "the phone's conversation was not read")
+        assertTrue(faultsOf("app", "DevicesScreen.kt", bare).isEmpty(), "a phone screen of its own was held to the rule")
     }
 }

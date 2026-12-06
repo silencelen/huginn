@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -224,38 +225,40 @@ private fun AppEditorDialog(
             onConfirm = { confirmRemove = false; onDelete() },
         )
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title, style = MaterialTheme.typography.titleSmall) },
-        text = {
-            AppFormFields(
-                form = form,
-                kinds = kinds,
-                onChange = onChange,
-                onCopyFix = onCopyFix,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        },
-        confirmButton = {
-            TextButton(enabled = form.sendable, onClick = onConfirm) { Text(confirm) }
-        },
-        dismissButton = {
-            Row {
-                // ⚠ THE FIX LINES ARE COPYABLE FROM THE CHROME (P-23/D-19), not
-                // only from the bottom of a panel that has to be scrolled to.
-                // These are shell lines somebody is expected to run on ANOTHER
-                // machine; the panel keeps its own Copy for a reader who is
-                // already down there, and this one is for everyone else. Same
-                // placement the phone chose, so the two dialogs agree.
-                if (fixText.isNotBlank()) {
-                    TextButton(onClick = { onCopyFix(fixText) }) { Text("Copy fix") }
+    DisableSelection {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(title, style = MaterialTheme.typography.titleSmall) },
+            text = {
+                AppFormFields(
+                    form = form,
+                    kinds = kinds,
+                    onChange = onChange,
+                    onCopyFix = onCopyFix,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = form.sendable, onClick = onConfirm) { Text(confirm) }
+            },
+            dismissButton = {
+                Row {
+                    // ⚠ THE FIX LINES ARE COPYABLE FROM THE CHROME (P-23/D-19), not
+                    // only from the bottom of a panel that has to be scrolled to.
+                    // These are shell lines somebody is expected to run on ANOTHER
+                    // machine; the panel keeps its own Copy for a reader who is
+                    // already down there, and this one is for everyone else. Same
+                    // placement the phone chose, so the two dialogs agree.
+                    if (fixText.isNotBlank()) {
+                        TextButton(onClick = { onCopyFix(fixText) }) { Text("Copy fix") }
+                    }
+                    if (onDelete != null) {
+                        TextButton(onClick = { confirmRemove = true }) { Text("Remove") }
+                    } else {
+                        TextButton(onClick = onDismiss) { Text("Cancel") }
+                    }
                 }
-                if (onDelete != null) {
-                    TextButton(onClick = { confirmRemove = true }) { Text("Remove") }
-                } else {
-                    TextButton(onClick = onDismiss) { Text("Cancel") }
-                }
-            }
-        },
-    )
+            },
+        )
+    }
 }

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -226,33 +227,35 @@ private fun PadEditor(store: AppStore, target: PadTarget?, modifier: Modifier) {
     }
 
     if (picking) {
-        AlertDialog(
-            onDismissRequest = { picking = false },
-            title = {},
-            text = {
-                SendTargetPanel(
-                    sessions = sessions,
-                    chats = chats,
-                    title = "Send this page to",
-                    // No "new chat" row: a page is being sent from somewhere, and
-                    // minting an empty conversation on the host to receive it is a
-                    // side effect nobody asked the picker for.
-                    onNewChat = null,
-                    onSession = { name ->
-                        picking = false
-                        store.appendToDraft(DraftBook.sessionKey(name), text)
-                        store.openSession(name)
-                        store.openView(View.SESSIONS)
-                    },
-                    onChat = { id ->
-                        picking = false
-                        store.appendToDraft(DraftBook.chatKey(id), text)
-                        store.openChat(id)
-                        store.openView(View.CHATS)
-                    },
-                )
-            },
-            confirmButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } },
-        )
+        DisableSelection {
+            AlertDialog(
+                onDismissRequest = { picking = false },
+                title = {},
+                text = {
+                    SendTargetPanel(
+                        sessions = sessions,
+                        chats = chats,
+                        title = "Send this page to",
+                        // No "new chat" row: a page is being sent from somewhere, and
+                        // minting an empty conversation on the host to receive it is a
+                        // side effect nobody asked the picker for.
+                        onNewChat = null,
+                        onSession = { name ->
+                            picking = false
+                            store.appendToDraft(DraftBook.sessionKey(name), text)
+                            store.openSession(name)
+                            store.openView(View.SESSIONS)
+                        },
+                        onChat = { id ->
+                            picking = false
+                            store.appendToDraft(DraftBook.chatKey(id), text)
+                            store.openChat(id)
+                            store.openView(View.CHATS)
+                        },
+                    )
+                },
+                confirmButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } },
+            )
+        }
     }
 }

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.AssistChip
@@ -164,27 +165,29 @@ fun OptionPickerChip(
             },
             colors = AssistChipDefaults.assistChipColors(labelColor = MaterialTheme.colorScheme.onSurface),
         )
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            options.forEach { (value, text) ->
-                // Tighter than Material's 48 dp row, not tight (owner, 10-01: the
-                // model/effort/mode lists were "loose"). A mouse needs no thumb target.
-                DropdownMenuItem(
-                    text = { Text(text, style = MaterialTheme.typography.bodySmall) },
-                    onClick = { open = false; onPick(value) },
-                    modifier = Modifier.height(32.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                )
-            }
-            if (disabled.isNotEmpty() && options.isNotEmpty()) HorizontalDivider()
-            disabled.forEach { text ->
-                // Material's own disabled ink; not clickable, so not a control.
-                DropdownMenuItem(
-                    text = { Text(text, style = MaterialTheme.typography.bodySmall) },
-                    onClick = {},
-                    enabled = false,
-                    modifier = Modifier.height(32.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                )
+        DisableSelection {
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                options.forEach { (value, text) ->
+                    // Tighter than Material's 48 dp row, not tight (owner, 10-01: the
+                    // model/effort/mode lists were "loose"). A mouse needs no thumb target.
+                    DropdownMenuItem(
+                        text = { Text(text, style = MaterialTheme.typography.bodySmall) },
+                        onClick = { open = false; onPick(value) },
+                        modifier = Modifier.height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                    )
+                }
+                if (disabled.isNotEmpty() && options.isNotEmpty()) HorizontalDivider()
+                disabled.forEach { text ->
+                    // Material's own disabled ink; not clickable, so not a control.
+                    DropdownMenuItem(
+                        text = { Text(text, style = MaterialTheme.typography.bodySmall) },
+                        onClick = {},
+                        enabled = false,
+                        modifier = Modifier.height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                    )
+                }
             }
         }
     }

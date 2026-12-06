@@ -18,6 +18,8 @@
 - Opening a project member whose session has ended no longer bounces between screens; its row says
   when it ended.
 - A chat whose messages are gone no longer flashes the new-chat placeholder.
+- Deleting a queued message, or saving it empty, no longer closes the app with an error when you
+  click in its confirm.
 
 ## 2.19.0
 

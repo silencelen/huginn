@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
@@ -661,55 +662,57 @@ fun ColumnScope.PrivacyPage(store: AppStore, mark: String?) {
     }
 
     if (confirming) {
-        AlertDialog(
-            onDismissRequest = { confirming = false },
-            title = { Text("Remove this computer's access?") },
-            text = {
-                Text(
-                    "huginn is asked first to drop every enrolment this machine holds — " +
-                        "the one that runs work here, and the local-AI one if this box " +
-                        "serves models. Then this app forgets its token, its enrolment and " +
-                        "any half-written messages, and asks for a server and token again.\n\n" +
-                        "Nothing on huginn is deleted: chats, sessions and Rounds are all " +
-                        "still there. If huginn cannot be reached, nothing changes here " +
-                        "either — try again when it is.",
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy,
-                    onClick = {
-                        confirming = false
-                        busy = true
-                        outcome = null
-                        // The APP's scope, not the composition's: navigating away
-                        // from Settings must not cancel a flow that is halfway
-                        // through retiring rows at the daemon.
-                        store.scope.launch {
-                            store.removeThisComputer()
-                                .onSuccess {
-                                    outcome = when (it) {
-                                        0 -> "removed — this computer held no enrolment; " +
-                                            "the token here is cleared"
-                                        1 -> "removed — 1 enrolment dropped and the token here is cleared"
-                                        else -> "removed — $it enrolments dropped and the token here is cleared"
+        DisableSelection {
+            AlertDialog(
+                onDismissRequest = { confirming = false },
+                title = { Text("Remove this computer's access?") },
+                text = {
+                    Text(
+                        "huginn is asked first to drop every enrolment this machine holds — " +
+                            "the one that runs work here, and the local-AI one if this box " +
+                            "serves models. Then this app forgets its token, its enrolment and " +
+                            "any half-written messages, and asks for a server and token again.\n\n" +
+                            "Nothing on huginn is deleted: chats, sessions and Rounds are all " +
+                            "still there. If huginn cannot be reached, nothing changes here " +
+                            "either — try again when it is.",
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = !busy,
+                        onClick = {
+                            confirming = false
+                            busy = true
+                            outcome = null
+                            // The APP's scope, not the composition's: navigating away
+                            // from Settings must not cancel a flow that is halfway
+                            // through retiring rows at the daemon.
+                            store.scope.launch {
+                                store.removeThisComputer()
+                                    .onSuccess {
+                                        outcome = when (it) {
+                                            0 -> "removed — this computer held no enrolment; " +
+                                                "the token here is cleared"
+                                            1 -> "removed — 1 enrolment dropped and the token here is cleared"
+                                            else -> "removed — $it enrolments dropped and the token here is cleared"
+                                        }
                                     }
-                                }
-                                .onFailure {
-                                    // The core's own sentence when it is the core that did
-                                    // not confirm: "could not reach huginn" would send the
-                                    // owner after the wrong machine.
-                                    outcome = it.message?.takeIf { m -> m.startsWith("huginn core") }
-                                        ?: ("could not reach huginn (${it.message}) — " +
-                                            "nothing changed here; try again when it answers")
-                                }
-                            busy = false
-                        }
-                    },
-                ) { Text("Remove") }
-            },
-            dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } },
-        )
+                                    .onFailure {
+                                        // The core's own sentence when it is the core that did
+                                        // not confirm: "could not reach huginn" would send the
+                                        // owner after the wrong machine.
+                                        outcome = it.message?.takeIf { m -> m.startsWith("huginn core") }
+                                            ?: ("could not reach huginn (${it.message}) — " +
+                                                "nothing changed here; try again when it answers")
+                                    }
+                                busy = false
+                            }
+                        },
+                    ) { Text("Remove") }
+                },
+                dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } },
+            )
+        }
     }
 }
 

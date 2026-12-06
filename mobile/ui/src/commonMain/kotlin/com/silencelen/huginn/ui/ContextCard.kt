@@ -384,13 +384,15 @@ private fun ContextCardPopup(anchorHeightPx: Int, onDismiss: () -> Unit, content
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ContextCardSheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        // Capped and scrolled inside, like the Overview's node sheet: a sheet has
-        // no more room than the window it opens in.
-        Box(
-            Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp).padding(bottom = 28.dp),
-        ) { content() }
+    DisableSelection {
+        ModalBottomSheet(onDismissRequest = onDismiss) {
+            // Capped and scrolled inside, like the Overview's node sheet: a sheet has
+            // no more room than the window it opens in.
+            Box(
+                Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp).padding(bottom = 28.dp),
+            ) { content() }
+        }
     }
 }
 

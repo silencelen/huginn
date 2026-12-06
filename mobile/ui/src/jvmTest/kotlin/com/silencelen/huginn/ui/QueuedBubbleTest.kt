@@ -3,6 +3,8 @@ package com.silencelen.huginn.ui
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -10,9 +12,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
@@ -41,9 +45,14 @@ class QueuedBubbleTest {
 
     private val calls = mutableListOf<String>()
 
+    /**
+     * @param selectable draw the list inside a `SelectionContainer`, as both
+     *   shells draw the conversation — the difference a mouse can find.
+     */
     private fun ComposeUiTest.session(
         queue: CcQueue,
         answer: suspend (String) -> QueueEditResult = { QueueEditResult(ok = true, result = "deleted") },
+        selectable: Boolean = false,
     ): () -> QueuedMessageController {
         var ctl: QueuedMessageController? = null
         setContent {
@@ -57,12 +66,15 @@ class QueuedBubbleTest {
                 ctl = c
                 val events = QueuedEdits.withQueued(emptyList(), c.queue)
                 CompositionLocalProvider(LocalQueuedMessages provides c) {
-                    Box(Modifier.width(390.dp)) {
-                        Column {
-                            events.forEach { TranscriptEventItem(it, onCopy = {}) }
-                            QueuedEditNotes(c, onCopy = {})
+                    val list: @Composable () -> Unit = {
+                        Box(Modifier.width(390.dp)) {
+                            Column {
+                                events.forEach { TranscriptEventItem(it, onCopy = {}) }
+                                QueuedEditNotes(c, onCopy = {})
+                            }
                         }
                     }
+                    if (selectable) SelectionContainer { list() } else list()
                 }
             }
         }
@@ -108,6 +120,50 @@ class QueuedBubbleTest {
         onAllNodesWithText("Delete", useUnmergedTree = true)[2].performClick()
         waitForIdle()
         assertEquals(listOf("delete bbbbbbbbbbbb"), calls)
+    }
+
+    /**
+     * ⚠ THE DESKTOP CRASH (2026-12-06; every desktop since 2.14.0): Delete on a
+     * queued message closed the client with "layouts are not part of the same
+     * hierarchy". Both shells draw the conversation inside ONE
+     * `SelectionContainer`, and the confirm dialog — a separate layout root —
+     * inherited its selection registrar, so the dialog's words joined the
+     * conversation's selection. A MOUSE press on them starts a selection, which
+     * sorts every selectable by position: across two roots that share no
+     * ancestor. A tap starts none, which is why the tests above (and the phone)
+     * never met it. The rule for every overlay: OverlaysDisableSelectionTest.
+     */
+    @Test
+    fun `under the conversation's selection a mouse deletes through the dialog`() = runComposeUiTest {
+        session(CcQueue(certain = true, items = listOf(item("aaaaaaaaaaaa", "go"))), selectable = true)
+        onNodeWithText("Delete", useUnmergedTree = true).performMouseInput { click(center) }
+        waitForIdle()
+        assertEquals(1, count(QueuedEdits.DELETE_ASK))
+        // The dialog's words, then its verb, pressed as a pointer presses them.
+        onNodeWithText(QueuedEdits.DELETE_ASK, useUnmergedTree = true).performMouseInput { click(center) }
+        waitForIdle()
+        assertTrue(calls.isEmpty(), "pressing the question is not the confirm")
+        onAllNodesWithText("Delete", useUnmergedTree = true)[1].performMouseInput { click(center) }
+        waitForIdle()
+        assertEquals(listOf("delete aaaaaaaaaaaa"), calls)
+    }
+
+    /** The same dialog reached from Edit: emptied words ask before deleting. */
+    @Test
+    fun `under the conversation's selection a mouse confirms an emptied edit`() = runComposeUiTest {
+        session(CcQueue(certain = true, items = listOf(item("aaaaaaaaaaaa", "first draft"))), selectable = true)
+        onNodeWithText("Edit", useUnmergedTree = true).performMouseInput { click(center) }
+        waitForIdle()
+        onNodeWithText("first draft").performTextReplacement("")
+        onNodeWithText("Save", useUnmergedTree = true).performMouseInput { click(center) }
+        waitForIdle()
+        assertEquals(1, count(QueuedEdits.EMPTY_ASK))
+        onNodeWithText(QueuedEdits.EMPTY_ASK, useUnmergedTree = true).performMouseInput { click(center) }
+        waitForIdle()
+        onAllNodesWithText("Delete", useUnmergedTree = true).let { it[it.fetchSemanticsNodes().size - 1] }
+            .performMouseInput { click(center) }
+        waitForIdle()
+        assertEquals(listOf("delete aaaaaaaaaaaa"), calls)
     }
 
     @Test

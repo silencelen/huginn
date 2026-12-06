@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Delete
@@ -132,23 +133,25 @@ fun ScratchpadListView(
         )
     }
     deleting?.let { pad ->
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("Delete \"${pad.name}\"?") },
-            text = { Text("The page and everything written on it go. Nothing else is affected.") },
-            confirmButton = {
-                // ⚠ THE DESTRUCTIVE VERB IS RED. Every other confirm in this
-                // product reddens the verb that loses something (`ConfirmDialog`
-                // in the desktop shell does it for End, Delete and Forget), and
-                // this one drew "Delete" in the same accent as "Cancel" — two
-                // buttons that look alike over an irreversible choice, on the one
-                // dialog where the reader is being asked to be sure.
-                TextButton(onClick = { deleting = null; onDelete(pad) }) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
-        )
+        DisableSelection {
+            AlertDialog(
+                onDismissRequest = { deleting = null },
+                title = { Text("Delete \"${pad.name}\"?") },
+                text = { Text("The page and everything written on it go. Nothing else is affected.") },
+                confirmButton = {
+                    // ⚠ THE DESTRUCTIVE VERB IS RED. Every other confirm in this
+                    // product reddens the verb that loses something (`ConfirmDialog`
+                    // in the desktop shell does it for End, Delete and Forget), and
+                    // this one drew "Delete" in the same accent as "Cancel" — two
+                    // buttons that look alike over an irreversible choice, on the one
+                    // dialog where the reader is being asked to be sure.
+                    TextButton(onClick = { deleting = null; onDelete(pad) }) {
+                        Text("Delete", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
+            )
+        }
     }
 }
 
@@ -214,36 +217,38 @@ private fun NewPadDialog(taken: List<String>, onDismiss: () -> Unit, onConfirm: 
     // "there is already a page with that name" before pressing anything is the
     // difference between a form and a round trip.
     val problem = if (name.isBlank()) null else ScratchpadRules.nameProblem(name, taken)
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("New page") },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    singleLine = true,
-                    isError = problem != null,
-                    placeholder = { Text("What is it for") },
-                )
-                problem?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(top = 6.dp),
+    DisableSelection {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("New page") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        singleLine = true,
+                        isError = problem != null,
+                        placeholder = { Text("What is it for") },
                     )
+                    problem?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
                 }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onConfirm(name.trim()) },
-                enabled = name.isNotBlank() && problem == null,
-            ) { Text("Create") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { onConfirm(name.trim()) },
+                    enabled = name.isNotBlank() && problem == null,
+                ) { Text("Create") }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        )
+    }
 }
 
 // ------------------------------------------------------------------- editor
@@ -510,35 +515,37 @@ private fun RenamePadDialog(
 ) {
     var name by remember { mutableStateOf(current) }
     val problem = if (name == current) null else ScratchpadRules.nameProblem(name, taken)
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Rename page") },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    singleLine = true,
-                    isError = problem != null,
-                )
-                problem?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(top = 6.dp),
+    DisableSelection {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Rename page") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        singleLine = true,
+                        isError = problem != null,
                     )
+                    problem?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
                 }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onConfirm(name.trim()) },
-                enabled = name.isNotBlank() && problem == null && name != current,
-            ) { Text("Rename") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { onConfirm(name.trim()) },
+                    enabled = name.isNotBlank() && problem == null && name != current,
+                ) { Text("Rename") }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        )
+    }
 }
 
 // -------------------------------------------------------------- the composer

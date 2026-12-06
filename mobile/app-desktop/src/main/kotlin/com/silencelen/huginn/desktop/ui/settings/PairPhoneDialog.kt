@@ -3,6 +3,7 @@ package com.silencelen.huginn.desktop.ui.settings
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -82,55 +83,57 @@ internal fun PairPhoneDialog(socket: Path, onClose: () -> Unit) {
         }
     }
     val state by flow.state.collectAsState()
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("Pair a phone") },
-        text = {
-            Column(Modifier.testTag("pair-phone"), horizontalAlignment = Alignment.CenterHorizontally) {
-                when (val s = state) {
-                    PairPhoneFlow.State.Idle, PairPhoneFlow.State.Minting -> Text("Making a code…")
-                    is PairPhoneFlow.State.Showing -> {
-                        Text(
-                            "In the Huginn app on the phone, scan this code.",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        QrPlate(s.qr, Modifier.padding(top = 12.dp))
-                        Text(
-                            s.groupedCode,
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.padding(top = 12.dp),
-                        )
-                        if (s.hosts.isNotEmpty()) {
+    DisableSelection {
+        AlertDialog(
+            onDismissRequest = onClose,
+            title = { Text("Pair a phone") },
+            text = {
+                Column(Modifier.testTag("pair-phone"), horizontalAlignment = Alignment.CenterHorizontally) {
+                    when (val s = state) {
+                        PairPhoneFlow.State.Idle, PairPhoneFlow.State.Minting -> Text("Making a code…")
+                        is PairPhoneFlow.State.Showing -> {
                             Text(
-                                s.hosts.joinToString(" · "),
+                                "In the Huginn app on the phone, scan this code.",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            QrPlate(s.qr, Modifier.padding(top = 12.dp))
+                            Text(
+                                s.groupedCode,
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.padding(top = 12.dp),
+                            )
+                            if (s.hosts.isNotEmpty()) {
+                                Text(
+                                    s.hosts.joinToString(" · "),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(top = 6.dp),
+                                )
+                            }
+                            Text(
+                                "Server ${s.fpShort}",
+                                fontFamily = FontFamily.Monospace,
                                 style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                            // `second` is read so this line is redrawn each tick.
+                            Text(
+                                remember(s, second) { flow.countdown().orEmpty() },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 6.dp),
                             )
                         }
-                        Text(
-                            "Server ${s.fpShort}",
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                        // `second` is read so this line is redrawn each tick.
-                        Text(
-                            remember(s, second) { flow.countdown().orEmpty() },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 6.dp),
-                        )
+                        PairPhoneFlow.State.Expired -> Text("This code expired")
+                        is PairPhoneFlow.State.Failed -> Text(s.message, color = MaterialTheme.colorScheme.error)
                     }
-                    PairPhoneFlow.State.Expired -> Text("This code expired")
-                    is PairPhoneFlow.State.Failed -> Text(s.message, color = MaterialTheme.colorScheme.error)
                 }
-            }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
-        dismissButton = {
-            TextButton(onClick = { flow.newCode() }, enabled = state != PairPhoneFlow.State.Minting) { Text("New code") }
-        },
-    )
+            },
+            confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
+            dismissButton = {
+                TextButton(onClick = { flow.newCode() }, enabled = state != PairPhoneFlow.State.Minting) { Text("New code") }
+            },
+        )
+    }
 }

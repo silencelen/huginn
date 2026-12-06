@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
@@ -88,108 +89,110 @@ fun CreateProjectSheet(
     val ready = !busy && name.isNotBlank() && brief.isNotBlank() &&
         nameProblem == null && briefProblem == null && cwdProblem == null
 
-    AlertDialog(
-        modifier = modifier,
-        onDismissRequest = onDismiss,
-        title = { Text("New project") },
-        text = {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    singleLine = true,
-                    label = { Text("Name") },
-                    // The namespace, shown where it is still negotiable.
-                    supportingText = {
-                        if (slug.isNotEmpty()) {
-                            Text(
-                                "sessions will be called $slug/lead, $slug/<role>",
-                                style = MaterialTheme.typography.labelSmall,
+    DisableSelection {
+        AlertDialog(
+            modifier = modifier,
+            onDismissRequest = onDismiss,
+            title = { Text("New project") },
+            text = {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        singleLine = true,
+                        label = { Text("Name") },
+                        // The namespace, shown where it is still negotiable.
+                        supportingText = {
+                            if (slug.isNotEmpty()) {
+                                Text(
+                                    "sessions will be called $slug/lead, $slug/<role>",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        },
+                        isError = nameProblem != null,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    nameProblem?.let { Problem(it) }
+                    Spacer(Modifier.height(8.dp))
+                    // ⚠ A CLOSED VOCABULARY, DRAWN AS ONE. The daemon refuses a create
+                    // whose kind is not one of these six, so a free-text field here
+                    // would be a round trip to be told what a chip could have said.
+                    Text(
+                        "Kind",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(Modifier.fillMaxWidth()) {
+                        ProjectRules.KINDS.forEach { k ->
+                            FilterChip(
+                                colors = huginnFilterChipColors(),
+                                selected = k == kind,
+                                onClick = { kind = k },
+                                label = { Text(k, style = MaterialTheme.typography.labelMedium, maxLines = 1) },
+                                modifier = Modifier.padding(end = 6.dp),
                             )
                         }
-                    },
-                    isError = nameProblem != null,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                nameProblem?.let { Problem(it) }
-                Spacer(Modifier.height(8.dp))
-                // ⚠ A CLOSED VOCABULARY, DRAWN AS ONE. The daemon refuses a create
-                // whose kind is not one of these six, so a free-text field here
-                // would be a round trip to be told what a chip could have said.
-                Text(
-                    "Kind",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                FlowRow(Modifier.fillMaxWidth()) {
-                    ProjectRules.KINDS.forEach { k ->
-                        FilterChip(
-                            colors = huginnFilterChipColors(),
-                            selected = k == kind,
-                            onClick = { kind = k },
-                            label = { Text(k, style = MaterialTheme.typography.labelMedium, maxLines = 1) },
-                            modifier = Modifier.padding(end = 6.dp),
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = brief,
+                        onValueChange = { brief = it },
+                        label = { Text("Brief") },
+                        placeholder = { Text("what this cluster is for, and what the lead should size") },
+                        isError = briefProblem != null,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
+                    )
+                    briefProblem?.let { Problem(it) }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = cwd,
+                        onValueChange = { cwd = it },
+                        singleLine = true,
+                        label = { Text("Directory") },
+                        placeholder = { Text(ProjectRules.newFolderWords(projectsDir, name)) },
+                        isError = cwdProblem != null,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    cwdProblem?.let { Problem(it) }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        CREATE_PROJECT_BLURB,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    // ⚠ THE DAEMON'S OWN WORDS, UNTOUCHED. See the KDoc — four lines
+                    // rather than two, because the sentence that matters here ends in
+                    // the instruction and a warning cut before its own consequence is
+                    // a warning that has not been given.
+                    refusal?.takeIf { it.isNotBlank() }?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = brief,
-                    onValueChange = { brief = it },
-                    label = { Text("Brief") },
-                    placeholder = { Text("what this cluster is for, and what the lead should size") },
-                    isError = briefProblem != null,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
-                )
-                briefProblem?.let { Problem(it) }
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = cwd,
-                    onValueChange = { cwd = it },
-                    singleLine = true,
-                    label = { Text("Directory") },
-                    placeholder = { Text(ProjectRules.newFolderWords(projectsDir, name)) },
-                    isError = cwdProblem != null,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                cwdProblem?.let { Problem(it) }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    CREATE_PROJECT_BLURB,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                // ⚠ THE DAEMON'S OWN WORDS, UNTOUCHED. See the KDoc — four lines
-                // rather than two, because the sentence that matters here ends in
-                // the instruction and a warning cut before its own consequence is
-                // a warning that has not been given.
-                refusal?.takeIf { it.isNotBlank() }?.let {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = ready,
-                onClick = {
-                    onCreate(
-                        ProjectRules.cleanName(name),
-                        kind,
-                        brief.trim(),
-                        cwd.trim().takeIf { it.isNotEmpty() },
-                    )
-                },
-            ) { Text(if (busy) "Starting…" else "Create") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = ready,
+                    onClick = {
+                        onCreate(
+                            ProjectRules.cleanName(name),
+                            kind,
+                            brief.trim(),
+                            cwd.trim().takeIf { it.isNotEmpty() },
+                        )
+                    },
+                ) { Text(if (busy) "Starting…" else "Create") }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        )
+    }
 }
 
 @Composable

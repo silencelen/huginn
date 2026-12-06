@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.EditNote
@@ -146,35 +147,39 @@ fun ChatTopBar(
 
     if (renaming) {
         var text by remember { mutableStateOf(title) }
-        AlertDialog(
-            onDismissRequest = { renaming = false },
-            title = { Text("Rename chat") },
-            text = {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { renaming = false; onRename(text) }) { Text("Rename") }
-            },
-            dismissButton = { TextButton(onClick = { renaming = false }) { Text("Cancel") } },
-        )
+        DisableSelection {
+            AlertDialog(
+                onDismissRequest = { renaming = false },
+                title = { Text("Rename chat") },
+                text = {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { renaming = false; onRename(text) }) { Text("Rename") }
+                },
+                dismissButton = { TextButton(onClick = { renaming = false }) { Text("Cancel") } },
+            )
+        }
     }
 
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete this chat?") },
-            // The honest sentence, and the second half matters: people hesitate
-            // over a delete because they cannot tell what else goes with it.
-            text = { Text("Removes it from huginn. The underlying transcript file stays on the host.") },
-            confirmButton = {
-                TextButton(onClick = { confirmDelete = false; onDelete() }) { Text("Delete") }
-            },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
-        )
+        DisableSelection {
+            AlertDialog(
+                onDismissRequest = { confirmDelete = false },
+                title = { Text("Delete this chat?") },
+                // The honest sentence, and the second half matters: people hesitate
+                // over a delete because they cannot tell what else goes with it.
+                text = { Text("Removes it from huginn. The underlying transcript file stays on the host.") },
+                confirmButton = {
+                    TextButton(onClick = { confirmDelete = false; onDelete() }) { Text("Delete") }
+                },
+                dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+            )
+        }
     }
 }

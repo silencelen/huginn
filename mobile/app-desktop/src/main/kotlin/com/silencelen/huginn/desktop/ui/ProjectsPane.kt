@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
@@ -264,29 +265,31 @@ fun ProjectsList(store: AppStore) {
     }
 
     if (creating) {
-        AlertDialog(
-            onDismissRequest = { creating = false; store.clearProjectRefusal() },
-            title = {},
-            text = {
-                CreateProjectSheet(
-                    taken = projects.map { it.name },
-                    takenSlugs = projects.map { it.slug },
-                    projectsDir = projectsDir,
-                    onDismiss = { creating = false; store.clearProjectRefusal() },
-                    onCreate = { name, kind, brief, cwd ->
-                        scope.launch {
-                            // The sheet stays OPEN on a refusal, with everything
-                            // typed still in it — the commonest one is a working
-                            // directory Claude Code has not been trusted in, and
-                            // the daemon's sentence about it is the entire fix.
-                            if (store.createProject(name, kind, brief, cwd)) creating = false
-                        }
-                    },
-                    refusal = refusal,
-                )
-            },
-            confirmButton = {},
-        )
+        DisableSelection {
+            AlertDialog(
+                onDismissRequest = { creating = false; store.clearProjectRefusal() },
+                title = {},
+                text = {
+                    CreateProjectSheet(
+                        taken = projects.map { it.name },
+                        takenSlugs = projects.map { it.slug },
+                        projectsDir = projectsDir,
+                        onDismiss = { creating = false; store.clearProjectRefusal() },
+                        onCreate = { name, kind, brief, cwd ->
+                            scope.launch {
+                                // The sheet stays OPEN on a refusal, with everything
+                                // typed still in it — the commonest one is a working
+                                // directory Claude Code has not been trusted in, and
+                                // the daemon's sentence about it is the entire fix.
+                                if (store.createProject(name, kind, brief, cwd)) creating = false
+                            }
+                        },
+                        refusal = refusal,
+                    )
+                },
+                confirmButton = {},
+            )
+        }
     }
 }
 
@@ -451,18 +454,20 @@ fun ProjectsDetail(store: AppStore) {
     // The Sessions page's question, asked here too: somebody is attached to the member's window, and
     // `force` goes out only after the person says go ahead. Its outcome shows in the member's Overview.
     restartAttached?.let { member ->
-        AlertDialog(
-            onDismissRequest = { restartAttached = null },
-            title = { Text("Restart $member") },
-            text = { Text(RestartWords.ATTACHED_BODY, style = DeskType.rowMeta, color = MaterialTheme.colorScheme.onSurfaceVariant) },
-            confirmButton = {
-                TextButton(onClick = {
-                    restartAttached = null
-                    scope.launch { store.restartSession(member, force = true) }
-                }) { Text(RestartWords.ATTACHED_VERB, color = MaterialTheme.colorScheme.primary) }
-            },
-            dismissButton = { TextButton(onClick = { restartAttached = null }) { Text("Cancel") } },
-        )
+        DisableSelection {
+            AlertDialog(
+                onDismissRequest = { restartAttached = null },
+                title = { Text("Restart $member") },
+                text = { Text(RestartWords.ATTACHED_BODY, style = DeskType.rowMeta, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        restartAttached = null
+                        scope.launch { store.restartSession(member, force = true) }
+                    }) { Text(RestartWords.ATTACHED_VERB, color = MaterialTheme.colorScheme.primary) }
+                },
+                dismissButton = { TextButton(onClick = { restartAttached = null }) { Text("Cancel") } },
+            )
+        }
     }
 
     messaging?.let { (project, target) ->
@@ -581,34 +586,36 @@ private fun ProjectRenameDialog(
 ) {
     var text by remember(target.id) { mutableStateOf(target.name) }
     val problem = ProjectRules.nameProblem(text, taken)
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Rename project", style = MaterialTheme.typography.titleSmall) },
-        text = {
-            Column {
-                DialogField(
-                    value = text,
-                    ok = problem == null,
-                    label = "Project name",
-                    placeholder = "What this cluster is for",
-                ) { text = it }
-                Text(
-                    // ⚠ SAID OUT LOUD, because it is the one thing a rename here
-                    // does NOT do. The slug is the tmux and peer namespace every
-                    // member is already named in; it was fixed when the project
-                    // was made and it never moves.
-                    problem ?: "The sessions keep their names: ${target.slug}-<role>.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = problem == null, onClick = { onConfirm(text.trim()) }) { Text("Rename") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+    DisableSelection {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Rename project", style = MaterialTheme.typography.titleSmall) },
+            text = {
+                Column {
+                    DialogField(
+                        value = text,
+                        ok = problem == null,
+                        label = "Project name",
+                        placeholder = "What this cluster is for",
+                    ) { text = it }
+                    Text(
+                        // ⚠ SAID OUT LOUD, because it is the one thing a rename here
+                        // does NOT do. The slug is the tmux and peer namespace every
+                        // member is already named in; it was fixed when the project
+                        // was made and it never moves.
+                        problem ?: "The sessions keep their names: ${target.slug}-<role>.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = problem == null, onClick = { onConfirm(text.trim()) }) { Text("Rename") }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        )
+    }
 }
 
 /**
@@ -626,27 +633,29 @@ private fun DeleteProjectDialog(
     onDismiss: () -> Unit,
     onConfirm: (String?) -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Delete ${ProjectRules.label(project)}?", style = MaterialTheme.typography.titleSmall) },
-        text = {
-            Text(
-                "huginn forgets the project: its members, the brief and the lead's proposal. " +
-                    "What happens to the ${project.memberCount + 1} sessions is up to you — " +
-                    "leaving them running keeps every transcript exactly where it is, in the " +
-                    "Sessions list.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-        },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { onConfirm(null) }) { Text("Leave them running") }
-                TextButton(onClick = { onConfirm("graceful") }) { Text("Wind them down") }
-                TextButton(onClick = { onConfirm("now") }) { Text("End them now") }
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+    DisableSelection {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Delete ${ProjectRules.label(project)}?", style = MaterialTheme.typography.titleSmall) },
+            text = {
+                Text(
+                    "huginn forgets the project: its members, the brief and the lead's proposal. " +
+                        "What happens to the ${project.memberCount + 1} sessions is up to you — " +
+                        "leaving them running keeps every transcript exactly where it is, in the " +
+                        "Sessions list.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { onConfirm(null) }) { Text("Leave them running") }
+                    TextButton(onClick = { onConfirm("graceful") }) { Text("Wind them down") }
+                    TextButton(onClick = { onConfirm("now") }) { Text("End them now") }
+                }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        )
+    }
 }
 
 /**
@@ -664,23 +673,25 @@ private fun MessageMemberDialog(
     onSend: (String) -> Unit,
 ) {
     var text by remember(member.name) { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Message ${member.claudeName.ifBlank { member.name }}", style = MaterialTheme.typography.titleSmall) },
-        text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                label = { Text("Message", style = MaterialTheme.typography.labelSmall) },
-                textStyle = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
-            )
-        },
-        confirmButton = {
-            TextButton(enabled = text.isNotBlank(), onClick = { onSend(text.trim()) }) { Text("Send") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+    DisableSelection {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Message ${member.claudeName.ifBlank { member.name }}", style = MaterialTheme.typography.titleSmall) },
+            text = {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("Message", style = MaterialTheme.typography.labelSmall) },
+                    textStyle = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = text.isNotBlank(), onClick = { onSend(text.trim()) }) { Text("Send") }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        )
+    }
 }
 
 /**
@@ -713,58 +724,60 @@ private fun ManifestEditorDialog(
     }
     val ok = sessions.isNotEmpty() && problems.all { it == null }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Edit the proposal", style = MaterialTheme.typography.titleSmall) },
-        text = {
-            Column(Modifier.widthIn(max = Frame.reading).verticalScroll(rememberScrollState())) {
-                Text(
-                    manifest.scope.ifBlank { "No scope was written." },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                sessions.forEachIndexed { i, s ->
-                    Spacer(Modifier.height(10.dp))
-                    HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
-                    Spacer(Modifier.height(8.dp))
-                    DialogField(
-                        value = s.role,
-                        ok = problems[i] == null,
-                        label = "Role",
-                        placeholder = "docs",
-                    ) { v -> edit(i) { it.copy(role = v) } }
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = s.firstPrompt,
-                        onValueChange = { v -> edit(i) { m -> m.copy(firstPrompt = v) } },
-                        label = { Text("First message", style = MaterialTheme.typography.labelSmall) },
-                        textStyle = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 84.dp),
+    DisableSelection {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Edit the proposal", style = MaterialTheme.typography.titleSmall) },
+            text = {
+                Column(Modifier.widthIn(max = Frame.reading).verticalScroll(rememberScrollState())) {
+                    Text(
+                        manifest.scope.ifBlank { "No scope was written." },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    problems[i]?.let {
-                        Text(
-                            it,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(top = 4.dp),
+                    sessions.forEachIndexed { i, s ->
+                        Spacer(Modifier.height(10.dp))
+                        HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
+                        Spacer(Modifier.height(8.dp))
+                        DialogField(
+                            value = s.role,
+                            ok = problems[i] == null,
+                            label = "Role",
+                            placeholder = "docs",
+                        ) { v -> edit(i) { it.copy(role = v) } }
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = s.firstPrompt,
+                            onValueChange = { v -> edit(i) { m -> m.copy(firstPrompt = v) } },
+                            label = { Text("First message", style = MaterialTheme.typography.labelSmall) },
+                            textStyle = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 84.dp),
                         )
+                        problems[i]?.let {
+                            Text(
+                                it,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                        // ⚠ UNKNOWN STAYS UNKNOWN. The three vocabularies are closed
+                        // and the daemon already answers null for a word it does not
+                        // know; the chips offer what is known and a second press
+                        // clears back to "whatever the host defaults to", which is a
+                        // real answer rather than a missing one.
+                        ChipRow("Model", MODELS, s.model) { v -> edit(i) { it.copy(model = v) } }
+                        ChipRow("Effort", EFFORTS, s.effort) { v -> edit(i) { it.copy(effort = v) } }
+                        ChipRow("Mode", MODES, s.mode) { v -> edit(i) { it.copy(mode = v) } }
                     }
-                    // ⚠ UNKNOWN STAYS UNKNOWN. The three vocabularies are closed
-                    // and the daemon already answers null for a word it does not
-                    // know; the chips offer what is known and a second press
-                    // clears back to "whatever the host defaults to", which is a
-                    // real answer rather than a missing one.
-                    ChipRow("Model", MODELS, s.model) { v -> edit(i) { it.copy(model = v) } }
-                    ChipRow("Effort", EFFORTS, s.effort) { v -> edit(i) { it.copy(effort = v) } }
-                    ChipRow("Mode", MODES, s.mode) { v -> edit(i) { it.copy(mode = v) } }
                 }
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = ok, onClick = { onSave(manifest.copy(sessions = sessions)) }) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+            },
+            confirmButton = {
+                TextButton(enabled = ok, onClick = { onSave(manifest.copy(sessions = sessions)) }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        )
+    }
 }
 
 /** The closed vocabularies, as the daemon writes them. */

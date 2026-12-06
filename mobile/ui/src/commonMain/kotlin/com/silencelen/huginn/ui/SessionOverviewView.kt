@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -205,22 +206,24 @@ fun SessionOverviewView(
     }
 
     open?.let { node ->
-        ModalBottomSheet(onDismissRequest = { open = null }) {
-            // A block with twenty agents under it is ORDINARY here, and a sheet has
-            // no more room than the window it opens in: uncapped and unscrolled,
-            // the list simply ran past the bottom edge and the last agents could
-            // not be reached at all. The cap is what gives the scroller something
-            // to scroll INSIDE — a sheet that is only as tall as it needs to be
-            // still is, because this is a maximum rather than a height.
-            NodeDetail(
-                node = node,
-                agents = node.agents.mapNotNull { agentsById[it] },
-                modifier = Modifier
-                    .heightIn(max = SHEET_MAX)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp)
-                    .padding(bottom = 28.dp),
-            )
+        DisableSelection {
+            ModalBottomSheet(onDismissRequest = { open = null }) {
+                // A block with twenty agents under it is ORDINARY here, and a sheet has
+                // no more room than the window it opens in: uncapped and unscrolled,
+                // the list simply ran past the bottom edge and the last agents could
+                // not be reached at all. The cap is what gives the scroller something
+                // to scroll INSIDE — a sheet that is only as tall as it needs to be
+                // still is, because this is a maximum rather than a height.
+                NodeDetail(
+                    node = node,
+                    agents = node.agents.mapNotNull { agentsById[it] },
+                    modifier = Modifier
+                        .heightIn(max = SHEET_MAX)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp)
+                        .padding(bottom = 28.dp),
+                )
+            }
         }
     }
 }

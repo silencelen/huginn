@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Chat
@@ -1687,68 +1688,70 @@ internal fun NewSessionDialog(
     val dirProblem = StartDirRules.cwdProblem(dir)
     val ok = wellFormed && !clash && dirProblem == null && !busy
     val choices = StartDirRules.choices(recent, dir)
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("New session", style = MaterialTheme.typography.titleSmall) },
-        text = {
-            Column {
-                DialogField(
-                    value = text,
-                    ok = (wellFormed && !clash) || text.isEmpty(),
-                    label = "Session name",
-                    placeholder = "e.g. jotter",
-                ) { text = it }
-                Text(
-                    when {
-                        clash -> "There is already a session called $canon."
-                        else -> "$SESSION_NAME_HELP Claude Code starts in it automatically."
-                    },
-                    style = DeskType.rowMeta,
-                    color = if (clash) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = Space.unit),
-                )
-                Spacer(Modifier.height(Space.unit * 2))
-                // Measured so the Recent list can be as wide as the field it drops
-                // from: the room a long path gets is the room the field has.
-                Box(Modifier.onSizeChanged { fieldWidth = it.width }) {
-                    OutlinedTextField(
-                        value = dir,
-                        onValueChange = { dir = it },
-                        singleLine = true,
-                        isError = dirProblem != null || serverError != null,
-                        label = { Text(StartDirRules.LABEL, style = DeskType.rowMeta) },
-                        placeholder = { Text(recent?.default ?: "/path/on/the/server", style = MaterialTheme.typography.bodyMedium) },
-                        textStyle = MaterialTheme.typography.bodyMedium,
-                        trailingIcon = if (choices.isEmpty()) null else ({
-                            TextButton(onClick = { picking = true }) { Text("Recent", style = DeskType.rowMeta) }
-                        }),
-                        modifier = Modifier.fillMaxWidth().testTag("newsession.dir"),
+    DisableSelection {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("New session", style = MaterialTheme.typography.titleSmall) },
+            text = {
+                Column {
+                    DialogField(
+                        value = text,
+                        ok = (wellFormed && !clash) || text.isEmpty(),
+                        label = "Session name",
+                        placeholder = "e.g. jotter",
+                    ) { text = it }
+                    Text(
+                        when {
+                            clash -> "There is already a session called $canon."
+                            else -> "$SESSION_NAME_HELP Claude Code starts in it automatically."
+                        },
+                        style = DeskType.rowMeta,
+                        color = if (clash) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = Space.unit),
                     )
-                    // Cut in the MIDDLE, the whole path on hover: two recents under
-                    // one project differ only at their ends (RecentDirsMenu).
-                    RecentDirsMenu(
-                        expanded = picking,
-                        dirs = choices,
-                        anchorWidthPx = fieldWidth,
-                        onDismiss = { picking = false },
-                        onPick = { dir = it },
+                    Spacer(Modifier.height(Space.unit * 2))
+                    // Measured so the Recent list can be as wide as the field it drops
+                    // from: the room a long path gets is the room the field has.
+                    Box(Modifier.onSizeChanged { fieldWidth = it.width }) {
+                        OutlinedTextField(
+                            value = dir,
+                            onValueChange = { dir = it },
+                            singleLine = true,
+                            isError = dirProblem != null || serverError != null,
+                            label = { Text(StartDirRules.LABEL, style = DeskType.rowMeta) },
+                            placeholder = { Text(recent?.default ?: "/path/on/the/server", style = MaterialTheme.typography.bodyMedium) },
+                            textStyle = MaterialTheme.typography.bodyMedium,
+                            trailingIcon = if (choices.isEmpty()) null else ({
+                                TextButton(onClick = { picking = true }) { Text("Recent", style = DeskType.rowMeta) }
+                            }),
+                            modifier = Modifier.fillMaxWidth().testTag("newsession.dir"),
+                        )
+                        // Cut in the MIDDLE, the whole path on hover: two recents under
+                        // one project differ only at their ends (RecentDirsMenu).
+                        RecentDirsMenu(
+                            expanded = picking,
+                            dirs = choices,
+                            anchorWidthPx = fieldWidth,
+                            onDismiss = { picking = false },
+                            onPick = { dir = it },
+                        )
+                    }
+                    Text(
+                        serverError ?: dirProblem ?: StartDirRules.hint(recent),
+                        style = DeskType.rowMeta,
+                        color = if (serverError != null || dirProblem != null) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = Space.unit).testTag("newsession.dir.hint"),
                     )
                 }
-                Text(
-                    serverError ?: dirProblem ?: StartDirRules.hint(recent),
-                    style = DeskType.rowMeta,
-                    color = if (serverError != null || dirProblem != null) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = Space.unit).testTag("newsession.dir.hint"),
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = ok, onClick = { onConfirm(canon, StartDirRules.cwdOrNull(dir)) }) { Text("Create") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+            },
+            confirmButton = {
+                TextButton(enabled = ok, onClick = { onConfirm(canon, StartDirRules.cwdOrNull(dir)) }) { Text("Create") }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        )
+    }
 }
 
 @Composable
@@ -1762,33 +1765,35 @@ private fun RenameDialog(
     // The daemon's own NAME_RE, so the dialog refuses what the host would refuse
     // rather than sending it and reporting a 400 afterwards.
     val ok = if (session) text.trim().lowercase().matches(SESSION_NAME) else text.isNotBlank()
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (session) "Rename session" else "Rename chat", style = MaterialTheme.typography.titleSmall) },
-        text = {
-            Column {
-                DialogField(
-                    value = text,
-                    ok = ok,
-                    label = if (session) "Session name" else "Chat title",
-                    placeholder = if (session) "e.g. jotter" else "What this chat is about",
-                ) { text = it }
-                Text(
-                    if (session) SESSION_NAME_HELP
-                    else "Only the title changes; the chat keeps its history.",
-                    style = DeskType.rowMeta,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = Space.unit),
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = ok, onClick = { onConfirm(if (session) text.trim().lowercase() else text.trim()) }) {
-                Text("Rename")
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+    DisableSelection {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(if (session) "Rename session" else "Rename chat", style = MaterialTheme.typography.titleSmall) },
+            text = {
+                Column {
+                    DialogField(
+                        value = text,
+                        ok = ok,
+                        label = if (session) "Session name" else "Chat title",
+                        placeholder = if (session) "e.g. jotter" else "What this chat is about",
+                    ) { text = it }
+                    Text(
+                        if (session) SESSION_NAME_HELP
+                        else "Only the title changes; the chat keeps its history.",
+                        style = DeskType.rowMeta,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = Space.unit),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = ok, onClick = { onConfirm(if (session) text.trim().lowercase() else text.trim()) }) {
+                    Text("Rename")
+                }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        )
+    }
 }
 
 /**
@@ -1931,33 +1936,35 @@ private fun ConfirmDialog(target: ConfirmTarget, onDismiss: () -> Unit, onConfir
     // confirm button has no such neighbour.)
     val destructive = target !is ConfirmTarget.SoftEndSessions && target !is ConfirmTarget.ArchiveSessions &&
         target !is ConfirmTarget.RestartAttached
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            // ⚠ P-02: the NAME is the headline when there is one name. See
-            // `ConfirmTitle` and `ConfirmTitleTest`.
-            val one = words.target
-            if (one != null) ConfirmTitle(words.lead, one)
-            else Text(words.lead, style = MaterialTheme.typography.titleSmall)
-        },
-        text = {
-            Text(
-                words.body,
-                style = DeskType.rowMeta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
+    DisableSelection {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = {
+                // ⚠ P-02: the NAME is the headline when there is one name. See
+                // `ConfirmTitle` and `ConfirmTitleTest`.
+                val one = words.target
+                if (one != null) ConfirmTitle(words.lead, one)
+                else Text(words.lead, style = MaterialTheme.typography.titleSmall)
+            },
+            text = {
                 Text(
-                    words.verb,
-                    color = if (destructive) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.primary,
+                    words.body,
+                    style = DeskType.rowMeta,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+            },
+            confirmButton = {
+                TextButton(onClick = onConfirm) {
+                    Text(
+                        words.verb,
+                        color = if (destructive) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.primary,
+                    )
+                }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        )
+    }
 }
 
 /**

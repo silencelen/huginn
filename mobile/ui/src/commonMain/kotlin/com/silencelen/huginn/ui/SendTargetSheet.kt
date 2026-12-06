@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
@@ -143,16 +144,18 @@ fun SendTargetSheet(
     onChat: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        SendTargetList(
-            sessions = sessions,
-            chats = chats,
-            title = title,
-            onNewChat = onNewChat,
-            onSession = onSession,
-            onChat = onChat,
-            modifier = Modifier.navigationBarsPadding().padding(bottom = 18.dp),
-        )
+    DisableSelection {
+        ModalBottomSheet(onDismissRequest = onDismiss) {
+            SendTargetList(
+                sessions = sessions,
+                chats = chats,
+                title = title,
+                onNewChat = onNewChat,
+                onSession = onSession,
+                onChat = onChat,
+                modifier = Modifier.navigationBarsPadding().padding(bottom = 18.dp),
+            )
+        }
     }
 }
 

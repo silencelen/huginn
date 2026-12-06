@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -210,23 +211,36 @@ internal fun QueuedBubbleFooter(ev: TranscriptEvent, editing: String?, onEditing
         }
     }
     if (asking) {
-        AlertDialog(
-            onDismissRequest = { asking = false },
-            text = {
-                Text(
-                    if (editing != null) QueuedEdits.EMPTY_ASK else QueuedEdits.DELETE_ASK,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    asking = false
-                    host?.delete(ev)
-                    onEditing(null)
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
-        )
+        // ⚠⚠ DisableSelection, AND IT IS WHAT STOPS THE DESKTOP CRASHING. This
+        // footer is drawn inside the conversation's SelectionContainer (both
+        // shells), and a dialog is a SEPARATE LAYOUT ROOT that inherits the
+        // caller's composition locals — the selection registrar among them. The
+        // dialog's words joined the conversation's selection, and the first mouse
+        // press on them (the confirm's own label) started a selection that maps
+        // every selectable into the container: "layouts are not part of the same
+        // hierarchy", and the desktop closed (2026-12-06; in every desktop since
+        // 2.14.0). AROUND THE CALL, so every slot — the question and both buttons
+        // — is covered. QueuedBubbleTest presses it with a mouse; the rule for
+        // every overlay is OverlaysDisableSelectionTest.
+        DisableSelection {
+            AlertDialog(
+                onDismissRequest = { asking = false },
+                text = {
+                    Text(
+                        if (editing != null) QueuedEdits.EMPTY_ASK else QueuedEdits.DELETE_ASK,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        asking = false
+                        host?.delete(ev)
+                        onEditing(null)
+                    }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
+            )
+        }
     }
 }
 

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -347,27 +348,29 @@ fun AccountsEditor(
 
     val victim = forgetting
     if (victim != null) {
-        AlertDialog(
-            onDismissRequest = { forgetting = null },
-            title = { Text("Forget saved login") },
-            text = {
-                Text(
-                    "Remove ${victim.email ?: victim.slug} from the host's saved logins? " +
-                        "Signing in again re-adds it.",
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    forgetting = null
-                    scope.launch {
-                        runCatching { io.forgetAccount(victim.slug) }
-                            .onFailure { loginNote = it.message ?: "could not forget that login" }
-                        reload()
-                    }
-                }) { Text("Forget", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { forgetting = null }) { Text("Cancel") } },
-        )
+        DisableSelection {
+            AlertDialog(
+                onDismissRequest = { forgetting = null },
+                title = { Text("Forget saved login") },
+                text = {
+                    Text(
+                        "Remove ${victim.email ?: victim.slug} from the host's saved logins? " +
+                            "Signing in again re-adds it.",
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        forgetting = null
+                        scope.launch {
+                            runCatching { io.forgetAccount(victim.slug) }
+                                .onFailure { loginNote = it.message ?: "could not forget that login" }
+                            reload()
+                        }
+                    }) { Text("Forget", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = { TextButton(onClick = { forgetting = null }) { Text("Cancel") } },
+            )
+        }
     }
 }
 
