@@ -8,6 +8,13 @@ and the daemon ([`server/appd/CHANGELOG.md`](server/appd/CHANGELOG.md)).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions use
 [SemVer](https://semver.org/).
 
+## [2.20.0] - 2026-12-05
+
+### Changed
+- Reconnections to the daemon resume their TLS session instead of a full handshake. The daemon's
+  pinned certificate is still checked on every connection, a session never carries across a pairing
+  or certificate change, and a full handshake checks the live certificate at least every 5 minutes.
+
 ## [2.19.0] - 2026-12-05
 
 ### Changed

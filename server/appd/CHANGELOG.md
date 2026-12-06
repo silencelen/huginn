@@ -9,6 +9,38 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.29.0 — 2026-12-05
+
+### Added
+- A held event loop is logged: any stretch over a second (`HUGINN_APPD_LOOP_LAG_MS`, default 1000,
+  0 turns it off) is logged once with the jobs and requests that were in flight.
+- `HUGINN_APPD_PICKER_MOVE_MS` and `HUGINN_APPD_LADDER_FEEDBACK_MS` set the picker-walk step and
+  the ladder-feedback timers (defaults unchanged).
+
+### Changed
+- The session list sends a queued-message count instead of the items when the client asks for it
+  (`?queue=count`), and the screen feed sends the queue's items only when they changed since the
+  client's last frame (`ccQueueHash`, `qheld`). Clients that do not ask get the same answers.
+- The session list remembers each session's preview until something in that session changes, so
+  polling it no longer captures every pane or reads transcripts.
+- An unchanged session-map poll is answered without reading the session (agent folders are watched
+  instead of re-read), and the overview is worked out without building the whole map.
+- Earlier-history pages stop at 256 KB and are found in one pass over the transcript.
+
+### Fixed
+- The daemon no longer stops answering for seconds at a time while the disk is busy: transcripts
+  that are still being written (project reports, agent lists, the session map, the session list)
+  are read off the event loop.
+- Claude Code's own queued notifications no longer show as queued messages; queued messages leave
+  in Claude Code's own order, and an idle session never hides a message that is still waiting.
+- A project member asked to wrap up leaves the project's list within seconds of its session ending.
+- A lead's proposal can no longer start a session that duplicates a member already running: such a
+  role is listed as not spawned, a description that only mentions a member is shown as a note, and
+  adopting a running session into a draft project makes the project active.
+- A "stalled" notice about a project member is checked again just before it reaches the lead.
+- Far jumps back through a long conversation still land with the smaller history pages, and no
+  history page comes back empty.
+
 ## 3.28.0 — 2026-12-05
 
 ### Added

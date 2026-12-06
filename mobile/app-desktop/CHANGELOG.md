@@ -1,5 +1,21 @@
 # Huginn Desktop changelog
 
+## 2.20.0
+
+### Changed
+- The status bar above the composer says one sentence ("Crafting response…", "Waiting for 4
+  background agents to finish"); it no longer lists subsessions and does not open.
+- A session's map loads in the background once its conversation is on screen; the Overview tab
+  still loads at once when you open it first.
+- Answers from the daemon are read and decoded off the UI thread, in the order they arrived.
+
+### Fixed
+- The message box grows with your draft again while a request or question card sits above it.
+- A new terminal frame no longer redraws an open conversation twice.
+- Opening a project member whose session has ended no longer bounces between screens; its row says
+  when it ended.
+- A chat whose messages are gone no longer flashes the new-chat placeholder.
+
 ## 2.19.0
 
 ### Changed

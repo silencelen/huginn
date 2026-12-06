@@ -1,5 +1,19 @@
 # Huginn changelog
 
+## 3.27.0 — 2026-12-05
+
+### Changed
+- Opening a session no longer shifts the conversation: the history loading bar sits in the header,
+  the pills and the status line lie over the conversation, and the ruler's column is kept from the
+  start. The status line says one sentence and no longer opens a sheet.
+- A session's map loads in the background once its conversation is on screen.
+- Answers from the daemon are read and decoded off the UI thread, in the order they arrived.
+
+### Fixed
+- A new terminal frame no longer redraws an open conversation twice.
+- An ended project member's row says when it ended and no longer opens a session that is gone.
+- A proposal card lists the roles it will not start because they duplicate members already running.
+
 ## 3.26.0 — 2026-12-05
 
 ### Changed
