@@ -19,7 +19,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { readTranscript } = require('./transcript');
+const { readTranscript, windowOf } = require('./transcript');
 
 /** Same window the tasks scanner uses for agents: growth within this = active. */
 const ACTIVE_S = 90;
@@ -110,32 +110,75 @@ function readTaskHead(file, fsImpl = fs) {
   let fd = null;
   try {
     fd = fsImpl.openSync(file, 'r');
-    let head = Buffer.alloc(0);
-    let nl = -1;
-    for (;;) {
-      const chunk = Buffer.alloc(TASK_CHUNK);
-      const n = fsImpl.readSync(fd, chunk, 0, TASK_CHUNK, head.length);
-      if (!n || n <= 0) break;
-      const at = chunk.indexOf(0x0a);
-      head = Buffer.concat([head, chunk.subarray(0, n)]);
-      if (at >= 0 && at < n) { nl = head.length - n + at; break; }
-      if (head.length >= TASK_MAX) break;
-    }
-    const final = nl >= 0 || head.length >= TASK_MAX;
-    try {
-      const firstLine = nl >= 0 ? head.toString('utf8', 0, nl) : head.toString('utf8');
-      const rec = JSON.parse(firstLine);
-      const c = rec && rec.message && rec.message.content;
-      const text = typeof c === 'string'
-        ? c
-        : Array.isArray(c) ? c.filter((b) => b.type === 'text').map((b) => b.text).join(' ') : '';
-      // Prompts often open with a boilerplate CONTEXT block; the first line is
-      // still the best available one-line label.
-      return { task: text.replace(/\s+/g, ' ').trim().slice(0, 160) || null, final };
-    } catch { return { task: null, final }; }
+    return driveSync(taskHeadSteps(), ([buf, pos]) => fsImpl.readSync(fd, buf, 0, buf.length, pos));
   } catch { return { task: null, final: false }; } finally {
     if (fd !== null) { try { fsImpl.closeSync(fd); } catch { } }
   }
+}
+
+/** readTaskHead with its reads on libuv's pool (`fsp`: an fs.promises). */
+async function readTaskHeadAsync(file, fsp) {
+  let fh = null;
+  try {
+    fh = await fsp.open(file, 'r');
+    return await driveAsync(taskHeadSteps(), readerOf(fh));
+  } catch { return { task: null, final: false }; } finally {
+    if (fh) await fh.close().catch(() => { });
+  }
+}
+
+/** readTaskHead's walk over the head, as the reads it needs (see driveSync). */
+function* taskHeadSteps() {
+  let head = Buffer.alloc(0);
+  let nl = -1;
+  for (;;) {
+    const chunk = Buffer.alloc(TASK_CHUNK);
+    const n = yield [chunk, head.length];
+    if (!n || n <= 0) break;
+    const at = chunk.indexOf(0x0a);
+    head = Buffer.concat([head, chunk.subarray(0, n)]);
+    if (at >= 0 && at < n) { nl = head.length - n + at; break; }
+    if (head.length >= TASK_MAX) break;
+  }
+  const final = nl >= 0 || head.length >= TASK_MAX;
+  try {
+    const firstLine = nl >= 0 ? head.toString('utf8', 0, nl) : head.toString('utf8');
+    const rec = JSON.parse(firstLine);
+    const c = rec && rec.message && rec.message.content;
+    const text = typeof c === 'string'
+      ? c
+      : Array.isArray(c) ? c.filter((b) => b.type === 'text').map((b) => b.text).join(' ') : '';
+    // Prompts often open with a boilerplate CONTEXT block; the first line is
+    // still the best available one-line label.
+    return { task: text.replace(/\s+/g, ' ').trim().slice(0, 160) || null, final };
+  } catch { return { task: null, final }; }
+}
+
+/**
+ * ⚠ OFF THE LOOP (Train F, 2026-12-05). A reader here is written ONCE, as a
+ * generator that yields each read it needs (`[buf, pos]`, answered with the
+ * bytes read), and run by one of two drivers: driveSync reads on the loop (the
+ * sync callers and tests), driveAsync reads on libuv's pool. On this host a
+ * sync read of an agent transcript Claude is appending to sat 7.6 s in the
+ * kernel (state D, `__lock_buffer`) and the whole daemon waited with it; the
+ * async callers (/agents, the graph walk) never read on the loop now, and the
+ * two drivers cannot compute different things.
+ */
+function driveSync(gen, read) {
+  let r = gen.next();
+  while (!r.done) r = gen.next(read(r.value));
+  return r.value;
+}
+
+async function driveAsync(gen, read) {
+  let r = gen.next();
+  while (!r.done) r = gen.next(await read(r.value));
+  return r.value;
+}
+
+/** A FileHandle as a driveAsync read. */
+function readerOf(fh) {
+  return async ([buf, pos]) => (await fh.read(buf, 0, buf.length, pos)).bytesRead;
 }
 
 /**
@@ -152,6 +195,10 @@ function agentTask(file, fsImpl = fs) {
  * first line of its result summary. Tolerant of every shape problem — a journal
  * is another process's file mid-write.
  */
+// ⚠ journalSummaries, journalIndex and journalSettled read the whole journal
+// SYNCHRONOUSLY, and stay that way: no daemon path calls them (2026-12-05). They
+// are the reference answers the tests hold journalIndexFor to; the daemon reads
+// a journal through journalIndexFor (sync) or journalIndexForAsync (off the loop).
 function journalSummaries(journalFile, fsImpl = fs) {
   const out = new Map();
   let text = '';
@@ -309,28 +356,51 @@ function isRequestLine(buf, start, end) {
  */
 function tailScanner(file, size, fsImpl = fs) {
   const fd = fsImpl.openSync(file, 'r');
+  const core = tailCore(size);
+  const read = ([buf, pos]) => fsImpl.readSync(fd, buf, 0, buf.length, pos);
+  return {
+    window: (want) => driveSync(core.window(want), read),
+    held: core.held,
+    close() { try { fsImpl.closeSync(fd); } catch { } },
+  };
+}
+
+/** tailScanner with its reads on libuv's pool: `window(want)` answers a promise. */
+async function tailScannerAsync(file, size, fsp) {
+  const fh = await fsp.open(file, 'r');
+  const core = tailCore(size);
+  const read = readerOf(fh);
+  return {
+    window: (want) => driveAsync(core.window(want), read),
+    held: core.held,
+    close: () => fh.close().catch(() => { }),
+  };
+}
+
+/** The scanner's walk, as the reads it needs (see driveSync); `held()` is the bytes read so far, [lo, size). */
+function tailCore(size) {
   let lo = size;                // the first byte `buf` holds
   let buf = Buffer.alloc(0);
   let nl = -1;                  // the newline ending the next line to look at
   let done = false;
   let atStart = false;          // the line starting at byte 0 has been looked at
   const found = [];             // [start, newline] per line, newest first
-  const grow = () => {
+  function* grow() {
     if (lo === 0) return false;
     const from = size - Math.min(size, OLD_TAIL, Math.max(TAIL_STEP, (size - lo) * 2));
     if (from >= lo) return false;                       // as far back as it may look
     const more = Buffer.alloc(lo - from);
-    if (fsImpl.readSync(fd, more, 0, more.length, from) !== more.length) return false;   // shrank
+    if ((yield [more, from]) !== more.length) return false;   // shrank
     buf = buf.length ? Buffer.concat([more, buf]) : more;
     lo = from;
     return true;
-  };
-  const step = () => {
+  }
+  function* step() {
     if (done) return false;
     while (nl < 0) {                                    // the file's last newline
       const at = buf.length ? buf.lastIndexOf(0x0a) : -1;
       if (at >= 0) nl = lo + at;
-      else if (!grow()) { done = true; return false; }
+      else if (!(yield* grow())) { done = true; return false; }
     }
     let start;
     for (;;) {
@@ -338,20 +408,20 @@ function tailScanner(file, size, fsImpl = fs) {
       const at = from >= 0 ? buf.lastIndexOf(0x0a, from) : -1;
       if (at >= 0) { start = lo + at + 1; break; }
       if (lo === 0) { start = 0; break; }
-      if (!grow()) { done = true; return false; }       // begins before what we hold
+      if (!(yield* grow())) { done = true; return false; }   // begins before what we hold
     }
     if (nl > start && !isRequestLine(buf, start - lo, nl - lo)) found.push([start, nl]);
     if (start === 0) { done = true; atStart = true; } else nl = start - 1;
     return true;
-  };
+  }
   return {
-    window(want) {
-      while (found.length < want && step());
+    *window(want) {
+      while (found.length < want && (yield* step()));
       if (!found.length) return null;
       const lines = Math.min(want, found.length);
       return { start: found[lines - 1][0], until: found[0][1] + 1, lines, whole: atStart && found.length <= want };
     },
-    close() { try { fsImpl.closeSync(fd); } catch { } },
+    held: () => ({ lo, bytes: buf }),
   };
 }
 
@@ -397,15 +467,55 @@ function agentLastLine(file, fsImpl = fs, size = null) {
 }
 
 /**
+ * agentLastLine with every read on libuv's pool: the scanner's, and the window
+ * readTranscript parses, which it is handed already read (windowOf), so it reads
+ * nothing itself. `st` is the caller's stat; its size is the end, as `size` is
+ * for the sync reader.
+ */
+async function agentLastLineAsync(file, fsp, st) {
+  let scan = null;
+  try {
+    scan = await tailScannerAsync(file, st.size, fsp);
+    for (const want of TAIL_TRIES) {
+      const w = await scan.window(want);
+      if (!w) break;
+      const { lo, bytes } = scan.held();
+      const _win = windowOf(file, st, w.start, bytes.subarray(w.start - lo), w.until);
+      const t = readTranscript(file, { offset: w.start, until: w.until, limit: 6, _resuming: false, _win });
+      const line = lastLineOf(t.events);
+      if (line !== null || w.whole) return line;
+      if (w.lines < want) break;                       // as far back as it may look
+    }
+    // ⚠ The one read that can still happen on the loop: the cold tail read, when
+    // no window above held a line (16 lines of nothing in the last 256 KB). It is
+    // handed every byte the scanner read and reads on its own only before them.
+    const { lo, bytes } = scan.held();
+    return lastLineOf(readTranscript(file, { limit: 6, _win: windowOf(file, st, lo, bytes, lo + bytes.length) }).events);
+  } catch { } finally {
+    if (scan) await scan.close();
+  }
+  return null;
+}
+
+/**
  * What an agent's `.meta.json` says about it: the type the parent asked for and
  * how deep the spawn was. Absent for an agent whose meta never landed, which is
  * the only cheap tell that nothing can attribute it to a parent.
  */
 function agentMeta(file, fsImpl = fs) {
-  try {
-    const d = JSON.parse(fsImpl.readFileSync(file.replace(/\.jsonl$/, '.meta.json'), 'utf8'));
-    return d && typeof d === 'object' ? d : null;
-  } catch { return null; }
+  try { return metaOf(fsImpl.readFileSync(metaPathOf(file), 'utf8')); } catch { return null; }
+}
+
+/** agentMeta read on libuv's pool. */
+async function agentMetaAsync(file, fsp) {
+  try { return metaOf(await fsp.readFile(metaPathOf(file), 'utf8')); } catch { return null; }
+}
+
+function metaPathOf(file) { return file.replace(/\.jsonl$/, '.meta.json'); }
+
+function metaOf(text) {
+  const d = JSON.parse(text);
+  return d && typeof d === 'object' ? d : null;
 }
 
 /** The longest description a row carries. A chip shows far less; the list shows this. */
@@ -581,9 +691,7 @@ function journalIndexFor(journalFile, fsImpl = fs) {
   try { st = fsImpl.statSync(journalFile); } catch { journals.delete(journalFile); return { index: emptyJournalIndex(), read: false }; }
   let e = journals.get(journalFile);
   if (sameVersion(e, st)) { remember(journals, journalFile, e, JOURNALS_MAX); return { index: e.view, read: false }; }
-  if (!e || e.ino !== st.ino || st.size <= e.size) {
-    e = { ino: st.ino, size: 0, mtimeMs: 0, at: 0, index: emptyJournalIndex(), view: null };
-  }
+  if (!e || e.ino !== st.ino || st.size <= e.size) e = newJournalEntry(st);
   let buf = Buffer.alloc(0);
   if (st.size > e.at) {
     let fd = null;
@@ -599,6 +707,60 @@ function journalIndexFor(journalFile, fsImpl = fs) {
       if (fd !== null) { try { fsImpl.closeSync(fd); } catch { } }
     }
   }
+  applyJournalBytes(journalFile, e, st, buf);
+  return { index: e.view, read: true };
+}
+
+/**
+ * journalIndexFor with the stat and the read on libuv's pool (`fsp`: an
+ * fs.promises): the same entry, the same bytes, the same apply.
+ *
+ * The one thing an await lets in: another call reading the same journal while
+ * this read is out. Applying these bytes to a shared entry it already moved on
+ * would skip the bytes after them, so then this asks again from what that call
+ * remembered; twice unlucky, it reads into an entry of its own.
+ */
+async function journalIndexForAsync(journalFile, fsp, again = 0) {
+  let st;
+  try { st = await fsp.stat(journalFile); } catch { journals.delete(journalFile); return { index: emptyJournalIndex(), read: false }; }
+  const held = journals.get(journalFile);
+  let e = again >= 2 ? null : held;
+  if (sameVersion(e, st)) { remember(journals, journalFile, e, JOURNALS_MAX); return { index: e.view, read: false }; }
+  if (!e || e.ino !== st.ino || st.size <= e.size) e = newJournalEntry(st);
+  const from = e.at;
+  let buf = Buffer.alloc(0);
+  if (st.size > from) {
+    let fh = null;
+    try {
+      fh = await fsp.open(journalFile, 'r');
+      const want = Buffer.alloc(st.size - from);
+      const { bytesRead } = await fh.read(want, 0, want.length, from);
+      buf = want.subarray(0, Math.max(0, bytesRead || 0));
+    } catch {
+      journals.delete(journalFile);
+      return { index: emptyJournalIndex(), read: true };
+    } finally {
+      if (fh) await fh.close().catch(() => { });
+    }
+  }
+  if (again < 2 && (journals.get(journalFile) !== held || e.at !== from)) {
+    return journalIndexForAsync(journalFile, fsp, again + 1);
+  }
+  applyJournalBytes(journalFile, e, st, buf);
+  return { index: e.view, read: true };
+}
+
+/** journalIndexCached, read on libuv's pool. */
+async function journalIndexCachedAsync(journalFile, fsp = fs.promises) {
+  return (await journalIndexForAsync(journalFile, fsp)).index;
+}
+
+function newJournalEntry(st) {
+  return { ino: st.ino, size: 0, mtimeMs: 0, at: 0, index: emptyJournalIndex(), view: null };
+}
+
+/** The bytes from `e.at` to the stat's end, applied to entry `e`, which is then remembered. */
+function applyJournalBytes(journalFile, e, st, buf) {
   const lastNl = buf.lastIndexOf(0x0a);
   if (lastNl >= 0) {
     for (const line of buf.toString('utf8', 0, lastNl).split('\n')) applyJournalLine(e.index, line);
@@ -623,7 +785,54 @@ function journalIndexFor(journalFile, fsImpl = fs) {
   e.size = st.size;
   e.mtimeMs = st.mtimeMs;
   remember(journals, journalFile, e, JOURNALS_MAX);
-  return { index: e.view, read: true };
+}
+
+/**
+ * factsFor with its reads on libuv's pool (`fsp`: an fs.promises). An entry
+ * another call stored while these reads were out is kept: it may be a newer
+ * version of the file than the one `st` names.
+ */
+async function factsForAsync(file, st, fsp, { lastLine = false } = {}) {
+  const before = facts.get(file);
+  let e = before;
+  let read = false;
+  if (!sameVersion(e, st)) {
+    const keep = !!e && e.taskFinal && e.ino === st.ino && st.size >= e.size;
+    const head = keep ? { task: e.task, final: true } : await readTaskHeadAsync(file, fsp);
+    read = !keep;
+    e = {
+      ino: st.ino, size: st.size, mtimeMs: st.mtimeMs,
+      task: head.task, taskFinal: head.final, lastLine: undefined,
+    };
+  }
+  if (lastLine && e.lastLine === undefined) {
+    e.lastLine = await agentLastLineAsync(file, fsp, st);
+    read = true;
+  }
+  const now = facts.get(file);
+  if (now === undefined || now === before || now === e) remember(facts, file, e, FACTS_MAX);
+  return { facts: e, read };
+}
+
+/** agentTaskCached, read on libuv's pool. */
+async function agentTaskCachedAsync(file, st, fsp = fs.promises) {
+  return (await factsForAsync(file, st, fsp)).facts.task;
+}
+
+/** agentMetaCached, with the stat and the read on libuv's pool. */
+async function agentMetaCachedAsync(file, fsp = fs.promises) {
+  const metaFile = metaPathOf(file);
+  let st;
+  try { st = await fsp.stat(metaFile); } catch { metas.delete(metaFile); return null; }
+  if ((typeof st.isFile === 'function' && !st.isFile()) || st.size > META_MAX_BYTES) {
+    metas.delete(metaFile);
+    return null;
+  }
+  const hit = metas.get(metaFile);
+  if (sameVersion(hit, st)) { remember(metas, metaFile, hit, FACTS_MAX); return hit.value; }
+  const value = await agentMetaAsync(file, fsp);
+  remember(metas, metaFile, { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, value }, FACTS_MAX);
+  return value;
 }
 
 /** Forgets every remembered file. For tests. */
@@ -674,10 +883,9 @@ function agentStatus({ fresh, meta, workflow, journal, id }) {
  */
 function listAgents(dir, nowSec, fsImpl = fs, max = 24, opts = {}) {
   const steps = listAgentsSteps(dir, nowSec, fsImpl, max, opts);
-  for (;;) {
-    const r = steps.next();
-    if (r.done) return r.value;
-  }
+  let r = steps.next();
+  while (!r.done) r = steps.next(readNow(r.value, fsImpl));
+  return r.value;
 }
 
 /**
@@ -698,10 +906,41 @@ function listAgents(dir, nowSec, fsImpl = fs, max = 24, opts = {}) {
 async function listAgentsAsync(dir, nowSec, fsImpl = fs, max = 24, opts = {}) {
   const pause = opts.yieldFn || nextTurn;
   const steps = listAgentsSteps(dir, nowSec, fsImpl, max, opts);
-  for (;;) {
-    const r = steps.next();
-    if (r.done) return r.value;
-    await pause();
+  let r = steps.next();
+  while (!r.done) r = steps.next(r.value === PAUSE ? await pause() : await readOffLoop(r.value, fsImpl));
+  return r.value;
+}
+
+/** The listing's turn for the rest of the loop, after a file it had to read. */
+const PAUSE = Object.freeze({ op: 'pause' });
+
+/** One read the listing asks for, done on the loop (listAgents). */
+function readNow(ask, fsImpl) {
+  switch (ask.op) {
+    case 'stat': try { return fsImpl.statSync(ask.file); } catch { return null; }
+    case 'journal': return journalIndexFor(ask.file, fsImpl);
+    case 'facts': return factsFor(ask.file, ask.st, fsImpl, { lastLine: true });
+    case 'meta': return agentMetaCached(ask.file, fsImpl);
+    default: return undefined;
+  }
+}
+
+/**
+ * The same read with the stat and the bytes on libuv's pool (listAgentsAsync,
+ * so /agents). ⚠ Train F, 2026-12-05: the listing used to give the loop a turn
+ * between files but read each one ON it, and a read of a live agent transcript
+ * could sit in the kernel for seconds with the whole daemon behind it. A
+ * stand-in fs with no `promises` (a test's) reads as listAgents does.
+ */
+async function readOffLoop(ask, fsImpl) {
+  const fsp = fsImpl.promises;
+  if (!fsp) return readNow(ask, fsImpl);
+  switch (ask.op) {
+    case 'stat': return fsp.stat(ask.file).catch(() => null);
+    case 'journal': return journalIndexForAsync(ask.file, fsp);
+    case 'facts': return factsForAsync(ask.file, ask.st, fsp, { lastLine: true });
+    case 'meta': return agentMetaCachedAsync(ask.file, fsp);
+    default: return undefined;
   }
 }
 
@@ -711,9 +950,10 @@ function nextTurn() {
 }
 
 /**
- * The listing as steps: it yields after each read it had to make, and returns
- * the rows. Both drivers above run exactly this, so the sync and the async
- * listing cannot drift apart.
+ * The listing as steps: it yields each read it needs (`{op, file}`, answered by
+ * the driver: readNow on the loop, readOffLoop on libuv's pool) and a PAUSE
+ * after each read that touched a file, and returns the rows. Both drivers above
+ * run exactly this, so the sync and the async listing cannot drift apart.
  */
 function* listAgentsSteps(dir, nowSec, fsImpl, max, opts) {
   const files = listAgentFiles(dir, fsImpl);
@@ -723,8 +963,8 @@ function* listAgentsSteps(dir, nowSec, fsImpl, max, opts) {
   // what goes on the wire.
   const stats = new Map();
   for (const f of files) {
-    let st;
-    try { st = fsImpl.statSync(f.file); } catch { continue; }
+    const st = yield { op: 'stat', file: f.file };
+    if (!st) continue;
     const updatedAt = Math.floor(st.mtimeMs / 1000);
     if (!opts.all && nowSec - updatedAt > RECENT_S) continue;
     const row = {
@@ -747,20 +987,20 @@ function* listAgentsSteps(dir, nowSec, fsImpl, max, opts) {
   const runs = new Map();
   for (const a of kept) {
     if (!a.workflow || runs.has(a.workflow)) continue;
-    const j = journalIndexFor(path.join(path.dirname(a.file), 'journal.jsonl'), fsImpl);
+    const j = yield { op: 'journal', file: path.join(path.dirname(a.file), 'journal.jsonl') };
     runs.set(a.workflow, j.index);
-    if (j.read) yield;
+    if (j.read) yield PAUSE;
   }
   // The transcript reads are the expensive part; only the kept rows pay them,
   // and only for a file that changed since it was last read.
   for (const a of kept) {
-    const { facts: known, read } = factsFor(a.file, stats.get(a), fsImpl, { lastLine: true });
-    if (read) yield;
+    const { facts: known, read } = yield { op: 'facts', file: a.file, st: stats.get(a) };
+    if (read) yield PAUSE;
     a.task = known.task;
     a.lastLine = known.lastLine;
     const j = a.workflow ? runs.get(a.workflow) : null;
     a.summary = (j && j.summaries.get(a.id)) || null;
-    const meta = agentMetaCached(a.file, fsImpl);
+    const meta = yield { op: 'meta', file: a.file };
     // `workflowId` alongside `workflow`: the same fact under the name the rest
     // of the wire already uses for it (`/graph` agents[], sessiongraph:731).
     // `workflow` stays because clients on 2.88.0 read that one.
@@ -788,5 +1028,6 @@ module.exports = {
   agentsDirFor, workflowDirs, listAgentFiles, agentTask, agentLastLine, agentMeta, agentDescription,
   journalSummaries, journalSettled, journalIndex, agentStatus, listAgents, listAgentsAsync,
   agentTaskCached, agentMetaCached, journalIndexCached, resetAgentCaches, nextTurn, isRequestLine,
+  agentTaskCachedAsync, agentMetaCachedAsync, journalIndexCachedAsync, agentLastLineAsync,
   ACTIVE_S, RECENT_S,
 };
