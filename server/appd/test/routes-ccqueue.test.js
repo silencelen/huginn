@@ -110,12 +110,13 @@ after(async () => {
 function checkQueue(q, where) {
   assert.ok(q, `${where}: ccQueue present`);
   assert.equal(q.certain, true, where);
-  assert.equal(q.items.length, 3, where);
-  const [typed, note, long] = q.items;
+  // The notification is the harness's, never a queued message (appd 3.29).
+  assert.equal(q.items.length, 2, where);
+  assert.equal(q.count, 2, where);
+  const [typed, long] = q.items;
   assert.equal(typed.text, 'please also do this');
   assert.equal(typed.editable, true, `${where}: a typed message is editable`);
-  assert.equal(note.editable, false, `${where}: a system item never is`);
-  assert.equal(note.system, true);
+  assert.ok(q.items.every((i) => i.system === false), `${where}: no system item on the wire`);
   assert.equal(long.truncated, true, `${where}: over 4 KB is cut on the wire`);
   assert.ok(Buffer.byteLength(long.text) <= 4096);
   assert.equal(typed.truncated, false);
@@ -145,10 +146,10 @@ test('the session row and /screen carry ccQueue; a session with no transcript sa
 test('new queue records are picked up on the next look; Up pulls the typed one back out', async () => {
   fs.appendFileSync(transcript, rec('popAll', 'please also do this', Date.now()) + '\n');
   const scr = await api(`/v1/sessions/${QUEUED}/screen`);
-  assert.equal(scr.body.ccQueue.items.length, 2);
+  assert.equal(scr.body.ccQueue.items.length, 1);
   assert.ok(scr.body.ccQueue.items.every((i) => i.text !== 'please also do this'));
   const row = (await api('/v1/sessions')).body.sessions.find((r) => r.name === QUEUED);
-  assert.equal(row.ccQueue.items.length, 2);
+  assert.equal(row.ccQueue.items.length, 1);
 });
 
 test('idle for more than 10 s with items still listed: not certain, nothing editable', async () => {

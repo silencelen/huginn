@@ -564,8 +564,14 @@ data class Screen(
      * the compact card; see [SessionQuestion]. Empty on a daemon older than 3.15.
      */
     val questions: List<SessionQuestion> = emptyList(),
-    /** Claude Code's own input queue, as on the session row ([Session.ccQueue]). */
+    /**
+     * Claude Code's own input queue, as on the session row ([Session.ccQueue]).
+     * Left out by appd 3.29+ when the poll echoed [ccQueueHash] as `qheld`: the
+     * poll keeps the items it holds ([ScreenQueueFeed]).
+     */
     val ccQueue: CcQueue? = null,
+    /** Names [ccQueue] (appd 3.29+): the same queue, the same hash. Null without a queue, or from an older daemon. */
+    val ccQueueHash: String? = null,
     /**
      * A side question (`/btw`) open on the pane, read off the screen by appd:
      * Claude Code keeps it in an overlay only, never in the transcript. Null when
@@ -612,12 +618,21 @@ data class SideDismiss(
  * have missed a change (it began mid-transcript, a record did not fit, or the
  * session sat idle with items still listed); nothing is [CcQueueItem.editable]
  * then. Absent certainty decodes as NOT certain.
+ *
+ * Since appd 3.29 the items are only what a person typed (harness items never
+ * count), and [count] says how many: a list asked with `queue=count` carries
+ * the count and [certain] alone, no items ([HuginnClient.sessions]).
  */
 @Serializable
 data class CcQueue(
     val certain: Boolean = false,
     val items: List<CcQueueItem> = emptyList(),
-)
+    /** Typed messages waiting; null from a daemon before 3.29 (count [items] then). */
+    val count: Int? = null,
+) {
+    /** The typed messages waiting, from [count] or, on an older daemon, the items. */
+    val typedCount: Int get() = count ?: items.count { !it.system }
+}
 
 /**
  * One queued message. [system] marks harness text that shares the queue (a

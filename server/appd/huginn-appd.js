@@ -2664,7 +2664,7 @@ async function tmuxListSessions({ fresh = false } = {}) {
   return p;
 }
 
-async function listSessions({ preview = false, shared = false } = {}) {
+async function listSessions({ preview = false, shared = false, queue = 'items' } = {}) {
   // Fresh unless the caller can live with an answer up to TMUX_LIST_TTL_MS old:
   // the list routes are a live view; the watch digests and the ticks share.
   const { err, stdout, stderr } = await tmuxListSessions({ fresh: !shared });
@@ -2753,9 +2753,12 @@ async function listSessions({ preview = false, shared = false } = {}) {
       // as waiting rather than as a send that silently did nothing.
       pendingSends: pendingSendCount(name),
       // What Claude Code ITSELF still holds in its input queue (lib/ccqueue.js),
-      // replayed from the transcript's queue-operation records: {certain, items}
-      // or null without a transcript. A poll with no new bytes is one stat.
-      ccQueue: ccQueueFor(name, st),
+      // replayed from the transcript's queue-operation records: {certain, count,
+      // items} or null without a transcript. A poll with no new bytes is one stat.
+      // A list asked with `queue=count` (appd 3.29) gets {certain, count} only:
+      // the row draws a count, and the items were most of the list's bytes. The
+      // queue editor reads the items from /screen.
+      ccQueue: queue === 'count' ? ccqueue.countOnly(ccQueueFor(name, st)) : ccQueueFor(name, st),
       // What Claude Code's own status line last reported for this session
       // (lib/statusline.js, from `.status/<name>`): the context window, the
       // model's display name, effort, fast mode, the account's rate limits and
@@ -3932,10 +3935,12 @@ async function editCcQueueFor(name, targetId, action, newText) {
       if (!st || st.transcript !== file) return null;
       const w = ccQueueFor(name, st);
       if (!w) return null;
-      const full = new Map((ccQueueTracker.items(name) || []).map((i) => [i.id, i.text]));
+      // Every item the replay holds, with its full text: the harness's too,
+      // which never reach the wire (appd 3.29), so an id of one is refused as
+      // not_editable rather than unknown.
       return {
         certain: w.certain,
-        items: w.items.map((i) => ({ id: i.id, system: i.system, text: full.has(i.id) ? full.get(i.id) : i.text })),
+        items: (ccQueueTracker.items(name) || []).map((i) => ({ id: i.id, system: !!i.system, text: i.text })),
       };
     },
     departed: (id) => ccQueueTracker.departed(name, id),
@@ -9625,7 +9630,12 @@ async function captureScreen(name, {
         model: live.model ?? st.model ?? null,
         // Claude Code's own input queue, as on the session row (ccQueueFor).
         // Not folded into the hash: a change to it repaints the pane anyway.
-        ccQueue: ccQueueFor(name, sess),
+        // `ccQueueHash` names it (ccqueue.wireHash): a client that echoes it as
+        // `qheld` gets the items only when they changed (the /screen route).
+        ...(() => {
+          const q = ccQueueFor(name, sess);
+          return { ccQueue: q, ccQueueHash: ccqueue.wireHash(q) };
+        })(),
       };
     })(),
   };
@@ -20468,8 +20478,10 @@ async function handleRequest(req, res) {
       // preview=1 costs one capture-pane + one transcript head per session, so
       // the list stays cheap for the notification poller that only needs state.
       const preview = u.searchParams.get('preview') === '1';
+      // queue=count: rows carry ccQueue {certain, count}, no item bodies (appd 3.29).
+      const queue = u.searchParams.get('queue') === 'count' ? 'count' : 'items';
       {
-        const sess = await listSessions({ preview });
+        const sess = await listSessions({ preview, queue });
         if (sess === null) return sendErr(res, 503, 'tmux is not answering right now');
         return sendJson(res, 200, { sessions: sess });
       }
@@ -20612,6 +20624,16 @@ async function handleRequest(req, res) {
           leaseHeldBy: scr.leaseHeldBy,
           resizeBlocked: scr.resizeBlocked,
         });
+      }
+      // The queue's items only when they are not the ones the client holds
+      // (appd 3.29): it echoes the `ccQueueHash` of its last frame as `qheld`.
+      // No `qheld` (a client from before this, or one that holds no queue yet)
+      // is answered as before. Not `qhash`: a name with `hash=` inside reads as
+      // the long poll's `hash=` to anything that looks for that.
+      const qheld = q.get('qheld');
+      if (qheld !== null && scr.ccQueueHash != null && qheld === scr.ccQueueHash) {
+        const { ccQueue: _held, ...frame } = scr;
+        return sendJson(res, 200, frame);
       }
       return sendJson(res, 200, scr);
     }

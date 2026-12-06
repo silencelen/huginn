@@ -499,12 +499,14 @@ private fun SessionRow(
             // row as well as under the composer: the send outlives the view it was
             // typed in, and a reader who has walked away to another session would
             // otherwise have no way to know anything is still owed to this one.
-            if (session.pendingSends > 0) {
+            // Claude Code's own queue counts too (appd 3.29 sends the list its count).
+            val queued = session.pendingSends + com.silencelen.huginn.ui.SendQueue.ccQueued(session.ccQueue)
+            if (queued > 0) {
                 Tip(
-                    "${session.pendingSends} message${if (session.pendingSends == 1) "" else "s"} " +
-                        "waiting to go in — the daemon sends them when the turn ends",
+                    "$queued message${if (queued == 1) "" else "s"} " +
+                        "waiting to go in — they go in when the turn ends",
                 ) {
-                    Muted("${session.pendingSends} queued", Modifier.padding(end = Scale.s8))
+                    Muted("$queued queued", Modifier.padding(end = Scale.s8))
                 }
             }
             // A background agent waiting on an answer (appd 3.20): quiet, never the

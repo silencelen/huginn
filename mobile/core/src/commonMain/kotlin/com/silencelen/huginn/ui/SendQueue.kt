@@ -1,5 +1,6 @@
 package com.silencelen.huginn.ui
 
+import com.silencelen.huginn.data.CcQueue
 import com.silencelen.huginn.data.IntoDraft
 import com.silencelen.huginn.data.SendKeysResult
 import com.silencelen.huginn.data.TypingState
@@ -106,13 +107,24 @@ object SendQueue {
     const val DUPLICATE_REASON: String = "duplicate"
 
     /**
-     * The mark on a session's list row, or null when nothing is waiting.
+     * The mark on a session's list row, or null when nothing is waiting: the
+     * messages the daemon holds ([pendingSends]) and the typed messages waiting
+     * in Claude Code's own queue (the [ccQueued] of the row's queue; appd 3.29
+     * sends the list that count).
      *
      * Short because a row has no width: the composer's line says what the wait is
      * for, and this only has to say that there is one.
      */
-    fun rowMark(pendingSends: Int): String? =
-        if (pendingSends > 0) "$pendingSends queued" else null
+    fun rowMark(pendingSends: Int, ccQueued: Int = 0): String? {
+        val n = pendingSends + ccQueued
+        return if (n > 0) "$n queued" else null
+    }
+
+    /**
+     * How many of a row's [CcQueue] messages its mark counts: the typed ones, and
+     * only from a certain queue (an uncertain count may be stale).
+     */
+    fun ccQueued(queue: CcQueue?): Int = if (queue != null && queue.certain) queue.typedCount else 0
 
     // ------------------------------------------- the message that went in anyway
 
