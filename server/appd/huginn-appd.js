@@ -10676,16 +10676,29 @@ const polledSince = new Map();
 
 const DEVICES_FILE = path.join(DATA_DIR, 'devices.json');
 
-let deviceState = (() => {
-  try {
-    const o = JSON.parse(fs.readFileSync(DEVICES_FILE, 'utf8'));
-    // A file that parses is not a file that is USABLE: an empty object, or one
-    // hand-edited into a different shape, would make the first registration throw
-    // inside the request handler instead of starting from empty.
-    if (o && typeof o === 'object' && o.devices && typeof o.devices === 'object') return o;
-  } catch { /* absent or unreadable */ }
-  return devicesLib.emptyState();
-})();
+// In memory (lib/statefile.js): read once here, at start, and saved off the loop
+// by one coalescing writer. Every device beat used to save this file with a
+// synchronous write and rename ON THE LOOP, so under a congested disk each beat
+// (every runner beats once a minute) held every request behind it for seconds.
+const deviceStore = stateFileLib.open({
+  file: DEVICES_FILE,
+  fallback: () => devicesLib.emptyState(),
+  pretty: 2,
+  log,
+  label: 'devices',
+  // A file that parses is not a file that is USABLE: an empty object, or one
+  // hand-edited into a different shape, would make the first registration throw
+  // inside the request handler instead of starting from empty. Refused here, so
+  // the store starts from empty (in memory; the file waits for the next save).
+  readFileSync(file, enc) {
+    const text = fs.readFileSync(file, enc);
+    const o = JSON.parse(text);
+    if (!(o && typeof o === 'object' && o.devices && typeof o.devices === 'object')) throw new Error('not a device registry');
+    return text;
+  },
+});
+/** The live registry: change it in place, then saveDevices() or saveDevicesNow(). */
+const deviceState = deviceStore.get();
 
 /**
  * Persists the registry, atomically — write a temp file, then rename over.
@@ -10702,13 +10715,26 @@ let deviceState = (() => {
  * rename(2) is atomic within a filesystem, so a reader sees either the whole
  * previous file or the whole new one and never a half of either. 0o600 because
  * the same file names every machine that has offered itself to this daemon.
+ *
+ * Both now come from the store (lib/statefile.js), which writes off the loop: a
+ * save that fails (ENOSPC, EIO) keeps the memory, is said once and is tried again
+ * after a back-off, and the stop's flushAll writes whatever is still unsaved. A
+ * beat and the devices tick call this and go on: their answer never waits for
+ * the disk.
  */
-function saveDevices() {
-  try {
-    fs.writeFileSync(`${DEVICES_FILE}.tmp`, JSON.stringify(deviceState, null, 2), { mode: 0o600 });
-    fs.renameSync(`${DEVICES_FILE}.tmp`, DEVICES_FILE);
-  } catch (e) { log(`devices: could not persist (${e.message})`); }
-}
+function saveDevices() { deviceStore.changed(); }
+
+/** The most an enrol, a watch change or a removal waits for its save before it answers. */
+const DEVICES_SAVE_WAIT_MS = 5000;
+
+/**
+ * Saves the registry and resolves once the newest state is on disk (true), or
+ * the save failed or DEVICES_SAVE_WAIT_MS passed (false). For the rare actions
+ * whose answer has always meant "written" (enrol, watch, remove): they wait off
+ * the loop, and a slow or failed save still answers, from memory, while the
+ * store keeps trying.
+ */
+function saveDevicesNow() { deviceStore.changed(); return deviceStore.flush(DEVICES_SAVE_WAIT_MS); }
 
 /**
  * What the daemon has already SAID about each watched device — see
@@ -10717,19 +10743,16 @@ function saveDevices() {
  * and does not forget one it owes a recovery for.
  */
 const DEVICE_WATCH_FILE = path.join(DATA_DIR, 'device-watch.json');
-const deviceWatchMemo = (() => {
-  try {
-    const o = JSON.parse(fs.readFileSync(DEVICE_WATCH_FILE, 'utf8'));
-    if (o && typeof o === 'object') return new Map(Object.entries(o));
-  } catch { /* absent or unreadable: nothing has been said */ }
-  return new Map();
-})();
-function saveDeviceWatchMemo() {
-  try {
-    fs.writeFileSync(`${DEVICE_WATCH_FILE}.tmp`, JSON.stringify(Object.fromEntries(deviceWatchMemo)), { mode: 0o600 });
-    fs.renameSync(`${DEVICE_WATCH_FILE}.tmp`, DEVICE_WATCH_FILE);
-  } catch (e) { log(`devices: could not persist watch memo (${e.message})`); }
-}
+// Read once here (absent or unreadable: nothing has been said) and saved off the
+// loop by the same kind of store as the registry.
+const deviceWatchStore = stateFileLib.open({ file: DEVICE_WATCH_FILE, fallback: () => ({}), log, label: 'device watch' });
+const deviceWatchMemo = new Map(Object.entries(deviceWatchStore.get()));
+/**
+ * Saves the memo as it is now, off the loop. A copy: presenceChanges changes the
+ * memo's entries in place on every tick, and a write that begins later must not
+ * carry those changes before their own save.
+ */
+function saveDeviceWatchMemo() { deviceWatchStore.set(jsonCopy(Object.fromEntries(deviceWatchMemo))); }
 
 /** Work handed out but not yet finished, and the runs behind it. */
 const deviceQueues = new Map();   // deviceId -> [workItem]
@@ -23144,9 +23167,13 @@ async function handleRequest(req, res) {
       deviceState.devices[id] = existing
         ? { ...existing, ...built.device, registeredAt: existing.registeredAt }
         : built.device;
-      saveDevices();
+      const saved = saveDevicesNow();
       log(`device ${built.device.name} registered (${id}, scope=${built.device.scope}${built.device.llmSlug ? `, llm=${built.device.llmSlug}` : ''})`);
-      return sendJson(res, 201, devicesLib.deviceView(id, deviceState.devices[id], now));
+      // The row as it is now: a removal while the save is written must not turn
+      // this answer into a throw.
+      const view = devicesLib.deviceView(id, deviceState.devices[id], now);
+      await saved;
+      return sendJson(res, 201, view);
     }
 
     if ((m = p.match(/^\/v1\/devices\/([0-9a-f-]{36})(\/.*)?$/))) {
@@ -23172,19 +23199,22 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         if (typeof body.watch !== 'boolean') return sendErr(res, 400, 'watch must be true or false');
         devicesLib.setWatch(deviceState, devId, body.watch);
-        saveDevices();
+        const saved = saveDevicesNow();
         log(`device ${device.name} ${body.watch ? 'watched' : 'unwatched'} (${devId})`);
-        return sendJson(res, 200, devicesLib.deviceView(devId, deviceState.devices[devId], now));
+        const view = devicesLib.deviceView(devId, deviceState.devices[devId], now);
+        await saved;
+        return sendJson(res, 200, view);
       }
 
       if (req.method === 'DELETE' && dsub === '') {
         // Unenrolling does not reach onto the machine — nothing here can. It
         // stops work being offered; the runner on the far end is stopped there.
         delete deviceState.devices[devId];
-        saveDevices();
+        const saved = saveDevicesNow();
         deviceQueues.delete(devId);
         const live = activeRunFor(devId);
         if (live) loseRemoteRun(live.run_.remote.workId, 'the device was removed');
+        await saved;
         return sendJson(res, 200, { ok: true });
       }
 
@@ -23192,6 +23222,7 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && dsub === '/beat') {
         const body = await readJsonBody(req);
         devicesLib.noteSeen(deviceState, devId, now, body);
+        // In memory at once; written off the loop, and this answer does not wait for it.
         saveDevices();
         // A beat is liveness for the device's in-flight run, not only for the row.
         // A runner beats every 60s from a timer that is independent of its work
