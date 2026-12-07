@@ -397,8 +397,13 @@ const LOST_MARKS = ['lostAt', 'lostServer', 'lostCause', 'restorePending', 'lost
  * (the /run file is gone, or the hook has not rewritten it yet) keeps the value it
  * had rather than blanking it.
  */
-function mergeLive(registry, live, now) {
+function mergeLive(registry, live, now, nowMs = null) {
   const next = { ...registry };
+  // The listing's millisecond, when it is the same reading as [now]: what
+  // tells a row last seen earlier in the same second as a later listing from
+  // one launched after it (lib/lost-restore aliveAtLoss). Never made up from
+  // [now], and an older one is never carried: without it the row has none.
+  const ms = Number.isSafeInteger(nowMs) && Math.floor(nowMs / 1000) === now ? nowMs : null;
   for (const s of live || []) {
     if (!s || !s.name || isReserved(s.name)) continue;
     const prev = next[s.name];
@@ -443,6 +448,7 @@ function mergeLive(registry, live, now) {
       // again) comes out of this merge with its marks cleared — and so do a
       // restore's `lostCause` and `restorePending` (LOST_MARKS).
       updatedAt: now,
+      ...(ms !== null ? { updatedAtMs: ms } : {}),
     };
   }
   return next;

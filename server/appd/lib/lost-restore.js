@@ -149,15 +149,36 @@ function restoreOrder(entries, sizeOf) {
  * updatedAt, which a launch moves, is later). A row neither was ended in that
  * server before it stopped — inside the confirm window, its row not yet pruned
  * — and is an end, not a loss. With no listing known (names null), every row
- * counts: dropping a live session is the worse mistake. For the same reason a
- * row moved in the listing's own second counts (the stamps are whole seconds:
- * a launch right after the listing reads the same second as it).
+ * counts: dropping a live session is the worse mistake.
+ *
+ * ⚠ THE LISTING'S OWN SECOND (2026-12-06). updatedAt and listedAt are whole
+ * seconds, so a row last seen by a listing EARLIER in the same second as the
+ * last one (passes run every 250 ms in tests) read as launched after it, and a
+ * session a person had ended came back after the server was lost. The row's
+ * last write and the listing also carry milliseconds (updatedAtMs, listedAtMs,
+ * read BEFORE the listing is asked, so a launch racing the listing is after
+ * it): when both are known, they decide, the same millisecond alive. Otherwise
+ * (stamps of an older daemon, or a millisecond that is not the same write as
+ * its seconds stamp) the whole-second rule, where the listing's own second
+ * counts: a launch right after the listing reads the same second as it.
  */
 function aliveAtLoss(row, watch) {
   if (!watch || !Array.isArray(watch.names)) return true;
   if (watch.names.includes(row && row.name)) return true;
   const at = Number(watch.listedAt);
+  const rowMs = msStamp(row && row.updatedAtMs, (sec) => sec === Number(row.updatedAt));
+  const atMs = msStamp(watch.listedAtMs, (sec) => sec <= at);
+  if (rowMs !== null && atMs !== null) return rowMs >= atMs;
   return Number.isFinite(at) && Number(row && row.updatedAt) >= at;
+}
+
+/**
+ * [ms] as a millisecond stamp, or null when it is not one (missing, junk, an
+ * older daemon's) or its whole second fails [fits] — a millisecond that is not
+ * the same write as its seconds stamp is not believed.
+ */
+function msStamp(ms, fits) {
+  return Number.isSafeInteger(ms) && ms > 0 && fits(Math.floor(ms / 1000)) ? ms : null;
 }
 
 /**
