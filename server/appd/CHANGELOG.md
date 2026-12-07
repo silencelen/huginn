@@ -9,7 +9,7 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
-## 3.29.1 — 2026-12-06
+## 3.29.1 — 2026-12-07
 
 ### Fixed
 - The daemon no longer stops answering for seconds at a time while the disk is busy because of its
@@ -27,6 +27,10 @@ version number collided. Entries below are reconstructed from the shipping commi
   for good.
 - A link, FIFO, device or oversized file in place of a settings or project file is never read; a
   project whose file became one leaves the project list.
+- After the tmux server is lost, a session that had ended in the same second as the last session
+  listing is no longer brought back, and a session launched just after a listing is no longer
+  taken for ended when the system clock steps back: a session's last update and the listing are
+  ordered by a clock that cannot step. Data written by earlier versions keeps the previous rule.
 
 ## 3.29.0 — 2026-12-06
 
