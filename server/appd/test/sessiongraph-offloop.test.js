@@ -109,14 +109,25 @@ test('attack 3: while the async walk reads a big store on a slow disk, a cheap r
       await new Promise((r) => setTimeout(r, 20));
     }
   })();
+  // ⚠ WALK AGAIN, COLD, UNTIL THREE PINGS HAVE LANDED. One walk of this store took
+  // ~400 ms here but the WHOLE test took 71 ms on a CI runner, so its walk was over
+  // before a third ping could land ("only 1 pings landed"): the count measured the
+  // machine, not the loop. A loop the walks hold still lands no pings, and the
+  // ceiling turns that into the same failure.
   let g;
+  let walks = 0;
+  const ceiling = Date.now() + 5000;
   try {
     slow.on = true;
-    g = await sg.sessionGraphAsync(s.file, s.sessionId, { now: T0 + 10_000_000 });
+    do {
+      sg.resetCache();
+      g = await sg.sessionGraphAsync(s.file, s.sessionId, { now: T0 + 10_000_000 });
+      walks++;
+    } while (lat.length < 3 && Date.now() < ceiling);
   } finally { slow.on = false; walking = false; await pinger; slow.restore(); srv.close(); }
   assert.ok(g, 'the walk answered');
   const worst = Math.max(...lat);
-  assert.ok(lat.length >= 3, `only ${lat.length} pings landed`);
+  assert.ok(lat.length >= 3, `only ${lat.length} pings landed in ${walks} walks`);
   assert.ok(worst < 100, `a cheap route waited ${worst} ms behind the walk (${slow.calls} sync reads on the loop)`);
   assert.equal(slow.calls, 0, `${slow.calls} sync reads ran on the loop`);
 });
