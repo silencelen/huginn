@@ -35,7 +35,15 @@ jobs:
     # socket or a child process holds a runner for the 360-minute default.
     timeout-minutes: 20
     steps:
+      # The WHOLE history, not the default single commit. The transcript reader's
+      # check tests load the reader as it was at an older commit and run it beside
+      # today's (`git show <sha>:server/appd/lib/transcript.js` in
+      # transcript-page-up-checks-util.js and turn-boundary-from-start-checks); in a
+      # one-commit clone that object does not exist, and every one of those files
+      # died at load with "invalid object name".
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           # The Node.js line server/setup.sh installs on a new server.
