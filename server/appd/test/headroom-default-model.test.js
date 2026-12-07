@@ -116,10 +116,12 @@ test('a default-model chat on the host default is not captioned as moved off Fab
   // With a CLI default of opus[1m], a chat that ran on opus got what it asked
   // for — while the settings fell back to the contract's Fable it was captioned
   // "opus (Fable limit)" on every run.
+  // The settings are read through the daemon's cache of the file
+  // (headroomSettingsFile, lib/statefile.js), lifted with it.
   const caption = (dir) => lift(['loadHeadroomSettings', 'ranOnLabel'], {
-    fs, headroomLib: h, log: () => { },
+    fs, headroomLib: h, log: () => { }, stateFileLib: require('../lib/statefile'),
     HEADROOM_SETTINGS_FILE: path.join(dir, 'data', 'headroom-settings.json'),
-  }).ranOnLabel;
+  }, { helpers: ['headroomSettingsFile', 'parseHeadroomSettings', 'jsonCopy'] }).ranOnLabel;
   const opusHost = host('opus[1m]');
   seed(opusHost);
   assert.equal(caption(opusHost)(null, 'claude-opus-5-5'), null);

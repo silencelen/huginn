@@ -368,6 +368,13 @@ test('what the watcher decides during a hold waits, is logged as held, and goes 
 });
 
 test('switching alerts off empties the queue', async () => {
+  // What it needs, planted here so it holds alone (--test-name-pattern): alerts
+  // on, every alert to the relay, and the watcher's first look taken, so the
+  // finish below is news to it.
+  assert.equal((await api('/v1/alerts', 'POST', { enabled: true, mode: 'always' })).status, 200);
+  await hold(5, 'test display');
+  await unhold();
+  await until('the watcher\'s first look', () => !!alertState().prev);
   // Under a hold, so no tick sends what is put there by hand.
   assert.equal((await hold(60, 'test display')).status, 200);
   const file = path.join(tmp, 'data', 'alerts.json');

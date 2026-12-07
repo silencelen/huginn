@@ -100,7 +100,7 @@ test('attack 2 (unit): 50 changes in a burst and 50 over 200 ms: one write in fl
   assert.equal(fs.statSync(path.join(dir, 'state.json')).mode & 0o777, 0o600);
 });
 
-test('attack 2 (unit): EIO then ENOSPC: logged once, memory kept, no retry without a change, the next change writes', async () => {
+test('attack 2 (unit): EIO then ENOSPC: logged once, memory kept, no spin (a retry waits for its back-off), the next change writes', async () => {
   const dir = scratch('sod-u2-');
   const fsp = fakeFsp();
   const logs = [];
@@ -267,12 +267,18 @@ test('attack 1+4 (daemon): with every data-dir call taking 2 s, alert ticks, sta
   fs.writeFileSync(path.join(root, 'slow.gate'), '2000');
   let worst = 0;
   let pings = 0;
+  const failed = [];
   let done = false;
+  // A ping that fails (a reset while the loop is held) measured a hold too: its
+  // time is counted and reported by the assertions below, never thrown first.
   const pinger = (async () => {
     while (!done) {
       const t0 = Date.now();
-      const r = await run.api('/v1/ping');
-      if (r.status === 200) { pings++; worst = Math.max(worst, Date.now() - t0); }
+      const r = await run.api('/v1/ping').catch((e) => ({ status: 0, body: String((e && e.cause && e.cause.code) || (e && e.message) || e) }));
+      const took = Date.now() - t0;
+      worst = Math.max(worst, took);
+      if (r.status === 200) pings++;
+      else failed.push(`${took} ms (${r.status || r.body})`);
       await wait(50);
     }
   })();
@@ -297,10 +303,11 @@ test('attack 1+4 (daemon): with every data-dir call taking 2 s, alert ticks, sta
   fs.rmSync(path.join(root, 'slow.gate'));
   const lagLines = holds(run.out.slice(from));
   const slow = slowLog(root);
-  t.diagnostic(`slowest ping ${worst} ms of ${pings}; loop holds >= 100 ms: ${lagLines.map((h) => `${h.ms} (${h.jobs})`).join('; ') || 'none'}`);
-  assert.equal(slow, '', `sync fs calls under the data dir or sync child calls on the loop:\n${slow.split('\n').slice(0, 40).join('\n')}`);
-  assert.ok(pings > 50, `only ${pings} pings answered`);
-  assert.ok(worst < 250, `/v1/ping waited ${worst} ms`);
+  const failures = failed.length ? `; ${failed.length} failed after ${failed.slice(0, 8).join(', ')}` : '';
+  t.diagnostic(`slowest ping ${worst} ms of ${pings} answered${failures}; loop holds >= 100 ms: ${lagLines.map((h) => `${h.ms} (${h.jobs})`).join('; ') || 'none'}`);
+  assert.equal(slow, '', `sync fs calls under the data dir or sync child calls on the loop (slowest ping ${worst} ms${failures}):\n${slow.split('\n').slice(0, 40).join('\n')}`);
+  assert.ok(pings > 50, `only ${pings} pings answered${failures}`);
+  assert.ok(worst < 250, `/v1/ping waited ${worst} ms${failures}`);
   const big = lagLines.filter((h) => h.ms >= 250);
   assert.deepEqual(big, [], 'the loop was held 250 ms or more');
   await until(() => prevOnDisk(root) === word, 20_000, `the last state (${word}) on disk once the disk is quick again`);

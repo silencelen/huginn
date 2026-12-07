@@ -12437,9 +12437,18 @@ fs.mkdirSync(PROJECT_RENDER_DIR, { recursive: true });
 
 function projectPath(id) { return path.join(PROJECTS_DIR, `${id}.json`); }
 
+/** A project file is read by the rules of every hand-editable file here (lib/statefile.js readSmall). */
 function loadProject(id) {
   if (!UUID_RE.test(String(id || ''))) return null;
-  try { return JSON.parse(fs.readFileSync(projectPath(id), 'utf8')); } catch { return null; }
+  try {
+    const r = stateFileLib.readSmallSync(projectPath(id));
+    return r.text == null ? null : JSON.parse(r.text);
+  } catch { return null; }
+}
+/** The project id a file in PROJECTS_DIR is named for (null: not a project file). */
+function projectIdOf(f) {
+  const id = f.endsWith('.json') ? f.slice(0, -5) : '';
+  return UUID_RE.test(id) ? id : null;
 }
 
 /**
@@ -12447,7 +12456,8 @@ function loadProject(id) {
  * every `/screen` poll and `GET /context` asks for one session's ceiling, and
  * listProjects parses every project file. Every project write in this process
  * clears it (saveProject, the delete), so a launch's recordCeiling or a drop is
- * read at once; only a hand edit of a file waits out the two seconds.
+ * read at once; a hand edit of a file is read by the refresh a stale memo asks
+ * for (refreshProjects), which clears it too: about two seconds.
  */
 const CEILING_MEMO_MS = 2_000;
 let ceilingMemo = null;
@@ -12459,31 +12469,122 @@ function saveProject(p) {
   fs.writeFileSync(`${file}.tmp`, JSON.stringify(p, null, 2), { mode: 0o600 });
   fs.renameSync(`${file}.tmp`, file);
   forgetCeilings();
-  projectsById().set(p.id, jsonCopy(p));
+  projectWritten(p.id, jsonCopy(p));
   return p;
 }
 
 /**
- * The project files in memory, by id: read from the folder once, at the first
- * listing, and kept current by saveProject and the delete route, the only two
- * writers of these files. Every list of sessions, the reports tick (each
- * second), the projects reconcile and the ended-member watch read the whole
- * folder on the loop before. loadProject still reads the file itself: the
+ * The project files in memory, by id (projectsById): read from the folder at
+ * the first listing, kept current by saveProject and the delete route, the
+ * only two writers in this process, and refreshed off the loop for what is
+ * changed, added or removed by hand. Every list of sessions, the reports tick
+ * (each second), the projects reconcile and the ended-member watch read the
+ * whole folder on the loop before. loadProject still reads the file itself: the
  * reload-change-save funnels below want the disk.
+ *
+ * `keys` is each file's change key when it was read (null: written here since,
+ * read again by the next refresh); `touched` is the write sequence at which
+ * this process last wrote or removed each id, so a refresh that began before a
+ * write never puts the older copy back.
  */
+const projectsMemo = { byId: null, at: 0, keys: new Map(), touched: new Map(), seq: 0, refreshing: null, said: new Map() };
+/** Stats in flight at once during a refresh: a congested disk gets a queue, not a fan-out. */
+const PROJECTS_STAT_FANOUT = 4;
+
 function projectsById() {
-  if (!projectsById.memo) {
+  if (!projectsMemo.byId) {
     const m = new Map();
     let files = [];
     try { files = fs.readdirSync(PROJECTS_DIR); } catch { files = []; }
     for (const f of files) {
-      if (!f.endsWith('.json')) continue;
-      const p = loadProject(f.slice(0, -5));
-      if (p) m.set(f.slice(0, -5), p);
+      const id = projectIdOf(f);
+      if (!id) continue;
+      try {
+        const r = stateFileLib.readSmallSync(projectPath(id));
+        if (!r.st) continue;
+        projectsMemo.keys.set(id, stateFileLib.changeKey(r.st));
+        if (r.refused) { projectUnread(id, r); continue; }
+        const p = JSON.parse(r.text);
+        if (p && typeof p === 'object') m.set(id, p);
+      } catch { /* unreadable now: left out, and the next refresh reads it again */ }
     }
-    projectsById.memo = m;
+    projectsMemo.byId = m;
+    projectsMemo.at = Date.now();
   }
-  return projectsById.memo;
+  return projectsMemo.byId;
+}
+/** A project file left unread (not a regular file, or over the cap): said once for each change of it. */
+function projectUnread(id, r) {
+  const k = stateFileLib.changeKey(r.st);
+  if (projectsMemo.said.get(id) === k) return;
+  projectsMemo.said.set(id, k);
+  log(`projects: ${projectPath(id)} ${r.refused}; not read, the copy before stands`);
+}
+/** This process wrote (p) or removed (null) a project file: memory follows at once. */
+function projectWritten(id, p) {
+  const byId = projectsById();
+  projectsMemo.touched.set(id, ++projectsMemo.seq);
+  projectsMemo.keys.set(id, null);
+  if (p) byId.set(id, p); else byId.delete(id);
+}
+
+/**
+ * One pass over the folder, off the loop, for what was changed, added or
+ * removed by hand: an async readdir, an async stat per file (PROJECTS_STAT_FANOUT
+ * at a time), and a read of only the files whose change key moved. Asked for by
+ * a listing that finds the memo older than CEILING_MEMO_MS (projectsFresh, and
+ * the ceiling memo's rebuild), never by a timer: nothing walks the folder while
+ * nobody asks. One at a time; the promise of the one in flight.
+ */
+function refreshProjects() {
+  if (!projectsMemo.byId) projectsById();
+  if (projectsMemo.refreshing) return projectsMemo.refreshing;
+  const began = projectsMemo.seq;
+  const ours = (id) => (projectsMemo.touched.get(id) || 0) > began;
+  projectsMemo.refreshing = (async () => {
+    let files;
+    try { files = await fs.promises.readdir(PROJECTS_DIR); } catch (e) { if (e && e.code !== 'ENOENT') return; files = []; }
+    const ids = files.map(projectIdOf).filter(Boolean);
+    const here = new Set(ids);
+    const byId = projectsMemo.byId;
+    let moved = false;
+    for (let i = 0; i < ids.length; i += PROJECTS_STAT_FANOUT) {
+      await Promise.all(ids.slice(i, i + PROJECTS_STAT_FANOUT).map(async (id) => {
+        try {
+          const st = await fs.promises.stat(projectPath(id));
+          if (stateFileLib.changeKey(st) === projectsMemo.keys.get(id)) return;
+          const r = await stateFileLib.readSmall(projectPath(id));
+          if (ours(id)) return;
+          if (!r.st) { here.delete(id); return; }
+          projectsMemo.keys.set(id, stateFileLib.changeKey(r.st));
+          if (r.refused) { projectUnread(id, r); return; }
+          let p = null;
+          try { p = JSON.parse(r.text); } catch { p = null; }
+          if (p && typeof p === 'object') byId.set(id, p); else byId.delete(id);
+          moved = true;
+        } catch { /* unreadable now: the copy before stands, and the next refresh looks again */ }
+      }));
+    }
+    for (const id of [...byId.keys()]) {
+      if (!here.has(id) && !ours(id)) { byId.delete(id); projectsMemo.keys.delete(id); moved = true; }
+    }
+    if (moved) forgetCeilings();
+  })().catch(() => { }).finally(() => { projectsMemo.refreshing = null; projectsMemo.at = Date.now(); });
+  return projectsMemo.refreshing;
+}
+/** Whether the memo is older than CEILING_MEMO_MS (or a refresh is out). */
+function projectsStale() {
+  return !!projectsMemo.byId && (!!projectsMemo.refreshing || Date.now() - projectsMemo.at >= CEILING_MEMO_MS);
+}
+/**
+ * For a listing a client asked for: a memo older than CEILING_MEMO_MS waits for
+ * one refresh, `ms` at most, and is answered from memory either way.
+ */
+async function projectsFresh(ms = 300) {
+  if (!projectsStale()) { projectsById(); return; }
+  let timer;
+  const ceiling = new Promise((ok) => { timer = setTimeout(ok, ms); });
+  try { await Promise.race([refreshProjects(), ceiling]); } finally { clearTimeout(timer); }
 }
 
 /** Every project, sorted: copies the caller may change, as a fresh read was. */
@@ -12696,6 +12797,9 @@ function contextCeilingOf(name) {
   try {
     const now = Date.now();
     if (!ceilingMemo || now - ceilingMemo.at >= CEILING_MEMO_MS || now < ceilingMemo.at) {
+      // A client is asking: a stale memo is refreshed off the loop, and a
+      // refresh that moves anything clears this memo for the next ask.
+      if (projectsStale()) refreshProjects();
       ceilingMemo = { at: now, index: projectsLib.membershipIndex(listProjects()) };
     }
     return ceilingOfHit(ceilingMemo.index.get(name));
@@ -16241,16 +16345,22 @@ function saveHeadroomSettings(s) {
  * The settings file in memory, re-checked off the loop (lib/statefile.js
  * cached): read at the first use; the file may be edited by hand, so its stat is
  * looked at through fs.promises at most once a second and a changed file is
- * re-read then. Every list of sessions and every headroom tick read it on the
- * loop before. Kept on the function, which is hoisted, so a call during start-up
- * finds it.
+ * re-read then (only a regular file of at most 1 MiB). Every list of sessions
+ * and every headroom tick read it on the loop before. Kept on the function,
+ * which is hoisted, so a call during start-up finds it.
  */
 function headroomSettingsFile() {
   if (!headroomSettingsFile.memo) {
-    headroomSettingsFile.memo = stateFileLib.cached({ file: HEADROOM_SETTINGS_FILE, parse: parseHeadroomSettings });
+    headroomSettingsFile.memo = stateFileLib.cached({ file: HEADROOM_SETTINGS_FILE, parse: parseHeadroomSettings, log, label: 'headroom' });
   }
   return headroomSettingsFile.memo;
 }
+/**
+ * The settings as the file stands on disk NOW, read off the loop: what every
+ * save merges its change onto. The copy in memory can be up to a second behind
+ * a hand edit, and a save merged onto it would write the edit over.
+ */
+async function freshHeadroomSettings() { return jsonCopy(await headroomSettingsFile().fresh()); }
 
 /**
  * The owner's settings, or the defaults.
@@ -16578,17 +16688,18 @@ function repairDefaultModel(expected) {
  * back. A model this daemon cannot read is left alone and said once.
  *
  * Mutates `settings` in place so the rest of the tick sees the new value.
- * @returns {boolean} whether the stored default changed
+ * @returns {Promise<boolean>} whether the stored default changed
  */
 let followRefused = null;
 let followPending = null;
-function followCliDefaultModel(settings) {
+async function followCliDefaultModel(settings) {
   if (modelDefaultWatches > 0) return false;
   const read = readClaudeSettings('follow');
   if (read.error) return false;
   const cli = typeof read.settings.model === 'string' ? read.settings.model.trim() : '';
-  // The file as it stands NOW, not the tick's copy: the tick awaits, and an
-  // app's save that landed meanwhile must not be overwritten by a stale form.
+  // The settings in memory, not the tick's copy: the tick awaits, and an app's
+  // save that landed meanwhile must not be overwritten by a stale form. The
+  // save below merges onto the file itself.
   const cur = loadHeadroomSettings();
   if (!cli || cli === cur.defaultModel) {
     settings.defaultModel = cur.defaultModel;
@@ -16604,13 +16715,22 @@ function followCliDefaultModel(settings) {
     return false;
   }
   followPending = null;
-  const v = headroomLib.validateSettings({ defaultModel: cli }, cur);
+  // The file as it stands NOW (read off the loop): a hand edit made a moment
+  // ago is kept, and only the default model changes.
+  const disk = await freshHeadroomSettings();
+  // A model menu's `/model` begun meanwhile is about to be put back.
+  if (modelDefaultWatches > 0) return false;
+  if (cli === disk.defaultModel) {
+    settings.defaultModel = disk.defaultModel;
+    return false;
+  }
+  const v = headroomLib.validateSettings({ defaultModel: cli }, disk);
   if (!v.ok) {
-    if (followRefused !== cli) log(`headroom: Claude Code's default model ${JSON.stringify(cli).slice(0, 60)} is not one this daemon reads; keeping ${cur.defaultModel}`);
+    if (followRefused !== cli) log(`headroom: Claude Code's default model ${JSON.stringify(cli).slice(0, 60)} is not one this daemon reads; keeping ${disk.defaultModel}`);
     followRefused = cli;
     return false;
   }
-  const was = cur.defaultModel;
+  const was = disk.defaultModel;
   saveHeadroomSettings(v.settings);
   settings.defaultModel = v.settings.defaultModel;
   followRefused = null;
@@ -17886,7 +18006,7 @@ async function headroomTickInner() {
   }
 
   // After every session's consent repair above (followCliDefaultModel says why).
-  followCliDefaultModel(settings);
+  await followCliDefaultModel(settings);
 
   // ---- 6. keep-awake -------------------------------------------------------
   // LAST, deliberately. Everything above may change the picture this decides on
@@ -20220,7 +20340,8 @@ async function handleRequest(req, res) {
       const body = await readJsonBody(req);
       // Validated BEFORE anything is written, and the rule that failed is the
       // message: "invalid settings" makes a slider that silently will not move.
-      const before = loadHeadroomSettings();
+      // Merged onto the file as it stands now, so a hand edit is kept.
+      const before = await freshHeadroomSettings();
       const v = headroomLib.validateSettings(body, before);
       if (!v.ok) return sendErr(res, 400, v.error);
       // A CHANGED default goes to Claude Code's settings first, which is what
@@ -20257,7 +20378,7 @@ async function handleRequest(req, res) {
       if (typeof body.threshold === 'number' && body.threshold >= 50 && body.threshold <= 100) {
         patch.threshold = Math.round(body.threshold);
       }
-      const v = headroomLib.validateSettings({ accountSwitch: patch }, loadHeadroomSettings());
+      const v = headroomLib.validateSettings({ accountSwitch: patch }, await freshHeadroomSettings());
       if (!v.ok) return sendErr(res, 400, v.error);
       saveHeadroomSettings(v.settings);
       log(`autoswitch: ${v.settings.accountSwitch.enabled ? 'enabled' : 'disabled'} at ${v.settings.accountSwitch.threshold}%`);
@@ -20303,7 +20424,9 @@ async function handleRequest(req, res) {
       if (body.mode === 'fallback' || body.mode === 'always') st.mode = body.mode;
       saveAlertState(st);
       // Answered once the change is on disk (awaited off the loop, two seconds
-      // at most): a caller that reads the file next finds it there.
+      // at most): a caller that reads the file next finds it there. A save that
+      // fails (the disk is full) still answers: the change holds in memory, the
+      // store stays unsaved and tries again by itself, and the stop once more.
       await alertStore.flush(2000);
       if (st.enabled) startAlertWatcher();
       log(`alerts: ${st.enabled ? 'enabled' : 'disabled'} mode=${st.mode || 'fallback'}`);
@@ -23466,6 +23589,10 @@ async function handleRequest(req, res) {
     // scratchpads/refreshRounds precedent).
     if (req.method === 'GET' && p === '/v1/projects') {
       const all = u.searchParams.get('all') === '1';
+      // A project file changed, added or removed by hand is listed within about
+      // two seconds: a memo older than that waits for one refresh, 300 ms at
+      // most, and is answered from memory either way.
+      await projectsFresh(300);
       const sessions = await listSessions();
       const rows = [];
       for (const stored of listProjects()) {
@@ -24331,7 +24458,7 @@ async function handleRequest(req, res) {
           }
         }
         try { fs.unlinkSync(projectPath(projectId)); } catch { /* already gone */ }
-        projectsById().delete(projectId);
+        projectWritten(projectId, null);
         forgetCeilings();
         try { fs.unlinkSync(reportsPath(projectId)); } catch { /* none filed */ }
         reportsCache.delete(projectId);
@@ -25491,7 +25618,8 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
     try { await sweepStrandedSizes('shutdown'); } catch { }
     try { await stopping; } catch { }
     // The daemon's own state files (lib/statefile.js): a save still being
-    // written is awaited, for at most two seconds.
+    // written, or one that failed and waits for its retry, is written now, for
+    // at most two seconds; a file left behind is named in the log.
     try { await stateFileLib.flushAll(2000); } catch { }
     process.exit(0);
   });
