@@ -9,6 +9,21 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.29.2 — 2026-12-07
+
+### Fixed
+- The daemon no longer stops answering for seconds while the disk is busy each time a device sends
+  its heartbeat: device records are kept in memory and saved in the background, and a save that
+  fails (for example on a full disk) is tried again.
+- Enrolling or removing a device, or changing whether it is watched, answers only once the change
+  is on disk. When it cannot be saved within five seconds, nothing changes and the answer says to
+  try again, instead of a success that a restart would undo.
+- A device's work poll is saved like its heartbeat, and the record of which device outages were
+  announced is saved whenever it changes, so a restart no longer announces a recovery for an
+  outage that ended long before.
+- A devices.json whose device list is not a map is treated as unreadable, instead of new
+  enrolments being kept only in memory.
+
 ## 3.29.1 — 2026-12-07
 
 ### Fixed
