@@ -12485,9 +12485,13 @@ function saveProject(p) {
  * `keys` is each file's change key when it was read (null: written here since,
  * read again by the next refresh); `touched` is the write sequence at which
  * this process last wrote or removed each id, so a refresh that began before a
- * write never puts the older copy back.
+ * write never puts the older copy back. `next` is the refresh queued behind the
+ * one out (refreshProjectsAfter); `watch` is the folder watch (startProjectsWatch).
  */
-const projectsMemo = { byId: null, at: 0, keys: new Map(), touched: new Map(), seq: 0, refreshing: null, said: new Map() };
+const projectsMemo = {
+  byId: null, at: 0, keys: new Map(), touched: new Map(), seq: 0, refreshing: null, next: null, said: new Map(),
+  watch: { handle: null, kick: null, retry: null },
+};
 /** Stats in flight at once during a refresh: a congested disk gets a queue, not a fan-out. */
 const PROJECTS_STAT_FANOUT = 4;
 
@@ -12510,6 +12514,7 @@ function projectsById() {
     }
     projectsMemo.byId = m;
     projectsMemo.at = Date.now();
+    startProjectsWatch();
   }
   return projectsMemo.byId;
 }
@@ -12533,8 +12538,10 @@ function projectWritten(id, p) {
  * removed by hand: an async readdir, an async stat per file (PROJECTS_STAT_FANOUT
  * at a time), and a read of only the files whose change key moved. Asked for by
  * a listing that finds the memo older than CEILING_MEMO_MS (projectsFresh, and
- * the ceiling memo's rebuild), never by a timer: nothing walks the folder while
- * nobody asks. One at a time; the promise of the one in flight.
+ * the ceiling memo's rebuild), by a decision on the list (projectsDecide) and by
+ * the folder watch (startProjectsWatch), never by a timer: nothing walks the
+ * folder while nothing changes in it and nobody asks. One at a time; the
+ * promise of the one in flight.
  */
 function refreshProjects() {
   if (!projectsMemo.byId) projectsById();
@@ -12571,6 +12578,74 @@ function refreshProjects() {
     if (moved) forgetCeilings();
   })().catch(() => { }).finally(() => { projectsMemo.refreshing = null; projectsMemo.at = Date.now(); });
   return projectsMemo.refreshing;
+}
+/**
+ * A refresh BEGUN AFTER this call. The one out may have read the folder before
+ * the change the caller has to see, so a call made while one is out waits for
+ * it and then for the next one, which every call made meanwhile shares.
+ */
+function refreshProjectsAfter() {
+  const out = projectsMemo.refreshing;
+  if (!out) return refreshProjects();
+  if (!projectsMemo.next) {
+    projectsMemo.next = out.then(() => { projectsMemo.next = null; return refreshProjects(); });
+  }
+  return projectsMemo.next;
+}
+/**
+ * Before a user action REFUSES or ALLOWS on the project list (a session another
+ * project holds, a name or slug taken, the project limit): one refresh begun
+ * after the request arrived, PROJECTS_DECIDE_MS at most. On the ceiling the
+ * action decides on the copy in memory, and one line says so. A decision on ONE
+ * project reads its file (loadProject) and needs none of this.
+ */
+const PROJECTS_DECIDE_MS = 500;
+async function projectsDecide(what) {
+  let timer;
+  let late = false;
+  const ceiling = new Promise((ok) => { timer = setTimeout(() => { late = true; ok(); }, PROJECTS_DECIDE_MS); });
+  try { await Promise.race([refreshProjectsAfter(), ceiling]); } finally { clearTimeout(timer); }
+  if (late) log(`projects: ${what}: the folder was not read again within ${PROJECTS_DECIDE_MS} ms; decided on the copy in memory`);
+}
+/**
+ * The folder, watched (inotify, as the state folder is): a project file changed,
+ * added or removed by hand is read by one refresh PROJECTS_WATCH_MS after its
+ * event, so what answers from memory (the reconcile, the reports tick, the
+ * ended-member watch) sees it within about that, and nothing walks the folder
+ * while nothing changes in it. This process's own saves fire it too; their
+ * refresh reads only what moved. A watch that cannot be had, or dies, is tried
+ * again every 30 s; meanwhile a listing a client asks for (projectsFresh) and
+ * every decision on the list (projectsDecide) still read the folder.
+ */
+const PROJECTS_WATCH_MS = 150;
+function startProjectsWatch() {
+  const w = projectsMemo.watch;
+  if (w.handle) return;
+  try {
+    w.handle = fs.watch(PROJECTS_DIR, (_event, filename) => {
+      if (filename && !projectIdOf(String(filename))) return;   // a .tmp, render/: not a project file
+      if (w.kick) return;
+      w.kick = setTimeout(() => { w.kick = null; refreshProjectsAfter(); }, PROJECTS_WATCH_MS);
+      w.kick.unref();
+    });
+    w.handle.unref();
+    w.handle.on('error', (e) => {
+      log(`projects: the folder watch died (${e.message}); trying again in 30 s`);
+      try { w.handle.close(); } catch { }
+      w.handle = null;
+      retryProjectsWatch();
+    });
+  } catch (e) {
+    w.handle = null;
+    log(`projects: could not watch ${PROJECTS_DIR} (${e.message}); trying again in 30 s`);
+    retryProjectsWatch();
+  }
+}
+function retryProjectsWatch() {
+  const w = projectsMemo.watch;
+  if (w.retry) return;
+  w.retry = setTimeout(() => { w.retry = null; startProjectsWatch(); }, 30_000);
+  w.retry.unref();
 }
 /** Whether the memo is older than CEILING_MEMO_MS (or a refresh is out). */
 function projectsStale() {
@@ -14474,6 +14549,8 @@ async function reopenProject(projectId) {
 }
 
 async function reopenProjectHeld(projectId, project) {
+  // Both conflict checks below decide on the list: read the folder again first.
+  await projectsDecide('a reopen');
   const rosterNames = (p, plan) => [p.lead, ...plan.members].filter((m) => m && m.name).map((m) => m.name);
   const early = reopenConflict(project, rosterNames(project, projectsLib.reopenPlan(project)));
   if (early) return { status: 409, error: early };
@@ -21547,6 +21624,8 @@ async function handleRequest(req, res) {
       if (badName) return sendErr(res, 400, badName);
       const to = canonName(body.name);
       if (to !== from) {
+        // Whether a project holds this session (below) decides on the list.
+        await projectsDecide('a session rename');
         // A name tmux could not say is free is not free: renaming onto it could
         // land on a live session's state.
         const toTaken = await sessionExists(to, null, { fresh: true });
@@ -23609,6 +23688,8 @@ async function handleRequest(req, res) {
 
     if (req.method === 'POST' && p === '/v1/projects') {
       const body = await readJsonBody(req);
+      // The limit, the name and the slug below decide on the list.
+      await projectsDecide('a create');
       const existing = listProjects();
       if (existing.length >= projectsLib.MAX_PROJECTS) {
         return sendErr(res, 400, `that is the ${projectsLib.MAX_PROJECTS}-project limit — archive one first`);
@@ -23866,6 +23947,8 @@ async function handleRequest(req, res) {
         const badName = nameProblem(raw);
         if (badName) return sendErr(res, 400, badName);
         const name = canonName(raw);
+        // Whether another project holds it (below) decides on the list.
+        await projectsDecide('an adopt');
         const found = await sessionExists(name);
         if (found === null) return sendErr(res, 503, 'tmux is not answering right now');
         if (!found) return sendErr(res, 404, `there is no session called '${name}' to adopt`);
@@ -24078,6 +24161,8 @@ async function handleRequest(req, res) {
        */
       if (req.method === 'PATCH' && sub === '') {
         const body = await readJsonBody(req);
+        // A new name is checked against the other projects' (below): the list, read again first.
+        if (typeof body.name === 'string') await projectsDecide('a rename');
         const current = loadProject(projectId);
         if (!current) return sendErr(res, 404, 'no such project');
         const rev = Number(body.rev);
