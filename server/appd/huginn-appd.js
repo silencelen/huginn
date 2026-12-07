@@ -12437,11 +12437,16 @@ fs.mkdirSync(PROJECT_RENDER_DIR, { recursive: true });
 
 function projectPath(id) { return path.join(PROJECTS_DIR, `${id}.json`); }
 
-/** A project file is read by the rules of every hand-editable file here (lib/statefile.js readSmall). */
+/**
+ * A project file is read by the rules of every hand-editable file here
+ * (lib/statefile.js readSmall), and is never a link: a symbolic link, a FIFO or
+ * a device named like a project file is judged by its own lstat and never
+ * opened (noFollow), wherever it points.
+ */
 function loadProject(id) {
   if (!UUID_RE.test(String(id || ''))) return null;
   try {
-    const r = stateFileLib.readSmallSync(projectPath(id));
+    const r = stateFileLib.readSmallSync(projectPath(id), { noFollow: true });
     return r.text == null ? null : JSON.parse(r.text);
   } catch { return null; }
 }
@@ -12490,7 +12495,7 @@ function saveProject(p) {
  */
 const projectsMemo = {
   byId: null, at: 0, keys: new Map(), touched: new Map(), seq: 0, refreshing: null, next: null, said: new Map(),
-  watch: { handle: null, kick: null, retry: null },
+  watch: { handle: null, ident: null, kick: null, retry: null, said: null },
 };
 /** Stats in flight at once during a refresh: a congested disk gets a queue, not a fan-out. */
 const PROJECTS_STAT_FANOUT = 4;
@@ -12504,7 +12509,7 @@ function projectsById() {
       const id = projectIdOf(f);
       if (!id) continue;
       try {
-        const r = stateFileLib.readSmallSync(projectPath(id));
+        const r = stateFileLib.readSmallSync(projectPath(id), { noFollow: true });
         if (!r.st) continue;
         projectsMemo.keys.set(id, stateFileLib.changeKey(r.st));
         if (r.refused) { projectUnread(id, r); continue; }
@@ -12550,7 +12555,15 @@ function refreshProjects() {
   const ours = (id) => (projectsMemo.touched.get(id) || 0) > began;
   projectsMemo.refreshing = (async () => {
     let files;
-    try { files = await fs.promises.readdir(PROJECTS_DIR); } catch (e) { if (e && e.code !== 'ENOENT') return; files = []; }
+    let seen = null; // the folder's identity (dev:ino) now; null: gone
+    try {
+      const [list, dir] = await Promise.all([fs.promises.readdir(PROJECTS_DIR), fs.promises.stat(PROJECTS_DIR).catch(() => null)]);
+      files = list;
+      seen = dir && `${dir.dev}:${dir.ino}`;
+    } catch (e) { if (e && e.code !== 'ENOENT') return false; files = []; }
+    // The watched folder removed, or removed and made again (a restore): inotify
+    // says nothing and the old watch goes quiet. Watched anew, and read once more.
+    if (projectsMemo.watch.handle && seen !== projectsMemo.watch.ident) startProjectsWatch(seen);
     const ids = files.map(projectIdOf).filter(Boolean);
     const here = new Set(ids);
     const byId = projectsMemo.byId;
@@ -12558,9 +12571,10 @@ function refreshProjects() {
     for (let i = 0; i < ids.length; i += PROJECTS_STAT_FANOUT) {
       await Promise.all(ids.slice(i, i + PROJECTS_STAT_FANOUT).map(async (id) => {
         try {
-          const st = await fs.promises.stat(projectPath(id));
+          // The path's own lstat: a link is judged as a link, and never opened.
+          const st = await fs.promises.lstat(projectPath(id));
           if (stateFileLib.changeKey(st) === projectsMemo.keys.get(id)) return;
-          const r = await stateFileLib.readSmall(projectPath(id));
+          const r = await stateFileLib.readSmall(projectPath(id), { noFollow: true });
           if (ours(id)) return;
           if (!r.st) { here.delete(id); return; }
           projectsMemo.keys.set(id, stateFileLib.changeKey(r.st));
@@ -12576,7 +12590,8 @@ function refreshProjects() {
       if (!here.has(id) && !ours(id)) { byId.delete(id); projectsMemo.keys.delete(id); moved = true; }
     }
     if (moved) forgetCeilings();
-  })().catch(() => { }).finally(() => { projectsMemo.refreshing = null; projectsMemo.at = Date.now(); });
+    return true;
+  })().catch(() => false).finally(() => { projectsMemo.refreshing = null; projectsMemo.at = Date.now(); });
   return projectsMemo.refreshing;
 }
 /**
@@ -12595,17 +12610,25 @@ function refreshProjectsAfter() {
 /**
  * Before a user action REFUSES or ALLOWS on the project list (a session another
  * project holds, a name or slug taken, the project limit): one refresh begun
- * after the request arrived, PROJECTS_DECIDE_MS at most. On the ceiling the
- * action decides on the copy in memory, and one line says so. A decision on ONE
- * project reads its file (loadProject) and needs none of this.
+ * after the request arrived, and the action decides on the files as they are,
+ * NEVER on the copy in memory (a create with a name a file added by hand holds
+ * was let through that way). On a congested disk the request waits (only it:
+ * the refresh is off the loop), PROJECTS_DECIDE_MS at most; past that, or when
+ * the folder cannot be read, nothing is decided, the caller answers 503 with
+ * the text returned here, and one line says so. A decision on ONE project
+ * reads its file (loadProject) and needs none of this.
+ * @returns {Promise<string|null>} null: decide now; else the 503's error
  */
-const PROJECTS_DECIDE_MS = 500;
+const PROJECTS_DECIDE_MS = 20_000;
 async function projectsDecide(what) {
   let timer;
-  let late = false;
-  const ceiling = new Promise((ok) => { timer = setTimeout(() => { late = true; ok(); }, PROJECTS_DECIDE_MS); });
-  try { await Promise.race([refreshProjectsAfter(), ceiling]); } finally { clearTimeout(timer); }
-  if (late) log(`projects: ${what}: the folder was not read again within ${PROJECTS_DECIDE_MS} ms; decided on the copy in memory`);
+  const ceiling = new Promise((ok) => { timer = setTimeout(() => ok('late'), PROJECTS_DECIDE_MS); });
+  let read;
+  try { read = await Promise.race([refreshProjectsAfter(), ceiling]); } finally { clearTimeout(timer); }
+  if (read === true) return null;
+  const late = read === 'late';
+  log(`projects: ${what}: ${late ? `the folder was not read again within ${PROJECTS_DECIDE_MS} ms` : 'the folder could not be read'}; answered 503, nothing decided on the copy in memory`);
+  return late ? 'the project files could not be read in time; try again' : 'the project files could not be read; try again';
 }
 /**
  * The folder, watched (inotify, as the state folder is): a project file changed,
@@ -12616,35 +12639,80 @@ async function projectsDecide(what) {
  * refresh reads only what moved. A watch that cannot be had, or dies, is tried
  * again every 30 s; meanwhile a listing a client asks for (projectsFresh) and
  * every decision on the list (projectsDecide) still read the folder.
+ *
+ * ⚠ A FOLDER REMOVED AND MADE AGAIN (a restore) KILLS THE WATCH SILENTLY: the
+ * watch stays on the old folder, no error comes, and nothing is ever read
+ * again. So the watch keeps the folder's identity (dev:ino, taken BEFORE it is
+ * set up), and every refresh and the 30 s look compare it: `seen` is the
+ * identity a stat just gave (null: the folder is gone; undefined: not looked
+ * at, the first listing). A watch on a folder that is gone or is not the one
+ * there now is closed, a new one is started (tried again every 30 s while the
+ * folder is gone), and the folder is read once more.
  */
 const PROJECTS_WATCH_MS = 150;
-function startProjectsWatch() {
+function startProjectsWatch(seen) {
   const w = projectsMemo.watch;
-  if (w.handle) return;
+  if (w.handle) {
+    if (seen === undefined || seen === w.ident) { retryProjectsWatch(); return; }
+    log(`projects: ${PROJECTS_DIR} was ${seen ? 'replaced' : 'removed'}; its watch is closed and started again`);
+    try { w.handle.close(); } catch { /* closed */ }
+    w.handle = null;
+    w.ident = null;
+  }
   try {
-    w.handle = fs.watch(PROJECTS_DIR, (_event, filename) => {
-      if (filename && !projectIdOf(String(filename))) return;   // a .tmp, render/: not a project file
+    let ident = seen;
+    if (ident === undefined) { const st = fs.statSync(PROJECTS_DIR); ident = `${st.dev}:${st.ino}`; }
+    if (!ident) throw Object.assign(new Error('ENOENT: the folder is gone'), { code: 'ENOENT' });
+    const self = path.basename(PROJECTS_DIR);
+    const handle = fs.watch(PROJECTS_DIR, (event, filename) => {
+      const f = filename ? String(filename) : '';
+      // The folder ITSELF removed or moved away (a `rename` under its own name):
+      // this watch is dead from here on, even when a folder made again in its
+      // place gets the same inode back, so its identity is no longer trusted
+      // and the refresh below watches anew. A `change` of it (chmod) is not that.
+      if (f === self) {
+        if (event !== 'rename') return;
+        if (w.handle === handle) w.ident = '';
+      } else if (f && !projectIdOf(f)) return;   // a .tmp, render/: not a project file
       if (w.kick) return;
       w.kick = setTimeout(() => { w.kick = null; refreshProjectsAfter(); }, PROJECTS_WATCH_MS);
       w.kick.unref();
     });
-    w.handle.unref();
-    w.handle.on('error', (e) => {
+    handle.unref();
+    handle.on('error', (e) => {
+      if (w.handle !== handle) return;
       log(`projects: the folder watch died (${e.message}); trying again in 30 s`);
-      try { w.handle.close(); } catch { }
+      try { handle.close(); } catch { /* closed */ }
       w.handle = null;
+      w.ident = null;
       retryProjectsWatch();
     });
+    w.handle = handle;
+    w.ident = ident;
+    if (w.said) { w.said = null; log(`projects: watching ${PROJECTS_DIR} again`); }
+    // Watched anew after a look: what changed while nothing watched is read once.
+    if (seen !== undefined) refreshProjectsAfter();
   } catch (e) {
-    w.handle = null;
-    log(`projects: could not watch ${PROJECTS_DIR} (${e.message}); trying again in 30 s`);
-    retryProjectsWatch();
+    // Said once for each reason (a folder gone for an hour is one line, not 120).
+    const why = (e && e.code) || String(e && e.message);
+    if (w.said !== why) { w.said = why; log(`projects: could not watch ${PROJECTS_DIR} (${e.message}); trying again in 30 s`); }
   }
+  retryProjectsWatch();
 }
+/**
+ * The watch's 30 s look, always armed (unref'd): ONE stat of the folder, never
+ * a read of the files. A watch that could not be had, or died, is tried again;
+ * a watched folder that is gone or replaced is watched anew (startProjectsWatch).
+ */
 function retryProjectsWatch() {
   const w = projectsMemo.watch;
   if (w.retry) return;
-  w.retry = setTimeout(() => { w.retry = null; startProjectsWatch(); }, 30_000);
+  w.retry = setTimeout(() => {
+    fs.promises.stat(PROJECTS_DIR).then((st) => `${st.dev}:${st.ino}`, () => null).then((seen) => {
+      w.retry = null;
+      startProjectsWatch(seen);
+    });
+  }, 30_000);
   w.retry.unref();
 }
 /** Whether the memo is older than CEILING_MEMO_MS (or a refresh is out). */
@@ -14550,7 +14618,8 @@ async function reopenProject(projectId) {
 
 async function reopenProjectHeld(projectId, project) {
   // Both conflict checks below decide on the list: read the folder again first.
-  await projectsDecide('a reopen');
+  const unread = await projectsDecide('a reopen');
+  if (unread) return { status: 503, error: unread };
   const rosterNames = (p, plan) => [p.lead, ...plan.members].filter((m) => m && m.name).map((m) => m.name);
   const early = reopenConflict(project, rosterNames(project, projectsLib.reopenPlan(project)));
   if (early) return { status: 409, error: early };
@@ -16433,11 +16502,19 @@ function headroomSettingsFile() {
   return headroomSettingsFile.memo;
 }
 /**
- * The settings as the file stands on disk NOW, read off the loop: what every
- * save merges its change onto. The copy in memory can be up to a second behind
- * a hand edit, and a save merged onto it would write the edit over.
+ * The settings as the file stands on disk NOW, read off the loop, in the
+ * settings file's one-at-a-time queue (lib/statefile.js update): `step` gets a
+ * copy, makes its change and its save before it returns, and the next step
+ * reads the file again after that save. EVERY read-merge-write of this file is
+ * a step (the PATCH, the /v1/autoswitch alias, the follow of Claude Code's
+ * default model): two saves landing at once each merge onto the file, so
+ * neither is lost, and a hand edit made a moment ago is kept by both. (Merged
+ * onto the copy in memory, up to a second behind a hand edit, or onto a read
+ * that overlapped another save, a save wrote the edit over: autoResume turned
+ * off by hand came back on.)
+ * @returns {Promise<any>} what `step` returns (no step: the settings)
  */
-async function freshHeadroomSettings() { return jsonCopy(await headroomSettingsFile().fresh()); }
+function freshHeadroomSettings(step = (s) => s) { return headroomSettingsFile().update((v) => step(jsonCopy(v))); }
 
 /**
  * The owner's settings, or the defaults.
@@ -16792,27 +16869,40 @@ async function followCliDefaultModel(settings) {
     return false;
   }
   followPending = null;
-  // The file as it stands NOW (read off the loop): a hand edit made a moment
-  // ago is kept, and only the default model changes.
-  const disk = await freshHeadroomSettings();
-  // A model menu's `/model` begun meanwhile is about to be put back.
-  if (modelDefaultWatches > 0) return false;
-  if (cli === disk.defaultModel) {
-    settings.defaultModel = disk.defaultModel;
-    return false;
-  }
-  const v = headroomLib.validateSettings({ defaultModel: cli }, disk);
-  if (!v.ok) {
-    if (followRefused !== cli) log(`headroom: Claude Code's default model ${JSON.stringify(cli).slice(0, 60)} is not one this daemon reads; keeping ${disk.defaultModel}`);
-    followRefused = cli;
-    return false;
-  }
-  const was = disk.defaultModel;
-  saveHeadroomSettings(v.settings);
-  settings.defaultModel = v.settings.defaultModel;
-  followRefused = null;
-  log(`headroom: the host default model is now ${settings.defaultModel}, as Claude Code's settings say (was ${was})`);
-  return true;
+  // ⚠ DECIDED IN THE SETTINGS FILE'S ONE-AT-A-TIME QUEUE, ON WHAT IS THERE THEN
+  // (freshHeadroomSettings). The file is read first; Claude Code's model and a
+  // model menu's `/model` are looked at AFTER that read, just before deciding:
+  // an app's pick that landed while this waited (the PATCH writes Claude Code's
+  // settings, then this file) is what both say now, and the model seen before
+  // the wait must not be written over it. A hand edit made a moment ago is kept.
+  return freshHeadroomSettings((disk) => {
+    // A model menu's `/model` begun meanwhile is about to be put back.
+    if (modelDefaultWatches > 0) return false;
+    const now = readClaudeSettings('follow');
+    if (now.error) return false;
+    const model = typeof now.settings.model === 'string' ? now.settings.model.trim() : '';
+    if (!model || model === disk.defaultModel) {
+      settings.defaultModel = disk.defaultModel;
+      return false;
+    }
+    // Moved again since the two ticks saw it: this one has been seen once.
+    if (model !== cli) {
+      followPending = model;
+      return false;
+    }
+    const v = headroomLib.validateSettings({ defaultModel: model }, disk);
+    if (!v.ok) {
+      if (followRefused !== model) log(`headroom: Claude Code's default model ${JSON.stringify(model).slice(0, 60)} is not one this daemon reads; keeping ${disk.defaultModel}`);
+      followRefused = model;
+      return false;
+    }
+    const was = disk.defaultModel;
+    saveHeadroomSettings(v.settings);
+    settings.defaultModel = v.settings.defaultModel;
+    followRefused = null;
+    log(`headroom: the host default model is now ${settings.defaultModel}, as Claude Code's settings say (was ${was})`);
+    return true;
+  });
 }
 
 /**
@@ -20417,21 +20507,26 @@ async function handleRequest(req, res) {
       const body = await readJsonBody(req);
       // Validated BEFORE anything is written, and the rule that failed is the
       // message: "invalid settings" makes a slider that silently will not move.
-      // Merged onto the file as it stands now, so a hand edit is kept.
-      const before = await freshHeadroomSettings();
-      const v = headroomLib.validateSettings(body, before);
-      if (!v.ok) return sendErr(res, 400, v.error);
-      // A CHANGED default goes to Claude Code's settings first, which is what
-      // new sessions start on — and only a changed one: the apps send the whole
-      // form on every save, and a slider moved must not rewrite settings.json.
-      if (v.settings.defaultModel !== before.defaultModel) {
-        const w = writeCliDefaultModel(v.settings.defaultModel);
-        if (!w.ok && !/^no settings\.json/.test(w.error)) {
-          return sendErr(res, 409, `the default model could not be saved to Claude Code's settings: ${w.error}`);
+      // Merged onto the file as it stands now, one save at a time
+      // (freshHeadroomSettings): a hand edit and another save landing at the
+      // same moment are both kept.
+      const v = await freshHeadroomSettings((before) => {
+        const r = headroomLib.validateSettings(body, before);
+        if (!r.ok) return { code: 400, error: r.error };
+        // A CHANGED default goes to Claude Code's settings first, which is what
+        // new sessions start on — and only a changed one: the apps send the whole
+        // form on every save, and a slider moved must not rewrite settings.json.
+        if (r.settings.defaultModel !== before.defaultModel) {
+          const w = writeCliDefaultModel(r.settings.defaultModel);
+          if (!w.ok && !/^no settings\.json/.test(w.error)) {
+            return { code: 409, error: `the default model could not be saved to Claude Code's settings: ${w.error}` };
+          }
+          if (w.ok && w.changed) log(`headroom: Claude Code's default model -> ${r.settings.defaultModel} (from the apps)`);
         }
-        if (w.ok && w.changed) log(`headroom: Claude Code's default model -> ${v.settings.defaultModel} (from the apps)`);
-      }
-      saveHeadroomSettings(v.settings);
+        saveHeadroomSettings(r.settings);
+        return r;
+      });
+      if (v.error) return sendErr(res, v.code, v.error);
       log('headroom: settings updated');
       // Act on the new numbers now rather than at the next tick: a threshold
       // lowered past where the account already sits should do something.
@@ -20455,9 +20550,13 @@ async function handleRequest(req, res) {
       if (typeof body.threshold === 'number' && body.threshold >= 50 && body.threshold <= 100) {
         patch.threshold = Math.round(body.threshold);
       }
-      const v = headroomLib.validateSettings({ accountSwitch: patch }, await freshHeadroomSettings());
+      // Merged onto the file as it stands now, one save at a time (freshHeadroomSettings).
+      const v = await freshHeadroomSettings((before) => {
+        const r = headroomLib.validateSettings({ accountSwitch: patch }, before);
+        if (r.ok) saveHeadroomSettings(r.settings);
+        return r;
+      });
       if (!v.ok) return sendErr(res, 400, v.error);
-      saveHeadroomSettings(v.settings);
       log(`autoswitch: ${v.settings.accountSwitch.enabled ? 'enabled' : 'disabled'} at ${v.settings.accountSwitch.threshold}%`);
       // An immediate look, so enabling it against an already-dry account acts
       // now rather than in five minutes.
@@ -21625,7 +21724,8 @@ async function handleRequest(req, res) {
       const to = canonName(body.name);
       if (to !== from) {
         // Whether a project holds this session (below) decides on the list.
-        await projectsDecide('a session rename');
+        const unread = await projectsDecide('a session rename');
+        if (unread) return sendErr(res, 503, unread);
         // A name tmux could not say is free is not free: renaming onto it could
         // land on a live session's state.
         const toTaken = await sessionExists(to, null, { fresh: true });
@@ -23689,7 +23789,8 @@ async function handleRequest(req, res) {
     if (req.method === 'POST' && p === '/v1/projects') {
       const body = await readJsonBody(req);
       // The limit, the name and the slug below decide on the list.
-      await projectsDecide('a create');
+      const unread = await projectsDecide('a create');
+      if (unread) return sendErr(res, 503, unread);
       const existing = listProjects();
       if (existing.length >= projectsLib.MAX_PROJECTS) {
         return sendErr(res, 400, `that is the ${projectsLib.MAX_PROJECTS}-project limit — archive one first`);
@@ -23948,7 +24049,8 @@ async function handleRequest(req, res) {
         if (badName) return sendErr(res, 400, badName);
         const name = canonName(raw);
         // Whether another project holds it (below) decides on the list.
-        await projectsDecide('an adopt');
+        const unread = await projectsDecide('an adopt');
+        if (unread) return sendErr(res, 503, unread);
         const found = await sessionExists(name);
         if (found === null) return sendErr(res, 503, 'tmux is not answering right now');
         if (!found) return sendErr(res, 404, `there is no session called '${name}' to adopt`);
@@ -24162,7 +24264,10 @@ async function handleRequest(req, res) {
       if (req.method === 'PATCH' && sub === '') {
         const body = await readJsonBody(req);
         // A new name is checked against the other projects' (below): the list, read again first.
-        if (typeof body.name === 'string') await projectsDecide('a rename');
+        if (typeof body.name === 'string') {
+          const unread = await projectsDecide('a rename');
+          if (unread) return sendErr(res, 503, unread);
+        }
         const current = loadProject(projectId);
         if (!current) return sendErr(res, 404, 'no such project');
         const rev = Number(body.rev);

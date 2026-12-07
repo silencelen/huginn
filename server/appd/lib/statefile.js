@@ -134,7 +134,10 @@ function open({ file, fallback, mode = 0o600, pretty = 0, log = () => { }, label
 const READ_CAP = 1024 * 1024;
 // O_NOCTTY: a terminal device in a file's place never becomes this daemon's controlling terminal.
 const READ_FLAGS = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOCTTY || 0);
+// O_NOFOLLOW: for a file that must not be a link, a link put in its place after its lstat fails the open (ELOOP).
+const NO_FOLLOW = fs.constants.O_NOFOLLOW || 0;
 const gone = (e) => !!e && (e.code === 'ENOENT' || e.code === 'ENOTDIR');
+const LINK = 'is a symbolic link';
 
 /**
  * What moves when a file is changed by any means: a rename-save gives a new
@@ -147,6 +150,7 @@ function changeKey(st) {
 
 /** Why a file is left unread: not a regular file, or larger than the cap (null: read it). */
 function refusal(st, cap = READ_CAP) {
+  if (st.isSymbolicLink()) return LINK; // an lstat's (noFollow): the link itself is judged, never what it points at
   if (!st.isFile()) return 'is not a regular file';
   if (st.size > cap) return `is larger than ${cap} bytes`;
   return null;
@@ -157,13 +161,31 @@ function refusal(st, cap = READ_CAP) {
  * opened O_NONBLOCK (a FIFO opens at once instead of waiting for a writer), the
  * DESCRIPTOR's stat decides, so what was opened is what is judged, and only a
  * regular file of at most `cap` bytes is read.
+ *
+ * `noFollow` (the project files): the path's own lstat judges it BEFORE any
+ * open, so a symbolic link, a FIFO or a device in a file's place is never
+ * opened, and the open adds O_NOFOLLOW, so a link put there after the lstat is
+ * refused too. Without it (the settings file) a link is followed and its
+ * target judged by the descriptor, as before.
  * @returns {Promise<{st: fs.Stats|null, text: string|null, refused?: string}>}
  *   st null: there is no file; refused: why it was left unread
  */
-async function readSmall(file, { cap = READ_CAP, fsp = fs.promises } = {}) {
+async function readSmall(file, { cap = READ_CAP, fsp = fs.promises, noFollow = false } = {}) {
+  let lst = null;
+  if (noFollow) {
+    try { lst = await (fsp.lstat ? fsp.lstat(file) : fs.promises.lstat(file)); }
+    catch (e) { if (gone(e)) return { st: null, text: null }; throw e; }
+    const why = refusal(lst, cap);
+    if (why) return { st: lst, text: null, refused: why };
+  }
+  const flags = noFollow ? READ_FLAGS | NO_FOLLOW : READ_FLAGS;
   let fh;
-  try { fh = await (fsp.open ? fsp.open(file, READ_FLAGS) : fs.promises.open(file, READ_FLAGS)); }
-  catch (e) { if (gone(e)) return { st: null, text: null }; throw e; }
+  try { fh = await (fsp.open ? fsp.open(file, flags) : fs.promises.open(file, flags)); }
+  catch (e) {
+    if (gone(e)) return { st: null, text: null };
+    if (noFollow && e.code === 'ELOOP') return { st: lst, text: null, refused: LINK };
+    throw e;
+  }
   try {
     const st = await fh.stat();
     const why = refusal(st, cap);
@@ -179,9 +201,20 @@ async function readSmall(file, { cap = READ_CAP, fsp = fs.promises } = {}) {
 }
 
 /** readSmall's twin, for a first read on the loop: the same rules, and no FIFO holds the thread. */
-function readSmallSync(file, { cap = READ_CAP } = {}) {
+function readSmallSync(file, { cap = READ_CAP, noFollow = false } = {}) {
+  let lst = null;
+  if (noFollow) {
+    try { lst = fs.lstatSync(file); } catch (e) { if (gone(e)) return { st: null, text: null }; throw e; }
+    const why = refusal(lst, cap);
+    if (why) return { st: lst, text: null, refused: why };
+  }
   let fd;
-  try { fd = fs.openSync(file, READ_FLAGS); } catch (e) { if (gone(e)) return { st: null, text: null }; throw e; }
+  try { fd = fs.openSync(file, noFollow ? READ_FLAGS | NO_FOLLOW : READ_FLAGS); }
+  catch (e) {
+    if (gone(e)) return { st: null, text: null };
+    if (noFollow && e.code === 'ELOOP') return { st: lst, text: null, refused: LINK };
+    throw e;
+  }
   try {
     const st = fs.fstatSync(fd);
     const why = refusal(st, cap);
@@ -214,8 +247,17 @@ function readSmallSync(file, { cap = READ_CAP } = {}) {
  * at most `cap` bytes is ever read (readSmall): a FIFO, a device or an oversized
  * file keeps the last good value and is said once. `note(value)` puts what this
  * daemon has just written into memory at once, and a look that began before it
- * is not kept. `fresh()` reads the file as it is on disk now, for a save to
- * merge onto, so a hand edit made a moment ago is not written over.
+ * is not kept.
+ *
+ * A save merges its change onto the file as it is on disk NOW, so a hand edit
+ * made a moment ago is not written over, and it does so ONE AT A TIME per file:
+ * `update(step)` queues one read-merge-write with its OWN read of the file;
+ * `step` gets the value read, makes its change and its save before it returns,
+ * and the next step reads the file again after that save. Two saves at once
+ * each merge onto the file, never onto a copy from before the other's save or
+ * before a hand edit. `fresh()` is such a read alone. Both answer what they
+ * read from the file; only a file that could not be read (refused, EIO, EACCES)
+ * answers the value before, said once. A step waits on nothing but its read.
  *
  * @param {object} o
  * @param {string} o.file
@@ -252,8 +294,34 @@ function cached({ file, parse, gapMs = 1000, cap = READ_CAP, fsp = fs.promises, 
       if (r.refused) { key = leftUnread(r); return; }
       key = changeKey(r.st);
       value = parse(r.text);
+      said = null;
     } catch { /* unreadable now: the value before stands, and the next look tries again */ }
     finally { looking = false; lookedAt = now(); }
+  }
+  /** A file that could not be read (EACCES, EIO): said once for each reason, until a read lands again. */
+  const unreadable = (e) => {
+    const k = `error:${(e && e.code) || 'unknown'}`;
+    if (said !== k) { said = k; log(`${label}: ${file} could not be read (${(e && e.message) || e}); the value before stands`); }
+  };
+  /**
+   * One read of the file as it is on disk now (off the loop): answers what IT
+   * read. It is the memory from here on unless a look or a note newer than this
+   * read came meanwhile (that one stands; this read is still what is answered).
+   */
+  async function readNow() {
+    const g = ++gen;
+    let r;
+    try { r = await readSmall(file, { cap, fsp }); } catch (e) { unreadable(e); return value; }
+    if (r.refused) { const k = leftUnread(r); if (g === gen) key = k; return value; }
+    const v = parse(r.text);
+    if (g === gen) { key = changeKey(r.st); value = v; said = null; }
+    return v;
+  }
+  let queue = Promise.resolve(); // this file's steps, one at a time
+  function update(step) {
+    const run = queue.then(async () => step(await readNow()));
+    queue = run.then(() => { }, () => { });
+    return run;
   }
   return {
     get() {
@@ -261,18 +329,10 @@ function cached({ file, parse, gapMs = 1000, cap = READ_CAP, fsp = fs.promises, 
       return value;
     },
     note(v) { value = v; key = null; gen++; },
-    /** The value of the file as it is on disk NOW (off the loop); it is the memory from here on. */
-    async fresh() {
-      const g = ++gen;
-      try {
-        const r = await readSmall(file, { cap, fsp });
-        if (g === gen) {
-          if (r.refused) key = leftUnread(r);
-          else { key = changeKey(r.st); value = parse(r.text); }
-        }
-      } catch { /* unreadable now: the value in memory stands */ }
-      return value;
-    },
+    /** One read-merge-write, one at a time per file, on its own read of the file (see above). */
+    update,
+    /** The value of the file as it is on disk NOW: a read alone, in the same queue. */
+    fresh: () => update((v) => v),
   };
 }
 
