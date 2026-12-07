@@ -9,6 +9,25 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.29.1 — 2026-12-06
+
+### Fixed
+- The daemon no longer stops answering for seconds at a time while the disk is busy because of its
+  own state files: the alert settings and their dedupe and the client records are kept in memory
+  and saved in the background by one writer, and the alert check, the session list and the project
+  list no longer read files on the daemon's main thread.
+- A change saved while the disk is full is written again once there is space, and at a stop; it is
+  no longer lost at the next restart. A stop that could not save a file says so in the log.
+- Saving headroom settings from an app no longer overwrites an edit made by hand to
+  headroom-settings.json, and two saves at the same moment no longer undo each other.
+- A project file edited by hand shows up again within a few seconds. Creating, renaming, adopting
+  into and reopening a project check the project files as they are on disk, and answer "try again"
+  when the disk is too busy to read them in time, instead of deciding from an older copy.
+- A settings save waiting on a disk that hangs answers within about two seconds instead of waiting
+  for good.
+- A link, FIFO, device or oversized file in place of a settings or project file is never read; a
+  project whose file became one leaves the project list.
+
 ## 3.29.0 — 2026-12-06
 
 ### Added
