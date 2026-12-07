@@ -10,6 +10,8 @@ require('./no-owner-contact'); // before any daemon is spawned
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const { harness, OOM_JOURNAL, wait } = require('./lost-restore-harness');
 
 const SOCK = `huginn-lrendedstop-${process.pid}`;
@@ -50,7 +52,17 @@ test('a row that ended in the old server before the stop is dropped as ended, no
   const X = h.serverNow();
   await h.until(() => [A, E].every((n) => h.stampedWith(h.registry()[n], X)), ACT_MS, 'both recorded in their server');
   h.tmux(['kill-session', '-t', `=${E}`]);
-  await wait(2500);
+  // ⚠ WAIT FOR THE LISTING THAT NO LONGER HAS E, NOT FOR TIME. "Ended before the stop"
+  // means, to the daemon, that the server's last listing did not have E; a fixed 2.5 s
+  // lost that race whenever no listing ran in it (the last listing still named E, so E
+  // was rightly alive at the loss, and this test failed for a reason about scheduling).
+  // The daemon keeps its last listing in data/lost-restore.json whenever the names change.
+  await h.until(() => {
+    try {
+      const w = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'lost-restore.json'), 'utf8')).watch;
+      return !!w && Array.isArray(w.names) && w.names.includes(A) && !w.names.includes(E);
+    } catch { return false; }
+  }, ACT_MS, 'a listing of the server without E');
   assert.ok(h.registry()[E], 'E\'s row is still recorded (inside the confirm window)');
 
   // Every 50 ms from the crash on: was E ever marked lost, or listed as lost?
