@@ -21,7 +21,7 @@ const crypto = require('node:crypto');
 require('./no-owner-contact');
 require('./tmux-cleanup');
 require('./retry-fetch');
-const { size } = require('./btw-screens');
+const { size, screen } = require('./btw-screens');
 
 const TMUX_SOCK = `huginn-test-${process.pid}`;
 const PFX = `btw-${process.pid}`;
@@ -222,10 +222,24 @@ test('S4: closed in the pane itself: the card goes on the next read', async () =
   assert.ok(first.side);
   sh('tmux', ['send-keys', '-t', `=${p.name}:`, 'Escape']);
   await until('the overlay to close', async () => !readOr(p.keys) ? null : true);
-  await wait(150);
+  // ⚠ THE STUB WRITES THE KEY DOWN BEFORE IT REDRAWS, and tmux takes the redraw
+  // in on its own time. A fixed 150 ms stood in for both; on a loaded host the
+  // read below came first and saw the overlay still drawn. "The next read" is
+  // the first one after the PANE shows the closed screen, so that is waited on.
+  const closed = plainRows(screen('inline-closed-100x40'));
+  await until('the closed screen drawn in the pane', async () =>
+    plainRows(sh('tmux', ['capture-pane', '-p', '-t', `=${p.name}:`]).split('\n')) === closed);
   const scr = await screenOf(p.name);
   assert.ok(!('side' in scr));
 });
+
+/** Rows as tmux's plain capture holds them: no colour codes, no trailing blanks. */
+function plainRows(rows) {
+  const sgr = new RegExp(`${ESC}\\[[0-9;]*m`, 'g');
+  const out = rows.map((l) => l.replace(sgr, '').replace(/\s+$/, ''));
+  while (out.length && !out[out.length - 1]) out.pop();
+  return out.join('\n');
+}
 
 test('the long poll ends when the overlay closes', async () => {
   const p = await pane('poll', 'full-answered-100x40', 'full-closed-100x40');

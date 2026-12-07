@@ -377,6 +377,17 @@ test('a session renamed while its archive is pending is archived when it settles
   const r = await api(`/v1/sessions/${name}/archive`, { method: 'POST', body: JSON.stringify({ note: 'keep me' }) });
   assert.equal(r.status, 202, JSON.stringify(r.body));
   assert.equal(r.body.pending, true);
+  // ⚠ THE END EXISTS ONLY ONCE THE WRAP-UP PHRASE IS DELIVERED. The route queues
+  // the phrase, and it is the pump's settle that files the end and the archive
+  // intent (armSoftEndFromSettle); the wrap-up turn is what that phrase starts.
+  // The hold below used to start at the 202 as if the end were already there: on
+  // a loaded host the pump can deliver late, after passes that then had nothing
+  // pending to arm, and a settle that comes after the rename files the end under
+  // the old name. So the turn starts when the queue says the phrase has gone in.
+  assert.ok(await untilTrue(async () => {
+    const t = await api(`/v1/sessions/${name}/typing`);
+    return t.status === 200 && t.body.queued === 0;
+  }), 'the wrap-up phrase was delivered');
   writeState(name, 'running', { sessionId: id, transcript });   // the wrap-up turn: the settle timer arms
   // ⚠ THE END ARMS ONLY WHEN A SOFT-END PASS SEES `running`, and nothing on the
   // wire says it has. The passes ride the state-file watch, late under load, and
