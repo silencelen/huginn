@@ -12495,7 +12495,7 @@ function saveProject(p) {
  */
 const projectsMemo = {
   byId: null, at: 0, keys: new Map(), touched: new Map(), seq: 0, refreshing: null, next: null, said: new Map(),
-  watch: { handle: null, ident: null, kick: null, retry: null, said: null },
+  watch: { handle: null, ident: null, kick: null, retry: null, said: null, inner: false },
 };
 /** Stats in flight at once during a refresh: a congested disk gets a queue, not a fan-out. */
 const PROJECTS_STAT_FANOUT = 4;
@@ -12523,12 +12523,16 @@ function projectsById() {
   }
   return projectsMemo.byId;
 }
-/** A project file left unread (not a regular file, or over the cap): said once for each change of it. */
+/**
+ * A project file left unread (not a regular file, over the cap, not ours to
+ * read) is not listed, as loadProject and a restart do not list it: said once
+ * for each change of it.
+ */
 function projectUnread(id, r) {
-  const k = stateFileLib.changeKey(r.st);
+  const k = `${stateFileLib.changeKey(r.st)} ${r.refused}`;
   if (projectsMemo.said.get(id) === k) return;
   projectsMemo.said.set(id, k);
-  log(`projects: ${projectPath(id)} ${r.refused}; not read, the copy before stands`);
+  log(`projects: ${projectPath(id)} ${r.refused}; not read, and not listed`);
 }
 /** This process wrote (p) or removed (null) a project file: memory follows at once. */
 function projectWritten(id, p) {
@@ -12570,20 +12574,33 @@ function refreshProjects() {
     let moved = false;
     for (let i = 0; i < ids.length; i += PROJECTS_STAT_FANOUT) {
       await Promise.all(ids.slice(i, i + PROJECTS_STAT_FANOUT).map(async (id) => {
+        let st = null;
         try {
           // The path's own lstat: a link is judged as a link, and never opened.
-          const st = await fs.promises.lstat(projectPath(id));
+          st = await fs.promises.lstat(projectPath(id));
           if (stateFileLib.changeKey(st) === projectsMemo.keys.get(id)) return;
           const r = await stateFileLib.readSmall(projectPath(id), { noFollow: true });
           if (ours(id)) return;
           if (!r.st) { here.delete(id); return; }
           projectsMemo.keys.set(id, stateFileLib.changeKey(r.st));
-          if (r.refused) { projectUnread(id, r); return; }
+          // ⚠ A FILE loadProject WILL NOT READ LEAVES THE LIST (a link, a FIFO, a
+          // device, over the cap): kept, it was a ghost that answered 404 on every
+          // route yet held its name and counted toward the limit, until a restart
+          // dropped it. Read again when it changes.
+          if (r.refused) { projectUnread(id, r); if (byId.delete(id)) moved = true; return; }
           let p = null;
           try { p = JSON.parse(r.text); } catch { p = null; }
           if (p && typeof p === 'object') byId.set(id, p); else byId.delete(id);
           moved = true;
-        } catch { /* unreadable now: the copy before stands, and the next refresh looks again */ }
+        } catch (e) {
+          // Not ours to read (EACCES, EPERM): not listed either, and read again by
+          // the next refresh. Anything else (EIO, EMFILE) may pass: the copy
+          // before stands, and the next refresh looks again.
+          if (!e || (e.code !== 'EACCES' && e.code !== 'EPERM') || ours(id)) return;
+          projectsMemo.keys.delete(id);
+          projectUnread(id, { st, refused: `could not be read (${e.code})` });
+          if (byId.delete(id)) moved = true;
+        }
       }));
     }
     for (const id of [...byId.keys()]) {
@@ -12617,9 +12634,15 @@ function refreshProjectsAfter() {
  * the folder cannot be read, nothing is decided, the caller answers 503 with
  * the text returned here, and one line says so. A decision on ONE project
  * reads its file (loadProject) and needs none of this.
+ *
+ * ⚠ 15 s, NOT THE CLIENTS' OWN TIMEOUT: the desktop console gives a request
+ * 20 s (core/internal/console/backend.go; its session rename is a decision)
+ * and the apps read for 30 s, and a client's clock starts before ours (the
+ * connect, TLS, the body). At 20 s the console timed out first and never
+ * showed the 503's text; 15 s leaves both a margin of more than 2 s.
  * @returns {Promise<string|null>} null: decide now; else the 503's error
  */
-const PROJECTS_DECIDE_MS = 20_000;
+const PROJECTS_DECIDE_MS = 15_000;
 async function projectsDecide(what) {
   let timer;
   const ceiling = new Promise((ok) => { timer = setTimeout(() => ok('late'), PROJECTS_DECIDE_MS); });
@@ -12664,21 +12687,44 @@ function startProjectsWatch(seen) {
     if (ident === undefined) { const st = fs.statSync(PROJECTS_DIR); ident = `${st.dev}:${st.ino}`; }
     if (!ident) throw Object.assign(new Error('ENOENT: the folder is gone'), { code: 'ENOENT' });
     const self = path.basename(PROJECTS_DIR);
-    const handle = fs.watch(PROJECTS_DIR, (event, filename) => {
-      const f = filename ? String(filename) : '';
-      // The folder ITSELF removed or moved away (a `rename` under its own name):
-      // this watch is dead from here on, even when a folder made again in its
-      // place gets the same inode back, so its identity is no longer trusted
-      // and the refresh below watches anew. A `change` of it (chmod) is not that.
-      if (f === self) {
-        if (event !== 'rename') return;
-        if (w.handle === handle) w.ident = '';
-      } else if (f && !projectIdOf(f)) return;   // a .tmp, render/: not a project file
+    const inner = path.join(PROJECTS_DIR, self);
+    const kick = () => {
       if (w.kick) return;
       w.kick = setTimeout(() => { w.kick = null; refreshProjectsAfter(); }, PROJECTS_WATCH_MS);
       w.kick.unref();
+    };
+    const handle = fs.watch(PROJECTS_DIR, (event, filename) => {
+      const f = filename ? String(filename) : '';
+      if (f !== self) {
+        if (f && !projectIdOf(f)) return;   // a .tmp, render/: not a project file
+        kick();
+        return;
+      }
+      // ⚠ ONE NAME, TWO THINGS. A `rename` under the folder's own name is the
+      // folder ITSELF removed or moved away (this watch is dead from here on,
+      // even when a folder made again in its place gets the same inode back)
+      // OR an entry INSIDE it named like it (projects/projects, a stray folder
+      // a tool or a hand made): inotify tells them apart, Node's event does
+      // not. So the folder is looked at, off the loop. Gone, another folder, or
+      // the same one with no entry of that name in it now nor before
+      // (`w.inner`): the folder itself, its identity is no longer trusted, and
+      // the refresh kicked here watches anew. An entry of that name in it now,
+      // or the one that was in it gone: the watch stands, nothing is said. A
+      // `change` of it (chmod) is neither.
+      if (event !== 'rename') return;
+      Promise.all([
+        fs.promises.stat(PROJECTS_DIR).then((st) => `${st.dev}:${st.ino}`, () => null),
+        fs.promises.lstat(inner).then(() => true, () => false),
+      ]).then(([now, has]) => {
+        if (w.handle !== handle) return;
+        if (now === w.ident && (has || w.inner)) { w.inner = has; return; }
+        w.ident = '';
+        kick();
+      });
     });
     handle.unref();
+    // An entry named like the folder that is in it already.
+    fs.promises.lstat(inner).then(() => { if (w.handle === handle) w.inner = true; }, () => { });
     handle.on('error', (e) => {
       if (w.handle !== handle) return;
       log(`projects: the folder watch died (${e.message}); trying again in 30 s`);
@@ -12689,6 +12735,7 @@ function startProjectsWatch(seen) {
     });
     w.handle = handle;
     w.ident = ident;
+    w.inner = false;
     if (w.said) { w.said = null; log(`projects: watching ${PROJECTS_DIR} again`); }
     // Watched anew after a look: what changed while nothing watched is read once.
     if (seen !== undefined) refreshProjectsAfter();
@@ -16515,6 +16562,16 @@ function headroomSettingsFile() {
  * @returns {Promise<any>} what `step` returns (no step: the settings)
  */
 function freshHeadroomSettings(step = (s) => s) { return headroomSettingsFile().update((v) => step(jsonCopy(v))); }
+/**
+ * A route's step whose read of the settings file was given up at its ceiling
+ * (a disk that hangs: lib/statefile.js cached, said once there): nothing was
+ * saved, and the route answers 503 so the client may try again. Anything else
+ * is thrown on.
+ */
+function settingsLate(e) {
+  if (stateFileLib.isLate(e)) return { ok: false, code: 503, error: 'the settings file could not be read in time; try again' };
+  throw e;
+}
 
 /**
  * The owner's settings, or the defaults.
@@ -16902,6 +16959,12 @@ async function followCliDefaultModel(settings) {
     followRefused = null;
     log(`headroom: the host default model is now ${settings.defaultModel}, as Claude Code's settings say (was ${was})`);
     return true;
+  }).catch((e) => {
+    // Its read of the file given up (a disk that hangs; said once, by the file):
+    // nothing is decided this tick, and the tick ends, so headroomBusy is
+    // cleared and the next tick runs (a step held for good held every tick).
+    if (!stateFileLib.isLate(e)) throw e;
+    return false;
   });
 }
 
@@ -20525,7 +20588,7 @@ async function handleRequest(req, res) {
         }
         saveHeadroomSettings(r.settings);
         return r;
-      });
+      }).catch(settingsLate);
       if (v.error) return sendErr(res, v.code, v.error);
       log('headroom: settings updated');
       // Act on the new numbers now rather than at the next tick: a threshold
@@ -20555,8 +20618,8 @@ async function handleRequest(req, res) {
         const r = headroomLib.validateSettings({ accountSwitch: patch }, before);
         if (r.ok) saveHeadroomSettings(r.settings);
         return r;
-      });
-      if (!v.ok) return sendErr(res, 400, v.error);
+      }).catch(settingsLate);
+      if (!v.ok) return sendErr(res, v.code || 400, v.error);
       log(`autoswitch: ${v.settings.accountSwitch.enabled ? 'enabled' : 'disabled'} at ${v.settings.accountSwitch.threshold}%`);
       // An immediate look, so enabling it against an already-dry account acts
       // now rather than in five minutes.

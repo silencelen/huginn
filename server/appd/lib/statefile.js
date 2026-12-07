@@ -138,6 +138,14 @@ const READ_FLAGS = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constan
 const NO_FOLLOW = fs.constants.O_NOFOLLOW || 0;
 const gone = (e) => !!e && (e.code === 'ENOENT' || e.code === 'ENOTDIR');
 const LINK = 'is a symbolic link';
+/**
+ * How long one read of a cached() file may take before it is given up (a disk
+ * that hangs): a save queued behind such a read is answered within about this.
+ */
+const READ_WITHIN_MS = 2000;
+const LATE = 'EREADLATE';
+/** Whether `e` is a cached() file's read given up at its ceiling (a route answers 503). */
+const isLate = (e) => !!e && e.code === LATE;
 
 /**
  * What moves when a file is changed by any means: a rename-save gives a new
@@ -255,15 +263,26 @@ function readSmallSync(file, { cap = READ_CAP, noFollow = false } = {}) {
  * `step` gets the value read, makes its change and its save before it returns,
  * and the next step reads the file again after that save. Two saves at once
  * each merge onto the file, never onto a copy from before the other's save or
- * before a hand edit. `fresh()` is such a read alone. Both answer what they
- * read from the file; only a file that could not be read (refused, EIO, EACCES)
- * answers the value before, said once. A step waits on nothing but its read.
+ * before a hand edit. A step and fresh() get what they read from the file; only
+ * a file that could not be read (refused, EIO, EACCES) gives the value before,
+ * said once. A step waits on nothing but its read.
+ *
+ * ⚠ A READ THAT NEVER RETURNS (a disk that hangs) HELD EVERY LATER SAVE OF THE
+ * FILE FOR GOOD. So each read has a ceiling, `readMs`: past it the read is
+ * given up, its caller gets an error (isLate: a route answers 503), its step
+ * never runs, so never writes, even when the read comes back later, and the
+ * queue moves on to the next step, which reads the file on its own. A streak
+ * of reads given up is said once; a read in time ends it.
+ *
+ * `fresh()` is one read of the file as it is on disk now, with the same
+ * ceiling, and NOT in the queue: a read alone writes nothing, so it waits for
+ * no step (a fresh() behind a read that hangs answered nothing for good).
  *
  * @param {object} o
  * @param {string} o.file
  * @param {(text: string|null) => any} o.parse  the value of the file's text (null: no file)
  */
-function cached({ file, parse, gapMs = 1000, cap = READ_CAP, fsp = fs.promises, now = Date.now, log = () => { }, label = 'file' }) {
+function cached({ file, parse, gapMs = 1000, cap = READ_CAP, fsp = fs.promises, now = Date.now, log = () => { }, label = 'file', readMs = READ_WITHIN_MS }) {
   let key = null;
   let value;
   let said = null;
@@ -308,18 +327,37 @@ function cached({ file, parse, gapMs = 1000, cap = READ_CAP, fsp = fs.promises, 
    * read. It is the memory from here on unless a look or a note newer than this
    * read came meanwhile (that one stands; this read is still what is answered).
    */
-  async function readNow() {
+  async function readNow(givenUp = () => false) {
     const g = ++gen;
     let r;
-    try { r = await readSmall(file, { cap, fsp }); } catch (e) { unreadable(e); return value; }
+    try { r = await readSmall(file, { cap, fsp }); } catch (e) { if (!givenUp()) unreadable(e); return value; }
+    if (givenUp()) return value; // came back past its ceiling: nobody waits for it, and it changes nothing
     if (r.refused) { const k = leftUnread(r); if (g === gen) key = k; return value; }
     const v = parse(r.text);
     if (g === gen) { key = changeKey(r.st); value = v; said = null; }
     return v;
   }
+  let lateSaid = false;
+  /** readNow within `readMs`, or given up (see above): rejects with an isLate error. */
+  function readWithin() {
+    let late = false;
+    let timer;
+    const ceiling = new Promise((ok, no) => {
+      timer = setTimeout(() => {
+        late = true;
+        if (!lateSaid) {
+          lateSaid = true;
+          log(`${label}: ${file} was not read within ${readMs} ms (a disk that hangs?); what waited on it is answered with an error, and the next save reads it again`);
+        }
+        no(Object.assign(new Error(`${label}: ${file} could not be read in time`), { code: LATE }));
+      }, readMs);
+    });
+    const read = readNow(() => late).then((v) => { if (!late) lateSaid = false; return v; });
+    return Promise.race([read, ceiling]).finally(() => clearTimeout(timer));
+  }
   let queue = Promise.resolve(); // this file's steps, one at a time
   function update(step) {
-    const run = queue.then(async () => step(await readNow()));
+    const run = queue.then(async () => step(await readWithin()));
     queue = run.then(() => { }, () => { });
     return run;
   }
@@ -331,8 +369,8 @@ function cached({ file, parse, gapMs = 1000, cap = READ_CAP, fsp = fs.promises, 
     note(v) { value = v; key = null; gen++; },
     /** One read-merge-write, one at a time per file, on its own read of the file (see above). */
     update,
-    /** The value of the file as it is on disk NOW: a read alone, in the same queue. */
-    fresh: () => update((v) => v),
+    /** The value of the file as it is on disk NOW: a read alone, with the same ceiling, outside the queue. */
+    fresh: readWithin,
   };
 }
 
@@ -348,4 +386,4 @@ async function flushAll(ms = 2000) {
   return r.every(Boolean);
 }
 
-module.exports = { open, cached, flushAll, readSmall, readSmallSync, changeKey, READ_CAP };
+module.exports = { open, cached, flushAll, readSmall, readSmallSync, changeKey, isLate, READ_CAP, READ_WITHIN_MS };
