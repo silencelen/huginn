@@ -154,22 +154,39 @@ function restoreOrder(entries, sizeOf) {
  * ⚠ THE LISTING'S OWN SECOND (2026-12-06). updatedAt and listedAt are whole
  * seconds, so a row last seen by a listing EARLIER in the same second as the
  * last one (passes run every 250 ms in tests) read as launched after it, and a
- * session a person had ended came back after the server was lost. The row's
- * last write and the listing also carry milliseconds (updatedAtMs, listedAtMs,
- * read BEFORE the listing is asked, so a launch racing the listing is after
- * it): when both are known, they decide, the same millisecond alive. Otherwise
- * (stamps of an older daemon, or a millisecond that is not the same write as
- * its seconds stamp) the whole-second rule, where the listing's own second
- * counts: a launch right after the listing reads the same second as it.
+ * session a person had ended came back after the server was lost.
+ *
+ * ⚠ ONLY A CLOCK THAT CANNOT STEP ORDERS THEM (2026-12-07). Milliseconds of the
+ * wall clock did, and the wall clock steps (NTP steps any offset over 0.4 s, a
+ * leap second repeats one): on it alone "last seen before the listing, then
+ * ended" and "launched after it, the clock stepped back" look the same, and a
+ * live session was dropped. The row's last write and the listing (read BEFORE
+ * the listing is asked, so a launch racing it is after it) carry the daemon's
+ * monotonic clock and the id of its run (updatedAtMono + updatedRun,
+ * listedAtMono + listedRun): from the SAME run they decide, the same instant
+ * alive. The row's are believed only as the same write as its seconds stamp
+ * (updatedAtMs in updatedAt's second: an older daemon that moved updatedAt left
+ * them behind). Anything else (two runs, an older daemon's stamps) is the
+ * whole-second rule, where the listing's own second counts, and there a
+ * wall-clock millisecond (updatedAtMs, listedAtMs) may keep a row alive, never
+ * drop one.
  */
 function aliveAtLoss(row, watch) {
   if (!watch || !Array.isArray(watch.names)) return true;
   if (watch.names.includes(row && row.name)) return true;
   const at = Number(watch.listedAt);
   const rowMs = msStamp(row && row.updatedAtMs, (sec) => sec === Number(row.updatedAt));
+  const rowMono = rowMs !== null ? monoStamp(row.updatedAtMono, row.updatedRun) : null;
+  const atMono = monoStamp(watch.listedAtMono, watch.listedRun);
+  if (rowMono && atMono && rowMono.run === atMono.run) return rowMono.at >= atMono.at;
+  if (Number.isFinite(at) && Number(row && row.updatedAt) >= at) return true;
   const atMs = msStamp(watch.listedAtMs, (sec) => sec <= at);
-  if (rowMs !== null && atMs !== null) return rowMs >= atMs;
-  return Number.isFinite(at) && Number(row && row.updatedAt) >= at;
+  return rowMs !== null && atMs !== null && rowMs >= atMs;
+}
+
+/** A monotonic stamp and the run that took it as `{ at, run }`, or null when either is missing or junk. */
+function monoStamp(at, run) {
+  return Number.isSafeInteger(at) && at >= 0 && typeof run === 'string' && run.length > 0 && run.length <= 64 ? { at, run } : null;
 }
 
 /**

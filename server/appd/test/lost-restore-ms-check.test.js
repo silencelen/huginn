@@ -60,7 +60,7 @@ function stepCase(askedMs, gapMs, stepMs) {
 
 test('FINDING clocks: launched after the last listing, the clock stepped back under a second inside the listing\'s second: alive', () => {
   // The last case is an inserted leap second: the kernel repeats second S, a 1000 ms step back.
-  for (const [asked, gap, step] of [[MS + 900, 50, -450], [MS + 700, 100, -500], [MS + 999, 1, -400], [MS + 500, 700, -1000]]) {
+  for (const [asked, gap, step] of [[MS + 900, 50, -450], [MS + 700, 100, -500], [MS + 990, 1, -400], [MS + 500, 700, -1000]]) {
     const c = stepCase(asked, gap, step);
     assert.equal(c.whole, true, 'the whole-second rule kept it (the tie)');
     assert.equal(c.ms, true, `a live session dropped: listing asked ${asked - MS} ms into S, launch ${gap} ms later`

@@ -6,9 +6,11 @@
 // a launch right after the listing, but a row last seen by a listing EARLIER in
 // that same second read as "launched after" the listing that no longer had it,
 // and a session a person had ended came back after the server was lost. Both
-// stamps now also carry milliseconds (updatedAtMs, listedAtMs), compared when
-// both are known and each is the same write as its seconds stamp; anything else
-// keeps the whole-second rule, the tie alive.
+// stamps now also carry milliseconds (updatedAtMs, listedAtMs) and the daemon's
+// monotonic clock with the id of its run (updatedAtMono + updatedRun,
+// listedAtMono + listedRun): stamps of one run decide (lost-restore-mono).
+// Anything else keeps the whole-second rule, the tie alive, where a millisecond
+// that is the same write as its seconds stamp may only keep a row alive.
 
 const { test } = require('node:test');
 const assert = require('node:assert');
@@ -21,9 +23,14 @@ const MS = S * 1000;
 const WATCH = Object.freeze({ names: ['a'], listedAt: S, listedAtMs: MS + 400 });
 
 test('RED: a row last seen by a listing earlier in the same second is ended, not alive', () => {
-  assert.equal(lib.aliveAtLoss({ name: 'e', updatedAt: S, updatedAtMs: MS + 100 }, WATCH), false, '300 ms before the listing');
-  assert.equal(lib.aliveAtLoss({ name: 'e', updatedAt: S, updatedAtMs: MS }, WATCH), false, 'the first millisecond of the second');
-  assert.equal(lib.aliveAtLoss({ name: 'e', updatedAt: S, updatedAtMs: MS + 399 }, WATCH), false, 'one millisecond before');
+  // Restated with the stamps the daemon writes: its monotonic clock (µs since the run started) and the run's id.
+  // Wall-clock milliseconds alone cannot tell this end from a launch after the listing whose stamp a clock step
+  // moved back (lost-restore-ms-check.test.js), so on their own they no longer drop a row.
+  const watch = { ...WATCH, listedAtMono: 400_000, listedRun: 'run-1' };
+  const e = (ms) => ({ name: 'e', updatedAt: S, updatedAtMs: ms, updatedAtMono: (ms - MS) * 1000, updatedRun: 'run-1' });
+  assert.equal(lib.aliveAtLoss(e(MS + 100), watch), false, '300 ms before the listing');
+  assert.equal(lib.aliveAtLoss(e(MS), watch), false, 'the first millisecond of the second');
+  assert.equal(lib.aliveAtLoss(e(MS + 399), watch), false, 'one millisecond before');
 });
 
 test('mirror: a row launched after the listing in the same second is alive, the same millisecond too', () => {

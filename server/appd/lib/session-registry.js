@@ -397,13 +397,20 @@ const LOST_MARKS = ['lostAt', 'lostServer', 'lostCause', 'restorePending', 'lost
  * (the /run file is gone, or the hook has not rewritten it yet) keeps the value it
  * had rather than blanking it.
  */
-function mergeLive(registry, live, now, nowMs = null) {
+function mergeLive(registry, live, now, nowMs = null, mono = null) {
   const next = { ...registry };
   // The listing's millisecond, when it is the same reading as [now]: what
   // tells a row last seen earlier in the same second as a later listing from
   // one launched after it (lib/lost-restore aliveAtLoss). Never made up from
   // [now], and an older one is never carried: without it the row has none.
   const ms = Number.isSafeInteger(nowMs) && Math.floor(nowMs / 1000) === now ? nowMs : null;
+  // [mono] `{ run, at }`: the same reading on the daemon's monotonic clock and
+  // the run that took it, what orders this write against a listing of the same
+  // run whatever the wall clock did. Recorded only with the millisecond (the
+  // pair is believed as the same write as updatedAt), never carried.
+  const mark = ms !== null && mono && Number.isSafeInteger(mono.at) && mono.at >= 0
+    && typeof mono.run === 'string' && mono.run.length > 0 && mono.run.length <= 64
+    ? { updatedAtMono: mono.at, updatedRun: mono.run } : null;
   for (const s of live || []) {
     if (!s || !s.name || isReserved(s.name)) continue;
     const prev = next[s.name];
@@ -449,6 +456,7 @@ function mergeLive(registry, live, now, nowMs = null) {
       // restore's `lostCause` and `restorePending` (LOST_MARKS).
       updatedAt: now,
       ...(ms !== null ? { updatedAtMs: ms } : {}),
+      ...(mark || {}),
     };
   }
   return next;
@@ -553,8 +561,18 @@ function resumeCommand(entry, hasTranscript, { autocompact = null, name = null }
   return { canResume, command: `${launch}${ceiling}${nameFlag(name)}; exec "$SHELL" -l` };
 }
 
+/**
+ * This daemon run and its monotonic clock, `{ run, at }`: a random id made once
+ * per process, and microseconds since the process started. A row's last write
+ * and a listing taken by ONE run are ordered by `at`, never by the wall clock,
+ * which steps (mergeLive, lib/lost-restore aliveAtLoss). Kept here rather than
+ * in the daemon's own scope, so its functions reach it through this module.
+ */
+const DAEMON_RUN = require('node:crypto').randomUUID();
+function runClock() { return { run: DAEMON_RUN, at: Math.floor(performance.now() * 1000) }; }
+
 module.exports = {
-  mergeLive, pruneDead, restorePlan, newestFirst, resumeCommand, isReserved, RESERVED, UUID_RE,
+  mergeLive, runClock, pruneDead, restorePlan, newestFirst, resumeCommand, isReserved, RESERVED, UUID_RE,
   LOST_KEEP_S, serverOf, sameServer, parseServer, isLost, lostExpired, localTime, endedVerdict, markLost, lostRows,
   setLostFields, pendingRows, lostCauseOf, LOST_MARKS, ENDED_KEEP_S, endMemory,
 };

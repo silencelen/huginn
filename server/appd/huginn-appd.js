@@ -2517,6 +2517,7 @@ function registryAdd(name, fields) {
   recentEnds.forget(name);
   const s = loadRegistry();
   const nowMs = Date.now();
+  const nowMono = sessreg.runClock();
   const now = Math.floor(nowMs / 1000);
   if (!s[name]) s[name] = { name, createdAt: now, claudeSessionId: null, cwd: null };
   // Every caller has just launched this session in the CURRENT server, so a
@@ -2539,9 +2540,11 @@ function registryAdd(name, fields) {
     s[name].serverPid = tmuxServerSeen.pid;
     s[name].serverStart = tmuxServerSeen.start;
   }
-  // updatedAtMs: the same write to the millisecond, what tells a launch after
-  // a listing in that listing's own second from an end (lost-restore aliveAtLoss).
-  Object.assign(s[name], fields || {}, { updatedAt: now, updatedAtMs: nowMs });
+  // updatedAtMs: the same write to the millisecond; updatedAtMono + updatedRun:
+  // the same write on this run's monotonic clock, what orders a launch after a
+  // listing from an end whatever the wall clock did (lost-restore aliveAtLoss).
+  // All four on every launch, so a pair from an earlier write never survives.
+  Object.assign(s[name], fields || {}, { updatedAt: now, updatedAtMs: nowMs, updatedAtMono: nowMono.at, updatedRun: nowMono.run });
   saveRegistry(s);
 }
 
@@ -6433,17 +6436,20 @@ async function reconcileSessionRegistryPass() {
   // `#{pid}` and `#{start_time}` are SERVER formats: every row of this one
   // listing names the server that gave it, so a live row's server identity and
   // the listing it came in are one look at one server.
-  // When the listing was ASKED, to the millisecond: no later than tmux took
-  // it, so a session launched while it was being taken reads as after it.
+  // When the listing was ASKED, to the millisecond and on this run's monotonic
+  // clock: no later than tmux took it, so a session launched while it was being
+  // taken reads as after it.
   const askedMs = Date.now();
+  const askedMono = sessreg.runClock();
   const { err, stdout, stderr } = await run('tmux',
     ['list-sessions', '-F', '#{session_name}\t#{session_created}\t#{pid}\t#{start_time}']);
   // The listing is also the look that finds a server LOST (restore after a
   // lost tmux server): it watches, and changes nothing here.
   if (err) { await watchServerLoss({ stderr }); return; }
-  // One reading: `now` is the second of `nowMs`, so a row's updatedAt and
-  // updatedAtMs (mergeLive, below) are the same write.
+  // One reading: `now` is the second of `nowMs`, so a row's updatedAt,
+  // updatedAtMs and updatedAtMono (mergeLive, below) are the same write.
   const nowMs = Date.now();
+  const nowMono = sessreg.runClock();
   const now = Math.floor(nowMs / 1000);
   const live = [];
   const liveNames = new Set();
@@ -6469,7 +6475,7 @@ async function reconcileSessionRegistryPass() {
   // The same look feeds the loss watch (lost-restore): a server identity other
   // than the last one seen is a lost server, and the names this server listed
   // are what was alive in it (only those can be lost with it).
-  await watchServerLoss({ here: seen, names: seen ? liveNames : null, at: now, atMs: askedMs });
+  await watchServerLoss({ here: seen, names: seen ? liveNames : null, at: now, atMs: askedMs, atMono: askedMono });
   // Which recorded sessions are confirmed gone, and which were lost with the
   // server they lived in. Decided BEFORE the registry is read for the write
   // below, because the probes await: a row added or removed while they ran
@@ -6511,7 +6517,7 @@ async function reconcileSessionRegistryPass() {
     recentEnds.forget(name);
     if (sessreg.isLost(current[name])) log(`session registry: ${name} is in the session list again — no longer marked lost`);
   }
-  let merged = sessreg.mergeLive(current, live, now, nowMs);
+  let merged = sessreg.mergeLive(current, live, now, nowMs, nowMono);
   // A session nobody recorded a runtime generation for — one `cc` made, or one
   // that was running when this daemon first learned generations — gets the one
   // its birth time puts it under (lib/runtime assignGen), or stays unrecorded
@@ -7086,8 +7092,10 @@ function newestLostBoot(reg) {
 /**
  * The server the registry's listings last saw: its identity, which unit held
  * it then, and when — and the names its last listing had in it (`names`, a Set,
- * or null when not known) at `listedAt` (unix seconds) and `listedAtMs` (when
- * that listing was asked, in ms; null when not known: an older daemon's file).
+ * or null when not known) at `listedAt` (unix seconds), `listedAtMs` (when
+ * that listing was asked, in ms; null when not known: an older daemon's file)
+ * and `listedMono` (`{ at, run }`: the same moment on the monotonic clock of the
+ * run that asked it, on disk as listedAtMono + listedRun; null when not known).
  * Only those were ALIVE in it (lostCandidates). Kept in LOST_RESTORE_FILE
  * whenever the server or the names change, so a restarted daemon knows what its
  * predecessor saw (seedLossWatch). The stamps on disk are therefore the last
@@ -7095,16 +7103,22 @@ function newestLostBoot(reg) {
  * left the names at a change, which was asked after the row was last seen; an
  * earlier stamp only ever counts more rows alive, never fewer.
  */
-const lossWatch = { server: null, holder: null, seenAt: 0, names: null, listedAt: 0, listedAtMs: null, savedKey: undefined };
+const lossWatch = { server: null, holder: null, seenAt: 0, names: null, listedAt: 0, listedAtMs: null, listedMono: null, savedKey: undefined };
 
-/** The watch as an incident keeps it, per server: `{ server, names: [..] | null, listedAt, listedAtMs? }`. */
+/** The watch as an incident keeps it, per server: `{ server, names: [..] | null, listedAt, listedAtMs?, listedAtMono?, listedRun? }`. */
 function watchRecord() {
   return { server: lossWatch.server, names: lossWatch.names ? [...lossWatch.names] : null, listedAt: lossWatch.listedAt,
-    ...(lossWatch.listedAtMs ? { listedAtMs: lossWatch.listedAtMs } : {}) };
+    ...(lossWatch.listedAtMs ? { listedAtMs: lossWatch.listedAtMs } : {}),
+    ...(lossWatch.listedMono ? { listedAtMono: lossWatch.listedMono.at, listedRun: lossWatch.listedMono.run } : {}) };
 }
 
 /** A listing's millisecond stamp as a file keeps it, checked, or null (none, junk, an older daemon's file). */
 function storedMs(ms) { return Number.isSafeInteger(ms) && ms > 0 ? ms : null; }
+
+/** A listing's monotonic stamp as a file keeps it (listedAtMono + listedRun), checked: `{ at, run }`, or null. */
+function storedMono(at, run) {
+  return Number.isSafeInteger(at) && at >= 0 && typeof run === 'string' && run.length > 0 && run.length <= 64 ? { at, run } : null;
+}
 
 /**
  * The watch into LOST_RESTORE_FILE — the server's last good listing, with the
@@ -7130,13 +7144,15 @@ function storedHolder(h) {
   return tmuxUnitLib.validUnit(h.unit) ? { unit: h.unit } : null;
 }
 
-/** A watch as an incident keeps it, checked: `{ server, names: [..] | null, listedAt }`, or null. */
+/** A watch as an incident keeps it, checked: `{ server, names: [..] | null, listedAt, listedAtMs?, listedAtMono?, listedRun? }`, or null. */
 function storedWatch(w) {
   const server = w && storedServer(w.server);
   if (!server) return null;
   const names = Array.isArray(w.names) ? w.names.filter((n) => typeof n === 'string').slice(0, 2000) : null;
   const listedAtMs = storedMs(w.listedAtMs);
-  return { server, names, listedAt: Number(w.listedAt) || 0, ...(listedAtMs ? { listedAtMs } : {}) };
+  const mono = storedMono(w.listedAtMono, w.listedRun);
+  return { server, names, listedAt: Number(w.listedAt) || 0, ...(listedAtMs ? { listedAtMs } : {}),
+    ...(mono ? { listedAtMono: mono.at, listedRun: mono.run } : {}) };
 }
 
 // ⚠⚠ A LOSS SURVIVES A RESTART OF THIS DAEMON (2026-11-29). The incident a
@@ -7257,6 +7273,7 @@ function seedLossWatch(state) {
   lossWatch.names = same && Array.isArray(w.names) ? new Set(w.names.filter((n) => typeof n === 'string')) : null;
   lossWatch.listedAt = same ? Number(w.listedAt) || 0 : 0;
   lossWatch.listedAtMs = same ? storedMs(w.listedAtMs) : null;
+  lossWatch.listedMono = same ? storedMono(w.listedAtMono, w.listedRun) : null;
   lossWatch.holder = (same && storedHolder(w.holder)) || tmuxServerHolder();
   lossWatch.seenAt = best.at * 1000;
   log(`session restore: the tmux server the registry last saw is pid ${best.server.pid} (started ${sessreg.localTime(best.server.start)})`
@@ -7338,7 +7355,7 @@ async function tmuxLookNow() {
  * it failed. Schedules the check when the server last seen is gone; changes
  * nothing itself.
  */
-async function watchServerLoss({ here = null, stderr = null, names = null, at = null, atMs = null } = {}) {
+async function watchServerLoss({ here = null, stderr = null, names = null, at = null, atMs = null, atMono = null } = {}) {
   if (!LOST_RESTORE) return;
   if (stderr !== null) {
     // Only tmux's no-server words with systemd agreeing the unit has none is an
@@ -7372,6 +7389,7 @@ async function watchServerLoss({ here = null, stderr = null, names = null, at = 
     // Never made up from a reading taken after the listing: one later than tmux
     // took it would count a session launched meanwhile as ended.
     lossWatch.listedAtMs = storedMs(atMs);
+    lossWatch.listedMono = atMono ? storedMono(atMono.at, atMono.run) : null;
   }
   lossWatch.server = seen;
   lossWatch.holder = tmuxServerHolder();
@@ -7600,6 +7618,7 @@ async function lostServerCheckOnce(incident) {
         lossWatch.names = Array.isArray(w.names) ? new Set(w.names) : null;
         lossWatch.listedAt = Number(w.listedAt) || 0;
         lossWatch.listedAtMs = storedMs(w.listedAtMs);
+        lossWatch.listedMono = storedMono(w.listedAtMono, w.listedRun);
         lossWatch.seenAt = incident.seenAt;
         // On disk too: the incident goes (below), and the watch is now where
         // its server's last listing is kept.
