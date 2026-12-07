@@ -25,6 +25,9 @@
  */
 
 const GiB = 1024 ** 3;
+// This daemon run's id (the one its monotonic stamps carry): every write it makes is later than every
+// listing an EARLIER run took. The same module instance the daemon stamps with.
+const THIS_RUN = require('./session-registry').runClock().run;
 
 /**
  * The causes that bring the sessions back by themselves. Only `normal` (a clean
@@ -179,6 +182,11 @@ function aliveAtLoss(row, watch) {
   const rowMono = rowMs !== null ? monoStamp(row.updatedAtMono, row.updatedRun) : null;
   const atMono = monoStamp(watch.listedAtMono, watch.listedRun);
   if (rowMono && atMono && rowMono.run === atMono.run) return rowMono.at >= atMono.at;
+  // ⚠ A ROW THIS RUN WROTE, AGAINST A LISTING FROM AN EARLIER RUN (or an older daemon's, which has no
+  // run): the write is later than the listing, whatever the wall clock did across the restart — a
+  // relaunch into the old server before this run's first pass, with the clock stepped back, read as
+  // "last seen before the listing" and a live session was dropped. Alive.
+  if (rowMono && rowMono.run === THIS_RUN && (!atMono || atMono.run !== THIS_RUN)) return true;
   if (Number.isFinite(at) && Number(row && row.updatedAt) >= at) return true;
   const atMs = msStamp(watch.listedAtMs, (sec) => sec <= at);
   return rowMs !== null && atMs !== null && rowMs >= atMs;
