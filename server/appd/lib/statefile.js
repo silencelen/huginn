@@ -52,6 +52,8 @@ function open({ file, fallback, mode = 0o600, pretty = 0, log = () => { }, label
   let failing = false;
   let backoff = 0; // the wait before the next retry; 0 while writes land
   let retry = null;
+  let gen = 0; // bumped by every change: a write carries the generation it was taken at
+  let savedGen = 0; // the newest generation known to be on disk
 
   /** Writes until the file holds the newest state (true), or a write fails (false: still dirty). */
   async function drain() {
@@ -60,9 +62,11 @@ function open({ file, fallback, mode = 0o600, pretty = 0, log = () => { }, label
       try {
         // The newest state, taken when this write begins: a change from here on
         // marks it dirty again and is written by the next turn of this loop.
+        const g = gen;
         const text = JSON.stringify(state, null, pretty || undefined);
         await fsp.writeFile(tmp, text, { mode });
         await fsp.rename(tmp, file);
+        if (g > savedGen) savedGen = g;
         backoff = 0;
         if (failing) { failing = false; log(`${label}: saved again`); }
       } catch (e) {
@@ -91,7 +95,7 @@ function open({ file, fallback, mode = 0o600, pretty = 0, log = () => { }, label
     retry = setTimeout(() => { retry = null; if (dirty) start(); }, backoff);
     if (retry.unref) retry.unref();
   }
-  function kick() { dirty = true; start(); }
+  function kick() { gen++; dirty = true; start(); }
 
   const store = {
     file,
@@ -120,6 +124,28 @@ function open({ file, fallback, mode = 0o600, pretty = 0, log = () => { }, label
         return !dirty;
       })();
       try { return await Promise.race([settled, ceiling]); } finally { clearTimeout(timer); }
+    },
+    /** The generation of the state in memory now: pass it to savedThrough() right after a change. */
+    generation: () => gen,
+    /**
+     * Resolves true once a state at least as new as generation `g` is on disk,
+     * false when `ms` passes first. Unlike flush(), later changes do not hold it
+     * back: a store changed every 100 ms (device beats) on a slow disk never has
+     * its NEWEST state on disk, yet the write that carried `g` lands. A failed
+     * write is tried again inside the wait, a quarter second apart, without
+     * waiting for its back-off.
+     */
+    async savedThrough(g, ms = 2000) {
+      const until = Date.now() + ms;
+      let nextTry = 0;
+      for (;;) {
+        if (savedGen >= g) return true;
+        const now = Date.now();
+        const left = until - now;
+        if (left <= 0) return false;
+        if (!running && dirty && now >= nextTry) { start(); nextTry = now + 250; }
+        await new Promise((resolve) => setTimeout(resolve, Math.min(50, left)));
+      }
     },
     /** The stop could not save the newest state: one loud line, naming the file. */
     lost() { log(`${label}: NOT SAVED at the stop: ${file} keeps an older state, and the newest one is lost`); },

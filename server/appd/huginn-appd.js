@@ -10693,7 +10693,12 @@ const deviceStore = stateFileLib.open({
   readFileSync(file, enc) {
     const text = fs.readFileSync(file, enc);
     const o = JSON.parse(text);
-    if (!(o && typeof o === 'object' && o.devices && typeof o.devices === 'object')) throw new Error('not a device registry');
+    // A plain object: an ARRAY passes `typeof … === 'object'`, takes an enrol by
+    // string key, and JSON.stringify then drops that key, so the row was served and
+    // never written.
+    if (!(o && typeof o === 'object' && o.devices && typeof o.devices === 'object' && !Array.isArray(o.devices))) {
+      throw new Error('not a device registry');
+    }
     return text;
   },
 });
@@ -10729,12 +10734,23 @@ const DEVICES_SAVE_WAIT_MS = 5000;
 
 /**
  * Saves the registry and resolves once the newest state is on disk (true), or
- * the save failed or DEVICES_SAVE_WAIT_MS passed (false). For the rare actions
- * whose answer has always meant "written" (enrol, watch, remove): they wait off
- * the loop, and a slow or failed save still answers, from memory, while the
- * store keeps trying.
+ * when DEVICES_SAVE_WAIT_MS passed without it (false). For the rare actions whose
+ * answer has always meant "written" (enrol, watch, remove): they wait off the
+ * loop. A failed write is tried again inside the wait (a disk that comes back
+ * within it still makes the answer true); a caller whose save is still not on
+ * disk at the end puts the row back and answers 503, never a success that a
+ * restart would take back.
  */
-function saveDevicesNow() { deviceStore.changed(); return deviceStore.flush(DEVICES_SAVE_WAIT_MS); }
+function saveDevicesNow() {
+  deviceStore.changed();
+  // The write that carries THIS change, not the newest state: beats keep the
+  // registry changing every few seconds, and on a slow disk its newest state is
+  // never on disk inside the wait while this change is.
+  return deviceStore.savedThrough(deviceStore.generation(), DEVICES_SAVE_WAIT_MS);
+}
+
+/** The answer when a device change could not be saved inside the wait (the row was put back). */
+const DEVICE_NOT_SAVED = 'the device record could not be saved (is the disk full?); nothing was changed, try again';
 
 /**
  * What the daemon has already SAID about each watched device — see
@@ -10949,9 +10965,13 @@ function devicesTick() {
   // manager said "Running" — and the only surface that knew was a list nobody
   // was looking at. Through the same outbound-only Telegram path the alerts
   // use; statements, never questions.
+  // presenceChanges edits the memo in place (an unwatched row leaves it, an
+  // outage is noted): ANY edit is saved, not only a down or an up, or a restart
+  // reads a memo that still owes a "back" for an outage closed long ago.
+  const memoBefore = JSON.stringify(Object.fromEntries(deviceWatchMemo));
   const changes = devicesLib.presenceChanges(deviceState, now, deviceWatchMemo);
+  if (JSON.stringify(Object.fromEntries(deviceWatchMemo)) !== memoBefore) saveDeviceWatchMemo();
   if (changes.down.length || changes.up.length) {
-    saveDeviceWatchMemo();
     for (const c of changes.down) {
       deliverTelegram(devicesLib.watchText('down', c.device, c.quietMs))
         .then((ok) => log(`devices: ${c.device.name} offline ${Math.round(c.quietMs / 60_000)} min — telegram ${ok ? 'sent' : 'NOT sent'}`))
@@ -23164,6 +23184,7 @@ async function handleRequest(req, res) {
       } else if (existing && existing.llmSlug) {
         built.device.llmSlug = existing.llmSlug;
       }
+      const prior = deviceState.devices[id];
       deviceState.devices[id] = existing
         ? { ...existing, ...built.device, registeredAt: existing.registeredAt }
         : built.device;
@@ -23172,7 +23193,13 @@ async function handleRequest(req, res) {
       // The row as it is now: a removal while the save is written must not turn
       // this answer into a throw.
       const view = devicesLib.deviceView(id, deviceState.devices[id], now);
-      await saved;
+      if (!(await saved)) {
+        // A 201 a restart would take back is worse than a refusal: put the row back.
+        if (prior) deviceState.devices[id] = prior; else delete deviceState.devices[id];
+        saveDevices();
+        log(`device ${built.device.name} NOT registered (${id}): its save did not reach the disk`);
+        return sendErr(res, 503, DEVICE_NOT_SAVED);
+      }
       return sendJson(res, 201, view);
     }
 
@@ -23198,23 +23225,37 @@ async function handleRequest(req, res) {
       if (req.method === 'PATCH' && dsub === '') {
         const body = await readJsonBody(req);
         if (typeof body.watch !== 'boolean') return sendErr(res, 400, 'watch must be true or false');
+        const priorRow = jsonCopy(deviceState.devices[devId]);
         devicesLib.setWatch(deviceState, devId, body.watch);
         const saved = saveDevicesNow();
         log(`device ${device.name} ${body.watch ? 'watched' : 'unwatched'} (${devId})`);
         const view = devicesLib.deviceView(devId, deviceState.devices[devId], now);
-        await saved;
+        if (!(await saved)) {
+          if (deviceState.devices[devId]) deviceState.devices[devId] = priorRow;
+          saveDevices();
+          log(`device ${device.name}: the watch change was NOT saved (${devId}); put back`);
+          return sendErr(res, 503, DEVICE_NOT_SAVED);
+        }
         return sendJson(res, 200, view);
       }
 
       if (req.method === 'DELETE' && dsub === '') {
         // Unenrolling does not reach onto the machine — nothing here can. It
         // stops work being offered; the runner on the far end is stopped there.
+        const priorRow = deviceState.devices[devId];
         delete deviceState.devices[devId];
-        const saved = saveDevicesNow();
+        if (!(await saveDevicesNow())) {
+          // A 200 a restart would take back (the row returns from the file) is
+          // worse than a refusal: put the row back and say so.
+          deviceState.devices[devId] = priorRow;
+          saveDevices();
+          log(`device ${device.name}: the removal was NOT saved (${devId}); kept`);
+          return sendErr(res, 503, DEVICE_NOT_SAVED);
+        }
+        // Only a removal that is on disk ends the device's queue and its run.
         deviceQueues.delete(devId);
         const live = activeRunFor(devId);
         if (live) loseRemoteRun(live.run_.remote.workId, 'the device was removed');
-        await saved;
         return sendJson(res, 200, { ok: true });
       }
 
@@ -23270,6 +23311,8 @@ async function handleRequest(req, res) {
         devicesLib.noteSeen(deviceState, devId, now, {
           locked: lockedParam === '1' ? true : (lockedParam === '0' ? false : undefined),
         });
+        // A poll changes the row like a beat does (lastSeen, the lock): saved the same way.
+        saveDevices();
         // Anything whose run has ended is dropped rather than handed over. The
         // queue is a view of `remoteRuns`; an item that outlives its run is a job
         // the owner already stopped, or one the daemon already gave up on.
