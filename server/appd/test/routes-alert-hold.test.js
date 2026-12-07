@@ -371,12 +371,13 @@ test('switching alerts off empties the queue', async () => {
   // Under a hold, so no tick sends what is put there by hand.
   assert.equal((await hold(60, 'test display')).status, 200);
   const file = path.join(tmp, 'data', 'alerts.json');
+  // Put there the way a hold fills it: a run that finishes under it. The daemon
+  // reads its alert state once, at start, so a file written by hand is not seen.
+  finishARun(chat, 'left behind by the switch');
   await until('a queue entry to stay put', async () => {
-    const st = JSON.parse(fs.readFileSync(file, 'utf8'));
-    st.held = [{ key: 'chat:left-behind:1', kind: 'chat_finished', subject: 'left-behind', title: 't', text: 'x', heldAt: Date.now() }];
-    fs.writeFileSync(file, JSON.stringify(st));
-    return (await api('/v1/alerts')).body.held === 1;
-  });
+    const r = await hold(60, 'test display');
+    return r.body.held.length === 1 && (await api('/v1/alerts')).body.held === 1;
+  }, 60_000);
   assert.equal((await api('/v1/alerts', 'POST', { enabled: false })).status, 200);
   assert.strictEqual((await api('/v1/alerts')).body.held, 0);
   assert.ok(!('held' in JSON.parse(fs.readFileSync(file, 'utf8'))));

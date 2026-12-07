@@ -66,6 +66,9 @@ const { decideAlerts, routeAlerts, telegramText, pruneSent, carryRunStarts, proj
 const alertHoldLib = require('./lib/alerthold');
 const stateWatch = require('./lib/statewatch');
 const { createLoopLag } = require('./lib/looplag');
+const stateFileLib = require('./lib/statefile');
+/** A plain-JSON copy: what a save and a later read from disk would give back. */
+const jsonCopy = (o) => JSON.parse(JSON.stringify(o));
 const screenWait = require('./lib/screenwait');
 const clientsLib = require('./lib/clients');
 const roundsLib = require('./lib/rounds');
@@ -1726,6 +1729,11 @@ function loadSessionMeta(id) {
   if (!id || !/^[0-9a-zA-Z_-]{1,64}$/.test(id)) return null;
   try { return JSON.parse(fs.readFileSync(sessionMetaPath(id), 'utf8')); } catch { return null; }
 }
+/** loadSessionMeta off the loop (fs.promises): the per-row read of every list of sessions. */
+async function loadSessionMetaAsync(id) {
+  if (!id || !/^[0-9a-zA-Z_-]{1,64}$/.test(id)) return null;
+  try { return JSON.parse(await fs.promises.readFile(sessionMetaPath(id), 'utf8')); } catch { return null; }
+}
 
 /** tmp+rename at 0600, like every other store here. */
 function saveSessionMeta(meta) {
@@ -2824,7 +2832,7 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
       // Which model this run is on, whether the daemon moved it there, and
       // whether it is waiting for a window. Cheap by construction: headroom.json
       // in memory plus one session-meta read, never a transcript walk.
-      headroom: headroomForSession(st.sessionId ?? null, { settings: headroomSettings }),
+      headroom: headroomForSession(st.sessionId ?? null, { settings: headroomSettings, meta: await loadSessionMetaAsync(st.sessionId ?? null) }),
       hasTranscript: !!(st.transcript && fs.existsSync(st.transcript)),
       title: null,
       preview: [],
@@ -9756,6 +9764,9 @@ function msgsPath(id) { return path.join(chatDir(id), 'messages.jsonl'); }
 function loadMeta(id) {
   try { return JSON.parse(fs.readFileSync(metaPath(id), 'utf8')); } catch { return null; }
 }
+async function loadMetaAsync(id) {
+  try { return JSON.parse(await fs.promises.readFile(metaPath(id), 'utf8')); } catch { return null; }
+}
 function saveMeta(meta) {
   // `running` is derived from activeRuns, and read paths attach it to the meta they
   // just loaded; `pending` is the real queue on disk but a COUNT in list views.
@@ -9814,9 +9825,19 @@ function loadMsgs(id) {
 function chatStates() {
   let ids = [];
   try { ids = fs.readdirSync(CHATS_DIR); } catch { return []; }
+  return chatStatesOf(ids, ids.map((id) => loadMeta(id)));
+}
+/** chatStates off the loop (fs.promises): the alert tick's read of every chat. */
+async function chatStatesAsync() {
+  let ids = [];
+  try { ids = await fs.promises.readdir(CHATS_DIR); } catch { return []; }
+  return chatStatesOf(ids, await Promise.all(ids.map((id) => loadMetaAsync(id))));
+}
+/** The chats' states from their ids and metas (null: no meta), read either way. */
+function chatStatesOf(ids, metas) {
   const out = [];
-  for (const id of ids) {
-    const m = loadMeta(id);
+  for (const [i, id] of ids.entries()) {
+    const m = metas[i];
     if (!m) continue;
     // A Round's run reports itself, through its Round. Leaving it here would
     // announce every scheduled run TWICE — once as "a chat finished" from the
@@ -12438,19 +12459,36 @@ function saveProject(p) {
   fs.writeFileSync(`${file}.tmp`, JSON.stringify(p, null, 2), { mode: 0o600 });
   fs.renameSync(`${file}.tmp`, file);
   forgetCeilings();
+  projectsById().set(p.id, jsonCopy(p));
   return p;
 }
 
-function listProjects() {
-  let files = [];
-  try { files = fs.readdirSync(PROJECTS_DIR); } catch { return []; }
-  const out = [];
-  for (const f of files) {
-    if (!f.endsWith('.json')) continue;
-    const p = loadProject(f.slice(0, -5));
-    if (p) out.push(p);
+/**
+ * The project files in memory, by id: read from the folder once, at the first
+ * listing, and kept current by saveProject and the delete route, the only two
+ * writers of these files. Every list of sessions, the reports tick (each
+ * second), the projects reconcile and the ended-member watch read the whole
+ * folder on the loop before. loadProject still reads the file itself: the
+ * reload-change-save funnels below want the disk.
+ */
+function projectsById() {
+  if (!projectsById.memo) {
+    const m = new Map();
+    let files = [];
+    try { files = fs.readdirSync(PROJECTS_DIR); } catch { files = []; }
+    for (const f of files) {
+      if (!f.endsWith('.json')) continue;
+      const p = loadProject(f.slice(0, -5));
+      if (p) m.set(f.slice(0, -5), p);
+    }
+    projectsById.memo = m;
   }
-  return projectsLib.sortProjects(out);
+  return projectsById.memo;
+}
+
+/** Every project, sorted: copies the caller may change, as a fresh read was. */
+function listProjects() {
+  return projectsLib.sortProjects(jsonCopy([...projectsById().values()]));
 }
 
 /**
@@ -15448,10 +15486,9 @@ const TELEGRAM_SCRIPT = process.env.HUGINN_APPD_TELEGRAM_SCRIPT || '';
 // of an overnight vigil survives to be read in the morning.
 const CLIENT_STATE = path.join(DATA_DIR, 'clients.json');
 const CLIENT_FLUSH_MS = 60_000;
-let clientState = (() => {
-  try { return JSON.parse(fs.readFileSync(CLIENT_STATE, 'utf8')); }
-  catch { return clientsLib.emptyState(); }
-})();
+// Read once here, at start, and flushed off the loop (lib/statefile.js).
+const clientStore = stateFileLib.open({ file: CLIENT_STATE, fallback: () => clientsLib.emptyState(), log, label: 'clients' });
+const clientState = clientStore.get();
 let clientDirty = false;
 
 function flushClients() {
@@ -15459,8 +15496,7 @@ function flushClients() {
   clientDirty = false;
   try {
     clientsLib.pruneClients(clientState, Date.now());
-    fs.writeFileSync(`${CLIENT_STATE}.tmp`, JSON.stringify(clientState), { mode: 0o600 });
-    fs.renameSync(`${CLIENT_STATE}.tmp`, CLIENT_STATE);
+    clientStore.changed();
   } catch (e) { log('clients: could not persist', e.message); }
 }
 setInterval(marked('client flush', flushClients), CLIENT_FLUSH_MS).unref();
@@ -15490,16 +15526,19 @@ function noteClient(req, kind) {
 // main way a waiting session reaches a phone, and it must not wait for a switch
 // that, before 3.13, the apps only offered when an alert relay script existed.
 // The relay is an optional extra channel; a saved choice (on or off) is kept.
-function loadAlertState() {
-  try { return JSON.parse(fs.readFileSync(ALERT_STATE, 'utf8')); }
-  catch { return { enabled: true, sent: {}, prev: null, delivered: 0, lastAt: null }; }
-}
-function saveAlertState(st) {
-  try {
-    fs.writeFileSync(`${ALERT_STATE}.tmp`, JSON.stringify(st), { mode: 0o600 });
-    fs.renameSync(`${ALERT_STATE}.tmp`, ALERT_STATE);
-  } catch (e) { log('alerts: could not persist state', e.message); }
-}
+//
+// In memory (lib/statefile.js): read once here, at start, and saved off the loop
+// by one coalescing writer. The synchronous read and rename of this file on
+// every tick held the loop for seconds at a time while the disk was congested.
+const alertStore = stateFileLib.open({
+  file: ALERT_STATE,
+  fallback: () => ({ enabled: true, sent: {}, prev: null, delivered: 0, lastAt: null }),
+  log, label: 'alerts',
+});
+/** The live state itself: change it only on the way to saveAlertState. */
+function loadAlertState() { return alertStore.get(); }
+/** Kept as a save and a re-read would have kept it, and written off the loop. */
+function saveAlertState(st) { alertStore.set(jsonCopy(st)); }
 
 /**
  * How the relay is started: SOURCED by a one-line bash shim, so the alert text
@@ -16194,7 +16233,23 @@ function saveHeadroomSettings(s) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(`${HEADROOM_SETTINGS_FILE}.tmp`, `${JSON.stringify(s, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(`${HEADROOM_SETTINGS_FILE}.tmp`, HEADROOM_SETTINGS_FILE);
+  headroomSettingsFile().note(parseHeadroomSettings(JSON.stringify(s)));
   return s;
+}
+
+/**
+ * The settings file in memory, re-checked off the loop (lib/statefile.js
+ * cached): read at the first use; the file may be edited by hand, so its stat is
+ * looked at through fs.promises at most once a second and a changed file is
+ * re-read then. Every list of sessions and every headroom tick read it on the
+ * loop before. Kept on the function, which is hoisted, so a call during start-up
+ * finds it.
+ */
+function headroomSettingsFile() {
+  if (!headroomSettingsFile.memo) {
+    headroomSettingsFile.memo = stateFileLib.cached({ file: HEADROOM_SETTINGS_FILE, parse: parseHeadroomSettings });
+  }
+  return headroomSettingsFile.memo;
 }
 
 /**
@@ -16206,9 +16261,11 @@ function saveHeadroomSettings(s) {
  * broken file and defaults is harder to diagnose than running on defaults and
  * saying so.
  */
-function loadHeadroomSettings() {
+function loadHeadroomSettings() { return jsonCopy(headroomSettingsFile().get()); }
+/** The file's text (null: no file), judged as the settings always have been. */
+function parseHeadroomSettings(text) {
   let raw = null;
-  try { raw = JSON.parse(fs.readFileSync(HEADROOM_SETTINGS_FILE, 'utf8')); } catch { return headroomLib.defaults(); }
+  try { raw = JSON.parse(text); } catch { return headroomLib.defaults(); }
   if (!raw || typeof raw !== 'object') return headroomLib.defaults();
   // ⚠ THE FILE IS THE PATCH, NOT THE BASE. validateSettings skips every
   // per-field rule for a key that is not in the PATCH, so passing the stored
@@ -18571,9 +18628,9 @@ async function resumeStalledChats(settings, ctx) {
   const out = [];
   let pending = false;
   let ids = [];
-  try { ids = fs.readdirSync(CHATS_DIR); } catch { chatStallsPending = false; return out; }
+  try { ids = await fs.promises.readdir(CHATS_DIR); } catch { chatStallsPending = false; return out; }
   for (const id of ids) {
-    const meta = loadMeta(id);
+    const meta = await loadMetaAsync(id);
     if (!meta || !meta.stall || !meta.stall.at || meta.stall.resumedAt || meta.stall.gaveUpAt) continue;
     pending = true;
     if (activeRuns.has(id)) continue;
@@ -19022,11 +19079,12 @@ function familyOfSession(name) {
 setFamilyProbe(familyOfSession);
 
 /** The per-row block on `GET /v1/sessions`. Cheap: memory only, no transcript walk. */
-function headroomForSession(claudeSessionId, { settings: given = null } = {}) {
+function headroomForSession(claudeSessionId, { settings: given = null, meta: givenMeta } = {}) {
   if (!claudeSessionId) return null;
   const st = hstate();
   const rec = st.sessions[claudeSessionId];
-  const meta = loadSessionMeta(claudeSessionId);
+  // A list of sessions reads the meta off the loop and passes it in.
+  const meta = givenMeta !== undefined ? givenMeta : loadSessionMeta(claudeSessionId);
   // `given`: loaded once by a caller asking for many sessions (the list).
   const settings = given || loadHeadroomSettings();
   const autoResume = meta && typeof meta.autoResume === 'boolean' ? meta.autoResume : settings.autoResume;
@@ -19314,25 +19372,29 @@ function alertTickSoon() {
 }
 
 async function alertTick() {
-  const st = loadAlertState();
-  if (!st.enabled) return;
+  if (!loadAlertState().enabled) return;
   if (alertBusy) return;
+  // The tick's own copy: it spans network calls, and alertTickInner merges what
+  // it owns back onto the live state at its end rather than writing over it.
+  const st = jsonCopy(loadAlertState());
   alertBusy = true;
   lastAlertTickAt = Date.now();
   try {
-    await alertTickInner(st, liveAlertHold(Date.now()));
+    await alertTickInner(st, liveAlertHold(Date.now()), chatStatesAsync);
   } finally {
     alertBusy = false;
   }
 }
 
-async function alertTickInner(st, hold = null) {
+async function alertTickInner(st, hold = null, readChats = null) {
   const now = Date.now();
   const sessions = await listSessions({ shared: true });
   // Unknown, not empty. Diffing against a snapshot we failed to take is how a
   // tmux blip turns into mass spurious resolutions; the next tick is 10s away.
   if (sessions === null) { log('alerts: skipping tick, session list unavailable'); return; }
-  const d = digest(sessions, chatStates(), headroomFacts());
+  // The chats off the loop when alertTick passes the reader; a caller without
+  // one reads them as before.
+  const d = digest(sessions, readChats ? await readChats() : chatStates(), headroomFacts());
   // A session whose Claude is being cycled onto the current runtime generation
   // (cycleSession) is exempt: its quit and relaunch are not a run ending or a
   // question answered, and its fresh state file is not a new run. The previous
@@ -20240,6 +20302,9 @@ async function handleRequest(req, res) {
       }
       if (body.mode === 'fallback' || body.mode === 'always') st.mode = body.mode;
       saveAlertState(st);
+      // Answered once the change is on disk (awaited off the loop, two seconds
+      // at most): a caller that reads the file next finds it there.
+      await alertStore.flush(2000);
       if (st.enabled) startAlertWatcher();
       log(`alerts: ${st.enabled ? 'enabled' : 'disabled'} mode=${st.mode || 'fallback'}`);
       return sendJson(res, 200, { enabled: !!st.enabled, mode: st.mode || 'fallback' });
@@ -24266,6 +24331,7 @@ async function handleRequest(req, res) {
           }
         }
         try { fs.unlinkSync(projectPath(projectId)); } catch { /* already gone */ }
+        projectsById().delete(projectId);
         forgetCeilings();
         try { fs.unlinkSync(reportsPath(projectId)); } catch { /* none filed */ }
         reportsCache.delete(projectId);
@@ -25424,6 +25490,9 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
     const stopping = kids.stopAll(sig);
     try { await sweepStrandedSizes('shutdown'); } catch { }
     try { await stopping; } catch { }
+    // The daemon's own state files (lib/statefile.js): a save still being
+    // written is awaited, for at most two seconds.
+    try { await stateFileLib.flushAll(2000); } catch { }
     process.exit(0);
   });
 }
