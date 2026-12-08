@@ -1447,6 +1447,7 @@ function joinMembers(project, liveSessions, nativeRows, now = Math.floor(Date.no
       role: m.role,
       name: m.name,
       claudeName: m.claudeName,
+      label: labelOf(m),
       sessionId,
       present: !!live,
       // Liveness is pid + procStart, never `updatedAt`: an idle session's
@@ -1905,6 +1906,7 @@ function dashboardMemberRow(row, ctx = {}) {
     role: row.role,
     name: row.name,
     claudeName: row.claudeName,
+    label: labelOf(row),
     sessionId: row.sessionId,
     lead: !!row.lead,
     present: !!row.present,
@@ -1943,11 +1945,61 @@ function dashboardMemberRow(row, ctx = {}) {
 
 // --------------------------------------------------------------- the rows
 
+/**
+ * A MEMBER'S DISPLAY NAME (2026-12-08): `label`, text the apps show for a
+ * member. It is NEVER a name. The tmux session `<slug>-<role>`, the peer
+ * address `<slug>/<role>` and `claudeName` are what the lead and the other
+ * members reach a session by, fixed at launch; nothing reads the label into
+ * any of them, nor into a frame, a persona or a brief. The record holds it only
+ * while it is set (PATCH …/members/<role> {label}); every member row carries it
+ * as text or null.
+ */
+const MAX_LABEL = 40;
+
+/** What a label may not hold, as code point ranges: every C0 and C1 control (a
+ *  label is one line), and the bidi, zero-width, separator, BOM and tag
+ *  characters of the repo's raw-character class. Numbers, not a regex literal,
+ *  so the source holds no escape a tool could turn into the character itself. */
+const LABEL_FORBIDDEN = [
+  [0x0000, 0x001f], [0x007f, 0x009f], [0x061c, 0x061c], [0x180e, 0x180e], [0x200b, 0x200f],
+  [0x2028, 0x202e], [0x2060, 0x2069], [0xfeff, 0xfeff], [0xe0000, 0xe007f],
+];
+
+/** Why `value` cannot be a label, or null. Null, and text that trims to
+ *  nothing, clear it. The characters are checked before the trim, so trimming
+ *  never launders one; the length is counted after it, in code points. */
+function labelProblem(value) {
+  if (value === null) return null;
+  if (typeof value !== 'string') return 'a label is text, or null to clear it';
+  for (const ch of value) {
+    const cp = ch.codePointAt(0);
+    if (LABEL_FORBIDDEN.some(([lo, hi]) => cp >= lo && cp <= hi)) {
+      return 'a label cannot hold control, direction, zero-width, separator or tag characters';
+    }
+  }
+  if (Array.from(value.trim()).length > MAX_LABEL) return `a label is at most ${MAX_LABEL} characters`;
+  return null;
+}
+
+/** The label to store for a value labelProblem passed: trimmed text, or null to clear. */
+function cleanLabel(value) {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+/** A row's label: the stored text, or null. A stored value no PATCH could have
+ *  written (not text, empty, or one labelProblem refuses) reads as none. */
+function labelOf(m) {
+  const v = m && typeof m === 'object' ? m.label : null;
+  return typeof v === 'string' && v && !labelProblem(v) ? v : null;
+}
+
 function memberRow(m) {
   return {
     role: m.role,
     name: m.name,
     claudeName: m.claudeName,
+    // The display name: text or null, never a name (labelOf above).
+    label: labelOf(m),
     // Written by the adopt route only: true when `claudeName` was read off
     // Claude Code's native registry, false when it is the `<slug>/<role>` label
     // (no registered name), null on a row it did not write (a spawned member,
@@ -2108,10 +2160,18 @@ function reopenPlan(project) {
  */
 function publicProject(p) {
   if (!p || typeof p !== 'object') return p;
-  if (!p.manifest || typeof p.manifest !== 'object') return { ...p };
-  const manifest = { ...p.manifest };
-  delete manifest.tag;
-  return { ...p, manifest };
+  const out = { ...p };
+  if (p.manifest && typeof p.manifest === 'object') {
+    const manifest = { ...p.manifest };
+    delete manifest.tag;
+    out.manifest = manifest;
+  }
+  // Every member row carries its label, text or null; the record keeps the
+  // field only while it is set.
+  const labelled = (m) => (m && typeof m === 'object' ? { ...m, label: labelOf(m) } : m);
+  if (p.lead && typeof p.lead === 'object') out.lead = labelled(p.lead);
+  if (Array.isArray(p.members)) out.members = p.members.map(labelled);
+  return out;
 }
 
 /**
@@ -2189,5 +2249,6 @@ module.exports = {
   memberList, pickNativeRows, membershipIndex, sessionProjectTag, joinMembers, reconcilePlan, confirmPlan, absenceKey,
   aggregateDashboard, rollupMembers, rollupMembersAsync, rollupMembersConcurrent, dashboardMemberRow, dashboardMemberRows,
   memberRow, projectRow, publicProject, sortProjects,
+  MAX_LABEL, labelProblem, cleanLabel, labelOf,
   MAX_FORMER_MEMBERS, FORMER_REASONS, LEFT_ON_PURPOSE, formerMembers, dropMembers, reopenPlan,
 };
