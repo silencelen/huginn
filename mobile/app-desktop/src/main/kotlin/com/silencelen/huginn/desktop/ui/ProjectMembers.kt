@@ -84,7 +84,8 @@ internal fun projectVerbs(
         endMember = { _, m ->
             act {
                 store.client.killSession(m.name)
-                store.openProjectMember(null)
+                // Only this member's view: a kill from the tree must not close another member left open.
+                if (store.projectMember.value == m.name) store.openProjectMember(null)
                 store.refreshProjectMembers()
                 store.refreshSessions()
             }

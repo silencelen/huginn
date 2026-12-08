@@ -458,7 +458,9 @@ object ProjectRules {
      * end: a live join that missed a session for a moment must not take a working
      * member's link away.
      */
-    fun opensSession(member: ProjectMemberState): Boolean = !(ended(member) && gone(member))
+    fun opensSession(member: ProjectMemberState): Boolean =
+        // A member never spawned has no session name: its row opened a session view for "".
+        member.name.isNotEmpty() && !(ended(member) && gone(member))
 
     /**
      * "ended 3m ago": an ended row says when, from `endedAt` (unix seconds). Null

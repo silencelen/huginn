@@ -256,11 +256,14 @@ private fun ProjectRowItem(
             // An ended member whose session is gone is a static row: no link to a
             // session that no longer exists (ProjectRules.opensSession).
             ordered.forEach { m ->
-                // ⚠ KEYED BY THE SESSION NAME: a shell's menu open on this row
-                // must stay on this member when a poll reorders the cluster — an
-                // unkeyed slot hands the open menu to whichever member moved into
-                // it, and its Kill to the wrong session (the Sessions list's P-02).
-                androidx.compose.runtime.key(m.name) {
+                // ⚠ KEYED BY THE MEMBER: a shell's menu open on this row must stay
+                // on this member when a poll reorders the cluster — an unkeyed slot
+                // hands the open menu to whichever member moved into it, and its
+                // Kill to the wrong session (the Sessions list's P-02). By role, end
+                // and session name together: a member not spawned yet has NO session
+                // name, and keyed by "" alone every such row was one key, matched by
+                // position, so a menu opened on one acted on another (12-08 check).
+                androidx.compose.runtime.key(m.role, m.endedAt, m.name) {
                     val row: @Composable () -> Unit = {
                         MemberRow(
                             m,

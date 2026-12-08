@@ -329,13 +329,17 @@ class MemberMenusHostileTest {
         var cluster by mutableStateOf(listOf(dbEnded, web, lead, db, api))
         tree(log) { mapOf("p1" to cluster) }
         onAllNodesWithContentDescription("Member actions").assertCountEquals(5)
+        // Each menu is probed by an item it holds: Rename… on a live row; Copy session name on the
+        // ENDED db row, which offers no Rename… since the lead's 12-08 fix — the route names a member
+        // by its role, and this ended row's role is its live successor's, which a rename here reached.
         repeat(5) { i ->
             onAllNodesWithContentDescription("Member actions")[i].performClick()
             frames()
-            onNodeWithText("Rename…").performClick()
+            if (onAllNodesWithText("Rename…").fetchSemanticsNodes().isNotEmpty()) onNodeWithText("Rename…").performClick()
+            else onNodeWithText("Copy session name").performClick()
             frames()
         }
-        assertEquals(listOf("label p1 lead", "label p1 db", "label p1 api", "label p1 web", "label p1 db"), log)
+        assertEquals(listOf("label p1 lead", "label p1 db", "label p1 api", "label p1 web", "copy statusflap-db"), log)
         cluster = listOf(api.copy(endedAt = 1L), web, db.copy(needsYou = true), dbEnded)
         frames()
         cluster = listOf(dbEnded, dbEnded, api, api, web)

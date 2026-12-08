@@ -481,32 +481,45 @@ internal fun ProjectCrumb(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            RowMenu({ projectMenu(project, verbs) }) {
-                Text(
-                    ProjectRules.label(project),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = if (member == null) Modifier else Modifier.clickable(onClick = onBackToProject),
-                )
-            }
-            if (member != null) {
-                Text(
-                    "/",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                RowMenu({ projectMenu(project, member, verbs) }) {
+            // ⚠ THE NAMES GIVE WAY, THE ⋮ NEVER DOES (12-08 check): the names take what the
+            // status and the ⋮ leave and give it up with an ellipsis. Unweighted, a 40-character
+            // display name claimed its whole width and squeezed the header's one ⋮ to nothing.
+            Row(
+                Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(Modifier.weight(1f, fill = false)) {
+                    RowMenu({ projectMenu(project, verbs) }) {
+                        Text(
+                            ProjectRules.label(project),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = if (member == null) Modifier else Modifier.clickable(onClick = onBackToProject),
+                        )
+                    }
+                }
+                if (member != null) {
                     Text(
-                        memberLabel(member),
+                        "/",
                         style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Box(Modifier.weight(1f, fill = false)) {
+                        RowMenu({ projectMenu(project, member, verbs) }) {
+                            Text(
+                                memberLabel(member),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
-            Spacer(Modifier.weight(1f))
             Text(
                 listOfNotNull(
                     if (member != null) ProjectRules.memberWords(member) else ProjectRules.statusWords(project.status),
@@ -516,6 +529,7 @@ internal fun ProjectCrumb(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 280.dp),
             )
             // ⚠⚠ THE VERBS NEED A DOOR. Right-clicking the title was the ONLY way
             // to reach Rename / Pause / Archive / Delete: no chevron, no ⋮, no

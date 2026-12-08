@@ -632,24 +632,29 @@ fun projectMenu(
     // member's tmux name is reused on this host within hours — a terminal or a
     // kill on it would reach somebody else's work).
     val pane = !ended && member.present
+    // Spawned at all: a member not spawned yet has no session name, and every verb
+    // that reaches a session (open, copy, message, a new task, a wrap-up) could only fail.
+    val spawned = member.name.isNotEmpty()
     if (ProjectRules.opensSession(member)) add(HuginnMenuItem("Open") { verbs.openMember(project, member) })
     verbs.openTerminal
         ?.takeIf { pane && terminalOffered(member.name, addressable = true) }
         ?.let { t -> add(HuginnMenuItem(t.label) { t.open(member.name) }) }
-    add(HuginnMenuItem("Rename…") { verbs.renameMember(project, member) })
+    // Not on an ended row: the route names the member by its ROLE, and a role re-added
+    // since belongs to the live member beside it, which the rename would then reach.
+    if (!ended) add(HuginnMenuItem("Rename…") { verbs.renameMember(project, member) })
     // ⚠ THE DAEMON TYPES THIS; the sessions' own `SendMessage` does not come
     // through here at all. Named "Message" rather than "Send" because it lands in
     // a composer through the send queue and its gates, which is a message being
     // delivered rather than a key being pressed.
-    if (!ended) add(HuginnMenuItem("Message…") { verbs.message(project, member) })
+    if (!ended && spawned) add(HuginnMenuItem("Message…") { verbs.message(project, member) })
     if (pane) add(HuginnMenuItem("Interrupt (Esc)") { verbs.interrupt(member.name) })
-    add(HuginnMenuItem("Copy session name") { verbs.copyName(member.name) })
+    if (spawned) add(HuginnMenuItem("Copy session name") { verbs.copyName(member.name) })
     if (pane) add(HuginnMenuItem("Compact context") { verbs.compact(member.name) })
     verbs.restart
         ?.takeIf { pane }
         ?.let { r -> verbs.sessionOf(member.name)?.takeIf { RestartWords.offered(it) }?.let { s -> r to s } }
         ?.let { (r, s) -> add(HuginnMenuItem(RestartWords.MENU) { r(s) }) }
-    if (!ended && ProjectRules.canDrop(member)) {
+    if (!ended && spawned && ProjectRules.canDrop(member)) {
         add(HuginnMenuItem("New task…") { verbs.newTask(project, member) })
         // The soft end, in the session row's lighter red: it ends the member and
         // loses nothing. The dashboard's own word for it.

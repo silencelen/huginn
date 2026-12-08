@@ -102,14 +102,16 @@ class ProjectMenusTest {
 
     @Test
     fun `an ended member offers only what still applies`() {
-        // Its session gone: nothing to open, nothing to type into or stop.
+        // Its session gone: nothing to open, nothing to type into or stop. And no Rename… on an
+        // ended row (12-08): the route names a member by its ROLE, and a role re-added since
+        // belongs to the live member beside it, which the rename would reach.
         assertEquals(
-            listOf("Rename…", "Copy session name"),
+            listOf("Copy session name"),
             labelsOf(projectMenu(project("active"), ended, verbs(terminal, restart = {}, sessions = restartable))),
         )
         // Still winding down: Open while its session exists, and nothing else that acts on it.
         assertEquals(
-            listOf("Open", "Rename…", "Copy session name"),
+            listOf("Open", "Copy session name"),
             labelsOf(projectMenu(project("active"), windingDown, verbs(terminal, restart = {}, sessions = restartable))),
         )
     }
