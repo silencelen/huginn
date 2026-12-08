@@ -36,7 +36,7 @@ function project(over = {}) {
   };
 }
 
-const ROW_KEYS = ['claudeName', 'claudeNameNative', 'context', 'contextCeiling', 'cwd', 'effort', 'endedAt', 'firstPrompt', 'mode', 'model', 'name', 'role', 'sessionId', 'spawnedAt'];
+const ROW_KEYS = ['claudeName', 'claudeNameNative', 'context', 'contextCeiling', 'cwd', 'effort', 'endedAt', 'firstPrompt', 'label', 'mode', 'model', 'name', 'role', 'sessionId', 'spawnedAt'];
 
 // ---- keeping what a drop removes --------------------------------------------
 

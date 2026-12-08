@@ -24346,10 +24346,49 @@ async function handleRequest(req, res) {
        * WORD is not renameable here — it is the tmux name and the `--name` peer
        * address every other member already holds for this session, baked in at
        * launch — so a body carrying `role` is refused with the way out.
+       *
+       * A DISPLAY NAME: `{label}` (and no description) sets the text the apps
+       * show for a member, trimmed; `""` or `null` clears it. Any member: the
+       * lead too, running or not, winding down or not. It is a record edit and
+       * nothing more: no frame is typed, no name changes (the tmux name, the
+       * peer address and `claudeName` are what the others reach it by), and the
+       * log line leaves the text out.
        */
       if (req.method === 'PATCH' && roleInPath) {
+        // Read before the lead's refusal, which is the re-role path's alone. A
+        // body that does not parse is still answered where it always was.
+        let body = null;
+        let unread = null;
+        try { body = await readJsonBody(req); } catch (e) { unread = e; }
+        // A body that parsed but is not an object (null, a list, a number, text) is the
+        // caller's mistake, said as one: it reached `body.role` below and answered 500.
+        if (!unread && (body === null || typeof body !== 'object' || Array.isArray(body))) {
+          return sendErr(res, 400, 'the body must be a JSON object');
+        }
+        const carries = (k) => !!body && typeof body === 'object' && Object.prototype.hasOwnProperty.call(body, k);
+        if (!unread && carries('label')) {
+          if (carries('description') || carries('firstPrompt')) return sendErr(res, 400, 'send a label or a description, not both');
+          const named = projectsLib.memberList(project).find((x) => x.role === roleInPath);
+          if (!named) return sendErr(res, 404, `this project has no ${roleInPath} session`);
+          const labelBad = projectsLib.labelProblem(body.label);
+          if (labelBad) return sendErr(res, 400, labelBad);
+          const label = projectsLib.cleanLabel(body.label);
+          const saved = updateProject(projectId, (proj) => {
+            const x = projectsLib.memberList(proj).find((y) => y.role === roleInPath);
+            if (!x) return;
+            if (label) x.label = label;
+            else delete x.label;
+          });
+          if (!saved) return sendErr(res, 404, 'no such project');
+          const row = projectsLib.memberList(saved).find((x) => x.role === roleInPath);
+          if (!row) return sendErr(res, 404, `this project has no ${roleInPath} session`);
+          log(`project ${project.slug}: owner labelled ${named.name}`);
+          return sendJson(res, 200, {
+            ok: true, member: projectsLib.memberRow(row), project: projectsLib.publicProject(saved),
+          });
+        }
         if (roleInPath === projectsLib.LEAD_ROLE) return sendErr(res, 409, 'the lead has no role text to change — re-brief the project instead');
-        const body = await readJsonBody(req);
+        if (unread) throw unread;
         const member = (project.members || []).find((x) => x.role === roleInPath);
         if (!member) return sendErr(res, 404, `this project has no ${roleInPath} session`);
         if (member.endedAt) return sendErr(res, 409, `${member.claudeName} has been asked to wrap up`);
