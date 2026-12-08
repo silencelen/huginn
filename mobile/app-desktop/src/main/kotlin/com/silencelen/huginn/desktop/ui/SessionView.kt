@@ -1266,7 +1266,8 @@ private fun ConversationTab(
     val scrolls = remember(followKey) { mutableStateOf(0) }
     // Which subagent cards are open, held by their events above the list (`:ui` OpenCards), so a card
     // that merges with a page landing above, or loses its first events, stays open under the reader.
-    val openCards = rememberSaveable(followKey, saver = OpenCards.Saver) { OpenCards() }
+    // Per SESSION, not per stream: a visit to an agent's tab (which has no cards) keeps them.
+    val openCards = rememberSaveable(controller.name, saver = OpenCards.Saver) { OpenCards() }
     // The scrollbar's thumb moves the list without the list seeing an event, so
     // the latch is handed its drags too (shared with PaneScrollbar below).
     val thumb = remember(followKey) { MutableInteractionSource() }

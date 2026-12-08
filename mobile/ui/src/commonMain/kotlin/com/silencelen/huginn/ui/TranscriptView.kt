@@ -49,6 +49,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -363,28 +365,51 @@ fun TranscriptRowItem(row: TranscriptGroups.Row, onCopy: (String) -> Unit) {
 }
 
 /**
- * Which subagent cards are open, held ABOVE the conversation's list by the events each card held
- * when it was opened. A card's own state lived under its list key, which is its FIRST event: a page
- * landing above that merges with the card, or the window dropping the card's first events, gives it
- * a new key, and the card came back closed under the reader (and with the reader's place kept by its
- * open height, the rows above it showed instead). By its events a card stays open across both, and
- * as it grows (a new event is not in the set, the older ones still are). A window read afresh is
- * numbered anew, so its cards start closed, as they always did.
+ * Which subagent cards are open, held ABOVE the conversation's list. A card's own state lived under
+ * its list key, which is its FIRST event: a page landing above that merges with the card, or the
+ * window dropping the card's first events, gives it a new key, and the card came back closed under
+ * the reader (and with the reader's place kept by its open height, the rows above it showed instead).
+ *
+ * One record per card the reader opened: the marks ([cardMark]) of the events it held, taking in the
+ * events it gains while open ([keep]), so it stays open across a merge, a drop of its first events and
+ * its own growth. Closing it drops every record it touches, the marks of events that have left it since
+ * included, so nothing of it is left to reopen it. A mark holds the event's time as well as its seq, so
+ * a conversation read afresh, numbered anew, cannot open a card the reader never opened.
  */
 @Stable
-class OpenCards(seqs: Collection<Int> = emptyList()) {
-    private val open = mutableStateMapOf<Int, Unit>().apply { seqs.forEach { put(it, Unit) } }
+class OpenCards(saved: List<LongArray> = emptyList()) {
+    private val records = mutableStateListOf<Set<Long>>().apply { saved.forEach { add(it.toHashSet()) } }
 
-    fun isOpen(card: TranscriptGroups.Row.Subagents): Boolean = card.events.any { it.seq in open }
+    fun isOpen(card: TranscriptGroups.Row.Subagents): Boolean =
+        records.isNotEmpty() && card.events.any { e -> val m = e.cardMark(); records.any { m in it } }
 
     fun set(card: TranscriptGroups.Row.Subagents, value: Boolean) {
-        if (value) card.events.forEach { open[it.seq] = Unit } else card.events.forEach { open.remove(it.seq) }
+        val marks = card.events.mapTo(HashSet()) { it.cardMark() }
+        records.removeAll { r -> r.any { it in marks } }
+        if (value) records.add(marks)
+    }
+
+    /** An open card's record takes in the events it gained, so it stays open once its first ones go. */
+    fun keep(card: TranscriptGroups.Row.Subagents) {
+        val marks = card.events.mapTo(HashSet()) { it.cardMark() }
+        val i = records.indexOfFirst { r -> r.any { it in marks } }
+        if (i < 0 || records[i].containsAll(marks)) return
+        records[i] = records[i] + marks
     }
 
     companion object {
-        /** Saved as the seqs: on the phone a rotation or a process death keeps the open cards. */
-        val Saver: Saver<OpenCards, Any> = listSaver(save = { it.open.keys.toList() }, restore = { OpenCards(it) })
+        /** Saved as one array of marks per record: on the phone a rotation or a process death keeps them. */
+        val Saver: Saver<OpenCards, Any> = listSaver(save = { it.records.map { r -> r.toLongArray() } }, restore = { OpenCards(it) })
     }
+}
+
+/** An event's mark in [OpenCards]: its seq, its time, its kind and whether it is a subagent's, in one number. */
+private fun TranscriptEvent.cardMark(): Long {
+    var h = seq.toLong()
+    h = h * -7046029254386353131L + (ts ?: Long.MIN_VALUE)
+    h = h * -7046029254386353131L + kind.hashCode()
+    h = h * -7046029254386353131L + (if (sidechain) 1 else 0)
+    return h
 }
 
 /** The open cards of the conversation on screen; null outside one (a card then keeps its own state). */
@@ -403,6 +428,8 @@ private fun SubagentsCard(group: TranscriptGroups.Row.Subagents, onCopy: (String
     val cards = LocalOpenCards.current
     var own by rememberSaveable(group.key) { mutableStateOf(false) }
     val open = cards?.isOpen(group) ?: own
+    // Open, the card's record takes in the events it gains (OpenCards.keep).
+    if (cards != null && open) SideEffect { cards.keep(group) }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f),
         shape = RoundedCornerShape(10.dp),
