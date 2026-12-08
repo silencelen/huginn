@@ -1,5 +1,23 @@
 # Huginn Desktop changelog
 
+## 2.21.0
+
+### Added
+- Project members in the project tree have a right-click and a ⋮ menu: Open, Open in terminal, Rename…,
+  Message…, Interrupt, Copy session name, Compact context, Restart, New task…, Ask to wrap up and Kill session.
+- Rename… gives a project member a display name shown across the project views; the session's own name never
+  changes.
+
+### Changed
+- A member's header has one ⋮, split into a part for the member and a part for the project, each headed with its
+  name, instead of two identical ⋮ with different menus.
+
+### Fixed
+- An update no longer shows the installer's options page, whose ticks only ever counted on a first install; those
+  options are in Settings.
+- A project member that has not started yet no longer opens an empty session view.
+- Opening a project member whose session name an ended member also had shows the live member.
+
 ## 2.20.1
 
 ### Fixed

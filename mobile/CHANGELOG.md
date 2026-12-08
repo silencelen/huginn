@@ -1,5 +1,13 @@
 # Huginn changelog
 
+## 3.28.0 — 2026-12-08
+
+### Added
+- Project members show their display name in the project tree and dashboard, and their role when they have none.
+
+### Fixed
+- A project member that has not started yet no longer opens an empty session view.
+
 ## 3.27.1 — 2026-12-07
 
 ### Fixed

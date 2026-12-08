@@ -9,6 +9,18 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.30.0 — 2026-12-08
+
+### Added
+- Project members can have a display name: `PATCH /v1/projects/<id>/members/<role>` with `{label}` sets it
+  (trimmed, at most 40 characters, no control, direction, zero-width, separator or tag characters) and `""` or
+  `null` clears it, for every member including the lead. Every member row carries `label` (text or null), the
+  lead's and former members' rows included. A member's tmux name, peer address and `claudeName` never change, and
+  a label is never typed into a session.
+
+### Fixed
+- A member edit whose body is not a JSON object answers 400 instead of 500.
+
 ## 3.29.2 — 2026-12-07
 
 ### Fixed

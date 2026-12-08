@@ -8,6 +8,11 @@ and the daemon ([`server/appd/CHANGELOG.md`](server/appd/CHANGELOG.md)).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions use
 [SemVer](https://semver.org/).
 
+## [2.21.0] - 2026-12-08
+
+### Changed
+- Version only: the CLI and huginn core move with desktop 2.21.0; nothing in them changed.
+
 ## [2.20.1] - 2026-12-07
 
 ### Changed
