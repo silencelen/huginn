@@ -54,6 +54,8 @@ import com.silencelen.huginn.desktop.ui.common.ProjectVerbs
 import com.silencelen.huginn.desktop.ui.common.RestartWords
 import com.silencelen.huginn.desktop.ui.common.RowMenu
 import com.silencelen.huginn.desktop.ui.common.projectMenu
+import com.silencelen.huginn.desktop.ui.common.projectHeaderMenu
+import com.silencelen.huginn.ui.memberLabel
 import com.silencelen.huginn.desktop.ui.common.rememberTerminalVerb
 import com.silencelen.huginn.ui.CreateProjectSheet
 import com.silencelen.huginn.ui.ManifestCard
@@ -152,26 +154,14 @@ fun ProjectsList(store: AppStore) {
     var renaming by remember { mutableStateOf<ProjectRow?>(null) }
     var deleting by remember { mutableStateOf<ProjectRow?>(null) }
     var messaging by remember { mutableStateOf<Pair<ProjectRow, ProjectMemberState>?>(null) }
-    val verbs = ProjectVerbs(
-        open = { store.openProject(it.id) },
+    // The member half is reached from the tree's MEMBER rows (their ⋮ and a
+    // right-click), so every member verb is wired here exactly as in the detail.
+    val dialogs = remember { MemberDialogState() }
+    val verbs = projectVerbs(
+        store, scope, dialogs,
         rename = { renaming = it },
-        setStatus = { p, status -> scope.launch { store.saveProject(p.id, p.rev, status = status) } },
         delete = { deleting = it },
-        // The member half is never reached from a PROJECT row's menu — see
-        // `projectMenu(project, verbs)`, which offers four items and none of them
-        // is about a member. Wired anyway, and wired REALLY: an unreachable lambda
-        // that does nothing is the one that gets connected to a menu later.
-        openMember = { p, m -> store.openProject(p.id); store.openProjectMember(m.name) },
         message = { p, m -> messaging = p to m },
-        endMember = { _, m ->
-            scope.launch {
-                store.client.killSession(m.name)
-                store.openProjectMember(null)
-                store.refreshProjectMembers()
-                store.refreshSessions()
-            }
-        },
-        openTerminal = rememberTerminalVerb(store),
     )
 
     // ⚠⚠ THE TREE DID NOT SCROLL (owner, 2026-11-03): "the projects list isn't
@@ -196,7 +186,7 @@ fun ProjectsList(store: AppStore) {
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            ProjectsListView(
+            ProjectTree(
                 projects = projects,
                 // Sampled per composition rather than ticked: the list re-polls every
                 // five seconds while it is open, and every time word on it is measured
@@ -217,12 +207,10 @@ fun ProjectsList(store: AppStore) {
                     store.openProjectMember(member.name)
                 },
                 modifier = Modifier.verticalScroll(rows),
-                // The header is the pinned one above.
-                header = null,
-                // The additive slot `ProjectsListView` describes: the ITEMS are this
-                // shell's, because the desktop has `ContextMenuItem`s and the phone a
-                // `DropdownMenu`, and a shared list has no business knowing either.
-                rowTrailing = { project -> MenuButton({ projectMenu(project, verbs) }, "Project actions") },
+                // The header is the pinned one above. The ⋮ and the right-click on
+                // project and member rows are the tree's (ProjectTree): the ITEMS
+                // are this shell's, and a shared list has no business knowing them.
+                verbs = verbs,
             )
             PaneScrollbar(rows)
         }
@@ -263,6 +251,8 @@ fun ProjectsList(store: AppStore) {
             },
         )
     }
+
+    MemberDialogs(store, dialogs, scope)
 
     if (creating) {
         DisableSelection {
@@ -313,7 +303,7 @@ fun ProjectsDetail(store: AppStore) {
     val scope = rememberCoroutineScope()
 
     var renaming by remember { mutableStateOf<ProjectRow?>(null) }
-    var restartAttached by remember { mutableStateOf<String?>(null) }
+    val dialogs = remember { MemberDialogState() }
     var deleting by remember { mutableStateOf<ProjectRow?>(null) }
     var messaging by remember { mutableStateOf<Pair<ProjectRow, ProjectMemberState>?>(null) }
     var editing by remember { mutableStateOf<ProjectManifest?>(null) }
@@ -341,26 +331,13 @@ fun ProjectsDetail(store: AppStore) {
     // Never a gone session's view, however the name got here (ProjectRules.opensSession).
     val member = memberName?.let { name -> live.firstOrNull { it.name == name } }?.takeIf { ProjectRules.opensSession(it) }
 
-    val verbs = ProjectVerbs(
-        open = { store.openProject(it.id) },
+    // One builder for both panes (ProjectMembers.kt): a member is a session, so
+    // it gets the session row's verbs, plus the dashboard's re-role and soft end.
+    val verbs = projectVerbs(
+        store, scope, dialogs,
         rename = { renaming = it },
-        setStatus = { p, status -> scope.launch { store.saveProject(p.id, p.rev, status = status) } },
         delete = { deleting = it },
-        openMember = { p, m -> store.openProject(p.id); store.openProjectMember(m.name) },
         message = { p, m -> messaging = p to m },
-        // ⚠ THE TMUX SESSION, NOT THE MEMBERSHIP ROW. Ending a member stops the
-        // `claude` in that pane; the project keeps the record, which is what makes
-        // "it died and I can see that it died" possible at all.
-        endMember = { _, m ->
-            scope.launch {
-                store.client.killSession(m.name)
-                store.openProjectMember(null)
-                store.refreshProjectMembers()
-                store.refreshSessions()
-            }
-        },
-        // A member is a session: the same terminal verb its row would have.
-        openTerminal = rememberTerminalVerb(store),
     )
 
     Column(Modifier.fillMaxSize()) {
@@ -370,7 +347,7 @@ fun ProjectsDetail(store: AppStore) {
             // The ordinary session detail, reused whole. A member is a session;
             // drawing a second, thinner version of one here would be a transcript
             // that behaves differently depending on how you arrived at it.
-            SessionView(store, member.name, onRestart = { s -> if (s.attachedClients > 0) restartAttached = s.name else scope.launch { store.restartSession(s.name) } })
+            SessionView(store, member.name, onRestart = { s -> if (s.attachedClients > 0) dialogs.restartAttached = s.name else scope.launch { store.restartSession(s.name) } })
             return@Column
         }
         ProjectDashboardView(
@@ -451,24 +428,9 @@ fun ProjectsDetail(store: AppStore) {
         )
     }
 
-    // The Sessions page's question, asked here too: somebody is attached to the member's window, and
-    // `force` goes out only after the person says go ahead. Its outcome shows in the member's Overview.
-    restartAttached?.let { member ->
-        DisableSelection {
-            AlertDialog(
-                onDismissRequest = { restartAttached = null },
-                title = { Text("Restart $member") },
-                text = { Text(RestartWords.ATTACHED_BODY, style = DeskType.rowMeta, color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                confirmButton = {
-                    TextButton(onClick = {
-                        restartAttached = null
-                        scope.launch { store.restartSession(member, force = true) }
-                    }) { Text(RestartWords.ATTACHED_VERB, color = MaterialTheme.colorScheme.primary) }
-                },
-                dismissButton = { TextButton(onClick = { restartAttached = null }) { Text("Cancel") } },
-            )
-        }
-    }
+    // Rename… (display name), New task… and the attached-restart question — the
+    // last one also asked for the member's own Restart in its session view.
+    MemberDialogs(store, dialogs, scope)
 
     messaging?.let { (project, target) ->
         MessageMemberDialog(
@@ -507,7 +469,7 @@ fun ProjectsDetail(store: AppStore) {
  * member, which is a keyboard-only door on a pointer-shaped screen.
  */
 @Composable
-private fun ProjectCrumb(
+internal fun ProjectCrumb(
     project: ProjectRow,
     member: ProjectLive?,
     verbs: ProjectVerbs,
@@ -537,7 +499,7 @@ private fun ProjectCrumb(
                 )
                 RowMenu({ projectMenu(project, member, verbs) }) {
                     Text(
-                        member.role.ifBlank { member.name },
+                        memberLabel(member),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
@@ -562,20 +524,43 @@ private fun ProjectCrumb(
             // `projectMenu(…)` the secondary click builds, so the two cannot
             // offer different verbs — they simply could not be found.
             //
-            // ⚠ TWO BUTTONS WHEN A MEMBER IS OPEN, in the crumb's own order:
-            // the project's verbs and then the member's, each beside the half of
-            // the crumb it addresses. One combined menu would be a list in which
-            // "Delete…" means the project and "Kill session" means the member,
-            // with nothing on screen saying so.
-            MenuButton({ projectMenu(project, verbs) }, "Project actions")
-            if (member != null) {
-                MenuButton({ projectMenu(project, member, verbs) }, "Member actions")
-            }
+            // ⚠ ONE BUTTON, TWO SECTIONS (owner, 12-08). Two identical dots side
+            // by side opened two different menus. Now one ⋮ opens one list in two
+            // parts, each headed with what it acts on — the member's name, then
+            // the project's — so "Delete…" and "Kill session" say what they reach.
+            // The right-click on each half above keeps its own menu.
+            val door = if (member != null) "Member and project actions" else "Project actions"
+            MenuButton({ projectHeaderMenu(project, member, verbs) }, door)
         }
     }
 }
 
 // ------------------------------------------------------------------ dialogs
+
+/**
+ * The Sessions page's question, asked on both Projects panes (through
+ * [MemberDialogs]): somebody is attached to the member's window, and `force` goes
+ * out only after the person says go ahead. Its outcome shows in the member's Overview.
+ */
+@Composable
+internal fun RestartAttachedQuestion(store: AppStore, dialogs: MemberDialogState, scope: kotlinx.coroutines.CoroutineScope) {
+    dialogs.restartAttached?.let { member ->
+        DisableSelection {
+            AlertDialog(
+                onDismissRequest = { dialogs.restartAttached = null },
+                title = { Text("Restart $member") },
+                text = { Text(RestartWords.ATTACHED_BODY, style = DeskType.rowMeta, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        dialogs.restartAttached = null
+                        scope.launch { store.restartSession(member, force = true) }
+                    }) { Text(RestartWords.ATTACHED_VERB, color = MaterialTheme.colorScheme.primary) }
+                },
+                dismissButton = { TextButton(onClick = { dialogs.restartAttached = null }) { Text("Cancel") } },
+            )
+        }
+    }
+}
 
 @Composable
 private fun ProjectRenameDialog(

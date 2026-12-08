@@ -1297,6 +1297,44 @@ class HuginnClientTest {
     }
 
     @Test
+    fun `labelMember patches the display name, and no name sends the empty string that clears it`() = runTest {
+        val out = ok("""{"ok":true}""").labelMember("p1", "firmware", "Power budget")
+        assertEquals("/v1/projects/p1/members/firmware", seen.last().url.encodedPath)
+        assertEquals(io.ktor.http.HttpMethod.Patch, seen.last().method)
+        assertEquals("""{"label":"Power budget"}""", lastBody())
+        assertNull(out.refusal)
+        ok("""{"ok":true}""").labelMember("p1", "firmware", null)
+        assertEquals("""{"label":""}""", lastBody())
+        ok("""{"ok":true}""").labelMember("p1", "firmware", "   ")
+        assertEquals("""{"label":""}""", lastBody(), "a blank name is no name")
+    }
+
+    @Test
+    fun `labelMember hands back a 400's sentence, and an older daemon's refusal, word for word`() = runTest {
+        val long = client { respond("""{"error":"a display name is at most 40 characters"}""", HttpStatusCode.BadRequest) }
+            .labelMember("p1", "db", "x".repeat(41))
+        assertEquals("a display name is at most 40 characters", long.refusal)
+        val old = client { respond("""{"error":"no such route"}""", HttpStatusCode.NotFound) }.labelMember("p1", "db", "Schema")
+        assertEquals("no such route", old.refusal)
+        val held = client { respond("""{"error":"that member is ending"}""", HttpStatusCode.Conflict) }.labelMember("p1", "db", "Schema")
+        assertEquals("that member is ending", held.refusal)
+        val bare = client { respond("<html>nope</html>", HttpStatusCode.NotFound) }.labelMember("p1", "db", "Schema")
+        assertTrue(bare.refusal!!.isNotBlank(), "a body with no sentence still says it was refused")
+    }
+
+    @Test
+    fun `a member row carries its display name, and an older daemon's row has none`() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val live = com.silencelen.huginn.data.ProjectLive.serializer()
+        assertEquals("Schema work", json.decodeFromString(live, """{"role":"db","name":"p-db","label":"Schema work"}""").label)
+        assertNull(json.decodeFromString(live, """{"role":"db","name":"p-db"}""").label)
+        val dash = com.silencelen.huginn.data.ProjectDashboardMember.serializer()
+        assertEquals("Schema work", json.decodeFromString(dash, """{"role":"db","label":"Schema work"}""").label)
+        val record = com.silencelen.huginn.data.ProjectMember.serializer()
+        assertEquals("Schema work", json.decodeFromString(record, """{"role":"db","label":"Schema work"}""").label)
+    }
+
+    @Test
     fun `endMember sends end=1, which is the whole difference from a drop`() = runTest {
         val out = ok("""{"ok":true,"dropped":{"role":"docs","endedAt":5},"ended":false}""").endMember("p1", "docs")
         assertEquals(io.ktor.http.HttpMethod.Delete, seen.last().method)

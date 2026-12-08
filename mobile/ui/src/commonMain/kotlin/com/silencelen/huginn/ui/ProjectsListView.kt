@@ -106,6 +106,18 @@ fun ProjectsListView(
      * draws nothing, which is exactly what every existing caller gets.
      */
     rowTrailing: (@Composable (ProjectRow) -> Unit)? = null,
+    /**
+     * The same additive slot for a MEMBER row: the shell's ⋮ at the row's end,
+     * after the status. The desktop puts the member's session menu here; the
+     * phone passes null (it has no member menu), which draws nothing.
+     */
+    memberTrailing: (@Composable (ProjectRow, ProjectLive) -> Unit)? = null,
+    /**
+     * Wraps a member row so the shell can answer a secondary click on it (the
+     * desktop's right-click menu). Gets the row to draw inside it; null leaves the
+     * row bare, which is what the phone gets.
+     */
+    memberMenuArea: (@Composable (ProjectRow, ProjectLive, @Composable () -> Unit) -> Unit)? = null,
 ) {
     val ordered = remember(projects) { ProjectRules.orderedProjects(projects) }
     val scrollState = rememberScrollState()
@@ -162,6 +174,8 @@ fun ProjectsListView(
                 onOpen = { onOpenProject(project) },
                 onOpenMember = { onOpenMember(project, it) },
                 trailing = rowTrailing?.let { slot -> { slot(project) } },
+                memberTrailing = memberTrailing?.let { slot -> { m -> slot(project, m) } },
+                memberMenuArea = memberMenuArea?.let { area -> { m, row -> area(project, m, row) } },
             )
             HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
         }
@@ -179,6 +193,8 @@ private fun ProjectRowItem(
     onOpenMember: (ProjectLive) -> Unit,
     /** The shell's own control at the end of the row — see [ProjectsListView]. */
     trailing: (@Composable () -> Unit)? = null,
+    memberTrailing: (@Composable (ProjectLive) -> Unit)? = null,
+    memberMenuArea: (@Composable (ProjectLive, @Composable () -> Unit) -> Unit)? = null,
 ) {
     val ordered = remember(members) { ProjectRules.ordered(members.orEmpty()) }
     Column(Modifier.fillMaxWidth()) {
@@ -240,7 +256,21 @@ private fun ProjectRowItem(
             // An ended member whose session is gone is a static row: no link to a
             // session that no longer exists (ProjectRules.opensSession).
             ordered.forEach { m ->
-                MemberRow(m, nowMs, onClick = if (ProjectRules.opensSession(m)) ({ onOpenMember(m) }) else null)
+                // ⚠ KEYED BY THE SESSION NAME: a shell's menu open on this row
+                // must stay on this member when a poll reorders the cluster — an
+                // unkeyed slot hands the open menu to whichever member moved into
+                // it, and its Kill to the wrong session (the Sessions list's P-02).
+                androidx.compose.runtime.key(m.name) {
+                    val row: @Composable () -> Unit = {
+                        MemberRow(
+                            m,
+                            nowMs,
+                            onClick = if (ProjectRules.opensSession(m)) ({ onOpenMember(m) }) else null,
+                            trailing = memberTrailing?.let { slot -> { slot(m) } },
+                        )
+                    }
+                    if (memberMenuArea != null) memberMenuArea(m, row) else row()
+                }
             }
             Spacer(Modifier.height(4.dp))
         }
@@ -248,7 +278,7 @@ private fun ProjectRowItem(
 }
 
 @Composable
-private fun MemberRow(member: ProjectLive, nowMs: Long, onClick: (() -> Unit)?) {
+private fun MemberRow(member: ProjectLive, nowMs: Long, onClick: (() -> Unit)?, trailing: (@Composable () -> Unit)? = null) {
     // The house row, inset one step past the project it belongs to.
     ListRow(
         title = memberLabel(member),
@@ -269,6 +299,7 @@ private fun MemberRow(member: ProjectLive, nowMs: Long, onClick: (() -> Unit)?) 
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
+            trailing?.invoke()
         },
     )
 }
@@ -319,14 +350,18 @@ const val PROJECT_MEMBERS_LOADING: String = "Reading the cluster…"
 const val PROJECT_NO_MEMBERS: String = "No members yet — the lead is still sizing this one."
 
 /**
- * What a member row leads with: its role, and the lead said out loud.
+ * What a member is CALLED wherever the project views name it — tree rows, the
+ * crumb, the header menu's section, the dashboard, on both shells: its display
+ * name when one is set, else its role, and the lead said out loud.
  *
- * The role rather than either name, because within one cluster the role IS the
- * identity — `stick-docs` and `stick/docs` are both just "docs" with the
- * project's own name stuck on the front of it.
+ * The role rather than either session name, because within one cluster the role
+ * IS the identity — `stick-docs` and `stick/docs` are both just "docs" with the
+ * project's own name stuck on the front of it. The display name (`label`) only
+ * changes what the apps draw: the tmux and peer names never move.
  */
 fun memberLabel(member: ProjectMemberState): String {
-    val role = member.role.trim().takeIf { it.isNotEmpty() }
+    val role = member.label?.trim()?.takeIf { it.isNotEmpty() }
+        ?: member.role.trim().takeIf { it.isNotEmpty() }
         ?: member.claudeName.substringAfterLast('/').takeIf { it.isNotEmpty() }
         ?: member.name
     // A lead whose role is already "lead" read "lead (lead)".

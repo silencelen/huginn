@@ -2,9 +2,14 @@ package com.silencelen.huginn.desktop.ui
 
 import com.silencelen.huginn.data.ProjectLive
 import com.silencelen.huginn.data.ProjectRow
+import com.silencelen.huginn.data.Session
+import com.silencelen.huginn.data.SessionRuntime
+import com.silencelen.huginn.desktop.ui.common.MenuSection
 import com.silencelen.huginn.desktop.ui.common.ProjectVerbs
+import com.silencelen.huginn.desktop.ui.common.RestartWords
 import com.silencelen.huginn.desktop.ui.common.TerminalVerb
 import com.silencelen.huginn.desktop.ui.common.labelsOf
+import com.silencelen.huginn.desktop.ui.common.projectHeaderMenu
 import com.silencelen.huginn.desktop.ui.common.projectMenu
 import java.io.File
 import kotlin.test.Test
@@ -13,56 +18,41 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * What the two project menus offer, and the one row that must never be in either
- * of them.
+ * What the project menus offer: the project's own, a member's, and the detail
+ * header's ONE menu that holds both.
  *
- * ⚠⚠ A MEMBER CANNOT BE RENAMED AND THE DAEMON WILL SAY SO WITH A 409. Its tmux
- * name is `<slug>-<role>` and its peer name is `<slug>/<role>`; both are how the
- * daemon, the lead and every sibling session address it, and the rename route
- * refuses a project member outright. An item that can only ever produce an error
- * is worse than a missing one — it teaches people the whole menu is decoration —
- * so it is ABSENT rather than disabled, which is a thing only a test can hold in
- * place. Copy `sessionMenu`'s list into the member overload by accident and
- * everything still compiles, still draws, and still fails on the one click.
+ * ⚠ A MEMBER RENAMES ITS DISPLAY NAME ONLY. "Rename…" on a member sets its
+ * `label`; the tmux name `<slug>-<role>` and the peer name `<slug>/<role>` never
+ * move, because the daemon, the lead and every sibling address it by them. The
+ * session row's rename (which DOES move the tmux name) must never be wired here.
  *
  * NOTE kotlin.test's argument order is (expected, actual, message).
  */
 class ProjectMenusTest {
 
-    private fun verbs(openTerminal: TerminalVerb? = null) = ProjectVerbs(
-        open = {},
-        rename = {},
+    private fun verbs(
+        openTerminal: TerminalVerb? = null,
+        restart: ((Session) -> Unit)? = null,
+        sessions: List<Session> = emptyList(),
+        log: MutableList<String> = mutableListOf(),
+    ) = ProjectVerbs(
+        open = { log += "open ${it.id}" },
+        rename = { log += "rename project" },
         setStatus = { _, _ -> },
         delete = {},
-        openMember = { _, _ -> },
-        message = { _, _ -> },
-        endMember = { _, _ -> },
+        openMember = { _, m -> log += "open ${m.name}" },
+        message = { _, m -> log += "message ${m.role}" },
+        endMember = { _, m -> log += "kill ${m.name}" },
         openTerminal = openTerminal,
+        renameMember = { _, m -> log += "label ${m.role}" },
+        interrupt = { log += "interrupt $it" },
+        copyName = { log += "copy $it" },
+        compact = { log += "compact $it" },
+        restart = restart,
+        newTask = { _, m -> log += "task ${m.role}" },
+        wrapUp = { _, m -> log += "wrap ${m.role}" },
+        sessionOf = { name -> sessions.firstOrNull { it.name == name } },
     )
-
-    /**
-     * A member is a session, so it gets the session's terminal verb — right after
-     * Open, like the session row — and loses it once the session is over: an
-     * ended member has no pane to attach to, and a terminal on a tmux name that
-     * will be reused is a terminal on somebody else's work.
-     */
-    @Test
-    fun `a member row opens in a terminal while its session lives, and not after`() {
-        var opened: String? = null
-        val verb = TerminalVerb("Open in terminal") { opened = it }
-        val labels = labelsOf(projectMenu(project("active"), member, verbs(verb)))
-        assertEquals(listOf("Open", "Open in terminal", "Message…", "Kill session"), labels)
-        projectMenu(project("active"), member, verbs(verb))
-            .first { it.label == "Open in terminal" }.onClick()
-        assertEquals("statusflap-db", opened, "the tmux name, which is what the CLI attaches to")
-        // Ended, or no tmux session at all: the verb is absent, not greyed.
-        val ended = member.copy(endedAt = 1_700_000_000_000L, present = false, alive = false)
-        assertFalse("Open in terminal" in labelsOf(projectMenu(project("active"), ended, verbs(verb))))
-        val gone = member.copy(present = false)
-        assertFalse("Open in terminal" in labelsOf(projectMenu(project("active"), gone, verbs(verb))))
-        // Still Rename-free: the member overload did not grow the session list.
-        assertFalse(labels.any { it.startsWith("Rename") }, labels.toString())
-    }
 
     private fun project(status: String) = ProjectRow(
         id = "6f0d2c41-0000-4000-8000-0000000000b2",
@@ -86,16 +76,110 @@ class ProjectMenusTest {
         status = "busy",
         state = "running",
     )
+    private val lead = member.copy(role = "lead", name = "statusflap-lead", claudeName = "statusflap/lead", lead = true)
+    private val ended = member.copy(endedAt = 1_700_000_000L, present = false, alive = false)
+    private val windingDown = member.copy(endedAt = 1_700_000_000L)
+    private val absent = member.copy(present = false, alive = false)
+
+    private val full = listOf(
+        "Open", "Open in terminal", "Rename…", "Message…", "Interrupt (Esc)", "Copy session name",
+        "Compact context", RestartWords.MENU, "New task…", "Ask to wrap up", "Kill session",
+    )
+    private val restartable = listOf(Session(name = "statusflap-db", runtime = SessionRuntime()), Session(name = "statusflap-lead", runtime = SessionRuntime()))
+    private val terminal = TerminalVerb("Open in terminal") {}
 
     @Test
-    fun `a member row offers three verbs and Rename is not one of them`() {
-        val labels = labelsOf(projectMenu(project("active"), member, verbs()))
-        assertEquals(listOf("Open", "Message…", "Kill session"), labels)
-        assertFalse(
-            labels.any { it.startsWith("Rename") },
-            "the rename route refuses a project member with a 409; the item could only ever fail: $labels",
+    fun `a live member offers the whole session menu, in the session row's order`() {
+        val labels = labelsOf(projectMenu(project("active"), member, verbs(terminal, restart = {}, sessions = restartable)))
+        assertEquals(full, labels)
+    }
+
+    @Test
+    fun `the lead is offered no new task and no wrap-up - the daemon refuses one and the lead is the project`() {
+        val labels = labelsOf(projectMenu(project("active"), lead, verbs(terminal, restart = {}, sessions = restartable)))
+        assertEquals(full - "New task…" - "Ask to wrap up", labels)
+    }
+
+    @Test
+    fun `an ended member offers only what still applies`() {
+        // Its session gone: nothing to open, nothing to type into or stop.
+        assertEquals(
+            listOf("Rename…", "Copy session name"),
+            labelsOf(projectMenu(project("active"), ended, verbs(terminal, restart = {}, sessions = restartable))),
+        )
+        // Still winding down: Open while its session exists, and nothing else that acts on it.
+        assertEquals(
+            listOf("Open", "Rename…", "Copy session name"),
+            labelsOf(projectMenu(project("active"), windingDown, verbs(terminal, restart = {}, sessions = restartable))),
         )
     }
+
+    @Test
+    fun `an absent member keeps the verbs the daemon carries and loses the ones that need its pane`() {
+        val labels = labelsOf(projectMenu(project("active"), absent, verbs(terminal, restart = {}, sessions = restartable)))
+        assertEquals(listOf("Open", "Rename…", "Message…", "Copy session name", "New task…", "Ask to wrap up"), labels)
+    }
+
+    @Test
+    fun `restart is offered as on a session row - only where the runtime says so`() {
+        val none = labelsOf(projectMenu(project("active"), member, verbs(restart = {}, sessions = emptyList())))
+        assertFalse(RestartWords.MENU in none, "no session row known: no restart: $none")
+        val cycling = listOf(Session(name = "statusflap-db", runtime = SessionRuntime(restarting = true)))
+        assertFalse(RestartWords.MENU in labelsOf(projectMenu(project("active"), member, verbs(restart = {}, sessions = cycling))))
+        assertFalse(RestartWords.MENU in labelsOf(projectMenu(project("active"), member, verbs(restart = null, sessions = restartable))))
+    }
+
+    @Test
+    fun `a member row opens in a terminal while its session lives, and not after`() {
+        var opened: String? = null
+        val verb = TerminalVerb("Open in terminal") { opened = it }
+        projectMenu(project("active"), member, verbs(verb)).first { it.label == "Open in terminal" }.onClick()
+        assertEquals("statusflap-db", opened, "the tmux name, which is what the CLI attaches to")
+        assertFalse("Open in terminal" in labelsOf(projectMenu(project("active"), ended, verbs(verb))))
+        assertFalse("Open in terminal" in labelsOf(projectMenu(project("active"), absent, verbs(verb))))
+    }
+
+    @Test
+    fun `every member verb reaches the member it names, and Rename sets the label, never the session name`() {
+        val log = mutableListOf<String>()
+        val v = verbs(restart = { log += "restart ${it.name}" }, sessions = restartable, log = log)
+        val items = projectMenu(project("active"), member, v)
+        listOf("Open", "Rename…", "Message…", "Interrupt (Esc)", "Copy session name", "Compact context", RestartWords.MENU, "New task…", "Ask to wrap up", "Kill session")
+            .forEach { label -> items.first { it.label == label }.onClick() }
+        assertEquals(
+            listOf(
+                "open statusflap-db", "label db", "message db", "interrupt statusflap-db", "copy statusflap-db",
+                "compact statusflap-db", "restart statusflap-db", "task db", "wrap db", "kill statusflap-db",
+            ),
+            log,
+        )
+        assertFalse("rename project" in log, "a member's Rename… must never reach the project's rename")
+    }
+
+    // ------------------------------------------------- the header's one menu
+
+    @Test
+    fun `the header menu is one list in two sections, each headed by what it acts on`() {
+        val labelled = member.copy(label = "Schema work")
+        val items = projectHeaderMenu(project("active"), labelled, verbs(terminal, restart = {}, sessions = restartable))
+        val sections = items.filterIsInstance<MenuSection>().map { it.label }
+        assertEquals(listOf("Schema work", "Status page flap"), sections, "the member's display name first, then the project's")
+        val member = labelsOf(projectMenu(project("active"), labelled, verbs(terminal, restart = {}, sessions = restartable)))
+        val project = labelsOf(projectMenu(project("active"), verbs()))
+        assertEquals(listOf("Schema work") + member + listOf("Status page flap") + project, labelsOf(items), "the SAME lists, never a copy")
+        // No member open: the project's menu as it always was.
+        assertEquals(project, labelsOf(projectHeaderMenu(project("active"), null, verbs())))
+        // A section header does nothing when pressed.
+        items.filterIsInstance<MenuSection>().forEach { it.onClick() }
+    }
+
+    @Test
+    fun `an unlabelled member's section is headed by its role`() {
+        val sections = projectHeaderMenu(project("active"), member, verbs()).filterIsInstance<MenuSection>().map { it.label }
+        assertEquals(listOf("db", "Status page flap"), sections)
+    }
+
+    // --------------------------------------------------------- the project
 
     @Test
     fun `the project itself renames, because the slug is what does not move`() {
@@ -139,55 +223,31 @@ class ProjectMenusTest {
 
     // ------------------------------------------------------ a way to find them
     //
-    // ⚠⚠ EVERY VERB ABOVE WAS UNREACHABLE WITHOUT GUESSING. The only door was a
-    // secondary click on the project's TITLE in the detail header — no chevron,
-    // no ⋮, no hover mark — and the project row in the tree answered neither
-    // button. A menu nobody can open is a feature nobody has: the three-way
-    // delete dialog, the pause, the archive and the rename all sat behind it.
-    //
-    // Source-level, because the affordance is a drawn control in a composable
-    // this module cannot instantiate — and because the failure is something
-    // MISSING, which no assertion about the menu's contents can catch.
+    // Source-level, because the failure is something DRAWN TWICE or MISSING:
+    // two identical dots side by side opening two different menus (the 12-08
+    // screenshot), or a right-click half that lost its own menu.
 
     @Test
-    fun `the detail header carries a visible menu for whatever it names`() {
+    fun `the detail header draws ONE menu button, and each half keeps its own right-click`() {
         val src = File("src/main/kotlin/com/silencelen/huginn/desktop/ui/ProjectsPane.kt").readText()
         assertTrue(src.length > 10_000, "read as ${src.length} chars — wrong file")
-        val crumb = src.substringAfter("private fun ProjectCrumb(").substringBefore("\n}\n")
-        assertTrue(crumb.length in 1..4_000, "ProjectCrumb was not found (${crumb.length} chars)")
-        assertTrue(
-            "MenuButton({ projectMenu(project, verbs) }" in crumb,
-            "the project half of the crumb needs a pressable menu:\n$crumb",
-        )
-        assertTrue(
-            "MenuButton({ projectMenu(project, member, verbs) }" in crumb,
-            "and so does the member half, beside the name it addresses:\n$crumb",
-        )
-        // ⚠ THE SAME LIST AS THE RIGHT-CLICK. A hand-written copy of the items
-        // inside the button compiles and draws, and drifts the first time a verb
-        // is added to one of them.
+        val crumb = src.substringAfter("fun ProjectCrumb(").substringBefore("\n}\n")
+        assertTrue(crumb.length in 1..6_000, "ProjectCrumb was not found (${crumb.length} chars)")
+        assertEquals(1, Regex("""\bMenuButton\(""").findAll(crumb).count(), "one ⋮ in the header:\n$crumb")
+        assertTrue("MenuButton({ projectHeaderMenu(project, member, verbs) }" in crumb, crumb)
+        // ⚠ THE SAME LISTS AS THE RIGHT-CLICK, one per half of the crumb.
         assertTrue("RowMenu({ projectMenu(project, verbs) }" in crumb, crumb)
+        assertTrue("RowMenu({ projectMenu(project, member, verbs) }" in crumb, crumb)
+        assertFalse("member.role.ifBlank" in crumb, "the crumb names a member by its display name:\n$crumb")
     }
 
     @Test
     fun `the verbs are wired to the thing the row names`() {
-        var opened: String? = null
-        var ended: String? = null
-        val v = ProjectVerbs(
-            open = { opened = it.id },
-            rename = {},
-            setStatus = { _, _ -> },
-            delete = {},
-            openMember = { _, m -> opened = m.name },
-            message = { _, _ -> },
-            endMember = { _, m -> ended = m.name },
-        )
+        val log = mutableListOf<String>()
         val row = project("active")
-        projectMenu(row, v).first { it.label == "Open" }.onClick()
-        assertEquals(row.id, opened, "the project row opens the project")
-        projectMenu(row, member, v).first { it.label == "Open" }.onClick()
-        assertEquals("statusflap-db", opened, "the member row opens the MEMBER, by its tmux name")
-        projectMenu(row, member, v).first { it.label == "Kill session" }.onClick()
-        assertEquals("statusflap-db", ended, "Kill addresses the tmux session, never the project")
+        projectMenu(row, verbs(log = log)).first { it.label == "Open" }.onClick()
+        projectMenu(row, member, verbs(log = log)).first { it.label == "Open" }.onClick()
+        projectMenu(row, member, verbs(log = log)).first { it.label == "Kill session" }.onClick()
+        assertEquals(listOf("open ${row.id}", "open statusflap-db", "kill statusflap-db"), log)
     }
 }

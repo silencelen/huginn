@@ -1408,6 +1408,19 @@ class AppStore(
             .onFailure { _projectRefusal.value = refusalTextFor(it) }
     }
 
+    /**
+     * Set a member's DISPLAY NAME (`PATCH …/members/:role {label}`; null clears
+     * it). Answers the daemon's refusal word for word — the rename dialog stays
+     * open and shows it — or null once the name is set and the views refreshed.
+     */
+    suspend fun labelMember(id: String, role: String, label: String?): String? {
+        val outcome = runCatching { client.labelMember(id, role, label) }.getOrElse { return refusalTextFor(it) }
+        if (outcome.refusal != null) return outcome.refusal
+        refreshProjectMembers()
+        refreshProjectDashboard()
+        return null
+    }
+
     /** Give a member a new task (`PATCH …/members/:role {description}`). */
     suspend fun reroleMember(id: String, role: String, description: String) {
         _projectRefusal.value = null
