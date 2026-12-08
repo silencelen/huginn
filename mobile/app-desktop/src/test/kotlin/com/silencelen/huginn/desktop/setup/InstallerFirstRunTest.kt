@@ -67,6 +67,32 @@ class InstallerFirstRunTest {
         )
     }
 
+    /**
+     * ⚠⚠ AN UPDATE DOES NOT ASK (owner, 2026-12-08: "some options selected in the installer and
+     * updater don't seem to work, and don't stay checked upon next update"). The in-app updater runs
+     * the installer WITH its pages, and the answers are written only where the app has never run, so
+     * every update showed four ticks at their defaults that did nothing. The page's PRE function skips
+     * it where `settings.json` exists — found exactly as the `-first-run` section finds it.
+     */
+    @Test
+    fun `an update skips the components page, where the app has already run`() {
+        val page = nsi.indexOf("!insertmacro MUI_PAGE_COMPONENTS")
+        val pre = nsi.lastIndexOf("!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipFeaturesWhereTheAppHasRun", page)
+        assertTrue(pre in 0 until page, "the components page has no PRE function: an update shows ticks that do nothing")
+        // Nothing but comments and blank lines between the define and the page it belongs to.
+        val between = nsi.substring(pre, page).lines().drop(1).filter { it.isNotBlank() && !it.trimStart().startsWith(";") }
+        assertTrue(between.isEmpty(), "the PRE define does not sit right above the components page: $between")
+        val start = nsi.indexOf("Function SkipFeaturesWhereTheAppHasRun")
+        assertTrue(start >= 0, "the PRE function is not defined")
+        val body = nsi.substring(start, nsi.indexOf("FunctionEnd", start))
+        assertTrue(body.contains("ReadEnvStr \$R3 \"XDG_CONFIG_HOME\""), "the PRE function does not look where the app keeps its settings")
+        assertTrue(body.contains("\$PROFILE\\.config\\\${APP_ID}"), "the PRE function lacks the app's fallback settings folder")
+        assertTrue(body.contains("FileExists} \"\$R1\\settings.json\""), "the PRE function does not test for settings.json")
+        assertTrue(body.contains("Abort"), "the PRE function never skips the page")
+        // The release gate says the same thing, so a script without it is refused before it ships.
+        assertTrue(release.contains("MUI_PAGE_CUSTOMFUNCTION_PRE SkipFeaturesWhereTheAppHasRun"), "release-desktop.sh does not gate the skip")
+    }
+
     @Test
     fun `every optional section exists, and installs nothing`() {
         // ⚠ EMPTY BY DESIGN, and asserted because "it only pre-answers" is a

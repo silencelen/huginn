@@ -256,6 +256,15 @@ grep -q 'FileExists.*settings\.json' "$NSI" || {
   exit 1; }
 echo "  components page: pre-answers claudePath/device/localAi/autostart into $KT_FIRSTRUN, first install only"
 
+# ⚠⚠ AND AN UPDATE DOES NOT SHOW IT (owner, 2026-12-08): the in-app updater runs the
+# installer WITH its pages, and an update writes no answers, so the page asked four
+# questions whose ticks did nothing. Its PRE function skips it where settings.json exists.
+{ grep -q '^!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipFeaturesWhereTheAppHasRun' "$NSI" \
+    && grep -q '^Function SkipFeaturesWhereTheAppHasRun' "$NSI"; } || {
+  echo "REFUSING: $NSI shows its components page on updates, where its ticks do nothing (no PRE skip)" >&2
+  exit 1; }
+echo "  components page: skipped on an update (the app has run: settings.json exists)"
+
 # The Startup shortcut is written by the APP and removed by the UNINSTALLER,
 # which is the only crossing in this feature where the two ends are different
 # programs. Left behind, it points at an exe that is gone and Windows reports a

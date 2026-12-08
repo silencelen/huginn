@@ -149,6 +149,16 @@ VIAddVersionKey "LegalCopyright" "${PUBLISHER}"
 ; `-first-run` section), which makes the self-updater's silent path write
 ; nothing at all. A self-update must never re-answer questions the owner
 ; already answered in Settings.
+;
+; ⚠⚠ AND AN UPDATE DOES NOT SHOW THE PAGE (owner, 2026-12-08: "some options
+; selected in the installer and updater don't seem to work, and don't stay
+; checked upon next update"). The in-app updater runs this installer WITH its
+; pages, so every update asked the four questions again, at their defaults, and
+; then — rightly — wrote nothing: ticks that did nothing, every time. Where the app
+; has run (`settings.json` exists, the same test as `-first-run`), the page is
+; skipped; every one of the four lives in the app's Settings, with the daemon
+; answering. A first install still asks.
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipFeaturesWhereTheAppHasRun
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 
@@ -477,6 +487,23 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_LOCALAI} "Huginn will offer to download and serve small AI models here. It shows the exact plan and the download size before anything happens."
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_AUTOSTART} "huginn core's tray already starts when you sign in and opens this app. Tick this only if you want the app's own window started at sign-in too."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
+
+; ------------------------------------------- the options page, first install only
+;
+; The components page's PRE function: where the app has run (its `settings.json`
+; exists, found exactly as `-first-run` finds it), Abort skips the page — an update
+; answers nothing, so it asks nothing. See the note on the page above.
+Function SkipFeaturesWhereTheAppHasRun
+  ReadEnvStr $R3 "XDG_CONFIG_HOME"
+  ${If} $R3 == ""
+    StrCpy $R1 "$PROFILE\.config\${APP_ID}"
+  ${Else}
+    StrCpy $R1 "$R3\${APP_ID}"
+  ${EndIf}
+  ${If} ${FileExists} "$R1\settings.json"
+    Abort
+  ${EndIf}
+FunctionEnd
 
 ; ------------------------------------------------------ the answer file
 ;
