@@ -2171,6 +2171,8 @@ function publicProject(p) {
   const labelled = (m) => (m && typeof m === 'object' ? { ...m, label: labelOf(m) } : m);
   if (p.lead && typeof p.lead === 'object') out.lead = labelled(p.lead);
   if (Array.isArray(p.members)) out.members = p.members.map(labelled);
+  // Former members too: a row written before the field is served with null, never without it.
+  if (Array.isArray(p.formerMembers)) out.formerMembers = p.formerMembers.map(labelled);
   return out;
 }
 
@@ -2203,6 +2205,8 @@ function projectRow(p, joined = null) {
         sessionId: p.lead.sessionId ?? null,
         contextCeiling: typeof p.lead.contextCeiling === 'number' ? p.lead.contextCeiling : null,
         present: rows.some((r) => r.lead && r.present),
+        // The lead's display name, as every member row carries its own (labelOf).
+        label: labelOf(p.lead),
       }
       : null,
     manifestRev: p.manifest ? p.manifest.rev || 0 : 0,

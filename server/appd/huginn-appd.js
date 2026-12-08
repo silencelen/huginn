@@ -24360,6 +24360,11 @@ async function handleRequest(req, res) {
         let body = null;
         let unread = null;
         try { body = await readJsonBody(req); } catch (e) { unread = e; }
+        // A body that parsed but is not an object (null, a list, a number, text) is the
+        // caller's mistake, said as one: it reached `body.role` below and answered 500.
+        if (!unread && (body === null || typeof body !== 'object' || Array.isArray(body))) {
+          return sendErr(res, 400, 'the body must be a JSON object');
+        }
         const carries = (k) => !!body && typeof body === 'object' && Object.prototype.hasOwnProperty.call(body, k);
         if (!unread && carries('label')) {
           if (carries('description') || carries('firstPrompt')) return sendErr(res, 400, 'send a label or a description, not both');
