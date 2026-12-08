@@ -1,5 +1,15 @@
 # Huginn changelog
 
+## 3.27.1 — 2026-12-07
+
+### Fixed
+- Scrolling up through a long conversation no longer jumps far back when earlier messages load
+  while you scroll or with your finger still on the screen: you stay on the message you were
+  reading, and each approach to the top loads one page of earlier messages instead of two.
+- An open subagent card stays open when earlier messages load into it, and what you were reading in it
+  stays in place.
+- After jumping far back with the ruler, or back to the latest, no extra page of messages loads by itself.
+
 ## 3.27.0 — 2026-12-06
 
 ### Changed

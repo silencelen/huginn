@@ -31,9 +31,10 @@ jobs:
   daemon-tests:
     name: huginn-appd tests (node --test)
     runs-on: ubuntu-latest
-    # The suite runs in ~4 minutes. Without a bound, a test that hangs on a
+    # The suite runs in about 20 minutes (19.5 on 2026-12-07; a 20-minute bound
+    # cut a run off near its end). Without a bound, a test that hangs on a
     # socket or a child process holds a runner for the 360-minute default.
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       # The WHOLE history, not the default single commit. The transcript reader's
       # check tests load the reader as it was at an older commit and run it beside
