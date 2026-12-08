@@ -1,6 +1,5 @@
 package com.silencelen.huginn.ui
 
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
@@ -19,6 +18,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +36,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
 
 /**
  * The top of a conversation that pages backwards BY ITSELF (D3a), for the phone's
@@ -48,10 +49,17 @@ import kotlinx.coroutines.withTimeoutOrNull
  *     pages in order and the very top never loops.
  *  2. THE READER'S PLACE. A LazyColumn keeps the first visible row by its key,
  *     which fails when a subagent run merges with the new page's last events (its
- *     key is its first event) or when the first visible item is not a row. So
- *     the rows the reader could see, by the event each began with, and their
- *     offsets are remembered, and after a page lands the first of them still
- *     there is put back where it was.
+ *     key is its first event), when the first visible item is not a row, and when
+ *     the page is long: the list looks for the key only among about a hundred
+ *     items around the old index ([KEY_REACH]) and otherwise keeps the INDEX, which
+ *     then names a row a whole page older. In those cases the row is put back IN
+ *     THE FRAME the page lands, before it is drawn; after the measure, the rows the
+ *     reader could see (by the event each began with) and their offsets are checked
+ *     too, and the first of them still there is put back where it was. Both put it
+ *     back by a position request (`requestScrollToItem`), which the reader's own
+ *     scroll cannot refuse: a wheel's or a finger's scroll holds the list at
+ *     UserInput priority, a `scrollToItem` then gave up, and a reader still
+ *     wheeling up was left a page further back than they had scrolled.
  *  3. A ROW ASKED FOR ([reveal], from [EarlierPager.loadUntil]): once its page
  *     has landed, scrolled to and handed back to [onRevealed]; a row that is
  *     never found goes to [onMissed] instead, which claims no success (the
@@ -110,8 +118,14 @@ fun EarlierHistory(
         withFrameNanos { }
         withFrameNanos { }
         snapshotFlow {
+            // By the first visible ROW, found by its key in the rows as they are now:
+            // between a page landing and the measure that lays it out, the layout's
+            // indices still count the rows before the page, and read by its index a
+            // reader whose row had just gone a page down looked near the top again,
+            // so every page asked for the next one at once.
+            val info = listState.layoutInfo
             val near = canLoad && !revealing &&
-                EarlierRows.nearTop(listState.firstVisibleItemIndex - leadNow, listState.layoutInfo.visibleItemsInfo.size)
+                EarlierRows.nearTop(info.firstRow(rowsNow, leadNow), info.visibleItemsInfo.size)
             // The start rides along so every landed page is a new value, and a
             // reader still near the top asks for the next one.
             Triple(near, startNow, loadState)
@@ -123,14 +137,28 @@ fun EarlierHistory(
         withFrameNanos { }
         withFrameNanos { }
         snapshotFlow {
+            // By the last visible ROW's key, as at the top: a page below past the
+            // ceiling drops rows above, and the stale index then looked nearer the end.
             val info = listState.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
             val near = canLater && !revealing &&
-                EarlierRows.nearBottom(last - leadNow, rowsNow.size, info.visibleItemsInfo.size)
+                EarlierRows.nearBottom(info.lastRow(rowsNow, leadNow), rowsNow.size, info.visibleItemsInfo.size)
             // The rows ride along so every landed page is a new value, and a reader
             // still near the bottom asks for the next one.
             Triple(near, rowsNow.size, laterState)
         }.collect { (near) -> if (near) laterNow() }
+    }
+
+    // Job 2 IN THE FRAME the window's start moves (a page landed above the reader, or rows
+    // went from the top as a page landed below a detached window): run once this
+    // composition is applied and BEFORE its measure, so the layout read there still lays
+    // out the rows as they were, and no frame draws rows a page away in their place (nor
+    // does such a frame read as near an edge and ask for a page nobody scrolled to).
+    val landing = remember(key) { Landing(windowStart) }
+    SideEffect {
+        val was = landing.start
+        landing.start = windowStart
+        if (was == null || windowStart == null || windowStart == was || revealing) return@SideEffect
+        anchorBeforeMeasure(listState, rows, lead)
     }
 
     LaunchedEffect(key, listState) {
@@ -161,13 +189,15 @@ fun EarlierHistory(
                 val index = leadNow + row
                 val shown = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
                 if (shown == null || shown.offset != offset) {
-                    try {
-                        listState.scrollToItem(index, maxOf(0, -offset))
-                        if (offset > 0) listState.scrollBy(-offset.toFloat())
-                    } catch (e: CancellationException) {
-                        // The reader's own scroll took the list: theirs wins.
-                        currentCoroutineContext().ensureActive()
-                    }
+                    // A request, not a scroll: the reader's own scroll (a wheel, a finger)
+                    // holds the list at UserInput priority, a `scrollToItem` then gave up and
+                    // left them a page further back. Theirs goes on from this row.
+                    listState.requestScrollToItem(index, -offset)
+                    // Measured in the next frame, which comes back here (start unchanged) and
+                    // reads what the reader then sees; until then they see these rows again.
+                    seen = was
+                    firstKey = null
+                    return@collect
                 }
             }
             seen = listState.layoutInfo.seen()
@@ -221,6 +251,62 @@ private const val REVEAL_STEPS: Int = 4
 
 private fun LazyListLayoutInfo.seen(): List<EarlierRows.Seen> =
     visibleItemsInfo.mapNotNull { item -> EarlierRows.seqOfKey(item.key)?.let { EarlierRows.Seen(it, item.offset) } }
+
+/**
+ * How far a LazyColumn's first visible item may move and still be found again by its key
+ * by the list itself. Compose 1.7 looks a key up only in its nearest-range map: the
+ * 30-item window the old first visible index lies in, and 100 items to either side. A
+ * move of up to 100 either way always lands inside it; a longer one may not, and the list
+ * then keeps the old INDEX, which after a long page names a row a whole page away.
+ */
+internal const val KEY_REACH: Int = 100
+
+/** The window's start as of the last applied composition (job 2's in-frame half). */
+private class Landing(var start: Long?)
+
+/**
+ * Job 2 in the frame the window's start moved: called after the composition that brought
+ * the page is applied and before its measure, so [LazyListState.layoutInfo] still lays out
+ * the rows as they were. Where the list would lose the reader's first visible row by
+ * itself, it is asked back at the offset it had. Nothing is asked where the list keeps it:
+ * a request ends a fling, and moving the list then would only stop the reader.
+ */
+private fun anchorBeforeMeasure(listState: LazyListState, rows: List<TranscriptGroups.Row>, lead: Int) {
+    val info = listState.layoutInfo
+    val first = info.visibleItemsInfo.firstOrNull() ?: return
+    val item = info.visibleItemsInfo.firstOrNull { EarlierRows.seqOfKey(it.key) != null } ?: return
+    val seq = EarlierRows.seqOfKey(item.key) ?: return
+    // Gone (a window read afresh around a far entry, or back at the tail): nothing to keep.
+    val row = EarlierRows.rowOfSeq(rows, seq) ?: return
+    val index = lead + row
+    // The list keeps its first visible item by its key only when that item IS this row
+    // (not the retry row above it), its key survived the page (a subagent run that merged
+    // with the page's last events took a new one) and it moved no further than the list looks.
+    val keeps = first === item && EarlierRows.seqOfRow(rows[row]) == seq && abs(index - item.index) <= KEY_REACH
+    if (!keeps) listState.requestScrollToItem(index, -item.offset)
+}
+
+/**
+ * The row of [rows] that this layout's first visible row is, found by its key: right also
+ * while the layout still lays out the rows before a page landed (its indices then count
+ * without the page). By the index when no visible item is one of [rows].
+ */
+private fun LazyListLayoutInfo.firstRow(rows: List<TranscriptGroups.Row>, lead: Int): Int {
+    for (item in visibleItemsInfo) {
+        val seq = EarlierRows.seqOfKey(item.key) ?: continue
+        EarlierRows.rowOfSeq(rows, seq)?.let { return it }
+    }
+    return (visibleItemsInfo.firstOrNull()?.index ?: 0) - lead
+}
+
+/** As [firstRow], for the last visible row. */
+private fun LazyListLayoutInfo.lastRow(rows: List<TranscriptGroups.Row>, lead: Int): Int {
+    for (item in visibleItemsInfo.asReversed()) {
+        val seq = EarlierRows.seqOfKey(item.key) ?: continue
+        EarlierRows.rowOfSeq(rows, seq)?.let { return it }
+    }
+    return (visibleItemsInfo.lastOrNull()?.index ?: -1) - lead
+}
 
 /**
  * The slim line while a page is on its way. Never a row: see [EarlierHistory].
