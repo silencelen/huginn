@@ -5,9 +5,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -51,6 +53,16 @@ private fun fan(seq: Int) =
 private fun TranscriptEvent.grown(by: Int) = copy(text = (text ?: "") + "y".repeat(by))
 
 /**
+ * [events] numbered above every seq in [shown], as `HistoryWindow.around` numbers a far window and
+ * `HistoryWindow.reattach` the tail read afresh ("Jump to latest"): no row of a window read afresh
+ * shares a seq with a row shown before it.
+ */
+private fun renumberedAbove(events: List<TranscriptEvent>, shown: List<TranscriptEvent>): List<TranscriptEvent> {
+    val base = shown.maxOf { it.seq } + 1
+    return events.mapIndexed { i, e -> e.copy(seq = base + i) }
+}
+
+/**
  * Hostile checks on [EarlierHistory]'s in-frame anchor in the flows the apps produce: a live reply
  * followed at the tail while the window trims, a page merging with the subagent card the reader is
  * on, the agent tab's stream, a queued message delivered, a ruler reveal into a far window and
@@ -72,6 +84,12 @@ class EarlierRealFlowsHostileTest {
         var later by mutableStateOf(EarlierLoad.IDLE)
         var reveal by mutableStateOf<Reveal?>(null)
         var cardOpen by mutableStateOf(true)
+
+        /** The list ends with the apps' queued-notes item (the conversation's list in both apps; cards live there). */
+        var queuedNotes = false
+
+        /** [detached] as the last composition saw it: SessionView's pill waits on its `detachedNow` (rememberUpdatedState). */
+        var detachedNow: State<Long?>? = null
         val scrolls = mutableStateOf(0)
         var asks = 0
         var asksBelow = 0
@@ -109,6 +127,7 @@ class EarlierRealFlowsHostileTest {
         mainClock.autoAdvance = false
         setContent {
             s.scope = rememberCoroutineScope()
+            s.detachedNow = rememberUpdatedState(s.detached)
             val events = remember(s.events) { s.shown() }
             val rows = remember(events) { TranscriptGroups.group(events) }
             val keys = remember(rows) { TranscriptGroups.keys(rows) }
@@ -143,6 +162,9 @@ class EarlierRealFlowsHostileTest {
                     }
                     Box(Modifier.fillMaxWidth().height(h.dp))
                 }
+                // Both apps end the conversation's list with the queued notes (no height while nothing is queued):
+                // SessionView and SessionScreen add `item("queued-notes")` after the rows, except on an agent's tab.
+                if (s.queuedNotes) item(key = "queued-notes") { Box(Modifier.fillMaxWidth()) }
             }
         }
         frames(5)
@@ -158,12 +180,12 @@ class EarlierRealFlowsHostileTest {
     private fun ComposeUiTest.jumpToLatest(s: Stream, tail: List<TranscriptEvent>, tailStart: Long, readFrames: Int = 4) {
         val detached = s.detached != null
         s.scope!!.launch {
-            if (detached) withTimeoutOrNull(3_000L) { snapshotFlow { s.detached }.first { it == null } }
+            if (detached) withTimeoutOrNull(3_000L) { snapshotFlow { s.detachedNow!!.value }.first { it == null } }
             withFrameNanos { }
             s.state.scrollToNewest(s.count, animate = !detached)
         }
         frames(readFrames)
-        s.events = tail
+        s.events = renumberedAbove(tail, s.events)
         s.start = tailStart
         s.later = EarlierLoad.IDLE
         s.detached = null
@@ -271,6 +293,8 @@ class EarlierRealFlowsHostileTest {
         runComposeUiTest {
             val window = (16..runTo).map { fan(it) } + (runTo + 1..runTo + after).map { plain(it) }
             val s = Stream(LazyListState(0, offset), window)
+            // A subagent card lives in the conversation's list, which both apps end with the queued notes.
+            s.queuedNotes = true
             s.hasEarlier = false
             s.cardOpen = cardOpen
             open(s, follow = false)
@@ -361,8 +385,10 @@ class EarlierRealFlowsHostileTest {
             frames(120)
             check(s.atEnd() && s.follow!!.following) { "premise: following at the newest" }
             val r = Reveal(at = 10_000L + target * 10L, preview = "row $target", id = 7)
+            // The far window is numbered above the tail (HistoryWindow.around): the target row's seq there.
+            val targetSeq = s.events.maxOf { it.seq } + 1 + (target - far.first)
             fun land() {
-                s.events = far.map { plain(it) }
+                s.events = renumberedAbove(far.map { plain(it) }, s.events)
                 s.start = 100_000L + far.first
                 s.detached = 1L
             }
@@ -375,8 +401,8 @@ class EarlierRealFlowsHostileTest {
             while (s.revealed.isEmpty() && s.missed.isEmpty() && guard++ < 600) mainClock.advanceTimeByFrame()
             frames(60)
             val revealPages = s.pages()
-            if (s.revealed.size != 1 || s.missed.isNotEmpty() || s.firstSeq() != target) {
-                problems += "the reveal: revealed ${s.revealed}, missed ${s.missed}, first row ${s.firstSeq()} (want $target)"
+            if (s.revealed.size != 1 || s.missed.isNotEmpty() || s.firstSeq() != targetSeq) {
+                problems += "the reveal: revealed ${s.revealed}, missed ${s.missed}, first row ${s.firstSeq()} (want $targetSeq, row $target)"
             }
             if (!jump && revealPages != (0 to 0)) problems += "pages asked by the reveal (above, below) $revealPages"
             if (jump) {
@@ -390,9 +416,10 @@ class EarlierRealFlowsHostileTest {
                 val end = s.atEnd()
                 val following = s.follow!!.following
                 val pages = s.pages()
-                s.events = s.events + plain(1301)
+                val nextSeq = s.events.maxOf { it.seq } + 1
+                s.events = s.events + plain(1301).copy(seq = nextSeq)
                 frames(60)
-                val next = s.atEnd() && EarlierRows.seqOfKey(s.state.layoutInfo.visibleItemsInfo.last().key) == 1301
+                val next = s.atEnd() && EarlierRows.seqOfKey(s.state.layoutInfo.visibleItemsInfo.lastOrNull { EarlierRows.seqOfKey(it.key) != null }?.key) == nextSeq
                 if (!end || !following || pages != revealPages || !next) {
                     problems += "Jump to latest: at the newest $end, following $following, pages asked (above, below) $pages " +
                         "(before it $revealPages), first row per frame ${firsts.distinct().take(8)}, next row followed $next"
