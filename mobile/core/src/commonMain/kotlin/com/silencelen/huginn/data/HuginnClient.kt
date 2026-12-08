@@ -2955,6 +2955,31 @@ class HuginnClient(
     }
 
     /**
+     * Set a member's DISPLAY NAME: `PATCH …/members/:role {label}`. Null or blank
+     * sends `""`, which clears it. Only the apps' name moves: the tmux name and the
+     * peer name stay what they were.
+     *
+     * ⚠ EVERY REFUSAL IS AN ANSWER, SHOWN WORD FOR WORD. A 400 says what is wrong
+     * with the name (the daemon caps it at 40 characters); an older daemon, with no
+     * such field, answers 400 or 404 in its own words; a 409 is the member's state.
+     * The rename dialog stays open on each, with the daemon's sentence under it.
+     */
+    suspend fun labelMember(id: String, role: String, label: String?): MemberOutcome {
+        val body = buildJsonObject { put("label", JsonPrimitive(label?.trim().orEmpty())) }
+        val resp = http().request {
+            build("/v1/projects/${seg(id)}/members/${seg(role)}", HttpMethod.Patch, Tier.NORMAL, body)
+        }
+        val text = resp.bodyAsText()
+        val code = resp.status.value
+        if (code == 400 || code == 404 || code == 409) {
+            return MemberOutcome(null, null, refusalOf(text, "the server refused the name (HTTP $code)"))
+        }
+        if (!resp.status.isSuccess()) throw errorFrom(code, text)
+        val added = decodeCatching { decode<ProjectMemberAdded>(text) }.getOrNull()
+        return MemberOutcome(added?.member, added?.project, null)
+    }
+
+    /**
      * Give a member a new task: `PATCH …/members/:role {description}`. The words
      * are typed into the member, framed as owner-approved. The role word itself
      * cannot change while the session runs (409, an answer).

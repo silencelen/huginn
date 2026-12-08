@@ -71,6 +71,10 @@ import com.silencelen.huginn.ui.VerbTone
 import com.silencelen.huginn.ui.theme.verbInk
 import com.silencelen.huginn.ui.system.HouseMenu
 import com.silencelen.huginn.ui.system.HouseMenuItem
+import com.silencelen.huginn.ui.system.MenuSectionTitle
+import com.silencelen.huginn.ui.PROJECT_END_VERB
+import com.silencelen.huginn.ui.memberLabel
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.graphics.vector.ImageVector
 
 /**
@@ -115,6 +119,15 @@ class HuginnMenuItem(
     onClick: () -> Unit,
 ) : ContextMenuItem(label, onClick)
 
+/**
+ * A SECTION TITLE, not a verb: the name of what the rows under it act on. The
+ * detail header's one ⋮ holds a member's verbs and its project's, and each half
+ * is headed by its name so "Rename…" and "Kill session" say what they reach.
+ * Both renderings — [MenuButton]'s house menu and the right-click look — draw it
+ * with `MenuSectionTitle`: quiet, never pressable, and its click does nothing.
+ */
+class MenuSection(label: String) : ContextMenuItem(label, {})
+
 // ------------------------------------------------------------------ adapter
 //
 // ONE MODEL, TWO RENDERINGS. `:ui`'s [HouseMenuItem] is the platform-neutral row
@@ -125,7 +138,11 @@ class HuginnMenuItem(
 
 /** A context-menu row as a house row. A plain toolkit item is a PLAIN verb. */
 fun ContextMenuItem.toHouseMenuItem(): HouseMenuItem =
-    HouseMenuItem(label, tone = (this as? HuginnMenuItem)?.tone ?: VerbTone.PLAIN, onClick = onClick)
+    if (this is MenuSection) {
+        HouseMenuItem(label, header = true, onClick = {})
+    } else {
+        HouseMenuItem(label, tone = (this as? HuginnMenuItem)?.tone ?: VerbTone.PLAIN, onClick = onClick)
+    }
 
 /**
  * A house row as a context-menu row. The toolkit's item has no disabled state,
@@ -202,8 +219,14 @@ private class HuginnMenuLook(
                     Column(
                         Modifier.width(IntrinsicSize.Max).padding(vertical = Space.tight),
                     ) {
-                        items().forEach { item ->
-                            MenuRow(item, ::close)
+                        items().forEachIndexed { index, item ->
+                            if (item is MenuSection) {
+                                // A section after the first is set apart by a hairline.
+                                if (index > 0) HorizontalDivider(Modifier.padding(vertical = Space.tight), color = outline)
+                                MenuSectionTitle(item.label, Modifier.padding(horizontal = Space.wide, vertical = Space.tight))
+                            } else {
+                                MenuRow(item, ::close)
+                            }
                         }
                     }
                 }
@@ -509,10 +532,30 @@ class ProjectVerbs(
     val openMember: (ProjectRow, ProjectMemberState) -> Unit,
     /** Type a line into that member, from the lead. Rides the send queue. */
     val message: (ProjectRow, ProjectMemberState) -> Unit,
-    /** End that member's tmux session. The project keeps the membership row. */
+    /** KILL that member's tmux session ("Kill session"). The project keeps the membership row. */
     val endMember: (ProjectRow, ProjectMemberState) -> Unit,
     /** A terminal on a member's session, as on a session row. Null where nothing wires a launcher. */
     val openTerminal: TerminalVerb? = null,
+    /** "Rename…": the member's DISPLAY NAME (its `label`), never its tmux or peer name. */
+    val renameMember: (ProjectRow, ProjectMemberState) -> Unit,
+    /** Esc into the member's pane, by tmux name — the session row's interrupt. */
+    val interrupt: (String) -> Unit,
+    /** The member's tmux name onto the clipboard. */
+    val copyName: (String) -> Unit,
+    /** Types "/compact" into the member, by tmux name — the session row's verb. */
+    val compact: (String) -> Unit,
+    /**
+     * Restart the member's Claude Code, as on a session row. Null keeps it out (a
+     * test, or nothing wired); offered only where [sessionOf] finds the member's
+     * session and [RestartWords.offered] says so.
+     */
+    val restart: ((Session) -> Unit)? = null,
+    /** "New task…": the dashboard's re-role (`PATCH …/members/:role {description}`). */
+    val newTask: (ProjectRow, ProjectMemberState) -> Unit,
+    /** "Ask to wrap up": the dashboard's SOFT end (`DELETE …/members/:role?end=1`). */
+    val wrapUp: (ProjectRow, ProjectMemberState) -> Unit,
+    /** The member's row in the Sessions list, by tmux name; it carries the runtime Restart is gated on. */
+    val sessionOf: (String) -> Session? = { null },
 )
 
 /**
@@ -528,8 +571,8 @@ fun projectMenu(project: ProjectRow, verbs: ProjectVerbs): List<ContextMenuItem>
     add(HuginnMenuItem("Open") { verbs.open(project) })
     // ⚠ THE PROJECT RENAMES, THE SLUG DOES NOT. `slug` is the tmux and peer
     // namespace every member is named in and it never moves; this changes the
-    // display name and nothing else. That is also why a MEMBER cannot be renamed
-    // at all — see the overload below.
+    // display name and nothing else. A MEMBER's Rename… is the same rule one
+    // level down — its display name moves, its session names never do (below).
     add(HuginnMenuItem("Rename…") { verbs.rename(project) })
     // ⚠ `canTransition` ANSWERS TRUE FOR A MOVE TO WHERE YOU ALREADY ARE, which
     // is right for a save that changes nothing and wrong for a menu: asked alone
@@ -553,37 +596,96 @@ fun projectMenu(project: ProjectRow, verbs: ProjectVerbs): List<ContextMenuItem>
 }
 
 /**
- * What to offer over a MEMBER row inside a project.
+ * What to offer over a MEMBER — its row in the project tree (right-click and its
+ * ⋮) and the member's section of the detail header's one menu. ONE list for all
+ * three, so they cannot offer different verbs about one member.
  *
- * ⚠⚠ NO RENAME, EVER, AND IT IS NOT A STYLE CHOICE. A member's tmux name is
- * `<slug>-<role>` and its peer name is `<slug>/<role>`; both are how the daemon,
- * the lead and every sibling session address it. The rename route REFUSES a
- * project member with a 409, so the item could only ever produce an error — and
- * an item that always fails teaches people the whole menu is decoration. It is
- * absent rather than disabled for the same reason [SessionVerbs.archive] is
- * absent on a daemon without archive.
+ * A member is a session, so this is the session row's menu, in its order, with
+ * the project's own verbs slotted in: Open, the terminal, Rename…, Message…,
+ * Interrupt (Esc), Copy session name, Compact context, Restart, New task…, Ask
+ * to wrap up, Kill session.
  *
- * Three verbs, and they are the three things you do to a session you did not
- * start: look at it, say something to it, and stop it.
+ * ⚠⚠ RENAME… SETS THE DISPLAY NAME, NEVER THE SESSION'S NAME. A member's tmux
+ * name is `<slug>-<role>` and its peer name `<slug>/<role>`; the daemon, the lead
+ * and every sibling address it by them, and the session rename route refuses a
+ * project member with a 409. So this Rename… is [ProjectVerbs.renameMember] —
+ * the member's `label`, shown by the apps — and the session row's rename must
+ * never be wired here.
+ *
+ * WHAT STILL APPLIES:
+ *  * An ENDED member: Open while its session still exists, Rename…, Copy session
+ *    name. Nothing that types into it or stops it.
+ *  * An ABSENT member (not ended, no tmux session seen just now): the verbs the
+ *    daemon carries (Message…, New task…, Ask to wrap up) stay, so a join that
+ *    missed a session for a moment does not strip the menu; the verbs that act
+ *    on the pane (the terminal, Interrupt, Compact, Restart, Kill) go.
+ *  * The LEAD: no New task… (the daemon refuses re-roling the lead) and no Ask to
+ *    wrap up (the lead is the project) — [ProjectRules.canDrop], as on the dashboard.
  */
 fun projectMenu(
     project: ProjectRow,
     member: ProjectMemberState,
     verbs: ProjectVerbs,
 ): List<ContextMenuItem> = buildList {
-    add(HuginnMenuItem("Open") { verbs.openMember(project, member) })
-    // A member is a session, so it gets the session row's terminal — while it
-    // has one. An ended member has no pane, and its tmux name is reused on this
-    // host within hours; a terminal on it would be a terminal on somebody else's work.
+    val ended = ProjectRules.ended(member)
+    // Its pane is there to act on: present, and never once ended (an ended
+    // member's tmux name is reused on this host within hours — a terminal or a
+    // kill on it would reach somebody else's work).
+    // Spawned at all: a member not spawned yet has no session name, and every verb
+    // that reaches a session (open, copy, message, a new task, a wrap-up) could only fail.
+    val spawned = member.name.isNotEmpty()
+    // ...nor a pane, whatever a poll says of it: Kill, Interrupt and Compact would reach "".
+    val pane = !ended && member.present && spawned
+    if (ProjectRules.opensSession(member)) add(HuginnMenuItem("Open") { verbs.openMember(project, member) })
     verbs.openTerminal
-        ?.takeIf { !ProjectRules.ended(member) && member.present && terminalOffered(member.name, addressable = true) }
+        ?.takeIf { pane && terminalOffered(member.name, addressable = true) }
         ?.let { t -> add(HuginnMenuItem(t.label) { t.open(member.name) }) }
+    // Not on an ended row: the route names the member by its ROLE, and a role re-added
+    // since belongs to the live member beside it, which the rename would then reach.
+    if (!ended) add(HuginnMenuItem("Rename…") { verbs.renameMember(project, member) })
     // ⚠ THE DAEMON TYPES THIS; the sessions' own `SendMessage` does not come
     // through here at all. Named "Message" rather than "Send" because it lands in
     // a composer through the send queue and its gates, which is a message being
     // delivered rather than a key being pressed.
-    add(HuginnMenuItem("Message…") { verbs.message(project, member) })
-    add(HuginnMenuItem(EndVerbs.hard(1), VerbTone.DESTRUCTIVE) { verbs.endMember(project, member) })
+    if (!ended && spawned) add(HuginnMenuItem("Message…") { verbs.message(project, member) })
+    if (pane) add(HuginnMenuItem("Interrupt (Esc)") { verbs.interrupt(member.name) })
+    if (spawned) add(HuginnMenuItem("Copy session name") { verbs.copyName(member.name) })
+    if (pane) add(HuginnMenuItem("Compact context") { verbs.compact(member.name) })
+    verbs.restart
+        ?.takeIf { pane }
+        ?.let { r -> verbs.sessionOf(member.name)?.takeIf { RestartWords.offered(it) }?.let { s -> r to s } }
+        ?.let { (r, s) -> add(HuginnMenuItem(RestartWords.MENU) { r(s) }) }
+    if (!ended && spawned && ProjectRules.canDrop(member)) {
+        add(HuginnMenuItem("New task…") { verbs.newTask(project, member) })
+        // The soft end, in the session row's lighter red: it ends the member and
+        // loses nothing. The dashboard's own word for it.
+        add(HuginnMenuItem(PROJECT_END_VERB, VerbTone.SOFT) { verbs.wrapUp(project, member) })
+    }
+    if (pane) add(HuginnMenuItem(EndVerbs.hard(1), VerbTone.DESTRUCTIVE) { verbs.endMember(project, member) })
+}
+
+/**
+ * The detail header's ONE menu (owner, 12-08: "one menu, two sections").
+ *
+ * With a member open: a section headed with the member's name (its display name,
+ * else its role) holding [projectMenu] for the member, then a section headed with
+ * the project's name holding [projectMenu] for the project — the SAME lists the
+ * right-click on each half of the crumb builds, so every item says what it acts
+ * on. Two identical ⋮ side by side opening two different menus was the bug.
+ * With no member open: the project's menu as it always was.
+ */
+fun projectHeaderMenu(
+    project: ProjectRow,
+    member: ProjectMemberState?,
+    verbs: ProjectVerbs,
+): List<ContextMenuItem> {
+    if (member == null) return projectMenu(project, verbs)
+    return buildList {
+        add(MenuSection(memberLabel(member)))
+        addAll(projectMenu(project, member, verbs))
+        add(MenuSection(ProjectRules.label(project)))
+        addAll(projectMenu(project, verbs))
+    }
 }
 
 /** Labels only — what a test asserts, and what a screenshot should show. */

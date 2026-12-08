@@ -458,7 +458,24 @@ object ProjectRules {
      * end: a live join that missed a session for a moment must not take a working
      * member's link away.
      */
-    fun opensSession(member: ProjectMemberState): Boolean = !(ended(member) && gone(member))
+    fun opensSession(member: ProjectMemberState): Boolean =
+        // A member never spawned has no session name: its row opened a session view for "".
+        member.name.isNotEmpty() && !(ended(member) && gone(member))
+
+    /**
+     * The row a view opened on session [name] shows, or null when none opens.
+     *
+     * ⚠ A TMUX NAME IS REUSED (12-08 check). A role re-added after its member ended can be
+     * given the same session name, so the rows can hold an ended record and the live member
+     * under one name, in either order. The live member is the one meant; an ended row only
+     * when no live one has the name, and then one still winding down, never a gone one listed
+     * first (the first match by name showed the ended record, or closed the view).
+     */
+    fun <M : ProjectMemberState> shownMember(rows: List<M>, name: String?): M? {
+        if (name.isNullOrEmpty()) return null
+        val opening = rows.filter { it.name == name && opensSession(it) }
+        return opening.firstOrNull { !ended(it) } ?: opening.firstOrNull()
+    }
 
     /**
      * "ended 3m ago": an ended row says when, from `endedAt` (unix seconds). Null

@@ -3161,6 +3161,8 @@ data class ProjectMember(
     val firstPrompt: String? = null,
     val spawnedAt: Long? = null,
     val endedAt: Long? = null,
+    /** The display name ([ProjectMemberState.label]); null when none is set. */
+    val label: String? = null,
 )
 
 /**
@@ -3198,6 +3200,14 @@ interface ProjectMemberState {
     val title: String?
     val endedAt: Long?
     val spawnedAt: Long?
+
+    /**
+     * The member's DISPLAY NAME, set from the apps (`PATCH …/members/:role
+     * {label}`). Null when none is set, and always null from a daemon older than
+     * the field. It names the member in the apps only: the tmux name and the peer
+     * name never move. Read it through `memberLabel`, which falls back to the role.
+     */
+    val label: String? get() = null
 }
 
 /**
@@ -3234,6 +3244,7 @@ data class ProjectLive(
     override val lead: Boolean = false,
     /** When the daemon took this observation. */
     val checkedAt: Long = 0,
+    override val label: String? = null,
 ) : ProjectMemberState
 
 /** One session the lead's manifest asks for. The daemon re-validates every field. */
@@ -3566,6 +3577,7 @@ data class ProjectDashboardMember(
     val spendShare: Double? = null,
     override val endedAt: Long? = null,
     override val spawnedAt: Long? = null,
+    override val label: String? = null,
 ) : ProjectMemberState
 
 /**

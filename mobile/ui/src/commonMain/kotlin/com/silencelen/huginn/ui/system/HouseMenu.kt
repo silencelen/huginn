@@ -3,6 +3,7 @@ package com.silencelen.huginn.ui.system
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
@@ -23,6 +24,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,8 +56,35 @@ class HouseMenuItem(
     val enabled: Boolean = true,
     val selected: Boolean = false,
     val dividerBefore: Boolean = false,
+    /**
+     * A SECTION TITLE, not a verb: it names what the rows under it act on (a
+     * member's menu and its project's, in one list). Drawn small and quiet,
+     * never pressable; [onClick] is never called. See [MenuSectionTitle].
+     */
+    val header: Boolean = false,
     val onClick: () -> Unit,
 )
+
+/** The test tag on every menu section title, in both the ⋮ menu and the desktop's right-click menu. */
+const val HOUSE_MENU_SECTION_TAG: String = "house.menu.section"
+
+/**
+ * A section title inside a menu: the name of what the rows under it act on.
+ * One drawing for the ⋮ menu and the desktop's right-click menu, so the two
+ * cannot drift; it carries [HOUSE_MENU_SECTION_TAG] and no click.
+ */
+@Composable
+fun MenuSectionTitle(label: String, modifier: Modifier = Modifier) {
+    Text(
+        label,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.Medium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier.semantics { heading() }.testTag(HOUSE_MENU_SECTION_TAG),
+    )
+}
 
 /** The disabled-content alpha Material uses, so a disabled verb reads as one. */
 private const val DISABLED_ALPHA = 0.38f
@@ -103,9 +134,19 @@ private fun HouseMenuRows(
     dense: Boolean,
     onDismiss: () -> Unit,
 ) {
-    items.forEach { item ->
+    items.forEachIndexed { index, item ->
         if (item.dividerBefore) {
             HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
+        }
+        if (item.header) {
+            // A section's title: what the rows under it act on. Not a row, so not
+            // a DropdownMenuItem — nothing to press, no hover, no focus stop. A
+            // hairline sets every section after the first apart from the one above.
+            if (index > 0 && !item.dividerBefore) {
+                HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
+            }
+            MenuSectionTitle(item.label, Modifier.padding(horizontal = Scale.s12, vertical = Scale.s8))
+            return@forEachIndexed
         }
         val ink = verbInk(item.tone, scheme).let {
             if (item.enabled) it else it.copy(alpha = DISABLED_ALPHA)

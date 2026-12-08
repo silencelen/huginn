@@ -500,7 +500,7 @@ private fun DashboardMemberRow(
                         if (reroling) {
                             OutlinedTextField(
                                 value = task, onValueChange = { task = it },
-                                label = { Text("New task for ${member.role}") },
+                                label = { Text("New task for ${memberLabel(member)}") },
                                 minLines = 2, maxLines = 6,
                                 modifier = Modifier.fillMaxWidth(),
                             )
