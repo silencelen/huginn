@@ -269,23 +269,31 @@ private class Landing(var start: Long?)
 /**
  * Job 2 in the frame the window's start moved: called after the composition that brought
  * the page is applied and before its measure, so [LazyListState.layoutInfo] still lays out
- * the rows as they were. Where the list would lose the reader's first visible row by
- * itself, it is asked back at the offset it had. Nothing is asked where the list keeps it:
- * a request ends a fling, and moving the list then would only stop the reader.
+ * the rows as they were. The reader's place is the first row on screen that is still in
+ * [rows] (rows that went from the top with a page below are passed over), asked back at
+ * the offset it had wherever the list would lose it by itself. Nothing is asked where the
+ * list keeps it: a request ends a fling, and moving the list then would only stop the reader.
  */
 private fun anchorBeforeMeasure(listState: LazyListState, rows: List<TranscriptGroups.Row>, lead: Int) {
     val info = listState.layoutInfo
     val first = info.visibleItemsInfo.firstOrNull() ?: return
-    val item = info.visibleItemsInfo.firstOrNull { EarlierRows.seqOfKey(it.key) != null } ?: return
-    val seq = EarlierRows.seqOfKey(item.key) ?: return
-    // Gone (a window read afresh around a far entry, or back at the tail): nothing to keep.
-    val row = EarlierRows.rowOfSeq(rows, seq) ?: return
-    val index = lead + row
-    // The list keeps its first visible item by its key only when that item IS this row
-    // (not the retry row above it), its key survived the page (a subagent run that merged
-    // with the page's last events took a new one) and it moved no further than the list looks.
-    val keeps = first === item && EarlierRows.seqOfRow(rows[row]) == seq && abs(index - item.index) <= KEY_REACH
-    if (!keeps) listState.requestScrollToItem(index, -item.offset)
+    // Each row by its key as the list is given it, so the second of two rows that begin with
+    // the same event is found as itself; a row whose key changed (a subagent run that merged
+    // with the page's last events) by the event it holds.
+    val keys = TranscriptGroups.keys(rows)
+    val byKey = HashMap<String, Int>(keys.size * 2).also { m -> keys.forEachIndexed { i, k -> m[k] = i } }
+    for (item in info.visibleItemsInfo) {
+        val exact = (item.key as? String)?.let { byKey[it] }
+        val row = exact ?: EarlierRows.seqOfKey(item.key)?.let { EarlierRows.rowOfSeq(rows, it) } ?: continue
+        val index = lead + row
+        // The list keeps its first visible item by its key only when that item IS this row
+        // (not the retry row above it, nor a row that went), its key survived the page and it
+        // moved no further than the list looks.
+        val keeps = item === first && exact != null && abs(index - item.index) <= KEY_REACH
+        if (!keeps) listState.requestScrollToItem(index, -item.offset)
+        return
+    }
+    // None left (a window read afresh around a far entry, or back at the tail): nothing to keep.
 }
 
 /**
