@@ -53,9 +53,9 @@ import kotlin.math.abs
  *     the page is long: the list looks for the key only among about a hundred
  *     items around the old index ([KEY_REACH]) and otherwise keeps the INDEX, which
  *     then names a row a whole page older. In those cases the row is put back IN
- *     THE FRAME the page lands, before it is drawn; after the measure, the rows the
- *     reader could see (by the event each began with) and their offsets are checked
- *     too, and the first of them still there is put back where it was. Both put it
+ *     THE FRAME the page lands, before it is drawn; and when the measure that laid
+ *     the page out shows none of the rows the reader could see (by the event each
+ *     began with), the first of them still there is put back where it was. Both put it
  *     back by a position request (`requestScrollToItem`), which the reader's own
  *     scroll cannot refuse: a wheel's or a finger's scroll holds the list at
  *     UserInput priority, a `scrollToItem` then gave up, and a reader still
@@ -163,27 +163,31 @@ fun EarlierHistory(
 
     LaunchedEffect(key, listState) {
         var seen: List<EarlierRows.Seen> = emptyList()
-        var firstKey: Any? = null
         var start = startNow
         snapshotFlow { listState.layoutInfo }.collect { info ->
             val now = startNow
             if (now == start || seen.isEmpty() || revealing) {
                 seen = info.seen()
-                firstKey = info.visibleItemsInfo.firstOrNull()?.key
                 start = now
                 return@collect
             }
             start = now
             val was = seen
-            val wasFirst = firstKey
-            // Out of the layout pass that measured the new page: a scroll from
-            // inside it is a re-entrant measure, which Compose refuses.
+            // Only where the list LOST the reader's rows (the in-frame anchor above
+            // puts back every loss it can foresee; this is the net under it). Judged on
+            // THIS layout, the measure that laid the page out: a frame later another
+            // scroll (a fling, the follower's to the newest) may have taken the rows off
+            // screen by itself, and putting them back then pulled the reader back and
+            // ended their scroll. Any row they could see still on screen is the list's
+            // own anchoring having held.
+            if (info.visibleItemsInfo.any { item -> EarlierRows.seqOfKey(item.key).let { s -> s != null && was.any { it.seq == s } } }) {
+                seen = info.seen()
+                return@collect
+            }
+            // Out of the layout pass that measured the new page: a request from inside
+            // it would move the list in the middle of its own measure.
             withFrameNanos { }
-            // Only where the list's own anchoring LOST the row: when its first
-            // visible key survived, the place held exactly, and moving the list
-            // now would only stop a fling the reader is in the middle of.
-            val held = wasFirst != null && listState.layoutInfo.visibleItemsInfo.any { it.key == wasFirst }
-            val target = if (held) null else EarlierRows.restore(was, rowsNow)
+            val target = EarlierRows.restore(was, rowsNow)
             if (target != null) {
                 val (row, offset) = target
                 val index = leadNow + row
@@ -196,12 +200,10 @@ fun EarlierHistory(
                     // Measured in the next frame, which comes back here (start unchanged) and
                     // reads what the reader then sees; until then they see these rows again.
                     seen = was
-                    firstKey = null
                     return@collect
                 }
             }
             seen = listState.layoutInfo.seen()
-            firstKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key
         }
     }
 
