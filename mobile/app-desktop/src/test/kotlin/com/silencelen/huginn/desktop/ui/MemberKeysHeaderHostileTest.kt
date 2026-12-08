@@ -133,8 +133,13 @@ class MemberKeysHeaderHostileTest {
             onAllNodesWithText("Open")[0].performClick()
             frames()
         }
+        // RESTATED by the lead (12-08): rows with one role, one end second and one session name are
+        // two records of ONE member, and every verb names a member by exactly those (its tmux name,
+        // its role), so which of the two the open menu belongs to after a swap cannot reach anyone
+        // else. What must hold, and does: the menu opened on the gone row offered only what the gone
+        // row may, and whatever ran after the swap ran on this member's own session.
         assertTrue(
-            own == listOf(0, 1) && moved == 0,
+            own == listOf(0, 1) && log.all { it == "open p1 statusflap-db" },
             "opened on the gone row (its menu: Open x${own[0]}, Copy x${own[1]}); after a poll swapped the two rows keyed " +
                 "(db, $endedSec, statusflap-db), rows $before -> $after, the open menu offers Open x$moved; log $log",
         )

@@ -3,6 +3,7 @@ package com.silencelen.huginn.desktop.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -328,8 +329,9 @@ fun ProjectsDetail(store: AppStore) {
         return
     }
     val live = allMembers[row.id].orEmpty()
-    // Never a gone session's view, however the name got here (ProjectRules.opensSession).
-    val member = memberName?.let { name -> live.firstOrNull { it.name == name } }?.takeIf { ProjectRules.opensSession(it) }
+    // Never a gone session's view, however the name got here, and the live member where an
+    // ended record shares its reused tmux name (ProjectRules.shownMember).
+    val member = ProjectRules.shownMember(live, memberName)
 
     // One builder for both panes (ProjectMembers.kt): a member is a session, so
     // it gets the session row's verbs, plus the dashboard's re-role and soft end.
@@ -476,75 +478,80 @@ internal fun ProjectCrumb(
     onBackToProject: () -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // ⚠ THE NAMES GIVE WAY, THE ⋮ NEVER DOES (12-08 check): the names take what the
-            // status and the ⋮ leave and give it up with an ellipsis. Unweighted, a 40-character
-            // display name claimed its whole width and squeezed the header's one ⋮ to nothing.
+        // The status takes at most a third of the header (and never past 280 dp): measured
+        // before the names, a long one left a 360 dp header's project name 8 px (12-08 check 2).
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val statusMax = minOf(280.dp, maxWidth * 0.35f)
             Row(
-                Modifier.weight(1f),
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(Modifier.weight(1f, fill = false)) {
-                    RowMenu({ projectMenu(project, verbs) }) {
-                        Text(
-                            ProjectRules.label(project),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = if (member == null) Modifier else Modifier.clickable(onClick = onBackToProject),
-                        )
-                    }
-                }
-                if (member != null) {
-                    Text(
-                        "/",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                // ⚠ THE NAMES GIVE WAY, THE ⋮ NEVER DOES (12-08 check): the names take what the
+                // status and the ⋮ leave and give it up with an ellipsis. Unweighted, a 40-character
+                // display name claimed its whole width and squeezed the header's one ⋮ to nothing.
+                Row(
+                    Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Box(Modifier.weight(1f, fill = false)) {
-                        RowMenu({ projectMenu(project, member, verbs) }) {
+                        RowMenu({ projectMenu(project, verbs) }) {
                             Text(
-                                memberLabel(member),
+                                ProjectRules.label(project),
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = if (member == null) Modifier else Modifier.clickable(onClick = onBackToProject),
                             )
                         }
                     }
+                    if (member != null) {
+                        Text(
+                            "/",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Box(Modifier.weight(1f, fill = false)) {
+                            RowMenu({ projectMenu(project, member, verbs) }) {
+                                Text(
+                                    memberLabel(member),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
                 }
+                Text(
+                    listOfNotNull(
+                        if (member != null) ProjectRules.memberWords(member) else ProjectRules.statusWords(project.status),
+                        if (member == null) ProjectRules.rollupWords(project) else null,
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = statusMax),
+                )
+                // ⚠⚠ THE VERBS NEED A DOOR. Right-clicking the title was the ONLY way
+                // to reach Rename / Pause / Archive / Delete: no chevron, no ⋮, no
+                // hover mark, and the row in the tree offered nothing on either
+                // button. The menus themselves are right — this is the same
+                // `projectMenu(…)` the secondary click builds, so the two cannot
+                // offer different verbs — they simply could not be found.
+                //
+                // ⚠ ONE BUTTON, TWO SECTIONS (owner, 12-08). Two identical dots side
+                // by side opened two different menus. Now one ⋮ opens one list in two
+                // parts, each headed with what it acts on — the member's name, then
+                // the project's — so "Delete…" and "Kill session" say what they reach.
+                // The right-click on each half above keeps its own menu.
+                val door = if (member != null) "Member and project actions" else "Project actions"
+                MenuButton({ projectHeaderMenu(project, member, verbs) }, door)
             }
-            Text(
-                listOfNotNull(
-                    if (member != null) ProjectRules.memberWords(member) else ProjectRules.statusWords(project.status),
-                    if (member == null) ProjectRules.rollupWords(project) else null,
-                ).joinToString(" · "),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 280.dp),
-            )
-            // ⚠⚠ THE VERBS NEED A DOOR. Right-clicking the title was the ONLY way
-            // to reach Rename / Pause / Archive / Delete: no chevron, no ⋮, no
-            // hover mark, and the row in the tree offered nothing on either
-            // button. The menus themselves are right — this is the same
-            // `projectMenu(…)` the secondary click builds, so the two cannot
-            // offer different verbs — they simply could not be found.
-            //
-            // ⚠ ONE BUTTON, TWO SECTIONS (owner, 12-08). Two identical dots side
-            // by side opened two different menus. Now one ⋮ opens one list in two
-            // parts, each headed with what it acts on — the member's name, then
-            // the project's — so "Delete…" and "Kill session" say what they reach.
-            // The right-click on each half above keeps its own menu.
-            val door = if (member != null) "Member and project actions" else "Project actions"
-            MenuButton({ projectHeaderMenu(project, member, verbs) }, door)
         }
     }
 }

@@ -931,4 +931,21 @@ class ProjectRulesTest {
         assertEquals("a new folder named after the project", ProjectRules.newFolderWords(null, "Widgets Hub"))
         assertEquals("a new folder named after the project", ProjectRules.newFolderWords("  ", "Widgets Hub"))
     }
+
+    @Test
+    fun `a view opened on a reused session name shows the live member, in either order`() {
+        val ended = ProjectLive(role = "db", name = "p-db", present = false, alive = false, endedAt = 1_700_000_000_000L)
+        val winding = ProjectLive(role = "db", name = "p-db", present = true, alive = true, endedAt = 1_700_000_000_000L)
+        val live = ProjectLive(role = "db", name = "p-db", present = true, alive = true)
+        assertEquals(live, ProjectRules.shownMember(listOf(ended, live), "p-db"))
+        assertEquals(live, ProjectRules.shownMember(listOf(live, ended), "p-db"))
+        assertEquals(live, ProjectRules.shownMember(listOf(winding, live), "p-db"))
+        // No live member: the one still winding down, even with a gone record listed first.
+        assertEquals(winding, ProjectRules.shownMember(listOf(ended, winding), "p-db"))
+        // Only a gone record, an empty name, no name, or another name: nothing opens.
+        assertNull(ProjectRules.shownMember(listOf(ended), "p-db"))
+        assertNull(ProjectRules.shownMember(listOf(ProjectLive(role = "web", name = "", present = true)), ""))
+        assertNull(ProjectRules.shownMember(listOf(live), null))
+        assertNull(ProjectRules.shownMember(listOf(live), "p-web"))
+    }
 }

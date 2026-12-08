@@ -631,10 +631,11 @@ fun projectMenu(
     // Its pane is there to act on: present, and never once ended (an ended
     // member's tmux name is reused on this host within hours — a terminal or a
     // kill on it would reach somebody else's work).
-    val pane = !ended && member.present
     // Spawned at all: a member not spawned yet has no session name, and every verb
     // that reaches a session (open, copy, message, a new task, a wrap-up) could only fail.
     val spawned = member.name.isNotEmpty()
+    // ...nor a pane, whatever a poll says of it: Kill, Interrupt and Compact would reach "".
+    val pane = !ended && member.present && spawned
     if (ProjectRules.opensSession(member)) add(HuginnMenuItem("Open") { verbs.openMember(project, member) })
     verbs.openTerminal
         ?.takeIf { pane && terminalOffered(member.name, addressable = true) }
