@@ -48,6 +48,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -360,6 +363,34 @@ fun TranscriptRowItem(row: TranscriptGroups.Row, onCopy: (String) -> Unit) {
 }
 
 /**
+ * Which subagent cards are open, held ABOVE the conversation's list by the events each card held
+ * when it was opened. A card's own state lived under its list key, which is its FIRST event: a page
+ * landing above that merges with the card, or the window dropping the card's first events, gives it
+ * a new key, and the card came back closed under the reader (and with the reader's place kept by its
+ * open height, the rows above it showed instead). By its events a card stays open across both, and
+ * as it grows (a new event is not in the set, the older ones still are). A window read afresh is
+ * numbered anew, so its cards start closed, as they always did.
+ */
+@Stable
+class OpenCards(seqs: Collection<Int> = emptyList()) {
+    private val open = mutableStateMapOf<Int, Unit>().apply { seqs.forEach { put(it, Unit) } }
+
+    fun isOpen(card: TranscriptGroups.Row.Subagents): Boolean = card.events.any { it.seq in open }
+
+    fun set(card: TranscriptGroups.Row.Subagents, value: Boolean) {
+        if (value) card.events.forEach { open[it.seq] = Unit } else card.events.forEach { open.remove(it.seq) }
+    }
+
+    companion object {
+        /** Saved as the seqs: on the phone a rotation or a process death keeps the open cards. */
+        val Saver: Saver<OpenCards, Any> = listSaver(save = { it.open.keys.toList() }, restore = { OpenCards(it) })
+    }
+}
+
+/** The open cards of the conversation on screen; null outside one (a card then keeps its own state). */
+val LocalOpenCards = staticCompositionLocalOf<OpenCards?> { null }
+
+/**
  * Delegated work as one unit. Closed, it answers "what was farmed out and how
  * much happened"; open, it is the full play-by-play — thinking, tools, results —
  * rendered by the same code as the main thread. Closed by default because during
@@ -368,11 +399,14 @@ fun TranscriptRowItem(row: TranscriptGroups.Row, onCopy: (String) -> Unit) {
  */
 @Composable
 private fun SubagentsCard(group: TranscriptGroups.Row.Subagents, onCopy: (String) -> Unit) {
-    var open by rememberSaveable(group.key) { mutableStateOf(false) }
+    // Held by the conversation where there is one ([LocalOpenCards]); else the card's own.
+    val cards = LocalOpenCards.current
+    var own by rememberSaveable(group.key) { mutableStateOf(false) }
+    val open = cards?.isOpen(group) ?: own
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f),
         shape = RoundedCornerShape(10.dp),
-        modifier = Modifier.fillMaxWidth().clickable { open = !open },
+        modifier = Modifier.fillMaxWidth().clickable { if (cards != null) cards.set(group, !open) else own = !own },
     ) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

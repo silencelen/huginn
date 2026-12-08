@@ -1,5 +1,7 @@
 package com.silencelen.huginn.desktop.ui
 
+import com.silencelen.huginn.ui.OpenCards
+import com.silencelen.huginn.ui.LocalOpenCards
 import com.silencelen.huginn.ui.ShellMode
 import com.silencelen.huginn.ui.system.ShellModeHint
 import com.silencelen.huginn.ui.system.shellFieldColors
@@ -47,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -1261,6 +1264,9 @@ private fun ConversationTab(
     // would land the reader mid-way down a transcript they have never seen.
     val followKey = controller.name + (stream?.let { ":$it" } ?: "")
     val scrolls = remember(followKey) { mutableStateOf(0) }
+    // Which subagent cards are open, held by their events above the list (`:ui` OpenCards), so a card
+    // that merges with a page landing above, or loses its first events, stays open under the reader.
+    val openCards = rememberSaveable(followKey, saver = OpenCards.Saver) { OpenCards() }
     // The scrollbar's thumb moves the list without the list seeing an event, so
     // the latch is handed its drags too (shared with PaneScrollbar below).
     val thumb = remember(followKey) { MutableInteractionSource() }
@@ -1365,7 +1371,7 @@ private fun ConversationTab(
             WithTranscriptSelectionMenu(selectionVerbs, quickActions) {
                 SelectionContainer {
                   // Edit / Delete on the queued bubbles (QueuedEdits decides when).
-                  CompositionLocalProvider(LocalQueuedMessages provides queuedMessages) {
+                  CompositionLocalProvider(LocalQueuedMessages provides queuedMessages, LocalOpenCards provides openCards) {
                     LazyColumn(
                         Modifier.fillMaxSize().padding(horizontal = 16.dp).onScrollInput { scrolls.value++ },
                         state = listState,

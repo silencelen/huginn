@@ -39,6 +39,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * The top of a conversation that pages backwards BY ITSELF (D3a), for the phone's
@@ -369,6 +370,13 @@ private fun anchorBeforeMeasure(
         // run ended: the next row, else the items the list keeps after its rows; when the run
         // is the list's last item, after the measure (the net, by [Landing.keepBottom]).
         val (item, i, j) = changed
+        // A card that ALSO changed at its bottom (a run longer than the window: its first events
+        // went as more of it came below) has no edge that stayed: its top moves by what went or
+        // came above the events that stayed, at the card's own height per event.
+        topShift(old[i], rows[j], item.size)?.let { moved ->
+            listState.requestScrollToItem(lead + j, -(item.offset + moved))
+            return Anchored()
+        }
         val after = info.totalItemsCount - (item.index - i + old.size)
         val under = when {
             j + 1 < rows.size -> lead + j + 1
@@ -410,6 +418,28 @@ private fun anchorBeforeMeasure(
 private data class EventMark(val seq: Int, val kind: String, val ts: Long?, val at: Long?, val sidechain: Boolean)
 
 private fun TranscriptEvent.mark(): EventMark = EventMark(seq, kind, ts, at, sidechain)
+
+/**
+ * For a run [was] that became [now] changed at BOTH ends: how far its top moves (in px, from its
+ * [size] spread evenly over its events) for what stayed to stay where it was: + for events that
+ * went above them, − for events that came above them. Null when its bottom stayed as it was (then
+ * the bottom is kept exactly) or when the two share no event.
+ */
+private fun topShift(was: TranscriptGroups.Row, now: TranscriptGroups.Row, size: Int): Int? {
+    val old = was.held().map { it.mark() }
+    val new = now.held().map { it.mark() }
+    if (old.isEmpty()) return null
+    val newAt = HashMap<EventMark, Int>(new.size * 2).also { m -> new.forEachIndexed { k, e -> m.putIfAbsent(e, k) } }
+    val first = old.indexOfFirst { it in newAt }
+    val last = old.indexOfLast { it in newAt }
+    if (first < 0) return null
+    val removedBelow = old.size - 1 - last
+    val addedBelow = new.size - 1 - newAt.getValue(old[last])
+    if (removedBelow == 0 && addedBelow == 0) return null
+    val removedAbove = first
+    val addedAbove = newAt.getValue(old[first])
+    return ((removedAbove - addedAbove) * size.toDouble() / old.size).roundToInt()
+}
 
 /** A row's identity across a change of the window: a single's event, or a run's first event. */
 private fun TranscriptGroups.Row.identity(): EventMark? = when (this) {

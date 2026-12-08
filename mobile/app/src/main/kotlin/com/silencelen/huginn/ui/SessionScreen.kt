@@ -591,6 +591,9 @@ private fun SessionConversation(
     val onLoadNewer = if (onAgent) onLoadLaterAgent else onLoadLater
     val headerItems = earlierLead(stripLoad)
     val followKey = if (onAgent) "$name/$selectedStream" else name
+    // Which subagent cards are open, held by their events above the list (OpenCards), so a card that
+    // merges with a page landing above, or loses its first events, stays open under the reader.
+    val openCards = androidx.compose.runtime.saveable.rememberSaveable(followKey, saver = OpenCards.Saver) { OpenCards() }
     // A row the ruler asked for is the reader taking the list, as a drag is.
     val followScrolls = remember(followKey) { mutableStateOf(0) }
 
@@ -798,6 +801,8 @@ private fun SessionConversation(
                     },
                     // Edit / Delete on the queued bubbles (QueuedEdits decides when).
                     LocalQueuedMessages provides queuedMessages,
+                    // Open subagent cards, held by their events: one stays open when a page merges with it.
+                    LocalOpenCards provides openCards,
                 ) {
               LazyColumn(
                 state = listState,
