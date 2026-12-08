@@ -378,29 +378,76 @@ fun TranscriptRowItem(row: TranscriptGroups.Row, onCopy: (String) -> Unit) {
  */
 @Stable
 class OpenCards(saved: List<LongArray> = emptyList()) {
-    private val records = mutableStateListOf<Set<Long>>().apply { saved.forEach { add(it.toHashSet()) } }
+    /** One record per opened card: the SORTED marks of its events (binary search, no boxing per look-up). */
+    private val records = mutableStateListOf<LongArray>().apply { saved.forEach { add(it.copyOf().also { a -> a.sort() }) } }
 
-    fun isOpen(card: TranscriptGroups.Row.Subagents): Boolean =
-        records.isNotEmpty() && card.events.any { e -> val m = e.cardMark(); records.any { m in it } }
+    /** Every record's marks in one sorted array, rebuilt when the records change: one search per event. */
+    private var index = LongArray(0)
+    private var indexed: List<LongArray>? = null
+
+    private fun index(): LongArray {
+        val now = records.toList()
+        if (indexed != now) {
+            index = LongArray(now.sumOf { it.size }).also { out ->
+                var k = 0
+                now.forEach { r -> r.copyInto(out, k); k += r.size }
+                out.sort()
+            }
+            indexed = now
+        }
+        return index
+    }
+
+    fun isOpen(card: TranscriptGroups.Row.Subagents): Boolean {
+        val all = index()
+        if (all.isEmpty()) return false
+        for (e in card.events) if (all.binarySearch(e.cardMark()) >= 0) return true
+        return false
+    }
 
     fun set(card: TranscriptGroups.Row.Subagents, value: Boolean) {
-        val marks = card.events.mapTo(HashSet()) { it.cardMark() }
-        records.removeAll { r -> r.any { it in marks } }
-        if (value) records.add(marks)
+        val marks = card.marks()
+        records.removeAll { r -> r.meets(marks) }
+        if (value && marks.isNotEmpty()) records.add(marks)
     }
 
     /** An open card's record takes in the events it gained, so it stays open once its first ones go. */
     fun keep(card: TranscriptGroups.Row.Subagents) {
-        val marks = card.events.mapTo(HashSet()) { it.cardMark() }
-        val i = records.indexOfFirst { r -> r.any { it in marks } }
-        if (i < 0 || records[i].containsAll(marks)) return
-        records[i] = records[i] + marks
+        val marks = card.marks()
+        val i = records.indexOfFirst { r -> r.meets(marks) }
+        if (i < 0) return
+        val r = records[i]
+        if (marks.all { r.binarySearch(it) >= 0 }) return
+        records[i] = (r + marks).distinct().toLongArray().also { it.sort() }
     }
 
     companion object {
-        /** Saved as one array of marks per record: on the phone a rotation or a process death keeps them. */
-        val Saver: Saver<OpenCards, Any> = listSaver(save = { it.records.map { r -> r.toLongArray() } }, restore = { OpenCards(it) })
+        /** Marks saved per record at most: any of them names the card again, and a Bundle stays small. */
+        private const val SAVED_PER_RECORD = 256
+
+        /** Saved as one array of marks per record, spread over the record when it holds more (rotation, process death). */
+        val Saver: Saver<OpenCards, Any> = listSaver(
+            save = { it.records.map { r -> if (r.size <= SAVED_PER_RECORD) r.copyOf() else LongArray(SAVED_PER_RECORD) { k -> r[k * r.size / SAVED_PER_RECORD] } } },
+            restore = { OpenCards(it) },
+        )
     }
+}
+
+/** The SORTED marks of a card's events. */
+private fun TranscriptGroups.Row.Subagents.marks(): LongArray = LongArray(events.size) { events[it].cardMark() }.also { it.sort() }
+
+/** Whether two SORTED arrays share a mark. */
+private fun LongArray.meets(other: LongArray): Boolean {
+    var i = 0
+    var j = 0
+    while (i < size && j < other.size) {
+        when {
+            this[i] == other[j] -> return true
+            this[i] < other[j] -> i++
+            else -> j++
+        }
+    }
+    return false
 }
 
 /** An event's mark in [OpenCards]: its seq, its time, its kind and whether it is a subagent's, in one number. */
