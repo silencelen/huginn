@@ -223,7 +223,8 @@ class EarlierShiftAnchorHostileTest {
             val ms = (1..60).map {
                 runOnUiThread {
                     val t = System.nanoTime()
-                    anchor.invoke(null, w.state, old, 0, now, 0)
+                    // (listState, old, rows, lead, back): rows went from the top, as both landings below.
+                    anchor.invoke(null, w.state, old, now, 0, false)
                     (System.nanoTime() - t) / 1e6
                 }
             }.drop(20).sorted()

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -154,17 +155,16 @@ fun EarlierHistory(
     // composition is applied and BEFORE its measure, so the layout read there still lays
     // out the rows as they were, and no frame draws rows a page away in their place (nor
     // does such a frame read as near an edge and ask for a page nobody scrolled to).
-    val landing = remember(key) { Landing(windowStart, rows, lead) }
+    val landing = remember(key) { Landing(windowStart, rows) }
     SideEffect {
         val was = landing.start
         val wasRows = landing.rows
-        val wasLead = landing.lead
         // Every composition: the rows the NEXT change is told against are the ones measured now.
         landing.start = windowStart
         landing.rows = rows
-        landing.lead = lead
         if (was == null || windowStart == null || windowStart == was || revealing) return@SideEffect
-        landing.anchoredAt = if (anchorBeforeMeasure(listState, wasRows, wasLead, rows, lead)) windowStart else null
+        val back = windowStart < was
+        landing.anchoredAt = if (anchorBeforeMeasure(listState, wasRows, rows, lead, back)) windowStart else null
     }
 
     LaunchedEffect(key, listState) {
@@ -276,52 +276,61 @@ private fun LazyListLayoutInfo.seen(): List<EarlierRows.Seen> =
 internal const val KEY_REACH: Int = 100
 
 /**
- * Job 2's in-frame half, as of the last applied composition: the window's start, the rows
- * and the lead the list was last given (what the next change is told against), and the
- * start the anchor last asked for a place at (the net under it then leaves that place be).
+ * Job 2's in-frame half, as of the last applied composition: the window's start and the rows
+ * the list was last given (what the next change is told against), and the start the anchor
+ * last asked for a place at (the net under it then leaves that place be).
  */
-private class Landing(var start: Long?, var rows: List<TranscriptGroups.Row>, var lead: Int) {
+private class Landing(var start: Long?, var rows: List<TranscriptGroups.Row>) {
     var anchoredAt: Long? = null
 }
 
 /**
- * Job 2 in the frame the window's start moved: called after the composition that brought
- * the change is applied and before its measure, so [LazyListState.layoutInfo] still lays out
- * [old] (after [oldLead] items of its own). The rows that stayed keep their order and all
- * moved by one shift ([shiftOf]); the reader's place is the first of their rows on screen
- * that stayed, asked back at the offset it had, or when none stayed, the first row after
- * theirs that did, at the top. Not by key: a key names another row once a repeated seq's
- * first row goes (`s20#2` becomes `s20`). Nothing is asked where the list keeps the place by
- * itself: a request ends a fling, and moving the list then would only stop the reader.
- * True when a place was asked for.
+ * Job 2 in the frame the window's start moved ([back]: a page landed above; else rows went
+ * from the top): called after the composition that brought the change is applied and before
+ * its measure, so [LazyListState.layoutInfo] still lays out [old]. The rows that stayed keep
+ * their order and all moved by one shift ([shiftOf]). The reader's place is the first of their
+ * rows on screen that stayed and still begins with the event it began with, else the first
+ * that stayed at all (a run that merged with a page's last events grew at its top, so a row
+ * under it holds the reader's events still), asked back at the offset it had; when none
+ * stayed, the first row after theirs that did, at the top. Not by key: a key names another
+ * row once a repeated seq's first row goes (`s20#2` becomes `s20`). Nothing is asked where the
+ * list keeps the place by itself: a request ends a fling, and moving the list then would only
+ * stop the reader. True when a place was asked for.
  */
 private fun anchorBeforeMeasure(
     listState: LazyListState,
     old: List<TranscriptGroups.Row>,
-    oldLead: Int,
     rows: List<TranscriptGroups.Row>,
     lead: Int,
+    back: Boolean,
 ): Boolean {
     val info = listState.layoutInfo
     val first = info.visibleItemsInfo.firstOrNull() ?: return false
-    // The rows on screen as rows of [old], each checked against the key the list was given.
+    // The rows on screen as rows of [old], by the key the list was given each (not by index:
+    // the items above the rows may have changed in a composition the list has not laid out).
     val oldKeys = TranscriptGroups.keys(old)
-    val onScreen = info.visibleItemsInfo.mapNotNull { item ->
-        val i = item.index - oldLead
-        if (i in old.indices && oldKeys[i] == item.key) item to i else null
-    }
+    val oldAt = HashMap<String, Int>(oldKeys.size * 2).also { m -> oldKeys.forEachIndexed { i, k -> m[k] = i } }
+    val onScreen = info.visibleItemsInfo.mapNotNull { item -> (item.key as? String)?.let { oldAt[it] }?.let { item to it } }
     if (onScreen.isEmpty()) return false
     // Every row replaced (a window read afresh around a far entry, or back at the tail): nothing to keep.
-    val shift = shiftOf(old, rows, onScreen.first().second..onScreen.last().second) ?: return false
-    val keys = TranscriptGroups.keys(rows)
+    val shift = shiftOf(old, rows, onScreen.first().second..onScreen.last().second, back) ?: return false
+    var place: Pair<LazyListItemInfo, Int>? = null
     for ((item, i) in onScreen) {
         val j = i + shift
         if (j !in rows.indices || !sameRow(old[i], rows[j])) continue
+        if (rows[j].identity() == old[i].identity()) {
+            place = item to j
+            break
+        }
+        if (place == null) place = item to j
+    }
+    if (place != null) {
+        val (item, j) = place
         val index = lead + j
         // The list keeps its first visible item by its key only when that item IS this row
         // (not the retry row above it, nor a row that went), it has the same key now and it
         // moved no further than the list looks for a key.
-        if (item === first && keys[j] == item.key && abs(index - item.index) <= KEY_REACH) return false
+        if (item === first && TranscriptGroups.keys(rows)[j] == item.key && abs(index - item.index) <= KEY_REACH) return false
         listState.requestScrollToItem(index, -item.offset)
         return true
     }
@@ -336,14 +345,13 @@ private fun anchorBeforeMeasure(
 }
 
 /**
- * What tells two events apart across a change of the window, cheaply: this runs in the frame
- * a page lands, so no long text or tool output is hashed. Only a repeated event (its seq and
- * all of these the same) shares a mark.
+ * What tells an event apart across a change of the window, cheaply (this runs in the frame a
+ * page lands, so no text is hashed) and only by what never changes in place: a reply still
+ * arriving grows its text, a tool row gains its result. Only a repeated event shares a mark.
  */
-private data class EventMark(val seq: Int, val kind: String, val ts: Long?, val at: Long?, val sidechain: Boolean, val chars: Int)
+private data class EventMark(val seq: Int, val kind: String, val ts: Long?, val at: Long?, val sidechain: Boolean)
 
-private fun TranscriptEvent.mark(): EventMark =
-    EventMark(seq, kind, ts, at, sidechain, (text?.length ?: 0) + (input?.length ?: 0) + (result?.length ?: 0))
+private fun TranscriptEvent.mark(): EventMark = EventMark(seq, kind, ts, at, sidechain)
 
 /** A row's identity across a change of the window: a single's event, or a run's first event. */
 private fun TranscriptGroups.Row.identity(): EventMark? = when (this) {
@@ -363,11 +371,13 @@ private fun sameRow(was: TranscriptGroups.Row, now: TranscriptGroups.Row): Boole
 
 /**
  * How far the rows that stayed moved from [old] to [now] (they keep their order: rows only
- * come and go at the ends): told by a row whose identity occurs exactly once in each, as a
- * repeated event names no row for sure; the rows at [near] first, then outward from them.
- * Null when no row tells (every row was replaced).
+ * come and go at the ends, so they move down when a page lands above ([back]) and up when
+ * rows go from the top): told by a row whose identity occurs exactly once in each, as a
+ * repeated event names no row for sure, and whose move points the way the window moved (a
+ * repeated row's copy elsewhere cannot tell it); the rows at [near] first, then outward from
+ * them. Null when no row tells (every row was replaced).
  */
-private fun shiftOf(old: List<TranscriptGroups.Row>, now: List<TranscriptGroups.Row>, near: IntRange): Int? {
+private fun shiftOf(old: List<TranscriptGroups.Row>, now: List<TranscriptGroups.Row>, near: IntRange, back: Boolean): Int? {
     // Each identity's index in [now], or -1 when it occurs more than once there.
     val nowAt = HashMap<EventMark, Int>(now.size * 2)
     now.forEachIndexed { j, r -> r.identity()?.let { k -> nowAt[k] = if (nowAt.containsKey(k)) -1 else j } }
@@ -377,7 +387,9 @@ private fun shiftOf(old: List<TranscriptGroups.Row>, now: List<TranscriptGroups.
         val k = old[i].identity() ?: return null
         if (oldCount[k] != 1) return null
         val j = nowAt[k] ?: return null
-        return if (j < 0) null else j - i
+        if (j < 0) return null
+        val shift = j - i
+        return if (if (back) shift >= 0 else shift <= 0) shift else null
     }
     for (i in near) tells(i)?.let { return it }
     var d = 1
