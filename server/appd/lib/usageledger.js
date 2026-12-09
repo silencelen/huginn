@@ -67,8 +67,42 @@ function emptyLedger() {
   return { v: LEDGER_VERSION, days: {}, files: {} };
 }
 
-/** Read the ledger file; a missing or corrupt file is an empty ledger (the next sweep rebuilds). */
+// The temporary files of this process's writes in flight (resolved path → count): load leaves them be.
+const inFlight = new Map();
+
+/**
+ * Remove the temporary files writers of [file] left: `<ledger>.<pid>.tmp`, from
+ * a stop or a kill during a write (P10b, 2026-12-09). A later process has
+ * another pid, so nothing else ever writes over them, and each such stop left
+ * one more ledger-sized file. Only regular files of exactly that name (digits
+ * for the pid), only in the ledger's own folder; a link or a folder of that
+ * name stays, and nothing is followed (unlink never follows a link either).
+ * Never the file of a write this process has in flight; this pid's file is
+ * otherwise a leftover too (pids are reused). Errors are ignored: a leftover
+ * costs disk, never the ledger.
+ */
+function removeLeftovers(file) {
+  const dir = path.dirname(path.resolve(file));
+  const base = path.basename(file).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const leftover = new RegExp(`^${base}\\.\\d+\\.tmp$`);
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return 0; }
+  let n = 0;
+  for (const e of entries) {
+    if (!e.isFile() || !leftover.test(e.name)) continue;
+    const p = path.join(dir, e.name);
+    if (inFlight.has(p)) continue;
+    try { fs.unlinkSync(p); n += 1; } catch { /* raced away */ }
+  }
+  return n;
+}
+
+/**
+ * Read the ledger file; a missing or corrupt file is an empty ledger (the next
+ * sweep rebuilds). The temporary files stopped writers left beside it go first.
+ */
 function load(file) {
+  removeLeftovers(file);
   try {
     const d = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!d || typeof d !== 'object' || d.v !== LEDGER_VERSION) return emptyLedger();
@@ -94,29 +128,55 @@ function save(file, ledger) {
  * text differs from the last one it wrote (or the file went). save(ledger) takes
  * the text at once (later changes to the object are the next save's) and resolves
  * true when written, false when skipped; it rejects when the write failed.
+ *
+ * flush(ms) is the stop's: a stop during a write held up by the disk left
+ * `<file>.<pid>.tmp` behind (load removes such leftovers at the next start).
  */
 function writer(file) {
   const fsp = fs.promises;
   let lastText = null;
   let chain = Promise.resolve();
+  let pending = 0;
   async function put(text) {
     if (text === lastText) {
       try { await fsp.stat(file); return false; } catch { /* gone: written again */ }
     }
     lastText = null;
     await fsp.mkdir(path.dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    await fsp.writeFile(tmp, text, { mode: 0o600 });
-    await fsp.rename(tmp, file);
+    const tmp = path.resolve(`${file}.${process.pid}.tmp`);
+    inFlight.set(tmp, (inFlight.get(tmp) || 0) + 1);
+    try {
+      await fsp.writeFile(tmp, text, { mode: 0o600 });
+      await fsp.rename(tmp, file);
+    } finally {
+      const n = inFlight.get(tmp) - 1;
+      if (n > 0) inFlight.set(tmp, n); else inFlight.delete(tmp);
+    }
     lastText = text;
     return true;
   }
   return {
     save(ledger) {
       const text = JSON.stringify(ledger);
+      pending += 1;
       const p = chain.then(() => put(text));
-      chain = p.catch(() => { });
+      chain = p.catch(() => { }).then(() => { pending -= 1; });
       return p;
+    },
+    /**
+     * Resolves true once every save made so far, and any made while it waits,
+     * has settled (written, skipped or failed: a failure is the save's to
+     * report), false when `ms` passes first. It starts no write of its own.
+     */
+    async flush(ms = 2000) {
+      if (!pending) return true;
+      let timer;
+      const ceiling = new Promise((ok) => { timer = setTimeout(() => ok(false), ms); });
+      const settled = (async () => {
+        while (pending) await chain;
+        return true;
+      })();
+      try { return await Promise.race([settled, ceiling]); } finally { clearTimeout(timer); }
     },
   };
 }

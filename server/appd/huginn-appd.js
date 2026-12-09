@@ -26057,6 +26057,24 @@ resolveBind().then(async (bind) => {
 // group (lib/children.js): SIGTERM now, SIGKILL five seconds on for whatever is
 // left, alongside the lease sweep — and the exit handler near the top SIGKILLs
 // anything still recorded as the process goes.
+
+/**
+ * The stop's flush, all within one ceiling of [ms]: the daemon's state files
+ * (lib/statefile.js flushAll) and a usage-ledger write still in flight, waited
+ * for together (P10b, 2026-12-09: a stop during a ledger write held up by the
+ * disk left usage/ledger.json.<pid>.tmp behind for good). A ledger write that
+ * does not land in time still leaves its file, which the next start's load
+ * removes. True when everything landed.
+ */
+async function flushAtStop(ms) {
+  const [files, ledger] = await Promise.all([
+    stateFileLib.flushAll(ms).catch(() => false),
+    usageState.writer ? usageState.writer.flush(ms).catch(() => false) : true,
+  ]);
+  if (!ledger) log(`usage: the ledger write in flight did not land within ${ms} ms of the stop; the next start removes its temporary file`);
+  return files && ledger;
+}
+
 let shuttingDown = false;
 for (const sig of ['SIGTERM', 'SIGINT']) {
   process.on(sig, async () => {
@@ -26069,8 +26087,9 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
     try { await stopping; } catch { }
     // The daemon's own state files (lib/statefile.js): a save still being
     // written, or one that failed and waits for its retry, is written now, for
-    // at most two seconds; a file left behind is named in the log.
-    try { await stateFileLib.flushAll(2000); } catch { }
+    // at most two seconds; a file left behind is named in the log. A usage
+    // ledger write in flight is waited for in the same two seconds.
+    try { await flushAtStop(2000); } catch { }
     process.exit(0);
   });
 }

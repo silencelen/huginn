@@ -5,8 +5,12 @@
 //   STOP            armed when the account is out of room: EVERY spawn waits.
 //   STOP-FABLE      armed when the Fable weekly window is out of room: only the
 //                   sessions listed in `fable-sessions` wait.
-//   fable-sessions  one Claude session id per line, rewritten each tick. The
-//                   SubagentStart payload carries no model, so this list is how
+//   fable-sessions  one Claude session id per line, written by the tick when the
+//                   list changes, and again whenever the file on disk is not the
+//                   one it wrote last (gone, or emptied, edited or replaced: its
+//                   inode, size or mtime moved), so it holds the daemon's list
+//                   within one tick. The SubagentStart payload carries no
+//                   model, so this list is how
 //                   a bash hook with no daemon access answers "is the session
 //                   that is spawning on Fable?".
 //   held/<id>       written by the gate WHILE it holds a spawn, removed on
@@ -226,14 +230,24 @@ function state(dir) {
   return out;
 }
 
+// What this process last wrote to each fable-sessions file: the text, and the
+// file's inode, size and mtime as that write left them (a rename keeps all three).
+const fableWritten = new Map();
+
+/** A file's stat with the mtime in nanoseconds, or null (gone, or unreadable). */
+function statOf(file) {
+  try { return fs.statSync(file, { bigint: true }); } catch { return null; }
+}
+
+function sameFile(a, b) {
+  return !!a && !!b && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs;
+}
+
 /**
- * Rewrite `fable-sessions`. Atomic because the gate reads it without any lock:
+ * Write `fable-sessions`. Atomic because the gate reads it without any lock:
  * a truncated read is a Fable session that slips the gate, which is the exact
  * spawn the sentinel exists to hold.
  */
-// The list each fable-sessions file was last written with, by this process.
-const fableWritten = new Map();
-
 function writeFableSessions(dir, ids) {
   const seen = new Set();
   const clean = [];
@@ -249,14 +263,21 @@ function writeFableSessions(dir, ids) {
   }
   const body = clean.length ? `${clean.join('\n')}\n` : '';
   const file = path.join(dir, 'fable-sessions');
-  // ⚠ Only when the list changed (P10b, 2026-12-09): the gate reads its lines,
-  // never its mtime, and the tick rewrote the same list on every pass. A list
-  // that went missing is written again by the next tick.
-  if (fableWritten.get(file) === body && fs.existsSync(file)) return clean;
+  // ⚠ Only when the list changed, or the file is not the one written last
+  // (P10b, 2026-12-09): the gate reads its lines, never its mtime, and the tick
+  // rewrote the same list on every pass. The tick's one stat is compared with
+  // what the last write left (inode, size, mtime): a file that went, or that
+  // anything else emptied, edited or replaced, is written again by the next
+  // tick, as the every-tick rewrite put it right before.
+  const last = fableWritten.get(file);
+  if (last && last.body === body && sameFile(last.st, statOf(file))) return clean;
   fableWritten.delete(file);
   ensureDir(dir);
-  writeAtomic(file, body);
-  fableWritten.set(file, body);
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, body, { mode: 0o600 });
+  const st = statOf(tmp); // the file as written: the rename below keeps its inode, size and mtime
+  fs.renameSync(tmp, file);
+  if (st) fableWritten.set(file, { body, st });
   return clean;
 }
 
