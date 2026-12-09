@@ -320,17 +320,59 @@ function scanForward(file, from, to, { aligned = true } = {}) {
   let fd;
   try { fd = fs.openSync(file, 'r'); } catch { return { record: null, scannedTo: from }; }
   try {
-    let pos = from;
-    let record = null;
-    let scannedTo = from;
-    let skipFirst = !aligned && from > 0;
-    let carry = Buffer.alloc(0);
-    while (pos < to) {
+    const scan = forwardScan(from, aligned);
+    for (let pos = from; pos < to;) {
       const buf = Buffer.alloc(Math.min(SCAN_CHUNK, to - pos));
       const n = fs.readSync(fd, buf, 0, buf.length, pos);
       if (n <= 0) break;
       pos += n;
-      const chunk = carry.length ? Buffer.concat([carry, buf.subarray(0, n)]) : buf.subarray(0, n);
+      scan.feed(buf.subarray(0, n));
+    }
+    return scan.result();
+  } finally {
+    try { fs.closeSync(fd); } catch { /* closed */ }
+  }
+}
+
+/**
+ * scanForward with the reads on libuv's pool (P10b): the same chunks, fed to the same walk
+ * (forwardScan), so the record and `scannedTo` are the ones scanForward finds over the same
+ * bytes. A file that cannot be opened is no record, as there; a read that fails rejects, as a
+ * failed readSync throws there.
+ */
+async function scanForwardAsync(file, from, to, { aligned = true } = {}) {
+  let fh;
+  try { fh = await fs.promises.open(file, 'r'); } catch { return { record: null, scannedTo: from }; }
+  try {
+    const scan = forwardScan(from, aligned);
+    for (let pos = from; pos < to;) {
+      const buf = Buffer.alloc(Math.min(SCAN_CHUNK, to - pos));
+      const { bytesRead: n } = await fh.read(buf, 0, buf.length, pos);
+      if (n <= 0) break;
+      pos += n;
+      scan.feed(buf.subarray(0, n));
+    }
+    return scan.result();
+  } finally {
+    await fh.close().catch(() => { /* closed */ });
+  }
+}
+
+/**
+ * The line walk both scans share, fed the file's bytes in order from `from`: `feed(bytes)` per
+ * read, `result()` at the end ({record, scannedTo}, as scanForward documents them).
+ */
+function forwardScan(from, aligned) {
+  let pos = from;
+  let record = null;
+  let scannedTo = from;
+  let skipFirst = !aligned && from > 0;
+  let carry = Buffer.alloc(0);
+  return {
+    result: () => ({ record, scannedTo }),
+    feed(bytes) {
+      pos += bytes.length;
+      const chunk = carry.length ? Buffer.concat([carry, bytes]) : bytes;
       let at = 0;
       for (;;) {
         const nl = chunk.indexOf(0x0a, at);
@@ -347,15 +389,12 @@ function scanForward(file, from, to, { aligned = true } = {}) {
         if (isContextRecord(d)) record = d;
       }
       carry = Buffer.from(chunk.subarray(at));
-    }
-    return { record, scannedTo };
-  } finally {
-    try { fs.closeSync(fd); } catch { /* closed */ }
-  }
+    },
+  };
 }
 
 module.exports = {
   parseContextMarkdown, contextTableText, recordText,
   parseTokens, categoryId, parseContextUsage, commandStdout, isContextRecord, breakdownFromRecord,
-  coldStart, scanForward, COLD_LOOKBACK, CATEGORY_IDS,
+  coldStart, scanForward, scanForwardAsync, COLD_LOOKBACK, CATEGORY_IDS,
 };
