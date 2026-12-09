@@ -144,7 +144,7 @@ internal fun ProjectTree(
         rowTrailing = { project -> MenuButton({ projectMenu(project, verbs) }, "Project actions") },
         memberMenuArea = { project, m, row -> RowMenu({ projectMenu(project, m, verbs) }) { row() } },
         // The member's session, by tmux name, from the same list the menu's Restart reads.
-        memberActivityAt = { m -> verbs.sessionOf(m.name)?.activityAt },
+        memberActivityAt = { m -> com.silencelen.huginn.ui.ProjectRules.sessionActivity(m, verbs.sessionOf(m.name)) },
         memberNameStyle = LocalMonoStyle.current.copy(
             fontSize = DeskType.rowTitle.fontSize,
             lineHeight = DeskType.rowTitle.lineHeight,

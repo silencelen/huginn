@@ -293,11 +293,15 @@ private fun ProjectRowItem(
                 // name, and keyed by "" alone every such row was one key, matched by
                 // position, so a menu opened on one acted on another (12-08 check).
                 androidx.compose.runtime.key(m.role, m.endedAt, m.name) {
+                    // The row its session name belongs to: only that one wears the session's time
+                    // and, winding down, its state (a reused name's ended record is listed too).
+                    val shown = ProjectRules.shownMember(ordered, m.name) === m
                     val row: @Composable () -> Unit = {
                         MemberRow(
                             m,
                             nowMs,
                             onClick = if (ProjectRules.opensSession(m)) ({ onOpenMember(m) }) else null,
+                            shown = shown,
                             activityAt = memberActivityAt?.invoke(m),
                             nameStyle = memberNameStyle,
                             tip = memberTip,
@@ -324,17 +328,20 @@ private fun MemberRow(
     member: ProjectLive,
     nowMs: Long,
     onClick: (() -> Unit)?,
+    /** This row is the one its session name belongs to ([ProjectRules.shownMember]). */
+    shown: Boolean,
     /** Its session's `activityAt`, epoch seconds; null when the shell's list has none. */
     activityAt: Long?,
     nameStyle: TextStyle?,
     tip: (@Composable (String, @Composable () -> Unit) -> Unit)?,
     trailing: (@Composable () -> Unit)? = null,
 ) {
-    // An ended member's end IS its last activity, and its row says so in words.
-    val ended = ProjectRules.endedWords(member, nowMs)
-    // A member never spawned has no session, so no list can know when it was active,
-    // whatever a shell's lookup answers for an empty name.
-    val at = activityAt?.takeIf { member.name.isNotEmpty() && it > 0L }
+    // An ended member's end IS its last activity, and its row says so in words. A record
+    // listed under a name a live member now holds ended, whatever answers to that name.
+    val ended = if (shown) ProjectRules.endedWords(member, nowMs) else ProjectRules.formerWords(member, nowMs)
+    // Only its own session's activity: not a reused name's, a gone session's, or an older
+    // session's of the same name (ProjectRules.shownActivity).
+    val at = ProjectRules.shownActivity(member, activityAt, shown)
     val time = at?.let { TimeWords.short(it, nowMs) }?.takeIf { it.isNotEmpty() }
     val timeTip = at?.let { s -> TimeWords.ago(s, nowMs).takeIf { it.isNotBlank() }?.let { "Last activity $it" } }.orEmpty()
     val tipped: @Composable (String, @Composable () -> Unit) -> Unit = tip ?: { _, mark -> mark() }
@@ -380,7 +387,7 @@ private fun MemberRow(
                 // leaves the name where every other row has it. The member's state in the
                 // session vocabulary: none for an ended or gone member, never a stale one.
                 Box(Modifier.size(Scale.dot).testTag(PROJECT_MEMBER_DOT_TAG), contentAlignment = Alignment.Center) {
-                    StateDot(ProjectRules.stateWord(member))
+                    StateDot(ProjectRules.dotWord(member, shown))
                 }
             }
         },

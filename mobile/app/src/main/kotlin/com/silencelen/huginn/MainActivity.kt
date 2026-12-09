@@ -2083,7 +2083,9 @@ fun HuginnApp(
                 // A member row shows how long since its session last did anything, as a
                 // session row does: from the session list already collected above, by tmux
                 // name. No poll or fetch of its own.
-                memberActivityAt = { m -> sessions.firstOrNull { it.name == m.name }?.activityAt },
+                memberActivityAt = { m ->
+                    com.silencelen.huginn.ui.ProjectRules.sessionActivity(m, sessions.firstOrNull { it.name == m.name })
+                },
                 creating = projectBusy,
                 refusal = projectRefusal,
                 onDismissSheet = { vm.clearProjectRefusal() },
