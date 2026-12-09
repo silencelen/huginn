@@ -19,16 +19,21 @@
 #     non-zero unless it signed them all. signer-root.crt holds the root
 #     certificates (PEM) that its signatures and their timestamps chain to.
 #     This script then checks every file again itself. It must still be a
-#     regular file, and exactly the file it handed over (byte for byte, apart
-#     from the two header fields signing rewrites), then zero padding, then ONE
-#     certificate entry holding one signature and nothing else: osslsigncode
-#     ignores bytes hidden after the signature inside that entry, and a Windows
-#     that checks certificate padding (CVE-2013-3900) reads such a file as
-#     unsigned. And that signature must verify against signer-root.crt, with
-#     an RFC 3161 timestamp verified against it too: such a certificate can be
-#     valid for only a few days, and a signature without a timestamp would stop
-#     being valid with it. The signer's own words are passed on without any
-#     line naming a certificate's subject.
+#     regular file with one name (no second link the signer could keep), and
+#     exactly the file it handed over (byte for byte, apart from the two header
+#     fields signing rewrites), then zero padding, then ONE certificate entry
+#     holding one signature and nothing else: osslsigncode ignores bytes hidden
+#     after the signature inside that entry, and a Windows that checks
+#     certificate padding (CVE-2013-3900) reads such a file as unsigned. The
+#     signature's only unsigned attribute must be its RFC 3161 timestamp: one
+#     more can carry a blob the signature does not cover, and both osslsigncode
+#     and Windows accept it. And it must verify against signer-root.crt, its
+#     timestamp too: such a certificate can be valid for only a few days, and a
+#     signature without a timestamp would stop being valid with it. Of the
+#     signer's output, only its own lines ("<its name>: ...") are passed on,
+#     and none of those that could name a certificate: a report of the
+#     certificate used can name the publisher in many forms, one of them a name
+#     alone on a line.
 #   signing.key + signing.crt + ca.crt
 #     A key and certificate this script signs with itself, through osslsigncode,
 #     and verifies against ca.crt before the signed copy replaces the file. A
@@ -103,7 +108,7 @@ content_sum() {
 # DER signature and at most 7 zero bytes after it, running to the end of the file.
 signed_as_added() {
   local f=$1 ck=$2 dd=$3 end=$4 sum=$5 size off len cert lb der
-  if [ ! -f "$f" ] || [ -L "$f" ]; then return 1; fi
+  if [ ! -f "$f" ] || [ -L "$f" ] || [ "$(stat -c %h -- "$f")" != 1 ]; then return 1; fi
   size=$(stat -c %s -- "$f") || return 1
   [ "$(pe_layout "$f" 2>/dev/null)" = "$ck $dd $(( (end + 7) / 8 * 8 ))" ] || return 1
   off=$(le "$f" "$dd" 4); len=$(le "$f" $((dd + 4)) 4)
@@ -122,6 +127,21 @@ signed_as_added() {
   esac
   [ "$der" -le $((cert - 8)) ] && [ $((cert - 8 - der)) -lt 8 ] && zeros "$f" $((off + 8 + der)) $((cert - 8 - der))
 }
+# timestamp_only FILE: the signature's only unsigned attribute is its RFC 3161 timestamp
+# (1.3.6.1.4.1.311.3.3.1). In the PKCS#7 the signer's unsigned attributes are the [1] at depth 5
+# (ContentInfo, SignedData, signerInfos, SignerInfo) and each one's type the OBJECT at depth 7.
+timestamp_only() {
+  local w attrs
+  w=$(mktemp -d) || return 1
+  if ! osslsigncode extract-signature -in "$1" -out "$w/sig.der" >/dev/null 2>&1; then rm -rf -- "$w"; return 1; fi
+  attrs=$(openssl asn1parse -inform DER -in "$w/sig.der" 2>/dev/null | awk '
+    { d = -1; if (match($0, /:d=[0-9]+/)) d = substr($0, RSTART + 3, RLENGTH - 3) + 0 }
+    on && d <= 5 { on = 0 }
+    on && d == 7 && / prim: OBJECT / { s = $0; sub(/.*:/, "", s); print s }
+    d == 5 && /cons: cont \[ 1 \]/ { on = 1 }')
+  rm -rf -- "$w"
+  [ "$attrs" = 1.3.6.1.4.1.311.3.3.1 ]
+}
 
 if [ -e "$SIGNER" ] || [ -L "$SIGNER" ]; then
   # A signer that is there but cannot run is refused, never passed over for
@@ -138,9 +158,12 @@ if [ -e "$SIGNER" ] || [ -L "$SIGNER" ]; then
     read -r ck dd end <<< "$l"
     LAYOUT+=("$l"); SUM+=("$(content_sum "$f" "$ck" "$dd" "$end")")
   done
-  # Its words pass through, without a line that could name a certificate's subject.
+  # Of its output, only its own lines pass through, and none that could name a certificate.
+  SIGNER_NAME=$(basename -- "$(readlink -f -- "$SIGNER")")
   set +e
-  "$SIGNER" --name "$DESC" --url "$URL" -- "$@" 2>&1 | sed -E '/[Ss][Uu][Bb][Jj][Ee][Cc][Tt]|[Cc][Nn] *=|[Cc][Oo][Mm][Mm][Oo][Nn] *[Nn][Aa][Mm][Ee]/d'
+  "$SIGNER" --name "$DESC" --url "$URL" -- "$@" 2>&1 \
+    | awk -v p="$SIGNER_NAME: " 'index($0, p) == 1' \
+    | sed -E '/[Ss][Uu][Bb][Jj][Ee][Cc][Tt]|[Cc][Nn][[:space:]]*=|[Cc][Oo][Mm][Mm][Oo][Nn][[:space:]_-]*[Nn][Aa][Mm][Ee]/d'
   rc=${PIPESTATUS[0]}
   set -e
   [ "$rc" = 0 ] || refuse "$SIGNER did not sign every file (exit $rc)"
@@ -153,6 +176,7 @@ if [ -e "$SIGNER" ] || [ -L "$SIGNER" ]; then
     # fetch that failed in passing.
     signed_once "$f" || { sleep "${HUGINN_SIGN_RECHECK_SECONDS:-10}"; signed_once "$f"; } \
       || refuse "$f does not carry exactly one timestamped signature that verifies against $ROOTS"
+    timestamp_only "$f" || refuse "$f carries more than its timestamp outside what its signature covers"
     echo "signed: $f"
     i=$((i + 1))
   done
