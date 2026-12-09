@@ -48,11 +48,16 @@ test('GUARD 1a (unit, restated for one read at a time): a burst of saves while a
   fs.writeFileSync(file, JSON.stringify({ n: 1, by: 'start' }));
   let holdNext = 0;
   let reads = 0;
+  let closed = 0; // file handles closed: a read is over (its caller then sees it or drops it) once its handle closes
   const held = [];
   // The read itself happens at once (it holds the bytes before the saves below); only its answer is held.
-  const fsp = { ...fs.promises, readFile: async (...a) => { reads++; const text = await fs.promises.readFile(...a); if (holdNext > 0) { holdNext--; await new Promise((ok) => held.push(ok)); } return text; } };
-  const readMs = 100;
-  const retryMs = 400;
+  const fsp = {
+    ...fs.promises,
+    open: async (...a) => { const fh = await fs.promises.open(...a); const close = fh.close.bind(fh); fh.close = async () => { try { return await close(); } finally { closed++; } }; return fh; },
+    readFile: async (...a) => { reads++; const text = await fs.promises.readFile(...a); if (holdNext > 0) { holdNext--; await new Promise((ok) => held.push(ok)); } return text; },
+  };
+  const readMs = 300;
+  const retryMs = 1200;
   const c = sf.cached({ file, parse, fsp, readMs, retryMs });
   const save = (v) => { fs.writeFileSync(`${file}.tmp`, JSON.stringify(v)); fs.renameSync(`${file}.tmp`, file); c.note(v); return v; };
   const ran = [];
@@ -64,12 +69,12 @@ test('GUARD 1a (unit, restated for one read at a time): a burst of saves while a
   const first = await Promise.all([1, 2, 3].map(one)); // save 1's read hangs; 2 and 3 came with it
   const firstMs = Date.now() - t0;
   const readsWhileItHung = reads;
-  await wait(Math.max(0, retryMs + 100 - (Date.now() - t0))); // that read has been out past the retry time
+  await wait(Math.max(0, retryMs + 300 - (Date.now() - t0))); // that read has been out past the retry time (counted from its start)
   const second = await Promise.all([4, 5].map(one)); // one more read each, in their order
   const answers = [...first, ...second];
   const afterBurst = JSON.parse(fs.readFileSync(file, 'utf8'));
   for (const go of held.splice(0)) go(); // the disk answers: the given-up read comes back, holding n: 1
-  await wait(50);
+  await until(() => closed === reads, 5000, 'the given-up read is over');
   const memoryAfterLate = c.get();
   const next = await c.update((v) => save({ n: v.n + 1, by: 'next' }).n);
   assert.deepEqual(

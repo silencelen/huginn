@@ -37,30 +37,33 @@ const outcome = (p) => p.then((v) => ({ v }), (e) => ({ e }));
 // while the given-up read was still out is what piled reads up. Now a step that comes while a read is out
 // WAITS for that read, its ceiling counted from when it came; when the disk answers in that time it reads
 // on its own and saves. Every other guarantee of this test stands.
-test('A (unit, restated for one read at a time): a read past its ceiling is given up: the caller gets a late error, the step never runs (nor writes) when the read comes back; a step that comes while that read is out waits for it without a read of its own and, when the disk answers within its own ceiling, reads on its own and saves; a step that came together with a given-up one is answered late with it; a streak is said once, a read in time ends it, and fresh() has the same ceiling', async () => {
+test('A (unit, restated for one read at a time): a read past its ceiling is given up: the caller gets a late error, the step never runs (nor writes) when the read comes back; a step that comes while that read is out waits for it without a read of its own and, when the disk answers within its own ceiling, reads on its own and saves; a step that came together with a given-up one is answered late with it; a streak is said once, a read in time ends it, and fresh() has the same ceiling and, after a read of its own that never returns, one more read once that one has been out past the retry time', async () => {
   const dir = scratch('sof4-a-');
   const file = path.join(dir, 'state.json');
   fs.writeFileSync(file, JSON.stringify({ n: 1 }));
   let gate = null; // the next open waits for it
+  let hang = 0; // the next `hang` opens never return
   let opens = 0;
   const fsp = {
     ...fs.promises,
     async open(...a) {
       opens++;
+      if (hang > 0) { hang--; return new Promise(() => { }); }
       if (gate) { const g = gate; gate = null; await g; }
       return fs.promises.open(...a);
     },
   };
   const hold = () => { let release; gate = new Promise((ok) => { release = ok; }); return release; };
   const logs = [];
-  const readMs = 300;
-  const c = sf.cached({ file, parse: (t) => (t == null ? { n: 0 } : JSON.parse(t)), fsp, readMs, log: (l) => logs.push(String(l)), label: 'fix4' });
+  const readMs = 400;
+  const retryMs = 1200;
+  const c = sf.cached({ file, parse: (t) => (t == null ? { n: 0 } : JSON.parse(t)), fsp, readMs, retryMs, log: (l) => logs.push(String(l)), label: 'fix4' });
   const save = (v) => { fs.writeFileSync(`${file}.tmp`, JSON.stringify(v)); fs.renameSync(`${file}.tmp`, file); c.note(v); };
   let release = hold();
   let ran = 0;
   const slow = outcome(c.update(() => { ran++; save({ n: 100 }); return 'slow'; }));
-  await wait(150);
-  const next = outcome(c.update((v) => { save({ n: v.n + 1 }); return v.n + 1; })); // its ceiling ends 150 ms after slow's
+  await wait(300);
+  const next = outcome(c.update((v) => { save({ n: v.n + 1 }); return v.n + 1; })); // its ceiling ends 300 ms after slow's
   const s = await Promise.race([slow, wait(1500).then(() => ({ v: 'still waiting after 1.5 s' }))]);
   assert.ok(s.e && sf.isLate(s.e), `the slow step answered ${JSON.stringify(s.v)}`);
   assert.equal(opens, 1, 'the step that came while the read was out started a read of its own');
@@ -77,12 +80,13 @@ test('A (unit, restated for one read at a time): a read past its ceiling is give
   assert.equal(opens, 3, 'the second step of the streak started a read of its own while the first one was out');
   release();
   assert.equal(await c.update((v) => v.n), 2, 'a read in time');
-  release = hold();
+  hang = 1; // a fresh() whose read never returns
+  const tf = Date.now();
   const f = await outcome(c.fresh());
   assert.ok(f.e && sf.isLate(f.e), 'fresh() past its ceiling');
-  release();
-  assert.deepEqual(await c.fresh(), { n: 2 });
-  assert.equal(logs.filter((l) => /was not read within 300 ms/.test(l)).length, 3, logs.join('\n'));
+  await wait(Math.max(0, retryMs + 300 - (Date.now() - tf))); // that read has been out past the retry time
+  assert.deepEqual(await c.fresh(), { n: 2 }, 'a fresh() once the read that never returns has been out past the retry time');
+  assert.equal(logs.filter((l) => /was not read within 400 ms/.test(l)).length, 3, logs.join('\n'));
 });
 
 const FOLLOW_NAMES = ['followCliDefaultModel', 'loadHeadroomSettings', 'freshHeadroomSettings', 'saveHeadroomSettings',
