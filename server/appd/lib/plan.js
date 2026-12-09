@@ -59,6 +59,28 @@ function normalizeSpend(sp) {
   };
 }
 
+/**
+ * A window's reset instant, steadied to the whole second (P10b, 2026-12-09).
+ *
+ * ⚠ THE FRACTION IS THE READING'S, NOT THE RESET'S. Every capture has the reset
+ * on a whole minute plus a sub-second part that rises row by row through ONE
+ * response (`17:00:00.296172`, then `17:00:00.296422` for the same week's
+ * Fable row): the endpoint's own clock as it built the answer. Read a minute
+ * later, the same reset came back with other microseconds, so every reader saw
+ * a new value on every reading, and the daemon rewrote headroom.json on every
+ * tick for nothing. A value with a non-zero fraction is rounded UP to the next
+ * whole second: no reader acts before the instant the endpoint gave (the
+ * resume never types early), none more than a second after it. A whole second,
+ * or anything that does not parse, is passed on as it came.
+ */
+function steadyResetsAt(v) {
+  if (typeof v !== 'string') return v ?? null;
+  const m = /^(.*T\d{2}:\d{2}:\d{2})\.(\d+)(.*)$/.exec(v);
+  if (!m || !/[1-9]/.test(m[2])) return v;
+  const whole = Date.parse(`${m[1]}${m[3]}`);
+  return Number.isFinite(whole) ? new Date(whole + 1000).toISOString() : v;
+}
+
 /** @param body parsed /api/oauth/usage response */
 function normalizePlan(body) {
   const rows = Array.isArray(body && body.limits) ? body.limits : [];
@@ -72,7 +94,7 @@ function normalizePlan(body) {
       label: model ? `${base} (${model})` : base,
       percent: typeof l.percent === 'number' ? l.percent : null,
       severity: l.severity ?? 'normal',
-      resetsAt: l.resets_at ?? null,
+      resetsAt: steadyResetsAt(l.resets_at),
       isActive: l.is_active === true,
     };
   }).filter((l) => l.percent !== null);
@@ -88,7 +110,7 @@ function normalizePlan(body) {
           label: LABELS[kind],
           percent: v.utilization,
           severity: 'normal',
-          resetsAt: v.resets_at ?? null,
+          resetsAt: steadyResetsAt(v.resets_at),
           isActive: false,
         });
       }
