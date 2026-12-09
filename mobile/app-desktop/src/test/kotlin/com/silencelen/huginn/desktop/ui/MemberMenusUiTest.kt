@@ -31,9 +31,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * The member menus as drawn: a tree member row answers a right-click AND has a
- * ⋮, the detail header draws ONE ⋮ whose menu is two headed sections, and the
- * display-name dialog sends what was typed and shows a refusal word for word.
+ * The member menus as drawn: a tree member row answers a right-click (no ⋮ on it
+ * since member rows look like session rows), the detail header draws ONE ⋮ whose
+ * menu is two headed sections, and the display-name dialog sends what was typed
+ * and shows a refusal word for word.
  *
  * ⚠ `mainClock.autoAdvance = false` BEFORE `setContent`, frames stepped by hand:
  * a live row's pulse never goes idle under an advancing clock.
@@ -100,12 +101,13 @@ class MemberMenusUiTest {
     }
 
     @Test
-    fun `a tree member row has its own menu button with the same list`() = runComposeUiTest {
+    fun `a tree member row has its own right-click menu with the same list`() = runComposeUiTest {
         val log = mutableListOf<String>()
         tree(log)
-        val buttons = onAllNodesWithContentDescription("Member actions")
-        buttons.assertCountEquals(2)
-        buttons[1].performClick()
+        // One node per member row (its dot); the row, just past the dot, is the menu's door (no ⋮).
+        val rows = onAllNodesWithTag(com.silencelen.huginn.ui.PROJECT_MEMBER_DOT_TAG, useUnmergedTree = true)
+        rows.assertCountEquals(2)
+        rows[1].performMouseInput { rightClick(androidx.compose.ui.geometry.Offset(width + 4f, height / 2f)) }
         frames()
         onNodeWithText("Ask to wrap up").performClick()
         frames()
