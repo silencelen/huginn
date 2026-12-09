@@ -12653,7 +12653,10 @@ function refreshProjects() {
     // says nothing and the old watch goes quiet. Watched anew, and read once more.
     // Made again with its inode given back, it is told by its birth time.
     const w = projectsMemo.watch;
-    if (w.handle && seen && seen === w.ident && await stateFileLib.bornAgain(w.st, dir, () => fs.promises.stat(path.dirname(PROJECTS_DIR)))) w.ident = '';
+    if (w.handle && seen && seen === w.ident) {
+      if (await stateFileLib.bornAgain(w.st, dir, () => fs.promises.stat(path.dirname(PROJECTS_DIR)))) w.ident = '';
+      else if (w.ident === seen) w.st = dir; // the same folder: the next look compares with this stat
+    }
     if (w.handle && seen !== w.ident) startProjectsWatch(seen, dir);
     const ids = files.map(projectIdOf).filter(Boolean);
     const here = new Set(ids);
@@ -12758,9 +12761,12 @@ async function projectsDecide(what) {
  * at, the first listing), `st` that stat. A watch on a folder that is gone or
  * is not the one there now is closed, a new one is started (tried again every
  * 30 s while the folder is gone), and the folder is read once more. A folder
- * made again can get its inode back (a restore): the watch keeps the stat it
- * was started on (`w.st`), and a folder with that dev:ino and another birth
- * time is another folder, where the filesystem gives a real birth time
+ * made again can get its inode back (a restore): the watch keeps the folder's
+ * newest stat (`w.st`: the one it was started on, moved on by every look that
+ * finds the same folder, so a birth time that only follows the ctime asks the
+ * parent once per change, not at every look), and a folder with that dev:ino
+ * and another birth time is another folder, where the filesystem gives a real
+ * birth time
  * (lib/statefile.js bornAgain; none: dev:ino alone, as before).
  */
 const PROJECTS_WATCH_MS = 150;
@@ -12812,6 +12818,7 @@ function startProjectsWatch(seen, st = null) {
         const now = cur && `${cur.dev}:${cur.ino}`;
         const again = now === w.ident && await stateFileLib.bornAgain(w.st, cur, () => fs.promises.stat(path.dirname(PROJECTS_DIR)));
         if (w.handle !== handle) return;
+        if (now === w.ident && !again) w.st = cur; // the same folder: the next look compares with this stat
         if (now === w.ident && !again && (has || w.inner)) { w.inner = has; return; }
         w.ident = '';
         kick();
@@ -12854,7 +12861,10 @@ function retryProjectsWatch() {
     fs.promises.stat(PROJECTS_DIR).catch(() => null).then(async (st) => {
       const seen = st && `${st.dev}:${st.ino}`;
       // Made again with its inode given back: told by its birth time.
-      if (w.handle && seen && seen === w.ident && await stateFileLib.bornAgain(w.st, st, () => fs.promises.stat(path.dirname(PROJECTS_DIR)))) w.ident = '';
+      if (w.handle && seen && seen === w.ident) {
+        if (await stateFileLib.bornAgain(w.st, st, () => fs.promises.stat(path.dirname(PROJECTS_DIR)))) w.ident = '';
+        else if (w.ident === seen) w.st = st; // the same folder: the next look compares with this stat
+      }
       w.retry = null;
       startProjectsWatch(seen, st);
     });
