@@ -2352,7 +2352,8 @@ function saveRegistry(sessions) {
     fs.writeFileSync(`${SESSION_REGISTRY_FILE}.tmp`,
       JSON.stringify({ version: 1, sessions }, null, 2), { mode: 0o600 });
     fs.renameSync(`${SESSION_REGISTRY_FILE}.tmp`, SESSION_REGISTRY_FILE);
-  } catch (e) { log(`session registry: save failed: ${e.message}`); }
+    return true;
+  } catch (e) { log(`session registry: save failed: ${e.message}`); return false; }
 }
 
 /**
@@ -6566,7 +6567,15 @@ async function reconcileSessionRegistryPass() {
   }
   const keep = new Set(Object.keys(merged).filter((name) => !gone.has(name) && !expired.has(name)));
   const { next, removed } = sessreg.pruneDead(merged, keep);
-  saveRegistry(next);
+  // ⚠ NOT EVERY PASS (P10b, 2026-12-09). mergeLive stamps every row it saw with
+  // this pass's time, so the file differed on every pass, and its write and
+  // rename could hold the loop through a disk stall. Written when anything but
+  // those stamps changed, when the set of names seen changed, or when the last
+  // written sighting is older than the bound (a heartbeat:
+  // sessreg.SIGHTING_REFRESH_S says who reads it).
+  if (sessreg.sightingWriteDue(current, next, liveNames, nowMs)) {
+    if (saveRegistry(next)) sessreg.sightingWritten(liveNames, nowMs);
+  }
   const ended = removed.filter((name) => !expired.has(name));
   if (ended.length) log(`session registry: dropped ${ended.length} ended session(s): ${ended.join(', ')}`);
   for (const name of removed.filter((n) => expired.has(n))) {
@@ -15080,11 +15089,24 @@ function saveLedger(id, ledger) {
     }
     return false;
   }
+  // ⚠ NOT EVERY LOOK (P10b, 2026-12-09). A look that counted nothing new wrote
+  // the same ledger again, every minute per budgeted project, and the write and
+  // rename could hold the loop through a disk stall. While the file is there,
+  // the text this process last wrote to it is what it holds: that text is
+  // already on disk, which is all a write would have achieved. The memory is in
+  // lib/projectbudget, not here: the tests lift this function without the rest
+  // of this module.
+  if (budgetLib.ledgerOnDisk(budgetPath(id), text) && fs.existsSync(budgetPath(id))) {
+    budgetUnsaved.delete(id);
+    budgetTooBigSaid.delete(id);
+    return true;
+  }
   const tmp = `${budgetPath(id)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
     fs.mkdirSync(BUDGET_STORE, { recursive: true, mode: 0o700 });
     fs.writeFileSync(tmp, text, { mode: 0o600, flag: 'wx' });
     fs.renameSync(tmp, budgetPath(id));
+    budgetLib.ledgerWritten(budgetPath(id), text);
     budgetUnsaved.delete(id);
     budgetTooBigSaid.delete(id);
     return true;
@@ -15510,7 +15532,10 @@ async function sweepUsage(reason = 'request') {
     usageState.sweptAt = Date.now();
     usageState.error = null;
     usageState.sweep = r;
-    usageLedgerLib.save(USAGE_LEDGER_FILE, ledger);
+    // Off the loop, and only when the sweep changed it (P10b, 2026-12-09); on disk
+    // when the sweep resolves, as before.
+    usageState.writer = usageState.writer || usageLedgerLib.writer(USAGE_LEDGER_FILE);
+    await usageState.writer.save(ledger);
     if (reason !== 'request' || r.scanned) {
       log(`usage: ${reason} sweep read ${r.scanned}/${r.files} transcripts, ${r.bytesRead} B, ${r.counted} messages in ${r.ms} ms`);
     }
@@ -16773,9 +16798,27 @@ function hstate() {
 
 function saveHeadroomState(st) {
   try {
+    // ⚠ NOT EVERY TICK (P10b, 2026-12-09). The tick saved the state on every
+    // pass, the same bytes but for two stamps mostly, and the write and rename
+    // could hold the loop through a disk stall. The file's only reader is this
+    // daemon at its start (hstate): everything else reads the state in memory,
+    // and nothing reads the file's mtime. So the stamps every tick moves (an
+    // account row's readAt, keepAwake.evaluatedAt) are not a change by
+    // themselves: they go to disk with the next real change, or at the latest
+    // five minutes after the last write. Any other change is written at once,
+    // so a restart reads back everything a tick changed but those stamps. (The
+    // reading's own jitter in a window's resetsAt is steadied where it is read,
+    // lib/plan.) What is on disk is remembered on the state object itself,
+    // hidden from JSON and from a spread: the tests lift this function without
+    // the rest of this module, and a new state object simply writes.
+    const key = JSON.stringify(st, (k, v) => (k === 'readAt' || k === 'evaluatedAt' ? undefined : v));
+    const nowMs = Date.now();
+    const was = st.__onDisk;
+    if (was && was.key === key && Math.abs(nowMs - was.atMs) < 5 * 60_000 && fs.existsSync(HEADROOM_STATE_FILE)) return;
     fs.mkdirSync(DATA_DIR, { recursive: true });
     fs.writeFileSync(`${HEADROOM_STATE_FILE}.tmp`, JSON.stringify(st, null, 2), { mode: 0o600 });
     fs.renameSync(`${HEADROOM_STATE_FILE}.tmp`, HEADROOM_STATE_FILE);
+    Object.defineProperty(st, '__onDisk', { value: { key, atMs: nowMs }, writable: true, configurable: true, enumerable: false });
   } catch (e) { log('headroom: could not persist state', e.message); }
 }
 
@@ -18708,7 +18751,7 @@ function writeSentinels(plan, state, settings) {
         // The HEARTBEAT. An armed sentinel with no expiry wedges every spawn for
         // half an hour if this process dies while it is up; the gate ages it out
         // against this mtime, so re-asserting the plan must also say "still me".
-        sentinelsLib.touch(HEADROOM_DIR, name);
+        sentinelsLib.touchAsync(HEADROOM_DIR, name).catch(() => { });
         return;
       }
       const found = onDisk[name];
@@ -18716,7 +18759,7 @@ function writeSentinels(plan, state, settings) {
         // Somebody else's hold. Keep it alive and say so once per transition.
         if (state.sentinels[key]) log(`headroom: ${name} is armed by hand; leaving it alone`);
         state.sentinels[key] = null;
-        sentinelsLib.touch(HEADROOM_DIR, name);
+        sentinelsLib.touchAsync(HEADROOM_DIR, name).catch(() => { });
         return;
       }
       if (state.sentinels[key] || found) {

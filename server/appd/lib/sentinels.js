@@ -140,6 +140,23 @@ function touch(dir, name, nowMs = Date.now()) {
   }
 }
 
+/**
+ * touch(), off the loop (P10b, 2026-12-09): the headroom tick's heartbeat, as
+ * often as before, through fs.promises, so a disk stall holds this promise and
+ * not the daemon. Resolves true when there was a sentinel to touch; rejects
+ * only on an unknown name.
+ */
+async function touchAsync(dir, name, nowMs = Date.now()) {
+  assertName(name);
+  const t = new Date(nowMs);
+  try {
+    await fs.promises.utimes(path.join(dir, name), t, t);
+    return true;
+  } catch {
+    return false;                    // not armed, or gone between the two calls
+  }
+}
+
 /** Disarm a sentinel. Returns true when one was actually there. */
 function clear(dir, name) {
   assertName(name);
@@ -214,8 +231,10 @@ function state(dir) {
  * a truncated read is a Fable session that slips the gate, which is the exact
  * spawn the sentinel exists to hold.
  */
+// The list each fable-sessions file was last written with, by this process.
+const fableWritten = new Map();
+
 function writeFableSessions(dir, ids) {
-  ensureDir(dir);
   const seen = new Set();
   const clean = [];
   for (const raw of ids || []) {
@@ -229,7 +248,15 @@ function writeFableSessions(dir, ids) {
     clean.push(id);
   }
   const body = clean.length ? `${clean.join('\n')}\n` : '';
-  writeAtomic(path.join(dir, 'fable-sessions'), body);
+  const file = path.join(dir, 'fable-sessions');
+  // ⚠ Only when the list changed (P10b, 2026-12-09): the gate reads its lines,
+  // never its mtime, and the tick rewrote the same list on every pass. A list
+  // that went missing is written again by the next tick.
+  if (fableWritten.get(file) === body && fs.existsSync(file)) return clean;
+  fableWritten.delete(file);
+  ensureDir(dir);
+  writeAtomic(file, body);
+  fableWritten.set(file, body);
   return clean;
 }
 
@@ -286,6 +313,7 @@ module.exports = {
   msOf,
   arm,
   touch,
+  touchAsync,
   clear,
   state,
   writeFableSessions,

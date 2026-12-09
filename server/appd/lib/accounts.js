@@ -75,6 +75,24 @@ function refreshTokenOf(creds) {
  * a URL; 16 hex chars of SHA-256 is far beyond collision range for a handful of
  * logins.
  */
+/** [v] as text with its keys sorted and undefined fields left out (JSON's own rule), for a comparison. */
+function canonText(v) {
+  if (Array.isArray(v)) return `[${v.map((x) => (x === undefined ? 'null' : canonText(x))).join(',')}]`;
+  if (v && typeof v === 'object') {
+    return `{${Object.keys(v).sort().filter((k) => v[k] !== undefined)
+      .map((k) => `${JSON.stringify(k)}:${canonText(v[k])}`).join(',')}}`;
+  }
+  const s = JSON.stringify(v);
+  return s === undefined ? 'null' : s;
+}
+
+/** Two account records alike but for `savedAt`, keys in any order. */
+function sameRecord(a, b) {
+  const { savedAt: _a, ...x } = a || {};
+  const { savedAt: _b, ...y } = b || {};
+  return canonText(x) === canonText(y);
+}
+
 function fingerprint(creds) {
   const rt = refreshTokenOf(creds);
   if (!rt) return null;
@@ -373,7 +391,14 @@ class AccountStore {
       oauthAccount,
       credentials: creds,
     };
-    this._write(slug, record);
+    // ⚠ Only when the record changed (P10b, 2026-12-09). refreshTick and the
+    // headroom tick save the active login on every pass, and the record then
+    // differed from its file only in `savedAt`: a write that could hold the loop
+    // through a disk stall. So savedAt is the last REAL write. Its readers
+    // (consolidate's newest-label pick, an archive's name, the listing) compare
+    // records; none compares it with the clock.
+    const onDisk = mine.find((e) => e.slug === slug);
+    if (!(onDisk && sameRecord(onDisk.rec, record))) this._write(slug, record);
 
     // The other files are now stale copies of THIS login: same account, older
     // tokens. Clearing them is what stops one login growing a new profile every

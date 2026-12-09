@@ -86,6 +86,41 @@ function save(file, ledger) {
   fs.renameSync(tmp, file);
 }
 
+/**
+ * The daemon's writer for one ledger file (P10b, 2026-12-09): save() did a sync
+ * write + rename on every sweep, the same bytes when nothing grew, and a write
+ * could hold the loop through a disk stall. This one writes the same format and
+ * tmp name, through fs.promises, one write at a time, and only when the ledger's
+ * text differs from the last one it wrote (or the file went). save(ledger) takes
+ * the text at once (later changes to the object are the next save's) and resolves
+ * true when written, false when skipped; it rejects when the write failed.
+ */
+function writer(file) {
+  const fsp = fs.promises;
+  let lastText = null;
+  let chain = Promise.resolve();
+  async function put(text) {
+    if (text === lastText) {
+      try { await fsp.stat(file); return false; } catch { /* gone: written again */ }
+    }
+    lastText = null;
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    await fsp.writeFile(tmp, text, { mode: 0o600 });
+    await fsp.rename(tmp, file);
+    lastText = text;
+    return true;
+  }
+  return {
+    save(ledger) {
+      const text = JSON.stringify(ledger);
+      const p = chain.then(() => put(text));
+      chain = p.catch(() => { });
+      return p;
+    },
+  };
+}
+
 /** 'YYYY-MM-DD' in the host's time zone. */
 function localDay(d) {
   const t = d instanceof Date ? d : new Date(d);
@@ -466,7 +501,7 @@ function modelsOf(ledger, date) {
 }
 
 module.exports = {
-  emptyLedger, load, save, localDay, ingestRecord, wantLine, scanFile, listTranscripts, sweep,
+  emptyLedger, load, save, writer, localDay, ingestRecord, wantLine, scanFile, listTranscripts, sweep,
   summarize, dayRow, dayWindow, dayTotals, correlate, correlationDue, modelsOf,
   beginCorrelationAttempt, settleCorrelationAttempt, CORRELATION_TRIES, CORRELATION_RETRY_MS,
   LEDGER_VERSION, SEEN_RING, KEEP_DAYS, DEFAULT_SINCE_MS, MAX_DEPTH,

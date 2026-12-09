@@ -800,6 +800,23 @@ function endedBefore(c, start) {
 }
 
 /**
+ * The text this process last wrote to each ledger file (P10b, 2026-12-09).
+ *
+ * ⚠ A LOOK THAT COUNTED NOTHING NEW wrote the same ledger again, every minute
+ * per budgeted project, and the write and rename could hold the daemon's loop
+ * through a disk stall. Only the daemon writes a ledger, so while the file is
+ * there it holds the text last written to it, and saveLedger skips writing
+ * that text again. Kept here and not in huginn-appd.js: the tests lift
+ * saveLedger out of the daemon with this module and none of the daemon's own
+ * scope. A failed write leaves the file, and so this memory, as they were.
+ */
+const ledgerTexts = new Map();
+/** Is [text] what this process last wrote to [file]? (The caller checks the file is still there.) */
+function ledgerOnDisk(file, text) { return typeof text === 'string' && ledgerTexts.get(file) === text; }
+/** [text] is now on disk at [file]. */
+function ledgerWritten(file, text) { ledgerTexts.set(file, text); }
+
+/**
  * The ledger as the daemon writes it, never past [maxBytes] (what it reads
  * back: one past that would be refused, and every later look of the project
  * skipped): the conversations that ended before the week began go first (no
@@ -874,5 +891,5 @@ function budgetPush(project, { percent, spentUsd, weeklyUsd, weekStart }) {
 module.exports = {
   WEEK_MS, THRESHOLDS, MIN_WEEKLY_USD, MAX_WEEKLY_USD,
   budgetProblem, cleanBudget, emptyLedger, readLedger, convOf, ledgerSeq, weekOf, readConversation,
-  budgetStep, ledgerText, budgetLine, budgetPush, priceUsd,
+  budgetStep, ledgerText, ledgerOnDisk, ledgerWritten, budgetLine, budgetPush, priceUsd,
 };

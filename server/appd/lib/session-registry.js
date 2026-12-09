@@ -571,7 +571,82 @@ function resumeCommand(entry, hasTranscript, { autocompact = null, name = null }
 const DAEMON_RUN = require('node:crypto').randomUUID();
 function runClock() { return { run: DAEMON_RUN, at: Math.floor(performance.now() * 1000) }; }
 
+/** The stamps mergeLive moves on every row a listing saw: a sighting, not a change. */
+const SIGHTING_FIELDS = ['updatedAt', 'updatedAtMs', 'updatedAtMono', 'updatedRun'];
+
+/**
+ * How long a sighting alone may wait to be written (P10b, 2026-12-09).
+ *
+ * ⚠ THE SIGHTING IS A HEARTBEAT, so it is written late, never dropped. Its
+ * readers: lostHold's "last seen" (a lost row's last sighting), and the order
+ * of rows (onePerConversation, newestFirst), where a row seen later must stay
+ * later. aliveAtLoss does not need it pass by pass: a pass that stamps a row
+ * also lists it in the loss watch, the same reading. So the reconcile writes
+ * the file when anything else changed, when the set of rows it sees changed
+ * (a row that stops being seen keeps an older stamp than every row still seen,
+ * as before), and otherwise at most this often: on disk, a seen row's stamp is
+ * at most this plus a pass old.
+ */
+const SIGHTING_REFRESH_S = 300;
+
+/** [v] as text with its keys sorted and undefined fields left out (JSON's own rule), for a comparison. */
+function canon(v) {
+  if (Array.isArray(v)) return `[${v.map((x) => (x === undefined ? 'null' : canon(x))).join(',')}]`;
+  if (v && typeof v === 'object') {
+    return `{${Object.keys(v).sort().filter((k) => v[k] !== undefined)
+      .map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}`;
+  }
+  const s = JSON.stringify(v);
+  return s === undefined ? 'null' : s;
+}
+
+/**
+ * True when [next] differs from [prev] (the registry as read from disk) only in
+ * the sighting stamps of the rows named in [seen] (the names the listing saw):
+ * a write of [next] would only move those. Key order does not count. Any other
+ * difference (a field, a row added or dropped, a mark set or cleared, a stamp
+ * on a row the listing did not see) is a change.
+ */
+function onlySightingsMoved(prev, next, seen) {
+  const names = seen instanceof Set ? seen : new Set(seen || []);
+  const a = prev && typeof prev === 'object' ? prev : {};
+  const b = next && typeof next === 'object' ? next : {};
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const strip = (row, name) => {
+    if (!names.has(name) || !row || typeof row !== 'object') return row;
+    const out = { ...row };
+    for (const f of SIGHTING_FIELDS) delete out[f];
+    return out;
+  };
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (!own(a, k) || !own(b, k)) return false;
+    if (canon(strip(a[k], k)) !== canon(strip(b[k], k))) return false;
+  }
+  return true;
+}
+
+// The reconcile's last registry write (one per process): the names that pass
+// saw, and when. The bound, shortened by tests (HUGINN_APPD_SIGHTING_MS), is at
+// most SIGHTING_REFRESH_S.
+let sightingWrite = { seen: null, atMs: 0 };
+const SIGHTING_REFRESH_MS = Math.max(200, Math.min(SIGHTING_REFRESH_S * 1000,
+  Number(process.env.HUGINN_APPD_SIGHTING_MS) || SIGHTING_REFRESH_S * 1000));
+const seenKey = (seen) => [...(seen || [])].sort().join('\n');
+
+/**
+ * True when a reconcile pass must write [next] over [prev] (as read from disk):
+ * something besides the sightings of the names in [seen] changed, the set of
+ * names seen is not the one the last write saw, or that write is
+ * SIGHTING_REFRESH_MS old. After a write, sightingWritten(seen, nowMs).
+ */
+function sightingWriteDue(prev, next, seen, nowMs) {
+  return !onlySightingsMoved(prev, next, seen) || seenKey(seen) !== sightingWrite.seen
+    || Math.abs(nowMs - sightingWrite.atMs) >= SIGHTING_REFRESH_MS;
+}
+function sightingWritten(seen, nowMs) { sightingWrite = { seen: seenKey(seen), atMs: nowMs }; }
+
 module.exports = {
+  onlySightingsMoved, sightingWriteDue, sightingWritten, SIGHTING_REFRESH_S, SIGHTING_FIELDS,
   mergeLive, runClock, pruneDead, restorePlan, newestFirst, resumeCommand, isReserved, RESERVED, UUID_RE,
   LOST_KEEP_S, serverOf, sameServer, parseServer, isLost, lostExpired, localTime, endedVerdict, markLost, lostRows,
   setLostFields, pendingRows, lostCauseOf, LOST_MARKS, ENDED_KEEP_S, endMemory,
