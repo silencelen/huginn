@@ -306,6 +306,8 @@ const MD_TAG = Buffer.from('## Context Usage');
 const CONTEXT_MARK = Buffer.from('Context Usage');
 const COLD_LOOKBACK = 4 * 1024 * 1024;
 const SCAN_CHUNK = 1024 * 1024;
+// scanForwardAsync's open: O_NONBLOCK (a FIFO never waits for a writer), O_NOCTTY (a terminal is never made the daemon's).
+const SCAN_FLAGS = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOCTTY || 0);
 
 /** Where a cold start begins reading a transcript of `size` bytes. */
 function coldStart(size) { return size > COLD_LOOKBACK ? size - COLD_LOOKBACK : 0; }
@@ -320,17 +322,66 @@ function scanForward(file, from, to, { aligned = true } = {}) {
   let fd;
   try { fd = fs.openSync(file, 'r'); } catch { return { record: null, scannedTo: from }; }
   try {
-    let pos = from;
-    let record = null;
-    let scannedTo = from;
-    let skipFirst = !aligned && from > 0;
-    let carry = Buffer.alloc(0);
-    while (pos < to) {
+    const scan = forwardScan(from, aligned);
+    for (let pos = from; pos < to;) {
       const buf = Buffer.alloc(Math.min(SCAN_CHUNK, to - pos));
       const n = fs.readSync(fd, buf, 0, buf.length, pos);
       if (n <= 0) break;
       pos += n;
-      const chunk = carry.length ? Buffer.concat([carry, buf.subarray(0, n)]) : buf.subarray(0, n);
+      scan.feed(buf.subarray(0, n));
+    }
+    return scan.result();
+  } finally {
+    try { fs.closeSync(fd); } catch { /* closed */ }
+  }
+}
+
+/**
+ * scanForward with the reads on libuv's pool (P10b): the same chunks, fed to the same walk
+ * (forwardScan), so the record and `scannedTo` are the ones scanForward finds over the same
+ * bytes. A file that cannot be opened is no record, as there; a read that fails rejects, as a
+ * failed readSync throws there.
+ *
+ * ⚠ OPENED O_NONBLOCK, AND ONLY A REGULAR FILE IS READ (as lib/statefile.js readSmall). A FIFO at
+ * a transcript's path held a plain open until a writer came: the look never settled, the name's
+ * later looks waited behind it, every listing hung on that row, and the open held a libuv thread.
+ * The descriptor's own stat decides, so what was opened is what is judged: anything but a regular
+ * file is no record, as a file that cannot be opened.
+ */
+async function scanForwardAsync(file, from, to, { aligned = true } = {}) {
+  let fh;
+  try { fh = await fs.promises.open(file, SCAN_FLAGS); } catch { return { record: null, scannedTo: from }; }
+  try {
+    if (!(await fh.stat()).isFile()) return { record: null, scannedTo: from };
+    const scan = forwardScan(from, aligned);
+    for (let pos = from; pos < to;) {
+      const buf = Buffer.alloc(Math.min(SCAN_CHUNK, to - pos));
+      const { bytesRead: n } = await fh.read(buf, 0, buf.length, pos);
+      if (n <= 0) break;
+      pos += n;
+      scan.feed(buf.subarray(0, n));
+    }
+    return scan.result();
+  } finally {
+    await fh.close().catch(() => { /* closed */ });
+  }
+}
+
+/**
+ * The line walk both scans share, fed the file's bytes in order from `from`: `feed(bytes)` per
+ * read, `result()` at the end ({record, scannedTo}, as scanForward documents them).
+ */
+function forwardScan(from, aligned) {
+  let pos = from;
+  let record = null;
+  let scannedTo = from;
+  let skipFirst = !aligned && from > 0;
+  let carry = Buffer.alloc(0);
+  return {
+    result: () => ({ record, scannedTo }),
+    feed(bytes) {
+      pos += bytes.length;
+      const chunk = carry.length ? Buffer.concat([carry, bytes]) : bytes;
       let at = 0;
       for (;;) {
         const nl = chunk.indexOf(0x0a, at);
@@ -347,15 +398,12 @@ function scanForward(file, from, to, { aligned = true } = {}) {
         if (isContextRecord(d)) record = d;
       }
       carry = Buffer.from(chunk.subarray(at));
-    }
-    return { record, scannedTo };
-  } finally {
-    try { fs.closeSync(fd); } catch { /* closed */ }
-  }
+    },
+  };
 }
 
 module.exports = {
   parseContextMarkdown, contextTableText, recordText,
   parseTokens, categoryId, parseContextUsage, commandStdout, isContextRecord, breakdownFromRecord,
-  coldStart, scanForward, COLD_LOOKBACK, CATEGORY_IDS,
+  coldStart, scanForward, scanForwardAsync, COLD_LOOKBACK, CATEGORY_IDS,
 };

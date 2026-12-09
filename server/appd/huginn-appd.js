@@ -2750,6 +2750,13 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
   // One read of the projects for every row: the context ceiling a project
   // session was launched with (ceilingOfHit), and the membership join below.
   const membership = projectsLib.membershipIndex(listProjects());
+  // ⚠ EVERY ROW'S LOOKS RUN SIDE BY SIDE (P10b). A row's status waits for its transcript's
+  // `/context` look (liveStatusFor) and its headroom for its meta file, both off the loop; awaited
+  // in this loop one row at a time, a slow disk made the listing wait for every row's read in
+  // turn (50 sessions at 100 ms a read: 10 s). So this loop reads each row's state and starts its
+  // looks, and the rows are built below once all of them are back, in tmux's order, from the
+  // same pieces. Looks at one name still run one at a time (contextBreakdownFor).
+  const looks = [];
   for (const line of stdout.trim().split('\n')) {
     if (!line) continue;
     const [name, created, attached, activity, windows, w, h, wsize, sessActivity, panePid,
@@ -2770,6 +2777,14 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
     const stRaw = readSessionState(name);
     const st = stRaw || {};
     stateOf.set(name, stRaw);
+    looks.push({
+      name, created, attached, activity, windows, w, h, wsize, sessActivity, panePid, addressable, st,
+      status: liveStatusFor(name, st, { ceiling: ceilingOfHit(membership.get(name)) }),
+      meta: loadSessionMetaAsync(st.sessionId ?? null),
+    });
+  }
+  const looked = await Promise.all(looks.map(async (l) => ({ ...l, status: await l.status, meta: await l.meta })));
+  for (const { name, created, attached, activity, windows, w, h, wsize, sessActivity, panePid, addressable, st, status, meta } of looked) {
     // LAST REAL WORK, not the pane's last output: window_activity moves on every
     // TUI redraw and every title the state hook writes, which put a session idle
     // since yesterday at "5 minutes ago". A Claude session answers from its
@@ -2823,10 +2838,8 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
       // `context` is counted against the window the session compacts at, not
       // the model's (contextWindowFor) — for a project session the ceiling it
       // was launched with — and the older contextPercent with it.
-      ...statuslineLib.statusFor(STATE_DIR, name, {
-        sessionId: st.sessionId ?? null,
-        windowFor: contextWindowFor(name, st, { ceiling: ceilingOfHit(membership.get(name)) }),
-      }),
+      // The `/context` table behind it is looked at off the loop (liveStatusFor, started above).
+      ...status,
       // Context-window pressure for older clients: `context.percent` when there
       // is a record, else filled from the pane on a preview list. Whether this
       // session is compacting is a cheap marker check, so it works even on the
@@ -2839,7 +2852,7 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
       // Which model this run is on, whether the daemon moved it there, and
       // whether it is waiting for a window. Cheap by construction: headroom.json
       // in memory plus one session-meta read, never a transcript walk.
-      headroom: headroomForSession(st.sessionId ?? null, { settings: headroomSettings, meta: await loadSessionMetaAsync(st.sessionId ?? null) }),
+      headroom: headroomForSession(st.sessionId ?? null, { settings: headroomSettings, meta }),
       hasTranscript: !!(st.transcript && fs.existsSync(st.transcript)),
       title: null,
       preview: [],
@@ -3913,24 +3926,77 @@ async function queueSlashCommand(name, text, origin) {
  * poll of a session that has not run `/context` again costs one stat. Keyed by
  * tmux name; forgotten with the rest of a name's memory (forgetSessionMemory)
  * and reset when the transcript behind the name changes or shrinks.
+ *
+ * ⚠ OFF THE EVENT LOOP (P10b): the stat and the read are fs.promises, and a cold
+ * look reads up to 4 MB. Looks at one name run one at a time (contextLooks), so
+ * each starts where the last one ended, as the synchronous look did; a look whose
+ * memo was forgotten while it waited does not put it back, it looks again cold.
+ *
+ * ⚠ AND A LOOK HAS A CEILING (`ceilingMs`, 10 s). A read that does not come back
+ * (a disk that hangs; a FIFO no longer can, lib/contextusage.js opens O_NONBLOCK)
+ * held every later look of its name, and every listing with them. Past the
+ * ceiling the look is given up: its waiters get what a transcript that cannot be
+ * opened gives (the memo's table when the memo is this file's, else none), the
+ * name's next look goes ahead, and while the given-up read is still out its file
+ * is not read a second time (that look answers the same at once), so a stuck
+ * read never piles more reads onto libuv's pool. A given-up read that comes back
+ * still lands in the memo if nothing moved it meanwhile; it never looks again.
  */
 const contextCache = new Map();   // name -> { transcript, scannedTo, uuid, breakdown }
-function contextBreakdownFor(name, st) {
+const contextLooks = new Map();   // name -> its looks' chain (contextBreakdownFor): one at a time
+function contextBreakdownFor(name, st, ceilingMs = 10 * 1000) {
+  const file = st && st.transcript ? st.transcript : null;
+  const unread = () => { const c = contextCache.get(name); return c && c.transcript === file ? c.breakdown : null; };
+  const prev = contextLooks.get(name);
+  // Each link settles with the read still out after it, if a look was given up: { file, ended, over }.
+  const turn = (prev ? prev.then((out) => out, () => null) : Promise.resolve(null)).then((out) => {
+    const still = out && !out.ended ? out : null;
+    if (still && still.file === file) return { value: unread(), out: still };
+    const quit = { given: false };
+    const read = contextLook(name, st, 1, quit);
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(resolve, ceilingMs); });
+    return Promise.race([read.then((value) => ({ value })), late]).then((won) => {
+      clearTimeout(timer);
+      if (won) return { value: won.value, out: still };
+      quit.given = true;
+      const mark = { file, ended: false };
+      mark.over = read.then(() => { mark.ended = true; }, () => { mark.ended = true; });
+      return { value: unread(), out: mark };
+    }, (e) => { clearTimeout(timer); throw e; });
+  });
+  const chain = turn.then((t) => t.out, () => null);
+  contextLooks.set(name, chain);
+  const done = () => { if (contextLooks.get(name) === chain) contextLooks.delete(name); };
+  chain.then((out) => { if (out && !out.ended) out.over.then(done); else done(); });
+  return turn.then((t) => t.value);
+}
+
+/**
+ * One look of contextBreakdownFor; `again`: how often a forgotten memo is looked at anew;
+ * `quit.given`: the look was given up at its ceiling, and never looks anew.
+ */
+async function contextLook(name, st, again = 1, quit = null) {
   const file = st && st.transcript ? st.transcript : null;
   if (!file) { contextCache.delete(name); return null; }
+  const was = contextCache.get(name);
+  const moved = () => contextCache.get(name) !== was;
   let size;
-  try { size = fs.statSync(file).size; } catch { contextCache.delete(name); return null; }
-  let c = contextCache.get(name);
+  try { size = (await fs.promises.stat(file)).size; } catch { contextCache.delete(name); return null; }
+  if (moved()) return again > 0 && !(quit && quit.given) ? contextLook(name, st, again - 1, quit) : null;
+  let c = was;
   if (!c || c.transcript !== file || size < c.scannedTo) {
     const from = contextusage.coldStart(size);
-    const r = contextusage.scanForward(file, from, size, { aligned: from === 0 });
+    const r = await contextusage.scanForwardAsync(file, from, size, { aligned: from === 0 });
+    if (moved()) return again > 0 && !(quit && quit.given) ? contextLook(name, st, again - 1, quit) : null;
     c = { transcript: file, scannedTo: r.scannedTo, uuid: null, breakdown: null };
     if (r.record) { c.breakdown = contextusage.breakdownFromRecord(r.record); c.uuid = r.record.uuid || null; }
     contextCache.set(name, c);
     return c.breakdown;
   }
   if (size > c.scannedTo) {
-    const r = contextusage.scanForward(file, c.scannedTo, size);
+    const r = await contextusage.scanForwardAsync(file, c.scannedTo, size);
+    if (moved()) return again > 0 && !(quit && quit.given) ? contextLook(name, st, again - 1, quit) : null;
     c.scannedTo = r.scannedTo;
     if (r.record && r.record.uuid !== c.uuid) {
       const b = contextusage.breakdownFromRecord(r.record);
@@ -3954,14 +4020,17 @@ function contextBreakdownFor(name, st) {
  * launched with (`--autocompact`, ceilingOfHit), or null for every other
  * session: the daemon passed it, so it beats a table or a setting that may
  * describe an earlier run on the same transcript.
+ *
+ * The table is the MEMO's (P10b): the resolver reads no file, and `asked` hears
+ * that it was asked; liveStatusFor brings the memo up to date off the loop.
  */
-function contextWindowFor(name, st, { ceiling = null } = {}) {
+function contextWindowFor(name, st, { ceiling = null, asked = null } = {}) {
   return ({ modelId }) => {
-    const breakdown = contextBreakdownFor(name, st);
+    if (asked) asked();
     const c = contextCache.get(name);
     return {
       ceiling,
-      breakdown,
+      breakdown: c ? c.breakdown : null,
       breakdownTranscript: c ? c.transcript : null,
       transcript: st && st.transcript ? st.transcript : null,
       settingsWindow: () => compactwindow.settingsWindowFor({
@@ -3969,6 +4038,34 @@ function contextWindowFor(name, st, { ceiling = null } = {}) {
       }),
     };
   };
+}
+
+/**
+ * statuslineLib.statusFor for `name` with the `/context` table (contextWindowFor)
+ * looked at OFF the event loop (P10b), for the session list, /screen and GET
+ * /context. A record without a context reading never asks for the table and costs
+ * no look, as before. One that asks gets the look (contextBreakdownFor, on libuv's
+ * pool), and when the look changed what the first answer was built from (a new
+ * table, another transcript, a forgotten memo) the answer is built again over the
+ * memo as the look left it: the answer the synchronous look gave. A look that
+ * failed costs the correction and never the row, as a resolver that threw did.
+ */
+async function liveStatusFor(name, st, { ceiling = null, paneLines = null } = {}) {
+  const opts = { sessionId: st && st.sessionId ? st.sessionId : null, paneLines };
+  let asked = false;
+  const first = statuslineLib.statusFor(STATE_DIR, name, {
+    ...opts, windowFor: contextWindowFor(name, st, { ceiling, asked: () => { asked = true; } }),
+  });
+  if (!asked) return first;
+  const c0 = contextCache.get(name);
+  const was = c0 ? [c0.breakdown, c0.transcript] : [null, null];
+  try { await contextBreakdownFor(name, st); } catch {
+    return statuslineLib.statusFor(STATE_DIR, name, { ...opts, windowFor: () => { throw new Error('the /context look failed'); } });
+  }
+  const c1 = contextCache.get(name);
+  const now = c1 ? [c1.breakdown, c1.transcript] : [null, null];
+  if (now[0] === was[0] && now[1] === was[1]) return first;
+  return statuslineLib.statusFor(STATE_DIR, name, { ...opts, windowFor: contextWindowFor(name, st, { ceiling }) });
 }
 
 /**
@@ -5230,6 +5327,35 @@ function transcriptTail(file, from = null, bytes = 64 * 1024) {
 }
 
 /**
+ * transcriptTail with the open, the size and the read on libuv's pool (P10b: the
+ * restart sweep's gate reads up to 4 MB of a transcript Claude appends to). The
+ * same answer: the OPEN file sized and read, and a short read reported as
+ * starting past byte 0.
+ *
+ * ⚠ OPENED O_NONBLOCK, AND ONLY A REGULAR FILE IS READ (as lib/statefile.js
+ * readSmall): a FIFO at the path held a plain open until a writer came, so the
+ * sweep's gate never settled and the open held a libuv thread. Anything else is
+ * a transcript that cannot be read: null, as a failed open.
+ */
+async function transcriptTailAsync(file, from = null, bytes = 64 * 1024) {
+  let fh;
+  try {
+    fh = await fs.promises.open(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOCTTY || 0));
+    const st = await fh.stat();
+    if (!st.isFile()) return null;
+    const start = from == null ? Math.max(0, st.size - bytes) : Math.max(0, Math.min(from, st.size));
+    const len = st.size - start;
+    if (len <= 0) return { text: '', size: st.size, start };
+    const b = Buffer.alloc(len);
+    const { bytesRead: got } = await fh.read(b, 0, len, start);
+    if (got !== len) return { text: b.subarray(0, got).toString('utf8'), size: st.size, start: Math.max(start, 1) };
+    return { text: b.toString('utf8'), size: st.size, start };
+  } catch { return null; } finally {
+    if (fh) await fh.close().catch(() => { });
+  }
+}
+
+/**
  * At most `max` bytes of a transcript from byte `from` — never "everything from
  * there to the end", which is what made a long hold re-read the whole of a
  * growing turn on every poll. Raw bytes, so a caller can stop at a line end
@@ -5329,28 +5455,64 @@ function transcriptBoundary(file) {
   }
 }
 
+/**
+ * transcriptBoundary with each tail read off the loop (transcriptTailAsync), for the
+ * restart sweep's gate (checkGates, P10b). Its body is transcriptBoundary's line for
+ * line with the read awaited, and test/loop-reads-offloop.test.js holds the two to
+ * that. transcriptBoundary keeps its rule inline: test/turn-boundary-from-start-checks
+ * lifts it with transcriptTail alone.
+ */
+async function transcriptBoundaryAsync(file) {
+  let bytes = 64 * 1024;
+  for (;;) {
+    const tail = await transcriptTailAsync(file, null, bytes);
+    if (!tail) return null;
+    const b = typing.boundaryFromTail(tail.text, { fromStart: tail.start === 0 });
+    // Widen only on "I could not SEE a boundary", never on "there isn't one":
+    // a window holding a conversational record has answered the question.
+    if (b.unknown && bytes < TAIL_WIDEN_CAP_BYTES && bytes < tail.size) {
+      bytes = Math.min(bytes * 2, TAIL_WIDEN_CAP_BYTES);
+      continue;
+    }
+    // `noTurnYet`: idle because the whole file holds no turn at all (never
+    // prompted), not because a turn ended. Sends take it as idle; a restart
+    // does not (see restartHold).
+    const noTurnYet = b.idle === true && b.unknown === false && b.lastKind === null;
+    return { ...b, bytes, ...(noTurnYet ? { noTurnYet: true } : {}) };
+  }
+}
+
 /** The boundary as the state reads and the restart sweep use it: no turn yet is no word, as before. */
 function neverTurned(b) {
   return b && b.noTurnYet ? { idle: false, lastKind: null, unknown: true } : b;
 }
 
 async function checkGates(name) {
-  const file = transcriptPath(name);
-  let idle = true;
-  let lastKind = null;
-  let noTurnYet = false;
-  if (file) {
-    const b = transcriptBoundary(file);
-    if (b) {
-      idle = b.idle;
-      lastKind = b.lastKind;
-      noTurnYet = b.noTurnYet === true;
-      if (b.unknown) {
-        log(`typing: ${name}: no conversational record in the last `
-          + `${Math.round(b.bytes / 1024)}KB of the transcript; treating the turn as unfinished`);
+  // Gate 1 for one transcript: its turn (no transcript: the gate passes).
+  const turnOf = async (file) => {
+    const turn = { idle: true, lastKind: null, noTurnYet: false, file };
+    if (file) {
+      // Off the loop (P10b): the restart sweep asks this of every stale row.
+      const b = await transcriptBoundaryAsync(file);
+      if (b) {
+        turn.idle = b.idle;
+        turn.lastKind = b.lastKind;
+        turn.noTurnYet = b.noTurnYet === true;
+        if (b.unknown) {
+          log(`typing: ${name}: no conversational record in the last `
+            + `${Math.round(b.bytes / 1024)}KB of the transcript; treating the turn as unfinished`);
+        }
       }
     }
-  }
+    return turn;
+  };
+  // The run a state names: its transcript (transcriptPath's when the state has none) and its session id.
+  const runOf = (st) => {
+    const file = (st && st.transcript) || transcriptPath(name);
+    return { st, file, key: `${file || ''}\n${(st && st.sessionId) || ''}` };
+  };
+  let judged = runOf(readSessionState(name));
+  let turn = await turnOf(judged.file);
   // ⚠ `-e`, SO THE DIM RUNS SURVIVE THE CAPTURE (P-14). Every rule below strips
   // ANSI for itself and reads exactly as it did without it — except the draft
   // guard, which is the one question whose answer is IN the attributes: Claude
@@ -5390,8 +5552,26 @@ async function checkGates(name) {
   // Whether the 'modal' above is the side question's overlay (`/btw`): it holds
   // every message, but not the Screen tab's own keys, which are how it is used.
   const paneSide = lines ? sideLib.overlayUp(lines) : false;
-  return { idle, lastKind, noTurnYet, paneWhy, paneSide, starting, composerEmpty, composerHolds, composer, shell, shellMode,
-    sessionState: readSessionState(name), transcript: file, lines };
+  // ⚠ THE VERDICT IS ABOUT THE RUN THAT IS THE SESSION'S WHEN IT IS USED (P10b). The turn read
+  // waits on the disk now, and a session resumed onto a new transcript in that wait was judged
+  // idle from the OLD file while its new run was mid-turn: the pump typed a queued message into
+  // a running turn, the restart sweep restarted a session whose hook word still lagged. So after
+  // the last await the run is looked at again (its transcript and session id): moved, it is
+  // judged once more; moved again during that read, the verdict is void (unfinished, never idle)
+  // and the next pass judges it afresh. The state handed back is always the one read last.
+  let now = runOf(readSessionState(name));
+  if (now.key !== judged.key) {
+    log(`typing: ${name}: the session moved to another run while its turn was read; reading it again`);
+    judged = now;
+    turn = await turnOf(judged.file);
+    now = runOf(readSessionState(name));
+    if (now.key !== judged.key) {
+      log(`typing: ${name}: the session moved again while its turn was read; treating the turn as unfinished`);
+      turn = { ...turn, idle: false, lastKind: null, noTurnYet: false };
+    }
+  }
+  return { idle: turn.idle, lastKind: turn.lastKind, noTurnYet: turn.noTurnYet, paneWhy, paneSide, starting, composerEmpty,
+    composerHolds, composer, shell, shellMode, sessionState: now.st, transcript: turn.file, lines };
 }
 
 /**
@@ -5694,6 +5874,34 @@ async function pumpQueue(name) {
       const heldBefore = q.blockedBy;
       const gate = await checkGates(name);
       if (q.entries[0] !== entry) continue;   // taken out while the gate was read (above)
+      // ⚠ AND REPLACED WHILE THE GATE WAS READ (P10b): its transcript read waits on the disk,
+      // and a session ended and made again under the name in that wait is not the one this entry
+      // was queued for: failed as above, never typed. A send with a birth time is typed ONLY when
+      // the session's birth is known again and equals it. A listing that no longer saw the old
+      // session (or a route's sessionExists that missed it) let its birth go, and nothing may have
+      // listed the new one yet: a missing birth is asked of tmux once more (sessionExists reads
+      // the same `#{session_created}`). Gone: failed as ended, as the sends behind it are; born at
+      // another time: failed as replaced. Null (tmux did not answer) holds, as above. A send that
+      // never had a birth goes as before.
+      if (entry.born) {
+        if (!sessionBorn.get(name)) {
+          const again = await sessionExists(name);
+          if (again === null) return;
+          if (q.entries[0] !== entry) continue;   // taken out while tmux was asked
+          if (again === false) {
+            q.entries.shift();
+            q.lastError = SEND_SESSION_ENDED;
+            failSend(name, entry, SEND_SESSION_ENDED);
+            continue;
+          }
+        }
+        if (sessionBorn.get(name) !== entry.born) {
+          q.entries.shift();
+          q.lastError = SEND_SESSION_REPLACED;
+          failSend(name, entry, SEND_SESSION_REPLACED);
+          continue;
+        }
+      }
       // A queued `/rename` that Claude Code's live name has overtaken (a name
       // typed by hand, or the one it would give) is let go, never typed. Asked
       // on every pass, after the gate and with no await before sendTextToPane;
@@ -9760,31 +9968,34 @@ async function captureScreen(name, {
     // The pane is the only CURRENT source for these; the transcript lags a turn.
     // contextPercent is the huginn-statusline `ctx N%` (context-window pressure),
     // which the old regex swallowed into `branch` — now parsed out for the meter.
-    ...(() => {
-      const st = parseStatusLine(lines);
-      // What Claude Code's status line last reported (lib/statusline.js), with
-      // the pane deciding whether fast mode is available; the scraped `ctx N%`
-      // and model only where there is no record.
-      const sess = readSessionState(name);
-      const live = statuslineLib.statusFor(STATE_DIR, name, {
-        sessionId: sess && sess.sessionId ? sess.sessionId : null, paneLines: lines,
-        windowFor: contextWindowFor(name, sess, { ceiling: contextCeilingOf(name) }),
-      });
-      return {
-        liveModel: st.model, liveMode: st.mode, liveBranch: st.branch,
-        contextPercent: live.context ? live.context.percent : st.contextPercent,
-        ...live,
-        model: live.model ?? st.model ?? null,
-        // Claude Code's own input queue, as on the session row (ccQueueFor).
-        // Not folded into the hash: a change to it repaints the pane anyway.
-        // `ccQueueHash` names it (ccqueue.wireHash): a client that echoes it as
-        // `qheld` gets the items only when they changed (the /screen route).
-        ...(() => {
-          const q = ccQueueFor(name, sess);
-          return { ccQueue: q, ccQueueHash: ccqueue.wireHash(q) };
-        })(),
-      };
-    })(),
+    ...(await screenLive(name, lines)),
+  };
+}
+
+/**
+ * The status-line part of a /screen answer (captureScreen), with the transcript
+ * reads behind it OFF the event loop (P10b): the `/context` table through
+ * liveStatusFor and Claude Code's queue through ccQueueForAsync, the list's own.
+ * The same fields, in the same order, as when they were read on the loop.
+ */
+async function screenLive(name, lines) {
+  const st = parseStatusLine(lines);
+  // What Claude Code's status line last reported (lib/statusline.js), with
+  // the pane deciding whether fast mode is available; the scraped `ctx N%`
+  // and model only where there is no record.
+  const sess = readSessionState(name);
+  const live = await liveStatusFor(name, sess, { ceiling: contextCeilingOf(name), paneLines: lines });
+  // Claude Code's own input queue, as on the session row (ccQueueForAsync).
+  // Not folded into the hash: a change to it repaints the pane anyway.
+  // `ccQueueHash` names it (ccqueue.wireHash): a client that echoes it as
+  // `qheld` gets the items only when they changed (the /screen route).
+  const q = await ccQueueForAsync(name, sess);
+  return {
+    liveModel: st.model, liveMode: st.mode, liveBranch: st.branch,
+    contextPercent: live.context ? live.context.percent : st.contextPercent,
+    ...live,
+    model: live.model ?? st.model ?? null,
+    ccQueue: q, ccQueueHash: ccqueue.wireHash(q),
   };
 }
 
@@ -13686,7 +13897,7 @@ function notifyProposal(project) {
  * read here and its persona never had the tag. The owner's direct edits go
  * through the token-guarded routes and never through this reader.
  */
-function detectManifest(project) {
+async function detectManifest(project, again = 1) {
   if (!project || !project.lead || !project.manifest || !project.manifest.tag) return project;
   // A draft with members running is a record from before an adoption ended
   // the draft ([endDraft]); it is moved on before its lead's block is read.
@@ -13694,9 +13905,10 @@ function detectManifest(project) {
   if ((project.status === 'drafting' || project.status === 'proposed') && running.length) {
     project = endDraft(project.id, running[0].claudeName || running[0].name) || project;
   }
-  if (project.status === 'active') return detectRosterChange(project);
+  if (project.status === 'active') return detectRosterChange(project, again);
   if (project.status !== 'drafting' && project.status !== 'proposed') return project;
-  const text = leadTurnText(project);
+  const text = await leadTurnText(project);
+  if (text === null) return judgedAgain(project, again);
   if (!text) return project;
 
   const tag = project.manifest.tag;
@@ -13795,18 +14007,39 @@ function rejudgeWaiting(p) {
  * from. Its state file names the transcript; the stored session id is the
  * fallback. Forty events, main thread only (a subagent's text is not the lead
  * speaking). Empty when nothing can be read.
+ *
+ * ⚠ READ OFF THE EVENT LOOP (P10b: every tagged project's lead, every reconcile
+ * and every project GET): the stat and the tail on libuv's pool
+ * (readTranscriptTailAsync, readTranscript's own tail). The read waits, so a
+ * project that moved meanwhile (this process wrote it, or a refresh read a hand
+ * edit: projectsById holds another record) answers null, and the caller judges
+ * the record as it is now (judgedAgain), never a block against the old one.
  */
-function leadTurnText(project) {
+async function leadTurnText(project) {
   const st = readSessionState(project.lead.name);
   const file = (st && st.transcript)
     || (project.lead.sessionId ? findTranscriptFile(project.lead.sessionId) : null);
   if (!file) return '';
+  const mark = projectsById().get(project.id);
+  let text = '';
   try {
-    const t = readTranscript(file, { limit: 40 });
-    return (t.events || [])
+    const t = await readTranscriptTailAsync(file, await fs.promises.stat(file), { limit: 40 });
+    text = (t.events || [])
       .filter((e) => e.kind === 'assistant' && !e.sidechain && typeof e.text === 'string')
       .map((e) => e.text).join('\n');
-  } catch { return ''; }
+  } catch { text = ''; }
+  return projectsById().get(project.id) === mark ? text : null;
+}
+
+/**
+ * detectManifest over the record as it is NOW, after it moved while its lead was
+ * read (leadTurnText null): once more, with a read of its own; a record that
+ * moves again is answered as it is and judged by the next look.
+ */
+function judgedAgain(project, again) {
+  const now = projectsById().get(project.id);
+  if (!now) return project;
+  return again > 0 ? detectManifest(jsonCopy(now), again - 1) : jsonCopy(now);
 }
 
 /**
@@ -13830,8 +14063,9 @@ function leadTurnText(project) {
  * is applied) — its content token does, and that is what the approve route
  * checks, so a card drawn for the old one cannot approve the new one.
  */
-function detectRosterChange(project) {
-  const text = leadTurnText(project);
+async function detectRosterChange(project, again = 1) {
+  const text = await leadTurnText(project);
+  if (text === null) return judgedAgain(project, again);
   if (!text) return project;
   const tag = project.manifest.tag;
   const parsed = projectsLib.parseManifest(text, tag, { cwd: project.cwd });
@@ -14654,7 +14888,7 @@ async function reconcileProjectsPass() {
     if (row.status === 'archived') { forgetWatch(row.id); continue; }
     let project = loadProject(row.id);
     if (!project) continue;
-    project = detectManifest(project);
+    project = await detectManifest(project);
     const plan = projectsLib.reconcilePlan(project, live);
     const ok = await projectsLib.confirmPlan(project, plan, {
       ledger: projectAbsence, now: nowMs, windowMs: ABSENT_CONFIRM_MS, probe: probeSessionEnded,
@@ -22608,11 +22842,8 @@ async function handleRequest(req, res) {
       const name = m[1];
       if (!(await requireSession(res, name))) return;
       const st = readSessionState(name);
-      const live = statuslineLib.statusFor(STATE_DIR, name, {
-        sessionId: st && st.sessionId ? st.sessionId : null,
-        windowFor: contextWindowFor(name, st, { ceiling: contextCeilingOf(name) }),
-      });
-      const breakdown = contextBreakdownFor(name, st);
+      const live = await liveStatusFor(name, st, { ceiling: contextCeilingOf(name) });
+      const breakdown = await contextBreakdownFor(name, st);
       return sendJson(res, 200, {
         context: live.context,
         model: live.model ?? (breakdown && breakdown.model ? breakdown.model.display : null),
@@ -24020,9 +24251,14 @@ async function handleRequest(req, res) {
       await projectsFresh(300);
       const sessions = await listSessions();
       const rows = [];
-      for (const stored of listProjects()) {
+      for (const listed of listProjects()) {
+        // Each record as the memo holds it at its turn (P10b): the detectManifest
+        // before it waited on a lead's transcript, and a copy taken before that
+        // wait could adopt a block twice or move a project moved meanwhile.
+        const held = projectsById().get(listed.id);
+        if (!held) continue;
         // Adopting a manifest on a READ is deliberate; see [detectManifest].
-        const project = detectManifest(stored);
+        const project = await detectManifest(jsonCopy(held));
         if (!all && project.status === 'archived') continue;
         rows.push(projectsLib.projectRow(project,
           projectsLib.joinMembers(project, sessions || [], readNativeRegistry())));
@@ -24508,7 +24744,7 @@ async function handleRequest(req, res) {
        * of twice.
        */
       if (req.method === 'GET' && sub === '') {
-        const project = detectManifest(stored);
+        const project = await detectManifest(stored);
         const sessions = await listSessions();
         const joined = projectsLib.joinMembers(project, sessions || [], readNativeRegistry());
         return sendJson(res, 200, {
@@ -24535,7 +24771,7 @@ async function handleRequest(req, res) {
       }
 
       if (req.method === 'GET' && sub === '/dashboard') {
-        return sendJson(res, 200, await projectDashboard(detectManifest(stored)));
+        return sendJson(res, 200, await projectDashboard(await detectManifest(stored)));
       }
 
       /**
@@ -24742,7 +24978,7 @@ async function handleRequest(req, res) {
         // Read the lead's tail once more: a block written since the card was
         // drawn replaces the pending change, and the checks below are what
         // catch it.
-        const project = fresh.status === 'active' ? detectRosterChange(fresh) : fresh;
+        const project = fresh.status === 'active' ? await detectRosterChange(fresh) : fresh;
         const pc = project.pendingChange;
         if (!pc) return sendErr(res, 409, 'this project has no roster change waiting');
         const wantRev = Number(body.rev);
@@ -24809,7 +25045,7 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         const fresh = loadProject(projectId);
         if (!fresh) return sendErr(res, 404, 'no such project');
-        const project = fresh.status === 'active' ? detectRosterChange(fresh) : fresh;
+        const project = fresh.status === 'active' ? await detectRosterChange(fresh) : fresh;
         if (!project.pendingChange) return sendErr(res, 409, 'this project has no roster change waiting');
         if (body.token != null && body.token !== '' && body.token !== projectsLib.changeToken(project.pendingChange)) {
           return sendJson(res, 409, {
