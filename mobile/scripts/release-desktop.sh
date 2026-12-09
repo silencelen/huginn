@@ -390,6 +390,21 @@ if [ "$SKIP_TESTS" = 0 ]; then
   }
   # The names of the tests a TAP log says passed (a skip or a todo is not a pass).
   appd_passed_names() { sed -nE '/# (SKIP|TODO)/d; s/^[[:space:]]*ok [0-9]+ - (.*)$/\1/p' "$1"; }
+  # What a TAP log says about FILE: each failing test's `not ok` line and its
+  # block (the error, expected and actual, where), at most 60 lines. Printed
+  # when FILE's retry passes: the gate is green then and the full run's log is
+  # deleted, so without it the cause of the first failure is lost.
+  appd_failure_excerpt() {
+    awk -v file="$2" -v max=60 '
+      function flush(  n, i, l) {
+        if (hit) { n = split(blk, l, "\n"); for (i = 1; i < n && shown < max; i++) { print "    " l[i]; shown++ } }
+        blk = ""; hit = 0; inb = 0
+      }
+      /^[[:space:]]*not ok [0-9]+ - / { flush(); blk = $0 "\n"; inb = 1; hit = index($0, file) > 0; next }
+      inb { blk = blk $0 "\n"; if (index($0, file) > 0) hit = 1; if ($0 ~ /^[[:space:]]*\.\.\.$/) flush() }
+      END { flush() }
+    ' "$1"
+  }
 
   # ⚠ EVERY RUN IS BOUNDED. With no timeout, one hung test held a gate for
   # fourteen hours. --test-timeout bounds each test AND each file as a whole
@@ -421,6 +436,8 @@ EOF
       RETRY_LOG="$(mktemp)"
       if node --test --test-timeout="$TEST_TIMEOUT_MS" "$RETRY_FILE" > "$RETRY_LOG" 2>&1; then
         echo "[gate] retried once: $RETRY_FILE"
+        echo "[gate] what the full run said about it:"
+        appd_failure_excerpt "$NODE_LOG" "$RETRY_FILE" || true
       else
         tail -30 "$RETRY_LOG"
         echo "REFUSING: server tests failed twice on $RETRY_FILE (retry log: $RETRY_LOG)" >&2; exit 1
