@@ -9,6 +9,25 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.30.1 — 2026-12-09
+
+### Fixed
+- During a disk stall the daemon reads each state file one read at a time, instead of starting one more read for
+  every save while the earlier ones are stuck (they held every worker thread, and queued saves were answered one 2 s
+  ceiling after another, the tenth after about 20 s). Saves that arrive meanwhile wait for that read and are answered
+  within about 2 s, and still save if the disk answers in time; a read that never returns gets one retry after 5 s.
+- A projects folder removed and made again with its inode given back (a restore from a backup) is watched anew: it
+  is told apart by its birth time where the filesystem keeps one.
+- The session registry, account records, headroom state, fable-sessions list and the budget and usage ledgers are
+  written only when they change (session sightings at least every fifth reconcile pass, headroom time stamps at most
+  every 5 minutes), and the sentinel heartbeat and the usage ledger are written off the event loop, so a disk stall
+  no longer holds the daemon at every tick.
+- A usage window's reset time no longer carries the usage endpoint's sub-second jitter: it is rounded up to the next
+  whole second, never earlier than the endpoint said.
+- A fable-sessions list that something else empties, edits or replaces is written again at the next tick; a stop
+  during a slow usage-ledger write waits for it (within the stop's 2 s), and temporary files left by earlier stops
+  are removed when the ledger is read.
+
 ## 3.30.0 — 2026-12-08
 
 ### Added
