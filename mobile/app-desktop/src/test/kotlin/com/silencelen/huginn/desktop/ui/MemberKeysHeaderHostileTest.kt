@@ -9,7 +9,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.rightClick
+import com.silencelen.huginn.ui.PROJECT_MEMBER_DOT_TAG
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
@@ -103,12 +107,16 @@ class MemberKeysHeaderHostileTest {
     private fun ComposeUiTest.top(label: String) =
         onAllNodesWithText(label, useUnmergedTree = true).fetchSemanticsNodes().first().boundsInRoot.top
 
-    /** The row menu button on the same line as the row that shows [label]. */
+    /** The member row (by its dot) on the same line as the row that shows [label]. */
     private fun ComposeUiTest.doorOf(label: String): Int {
         val y = onAllNodesWithText(label, useUnmergedTree = true).fetchSemanticsNodes().first().boundsInRoot.center.y
-        val doors = onAllNodesWithContentDescription("Member actions").fetchSemanticsNodes()
+        val doors = onAllNodesWithTag(PROJECT_MEMBER_DOT_TAG, useUnmergedTree = true).fetchSemanticsNodes()
         return doors.indices.minBy { abs(doors[it].boundsInRoot.center.y - y) }
     }
+
+    /** A right-click on member row [i], just past its dot: the row is the member menu's door (it has no ⋮). */
+    private fun ComposeUiTest.rightClickRow(i: Int) =
+        onAllNodesWithTag(PROJECT_MEMBER_DOT_TAG, useUnmergedTree = true)[i].performMouseInput { rightClick(Offset(width + 4f, height / 2f)) }
 
     // ------------------------------------------------------------ attack 1: keys
 
@@ -122,7 +130,7 @@ class MemberKeysHeaderHostileTest {
         var cluster by mutableStateOf(listOf(docs, winding, gone))
         tree(log) { cluster }
         val before = listOf("Winding", "Gone").sortedBy { top(it) }
-        onAllNodesWithContentDescription("Member actions")[doorOf("Gone")].performClick()
+        rightClickRow(doorOf("Gone"))
         frames()
         val own = listOf(shown("Open"), shown("Copy session name"))
         cluster = listOf(docs, gone, winding)
@@ -151,8 +159,8 @@ class MemberKeysHeaderHostileTest {
         val gone = db.copy(present = false, alive = false, endedAt = endedSec)
         var cluster by mutableStateOf(listOf(gone, gone, api, api))
         tree(log) { cluster }
-        onAllNodesWithContentDescription("Member actions").assertCountEquals(4)
-        onAllNodesWithContentDescription("Member actions")[1].performClick()
+        onAllNodesWithTag(PROJECT_MEMBER_DOT_TAG, useUnmergedTree = true).assertCountEquals(4)
+        rightClickRow(1)
         frames()
         cluster = listOf(api, gone, api, gone, gone)
         frames()
@@ -160,7 +168,7 @@ class MemberKeysHeaderHostileTest {
         frames()
         cluster = listOf(gone, api)
         frames()
-        onAllNodesWithContentDescription("Member actions").assertCountEquals(2)
+        onAllNodesWithTag(PROJECT_MEMBER_DOT_TAG, useUnmergedTree = true).assertCountEquals(2)
         listOf("Copy session name", "Rename…").forEach { verb ->
             if (shown(verb) > 0) {
                 onAllNodesWithText(verb)[0].performClick()
@@ -175,7 +183,7 @@ class MemberKeysHeaderHostileTest {
         val log = mutableListOf<String>()
         var cluster by mutableStateOf(listOf(docs, db))
         tree(log) { cluster }
-        onAllNodesWithContentDescription("Member actions")[doorOf("Schema")].performClick()
+        rightClickRow(doorOf("Schema"))
         frames()
         val offered = shown("Kill session")
         // The poll: asked to wrap up and still winding down. Its end changes, so its key does.

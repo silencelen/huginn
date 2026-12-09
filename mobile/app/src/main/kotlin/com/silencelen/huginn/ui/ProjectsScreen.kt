@@ -73,6 +73,12 @@ fun ProjectsScreen(
      * gets.
      */
     onEndProject: ((ProjectRow) -> Unit)? = null,
+    /**
+     * When a member's session last did anything (epoch seconds), from the session
+     * list the app already holds, by tmux name: a member row shows it as a session
+     * row does ("4h"). Null draws no times; this screen fetches nothing for it.
+     */
+    memberActivityAt: ((ProjectLive) -> Long?)? = null,
 ) {
     var sheet by rememberSaveable { mutableStateOf(false) }
 
@@ -88,6 +94,7 @@ fun ProjectsScreen(
             onToggle = onToggle,
             onOpenProject = onOpenProject,
             onOpenMember = { _, live -> onOpenMember(live) },
+            memberActivityAt = memberActivityAt,
             onCreate = null,
             // The same rule as Apps: this destination owns the scroll, because
             // nothing around the tree provides one.

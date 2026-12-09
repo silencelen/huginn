@@ -91,6 +91,12 @@ class MemberMenusHostileTest {
     /** 40 characters three ways: Latin, wide (CJK), astral (20 code points = 40 UTF-16 units). */
     private fun longNames() = listOf("latin" to "W".repeat(40), "wide" to cp(0x754C).repeat(40), "astral" to cp(0x1F680).repeat(20))
 
+    /** One node per member row (its dot), in the tree's order. */
+    private fun ComposeUiTest.memberRows() = onAllNodesWithTag(com.silencelen.huginn.ui.PROJECT_MEMBER_DOT_TAG, useUnmergedTree = true)
+
+    /** A right-click on member row [i], just past its dot: the row is the member menu's door (it has no ⋮). */
+    private fun ComposeUiTest.rightClickRow(i: Int) = memberRows()[i].performMouseInput { rightClick(Offset(width + 4f, height / 2f)) }
+
     private fun ComposeUiTest.tree(
         log: MutableList<String>,
         projects: List<ProjectRow> = listOf(project),
@@ -155,8 +161,8 @@ class MemberMenusHostileTest {
         val log = mutableListOf<String>()
         var cluster by mutableStateOf(listOf(db, docs))
         tree(log) { mapOf("p1" to cluster) }
-        // Role breaks the tie: db, then docs. Open docs' menu button.
-        onAllNodesWithContentDescription("Member actions")[1].performClick()
+        // Role breaks the tie: db, then docs. Open docs' menu (a right-click on its row).
+        rightClickRow(1)
         frames()
         // The next poll: docs needs you, so it moves to the top under the open menu.
         cluster = listOf(db, docs.copy(needsYou = true))
@@ -171,8 +177,8 @@ class MemberMenusHostileTest {
         val log = mutableListOf<String>()
         var cluster by mutableStateOf(listOf(api, web))
         tree(log) { mapOf("p1" to cluster) }
-        // Both have no session, so role breaks the tie: api, then web. Open api's menu button.
-        onAllNodesWithContentDescription("Member actions")[0].performClick()
+        // Both have no session, so role breaks the tie: api, then web. Open api's menu (a right-click on its row).
+        rightClickRow(0)
         frames()
         // The next poll: api was asked to end before it ever spawned, so it sinks below web.
         cluster = listOf(api.copy(endedAt = 1_700_000_000_000L), web)
@@ -234,17 +240,21 @@ class MemberMenusHostileTest {
     }
 
     @Test
-    fun `the tree keeps a member's menu button on screen beside a 40-character display name`() = runComposeUiTest {
+    fun `the tree keeps a member's last-activity time on screen beside a 40-character display name`() = runComposeUiTest {
         var label by mutableStateOf<String?>(null)
-        tree(mutableListOf(), widthDp = 320) { mapOf("p1" to listOf(db.copy(label = label))) }
+        // The row's trailing mark is its time since the ⋮ went: its session, active at the
+        // test clock's zero, reads "now".
+        tree(mutableListOf(), sessions = listOf(Session(name = db.name, activityAt = 1L)), widthDp = 320) {
+            mapOf("p1" to listOf(db.copy(label = label)))
+        }
         val pane = with(density) { 320.dp.toPx() }
         val misses = mutableListOf<String>()
         longNames().forEach { (kind, name) ->
             label = name
             frames(3)
-            val door = onAllNodesWithContentDescription("Member actions")[0].fetchSemanticsNode().boundsInRoot
+            val door = onAllNodesWithText("now", useUnmergedTree = true)[0].fetchSemanticsNode().boundsInRoot
             if (door.width < 1f || door.right > pane + 0.5f) {
-                misses += "$kind: the member's menu button at $door in a ${pane}px tree"
+                misses += "$kind: the member's time at $door in a ${pane}px tree"
             }
         }
         assertTrue(misses.isEmpty(), misses.joinToString("\n"))
@@ -328,12 +338,12 @@ class MemberMenusHostileTest {
         val dbEnded = db.copy(present = false, alive = false, endedAt = 1_700_000_000_000L)
         var cluster by mutableStateOf(listOf(dbEnded, web, lead, db, api))
         tree(log) { mapOf("p1" to cluster) }
-        onAllNodesWithContentDescription("Member actions").assertCountEquals(5)
+        memberRows().assertCountEquals(5)
         // Each menu is probed by an item it holds: Rename… on a live row; Copy session name on the
         // ENDED db row, which offers no Rename… since the lead's 12-08 fix — the route names a member
         // by its role, and this ended row's role is its live successor's, which a rename here reached.
         repeat(5) { i ->
-            onAllNodesWithContentDescription("Member actions")[i].performClick()
+            rightClickRow(i)
             frames()
             if (onAllNodesWithText("Rename…").fetchSemanticsNodes().isNotEmpty()) onNodeWithText("Rename…").performClick()
             else onNodeWithText("Copy session name").performClick()
@@ -344,6 +354,6 @@ class MemberMenusHostileTest {
         frames()
         cluster = listOf(dbEnded, dbEnded, api, api, web)
         frames()
-        onAllNodesWithContentDescription("Member actions").assertCountEquals(5)
+        memberRows().assertCountEquals(5)
     }
 }

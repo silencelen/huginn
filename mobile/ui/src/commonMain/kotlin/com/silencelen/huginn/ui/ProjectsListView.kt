@@ -24,8 +24,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import com.silencelen.huginn.ui.theme.StateDot
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.silencelen.huginn.data.ProjectLive
@@ -107,9 +112,10 @@ fun ProjectsListView(
      */
     rowTrailing: (@Composable (ProjectRow) -> Unit)? = null,
     /**
-     * The same additive slot for a MEMBER row: the shell's ⋮ at the row's end,
-     * after the status. The desktop puts the member's session menu here; the
-     * phone passes null (it has no member menu), which draws nothing.
+     * The same additive slot for a MEMBER row: the shell's own control at the row's
+     * end, after the time. No shell passes one since member rows became session rows
+     * (12-08): the desktop's member menu is the right-click ([memberMenuArea]), as on
+     * its session rows, and the phone has none. Null draws nothing.
      */
     memberTrailing: (@Composable (ProjectRow, ProjectLive) -> Unit)? = null,
     /**
@@ -118,6 +124,23 @@ fun ProjectsListView(
      * row bare, which is what the phone gets.
      */
     memberMenuArea: (@Composable (ProjectRow, ProjectLive, @Composable () -> Unit) -> Unit)? = null,
+    /**
+     * When a member last did real work, in epoch SECONDS: its session's `activityAt`,
+     * found by the member's tmux name in the shell's own session list. The row shows it
+     * as a session row does ("4h"). Null, or null for a member, draws no time.
+     */
+    memberActivityAt: ((ProjectLive) -> Long?)? = null,
+    /**
+     * The face and size the shell's session rows draw a session's NAME in, so a member's
+     * name reads like one. Null is the shared row's mono name, which is the phone's.
+     */
+    memberNameStyle: TextStyle? = null,
+    /**
+     * Hover words for a member row's dot and its time, as the session rows have them:
+     * the shell wraps the mark in its own tooltip showing the words. The shared view
+     * knows no tooltips; null (the phone) draws the marks bare.
+     */
+    memberTip: (@Composable (words: String, content: @Composable () -> Unit) -> Unit)? = null,
 ) {
     val ordered = remember(projects) { ProjectRules.orderedProjects(projects) }
     val scrollState = rememberScrollState()
@@ -176,6 +199,9 @@ fun ProjectsListView(
                 trailing = rowTrailing?.let { slot -> { slot(project) } },
                 memberTrailing = memberTrailing?.let { slot -> { m -> slot(project, m) } },
                 memberMenuArea = memberMenuArea?.let { area -> { m, row -> area(project, m, row) } },
+                memberActivityAt = memberActivityAt,
+                memberNameStyle = memberNameStyle,
+                memberTip = memberTip,
             )
             HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
         }
@@ -195,6 +221,9 @@ private fun ProjectRowItem(
     trailing: (@Composable () -> Unit)? = null,
     memberTrailing: (@Composable (ProjectLive) -> Unit)? = null,
     memberMenuArea: (@Composable (ProjectLive, @Composable () -> Unit) -> Unit)? = null,
+    memberActivityAt: ((ProjectLive) -> Long?)? = null,
+    memberNameStyle: TextStyle? = null,
+    memberTip: (@Composable (String, @Composable () -> Unit) -> Unit)? = null,
 ) {
     val ordered = remember(members) { ProjectRules.ordered(members.orEmpty()) }
     Column(Modifier.fillMaxWidth()) {
@@ -264,11 +293,18 @@ private fun ProjectRowItem(
                 // name, and keyed by "" alone every such row was one key, matched by
                 // position, so a menu opened on one acted on another (12-08 check).
                 androidx.compose.runtime.key(m.role, m.endedAt, m.name) {
+                    // The row its session name belongs to: only that one wears the session's time
+                    // and, winding down, its state (a reused name's ended record is listed too).
+                    val shown = ProjectRules.shownMember(ordered, m.name) === m
                     val row: @Composable () -> Unit = {
                         MemberRow(
                             m,
                             nowMs,
                             onClick = if (ProjectRules.opensSession(m)) ({ onOpenMember(m) }) else null,
+                            shown = shown,
+                            activityAt = memberActivityAt?.invoke(m),
+                            nameStyle = memberNameStyle,
+                            tip = memberTip,
                             trailing = memberTrailing?.let { slot -> { slot(m) } },
                         )
                     }
@@ -280,30 +316,83 @@ private fun ProjectRowItem(
     }
 }
 
+/**
+ * A member row drawn as a SESSION row (12-08): the session row's state dot, the
+ * member's name in the face the shell's session rows give a session's name, and on
+ * the right how long since its session last did anything. No status word and no ⋮:
+ * the words the row used to print are the dot's hover now ([tip]), and the shell's
+ * menu is the right-click around the row.
+ */
 @Composable
-private fun MemberRow(member: ProjectLive, nowMs: Long, onClick: (() -> Unit)?, trailing: (@Composable () -> Unit)? = null) {
+private fun MemberRow(
+    member: ProjectLive,
+    nowMs: Long,
+    onClick: (() -> Unit)?,
+    /** This row is the one its session name belongs to ([ProjectRules.shownMember]). */
+    shown: Boolean,
+    /** Its session's `activityAt`, epoch seconds; null when the shell's list has none. */
+    activityAt: Long?,
+    nameStyle: TextStyle?,
+    tip: (@Composable (String, @Composable () -> Unit) -> Unit)?,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    // An ended member's end IS its last activity, and its row says so in words. A record
+    // listed under a name a live member now holds ended, whatever answers to that name.
+    val ended = if (shown) ProjectRules.endedWords(member, nowMs) else ProjectRules.formerWords(member, nowMs)
+    // Only its own session's activity: not a reused name's, a gone session's, or an older
+    // session's of the same name (ProjectRules.shownActivity).
+    val at = ProjectRules.shownActivity(member, activityAt, shown)
+    val time = at?.let { TimeWords.short(it, nowMs) }?.takeIf { it.isNotEmpty() }
+    val timeTip = at?.let { s -> TimeWords.ago(s, nowMs).takeIf { it.isNotBlank() }?.let { "Last activity $it" } }.orEmpty()
+    val tipped: @Composable (String, @Composable () -> Unit) -> Unit = tip ?: { _, mark -> mark() }
+    val end: (@Composable RowScope.() -> Unit)? = if (ended == null && time == null && trailing == null) null else {
+        {
+            if (ended != null) {
+                // The ended words SHARE the line rather than taking what they want: a long
+                // status once kept its width and the member's name went to nothing
+                // (2026-10-30). Shared (ListRow.trailingShares), both ellipsize.
+                Text(
+                    ended,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            } else if (time != null) {
+                // A short mark, as on a session row: the name gives way to it, never the reverse.
+                tipped(timeTip) {
+                    Text(
+                        time,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+            trailing?.invoke()
+        }
+    }
     // The house row, inset one step past the project it belongs to.
     ListRow(
         title = memberLabel(member),
         onClick = onClick,
         modifier = Modifier.padding(start = 18.dp),
-        leading = { MemberDot(ProjectRules.stateWord(member)) },
-        trailingShares = true,
-        // The status SHARES the line rather than taking what it wants: at the pane's
-        // narrowest "needs you — permission" kept its width and the member's name
-        // went to nothing (2026-10-30). Shared (ListRow.trailingShares), the two
-        // split it and both ellipsize.
-        trailing = {
-            Text(
-                ProjectRules.endedWords(member, nowMs) ?: ProjectRules.memberWords(member),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            trailing?.invoke()
+        titleMono = true,
+        titleStyle = nameStyle,
+        leading = {
+            tipped(ended ?: ProjectRules.memberWords(member)) {
+                // The session rows' dot column: one 8 dp box, so the quiet 6 dp waiting dot
+                // leaves the name where every other row has it. The member's state in the
+                // session vocabulary: none for an ended or gone member, never a stale one.
+                Box(Modifier.size(Scale.dot).testTag(PROJECT_MEMBER_DOT_TAG), contentAlignment = Alignment.Center) {
+                    StateDot(ProjectRules.dotWord(member, shown))
+                }
+            }
         },
+        trailingShares = ended != null,
+        trailing = end,
     )
 }
 
@@ -351,6 +440,9 @@ const val PROJECT_MEMBERS_LOADING: String = "Reading the cluster…"
 
 /** The disclosure of a project that genuinely has nobody in it yet. */
 const val PROJECT_NO_MEMBERS: String = "No members yet — the lead is still sizing this one."
+
+/** The test tag on a member row's state dot (one per member row, in the unmerged tree). */
+const val PROJECT_MEMBER_DOT_TAG: String = "project.member.dot"
 
 /**
  * What a member is CALLED wherever the project views name it — tree rows, the

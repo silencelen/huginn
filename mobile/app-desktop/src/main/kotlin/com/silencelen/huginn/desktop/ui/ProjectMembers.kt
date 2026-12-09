@@ -24,14 +24,17 @@ import com.silencelen.huginn.data.ProjectLive
 import com.silencelen.huginn.data.ProjectMemberState
 import com.silencelen.huginn.data.ProjectRow
 import com.silencelen.huginn.desktop.AppStore
+import com.silencelen.huginn.desktop.ui.common.DeskType
 import com.silencelen.huginn.desktop.ui.common.MenuButton
 import com.silencelen.huginn.desktop.ui.common.ProjectVerbs
 import com.silencelen.huginn.desktop.ui.common.RestartWords
 import com.silencelen.huginn.desktop.ui.common.RowMenu
+import com.silencelen.huginn.desktop.ui.common.Tip
 import com.silencelen.huginn.desktop.ui.common.projectMenu
 import com.silencelen.huginn.desktop.ui.common.rememberTerminalVerb
 import com.silencelen.huginn.ui.ProjectsListView
 import com.silencelen.huginn.ui.memberLabel
+import com.silencelen.huginn.ui.theme.LocalMonoStyle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -109,7 +112,11 @@ internal fun projectVerbs(
 
 /**
  * The project tree with every door on it: the project's ⋮, and on each MEMBER
- * row a ⋮ and a right-click, both opening `projectMenu(project, member, verbs)`.
+ * row a right-click opening `projectMenu(project, member, verbs)`.
+ *
+ * A member row reads as a SESSION row (12-08): the state dot, the name in the
+ * session rows' mono type, and how long since its session last did anything, each
+ * mark with a session row's hover words. No ⋮ on it, as on the Sessions list.
  */
 @Composable
 internal fun ProjectTree(
@@ -135,8 +142,14 @@ internal fun ProjectTree(
         // The pane pins its own header above the tree.
         header = null,
         rowTrailing = { project -> MenuButton({ projectMenu(project, verbs) }, "Project actions") },
-        memberTrailing = { project, m -> MenuButton({ projectMenu(project, m, verbs) }, "Member actions") },
         memberMenuArea = { project, m, row -> RowMenu({ projectMenu(project, m, verbs) }) { row() } },
+        // The member's session, by tmux name, from the same list the menu's Restart reads.
+        memberActivityAt = { m -> com.silencelen.huginn.ui.ProjectRules.sessionActivity(m, verbs.sessionOf(m.name)) },
+        memberNameStyle = LocalMonoStyle.current.copy(
+            fontSize = DeskType.rowTitle.fontSize,
+            lineHeight = DeskType.rowTitle.lineHeight,
+        ),
+        memberTip = { words, mark -> Tip(words) { mark() } },
     )
 }
 

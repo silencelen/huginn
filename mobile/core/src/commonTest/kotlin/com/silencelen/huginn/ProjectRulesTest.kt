@@ -933,6 +933,53 @@ class ProjectRulesTest {
     }
 
     @Test
+    fun `a member row's time is its own session's, the list row by name, unless the Claude session ids disagree`() {
+        val m = ProjectLive(role = "db", name = "p-db", sessionId = "sid-2", present = true, alive = true)
+        val row = Session(name = "p-db", activityAt = 1_800_000_000L, claudeSessionId = "sid-2")
+        assertEquals(1_800_000_000L, ProjectRules.sessionActivity(m, row))
+        // The list still holds the session that had the name before: another Claude session.
+        assertNull(ProjectRules.sessionActivity(m, row.copy(claudeSessionId = "sid-1")))
+        // An id unknown on either side cannot disagree.
+        assertEquals(1_800_000_000L, ProjectRules.sessionActivity(m.copy(sessionId = null), row.copy(claudeSessionId = "sid-1")))
+        assertEquals(1_800_000_000L, ProjectRules.sessionActivity(m, row.copy(claudeSessionId = null)))
+        // No row, another name, no activity, a member never spawned: nothing.
+        assertNull(ProjectRules.sessionActivity(m, null))
+        assertNull(ProjectRules.sessionActivity(m, row.copy(name = "p-web")))
+        assertNull(ProjectRules.sessionActivity(m, row.copy(activityAt = 0)))
+        assertNull(ProjectRules.sessionActivity(m.copy(name = ""), row.copy(name = "")))
+    }
+
+    @Test
+    fun `a member row shows a time only when it is the name's row, its session is there, and the time is not older than it`() {
+        val m = ProjectLive(role = "db", name = "p-db", present = true, alive = true, spawnedAt = 1_800_000_000L)
+        val at = 1_800_000_600L
+        assertEquals(at, ProjectRules.shownActivity(m, at, shown = true))
+        assertNull(ProjectRules.shownActivity(m, at, shown = false), "a reused name's ended record")
+        assertNull(ProjectRules.shownActivity(m.copy(present = false, alive = false), at, shown = true), "gone")
+        assertNull(ProjectRules.shownActivity(m, 1_799_999_000L, shown = true), "older than its spawn")
+        assertEquals(1_799_999_000L, ProjectRules.shownActivity(m.copy(spawnedAt = null), 1_799_999_000L, shown = true))
+        assertNull(ProjectRules.shownActivity(m, 0L, shown = true))
+        assertNull(ProjectRules.shownActivity(m, null, shown = true))
+        assertNull(ProjectRules.shownActivity(m.copy(name = ""), at, shown = true), "never spawned")
+    }
+
+    @Test
+    fun `the dot of the name's row winding down is its session's own state, and any other ended row has none`() {
+        val winding = ProjectLive(role = "ux", name = "p-ux", present = true, alive = true, state = "running", endedAt = 1_800_000_000L)
+        assertEquals("running", ProjectRules.dotWord(winding, shown = true))
+        assertEquals("attention", ProjectRules.dotWord(winding.copy(state = "attention", needsYou = true), shown = true))
+        assertNull(ProjectRules.dotWord(winding, shown = false), "a reused name's ended record")
+        assertNull(ProjectRules.dotWord(winding.copy(present = false, alive = false), shown = true), "ended and gone")
+        val live = ProjectLive(role = "ux", name = "p-ux", present = true, alive = true, state = "idle")
+        assertEquals(ProjectRules.stateWord(live), ProjectRules.dotWord(live, shown = true))
+        assertEquals(ProjectRules.stateWord(live), ProjectRules.dotWord(live, shown = false))
+        // The words: an ended record under a name a live member holds says it ended.
+        assertNull(ProjectRules.endedWords(winding, 1_800_000_600_000L))
+        assertEquals("ended 10m ago", ProjectRules.formerWords(winding, 1_800_000_600_000L))
+        assertNull(ProjectRules.formerWords(live, 1_800_000_600_000L))
+    }
+
+    @Test
     fun `a view opened on a reused session name shows the live member, in either order`() {
         val ended = ProjectLive(role = "db", name = "p-db", present = false, alive = false, endedAt = 1_700_000_000_000L)
         val winding = ProjectLive(role = "db", name = "p-db", present = true, alive = true, endedAt = 1_700_000_000_000L)

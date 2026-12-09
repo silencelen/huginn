@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import com.silencelen.huginn.ui.theme.LocalMonoStyle
@@ -43,6 +44,11 @@ fun ListRow(
     modifier: Modifier = Modifier,
     meta: String? = null,
     titleMono: Boolean = false,
+    /**
+     * The title's face and size outright, when a shell's own row type must win (the
+     * desktop's session-name type on a project member row). Null keeps [titleMono]'s.
+     */
+    titleStyle: TextStyle? = null,
     titleColor: Color = Color.Unspecified,
     metaColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     metaMaxLines: Int = 1,
@@ -88,8 +94,9 @@ fun ListRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     title,
-                    style = if (titleMono) LocalMonoStyle.current.copy(fontSize = MaterialTheme.typography.bodyMedium.fontSize)
-                    else MaterialTheme.typography.bodyMedium,
+                    style = titleStyle
+                        ?: if (titleMono) LocalMonoStyle.current.copy(fontSize = MaterialTheme.typography.bodyMedium.fontSize)
+                        else MaterialTheme.typography.bodyMedium,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     color = titleColor,
                     maxLines = 1,

@@ -422,8 +422,21 @@ object ProjectRules {
      * leave the row unmarked rather than have it picked up by an `else` branch
      * and drawn as idle.
      */
-    fun stateWord(member: ProjectMemberState): String? {
-        if (ended(member)) return null
+    fun stateWord(member: ProjectMemberState): String? = if (ended(member)) null else liveWord(member)
+
+    /**
+     * The state a member row's DOT draws: [stateWord], except for the row a name belongs to
+     * ([shownMember]) while it is WINDING DOWN (asked to end, its session still running), which
+     * draws its session's own state, as that session's row in the Sessions list does. The row's
+     * word that said "winding down" is gone (12-08), and a member winding down that needs you
+     * must still read as needing you. Any other row: [stateWord] (an ended record listed under a
+     * name a live member now holds is not that live member's session).
+     */
+    fun dotWord(member: ProjectMemberState, shown: Boolean): String? =
+        if (shown && PendingChangeRules.windingDown(member)) liveWord(member) else stateWord(member)
+
+    /** [stateWord] without the end: what the session itself says, null once it is gone. */
+    private fun liveWord(member: ProjectMemberState): String? {
         if (gone(member)) return null
         if (member.needsYou) return "attention"
         when (member.status) {
@@ -483,8 +496,47 @@ object ProjectRules {
      */
     fun endedWords(member: ProjectMemberState, nowMs: Long): String? {
         if (!ended(member) || PendingChangeRules.windingDown(member)) return null
+        return formerWords(member, nowMs)
+    }
+
+    /**
+     * "ended 3m ago" for any ended row, winding down or not. For a row that is NOT its name's
+     * [shownMember]: an ended record listed under a name a live member now holds. What answers
+     * in tmux under that name is the live member's session, so the record is not winding down.
+     */
+    fun formerWords(member: ProjectMemberState, nowMs: Long): String? {
+        if (!ended(member)) return null
         val ago = agoWords(member.endedAt, nowMs)
         return if (ago.isBlank()) "ended" else "ended $ago"
+    }
+
+    /**
+     * The time a member row shows (epoch seconds), from the activity the shell found for it in
+     * its session list, or null. Never on a row that is not its name's [shownMember] (a reused
+     * name's ended record must not wear the live member's time), never once the member is
+     * [gone] (a list polled apart from the tree still lists the old session), and never older
+     * than the member itself (`spawnedAt`: a list behind a new spawn still holds the last
+     * session of that name; an adopted member whose last activity is older than its adoption
+     * shows its time from its next activity on).
+     */
+    fun shownActivity(member: ProjectMemberState, activityAt: Long?, shown: Boolean): Long? {
+        val at = activityAt?.takeIf { it > 0L } ?: return null
+        if (!shown || member.name.isEmpty() || gone(member)) return null
+        val since = member.spawnedAt
+        return if (since != null && at < since) null else at
+    }
+
+    /**
+     * A session-list row's last activity for this member, found by its tmux name, or null when
+     * the row is not its session: another name, or both Claude session ids known and different
+     * (the list still holds another session that had the name).
+     */
+    fun sessionActivity(member: ProjectMemberState, session: Session?): Long? {
+        if (session == null || member.name.isEmpty() || session.name != member.name) return null
+        val mine = member.sessionId?.takeIf { it.isNotEmpty() }
+        val its = session.claudeSessionId?.takeIf { it.isNotEmpty() }
+        if (mine != null && its != null && mine != its) return null
+        return session.activityAt.takeIf { it > 0L }
     }
 
     /** True when this member is the reason the owner is being asked to look. */
