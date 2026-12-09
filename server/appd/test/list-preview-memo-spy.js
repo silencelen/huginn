@@ -7,7 +7,8 @@
 // - While the file MEMO_SPY_SLOW exists, a SYNC read of such a file holds the thread for
 //   MEMO_SPY_SLOW_MS, as a read waiting in the kernel for the filesystem journal does (P3's test).
 // - Over the IPC channel, `{ elu: true }` is answered with the event loop's utilization so far,
-//   so the test can tell how long a call held the loop.
+//   so the test can tell how long a call held the loop, and with the main thread's own CPU time,
+//   which unlike that does not grow while a loaded host keeps the daemon waiting for a CPU.
 const fs = require('node:fs');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
@@ -87,7 +88,13 @@ if (root) {
       return [...self].sort((a, b) => b[1] - a[1]).slice(0, 30).map(([k, ms]) => `${ms.toFixed(2)} ${k}`);
     };
     process.on('message', (m) => {
-      if (m && m.elu) process.send({ elu: performance.eventLoopUtilization() });
+      if (m && m.elu) {
+        process.send({
+          elu: performance.eventLoopUtilization(),
+          // The main thread's own CPU time where node can tell it (process.threadCpuUsage).
+          cpu: typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage() : null,
+        });
+      }
       if (m && m.prof === 'start') {
         session = new (require('node:inspector').Session)();
         session.connect();
