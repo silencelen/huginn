@@ -28,7 +28,12 @@
 #         link to the file); an original that is not PE, or whose table is not
 #         its end, never reaches the signer; a correct signature (jsign's or
 #         osslsigncode's, PE32 or PE32+, signed before or not, any size) is
-#         never refused by the structure check; no certificate name printed.
+#         never refused by the structure check; no certificate name printed;
+#   [8/8] hostile: the attribute, link and output rules: nothing outside what
+#         the signature covers (beside the timestamp, in its token, past what
+#         asn1parse's reader sees, a second signer, certificate or CRL); no
+#         file its signer can still change once passed; no certificate name
+#         on a line the signer prefixes; an odd signer name keeps its lines.
 # Everything is local: four throwaway roots, and an RFC 3161 server on
 # 127.0.0.1 (openssl ts) for the timestamps. Needs osslsigncode, openssl,
 # python3 and a real PE file to sign (JNA's DLL from the Gradle cache, or a
@@ -217,7 +222,14 @@ ts=(-ts "$FAKE_TSA"); [ "$mode" = nots ] && ts=()
 [ "$mode" != names ] || { echo 'The following certificate was selected:'; echo '    Issued to: Example Publisher 1'
   echo '    organizationName          = Example Publisher 2'; printf 'CN\t= Example Publisher 3\n'; echo 'common_name: Example Publisher 4'
   echo 'O=Example Publisher 5, L=Example City, C=US' >&2; echo 'Signing certificate:'; echo '    Example Publisher 6'; }
-blob=(); [ "$mode" != blob ] || blob=(-addUnauthenticatedBlob)
+# For [8/8]: pnames prints the same names on lines that start with its own name;
+# FAKE_SAY, one line of its own and one not.
+me="$(basename -- "$(readlink -f -- "$0")"): "
+[ "$mode" != pnames ] || { printf '%s\n' "${me}The following certificate was selected:" "${me}    Issued to: Example Publisher 1" \
+    "${me}    organizationName          = Example Publisher 2" "${me}common_name: Example Publisher 4" "${me}Signing certificate:" \
+    "${me}    Example Publisher 6"; printf '%sCN\t= Example Publisher 3\n' "$me"; echo "${me}O=Example Publisher 5, L=Example City, C=US" >&2; }
+[ -z "${FAKE_SAY:-}" ] || { echo "${me}$FAKE_SAY"; echo "not its own: $FAKE_SAY"; }
+blob=();[ "$mode" != blob ] || blob=(-addUnauthenticatedBlob)
 for f in "$@"; do
   n=$((n + 1))
   case "$mode" in
@@ -243,6 +255,14 @@ for f in "$@"; do
     hardlink) d=$(mktemp -d "$FAKE_PKI/elsewhere.XXXXXX") && ln -- "$f" "$d/also" || exit 8 ;;
     link) d=$(mktemp -d "$FAKE_PKI/elsewhere.XXXXXX") && mv -f -- "$f" "$d/signed" && ln -s "$d/signed" "$f" || exit 8 ;;
     crossed) if [ -z "$first" ]; then first=$f; else cp -f -- "$first" "$f" || exit 8; fi ;;
+    # [8/8]: rebuild the one signature with something more that it does not cover; or leave a
+    # process behind that, once sign-windows.sh has exited, links the file elsewhere or writes
+    # a byte into it through the descriptor it kept.
+    p7-*) python3 -I "$FAKE_P7" "$mode" "$f" || exit 8 ;;
+    linger-link) d=$(mktemp -d "$FAKE_PKI/elsewhere.XXXXXX") || exit 8
+      ( while kill -0 "$PPID" 2>/dev/null; do sleep 0.2; done; ln -- "$f" "$d/also" ) </dev/null >/dev/null 2>&1 & ;;
+    linger-fd) ( exec 3<>"$f"; while kill -0 "$PPID" 2>/dev/null; do sleep 0.2; done
+      printf X | dd of=/dev/fd/3 bs=1 seek=4096 conv=notrunc status=none ) </dev/null >/dev/null 2>&1 & ;;
   esac
 done
 EOF
@@ -623,6 +643,214 @@ for x in '1|signtool: Issued to:' '2|openssl multiline: organizationName =' '3|C
   if grep -q "Example Publisher ${x%%|*}" <<<"$OUT"; then bad "4. a certificate's name passed the filter (${x#*|}): $(grep "Example Publisher ${x%%|*}" <<<"$OUT")"
   else ok "4. a certificate's name printed as ${x#*|}: not passed on"; fi
 done
+
+echo "[8/8] hostile: the unsigned-attribute, link and output rules"
+# 1. The attribute rule. Each case signs and timestamps plus.dll as [7/7] does, then
+# rebuilds its one PKCS#7 with something more that no signature covers, every DER
+# length, the table, its directory entry and the PE checksum recomputed. A control
+# first: taken apart and put back as it was, it signs.
+cat > "$T/p7-tamper.py" <<'EOF'
+# p7-tamper.py MODE FILE: FILE's one PKCS#7 rebuilt with what MODE adds.
+import os, struct, sys
+
+TS, BLOB_OID = '1.3.6.1.4.1.311.3.3.1', '1.3.6.1.4.1.42921.1.2.1'
+BLOB = bytes(range(256)) * 4
+
+
+def tl(b, i):  # header and content length of the DER element at b[i]
+    n = b[i + 1]
+    if n < 0x80:
+        return 2, n
+    return 2 + (n & 0x7f), int.from_bytes(b[i + 2:i + 2 + (n & 0x7f)], 'big')
+
+
+def elems(b):  # the elements one after another in b
+    out, i = [], 0
+    while i < len(b):
+        h, n = tl(b, i)
+        out.append(b[i:i + h + n])
+        i += h + n
+    return out
+
+
+def body(e):
+    h, n = tl(e, 0)
+    return e[h:h + n]
+
+
+def enc(t, c):
+    n = len(c)
+    if n < 0x80:
+        return bytes([t, n]) + c
+    ln = n.to_bytes((n.bit_length() + 7) // 8, 'big')
+    return bytes([t, 0x80 | len(ln)]) + ln + c
+
+
+def oid(s):
+    a = [int(x) for x in s.split('.')]
+    out = bytes([40 * a[0] + a[1]])
+    for v in a[2:]:
+        x = [v & 0x7f]
+        v >>= 7
+        while v:
+            x.append(0x80 | (v & 0x7f))
+            v >>= 7
+        out += bytes(reversed(x))
+    return enc(0x06, out)
+
+
+def attr(o, *vals):
+    return enc(0x30, oid(o) + enc(0x31, b''.join(vals)))
+
+
+def text(s):
+    return enc(0x0C, s.encode())
+
+
+def signed(ci, f):  # ContentInfo ci, f applied to its SignedData's fields
+    o, a0 = elems(body(ci))
+    return enc(0x30, o + enc(0xA0, enc(0x30, b''.join(f(elems(body(body(a0))))))))
+
+
+def signer(f):  # f applied to the first SignerInfo's fields
+    def g(parts):
+        sis = elems(body(parts[-1]))
+        sis[0] = enc(0x30, b''.join(f(elems(body(sis[0])))))
+        return parts[:-1] + [enc(0x31, b''.join(sis))]
+    return g
+
+
+def unsigned(f):  # f applied to a SignerInfo's unsigned attributes ([] when it has none)
+    def g(fields):
+        if fields[-1][0] == 0xA1:
+            return fields[:-1] + [enc(0xA1, b''.join(f(elems(body(fields[-1])))))]
+        return fields + [enc(0xA1, b''.join(f([])))]
+    return g
+
+
+def ts_values(f):  # f applied to the timestamp attribute's values
+    def g(attrs):
+        out = []
+        for a in attrs:
+            o, s = elems(body(a))
+            out.append(enc(0x30, o + enc(0x31, b''.join(f(elems(body(s)))))) if o == oid(TS) else a)
+        return out
+    return g
+
+
+def in_token(*vals):  # one more attribute, holding vals, in the timestamp token's own unsigned attributes
+    return ts_values(lambda v: [signed(v[0], signer(unsigned(lambda a: a + [attr(BLOB_OID, *vals)])))] + v[1:])
+
+
+def then_blob(f):  # f, then a 30 KB blob attribute (DER sorts it after the timestamp's)
+    return lambda a: f(a) + [attr(BLOB_OID, text('A' * 30000))]
+
+
+def deep(n):
+    d = b''
+    for _ in range(n):
+        d = enc(0x30, d)
+    return d
+
+
+def crl():
+    alg = enc(0x30, oid('1.2.840.113549.1.1.11') + bytes([5, 0]))
+    name = enc(0x30, enc(0x31, enc(0x30, oid('2.5.4.3') + text('a crl'))))
+    return enc(0x30, enc(0x30, alg + name + enc(0x17, b'260101000000Z')) + alg + enc(0x03, bytes([0]) + BLOB))
+
+
+def second_signer(parts):  # the first SignerInfo again, without its unsigned attributes
+    first = elems(body(elems(body(parts[-1]))[0]))
+    return parts[:-1] + [enc(0x31, body(parts[-1]) + enc(0x30, b''.join(x for x in first if x[0] != 0xA1)))]
+
+
+mode, path = sys.argv[1], sys.argv[2]
+EDIT = {
+    'p7-same': lambda parts: parts,
+    'p7-setblob': signer(unsigned(ts_values(lambda v: v + [enc(0x04, BLOB)]))),
+    'p7-twots': signer(unsigned(lambda a: a + [x for x in a if elems(body(x))[0] == oid(TS)])),
+    'p7-tsaattr': signer(unsigned(in_token(enc(0x04, BLOB)))),
+    'p7-inject': signer(unsigned(then_blob(in_token(text('x\n    0:d=5  hl=2 l=   0 cons: SEQUENCE'))))),
+    'p7-deep': signer(unsigned(then_blob(in_token(deep(130))))),
+    'p7-signer2': second_signer,
+    'p7-cert': lambda parts: [enc(0xA0, body(x) + open(os.environ['FAKE_P7_CERT'], 'rb').read()) if x[0] == 0xA0 else x
+                              for x in parts],
+    'p7-crl': lambda parts: parts[:-1] + [enc(0xA1, crl())] + parts[-1:],
+}[mode]
+
+b = open(path, 'rb').read()
+opt = struct.unpack_from('<I', b, 60)[0] + 24
+dd = opt + (128 if struct.unpack_from('<H', b, opt)[0] == 0x10b else 144)
+off = struct.unpack_from('<I', b, dd)[0]
+h, n = tl(b, off + 8)
+p7 = signed(b[off + 8:off + 8 + h + n], EDIT)
+pad = -len(p7) % 8
+out = bytearray(b[:off] + struct.pack('<I', 8 + len(p7) + pad) + b[off + 4:off + 8] + p7 + bytes(pad))
+struct.pack_into('<II', out, dd, off, len(out) - off)
+struct.pack_into('<I', out, opt + 64, 0)
+s = sum(w for (w,) in struct.iter_unpack('<H', bytes(out) + bytes(len(out) % 2)))
+while s > 0xffff:
+    s = (s & 0xffff) + (s >> 16)
+struct.pack_into('<I', out, opt + 64, (s + len(out)) & 0xffffffff)
+open(path, 'wb').write(out)
+EOF
+export FAKE_P7="$T/p7-tamper.py" FAKE_P7_CERT="$P/extra.der"
+blobhex=$(printf 'smuggled%.0s' $(seq 128) | od -An -v -tx1 | tr -d ' \n')
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$P/extra.key" -out "$P/extra.crt" -days 1 -config "$T/pki.cnf" \
+  -subj "/CN=an extra subject never printed" -addext "1.3.6.1.4.1.55555.1=DER:04820400$blobhex" >/dev/null 2>&1 \
+  && openssl x509 -in "$P/extra.crt" -outform DER -out "$P/extra.der" 2>/dev/null || bad "[8/8] openssl could not make the extra certificate"
+p7case() {  # p7case WANT LABEL MODE: outcome on plus.dll; the stand-in's rebuild must not be what failed
+  outcome "$1" "$2" "$3" "$F"
+  ! grep -q 'did not sign every file' <<<"$OUT" || bad "$2: the stand-in could not rebuild the signature"
+}
+p7case signed "1. (control) the signature taken apart and put back as it was" p7-same
+p7case refused "1. a 1 KB blob beside the token in the timestamp attribute's own SET" p7-setblob
+p7case refused "1. the timestamp attribute given twice" p7-twots
+p7case refused "1. a 1 KB blob in the timestamp token's own unsigned attributes" p7-tsaattr
+p7case refused "1. a second attribute (30 KB) after a newline in a string inside the token" p7-inject
+p7case refused "1. a second attribute (30 KB) after 130 nested SEQUENCEs inside the token" p7-deep
+p7case refused "1. a second SignerInfo: the first again, without its timestamp" p7-signer2
+if [ -s "$P/extra.der" ]; then p7case refused "1. one more certificate, a 1 KB extension in it, in the signature's certificates" p7-cert; fi
+p7case refused "1. a CRL, a 1 KB blob for its signature, in the signature's crls" p7-crl
+# 2. The link rule: what passed is still that file, with one name, once whatever its signer
+# left running has acted (it waits for sign-windows.sh to exit).
+linger() {  # linger LABEL MODE
+  local d w s; k=$((k + 1)); d=$(sdir "s$k"); w=$(work "s$k" a.exe); : > "$FAKE_LOG"
+  run env HUGINN_SIGN_DIR="$d" HUGINN_SIGN_REQUIRED=1 FAKE_MODE="$2" bash "$S" "$w/a.exe"
+  if [ "$RC" != 0 ]; then refused && ok "$1: refused (${OUT##*REFUSING: })" || bad "$1: exit $RC, no refusal: $OUT"; return; fi
+  s=$(sha256sum < "$w/a.exe"); sleep 2
+  if [ "$(stat -c %h -- "$w/a.exe")" = 1 ] && [ "$(sha256sum < "$w/a.exe")" = "$s" ]; then ok "$1: signed, and 2 s later still that file, one name"
+  else bad "$1: passed as signed; 2 s later $(stat -c %h -- "$w/a.exe") name(s), $([ "$(sha256sum < "$w/a.exe")" = "$s" ] && echo the same || echo changed) bytes"; fi
+}
+linger "2. a signer that leaves a process behind which links the file elsewhere" linger-link
+linger "2. a signer that leaves a process behind which writes a byte through the descriptor it kept" linger-fd
+OTHER=$(mktemp -d -p /dev/shm 2>/dev/null) || OTHER=""
+if [ -n "$OTHER" ] && [ "$(stat -c %d -- "$OTHER")" != "$(stat -c %d -- "$T")" ]; then
+  k=$((k + 1)); D=$(sdir "s$k"); cp "$PE" "$OTHER/a.exe"; : > "$FAKE_LOG"
+  run env HUGINN_SIGN_DIR="$D" HUGINN_SIGN_REQUIRED=1 bash "$S" "$OTHER/a.exe"
+  [ "$RC" = 0 ] && timestamped "$T/roots-AB.pem" "$OTHER/a.exe" && ok "2. a file on another filesystem than the signer's folder: signed" \
+    || bad "2. a file on another filesystem than the signer's folder was not signed (exit $RC): $OUT"
+  rm -f -- "$OTHER/a.exe"; rmdir -- "$OTHER"
+else skip "[8/8] the other-filesystem case (no /dev/shm on a filesystem of its own)"; [ -z "$OTHER" ] || rmdir -- "$OTHER"; fi
+# 3. The output rule: a signer's own lines that name its certificate do not pass; a
+# signer whose resolved name is odd keeps its own lines, and only those.
+outcome signed "3. a signer that prints its certificate's names on lines that start with its own name" pnames "$F"
+for x in '1|signtool: Issued to:' '2|openssl multiline: organizationName =' '3|CN, a tab, =' '4|common_name:' \
+         '5|a DN with O= and no CN, on stderr' '6|the name alone, on the line after its label'; do
+  if grep -q "Example Publisher ${x%%|*}" <<<"$OUT"; then bad "3. a certificate's name passed on a line the signer prefixed (${x#*|}): $(grep "Example Publisher ${x%%|*}" <<<"$OUT")"
+  else ok "3. a certificate's name printed as ${x#*|}, prefixed: not passed on"; fi
+done
+oddname() {  # oddname LABEL NAME: a signer that resolves to a file called NAME says one line of its own, one not
+  local d w; k=$((k + 1)); d="$T/dir-s$k"; mkdir -p "$d" "$T/odd-s$k"; cp "$T/fake-signer" "$T/odd-s$k/$2"
+  ln -s "$T/odd-s$k/$2" "$d/signer"; cp "$T/roots-AB.pem" "$d/signer-root.crt"; w=$(work "s$k" a.exe); : > "$FAKE_LOG"
+  run env HUGINN_SIGN_DIR="$d" HUGINN_SIGN_REQUIRED=1 FAKE_SAY="said $k" bash "$S" "$w/a.exe"
+  if [ "$RC" = 0 ] && grep -qxF -- "$2: said $k" <<<"$OUT" && ! grep -q 'not its own' <<<"$OUT"; then ok "$1: its own line passed, the other not"
+  else bad "$1: exit $RC, output: $(tr '\n' '|' <<<"$OUT")"; fi
+}
+oddname "3. a signer called 'odd name'" 'odd name'
+oddname "3. a signer called 'a:b'" 'a:b'
+oddname "3. a signer called '-x'" '-x'
+oddname "3. a signer called 'tab\\there' (awk -v reads a backslash as an escape)" 'tab\there'
 
 [ "$FAIL" = 0 ] && echo "test-sign-windows: all checks passed" || echo "test-sign-windows: FAILED" >&2
 exit "$FAIL"
