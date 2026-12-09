@@ -27,6 +27,14 @@ version number collided. Entries below are reconstructed from the shipping commi
 - A fable-sessions list that something else empties, edits or replaces is written again at the next tick; a stop
   during a slow usage-ledger write waits for it (within the stop's 2 s), and temporary files left by earlier stops
   are removed when the ledger is read.
+- The session list, /screen, GET /context, the restart sweep's checks and the project manifest checks read
+  transcripts off the event loop, so a slow disk no longer holds the daemon while they read; the session list reads
+  every row's transcript side by side.
+- A queued message is typed only into the session it was written for: a session ended and made again under the same
+  name while the daemon was checking it fails the send (as replaced, or as ended when it is gone) instead of
+  receiving it, and a restart or resume is never judged on a transcript the session has left.
+- A pipe or a device at a transcript's path no longer stalls a listing, a screen or a queue look, and the queued
+  messages shown follow a transcript rewritten shorter instead of listing messages that are no longer in it.
 
 ## 3.30.0 — 2026-12-08
 
