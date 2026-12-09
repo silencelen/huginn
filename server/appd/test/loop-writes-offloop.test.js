@@ -388,7 +388,9 @@ after(async () => {
 
 test('rows 1, 3, 4 (daemon): passes and ticks that change nothing write nothing; a new session is on disk; with those writes at 2 s the loop is not held', async (t) => {
   const root = makeRoot();
-  const run = await startDaemon(root);
+  // The sighting's heartbeat (every fifth pass by default, 1 s at this test's 200 ms passes; its own tests below)
+  // is set long here, so this window shows only what passes that change nothing write.
+  const run = await startDaemon(root, { HUGINN_APPD_SIGHTING_MS: '60000' });
   await until(() => registry(root) && registry(root)[SESS], 15_000, 'the first pass recording the session');
   await wait(6_000); // the headroom tick 5 s after start has run
   fs.writeFileSync(path.join(root, 'slow.log'), '');
@@ -440,4 +442,24 @@ test('row 1 (daemon): the sighting is a heartbeat kept fresh within its bound (H
   // 1 s bound + a pass + the whole-second stamp, with margin for a loaded box.
   assert.ok(worst <= 3.5, `the sighting on disk was ${worst.toFixed(2)} s old`);
   assert.ok(n >= 1 && n <= 8, `${n} writes in 4 s: the bound is not being kept`);
+});
+
+test('row 1 (unit): without HUGINN_APPD_SIGHTING_MS the heartbeat is five reconcile passes, read as the daemon reads its pass, and never more than 5 minutes', () => {
+  const lib = path.join(__dirname, '..', 'lib', 'session-registry.js');
+  const boundWith = (env) => {
+    const clean = { ...process.env };
+    delete clean.HUGINN_APPD_SIGHTING_MS;
+    delete clean.HUGINN_APPD_RECONCILE_MS;
+    const out = require('node:child_process').execFileSync(process.execPath,
+      ['-e', `process.stdout.write(String(require(${JSON.stringify(lib)}).SIGHTING_REFRESH_MS))`],
+      { env: { ...clean, ...env }, encoding: 'utf8' });
+    return Number(out);
+  };
+  assert.deepEqual({
+    production: boundWith({}),
+    shortPass: boundWith({ HUGINN_APPD_RECONCILE_MS: '250' }),
+    setOutright: boundWith({ HUGINN_APPD_RECONCILE_MS: '250', HUGINN_APPD_SIGHTING_MS: '60000' }),
+    passPastItsCap: boundWith({ HUGINN_APPD_RECONCILE_MS: '600000' }),
+    garbage: boundWith({ HUGINN_APPD_RECONCILE_MS: 'soon' }),
+  }, { production: 300000, shortPass: 1250, setOutright: 60000, passPastItsCap: 300000, garbage: 300000 });
 });

@@ -584,10 +584,15 @@ const SIGHTING_FIELDS = ['updatedAt', 'updatedAtMs', 'updatedAtMono', 'updatedRu
  * also lists it in the loss watch, the same reading. So the reconcile writes
  * the file when anything else changed, when the set of rows it sees changed
  * (a row that stops being seen keeps an older stamp than every row still seen,
- * as before), and otherwise at most this often: on disk, a seen row's stamp is
- * at most this plus a pass old.
+ * as before), and otherwise at every SIGHTING_PASSES-th reconcile pass, never
+ * less often than this: on disk, a seen row's stamp is at most that plus a pass
+ * old. Counted in passes, a shorter pass (a test's) shortens it with it, so a
+ * reader that reasons in passes sees the same rhythm at any pass length.
  */
 const SIGHTING_REFRESH_S = 300;
+const SIGHTING_PASSES = 5;
+// The reconcile's pass, read as huginn-appd.js reads RECONCILE_MS (60 s unless set).
+const RECONCILE_PASS_MS = Math.max(200, Math.min(60_000, Number(process.env.HUGINN_APPD_RECONCILE_MS) || 60_000));
 
 /** [v] as text with its keys sorted and undefined fields left out (JSON's own rule), for a comparison. */
 function canon(v) {
@@ -626,11 +631,11 @@ function onlySightingsMoved(prev, next, seen) {
 }
 
 // The reconcile's last registry write (one per process): the names that pass
-// saw, and when. The bound, shortened by tests (HUGINN_APPD_SIGHTING_MS), is at
-// most SIGHTING_REFRESH_S.
+// saw, and when. The bound is SIGHTING_PASSES passes (5 min at the 60 s pass),
+// at most SIGHTING_REFRESH_S; a test may set it outright (HUGINN_APPD_SIGHTING_MS).
 let sightingWrite = { seen: null, atMs: 0 };
 const SIGHTING_REFRESH_MS = Math.max(200, Math.min(SIGHTING_REFRESH_S * 1000,
-  Number(process.env.HUGINN_APPD_SIGHTING_MS) || SIGHTING_REFRESH_S * 1000));
+  Number(process.env.HUGINN_APPD_SIGHTING_MS) || SIGHTING_PASSES * RECONCILE_PASS_MS));
 const seenKey = (seen) => [...(seen || [])].sort().join('\n');
 
 /**
@@ -646,7 +651,7 @@ function sightingWriteDue(prev, next, seen, nowMs) {
 function sightingWritten(seen, nowMs) { sightingWrite = { seen: seenKey(seen), atMs: nowMs }; }
 
 module.exports = {
-  onlySightingsMoved, sightingWriteDue, sightingWritten, SIGHTING_REFRESH_S, SIGHTING_FIELDS,
+  onlySightingsMoved, sightingWriteDue, sightingWritten, SIGHTING_REFRESH_S, SIGHTING_PASSES, SIGHTING_REFRESH_MS, SIGHTING_FIELDS,
   mergeLive, runClock, pruneDead, restorePlan, newestFirst, resumeCommand, isReserved, RESERVED, UUID_RE,
   LOST_KEEP_S, serverOf, sameServer, parseServer, isLost, lostExpired, localTime, endedVerdict, markLost, lostRows,
   setLostFields, pendingRows, lostCauseOf, LOST_MARKS, ENDED_KEEP_S, endMemory,
