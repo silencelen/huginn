@@ -139,6 +139,21 @@ appd_failed_files() {
 }
 # The names of the tests a TAP log says passed (a skip or a todo is not a pass).
 appd_passed_names() { sed -nE '/# (SKIP|TODO)/d; s/^[[:space:]]*ok [0-9]+ - (.*)$/\1/p' "$1"; }
+# What a TAP log says about FILE: each failing test's `not ok` line and its block
+# (the error, expected and actual, where), at most 60 lines. Printed when FILE's
+# retry passes, beside the retry's own line, so the cause of the first failure
+# is found without reading the whole run.
+appd_failure_excerpt() {
+  awk -v file="$2" -v max=60 '
+    function flush(  n, i, l) {
+      if (hit) { n = split(blk, l, "\n"); for (i = 1; i < n && shown < max; i++) { print "    " l[i]; shown++ } }
+      blk = ""; hit = 0; inb = 0
+    }
+    /^[[:space:]]*not ok [0-9]+ - / { flush(); blk = $0 "\n"; inb = 1; hit = index($0, file) > 0; next }
+    inb { blk = blk $0 "\n"; if (index($0, file) > 0) hit = 1; if ($0 ~ /^[[:space:]]*\.\.\.$/) flush() }
+    END { flush() }
+  ' "$1"
+}
 # ⚠ EVERY RUN IS BOUNDED. With no timeout, one hung test held a gate for fourteen
 # hours. --test-timeout bounds each test AND each file as a whole (the runner
 # gives a file's process the same limit), so a hang becomes one named failure -
@@ -197,6 +212,8 @@ EOF
       set -e
       if [ "$RETRY_RC" = 0 ]; then
         echo "[gate] retried once: $RETRY_FILE"
+        echo "[gate] what the full run said about it:"
+        appd_failure_excerpt "$NODE_LOG" "$RETRY_FILE" || true
         # This one file's share of the count comes from its retry, every other
         # file's from the full run. Without this a flake in any file bigger than
         # the floor's margin refused a green tree (1733 counted against a floor

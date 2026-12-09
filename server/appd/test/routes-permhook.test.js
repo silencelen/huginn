@@ -51,6 +51,25 @@ async function api(pathname, init = {}) {
   return { status: res.status, body };
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/**
+ * Waits for what a test expects to see instead of a fixed time: fn is asked every 50 ms until it
+ * returns something truthy (returned), and the test fails with `what` after `ms`. A fixed wait
+ * lost on a loaded host: the trust dialog's stub is a node process, and on a starved CPU it had
+ * not drawn its dialog 600 ms after tmux started it (reproduced with CPUQuota=10%, three of three).
+ */
+async function until(fn, what, ms = 20_000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const got = await fn();
+    if (got) return got;
+    if (Date.now() > end) assert.fail(`${typeof what === 'function' ? what() : what} (waited ${ms} ms)`);
+    await wait(50);
+  }
+}
+const screenWithPrompt = async (name) => {
+  const { body } = await api(`/v1/sessions/${name}/screen`);
+  return body && body.prompt ? body : null;
+};
 
 before(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'appd-ph-'));
@@ -91,9 +110,7 @@ async function questionSession() {
   const name = `ph-${process.pid}-${n++}`;
   sh('tmux', ['new-session', '-d', '-s', name, '-c', tmp, '-x', '100', '-y', '30', `sh -c 'printf "${PROMPT}\\n"; cat'`]);
   fs.writeFileSync(path.join(stateDir, name), JSON.stringify({ state: 'attention', sessionId: `sid-${name}`, ts: Date.now() }));
-  await wait(600);
-  const { body } = await api(`/v1/sessions/${name}/screen`);
-  assert.ok(body && body.prompt, 'the fake question is on screen');
+  const body = await until(() => screenWithPrompt(name), 'the fake question is on screen');
   return { name, fingerprint: body.prompt.fingerprint };
 }
 function writeReq(name, fields) {
@@ -148,8 +165,7 @@ test('a hook that never claims the answer: it is withdrawn and the digit is type
   const r = await api(`/v1/sessions/${name}/answer`, { method: 'POST', body: JSON.stringify({ option: 1, fingerprint }) });
   assert.equal(r.status, 200);
   assert.equal(r.body.via, undefined);
-  await wait(400);
-  assert.equal(typedOnPane(name), true, 'the keystroke path answered it');
+  await until(() => typedOnPane(name), 'the keystroke path answered it');
   assert.deepEqual(fs.readdirSync(dir).filter((f) => !f.endsWith('.json')), [], 'no answer left for a late hook');
 });
 
@@ -196,9 +212,7 @@ test('the unnumbered trust dialog is carded, and a tap moves the caret with arro
   const name = `trust-${process.pid}`;
   sh('tmux', ['new-session', '-d', '-s', name, '-c', tmp, '-x', '100', '-y', '30',
     `${process.execPath} ${path.join(__dirname, 'fixtures', 'stub-trust.js')}`]);
-  await wait(600);
-  const { body } = await api(`/v1/sessions/${name}/screen`);
-  assert.ok(body.prompt, 'the trust dialog is a card now');
+  const body = await until(() => screenWithPrompt(name), 'the trust dialog is a card now');
   assert.equal(body.prompt.unnumbered, true);
   assert.deepEqual(body.prompt.options.map((o) => o.label), ['No, exit', 'Yes, I trust this folder']);
   const r = await api(`/v1/sessions/${name}/answer`, {
@@ -206,8 +220,9 @@ test('the unnumbered trust dialog is carded, and a tap moves the caret with arro
   });
   assert.equal(r.status, 200);
   assert.equal(r.body.via, 'arrows');
-  await wait(400);
-  assert.match(sh('tmux', ['capture-pane', '-p', '-t', `=${name}:`]), /chose: Yes, I trust this folder/);
+  let pane = '';
+  await until(() => /chose: Yes, I trust this folder/.test(pane = sh('tmux', ['capture-pane', '-p', '-t', `=${name}:`])),
+    () => `the stub did not report "chose: Yes, I trust this folder"; the pane shows ${JSON.stringify(pane)}`);
 });
 
 // ---- the second look before the keystroke --------------------------------------
@@ -225,9 +240,7 @@ test('a dialog that changes while the hook attempt waits gets no digit: the tap 
     `sh -c 'printf "${PROMPT}\\n"; while [ ! -f ${trigger} ]; do sleep 0.05; done; `
     + `printf "\\033[2J\\033[H${other}\\n"; stty -echo; cat > ${out}'`]);
   fs.writeFileSync(path.join(stateDir, name), JSON.stringify({ state: 'attention', sessionId: `sid-${name}`, ts: Date.now() }));
-  await wait(600);
-  const { body } = await api(`/v1/sessions/${name}/screen`);
-  assert.ok(body && body.prompt, 'the first dialog is on screen');
+  const body = await until(() => screenWithPrompt(name), 'the first dialog is on screen');
   // A live hook for the first command that never claims anything.
   writeReq(name, { tool: 'Bash', input: { command: 'touch probe.txt' } });
   const answering = api(`/v1/sessions/${name}/answer`, {

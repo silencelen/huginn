@@ -17,7 +17,10 @@
 #   [4/4] a hang fails fast and the retry-once path takes it: run, each gate cut
 #         out of its script, against a suite whose one test hangs once. The
 #         retried file's tests must all be counted (the full run never saw the
-#         ones after the hang), and a file that hangs twice is refused.
+#         ones after the hang), and a file that hangs twice is refused. Once a
+#         retry passes, what the full run said about that file (a hang, or an
+#         assertion that failed once) follows it in the gate's output, in 60
+#         lines or fewer: the full run's log is deleted, and with it the cause.
 #
 # Usage: scripts/test-build-gates.sh [tree]
 #   tree defaults to this checkout. Point it at an export of an older commit
@@ -132,12 +135,34 @@ test('b two', async () => {
 });
 test('b three', () => {});
 JS
+  # A second suite: c's second test fails an assertion the first time it runs
+  # (the usual kind of flake), with a message of a hundred lines.
+  S2="$T/suite2"; mkdir -p "$S2/server/appd/test" "$S2/scripts"
+  printf 'APPD_MIN=5\n' > "$S2/scripts/test-floors.env"
+  cp "$S/server/appd/test/a.test.js" "$S2/server/appd/test/"
+  cat > "$S2/server/appd/test/c.test.js" <<'JS'
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+test('c one', () => {});
+test('c two', () => {
+  if (fs.existsSync(process.env.FLAKE_ONCE)) return;
+  fs.writeFileSync(process.env.FLAKE_ONCE, '');
+  const filler = Array.from({ length: 99 }, (_, i) => `filler line ${i + 1}`).join('\n');
+  assert.strictEqual(1, 2, `flaky on the first run\n${filler}`);
+});
+test('c three', () => {});
+JS
+  # what_full_run_said: the indented lines the gate printed after its
+  # "what the full run said about it:" line.
+  what_full_run_said() { awk '/what the full run said about it:$/{on=1; next} on && /^    /{print; next} on{exit}' <<<"$OUT"; }
   # Each gate, cut out of its script: from its failed-file finder to the line
   # that reports the count. Everything else in the scripts needs root, gradle
   # or a deploy target.
-  cut_gate() {   # $1 = script -> a runnable gate on stdout
+  cut_gate() {   # $1 = script, $2 = suite (default the first) -> a runnable gate on stdout
+    local s=${2:-$S}
     echo 'set -euo pipefail'
-    printf 'SRC=%q APPD_DIR=%q APPD_MIN=5\n' "$S/server/appd" "$S/server/appd"
+    printf 'SRC=%q APPD_DIR=%q APPD_MIN=5\n' "$s/server/appd" "$s/server/appd"
     echo 'leaked_appd() { :; }'
     case "$1" in
       "$DEPLOY") awk '/^failed_files\(\) \{/{on=1} on{print} on && /appd tests: \$PASSED passed/{exit}' "$1" ;;
@@ -163,6 +188,30 @@ JS
       bad "$n: the count after the retry is not the five tests the suite holds: $(grep -E 'passed' <<<"$OUT" | tail -2 | tr '\n' ' ')"
     else
       ok "$n: the hang failed in seconds (${TOOK}s in all), the retry passed it, and all 5 tests count"
+    fi
+    # A retry that passes leaves the gate green, and the full run's log is
+    # deleted with it: what that run said about the file it retried must stay
+    # in the gate's own output, or the first failure's cause is gone.
+    if [ "$RC" = 0 ] && grep -q 'retried once' <<<"$OUT"; then
+      SAID=$(what_full_run_said)
+      if grep -qE 'not ok [0-9]+ - .*/b\.test\.js$' <<<"$SAID" && grep -q 'timed out' <<<"$SAID"; then
+        ok "$n: after the retry passed, the full run's failure (b.test.js timed out) is in the gate's output"
+      else
+        bad "$n: the retry passed and what the full run said about b.test.js is gone: $(tail -3 <<<"$OUT" | tr '\n' ' ')"
+      fi
+    fi
+    # The usual flake, an assertion that fails once: its test, its message and
+    # where it failed, after the retry passed, and never more than 60 lines.
+    cut_gate "$f" "$S2" > "$T/gate2.sh"
+    rm -f "$T/flake-once"
+    OUT="$(FLAKE_ONCE="$T/flake-once" HUGINN_APPD_TEST_TIMEOUT_MS=30000 timeout 60 bash "$T/gate2.sh" 2>&1)"; RC=$?
+    SAID=$(what_full_run_said); LINES=$(grep -c '' <<<"$SAID")
+    if [ "$RC" = 0 ] && grep -q 'retried once' <<<"$OUT" && grep -qE 'not ok [0-9]+ - c two$' <<<"$SAID" \
+       && grep -q 'flaky on the first run' <<<"$SAID" && grep -qE "location: '/.*/c\.test\.js:[0-9]+" <<<"$SAID" \
+       && [ "$LINES" -le 60 ]; then
+      ok "$n: an assertion that failed once: its test, message and place follow the retry ($LINES lines, at most 60)"
+    else
+      bad "$n: after an assertion flake's retry the gate did not show its failure in 60 lines or fewer (exit $RC, $LINES lines): $(tail -3 <<<"$OUT" | tr '\n' ' ')"
     fi
     # The same hang every time is not a flake: refused, and quickly.
     START=$(date +%s)

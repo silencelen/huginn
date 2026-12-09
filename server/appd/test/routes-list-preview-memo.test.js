@@ -60,7 +60,12 @@ async function api(d, pathname) {
   try { body = await res.json(); } catch { /* no body */ }
   return { status: res.status, body };
 }
-const elu = (d) => new Promise((resolve) => { d.proc.once('message', (m) => resolve(m.elu)); d.proc.send({ elu: true }); });
+// The loop so far: its utilization (`active`, ms busy) and, where node can tell it, the main
+// thread's own CPU time (`cpuMs`, null otherwise).
+const elu = (d) => new Promise((resolve) => {
+  d.proc.once('message', (m) => resolve({ ...m.elu, cpuMs: m.cpu ? (m.cpu.user + m.cpu.system) / 1000 : null }));
+  d.proc.send({ elu: true });
+});
 
 function transcriptText(i, title, extra = []) {
   return [
@@ -149,10 +154,18 @@ function captured(d) {
   }
   return out.sort();
 }
-/** Every open of a transcript since the logs were cleared: {how, file, site}. */
+/**
+ * Every open of a transcript since the logs were cleared: {how, file, site}. The reads of the
+ * daemon's two other ticks that open transcripts are left out, as the header says: the headroom
+ * tick's (the session model and the stall check, every few seconds) and the usage sweep's (20 s
+ * after the daemon starts, on GET /v1/usage, on its correlation timer). Neither is the list's, and
+ * on a starved CPU both landed inside measured list calls (CPUQuota=10%: ...<headroomTickInner<
+ * headroomTick, scanFile<Object.sweep<sweepUsage).
+ */
 function reads(d) {
   const text = fs.existsSync(d.spyLog) ? fs.readFileSync(d.spyLog, 'utf8') : '';
-  return text.split('\n').filter(Boolean).map((l) => { const [how, file, site] = l.split(' '); return { how, file, site }; });
+  return text.split('\n').filter(Boolean).map((l) => { const [how, file, site] = l.split(' '); return { how, file, site }; })
+    .filter((r) => !/(^|<)(sweepUsage|headroomTick)(<|$)/.test(r.site));
 }
 const nameOf = (file) => names.find((n) => path.basename(files[n]) === file) || file;
 const bySite = (rs) => {
@@ -175,9 +188,11 @@ async function measured(d) {
   const ms = performance.now() - t0;
   const e1 = await elu(d);
   assert.equal(r.status, 200);
-  return { rows: rowsOf(r.body), ms, held: e1.active - e0.active, captured: captured(d), reads: reads(d) };
+  const cpu = e0.cpuMs === null || e1.cpuMs === null ? null : e1.cpuMs - e0.cpuMs;
+  return { rows: rowsOf(r.body), ms, held: e1.active - e0.active, cpu, captured: captured(d), reads: reads(d) };
 }
-const fmt = (m) => `${m.ms.toFixed(0)} ms, loop held ${m.held.toFixed(1)} ms, ${m.captured.length} panes captured, `
+const fmt = (m) => `${m.ms.toFixed(0)} ms, loop held ${m.held.toFixed(1)} ms`
+  + `${m.cpu === null ? '' : ` (its CPU ${m.cpu.toFixed(1)} ms)`}, ${m.captured.length} panes captured, `
   + `${m.reads.length} transcript opens ${bySite(m.reads)}`;
 
 /** The same list from a daemon that has remembered nothing. */
@@ -233,30 +248,39 @@ test('an unchanged store: the next list calls read no transcript, capture no pan
   const first = await measured(warm);
   t.diagnostic(`first call: ${fmt(first)}`);
   assert.equal(Object.keys(first.rows).length, N);
+  const byNumber = (a, b) => a - b;
+  const once = async (route) => {
+    const e0 = await elu(warm);
+    assert.equal((await api(warm, route)).status, 200);
+    const e1 = await elu(warm);
+    return { held: e1.active - e0.active, cpu: e0.cpuMs === null || e1.cpuMs === null ? null : e1.cpuMs - e0.cpuMs };
+  };
+  // Five unchanged preview calls, each followed by a plain list call: measured in turn, so a host
+  // that gets busier or quieter halfway weighs on both alike.
   const held = [];
-  for (let k = 0; k < 3; k++) {
+  const cpu = [];
+  const plain = { held: [], cpu: [] };
+  for (let k = 0; k < 5; k++) {
     const m = await measured(warm);
     t.diagnostic(`unchanged call ${k + 1}: ${fmt(m)}`);
     assert.deepStrictEqual(m.captured, [], 'a pane was captured again');
     assert.deepStrictEqual(m.reads.map((r) => `${nameOf(r.file)} ${r.how}@${r.site}`), [], 'a transcript was read again');
     assert.deepStrictEqual(picked(m.rows), picked(first.rows));
     held.push(m.held);
+    cpu.push(m.cpu);
+    const p = await once('/v1/sessions');
+    plain.held.push(p.held);
+    plain.cpu.push(p.cpu);
   }
-  held.sort((a, b) => a - b);
   // What the measuring itself holds (the two IPC asks and an HTTP round trip): a ping measured the same way.
-  const heldBy = async (route) => {
-    const out = [];
-    for (let k = 0; k < 3; k++) {
-      const e0 = await elu(warm);
-      assert.equal((await api(warm, route)).status, 200);
-      out.push((await elu(warm)).active - e0.active);
-    }
-    return out.sort((a, b) => a - b);
-  };
-  const plain = await heldBy('/v1/sessions');
-  const ping = await heldBy('/v1/ping');
-  const f = (xs) => xs.map((h) => h.toFixed(1)).join(', ');
-  t.diagnostic(`loop held by the plain list: ${f(plain)} ms; by a ping: ${f(ping)} ms`);
+  const ping = { held: [], cpu: [] };
+  for (let k = 0; k < 3; k++) {
+    const p = await once('/v1/ping');
+    ping.held.push(p.held);
+    ping.cpu.push(p.cpu);
+  }
+  const f = (xs) => xs.map((h) => (h === null ? '?' : h.toFixed(1))).join(', ');
+  t.diagnostic(`loop held by the plain list: ${f(plain.held)} ms (its CPU ${f(plain.cpu)}); by a ping: ${f(ping.held)} ms (its CPU ${f(ping.cpu)})`);
   if (process.env.MEMO_PROFILE) {
     const ask = (prof) => new Promise((resolve) => { warm.proc.once('message', (msg) => resolve(msg.prof)); warm.proc.send({ prof }); });
     await ask('start');
@@ -268,9 +292,21 @@ test('an unchanged store: the next list calls read no transcript, capture no pan
   // are the 0 captures and 0 opens above; this one says an unchanged preview list costs about
   // what the plain list does. It does a little more on the loop (the memo, the background
   // counts, the transcripts' stats): 1.2 to 1.5 times the plain list's hold seen, so the margin
-  // scales with it (half of it) plus 10 ms for the noise between two medians of three.
-  assert.ok(held[1] <= plain[1] * 1.5 + 10,
-    `the loop was held ${f(held)} ms (by the plain list: ${f(plain)} ms, by a ping: ${f(ping)} ms)`);
+  // scales with it (half of it) plus 10 ms for the noise between two medians.
+  // Measured in turn, and compared as the loop's own CPU time where node can tell it. The loop's
+  // busy time also counts every wait for a CPU the host imposes mid-call, and with a median of
+  // three one such wait decided it (CPUQuota=25%: busy 107.8, 108.3, 281.4 ms against the plain
+  // list's 15.9, 19.0, 92.1, with nothing read and nothing captured). And all the preview calls
+  // first, then all the plain ones, let a change on the host in between weigh on one side only (an
+  // idle host: CPU 48.5-55.3 ms against 12.2-28.2). The busy time stays in the diagnostics.
+  const mid = (xs) => [...xs].sort(byNumber)[Math.floor(xs.length / 2)];
+  if (cpu.every((x) => x !== null) && plain.cpu.every((x) => x !== null)) {
+    assert.ok(mid(cpu) <= mid(plain.cpu) * 1.5 + 10,
+      `the loop's CPU for the call was ${f(cpu)} ms (for the plain list: ${f(plain.cpu)} ms; busy ${f(held)} against ${f(plain.held)} ms)`);
+  } else {
+    assert.ok(mid(held) <= mid(plain.held) * 1.5 + 10,
+      `the loop was held ${f(held)} ms (by the plain list: ${f(plain.held)} ms, by a ping: ${f(ping.held)} ms)`);
+  }
   await assertSameAsCold(first.rows, 'unchanged');
 });
 
@@ -394,7 +430,7 @@ test('the memo is bounded: 1,000 sessions over time leave only the live ones, ne
   assert.equal(paneKey(row, 'idle', { ...pane }), kp, 'the same look, the same key');
 });
 
-test('with sync transcript reads slowed, a cheap route answers within ~100 ms during a list call', async (t) => {
+test('with sync transcript reads slowed, a cheap route is never held behind a slowed read during a list call', async (t) => {
   await measured(warm);
   // Every transcript moves, so every row has something to read.
   for (const n of names) if (fs.existsSync(files[n])) fs.appendFileSync(files[n], L({ type: 'ai-title', aiTitle: `Title ${n.slice(-3)}-late` }));
@@ -417,7 +453,12 @@ test('with sync transcript reads slowed, a cheap route answers within ~100 ms du
   const syncForList = m.reads.filter((r) => /Sync$/.test(r.how) && LIST_FRAMES.test(r.site));
   assert.deepStrictEqual(syncForList.map((r) => `${nameOf(r.file)} ${r.how} ${r.site}`), [], 'the list read a transcript on the loop');
   assert.ok(m.reads.some((r) => /^promises\./.test(r.how) && LIST_FRAMES.test(r.site)), 'the list read nothing at all');
-  assert.ok(Math.max(...lat) < 100, `a ping waited ${Math.max(...lat).toFixed(0)} ms during the list call`);
+  // The ceiling sits under the 300 ms one slowed read holds the loop (MEMO_SPY_SLOW_MS), so one such
+  // read on the loop still fails it, and above what a loaded host alone makes a ping wait with
+  // nothing on the loop: 10 ms idle, 84 and 87 ms under CPUQuota=25%, a hair from the old 100 ms.
+  // (Under CPUQuota=10% pings waited 301-383 ms with nothing on the loop: no ceiling under the
+  // slowed read holds there.) The exact check, that the list made no slowed read, is the one above.
+  assert.ok(Math.max(...lat) < 250, `a ping waited ${Math.max(...lat).toFixed(0)} ms during the list call`);
   for (const n of names) if (m.rows[n] && m.rows[n].hasTranscript) assert.match(String(m.rows[n].title), /late|Renamed/, n);
   await assertSameAsCold(m.rows, 'every transcript moved');
 });
