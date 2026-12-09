@@ -166,9 +166,19 @@ const gone = (e) => !!e && (e.code === 'ENOENT' || e.code === 'ENOTDIR');
 const LINK = 'is a symbolic link';
 /**
  * How long one read of a cached() file may take before it is given up (a disk
- * that hangs): a save queued behind such a read is answered within about this.
+ * that hangs), and how long a save may wait for a read that is out: counted
+ * from when the save came, or from the last time a read of the file came back
+ * if that is later. On a disk that says nothing, every save queued behind a
+ * read is answered (late) within about this; on a slow disk that still answers,
+ * the queued saves land.
  */
 const READ_WITHIN_MS = 2000;
+/**
+ * How long a read of a cached() file that never came back holds the saves
+ * after it, counted from its start: past this, ONE more read starts (never a
+ * third while both are out), so a read lost for good holds nothing for good.
+ */
+const RETRY_AFTER_MS = 5000;
 const LATE = 'EREADLATE';
 /** Whether `e` is a cached() file's read given up at its ceiling (a route answers 503). */
 const isLate = (e) => !!e && e.code === LATE;
@@ -293,22 +303,41 @@ function readSmallSync(file, { cap = READ_CAP, noFollow = false } = {}) {
  * a file that could not be read (refused, EIO, EACCES) gives the value before,
  * said once. A step waits on nothing but its read.
  *
- * ⚠ A READ THAT NEVER RETURNS (a disk that hangs) HELD EVERY LATER SAVE OF THE
- * FILE FOR GOOD. So each read has a ceiling, `readMs`: past it the read is
- * given up, its caller gets an error (isLate: a route answers 503), its step
- * never runs, so never writes, even when the read comes back later, and the
- * queue moves on to the next step, which reads the file on its own. A streak
- * of reads given up is said once; a read in time ends it.
+ * ⚠ A DISK THAT HANGS: ONE READ OF THE FILE AT A TIME, AND EVERY SAVE ANSWERED.
+ * A read that never returns held every later save for good; giving each read
+ * up at a ceiling and letting the next save read on its own then piled up one
+ * read per save, each holding a thread of the pool every other file call of
+ * the process waits for, and the n-th save waited n ceilings. So:
+ * - A read has a ceiling, `readMs`: past it its step is answered with an error
+ *   (isLate: a route answers 503) and never runs, so never writes, even when
+ *   the read comes back later; that read changes nothing in memory.
+ * - Only one read of the file from the steps is out at a time (out: started
+ *   and not come back, whether or not its step was given up). A step that comes
+ *   while one is out WAITS for it, with no read of its own, for `readMs`
+ *   counted from when it came or from the last time a read of the file came
+ *   back (in time or late: the disk answered), whichever is later: on a disk
+ *   that says nothing every waiting step is answered late within about one
+ *   ceiling, even before a step ahead of it; on a slow disk that answers, they
+ *   land. When the read comes back, the next step reads the file ON ITS OWN,
+ *   with a ceiling of its own; the steps that run keep their order.
+ * - A read out longer than `retryMs` (from its start) holds no step any more:
+ *   ONE more read starts. With two out, steps wait and are answered late until
+ *   one comes back: never a third thread.
+ * - The look get() starts is one at a time and none starts while two reads
+ *   are out; a step starts no read that would make a third thread beside the
+ *   look. The daemon's own calls hold at most two threads of the file.
+ * A streak of steps answered late is said once; a read in time ends it.
  *
  * `fresh()` is one read of the file as it is on disk now, with the same
- * ceiling, and NOT in the queue: a read alone writes nothing, so it waits for
- * no step (a fresh() behind a read that hangs answered nothing for good).
+ * ceiling, retry and one-at-a-time rule in a slot of ITS OWN: it waits for
+ * another fresh()'s read, never for a step's, and no step waits for it (a read
+ * alone writes nothing).
  *
  * @param {object} o
  * @param {string} o.file
  * @param {(text: string|null) => any} o.parse  the value of the file's text (null: no file)
  */
-function cached({ file, parse, gapMs = 1000, cap = READ_CAP, fsp = fs.promises, now = Date.now, log = () => { }, label = 'file', readMs = READ_WITHIN_MS }) {
+function cached({ file, parse, gapMs = 1000, cap = READ_CAP, fsp = fs.promises, now = Date.now, log = () => { }, label = 'file', readMs = READ_WITHIN_MS, retryMs = RETRY_AFTER_MS }) {
   let key = null;
   let value;
   let said = null;
@@ -341,7 +370,7 @@ function cached({ file, parse, gapMs = 1000, cap = READ_CAP, fsp = fs.promises, 
       value = parse(r.text);
       said = null;
     } catch { /* unreadable now: the value before stands, and the next look tries again */ }
-    finally { looking = false; lookedAt = now(); }
+    finally { looking = false; lookedAt = now(); pump(steps); } // a step may have waited for this thread
   }
   /** A file that could not be read (EACCES, EIO): said once for each reason, until a read lands again. */
   const unreadable = (e) => {
@@ -364,40 +393,103 @@ function cached({ file, parse, gapMs = 1000, cap = READ_CAP, fsp = fs.promises, 
     return v;
   }
   let lateSaid = false;
-  /** readNow within `readMs`, or given up (see above): rejects with an isLate error. */
-  function readWithin() {
-    let late = false;
-    let timer;
-    const ceiling = new Promise((ok, no) => {
-      timer = setTimeout(() => {
-        late = true;
-        if (!lateSaid) {
-          lateSaid = true;
-          log(`${label}: ${file} was not read within ${readMs} ms (a disk that hangs?); what waited on it is answered with an error, and the next save reads it again`);
-        }
-        no(Object.assign(new Error(`${label}: ${file} could not be read in time`), { code: LATE }));
-      }, readMs);
-    });
-    const read = readNow(() => late).then((v) => { if (!late) lateSaid = false; return v; });
-    return Promise.race([read, ceiling]).finally(() => clearTimeout(timer));
+  /** The error of a caller answered past its ceiling (isLate); a streak of them is said once. */
+  function lateError() {
+    if (!lateSaid) {
+      lateSaid = true;
+      log(`${label}: ${file} was not read within ${readMs} ms (a disk that hangs?); what waited on it is answered with an error; later saves wait for that read, and one more read starts if it is still out after ${retryMs} ms`);
+    }
+    return Object.assign(new Error(`${label}: ${file} could not be read in time`), { code: LATE });
   }
-  let queue = Promise.resolve(); // this file's steps, one at a time
-  function update(step) {
-    const run = queue.then(async () => step(await readWithin()));
-    queue = run.then(() => { }, () => { });
-    return run;
+  /**
+   * A one-at-a-time slot (see above): `out` its reads started and not come
+   * back, `queue` its callers waiting, `turn` the one reading (or running its
+   * step) now. Every ceiling is a `readMs` timer, so callers whose ceilings end
+   * together are answered in their order.
+   */
+  const slot = () => ({ out: [], queue: [], turn: null });
+  const steps = slot();
+  const fresher = slot();
+  /** Past its ceiling: answered late, never runs; a read it started stays out. */
+  function giveUp(s, e) {
+    if (e.late || e.back) return;
+    e.late = true;
+    if (s.turn === e) s.turn = null; else s.queue.splice(s.queue.indexOf(e), 1);
+    e.no(lateError());
+    pump(s);
+  }
+  const ceiling = (s, e) => { clearTimeout(e.timer); e.timer = setTimeout(() => giveUp(s, e), readMs); };
+  /** The next caller reads when no read holds it: none out, or one out past retryMs; never a third thread (for steps the look counts). */
+  function pump(s) {
+    if (s.turn || !s.queue.length) return;
+    if (s.out.some((r) => !r.stale) || s.out.length + (s === steps && looking ? 1 : 0) >= 2) return;
+    const e = s.queue.shift();
+    s.turn = e;
+    ceiling(s, e); // a ceiling of its own for its read
+    const r = { stale: false, timer: setTimeout(() => { r.stale = true; pump(s); }, retryMs) };
+    r.timer.unref();
+    s.out.push(r);
+    // Back, in time or late (a parse that throws is back too: its caller gets that error, as before).
+    const back = (failed, v) => {
+      clearTimeout(r.timer);
+      s.out.splice(s.out.indexOf(r), 1);
+      if (!e.late) {
+        e.back = true;
+        clearTimeout(e.timer);
+        if (!failed) lateSaid = false;
+        new Promise((ok) => ok(failed ? Promise.reject(v) : e.step(v))).then(e.ok, e.no).then(() => { s.turn = null; pump(s); });
+      }
+      pump(s);
+      for (const w of s.queue) ceiling(s, w); // the disk answered: a waiting caller's ceiling counts from now
+    };
+    readNow(() => e.late).then((v) => back(false, v), (err) => back(true, err));
+  }
+  /** One caller in the slot's line: what `step` returns on its own read of the file, or an isLate error. */
+  function enter(s, step) {
+    const answer = new Promise((ok, no) => {
+      const e = { step, ok, no, late: false, back: false, timer: null };
+      s.queue.push(e);
+      pump(s);
+      if (s.turn !== e) ceiling(s, e);
+    });
+    answer.catch(() => { }); // a caller that never waits for it leaves no unhandled rejection (the save queue's chain never did)
+    return answer;
   }
   return {
     get() {
-      if (!looking && now() - lookedAt >= gapMs) look();
+      if (!looking && now() - lookedAt >= gapMs && steps.out.length < 2) look();
       return value;
     },
     note(v) { value = v; key = null; gen++; },
     /** One read-merge-write, one at a time per file, on its own read of the file (see above). */
-    update,
-    /** The value of the file as it is on disk NOW: a read alone, with the same ceiling, outside the queue. */
-    fresh: readWithin,
+    update: (step) => enter(steps, step),
+    /** The value of the file as it is on disk NOW: a read alone, in a one-at-a-time slot of its own (see above). */
+    fresh: () => enter(fresher, (v) => v),
   };
+}
+
+/**
+ * Whether the folder a stat `st` gave is ANOTHER folder than the one `was` was
+ * taken of, though both have one dev:ino (a folder removed and made again can
+ * get its inode back): told by the birth time (birthtimeMs; a `{ ...stats }`
+ * copy keeps it), where the filesystem gives a real one. None on either side
+ * (0): not told. A birth time equal to the ctime may be the ctime itself (a
+ * stat made without statx gives it in the birth time's place, and it moves at
+ * every entry made in the folder), so two births that each equal their ctime
+ * tell another folder only when `parent()`, a stat of the folder it is in,
+ * shows a birth apart from its ctime: then this process's stats give real ones.
+ * @param {fs.Stats|null} was
+ * @param {fs.Stats|null} st
+ * @param {() => Promise<fs.Stats>} parent
+ * @returns {Promise<boolean>}
+ */
+async function bornAgain(was, st, parent) {
+  const a = (was && was.birthtimeMs) || 0;
+  const b = (st && st.birthtimeMs) || 0;
+  if (!a || !b || a === b) return false;
+  if (a !== was.ctimeMs || b !== st.ctimeMs) return true;
+  const p = await Promise.resolve().then(parent).catch(() => null);
+  return !!(p && p.birthtimeMs && p.birthtimeMs !== p.ctimeMs);
 }
 
 /**
@@ -412,4 +504,4 @@ async function flushAll(ms = 2000) {
   return r.every(Boolean);
 }
 
-module.exports = { open, cached, flushAll, readSmall, readSmallSync, changeKey, isLate, READ_CAP, READ_WITHIN_MS };
+module.exports = { open, cached, flushAll, readSmall, readSmallSync, changeKey, bornAgain, isLate, READ_CAP, READ_WITHIN_MS, RETRY_AFTER_MS };
