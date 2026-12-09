@@ -12579,7 +12579,7 @@ function saveProject(p) {
  */
 const projectsMemo = {
   byId: null, at: 0, keys: new Map(), touched: new Map(), seq: 0, refreshing: null, next: null, said: new Map(),
-  watch: { handle: null, ident: null, kick: null, retry: null, said: null, inner: false },
+  watch: { handle: null, ident: null, st: null, kick: null, retry: null, said: null, inner: false },
 };
 /** Stats in flight at once during a refresh: a congested disk gets a queue, not a fan-out. */
 const PROJECTS_STAT_FANOUT = 4;
@@ -12644,14 +12644,20 @@ function refreshProjects() {
   projectsMemo.refreshing = (async () => {
     let files;
     let seen = null; // the folder's identity (dev:ino) now; null: gone
+    let dir = null; // the stat that gave it
     try {
-      const [list, dir] = await Promise.all([fs.promises.readdir(PROJECTS_DIR), fs.promises.stat(PROJECTS_DIR).catch(() => null)]);
-      files = list;
+      [files, dir] = await Promise.all([fs.promises.readdir(PROJECTS_DIR), fs.promises.stat(PROJECTS_DIR).catch(() => null)]);
       seen = dir && `${dir.dev}:${dir.ino}`;
     } catch (e) { if (e && e.code !== 'ENOENT') return false; files = []; }
     // The watched folder removed, or removed and made again (a restore): inotify
     // says nothing and the old watch goes quiet. Watched anew, and read once more.
-    if (projectsMemo.watch.handle && seen !== projectsMemo.watch.ident) startProjectsWatch(seen);
+    // Made again with its inode given back, it is told by its birth time.
+    const w = projectsMemo.watch;
+    if (w.handle && seen && seen === w.ident) {
+      if (await stateFileLib.bornAgain(w.st, dir, () => fs.promises.stat(path.dirname(PROJECTS_DIR)))) w.ident = '';
+      else if (w.ident === seen) w.st = dir; // the same folder: the next look compares with this stat
+    }
+    if (w.handle && seen !== w.ident) startProjectsWatch(seen, dir);
     const ids = files.map(projectIdOf).filter(Boolean);
     const here = new Set(ids);
     const byId = projectsMemo.byId;
@@ -12752,12 +12758,19 @@ async function projectsDecide(what) {
  * again. So the watch keeps the folder's identity (dev:ino, taken BEFORE it is
  * set up), and every refresh and the 30 s look compare it: `seen` is the
  * identity a stat just gave (null: the folder is gone; undefined: not looked
- * at, the first listing). A watch on a folder that is gone or is not the one
- * there now is closed, a new one is started (tried again every 30 s while the
- * folder is gone), and the folder is read once more.
+ * at, the first listing), `st` that stat. A watch on a folder that is gone or
+ * is not the one there now is closed, a new one is started (tried again every
+ * 30 s while the folder is gone), and the folder is read once more. A folder
+ * made again can get its inode back (a restore): the watch keeps the folder's
+ * newest stat (`w.st`: the one it was started on, moved on by every look that
+ * finds the same folder, so a birth time that only follows the ctime asks the
+ * parent once per change, not at every look), and a folder with that dev:ino
+ * and another birth time is another folder, where the filesystem gives a real
+ * birth time
+ * (lib/statefile.js bornAgain; none: dev:ino alone, as before).
  */
 const PROJECTS_WATCH_MS = 150;
-function startProjectsWatch(seen) {
+function startProjectsWatch(seen, st = null) {
   const w = projectsMemo.watch;
   if (w.handle) {
     if (seen === undefined || seen === w.ident) { retryProjectsWatch(); return; }
@@ -12765,10 +12778,11 @@ function startProjectsWatch(seen) {
     try { w.handle.close(); } catch { /* closed */ }
     w.handle = null;
     w.ident = null;
+    w.st = null;
   }
   try {
     let ident = seen;
-    if (ident === undefined) { const st = fs.statSync(PROJECTS_DIR); ident = `${st.dev}:${st.ino}`; }
+    if (ident === undefined) { st = fs.statSync(PROJECTS_DIR); ident = `${st.dev}:${st.ino}`; }
     if (!ident) throw Object.assign(new Error('ENOENT: the folder is gone'), { code: 'ENOENT' });
     const self = path.basename(PROJECTS_DIR);
     const inner = path.join(PROJECTS_DIR, self);
@@ -12789,7 +12803,8 @@ function startProjectsWatch(seen) {
       // even when a folder made again in its place gets the same inode back)
       // OR an entry INSIDE it named like it (projects/projects, a stray folder
       // a tool or a hand made): inotify tells them apart, Node's event does
-      // not. So the folder is looked at, off the loop. Gone, another folder, or
+      // not. So the folder is looked at, off the loop. Gone, another folder (by
+      // dev:ino, or by birth time: made again with its inode given back), or
       // the same one with no entry of that name in it now nor before
       // (`w.inner`): the folder itself, its identity is no longer trusted, and
       // the refresh kicked here watches anew. An entry of that name in it now,
@@ -12797,11 +12812,14 @@ function startProjectsWatch(seen) {
       // `change` of it (chmod) is neither.
       if (event !== 'rename') return;
       Promise.all([
-        fs.promises.stat(PROJECTS_DIR).then((st) => `${st.dev}:${st.ino}`, () => null),
+        fs.promises.stat(PROJECTS_DIR).catch(() => null),
         fs.promises.lstat(inner).then(() => true, () => false),
-      ]).then(([now, has]) => {
+      ]).then(async ([cur, has]) => {
+        const now = cur && `${cur.dev}:${cur.ino}`;
+        const again = now === w.ident && await stateFileLib.bornAgain(w.st, cur, () => fs.promises.stat(path.dirname(PROJECTS_DIR)));
         if (w.handle !== handle) return;
-        if (now === w.ident && (has || w.inner)) { w.inner = has; return; }
+        if (now === w.ident && !again) w.st = cur; // the same folder: the next look compares with this stat
+        if (now === w.ident && !again && (has || w.inner)) { w.inner = has; return; }
         w.ident = '';
         kick();
       });
@@ -12819,6 +12837,7 @@ function startProjectsWatch(seen) {
     });
     w.handle = handle;
     w.ident = ident;
+    w.st = st;
     w.inner = false;
     if (w.said) { w.said = null; log(`projects: watching ${PROJECTS_DIR} again`); }
     // Watched anew after a look: what changed while nothing watched is read once.
@@ -12839,9 +12858,15 @@ function retryProjectsWatch() {
   const w = projectsMemo.watch;
   if (w.retry) return;
   w.retry = setTimeout(() => {
-    fs.promises.stat(PROJECTS_DIR).then((st) => `${st.dev}:${st.ino}`, () => null).then((seen) => {
+    fs.promises.stat(PROJECTS_DIR).catch(() => null).then(async (st) => {
+      const seen = st && `${st.dev}:${st.ino}`;
+      // Made again with its inode given back: told by its birth time.
+      if (w.handle && seen && seen === w.ident) {
+        if (await stateFileLib.bornAgain(w.st, st, () => fs.promises.stat(path.dirname(PROJECTS_DIR)))) w.ident = '';
+        else if (w.ident === seen) w.st = st; // the same folder: the next look compares with this stat
+      }
       w.retry = null;
-      startProjectsWatch(seen);
+      startProjectsWatch(seen, st);
     });
   }, 30_000);
   w.retry.unref();
