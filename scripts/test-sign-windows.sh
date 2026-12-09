@@ -8,16 +8,21 @@
 # a timestamp stops being valid with it, and osslsigncode exits 0 and says
 # Succeeded when a timestamp's chain FAILED: its exit status proves nothing
 # about the timestamp. This holds the script to:
-#   [1/5] nothing configured: UNSIGNED, or REFUSING when HUGINN_SIGN_REQUIRED=1;
-#   [2/5] a signer signs: it gets --name and --url, then every file after --,
+#   [1/6] nothing configured: UNSIGNED, or REFUSING when HUGINN_SIGN_REQUIRED=1;
+#   [2/6] a signer signs: it gets --name and --url, then every file after --,
 #         and each file comes back with exactly one timestamped signature;
-#   [3/5] anything else a signer leaves behind is refused: a failed exit, a
+#   [3/6] anything else a signer leaves behind is refused: a failed exit, a
 #         file left unsigned, no timestamp, two signatures, a signature or a
 #         timestamp from a root signer-root.crt does not hold;
-#   [4/5] a signer that is there but cannot be used is refused, and the key
+#   [4/6] a signer that is there but cannot be used is refused, and the key
 #         files beside it are never used instead;
-#   [5/5] with no signer, the key files still sign.
-# Everything is local: three throwaway roots, and an RFC 3161 server on
+#   [5/6] with no signer, the key files still sign;
+#   [6/6] hostile: a file changed or swapped after signing, a certificate
+#         that was not valid when it signed or is not for code, a timestamp
+#         not from a timestamp server: refused; a signer folder in any broken
+#         state: refused before anything runs; no certificate subject printed;
+#         odd names and descriptions reach the signer one argument each.
+# Everything is local: four throwaway roots, and an RFC 3161 server on
 # 127.0.0.1 (openssl ts) for the timestamps. Needs osslsigncode, openssl,
 # python3 and a real PE file to sign (JNA's DLL from the Gradle cache, or a
 # tiny Windows program built with go); it skips loudly without them.
@@ -132,8 +137,14 @@ cat "$P/rootB.crt" "$P/rootC.crt" > "$T/roots-BC.pem"
 
 # ---- the timestamp server ----
 cat > "$T/tsa.py" <<'EOF'
-import http.server, os, subprocess, sys, tempfile
+import http.server, os, re, subprocess, sys, tempfile
 here = sys.argv[1]
+def ok(*cmd):
+    return subprocess.run(list(cmd), cwd=here, capture_output=True).returncode == 0
+def der(tag, body):  # one DER element
+    n = len(body)
+    w = (n.bit_length() + 7) // 8
+    return bytes([tag]) + (bytes([n]) if n < 128 else bytes([0x80 | w]) + n.to_bytes(w, 'big')) + body
 class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
@@ -143,6 +154,18 @@ class H(http.server.BaseHTTPRequestHandler):
                 f.write(body)
             done = subprocess.run(['openssl', 'ts', '-reply', '-config', os.path.join(here, 'pki.cnf'),
                                    '-queryfile', q, '-out', r], cwd=here, capture_output=True).returncode == 0
+            # /resign/NAME, for [6/6]: the same timestamp, signed again by NAME.crt, whatever it is for.
+            m = re.fullmatch(r'/resign/([a-z]+)', self.path)
+            if done and m:
+                t, i, s = (os.path.join(d, n) for n in ('t.der', 'i.der', 's.der'))
+                done = ok('openssl', 'ts', '-reply', '-config', 'pki.cnf', '-in', r, '-token_out', '-out', t) \
+                    and ok('openssl', 'cms', '-verify', '-noverify', '-binary', '-inform', 'DER', '-in', t, '-out', i) \
+                    and ok('openssl', 'cms', '-sign', '-binary', '-nodetach', '-nosmimecap', '-cades', '-md', 'sha256',
+                           '-econtent_type', 'id-smime-ct-TSTInfo', '-signer', m[1] + '.crt', '-inkey', m[1] + '.key',
+                           '-in', i, '-outform', 'DER', '-out', s)
+                if done:
+                    with open(r, 'wb') as f:  # TimeStampResp: status granted, then the token
+                        f.write(der(0x30, der(0x30, bytes([2, 1, 0])) + open(s, 'rb').read()))
             data = open(r, 'rb').read() if done and os.path.exists(r) else b''
         self.send_response(200 if data else 500)
         self.send_header('Content-Type', 'application/timestamp-reply')
@@ -168,10 +191,17 @@ cat > "$T/fake-signer" <<'EOF'
 #!/usr/bin/env bash
 set -u
 { printf '%s\n' "$@"; echo '--end--'; } >> "$FAKE_LOG"
+[ -z "${FAKE_ARGV:-}" ] || printf '%s\0' "$@" > "$FAKE_ARGV"
 while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done
 [ $# -gt 0 ] && shift
-mode=${FAKE_MODE:-good}; n=0
+# For [6/6]: FAKE_CERT, the leaf in FAKE_PKI that signs (code); FAKE_TSA_CERT, a
+# certificate there that osslsigncode's built-in TSA signs each timestamp with,
+# FAKE_TSA_SHIFT seconds from now, instead of the local server; FAKE_CHATTY=1,
+# print the leaf's subject first.
+mode=${FAKE_MODE:-good}; n=0; c="$FAKE_PKI/${FAKE_CERT:-code}"; first=""
 ts=(-ts "$FAKE_TSA"); [ "$mode" = nots ] && ts=()
+[ -z "${FAKE_TSA_CERT:-}" ] || ts=(-TSA-certs "$FAKE_PKI/$FAKE_TSA_CERT.crt" -TSA-key "$FAKE_PKI/$FAKE_TSA_CERT.key" -TSA-time "$(($(date +%s) + ${FAKE_TSA_SHIFT:-0}))")
+[ -z "${FAKE_CHATTY:-}" ] || { openssl x509 -noout -subject -in "$c.crt"; openssl x509 -noout -subject -in "$c.crt" >&2; }
 for f in "$@"; do
   n=$((n + 1))
   case "$mode" in
@@ -179,12 +209,20 @@ for f in "$@"; do
     nosign) continue ;;
     firstonly) [ "$n" = 1 ] || continue ;;
   esac
-  osslsigncode sign -h sha256 -certs "$FAKE_PKI/code.crt" -key "$FAKE_PKI/code.key" "${ts[@]}" -in "$f" -out "$f.fake" >/dev/null 2>&1 || exit 9
+  osslsigncode sign -h sha256 -certs "$c.crt" -key "$c.key" "${ts[@]}" -in "$f" -out "$f.fake" >/dev/null 2>&1 || exit 9
   mv -f -- "$f.fake" "$f"
   if [ "$mode" = twice ]; then
-    osslsigncode sign -nest -h sha256 -certs "$FAKE_PKI/code.crt" -key "$FAKE_PKI/code.key" "${ts[@]}" -in "$f" -out "$f.fake" >/dev/null 2>&1 || exit 9
+    osslsigncode sign -nest -h sha256 -certs "$c.crt" -key "$c.key" "${ts[@]}" -in "$f" -out "$f.fake" >/dev/null 2>&1 || exit 9
     mv -f -- "$f.fake" "$f"
   fi
+  # After signing: change a byte, add bytes after or inside the certificate
+  # table, swap the file for a link to its signed copy elsewhere, or for the
+  # first file's signed copy.
+  case "$mode" in
+    body|append|pad) python3 -I "$FAKE_TAMPER" "$mode" "$f" || exit 8 ;;
+    link) d=$(mktemp -d "$FAKE_PKI/elsewhere.XXXXXX") && mv -f -- "$f" "$d/signed" && ln -s "$d/signed" "$f" || exit 8 ;;
+    crossed) if [ -z "$first" ]; then first=$f; else cp -f -- "$first" "$f" || exit 8; fi ;;
+  esac
 done
 EOF
 chmod 755 "$T/fake-signer"
@@ -205,7 +243,7 @@ work() { local w="$T/work-$1"; mkdir -p "$w"; shift; for f in "$@"; do cp "$PE" 
 untouched() { cmp -s "$PE" "$1"; }
 never_named() { ! grep -q 'subject never printed' <<<"$OUT"; }
 
-echo "[1/5] nothing configured: UNSIGNED, or REFUSING when signing is required"
+echo "[1/6] nothing configured: UNSIGNED, or REFUSING when signing is required"
 W=$(work none a.exe)
 run env HUGINN_SIGN_DIR="$T/empty" bash "$S" "$W/a.exe"
 [ "$RC" = 0 ] && grep -q '^UNSIGNED' <<<"$OUT" && untouched "$W/a.exe" && ok "no signer and no key: UNSIGNED, the file left alone" \
@@ -216,7 +254,7 @@ refused 'HUGINN_SIGN_REQUIRED=1' && untouched "$W/a.exe" && ok "the same with HU
 run bash "$S"
 [ "$RC" = 2 ] && ok "no file: usage, exit 2" || bad "no file was not a usage error (exit $RC): $OUT"
 
-echo "[2/5] a signer signs: --name, --url, then every file after --"
+echo "[2/6] a signer signs: --name, --url, then every file after --"
 D=$(sdir good); W=$(work good core.exe jnidispatch.dll); : > "$FAKE_LOG"
 run env HUGINN_SIGN_DIR="$D" HUGINN_SIGN_REQUIRED=1 bash "$S" "$W/core.exe" "$W/jnidispatch.dll"
 want=$(printf '%s\n' --name huginn --url https://github.com/silencelen/huginn -- "$W/core.exe" "$W/jnidispatch.dll" --end--)
@@ -240,7 +278,7 @@ run env HUGINN_SIGN_DIR="$D" HUGINN_SIGN_REQUIRED=1 bash "$S" "$W/a.exe"
 [ "$RC" = 0 ] && timestamped "$T/roots-AB.pem" "$W/a.exe" && ok "a signer and key files: the signer signs, the key files are not used" \
   || bad "with a signer and key files, the file is not the signer's (exit $RC): $OUT"
 
-echo "[3/5] anything else a signer leaves behind is refused"
+echo "[3/6] anything else a signer leaves behind is refused"
 check_refused() {  # check_refused LABEL MODE ROOTS ERE
   local d w
   d=$(sdir "$2-$RANDOM" "$3"); w=$(work "$2-$RANDOM" a.exe b.dll)
@@ -257,7 +295,7 @@ check_refused "a signature from a root signer-root.crt does not hold" good "$T/r
 # timestamp's chain does not.
 check_refused "a timestamp from a root signer-root.crt does not hold" good "$P/rootA.crt" 'a\.exe does not carry'
 
-echo "[4/5] a signer that cannot be used is refused, never passed over for the key files"
+echo "[4/6] a signer that cannot be used is refused, never passed over for the key files"
 unusable() {  # unusable LABEL SETUP ERE: SETUP breaks the signer folder D, which also holds key files
   local w
   D=$(sdir "u$RANDOM" "" keys); w=$(work "u$RANDOM" a.exe); : > "$FAKE_LOG"
@@ -275,12 +313,139 @@ run env HUGINN_SIGN_DIR="$D" HUGINN_SIGN_REQUIRED=1 bash "$S" "$W/a.exe" "$W/no-
 refused 'no-such\.exe does not exist' && untouched "$W/a.exe" && [ ! -s "$FAKE_LOG" ] \
   && ok "a file that is not there: refused before the signer runs" || bad "a missing file was not refused first (exit $RC): $OUT"
 
-echo "[5/5] with no signer, the key files still sign"
+echo "[5/6] with no signer, the key files still sign"
 D="$T/dir-keys"; mkdir -p "$D"; cp "$P/key.key" "$D/signing.key"; cp "$P/key.crt" "$D/signing.crt"; cp "$P/rootC.crt" "$D/ca.crt"
 W=$(work keys a.exe)
 run env HUGINN_SIGN_DIR="$D" HUGINN_SIGN_REQUIRED=1 HUGINN_SIGN_TSA="$TSA_URL" bash "$S" "$W/a.exe"
 [ "$RC" = 0 ] && timestamped "$T/roots-BC.pem" "$W/a.exe" && never_named && ok "signing.key, signing.crt and ca.crt: signed and timestamped" \
   || bad "the key files did not sign (exit $RC): $OUT"
+
+echo "[6/6] hostile: what else a signer, or the folder it lives in, can leave behind"
+# Every HUGINN_SIGN_DIR below is one of this run's folders (an empty value
+# would mean the real one), and anything that fell back to the key files
+# would timestamp locally too.
+export HUGINN_SIGN_TSA="$TSA_URL" FAKE_TAMPER="$T/pe-tamper.py"
+cat > "$FAKE_TAMPER" <<'EOF'
+import struct, sys
+mode, path = sys.argv[1], sys.argv[2]
+b = bytearray(open(path, 'rb').read())
+pe = struct.unpack_from('<I', b, 0x3C)[0]
+wide = struct.unpack_from('<H', b, pe + 24)[0] == 0x20B
+dd = pe + 24 + (112 if wide else 96) + 4 * 8  # the certificate table's directory entry
+pos, size = struct.unpack_from('<II', b, dd)
+extra = b'SMUGGLED' * 2
+if mode in ('body', 'variant'):  # one byte in the middle of the program
+    b[(pos or len(b)) // 2] ^= 1
+elif mode == 'append':  # bytes after the certificate table, which is left as it was
+    b += extra
+elif mode == 'pad':  # bytes inside the certificate table: it and its entry grown to hold them
+    if not pos or pos + size != len(b):
+        sys.exit('no certificate table at the end of ' + path)
+    struct.pack_into('<I', b, dd + 4, size + len(extra))
+    struct.pack_into('<I', b, pos, size + len(extra))
+    b += extra
+else:
+    sys.exit('unknown mode ' + mode)
+open(path, 'wb').write(b)
+EOF
+# More certificates: one for servers (not code) under root A; two code-signing
+# ones under root A, expired in 2020 and valid only from tomorrow; and a root D
+# valid since 2020, with a timestamp server and a code-signing leaf valid from
+# half an hour ago, so a timestamp can name a time before that leaf began.
+printf '%s\n' '[ v3_server ]' 'basicConstraints = critical, CA:false' 'keyUsage = critical, digitalSignature' \
+  'extendedKeyUsage = serverAuth' 'subjectKeyIdentifier = hash' 'authorityKeyIdentifier = keyid' >> "$T/pki.cnf"
+mkdir -p "$P/ca"; : > "$P/ca/index.txt"; echo 1000 > "$P/ca/serial"
+printf '%s\n' '[ ca ]' 'default_ca = dated' '[ dated ]' "database = $P/ca/index.txt" "new_certs_dir = $P/ca" "serial = $P/ca/serial" \
+  'default_md = sha256' 'policy = any' 'unique_subject = no' 'email_in_dn = no' '[ any ]' 'commonName = supplied' > "$T/ca.cnf"
+dated() {  # dated NAME ISSUER EXTENSIONS NOT_BEFORE NOT_AFTER: like leaf, but valid only in between; ISSUER self: self-signed
+  local by=(-cert "$P/root$2.crt" -keyfile "$P/root$2.key")
+  [ "$2" = self ] && by=(-selfsign -keyfile "$P/$1.key")
+  openssl req -newkey rsa:2048 -nodes -keyout "$P/$1.key" -out "$P/$1.csr" -subj "/CN=a $1 subject never printed" -config "$T/pki.cnf" >/dev/null 2>&1 \
+    && openssl ca -batch -notext -config "$T/ca.cnf" "${by[@]}" -in "$P/$1.csr" -out "$P/$1.crt" -startdate "$4" -enddate "$5" \
+         -extfile "$T/pki.cnf" -extensions "$3" >/dev/null 2>&1
+}
+utc() { date -u -d "$1" +%y%m%d%H%M%SZ; }
+pki_ok=1
+leaf server A v3_server "a server subject never printed" || pki_ok=0
+dated expired A v3_code 200101000000Z 200102000000Z || pki_ok=0
+dated early A v3_code "$(utc '+1 day')" "$(utc '+1 day 1 hour')" || pki_ok=0
+dated rootD self v3_root 200101000000Z 300101000000Z || pki_ok=0
+dated late D v3_code "$(utc '-30 minutes')" "$(utc '+1 day')" || pki_ok=0
+dated tsaD D v3_tsa 200101000000Z 300101000000Z || pki_ok=0
+[ "$pki_ok" = 1 ] || bad "openssl could not make the [6/6] certificates"
+
+H=0
+# hostile LABEL ROOTS ERE [VAR=VALUE...]: the stand-in signer, set as the VARs
+# say, signs copies a.exe and b.dll; refused for the reason ERE names, and no
+# certificate subject printed. ROOTS empty: roots A and B.
+hostile() {
+  local label=$1 roots=$2 ere=$3 d w; shift 3
+  H=$((H + 1)); d=$(sdir "h$H" "$roots"); w=$(work "h$H" a.exe b.dll); : > "$FAKE_LOG"
+  run env HUGINN_SIGN_DIR="$d" HUGINN_SIGN_REQUIRED=1 "$@" bash "$S" "$w/a.exe" "$w/b.dll"
+  refused "$ere" && never_named && ok "$label: refused" || bad "$label was not refused (exit $RC): $OUT"
+}
+# signs LABEL ROOTS [VAR=VALUE...]: the same with a.exe alone, which must come
+# back signed, verified against ROOTS, with no certificate subject printed.
+signs() {
+  local label=$1 roots=${2:-$T/roots-AB.pem} d w; shift 2
+  H=$((H + 1)); d=$(sdir "h$H" "$roots"); w=$(work "h$H" a.exe); : > "$FAKE_LOG"
+  run env HUGINN_SIGN_DIR="$d" HUGINN_SIGN_REQUIRED=1 "$@" bash "$S" "$w/a.exe"
+  [ "$RC" = 0 ] && timestamped "$roots" "$w/a.exe" && never_named && ok "$label: signed, nothing named" \
+    || bad "$label: not signed, or a subject printed (exit $RC): $OUT"
+}
+# 1. a file that passes is the file handed over, signed in place, by a
+# code-signing certificate valid when its timestamp says, timestamped by a
+# timestamp server.
+hostile "1. one byte of the program changed after signing" "" 'a\.exe does not carry' FAKE_MODE=body
+hostile "1. bytes added after the certificate table" "" 'a\.exe does not carry' FAKE_MODE=append
+hostile "1. bytes hidden inside the certificate table, its sizes grown to hold them" "" 'a\.exe does not carry' FAKE_MODE=pad
+hostile "1. a code-signing certificate that expired in 2020" "" 'a\.exe does not carry' FAKE_CERT=expired
+hostile "1. a code-signing certificate valid only from tomorrow" "" 'a\.exe does not carry' FAKE_CERT=early
+signs "1. (control) root D's leaf, timestamped now by root D's timestamp server" "$P/rootD.crt" FAKE_CERT=late FAKE_TSA_CERT=tsaD
+hostile "1. the same, timestamped an hour ago, before the leaf was valid" "$P/rootD.crt" 'a\.exe does not carry' \
+  FAKE_CERT=late FAKE_TSA_CERT=tsaD FAKE_TSA_SHIFT=-3600
+hostile "1. a certificate of the right root for servers, not for code" "" 'a\.exe does not carry' FAKE_CERT=server
+signs "1. (control) a timestamp signed again by the timestamp server itself" "" FAKE_TSA="$TSA_URL/resign/tsa"
+hostile "1. the same timestamp signed again by the code-signing certificate, not a timestamp server's" "" 'a\.exe does not carry' \
+  FAKE_TSA="$TSA_URL/resign/code"
+hostile "1. the file swapped for a link to a signed copy elsewhere" "" '' FAKE_MODE=link
+H=$((H + 1)); D=$(sdir "h$H"); W=$(work "h$H" a.exe b.dll); python3 -I "$FAKE_TAMPER" variant "$W/b.dll"
+run env HUGINN_SIGN_DIR="$D" HUGINN_SIGN_REQUIRED=1 FAKE_MODE=crossed bash "$S" "$W/a.exe" "$W/b.dll"
+refused && never_named && ok "1. b.dll swapped for a.exe's signed copy: refused" \
+  || bad "1. b.dll swapped for a.exe's signed copy was not refused (exit $RC): $OUT"
+# 2. a signer folder in any broken state is refused before anything runs; a
+# working signer behind two links is used.
+unusable "2. a signer of mode 000" 'rm "$D/signer"; cp "$T/fake-signer" "$D/signer"; chmod 000 "$D/signer"' 'not a program'
+unusable "2. a signer that is a FIFO" 'rm "$D/signer"; mkfifo "$D/signer"' 'not a program'
+unusable "2. a signer link to a link to nothing" 'rm "$D/signer"; ln -s "$T/no-such-signer" "$D/hop"; ln -s "$D/hop" "$D/signer"' 'not a program'
+unusable "2. a signer-root.crt that is a folder" 'rm "$D/signer-root.crt"; mkdir "$D/signer-root.crt"' 'signer-root\.crt'
+unusable "2. a signer-root.crt link to nothing" 'rm "$D/signer-root.crt"; ln -s "$T/no-such-roots" "$D/signer-root.crt"' 'signer-root\.crt'
+unusable "2. an empty signer-root.crt" ': > "$D/signer-root.crt"' 'signer-root\.crt'
+unusable "2. a signer-root.crt of garbage" 'echo garbage > "$D/signer-root.crt"' 'signer-root\.crt'
+H=$((H + 1)); D=$(sdir "h$H" "" keys); W=$(work "h$H" a.exe); rm "$D/signer"; ln -s "$T/fake-signer" "$D/hop"; ln -s "$D/hop" "$D/signer"
+run env HUGINN_SIGN_DIR="$D" HUGINN_SIGN_REQUIRED=1 bash "$S" "$W/a.exe"
+[ "$RC" = 0 ] && timestamped "$T/roots-AB.pem" "$W/a.exe" && ok "2. a signer link to a link: the signer signs, not the key files" \
+  || bad "2. a signer link to a link was not used (exit $RC): $OUT"
+# 3. no path prints the certificate's subject, the signer's own words included.
+signs "3. a signer that names its certificate on stdout and stderr" "" FAKE_CHATTY=1
+hostile "3. a signer that names its certificate, then fails" "" 'exit 3' FAKE_CHATTY=1 FAKE_MODE=fail
+# 4. a description, URL or file name reaches the signer as one argument each
+# (recorded NUL-separated), or is refused before the signer runs.
+reaches() {  # reaches LABEL DESC URL FILE: FILE, a name relative to its folder, signed with that description and URL
+  local label=$1 desc=$2 url=$3 f=$4 d w
+  H=$((H + 1)); d=$(sdir "h$H"); w=$(work "h$H" "$f"); : > "$FAKE_LOG"; : > "$T/argv"
+  run bash -c 'cd "$1" && HUGINN_SIGN_DIR="$2" HUGINN_SIGN_DESC="$3" HUGINN_SIGN_URL="$4" FAKE_ARGV="$5" bash "$6" "$7"' \
+    _ "$w" "$d" "$desc" "$url" "$T/argv" "$S" "$f"
+  if [ ! -s "$FAKE_LOG" ]; then
+    refused && untouched "$w/$f" && ok "$label: refused before the signer ran" || bad "$label: the signer never ran, and no refusal (exit $RC): $OUT"
+  elif cmp -s "$T/argv" <(printf '%s\0' --name "$desc" --url "$url" -- "$f") && never_named \
+       && { { [ "$RC" = 0 ] && timestamped "$T/roots-AB.pem" "$w/$f"; } || refused; }; then
+    ok "$label: one argument each, then $([ "$RC" = 0 ] && echo signed || echo "refused: ${OUT##*REFUSING: }")"
+  else bad "$label: the signer got [$(tr '\0' '|' < "$T/argv")] (exit $RC): $OUT"; fi
+}
+reaches "4. a description and URL with leading dashes, spaces and a newline" $'-n --url\nx' $'--name https://example.com/a b' a.exe
+reaches "4. a description that is a lone --" -- https://example.com/huginn a.exe
+reaches "4. a file name with a leading dash and a newline" huginn https://example.com/huginn $'-x\n--url y.exe'
 
 [ "$FAIL" = 0 ] && echo "test-sign-windows: all checks passed" || echo "test-sign-windows: FAILED" >&2
 exit "$FAIL"
