@@ -95,7 +95,7 @@ function pump(sends, { ask = null, duringGate = () => { } } = {}) {
 const letGo = (box) => { if (box.gates === 1) box.sessionBorn.delete(box.name); };
 const outcome = (s) => [s.text, s.delivered, s.result ? s.result.code : null, s.result ? s.result.message : null];
 
-test('pump: the birth time let go of while the gate was read and tmux, asked again, says the session is gone: nothing typed, the head fails as a replaced session does, the rest as ended', async () => {
+test('pump: the birth time let go of while the gate was read and tmux, asked again, says the session is gone: nothing typed, the head fails as ended, as the rest do', async () => {
   const h = pump([{ text: 'first', born: T1 }, { text: 'second', born: T1 }], {
     duringGate: letGo,
     ask: (n, box, stamp) => { if (n === 0) return stamp(); box.sessionBorn.delete(box.name); return false; },
@@ -103,7 +103,7 @@ test('pump: the birth time let go of while the gate was read and tmux, asked aga
   assert.equal(await h.run(), null);
   assert.deepEqual(h.typed, [], 'typed into a session tmux no longer has');
   assert.deepEqual(h.settled.map((s) => [s.text, s.delivered, s.result && s.result.code]), [['first', false, 410], ['second', false, 410]]);
-  assert.match(h.settled[0].result.message, /replaced/);
+  assert.match(h.settled[0].result.message, /ended/);
   assert.match(h.settled[1].result.message, /ended/);
   assert.equal(h.q.entries.length, 0, 'a refused send was left queued');
   assert.equal(h.gates, 1, 'the second send reached a gate');

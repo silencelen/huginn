@@ -5880,13 +5880,20 @@ async function pumpQueue(name) {
       // the session's birth is known again and equals it. A listing that no longer saw the old
       // session (or a route's sessionExists that missed it) let its birth go, and nothing may have
       // listed the new one yet: a missing birth is asked of tmux once more (sessionExists reads
-      // the same `#{session_created}`). Gone, or born at another time: failed as replaced. Null
-      // (tmux did not answer) holds, as above. A send that never had a birth goes as before.
+      // the same `#{session_created}`). Gone: failed as ended, as the sends behind it are; born at
+      // another time: failed as replaced. Null (tmux did not answer) holds, as above. A send that
+      // never had a birth goes as before.
       if (entry.born) {
         if (!sessionBorn.get(name)) {
           const again = await sessionExists(name);
           if (again === null) return;
           if (q.entries[0] !== entry) continue;   // taken out while tmux was asked
+          if (again === false) {
+            q.entries.shift();
+            q.lastError = SEND_SESSION_ENDED;
+            failSend(name, entry, SEND_SESSION_ENDED);
+            continue;
+          }
         }
         if (sessionBorn.get(name) !== entry.born) {
           q.entries.shift();
