@@ -18,22 +18,24 @@
 #     called as `signer --name <text> --url <url> -- <file>...` and exits
 #     non-zero unless it signed them all. signer-root.crt holds the root
 #     certificates (PEM) that its signatures and their timestamps chain to.
-#     This script then checks every file again itself. It must still be a
-#     regular file with one name (no second link the signer could keep), and
-#     exactly the file it handed over (byte for byte, apart from the two header
-#     fields signing rewrites), then zero padding, then ONE certificate entry
-#     holding one signature and nothing else: osslsigncode ignores bytes hidden
-#     after the signature inside that entry, and a Windows that checks
-#     certificate padding (CVE-2013-3900) reads such a file as unsigned. The
-#     signature's only unsigned attribute must be its RFC 3161 timestamp: one
-#     more can carry a blob the signature does not cover, and both osslsigncode
-#     and Windows accept it. And it must verify against signer-root.crt, its
-#     timestamp too: such a certificate can be valid for only a few days, and a
-#     signature without a timestamp would stop being valid with it. Of the
-#     signer's output, only its own lines ("<its name>: ...") are passed on,
-#     and none of those that could name a certificate: a report of the
-#     certificate used can name the publisher in many forms, one of them a name
-#     alone on a line.
+#     The signer runs in a PID namespace of its own (Linux, as root), so
+#     nothing it starts is still running when the files are checked. This
+#     script then checks every file again itself. It must still be a regular
+#     file with one name (no second link), and exactly the file it handed over
+#     (byte for byte, apart from the two header fields signing rewrites), then
+#     zero padding, then ONE certificate entry holding one signature and nothing
+#     else: osslsigncode ignores bytes hidden after the signature inside that
+#     entry, and a Windows that checks certificate padding (CVE-2013-3900) reads
+#     such a file as unsigned. The signature must verify against
+#     signer-root.crt, its timestamp too: such a certificate can be valid for
+#     only a few days, and a signature without a timestamp would stop being
+#     valid with it. And whatever the signature does not itself cover must be
+#     exactly what a signer adds (its DER is walked, see unsigned_parts): only
+#     the signer's chain of certificates, and one unsigned attribute, its
+#     RFC 3161 timestamp; a blob riding anywhere else would be accepted by both
+#     osslsigncode and Windows. The signer's output is not shown; when it fails,
+#     its own lines ("<its name>: ...") are, without any that could name a
+#     certificate.
 #   signing.key + signing.crt + ca.crt
 #     A key and certificate this script signs with itself, through osslsigncode,
 #     and verifies against ca.crt before the signed copy replaces the file. A
@@ -127,20 +129,149 @@ signed_as_added() {
   esac
   [ "$der" -le $((cert - 8)) ] && [ $((cert - 8 - der)) -lt 8 ] && zeros "$f" $((off + 8 + der)) $((cert - 8 - der))
 }
-# timestamp_only FILE: the signature's only unsigned attribute is its RFC 3161 timestamp
-# (1.3.6.1.4.1.311.3.3.1). In the PKCS#7 the signer's unsigned attributes are the [1] at depth 5
-# (ContentInfo, SignedData, signerInfos, SignerInfo) and each one's type the OBJECT at depth 7.
-timestamp_only() {
-  local w attrs
-  w=$(mktemp -d) || return 1
-  if ! osslsigncode extract-signature -in "$1" -out "$w/sig.der" >/dev/null 2>&1; then rm -rf -- "$w"; return 1; fi
-  attrs=$(openssl asn1parse -inform DER -in "$w/sig.der" 2>/dev/null | awk '
-    { d = -1; if (match($0, /:d=[0-9]+/)) d = substr($0, RSTART + 3, RLENGTH - 3) + 0 }
-    on && d <= 5 { on = 0 }
-    on && d == 7 && / prim: OBJECT / { s = $0; sub(/.*:/, "", s); print s }
-    d == 5 && /cons: cont \[ 1 \]/ { on = 1 }')
+# unsigned_parts FILE: of the signature (PKCS#7), what its signature does not itself cover is
+# exactly what a signer must add, read by walking its DER (a parser's printout can be steered by
+# the strings it prints): one SignerInfo; no CRLs; one digest algorithm; algorithm identifiers
+# with no parameters but NULL; certificates only on the signer's own chain (from the leaf its
+# SignerInfo names, issuer to subject); ONE unsigned attribute, the RFC 3161 timestamp
+# (1.3.6.1.4.1.311.3.3.1), holding ONE token; and in that token the same, with no unsigned
+# attribute at all. Prints why not, and fails, when not.
+unsigned_parts() {
+  local w why
+  w=$(mktemp -d) || { echo "no scratch folder"; return 1; }
+  if ! osslsigncode extract-signature -in "$1" -out "$w/sig.der" >/dev/null 2>&1; then
+    rm -rf -- "$w"; echo "its signature could not be taken out"; return 1
+  fi
+  why=$(python3 -I - "$w/sig.der" 2>&1 <<'PY'
+import sys
+data = open(sys.argv[1], 'rb').read()
+class Bad(Exception):
+    pass
+SEQ, SET, OID, INT, OCTETS, NULL, A0, A1 = 0x30, 0x31, 0x06, 0x02, 0x04, 0x05, 0xA0, 0xA1
+SIGNED_DATA = bytes.fromhex('2a864886f70d010702')       # 1.2.840.113549.1.7.2
+TIMESTAMP = bytes.fromhex('2b0601040182370303 01'.replace(' ', ''))  # 1.3.6.1.4.1.311.3.3.1
+def tlv(i, end):
+    if i + 2 > end:
+        raise Bad('a DER element runs past its parent')
+    tag, n, j = data[i], data[i + 1], i + 2
+    if tag & 0x1F == 0x1F:
+        raise Bad('a DER tag in the long form')
+    if n & 0x80:
+        k = n & 0x7F
+        if k == 0 or k > 4 or j + k > end:
+            raise Bad('a DER length that is not definite')
+        n, j = int.from_bytes(data[j:j + k], 'big'), j + k
+    if j + n > end:
+        raise Bad('a DER element runs past its parent')
+    return tag, j, j + n
+def kids(el):
+    out, i, end = [], el[1], el[2]
+    while i < end:
+        out.append(tlv(i, end))
+        i = out[-1][2]
+    return out
+def raw(el):
+    return data[el[1]:el[2]]
+def algorithm(el):  # AlgorithmIdentifier: an OID, then nothing or NULL
+    k = kids(el)
+    if el[0] != SEQ or not k or k[0][0] != OID or len(k) > 2 or (len(k) == 2 and (k[1][0] != NULL or k[1][1] != k[1][2])):
+        raise Bad('an algorithm identifier carries more than its name')
+def signed_data(ci):  # ContentInfo(signedData) -> (certificates, the one SignerInfo's parts)
+    k = kids(ci)
+    if ci[0] != SEQ or len(k) != 2 or k[0][0] != OID or raw(k[0]) != SIGNED_DATA or k[1][0] != A0:
+        raise Bad('not a signedData')
+    inner = kids(k[1])
+    if len(inner) != 1 or inner[0][0] != SEQ:
+        raise Bad('not a signedData')
+    sd = kids(inner[0])
+    tags = [x[0] for x in sd]
+    if tags[:3] != [INT, SET, SEQ] or tags[-1] != SET or tags[3:-1] not in ([], [A0]):
+        raise Bad('a signedData with CRLs or parts it should not have')
+    digests = kids(sd[1])
+    if len(digests) != 1:
+        raise Bad('more than one digest algorithm')
+    algorithm(digests[0])
+    certs = kids(sd[3]) if tags[3:-1] == [A0] else []
+    signers = kids(sd[-1])
+    if len(signers) != 1 or signers[0][0] != SEQ:
+        raise Bad('not exactly one SignerInfo')
+    si = kids(signers[0])
+    tags = [x[0] for x in si]
+    # version, the signer's certificate (issuer and serial, or [0] its key identifier), digest
+    # algorithm, [0] signed attributes, signature algorithm, signature, [1] unsigned attributes
+    if len(tags) < 6 or tags[0] != INT or tags[1] not in (SEQ, 0x80) or tags[2:6] != [SEQ, A0, SEQ, OCTETS] \
+            or tags[6:] not in ([], [A1]):
+        raise Bad('a SignerInfo with parts it should not have')
+    algorithm(si[2])
+    algorithm(si[4])
+    return certs, si
+def chain_only(certs, sid):  # every certificate is on the chain up from the signer's own
+    # A certificate given twice is one certificate (osslsigncode's own timestamp server does it).
+    certs = list({raw(c): c for c in certs}.values())
+    info = []
+    for c in certs:
+        parts = kids(c)
+        if c[0] != SEQ or len(parts) != 3 or parts[0][0] != SEQ:
+            raise Bad('something in the certificates that is not a certificate')
+        tbs = kids(parts[0])
+        v = 1 if tbs and tbs[0][0] == A0 else 0
+        if len(tbs) < v + 6:
+            raise Bad('something in the certificates that is not a certificate')
+        # serial, signature algorithm, issuer, validity, subject, key...
+        info.append((raw(tbs[v + 2]), raw(tbs[v]), raw(tbs[v + 4])))  # issuer, serial, subject
+    if sid[0] == SEQ:  # issuer and serial: the certificate it names
+        s = kids(sid)
+        if len(s) != 2:
+            raise Bad('a SignerInfo that names its certificate some other way')
+        leaf = [i for i, (iss, ser, _) in enumerate(info) if (iss, ser) == (raw(s[0]), raw(s[1]))]
+    else:  # a key identifier: the one certificate no other names as its issuer
+        leaf = [i for i, x in enumerate(info) if not any(y[0] == x[2] for j, y in enumerate(info) if j != i)]
+    if len(leaf) != 1:
+        raise Bad("the signer's certificate is not in the signature exactly once")
+    seen, cur = {leaf[0]}, leaf[0]
+    while info[cur][0] != info[cur][2]:
+        up = [i for i, x in enumerate(info) if x[2] == info[cur][0] and i not in seen]
+        if not up:
+            break
+        if len(up) > 1:
+            raise Bad('two issuers for one certificate')
+        seen.add(up[0])
+        cur = up[0]
+    if len(seen) != len(certs):
+        raise Bad("a certificate that is not on the signer's chain")
+try:
+    top = tlv(0, len(data))
+    if data[top[2]:].strip(b'\0'):
+        raise Bad('bytes after the signature')
+    certs, si = signed_data(top)
+    try:
+        chain_only(certs, si[1])
+    except Bad as e:
+        raise Bad(f'{e} (the signature)')
+    if len(si) != 7:
+        raise Bad('no timestamp')
+    attrs = kids(si[6])
+    if len(attrs) != 1:
+        raise Bad('more than one unsigned attribute')
+    a = kids(attrs[0])
+    if attrs[0][0] != SEQ or len(a) != 2 or a[0][0] != OID or raw(a[0]) != TIMESTAMP or a[1][0] != SET:
+        raise Bad('an unsigned attribute that is not the RFC 3161 timestamp')
+    tokens = kids(a[1])
+    if len(tokens) != 1:
+        raise Bad('the timestamp attribute holds more than its token')
+    tcerts, tsi = signed_data(tokens[0])
+    try:
+        chain_only(tcerts, tsi[1])
+    except Bad as e:
+        raise Bad(f'{e} (the timestamp token)')
+    if len(tsi) != 6:
+        raise Bad('the timestamp token carries unsigned attributes')
+except (Bad, IndexError) as e:
+    print(e if isinstance(e, Bad) else 'a malformed signature')
+    sys.exit(1)
+PY
+) || { rm -rf -- "$w"; echo "${why:-the check could not run}"; return 1; }
   rm -rf -- "$w"
-  [ "$attrs" = 1.3.6.1.4.1.311.3.3.1 ]
 }
 
 if [ -e "$SIGNER" ] || [ -L "$SIGNER" ]; then
@@ -148,7 +279,7 @@ if [ -e "$SIGNER" ] || [ -L "$SIGNER" ]; then
   # the key files: that would ship the other certificate without a word.
   if [ ! -f "$SIGNER" ] || [ ! -x "$SIGNER" ]; then refuse "$SIGNER is there but is not a program that can run"; fi
   if [ ! -f "$ROOTS" ] || [ ! -r "$ROOTS" ]; then refuse "$SIGNER is there but $ROOTS is not: nothing to check its signatures against"; fi
-  for t in osslsigncode openssl od dd sha256sum; do command -v "$t" >/dev/null || refuse "$t is not installed"; done
+  for t in osslsigncode openssl od dd sha256sum python3 unshare; do command -v "$t" >/dev/null || refuse "$t is not installed"; done
   openssl x509 -in "$ROOTS" -noout >/dev/null 2>&1 || refuse "$ROOTS holds no PEM certificate: nothing to check the signatures against"
   # What each file is before the signer has it: its layout and its content's sum.
   LAYOUT=(); SUM=()
@@ -158,14 +289,24 @@ if [ -e "$SIGNER" ] || [ -L "$SIGNER" ]; then
     read -r ck dd end <<< "$l"
     LAYOUT+=("$l"); SUM+=("$(content_sum "$f" "$ck" "$dd" "$end")")
   done
-  # Of its output, only its own lines pass through, and none that could name a certificate.
-  SIGNER_NAME=$(basename -- "$(readlink -f -- "$SIGNER")")
-  set +e
-  "$SIGNER" --name "$DESC" --url "$URL" -- "$@" 2>&1 \
-    | awk -v p="$SIGNER_NAME: " 'index($0, p) == 1' \
-    | sed -E '/[Ss][Uu][Bb][Jj][Ee][Cc][Tt]|[Cc][Nn][[:space:]]*=|[Cc][Oo][Mm][Mm][Oo][Nn][[:space:]_-]*[Nn][Aa][Mm][Ee]/d'
-  rc=${PIPESTATUS[0]}
-  set -e
+  # The signer runs in a PID namespace of its own, so nothing it starts outlives it: whatever
+  # is still running when it exits is killed before any file is checked. Its output is kept, not
+  # shown; only when it fails are its own lines ("<its name>: ...") shown, and none of those that
+  # could name a certificate.
+  SAID=$(mktemp -d) || refuse "no scratch folder"
+  rc=0
+  unshare --pid --fork --kill-child -- "$SIGNER" --name "$DESC" --url "$URL" -- "$@" > "$SAID/out" 2>&1 || rc=$?
+  # Its own lines only, and of those none that tools print a certificate's names on: an
+  # indented detail line, the line after a label (one ending in ":"), or one that names a
+  # subject, an organization, an issuer, a common name, CN= or O=.
+  SIGNER_PREFIX="$(basename -- "$(readlink -f -- "$SIGNER")"): " awk '
+    BEGIN { p = ENVIRON["SIGNER_PREFIX"]; n = length(p) }
+    substr($0, 1, n) != p { label = 0; next }
+    { body = substr($0, n + 1); after = label; label = (body ~ /:[[:space:]]*$/) }
+    after || body ~ /^[[:space:]]/ { next }
+    tolower(body) ~ /subject|organi[sz]ation|issued|common[[:space:]_-]*name|(^|[^a-z])(cn|o)[[:space:]]*=/ { next }
+    { print }' "$SAID/out" >&2 || true
+  rm -rf -- "$SAID"
   [ "$rc" = 0 ] || refuse "$SIGNER did not sign every file (exit $rc)"
   i=0
   for f in "$@"; do
@@ -176,7 +317,7 @@ if [ -e "$SIGNER" ] || [ -L "$SIGNER" ]; then
     # fetch that failed in passing.
     signed_once "$f" || { sleep "${HUGINN_SIGN_RECHECK_SECONDS:-10}"; signed_once "$f"; } \
       || refuse "$f does not carry exactly one timestamped signature that verifies against $ROOTS"
-    timestamp_only "$f" || refuse "$f carries more than its timestamp outside what its signature covers"
+    why=$(unsigned_parts "$f") || refuse "$f carries more than its timestamp outside what its signature covers: $why"
     echo "signed: $f"
     i=$((i + 1))
   done
