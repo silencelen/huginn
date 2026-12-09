@@ -8,24 +8,33 @@
 # a timestamp stops being valid with it, and osslsigncode exits 0 and says
 # Succeeded when a timestamp's chain FAILED: its exit status proves nothing
 # about the timestamp. This holds the script to:
-#   [1/6] nothing configured: UNSIGNED, or REFUSING when HUGINN_SIGN_REQUIRED=1;
-#   [2/6] a signer signs: it gets --name and --url, then every file after --,
+#   [1/7] nothing configured: UNSIGNED, or REFUSING when HUGINN_SIGN_REQUIRED=1;
+#   [2/7] a signer signs: it gets --name and --url, then every file after --,
 #         and each file comes back with exactly one timestamped signature;
-#   [3/6] anything else a signer leaves behind is refused: a failed exit, a
+#   [3/7] anything else a signer leaves behind is refused: a failed exit, a
 #         file left unsigned, no timestamp, two signatures, a signature or a
 #         timestamp from a root signer-root.crt does not hold;
-#   [4/6] a signer that is there but cannot be used is refused, and the key
+#   [4/7] a signer that is there but cannot be used is refused, and the key
 #         files beside it are never used instead;
-#   [5/6] with no signer, the key files still sign;
-#   [6/6] hostile: a file changed or swapped after signing, a certificate
+#   [5/7] with no signer, the key files still sign;
+#   [6/7] hostile: a file changed or swapped after signing, a certificate
 #         that was not valid when it signed or is not for code, a timestamp
 #         not from a timestamp server: refused; a signer folder in any broken
 #         state: refused before anything runs; no certificate subject printed;
-#         odd names and descriptions reach the signer one argument each.
+#         odd names and descriptions reach the signer one argument each;
+#   [7/7] structure: what comes back is the file handed over plus one
+#         signature, or it is refused (a second entry, DER lengths that lie,
+#         a changed header or padding, bytes inside the signature, a second
+#         link to the file); an original that is not PE, or whose table is not
+#         its end, never reaches the signer; a correct signature (jsign's or
+#         osslsigncode's, PE32 or PE32+, signed before or not, any size) is
+#         never refused by the structure check; no certificate name printed.
 # Everything is local: four throwaway roots, and an RFC 3161 server on
 # 127.0.0.1 (openssl ts) for the timestamps. Needs osslsigncode, openssl,
 # python3 and a real PE file to sign (JNA's DLL from the Gradle cache, or a
-# tiny Windows program built with go); it skips loudly without them.
+# tiny Windows program built with go); it skips loudly without them. [7/7]'s
+# jsign cases need java and a jsign jar (JSIGN_JAR), and sign with a
+# throwaway key and no timestamp server.
 #
 # Usage: scripts/test-sign-windows.sh [tree]
 #   tree defaults to this checkout. Point it at an export of an older commit
@@ -154,7 +163,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 f.write(body)
             done = subprocess.run(['openssl', 'ts', '-reply', '-config', os.path.join(here, 'pki.cnf'),
                                    '-queryfile', q, '-out', r], cwd=here, capture_output=True).returncode == 0
-            # /resign/NAME, for [6/6]: the same timestamp, signed again by NAME.crt, whatever it is for.
+            # /resign/NAME, for [6/7]: the same timestamp, signed again by NAME.crt, whatever it is for.
             m = re.fullmatch(r'/resign/([a-z]+)', self.path)
             if done and m:
                 t, i, s = (os.path.join(d, n) for n in ('t.der', 'i.der', 's.der'))
@@ -194,7 +203,7 @@ set -u
 [ -z "${FAKE_ARGV:-}" ] || printf '%s\0' "$@" > "$FAKE_ARGV"
 while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done
 [ $# -gt 0 ] && shift
-# For [6/6]: FAKE_CERT, the leaf in FAKE_PKI that signs (code); FAKE_TSA_CERT, a
+# For [6/7]: FAKE_CERT, the leaf in FAKE_PKI that signs (code); FAKE_TSA_CERT, a
 # certificate there that osslsigncode's built-in TSA signs each timestamp with,
 # FAKE_TSA_SHIFT seconds from now, instead of the local server; FAKE_CHATTY=1,
 # print the leaf's subject first.
@@ -202,24 +211,36 @@ mode=${FAKE_MODE:-good}; n=0; c="$FAKE_PKI/${FAKE_CERT:-code}"; first=""
 ts=(-ts "$FAKE_TSA"); [ "$mode" = nots ] && ts=()
 [ -z "${FAKE_TSA_CERT:-}" ] || ts=(-TSA-certs "$FAKE_PKI/$FAKE_TSA_CERT.crt" -TSA-key "$FAKE_PKI/$FAKE_TSA_CERT.key" -TSA-time "$(($(date +%s) + ${FAKE_TSA_SHIFT:-0}))")
 [ -z "${FAKE_CHATTY:-}" ] || { openssl x509 -noout -subject -in "$c.crt"; openssl x509 -noout -subject -in "$c.crt" >&2; }
+# For [7/7]: FAKE_MODE=names prints a certificate's names the ways signing tools
+# print them; blob signs with an unauthenticated blob inside the signature;
+# jsign signs with jsign (FAKE_JSIGN) and a throwaway key, with no timestamp.
+[ "$mode" != names ] || { echo 'The following certificate was selected:'; echo '    Issued to: Example Publisher 1'
+  echo '    organizationName          = Example Publisher 2'; printf 'CN\t= Example Publisher 3\n'; echo 'common_name: Example Publisher 4'
+  echo 'O=Example Publisher 5, L=Example City, C=US' >&2; echo 'Signing certificate:'; echo '    Example Publisher 6'; }
+blob=(); [ "$mode" != blob ] || blob=(-addUnauthenticatedBlob)
 for f in "$@"; do
   n=$((n + 1))
   case "$mode" in
     fail) exit 3 ;;
     nosign) continue ;;
     firstonly) [ "$n" = 1 ] || continue ;;
+    jsign) java -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=9 -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=9 -jar "$FAKE_JSIGN" \
+             --storetype PKCS12 --keystore "$FAKE_PKI/code.p12" --storepass throwaway --alias throwaway --replace "$f" >/dev/null 2>&1 || exit 9
+           continue ;;
   esac
-  osslsigncode sign -h sha256 -certs "$c.crt" -key "$c.key" "${ts[@]}" -in "$f" -out "$f.fake" >/dev/null 2>&1 || exit 9
+  osslsigncode sign -h sha256 -certs "$c.crt" -key "$c.key" "${ts[@]}" "${blob[@]}" -in "$f" -out "$f.fake" >/dev/null 2>&1 || exit 9
   mv -f -- "$f.fake" "$f"
   if [ "$mode" = twice ]; then
     osslsigncode sign -nest -h sha256 -certs "$c.crt" -key "$c.key" "${ts[@]}" -in "$f" -out "$f.fake" >/dev/null 2>&1 || exit 9
     mv -f -- "$f.fake" "$f"
   fi
   # After signing: change a byte, add bytes after or inside the certificate
-  # table, swap the file for a link to its signed copy elsewhere, or for the
-  # first file's signed copy.
+  # table (t-*: rebuild it, or change the header), swap the file for a link to
+  # its signed copy elsewhere, or for the first file's signed copy, or leave a
+  # second link to it elsewhere.
   case "$mode" in
-    body|append|pad) python3 -I "$FAKE_TAMPER" "$mode" "$f" || exit 8 ;;
+    body|append|pad|t-*) python3 -I "$FAKE_TAMPER" "$mode" "$f" || exit 8 ;;
+    hardlink) d=$(mktemp -d "$FAKE_PKI/elsewhere.XXXXXX") && ln -- "$f" "$d/also" || exit 8 ;;
     link) d=$(mktemp -d "$FAKE_PKI/elsewhere.XXXXXX") && mv -f -- "$f" "$d/signed" && ln -s "$d/signed" "$f" || exit 8 ;;
     crossed) if [ -z "$first" ]; then first=$f; else cp -f -- "$first" "$f" || exit 8; fi ;;
   esac
@@ -243,7 +264,7 @@ work() { local w="$T/work-$1"; mkdir -p "$w"; shift; for f in "$@"; do cp "$PE" 
 untouched() { cmp -s "$PE" "$1"; }
 never_named() { ! grep -q 'subject never printed' <<<"$OUT"; }
 
-echo "[1/6] nothing configured: UNSIGNED, or REFUSING when signing is required"
+echo "[1/7] nothing configured: UNSIGNED, or REFUSING when signing is required"
 W=$(work none a.exe)
 run env HUGINN_SIGN_DIR="$T/empty" bash "$S" "$W/a.exe"
 [ "$RC" = 0 ] && grep -q '^UNSIGNED' <<<"$OUT" && untouched "$W/a.exe" && ok "no signer and no key: UNSIGNED, the file left alone" \
@@ -254,7 +275,7 @@ refused 'HUGINN_SIGN_REQUIRED=1' && untouched "$W/a.exe" && ok "the same with HU
 run bash "$S"
 [ "$RC" = 2 ] && ok "no file: usage, exit 2" || bad "no file was not a usage error (exit $RC): $OUT"
 
-echo "[2/6] a signer signs: --name, --url, then every file after --"
+echo "[2/7] a signer signs: --name, --url, then every file after --"
 D=$(sdir good); W=$(work good core.exe jnidispatch.dll); : > "$FAKE_LOG"
 run env HUGINN_SIGN_DIR="$D" HUGINN_SIGN_REQUIRED=1 bash "$S" "$W/core.exe" "$W/jnidispatch.dll"
 want=$(printf '%s\n' --name huginn --url https://github.com/silencelen/huginn -- "$W/core.exe" "$W/jnidispatch.dll" --end--)
@@ -278,7 +299,7 @@ run env HUGINN_SIGN_DIR="$D" HUGINN_SIGN_REQUIRED=1 bash "$S" "$W/a.exe"
 [ "$RC" = 0 ] && timestamped "$T/roots-AB.pem" "$W/a.exe" && ok "a signer and key files: the signer signs, the key files are not used" \
   || bad "with a signer and key files, the file is not the signer's (exit $RC): $OUT"
 
-echo "[3/6] anything else a signer leaves behind is refused"
+echo "[3/7] anything else a signer leaves behind is refused"
 check_refused() {  # check_refused LABEL MODE ROOTS ERE
   local d w
   d=$(sdir "$2-$RANDOM" "$3"); w=$(work "$2-$RANDOM" a.exe b.dll)
@@ -295,7 +316,7 @@ check_refused "a signature from a root signer-root.crt does not hold" good "$T/r
 # timestamp's chain does not.
 check_refused "a timestamp from a root signer-root.crt does not hold" good "$P/rootA.crt" 'a\.exe does not carry'
 
-echo "[4/6] a signer that cannot be used is refused, never passed over for the key files"
+echo "[4/7] a signer that cannot be used is refused, never passed over for the key files"
 unusable() {  # unusable LABEL SETUP ERE: SETUP breaks the signer folder D, which also holds key files
   local w
   D=$(sdir "u$RANDOM" "" keys); w=$(work "u$RANDOM" a.exe); : > "$FAKE_LOG"
@@ -313,14 +334,14 @@ run env HUGINN_SIGN_DIR="$D" HUGINN_SIGN_REQUIRED=1 bash "$S" "$W/a.exe" "$W/no-
 refused 'no-such\.exe does not exist' && untouched "$W/a.exe" && [ ! -s "$FAKE_LOG" ] \
   && ok "a file that is not there: refused before the signer runs" || bad "a missing file was not refused first (exit $RC): $OUT"
 
-echo "[5/6] with no signer, the key files still sign"
+echo "[5/7] with no signer, the key files still sign"
 D="$T/dir-keys"; mkdir -p "$D"; cp "$P/key.key" "$D/signing.key"; cp "$P/key.crt" "$D/signing.crt"; cp "$P/rootC.crt" "$D/ca.crt"
 W=$(work keys a.exe)
 run env HUGINN_SIGN_DIR="$D" HUGINN_SIGN_REQUIRED=1 HUGINN_SIGN_TSA="$TSA_URL" bash "$S" "$W/a.exe"
 [ "$RC" = 0 ] && timestamped "$T/roots-BC.pem" "$W/a.exe" && never_named && ok "signing.key, signing.crt and ca.crt: signed and timestamped" \
   || bad "the key files did not sign (exit $RC): $OUT"
 
-echo "[6/6] hostile: what else a signer, or the folder it lives in, can leave behind"
+echo "[6/7] hostile: what else a signer, or the folder it lives in, can leave behind"
 # Every HUGINN_SIGN_DIR below is one of this run's folders (an empty value
 # would mean the real one), and anything that fell back to the key files
 # would timestamp locally too.
@@ -344,6 +365,62 @@ elif mode == 'pad':  # bytes inside the certificate table: it and its entry grow
     struct.pack_into('<I', b, dd + 4, size + len(extra))
     struct.pack_into('<I', b, pos, size + len(extra))
     b += extra
+elif mode == 't-rva4':  # [7/7]: NumberOfRvaAndSizes 4, so no certificate directory
+    struct.pack_into('<I', b, pe + 24 + (108 if wide else 92), 4)
+elif mode == 't-lfanew-past':  # e_lfanew past the end of the file
+    struct.pack_into('<I', b, 0x3C, len(b) + 64)
+elif mode == 't-header':  # a header byte signing never writes (the COFF TimeDateStamp)
+    b[pe + 8] ^= 1
+elif mode.startswith('t-'):  # the certificate table's one entry, rebuilt around its DER signature
+    if not pos or pos + size != len(b):
+        sys.exit('no certificate table at the end of ' + path)
+    e = bytes(b[pos:pos + size])
+    w = e[9] - 0x80 if e[9] > 0x80 else 0  # the DER length: short, or 0x80 + w bytes
+    n = int.from_bytes(e[10:10 + w], 'big') if w else e[9]
+    der, inner = e[8:10 + w + n], e[10 + w:10 + w + n]
+
+    def length(k, w=0):  # a DER length; w > 0: the long form in w bytes
+        w = w or (0 if k < 128 else (k.bit_length() + 7) // 8)
+        return bytes([0x80 | w]) + k.to_bytes(w, 'big') if w else bytes([k])
+
+    def table(sig, grow=0, after=b'', pad=True):  # ONE entry holding sig, then after
+        sig += b'\0' * (-len(sig) % 8 if pad else 0)
+        t = struct.pack('<IHH', 8 + len(sig) + grow, 0x200, 2) + sig + after
+        del b[pos:]
+        b.extend(t)
+        struct.pack_into('<II', b, dd, pos, len(t))
+
+    m = mode[2:]
+    if m == 'second':  # a second entry after the first, the table grown to hold it
+        table(der, after=e)
+    elif m == 'secondin':  # the same inside the first entry, its dwLength grown over it
+        table(der, grow=len(e), after=e)
+    elif m == 'derlong':  # the DER length 8 more than the entry holds
+        table(b'\x30' + length(n + 8, w) + inner)
+    elif m == 'derpast':  # the DER length reaching far past the end of the file
+        table(b'\x30' + length(0xFFFFFF, 3) + inner)
+    elif m == 'dershort':  # the DER length 3 short: the signature's last 3 bytes after it
+        table(b'\x30' + length(n - 3, w) + inner)
+    elif m == 'der84':  # the long form with four length bytes
+        table(b'\x30' + length(n, 4) + inner)
+    elif m == 'der80':  # the indefinite form, closed by end-of-contents
+        table(b'\x30\x80' + inner + b'\0\0')
+    elif m == 'derjunk':  # bytes inside the SEQUENCE after the PKCS#7 content, every length grown
+        table(b'\x30' + length(n + len(extra)) + inner + extra)
+    elif m == 'dwraw':  # dwLength without the entry's padding, the table still padded to 8
+        table(der, grow=-(-len(der) % 8))
+    elif m == 'short':  # a DER signature in the short length form (no real one is this small)
+        table(b'\x30\x03\x02\x01\x00')
+    elif m == 'long81':  # one in the 0x81 form
+        table(b'\x30\x81\x81\x04\x7f' + b'A' * 127)
+    elif m == 'lfanew':  # e_lfanew pointed into the certificate table
+        struct.pack_into('<I', b, 0x3C, pos + 8)
+    elif m == 'padbyte':  # a non-zero byte in the zero padding before the table
+        b[pos - 1] = 1
+    elif m == 'unpad':  # the entry and the table only as long as the signature: not padded to 8
+        table(der, pad=False)
+    else:
+        sys.exit('unknown mode ' + mode)
 else:
     sys.exit('unknown mode ' + mode)
 open(path, 'wb').write(b)
@@ -372,7 +449,7 @@ dated early A v3_code "$(utc '+1 day')" "$(utc '+1 day 1 hour')" || pki_ok=0
 dated rootD self v3_root 200101000000Z 300101000000Z || pki_ok=0
 dated late D v3_code "$(utc '-30 minutes')" "$(utc '+1 day')" || pki_ok=0
 dated tsaD D v3_tsa 200101000000Z 300101000000Z || pki_ok=0
-[ "$pki_ok" = 1 ] || bad "openssl could not make the [6/6] certificates"
+[ "$pki_ok" = 1 ] || bad "openssl could not make the [6/7] certificates"
 
 H=0
 # hostile LABEL ROOTS ERE [VAR=VALUE...]: the stand-in signer, set as the VARs
@@ -446,6 +523,106 @@ reaches() {  # reaches LABEL DESC URL FILE: FILE, a name relative to its folder,
 reaches "4. a description and URL with leading dashes, spaces and a newline" $'-n --url\nx' $'--name https://example.com/a b' a.exe
 reaches "4. a description that is a lone --" -- https://example.com/huginn a.exe
 reaches "4. a file name with a leading dash and a newline" huginn https://example.com/huginn $'-x\n--url y.exe'
+
+echo "[7/7] structure: a signer hands back the file it was given plus one signature, or it is refused"
+# Each case is one run on a copy, and what counts is where it ends:
+#   struct   refused by the structure check (not the file handed over plus one signature);
+#   verdict  past the structure check, refused by osslsigncode's verdict. jsign signs here with
+#            no timestamp (nothing leaves this host), so a correct jsign signature ends here;
+#   before   refused before the signer ran, the file as it was;
+#   signed   signed, one timestamped signature;   refused: any refusal at all.
+STRUCT='does not carry exactly what signing adds'; VERDICT='does not carry exactly one timestamped'
+k=0; MS=0
+outcome() {  # outcome WANT LABEL MODE FILE...: copies of FILE..., signed in FAKE_MODE=MODE
+  local want=$1 label=$2 mode=$3 d w f got t0 files=(); shift 3
+  k=$((k + 1)); d=$(sdir "s$k"); w="$T/work-s$k"; mkdir -p "$w"
+  for f in "$@"; do cp -- "$f" "$w/"; files+=("$w/${f##*/}"); done
+  : > "$FAKE_LOG"; t0=$(date +%s%N)
+  run env HUGINN_SIGN_DIR="$d" HUGINN_SIGN_REQUIRED=1 FAKE_MODE="$mode" bash "$S" "${files[@]}"
+  MS=$((($(date +%s%N) - t0) / 1000000))
+  if [ "$RC" = 0 ]; then timestamped "$T/roots-AB.pem" "${files[0]}" && got=signed || got="exit 0, unverified"
+  elif refused "$STRUCT"; then got=struct
+  elif refused "$VERDICT"; then got=verdict
+  elif refused 'is not a PE image' && [ ! -s "$FAKE_LOG" ] && cmp -s -- "$1" "${files[0]}"; then got=before
+  elif refused; then got="refused: ${OUT##*REFUSING: }"
+  else got="other: $(tr '\n' ' ' <<<"$OUT")"; fi
+  if { [ "$got" = "$want" ] || { [ "$want" = refused ] && [[ $got =~ ^(struct|verdict|before|refused:) ]]; }; } && never_named; then
+    ok "$label: $got"
+  else bad "$label: wanted $want, got $got"; fi
+}
+O="$T/originals"; mkdir -p "$O"; F="$O/plus.dll"; cp "$PE" "$F"
+{ cat "$PE"; printf '\1\2\3'; } > "$O/odd.exe"
+x86="$O/x86.dll"
+{ [ -n "$JAR" ] && unzip -p "$JAR" com/sun/jna/win32-x86/jnidispatch.dll > "$x86" 2>/dev/null && [ -s "$x86" ]; } || x86=""
+ossl() { osslsigncode sign -h sha256 -certs "$P/code.crt" -key "$P/code.key" "${@:3}" -in "$1" -out "$2" >/dev/null 2>&1; }
+ossl "$F" "$O/signed-plus.dll" && ossl "$O/odd.exe" "$O/signed-odd.exe" && ossl "$O/signed-plus.dll" "$O/dual.dll" -nest \
+  && { [ -z "$x86" ] || ossl "$x86" "$O/signed-x86.dll"; } || bad "[7/7] osslsigncode could not sign the originals"
+for x in "t-unpad signed-plus.dll unpadded.dll" "t-rva4 plus.dll rva4.dll" "t-lfanew-past plus.dll lfanew-past.dll" \
+         "append signed-plus.dll notlast.dll"; do
+  read -r m src dst <<<"$x"; cp "$O/$src" "$O/$dst"; python3 -I "$FAKE_TAMPER" "$m" "$O/$dst" || bad "[7/7] pe-tamper.py $m failed"
+done
+printf 'not a program\r\n' > "$O/notes.txt"
+{ printf '\320\317\021\340\241\261\032\341'; head -c 4088 /dev/zero; } > "$O/setup.msi"  # how an .msi (OLE) starts
+JSIGN=${JSIGN_JAR:-$(ls -1 /usr/local/lib/*/jsign-*.jar /usr/share/java/jsign*.jar 2>/dev/null | head -1)}
+export FAKE_JSIGN="$JSIGN"; jsign_ok=""
+command -v java >/dev/null && [ -f "$JSIGN" ] && openssl pkcs12 -export -in "$P/code.crt" -inkey "$P/code.key" -certfile "$P/rootA.crt" \
+  -name throwaway -passout pass:throwaway -out "$P/code.p12" >/dev/null 2>&1 \
+  && cp "$F" "$O/jsigned.dll" && FAKE_MODE=jsign FAKE_LOG="$T/jsign-prep.log" "$T/fake-signer" -- "$O/jsigned.dll" && jsign_ok=1
+# 1. what passes is the file handed over plus one signature, and nothing else.
+outcome struct "1. a second certificate entry after the first, the table grown to hold it" t-second "$F"
+outcome struct "1. the same entry inside the first, its dwLength grown over it" t-secondin "$F"
+outcome struct "1. the DER length 8 more than the entry holds" t-derlong "$F"
+outcome struct "1. the DER length (0x83 FFFFFF) reaching past the end of the file" t-derpast "$F"
+outcome struct "1. the DER length 3 short, the signature's last bytes after it" t-dershort "$F"
+outcome struct "1. the DER length in the 0x84 form" t-der84 "$F"
+outcome struct "1. the indefinite DER length 0x80" t-der80 "$F"
+outcome struct "1. a header byte signing never writes (TimeDateStamp)" t-header "$F"
+outcome struct "1. e_lfanew pointed into the certificate table" t-lfanew "$F"
+outcome struct "1. a non-zero byte in the padding before the table" t-padbyte "$O/odd.exe"
+outcome refused "1. bytes inside the DER SEQUENCE after the PKCS#7, every length grown to hold them" t-derjunk "$F"
+outcome refused "1. a 1 KB unauthenticated blob inside the one signature" blob "$F"
+outcome refused "1. the file comes back with a second link to it, kept by the signer elsewhere" hardlink "$F"
+outcome before "1. an original with NumberOfRvaAndSizes 4" good "$O/rva4.dll"
+outcome before "1. an original whose e_lfanew points past its end" good "$O/lfanew-past.dll"
+outcome before "1. an original whose certificate table is not its last part" good "$O/notlast.dll"
+# 2. a correct signature is never refused by the structure check.
+outcome signed "2. a size 3 past a multiple of 8 (osslsigncode pads it)" good "$O/odd.exe"
+outcome signed "2. an original signed before (osslsigncode replaces the signature)" good "$O/signed-plus.dll"
+outcome signed "2. dwLength without the entry's padding, the table padded" t-dwraw "$F"
+# No real signature is this small: these two hold the length parser's short and 0x81 forms open.
+# A structure check that also reads the PKCS#7 may refuse them as struct, and that is no false refusal.
+outcome verdict "2. a DER signature in the short length form" t-short "$F"
+outcome verdict "2. a DER signature in the 0x81 length form" t-long81 "$F"
+if [ -n "$x86" ]; then outcome signed "2. a PE32 (osslsigncode)" good "$x86"; else skip "[7/7] the PE32 cases (no jna jar)"; fi
+if [ -n "$jsign_ok" ]; then
+  outcome verdict "2. jsign: PE32+, unsigned" jsign "$F"
+  outcome verdict "2. jsign: a size 3 past a multiple of 8" jsign "$O/odd.exe"
+  outcome verdict "2. jsign --replace: PE32+ signed before by osslsigncode" jsign "$O/signed-plus.dll"
+  outcome verdict "2. jsign --replace: signed before with two signatures (one nested)" jsign "$O/dual.dll"
+  outcome verdict "2. jsign --replace: signed before by jsign" jsign "$O/jsigned.dll"
+  outcome verdict "2. jsign --replace: signed before, padding before its table" jsign "$O/signed-odd.exe"
+  outcome verdict "2. jsign --replace: signed before, its table not a multiple of 8 long" jsign "$O/unpadded.dll"
+  if [ -n "$x86" ]; then
+    outcome verdict "2. jsign: PE32, unsigned" jsign "$x86"
+    outcome verdict "2. jsign --replace: PE32 signed before by osslsigncode" jsign "$O/signed-x86.dll"
+  fi
+else skip "[7/7] the jsign cases (no java, no jsign jar, or jsign failed: set JSIGN_JAR)"; fi
+# 3. names, size, and files that are not PE.
+N=$'-a=b c\nd.exe'; cp "$PE" "$O/$N"
+outcome signed "3. a path whose name holds a leading dash, '=', a space and a newline" good "$O/$N"
+outcome before "3. a text file" good "$O/notes.txt"
+outcome before "3. an .msi (an OLE compound file, not PE)" good "$O/setup.msi"
+cp "$PE" "$O/big.exe"; truncate -s +100M "$O/big.exe"
+outcome signed "3. a file of 100 MB" good "$O/big.exe"
+echo "        (the 100 MB file: $MS ms for the whole run, the stand-in signer's own signing included)"
+rm -f -- "$O/big.exe" "$T/work-s$k/big.exe"
+# 4. a certificate's names, printed by a signer the ways signing tools print them.
+outcome signed "4. a signer that prints its certificate's names" names "$F"
+for x in '1|signtool: Issued to:' '2|openssl multiline: organizationName =' '3|CN, a tab, =' '4|common_name:' \
+         '5|a DN with O= and no CN, on stderr' '6|the name alone, on the line after its label'; do
+  if grep -q "Example Publisher ${x%%|*}" <<<"$OUT"; then bad "4. a certificate's name passed the filter (${x#*|}): $(grep "Example Publisher ${x%%|*}" <<<"$OUT")"
+  else ok "4. a certificate's name printed as ${x#*|}: not passed on"; fi
+done
 
 [ "$FAIL" = 0 ] && echo "test-sign-windows: all checks passed" || echo "test-sign-windows: FAILED" >&2
 exit "$FAIL"
