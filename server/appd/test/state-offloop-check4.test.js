@@ -36,30 +36,45 @@ const parse = (t) => (t == null ? {} : JSON.parse(t));
 
 // --- 1. Steps given up at the ceiling ---------------------------------------
 
-test('GUARD 1a (unit): a burst of saves while reads hang: each one given up answers late and never runs or writes, even when its read (of the bytes before every save) comes back after the later saves; the saves after it run in their order; the next save lands the newest values', async () => {
+// RESTATED 2026-12-09 for ONE READ AT A TIME (the rule FINDING 1b/1c ask for, chosen over this guard's
+// first form): this guard used to pin reads 2 and 3 STARTING while the given-up read 1 was still out,
+// the very pile-up 1c calls the bug. Its guarantees and its expected values are unchanged; only the
+// setup is: one read hangs (not three), the saves that come with it wait for it and are answered late
+// without a read of their own, and saves 4 and 5 come once that read has been out past the retry time
+// (cached() retryMs), so they start one more read. The given-up read still comes back AFTER them.
+test('GUARD 1a (unit, restated for one read at a time): a burst of saves while a read hangs: each one given up answers late and never runs or writes, the ones that came with it without a read of their own, even when that read (of the bytes before every save) comes back after the later saves; saves that come once it has been out past the retry time start one more read and run in their order; the next save lands the newest values', async () => {
   const dir = scratch('sof-c4-1a-');
   const file = path.join(dir, 'state.json');
   fs.writeFileSync(file, JSON.stringify({ n: 1, by: 'start' }));
   let holdNext = 0;
+  let reads = 0;
   const held = [];
   // The read itself happens at once (it holds the bytes before the saves below); only its answer is held.
-  const fsp = { ...fs.promises, readFile: async (...a) => { const text = await fs.promises.readFile(...a); if (holdNext > 0) { holdNext--; await new Promise((ok) => held.push(ok)); } return text; } };
-  const c = sf.cached({ file, parse, fsp, readMs: 100 });
+  const fsp = { ...fs.promises, readFile: async (...a) => { reads++; const text = await fs.promises.readFile(...a); if (holdNext > 0) { holdNext--; await new Promise((ok) => held.push(ok)); } return text; } };
+  const readMs = 100;
+  const retryMs = 400;
+  const c = sf.cached({ file, parse, fsp, readMs, retryMs });
   const save = (v) => { fs.writeFileSync(`${file}.tmp`, JSON.stringify(v)); fs.renameSync(`${file}.tmp`, file); c.note(v); return v; };
   const ran = [];
   const settled = [];
-  holdNext = 3;
-  const burst = [1, 2, 3, 4, 5].map((i) => c.update((v) => { ran.push(i); return save({ n: v.n + 1, by: `save ${i}` }).n; })
-    .then((x) => { settled.push(i); return x; }, (e) => { settled.push(i); return sf.isLate(e) ? 'late' : `threw: ${e.message}`; }));
-  const answers = await Promise.all(burst);
+  const one = (i) => c.update((v) => { ran.push(i); return save({ n: v.n + 1, by: `save ${i}` }).n; })
+    .then((x) => { settled.push(i); return x; }, (e) => { settled.push(i); return sf.isLate(e) ? 'late' : `threw: ${e.message}`; });
+  holdNext = 1;
+  const t0 = Date.now();
+  const first = await Promise.all([1, 2, 3].map(one)); // save 1's read hangs; 2 and 3 came with it
+  const firstMs = Date.now() - t0;
+  const readsWhileItHung = reads;
+  await wait(Math.max(0, retryMs + 100 - (Date.now() - t0))); // that read has been out past the retry time
+  const second = await Promise.all([4, 5].map(one)); // one more read each, in their order
+  const answers = [...first, ...second];
   const afterBurst = JSON.parse(fs.readFileSync(file, 'utf8'));
-  for (const go of held.splice(0)) go(); // the disk answers: the three given-up reads come back, holding n: 1
+  for (const go of held.splice(0)) go(); // the disk answers: the given-up read comes back, holding n: 1
   await wait(50);
   const memoryAfterLate = c.get();
   const next = await c.update((v) => save({ n: v.n + 1, by: 'next' }).n);
   assert.deepEqual(
-    { answers, settled, ran, afterBurst, memoryAfterLate, next, file: JSON.parse(fs.readFileSync(file, 'utf8')), memory: c.get() },
-    { answers: ['late', 'late', 'late', 2, 3], settled: [1, 2, 3, 4, 5], ran: [4, 5], afterBurst: { n: 3, by: 'save 5' },
+    { answers, settled, ran, readsWhileItHung, firstAnsweredWithinTwoCeilings: firstMs < 2 * readMs, afterBurst, memoryAfterLate, next, file: JSON.parse(fs.readFileSync(file, 'utf8')), memory: c.get() },
+    { answers: ['late', 'late', 'late', 2, 3], settled: [1, 2, 3, 4, 5], ran: [4, 5], readsWhileItHung: 1, firstAnsweredWithinTwoCeilings: true, afterBurst: { n: 3, by: 'save 5' },
       memoryAfterLate: { n: 3, by: 'save 5' }, next: 4, file: { n: 4, by: 'next' }, memory: { n: 4, by: 'next' } });
 });
 
