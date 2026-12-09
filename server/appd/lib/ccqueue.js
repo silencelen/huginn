@@ -267,10 +267,22 @@ function coldStart(size, lookback = COLD_LOOKBACK) { return size > lookback ? si
  * carry the mark are decoded; a marked line that does not decode is counted in
  * `broken` (it may have been a queue record). A read that starts mid-file
  * (`aligned: false`) drops the fragment before its first newline.
+ *
+ * Opened as the reads off the loop open it (READ_FLAGS: a FIFO at the path never waits for a
+ * writer), and a file the descriptor's own stat shows is not a regular one is never read: answered
+ * as a file that could not be opened. An fs with no fstatSync is taken at its word.
  */
 function scanQueueOps(fsImpl, file, from, to, { aligned = true } = {}) {
   let fd;
-  try { fd = fsImpl.openSync(file, 'r'); } catch { return { records: [], scannedTo: from, broken: 0 }; }
+  try { fd = fsImpl.openSync(file, READ_FLAGS); } catch { return { records: [], scannedTo: from, broken: 0 }; }
+  if (typeof fsImpl.fstatSync === 'function') {
+    let regular = false;
+    try { regular = fsImpl.fstatSync(fd).isFile(); } catch { /* answered as a failed open */ }
+    if (!regular) {
+      try { fsImpl.closeSync(fd); } catch { /* closed */ }
+      return { records: [], scannedTo: from, broken: 0 };
+    }
+  }
   const records = [];
   let broken = 0;
   let scannedTo = from;
@@ -328,6 +340,8 @@ function prefetched(real, file, stat, lo, bytes, failed = null) {
       return fd;
     },
     closeSync: (f, ...a) => (f === fd ? undefined : real.closeSync(f, ...a)),
+    // The read off the loop found a regular file (one that was not is `failed.open`).
+    fstatSync: (f, ...a) => (f === fd ? REGULAR : real.fstatSync(f, ...a)),
     readSync: (f, buf, off, len, pos) => {
       if (f !== fd) return real.readSync(f, buf, off, len, pos);
       if (failed && failed.read) throw failed.read;
@@ -343,27 +357,38 @@ function prefetched(real, file, stat, lo, bytes, failed = null) {
 // writer comes; O_NOCTTY: a terminal device there never becomes the daemon's controlling terminal.
 const READ_FLAGS = realFs.constants.O_RDONLY | realFs.constants.O_NONBLOCK | (realFs.constants.O_NOCTTY || 0);
 const NO_BYTES = Buffer.alloc(0);
-/** How often pollAsync reads on after another look moved the name under it, before it answers from the name as it stands. */
+const REGULAR = Object.freeze({ isFile: () => true });
+/**
+ * How many times another look may move the name under pollAsync: at the ASYNC_TRIES-th move it
+ * answers from the name as it stands, so it reads at most ASYNC_TRIES times (its first read, then
+ * one after each earlier move).
+ */
 const ASYNC_TRIES = 3;
 
 /**
- * `len` bytes of `file` from `from`, on libuv's pool: `{bytes, failed}`. `bytes` is short when the
- * file shrank under the read. `failed` is null, `{open: e}` when it could not be opened or the
- * descriptor's own stat says it is not a regular file (a FIFO, a device: never read), or
- * `{read: e}` when a read failed.
+ * `len` bytes of `file` from `from`, on libuv's pool: `{bytes, failed, size, noted}`. `bytes` is
+ * short when the file shrank under the read. `failed` is null, `{open: e}` when it could not be
+ * opened or the descriptor's own stat says it is not a regular file (a FIFO, a device: never read),
+ * or `{read: e}` when a read failed. `size` is that stat's size (null when there was none, or the
+ * file is not a regular one), and `noted` what `note()` gave just before the stat was asked for.
+ * A `len` of 0 opens and stats only.
  */
-async function readRange(fsp, file, from, len) {
+async function readRange(fsp, file, from, len, note = () => null) {
   let fh;
-  try { fh = await fsp.open(file, READ_FLAGS); } catch (e) { return { bytes: NO_BYTES, failed: { open: e } }; }
+  try { fh = await fsp.open(file, READ_FLAGS); } catch (e) { return { bytes: NO_BYTES, failed: { open: e }, size: null, noted: null }; }
+  let size = null;
+  let noted = null;
   try {
-    if (!(await fh.stat()).isFile()) {
-      return { bytes: NO_BYTES, failed: { open: Object.assign(new Error(`${file} is not a regular file`), { code: 'EFTYPE' }) } };
+    noted = note();
+    if (!(await fh.stat().then((s) => { if (s.isFile()) size = s.size; return s.isFile(); }))) {
+      return { bytes: NO_BYTES, failed: { open: Object.assign(new Error(`${file} is not a regular file`), { code: 'EFTYPE' }) }, size, noted };
     }
+    if (len <= 0) return { bytes: NO_BYTES, failed: null, size, noted };
     const bytes = Buffer.alloc(len);
     const { bytesRead } = await fh.read(bytes, 0, len, from);
-    return { bytes: bytesRead === len ? bytes : bytes.subarray(0, Math.max(0, bytesRead)), failed: null };
+    return { bytes: bytesRead === len ? bytes : bytes.subarray(0, Math.max(0, bytesRead)), failed: null, size, noted };
   } catch (e) {
-    return { bytes: NO_BYTES, failed: { read: e } };
+    return { bytes: NO_BYTES, failed: { read: e }, size, noted };
   } finally {
     await fh.close().catch(() => { /* closed */ });
   }
@@ -479,38 +504,63 @@ class QueueTracker {
    * session, two listings at once fell back to a sync poll). When the name moved under the read:
    * if the look that moved it read this run at least as far as this stat, the queue as it left it
    * is the answer, with no read; else this look reads on from where the name stands now, over the
-   * same stat, and replays. After ASYNC_TRIES such moves in a row it answers from the name as it
-   * stands (null when another run holds it). A stat below an UNTOUCHED entry's scannedTo is a file
-   * that really shrank (nothing read the name since before the stat): replayed as poll() resets.
+   * same stat, and replays. At the ASYNC_TRIES-th such move it answers from the name as it stands
+   * (null when another run holds it), so it reads at most ASYNC_TRIES times. A stat below an
+   * UNTOUCHED entry's scannedTo is a file that really shrank (nothing read the name since before
+   * the stat): replayed as poll() resets.
+   *
+   * ⚠ A STAT BELOW A MOVED SAME-RUN scannedTo IS ONE OF TWO THINGS (P10b): older than that
+   * look's read (the file grew past this stat and the look read on: the queue as it left it is the
+   * answer), or the file was rewritten shorter since that look read (poll() starts again from it;
+   * answering from the name hands back messages from bytes the file no longer holds). Only a size
+   * asked for AFTER that look's read tells them apart: this look's own read's descriptor when its
+   * stat was asked for with the name standing as it stands now, else one open and its descriptor's
+   * stat (never a second path stat or read: a look held at one waits there). Shorter than what the
+   * name read: replayed as poll() resets, from that size. Not shorter, or no size: the name as it stands.
    */
   async pollAsync(name, st = {}) {
     const fsp = this.fs.promises;
     const file = st && st.transcript ? st.transcript : null;
     if (!file || !fsp) return this.poll(name, st);
     const sid = st.sessionId || null;
-    let before = this.byName.get(name);
-    let at = before ? before.scannedTo : null;
-    const untouched = () => this.byName.get(name) === before && (!before || before.scannedTo === at);
+    // Where the name stands (its entry and how far it read); still(m): nothing moved it since `m`.
+    const mark = () => { const e = this.byName.get(name); return { e, at: e ? e.scannedTo : null }; };
+    const still = (m) => { const e = this.byName.get(name); return e === m.e && (!e || e.scannedTo === m.at); };
+    const asItStands = (e) => (sameRun(e, file, sid) ? this.replay(name, st, file, { size: e.scannedTo }, e.scannedTo) : null);
+    let base = mark();   // the name as it stood when `stat` was asked for
     let stat;
     try { stat = await fsp.stat(file); } catch {
       // poll()'s answer for a file it cannot stat; a name another look polled meanwhile is left as that look left it.
-      if (untouched()) this.byName.delete(name);
+      if (still(base)) this.byName.delete(name);
       return null;
     }
-    for (let moves = 0; ; moves++) {
-      if (!untouched()) {
+    let seen = null;     // { size, m }: the last descriptor's size this look saw, and the name as it stood when it was asked
+    for (let moves = 0; ;) {
+      if (!still(base)) {
         const e = this.byName.get(name);
-        const mine = sameRun(e, file, sid);
-        if (mine && e.scannedTo >= stat.size) return this.replay(name, st, file, { size: e.scannedTo }, e.scannedTo);
-        if (moves > ASYNC_TRIES) return mine ? this.replay(name, st, file, { size: e.scannedTo }, e.scannedTo) : null;
-        before = e;
-        at = e ? e.scannedTo : null;
+        if (++moves >= ASYNC_TRIES) return asItStands(e);
+        if (sameRun(e, file, sid) && e.scannedTo >= stat.size) {
+          if (e.scannedTo === stat.size) return asItStands(e);
+          if (!seen || !still(seen.m)) {
+            const m = mark();
+            const o = await readRange(fsp, file, 0, 0);
+            if (!still(m)) continue;                   // moved again while the size was asked for
+            if (o.size === null) return asItStands(e);   // no size to judge by
+            seen = { size: o.size, m };
+          }
+          if (seen.size >= e.scannedTo) return asItStands(e);
+          stat = { size: seen.size };   // rewritten shorter: read and replay from it as poll() resets
+        }
+        base = mark();
       }
       const from = this.readFrom(name, file, sid, stat.size);
       let got = { bytes: NO_BYTES, failed: null };
-      if (from !== null && from < stat.size) got = await readRange(fsp, file, from, stat.size - from);
+      if (from !== null && from < stat.size) {
+        got = await readRange(fsp, file, from, stat.size - from, mark);
+        if (got.size !== null) seen = { size: got.size, m: got.noted };
+      }
       // Checked again after the read, which waited too; from here to the replay's end nothing awaits.
-      if (!untouched() || this.readFrom(name, file, sid, stat.size) !== from) continue;
+      if (!still(base) || this.readFrom(name, file, sid, stat.size) !== from) continue;
       return this.replay(name, st, file, stat, from === null ? stat.size : from, got.bytes, got.failed);
     }
   }

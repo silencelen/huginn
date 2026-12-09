@@ -5875,13 +5875,25 @@ async function pumpQueue(name) {
       const gate = await checkGates(name);
       if (q.entries[0] !== entry) continue;   // taken out while the gate was read (above)
       // ⚠ AND REPLACED WHILE THE GATE WAS READ (P10b): its transcript read waits on the disk,
-      // and a session ended and made again under the name in that wait (a listing saw its new
-      // birth time) is not the one this entry was queued for: failed as above, never typed.
-      if (entry.born && sessionBorn.get(name) && sessionBorn.get(name) !== entry.born) {
-        q.entries.shift();
-        q.lastError = SEND_SESSION_REPLACED;
-        failSend(name, entry, SEND_SESSION_REPLACED);
-        continue;
+      // and a session ended and made again under the name in that wait is not the one this entry
+      // was queued for: failed as above, never typed. A send with a birth time is typed ONLY when
+      // the session's birth is known again and equals it. A listing that no longer saw the old
+      // session (or a route's sessionExists that missed it) let its birth go, and nothing may have
+      // listed the new one yet: a missing birth is asked of tmux once more (sessionExists reads
+      // the same `#{session_created}`). Gone, or born at another time: failed as replaced. Null
+      // (tmux did not answer) holds, as above. A send that never had a birth goes as before.
+      if (entry.born) {
+        if (!sessionBorn.get(name)) {
+          const again = await sessionExists(name);
+          if (again === null) return;
+          if (q.entries[0] !== entry) continue;   // taken out while tmux was asked
+        }
+        if (sessionBorn.get(name) !== entry.born) {
+          q.entries.shift();
+          q.lastError = SEND_SESSION_REPLACED;
+          failSend(name, entry, SEND_SESSION_REPLACED);
+          continue;
+        }
       }
       // A queued `/rename` that Claude Code's live name has overtaken (a name
       // typed by hand, or the one it would give) is let go, never typed. Asked
