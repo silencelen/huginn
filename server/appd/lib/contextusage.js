@@ -306,6 +306,8 @@ const MD_TAG = Buffer.from('## Context Usage');
 const CONTEXT_MARK = Buffer.from('Context Usage');
 const COLD_LOOKBACK = 4 * 1024 * 1024;
 const SCAN_CHUNK = 1024 * 1024;
+// scanForwardAsync's open: O_NONBLOCK (a FIFO never waits for a writer), O_NOCTTY (a terminal is never made the daemon's).
+const SCAN_FLAGS = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOCTTY || 0);
 
 /** Where a cold start begins reading a transcript of `size` bytes. */
 function coldStart(size) { return size > COLD_LOOKBACK ? size - COLD_LOOKBACK : 0; }
@@ -339,11 +341,18 @@ function scanForward(file, from, to, { aligned = true } = {}) {
  * (forwardScan), so the record and `scannedTo` are the ones scanForward finds over the same
  * bytes. A file that cannot be opened is no record, as there; a read that fails rejects, as a
  * failed readSync throws there.
+ *
+ * ⚠ OPENED O_NONBLOCK, AND ONLY A REGULAR FILE IS READ (as lib/statefile.js readSmall). A FIFO at
+ * a transcript's path held a plain open until a writer came: the look never settled, the name's
+ * later looks waited behind it, every listing hung on that row, and the open held a libuv thread.
+ * The descriptor's own stat decides, so what was opened is what is judged: anything but a regular
+ * file is no record, as a file that cannot be opened.
  */
 async function scanForwardAsync(file, from, to, { aligned = true } = {}) {
   let fh;
-  try { fh = await fs.promises.open(file, 'r'); } catch { return { record: null, scannedTo: from }; }
+  try { fh = await fs.promises.open(file, SCAN_FLAGS); } catch { return { record: null, scannedTo: from }; }
   try {
+    if (!(await fh.stat()).isFile()) return { record: null, scannedTo: from };
     const scan = forwardScan(from, aligned);
     for (let pos = from; pos < to;) {
       const buf = Buffer.alloc(Math.min(SCAN_CHUNK, to - pos));

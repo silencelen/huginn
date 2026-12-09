@@ -313,23 +313,60 @@ function scanQueueOps(fsImpl, file, from, to, { aligned = true } = {}) {
 
 /**
  * An fs for one QueueTracker.poll() replay: `file` stats as `stat` and reads from `bytes`, its
- * bytes from offset `lo` on; every other path is `real`'s. A read before `lo` throws (pollAsync
- * then polls over the file).
+ * bytes from offset `lo` on; every other path is `real`'s. A read before `lo` throws. `failed`:
+ * what the read off the loop met, met again here, so poll() answers as it does over the file —
+ * `{open: e}` (it could not be opened, or was not a regular file) throws from the open, and
+ * `{read: e}` from the first read.
  */
-function prefetched(real, file, stat, lo, bytes) {
+function prefetched(real, file, stat, lo, bytes, failed = null) {
   const fd = { prefetched: file };   // never a real descriptor
   return {
     statSync: (p, ...a) => (p === file ? stat : real.statSync(p, ...a)),
-    openSync: (p, ...a) => (p === file ? fd : real.openSync(p, ...a)),
+    openSync: (p, ...a) => {
+      if (p !== file) return real.openSync(p, ...a);
+      if (failed && failed.open) throw failed.open;
+      return fd;
+    },
     closeSync: (f, ...a) => (f === fd ? undefined : real.closeSync(f, ...a)),
     readSync: (f, buf, off, len, pos) => {
       if (f !== fd) return real.readSync(f, buf, off, len, pos);
+      if (failed && failed.read) throw failed.read;
       if (pos < lo) throw new Error('read before the prefetched bytes');
       const s = pos - lo;
       if (s >= bytes.length) return 0;
       return bytes.copy(buf, off, s, Math.min(bytes.length, s + len));
     },
   };
+}
+
+// O_NONBLOCK: a FIFO at a transcript's path opens at once instead of holding a libuv thread until a
+// writer comes; O_NOCTTY: a terminal device there never becomes the daemon's controlling terminal.
+const READ_FLAGS = realFs.constants.O_RDONLY | realFs.constants.O_NONBLOCK | (realFs.constants.O_NOCTTY || 0);
+const NO_BYTES = Buffer.alloc(0);
+/** How often pollAsync reads on after another look moved the name under it, before it answers from the name as it stands. */
+const ASYNC_TRIES = 3;
+
+/**
+ * `len` bytes of `file` from `from`, on libuv's pool: `{bytes, failed}`. `bytes` is short when the
+ * file shrank under the read. `failed` is null, `{open: e}` when it could not be opened or the
+ * descriptor's own stat says it is not a regular file (a FIFO, a device: never read), or
+ * `{read: e}` when a read failed.
+ */
+async function readRange(fsp, file, from, len) {
+  let fh;
+  try { fh = await fsp.open(file, READ_FLAGS); } catch (e) { return { bytes: NO_BYTES, failed: { open: e } }; }
+  try {
+    if (!(await fh.stat()).isFile()) {
+      return { bytes: NO_BYTES, failed: { open: Object.assign(new Error(`${file} is not a regular file`), { code: 'EFTYPE' }) } };
+    }
+    const bytes = Buffer.alloc(len);
+    const { bytesRead } = await fh.read(bytes, 0, len, from);
+    return { bytes: bytesRead === len ? bytes : bytes.subarray(0, Math.max(0, bytesRead)), failed: null };
+  } catch (e) {
+    return { bytes: NO_BYTES, failed: { read: e } };
+  } finally {
+    await fh.close().catch(() => { /* closed */ });
+  }
 }
 
 /** Whether tracker entry `e` reads `file` for session `sid` (poll() keeps it rather than starting cold). */
@@ -425,51 +462,75 @@ class QueueTracker {
    * F-b: the session list polls every row's queue, and a read of a transcript Claude is appending
    * to can wait in the kernel for the filesystem journal). The bytes poll() is about to read are
    * read first, and poll() then replays over them (prefetched), so the answer is the one it gives
-   * over the file. When the read came up short, or anything else touched this name while the look
-   * waited, it is polled over the file as before (a fresh stat, on the loop: the rare case).
+   * over the file. Nothing here reads on the loop (P10b): a read that came up short is replayed as
+   * poll() reads a file that shrank under it, a file that cannot be opened (or is not a regular
+   * file: opened O_NONBLOCK, a FIFO never waits for a writer, and is never read) as poll() answers
+   * one it cannot open, a read that failed as poll() throws it, a stat that failed as poll() answers.
    *
-   * ⚠ THE REPLAY RUNS ONLY OVER THE ENTRY AS IT WAS BEFORE THE STAT: the same object at the same
+   * ⚠ THE REPLAY RUNS ONLY OVER THE ENTRY AS IT WAS BEFORE THE READ: the same object at the same
    * scannedTo. A look that ran while this one waited at its stat or its read (/screen's sync
    * poll, a second list call) may have read past this stat; a replay over the older, smaller
    * stat reads that as a file that shrank and RESETS the name: a queued message lost, a proven
    * queue turned uncertain, and still wrong on the next look. Comparing where the read would
    * begin was not enough: once the file grew by more than the cold lookback, the reset's own
-   * start passes it. For the same file and session a stat below scannedTo is never replayed
-   * either: a file that really shrank is polled over the file, as poll() alone would.
+   * start passes it.
+   *
+   * ⚠ AND A LOOK THAT RAN MEANWHILE NEVER SENDS THIS ONE TO THE LOOP (P10b: two watchers of one
+   * session, two listings at once fell back to a sync poll). When the name moved under the read:
+   * if the look that moved it read this run at least as far as this stat, the queue as it left it
+   * is the answer, with no read; else this look reads on from where the name stands now, over the
+   * same stat, and replays. After ASYNC_TRIES such moves in a row it answers from the name as it
+   * stands (null when another run holds it). A stat below an UNTOUCHED entry's scannedTo is a file
+   * that really shrank (nothing read the name since before the stat): replayed as poll() resets.
    */
   async pollAsync(name, st = {}) {
     const fsp = this.fs.promises;
     const file = st && st.transcript ? st.transcript : null;
     if (!file || !fsp) return this.poll(name, st);
     const sid = st.sessionId || null;
-    const before = this.byName.get(name);
-    const at = before ? before.scannedTo : null;
+    let before = this.byName.get(name);
+    let at = before ? before.scannedTo : null;
     const untouched = () => this.byName.get(name) === before && (!before || before.scannedTo === at);
     let stat;
-    try { stat = await fsp.stat(file); } catch { return this.poll(name, st); }
-    if (!untouched() || (sameRun(before, file, sid) && before.scannedTo > stat.size)) return this.poll(name, st);
-    const from = this.readFrom(name, file, sid, stat.size);
-    let bytes = Buffer.alloc(0);
-    if (from !== null && from < stat.size) {
-      bytes = Buffer.alloc(stat.size - from);
-      let fh;
-      try {
-        fh = await fsp.open(file, 'r');
-        const { bytesRead } = await fh.read(bytes, 0, bytes.length, from);
-        if (bytesRead !== bytes.length) return this.poll(name, st);
-      } catch { return this.poll(name, st); } finally { if (fh) await fh.close().catch(() => { /* closed */ }); }
+    try { stat = await fsp.stat(file); } catch {
+      // poll()'s answer for a file it cannot stat; a name another look polled meanwhile is left as that look left it.
+      if (untouched()) this.byName.delete(name);
+      return null;
     }
-    // Checked again after the read, which waited too; from here to the replay's end nothing awaits.
-    if (!untouched() || this.readFrom(name, file, sid, stat.size) !== from) return this.poll(name, st);
+    for (let moves = 0; ; moves++) {
+      if (!untouched()) {
+        const e = this.byName.get(name);
+        const mine = sameRun(e, file, sid);
+        if (mine && e.scannedTo >= stat.size) return this.replay(name, st, file, { size: e.scannedTo }, e.scannedTo);
+        if (moves > ASYNC_TRIES) return mine ? this.replay(name, st, file, { size: e.scannedTo }, e.scannedTo) : null;
+        before = e;
+        at = e ? e.scannedTo : null;
+      }
+      const from = this.readFrom(name, file, sid, stat.size);
+      let got = { bytes: NO_BYTES, failed: null };
+      if (from !== null && from < stat.size) got = await readRange(fsp, file, from, stat.size - from);
+      // Checked again after the read, which waited too; from here to the replay's end nothing awaits.
+      if (!untouched() || this.readFrom(name, file, sid, stat.size) !== from) continue;
+      return this.replay(name, st, file, stat, from === null ? stat.size : from, got.bytes, got.failed);
+    }
+  }
+
+  /**
+   * poll() over bytes already read (prefetched): `file` stats as `stat` and reads as `bytes` from
+   * `lo` on, meeting `failed` as the read off the loop met it. A replay that failed for any other
+   * reason (a read outside the bytes) puts the name back as it was and throws.
+   */
+  replay(name, st, file, stat, lo, bytes = NO_BYTES, failed = null) {
     const held = this.fs;
-    this.fs = prefetched(held, file, stat, from === null ? stat.size : from, bytes);
+    const before = this.byName.get(name);
+    this.fs = prefetched(held, file, stat, lo, bytes, failed);
     try {
       return this.poll(name, st);
-    } catch {
-      // A replay that failed part-way: the name as it was, then polled over the file.
-      this.fs = held;
-      if (before) this.byName.set(name, before); else this.byName.delete(name);
-      return this.poll(name, st);
+    } catch (e) {
+      if (!(failed && e === failed.read)) {
+        if (before) this.byName.set(name, before); else this.byName.delete(name);
+      }
+      throw e;
     } finally { this.fs = held; }
   }
 
