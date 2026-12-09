@@ -294,9 +294,9 @@ the first launch copies the bundled core into the per-user layout and offers to 
   client is paired with.
 - **Known gap:** `huginn core update` trusts the sha256 published in the same release as the
   binary, so it catches corruption but not a substituted release (a stolen publish credential). The
-  fix is a signature over the manifest with a key the clients pin, checked by both clients. An
-  Authenticode check on Windows is not used because the Windows builds are not yet signed with a
-  publicly trusted certificate.
+  fix is a signature over the manifest with a key the clients pin, checked by both clients. The
+  Windows builds are signed with a publicly trusted certificate since 2.22.0, but the updater does
+  not check that signature yet; on Windows that check is the obvious next step.
 - **One updater (designed):** `huginn update` and the core's background check apply core and GUI
   together; the GUI shows "update ready" and never downloads anything itself. Distro installs only
   print the `apt` or `pacman` line. As built, `huginn update` updates the client, core, desktop app

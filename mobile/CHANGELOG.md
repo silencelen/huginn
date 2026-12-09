@@ -1,5 +1,11 @@
 # Huginn changelog
 
+## 3.29.0 — 2026-12-08
+
+### Changed
+- A project's member rows look like session rows: the state dot, the member's name, and how long since it was last
+  active, in place of the status word.
+
 ## 3.28.0 — 2026-12-08
 
 ### Added

@@ -123,21 +123,25 @@ installed app.
 ## Windows signatures
 
 huginn core (`huginn-<version>-windows-x64.exe`), the desktop installer and the desktop app are
-signed with Authenticode, but the signing certificate does not chain to a publicly trusted root
-yet. Windows therefore treats them as coming from an **unknown publisher**:
+signed with Authenticode. From 2.22.0 on, the signature chains to Microsoft's public code-signing
+root (Microsoft Identity Verification Root Certificate Authority 2020, through Microsoft's Artifact
+Signing service) and carries an RFC 3161 timestamp from Microsoft, so it stays valid after the
+short-lived signing certificate expires, and Windows names the publisher.
 
-- **SmartScreen** may stop an installer you run from your browser's downloads with "Windows
-  protected your PC". Check the file's hash first; then choose **More info**, then **Run anyway**.
 - To see the signature:
 
   ```powershell
-  Get-AuthenticodeSignature .\Huginn-Desktop-Setup-2.5.7.exe | Format-List Status, StatusMessage
-  (Get-AuthenticodeSignature .\Huginn-Desktop-Setup-2.5.7.exe).SignerCertificate |
-      Format-List Subject, Issuer, Thumbprint, NotAfter
+  Get-AuthenticodeSignature .\Huginn-Desktop-Setup-2.22.0.exe | Format-List Status, StatusMessage
+  (Get-AuthenticodeSignature .\Huginn-Desktop-Setup-2.22.0.exe).SignerCertificate |
+      Format-List Subject, Issuer, NotAfter
   ```
 
-  `Status` is not `Valid`, and `StatusMessage` says the chain ends in a root certificate that is
-  not trusted. That is expected. `NotSigned` or `HashMismatch` is not: delete that file.
+  `Status` is `Valid`, and the issuer is one of Microsoft's "Microsoft ID Verified CS"
+  certificates. `NotSigned`, `HashMismatch` or any other status is not expected: delete that file.
+- **SmartScreen** may still stop a new release's installer for a while after it comes out. Check
+  the file's hash first; then choose **More info**, then **Run anyway**.
+- Releases before 2.22.0 were signed with a certificate from a private authority: Windows shows
+  them as coming from an unknown publisher, and their `Status` is not `Valid`.
 
 The hash in the release manifest is the hash of the signed file, so a matching hash also tells you
 the signature is the one the release shipped.

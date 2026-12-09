@@ -1,5 +1,13 @@
 # Huginn Desktop changelog
 
+## 2.22.0
+
+### Changed
+- A project's member rows look like session rows: the state dot, the member's name, and how long since it was last
+  active. The ⋮ on each member row is gone: right-click a member for its menu, and hover the dot or the time for details.
+- The Windows installer, the app and its JNA library are signed with a publicly trusted certificate (Microsoft's Artifact
+  Signing service) and timestamped, so Windows names their publisher.
+
 ## 2.21.0
 
 ### Added

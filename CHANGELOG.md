@@ -8,6 +8,12 @@ and the daemon ([`server/appd/CHANGELOG.md`](server/appd/CHANGELOG.md)).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions use
 [SemVer](https://semver.org/).
 
+## [2.22.0] - 2026-12-08
+
+### Changed
+- The Windows binary is signed with a publicly trusted certificate (Microsoft's Artifact Signing service) and
+  timestamped, so Windows names its publisher.
+
 ## [2.21.0] - 2026-12-08
 
 ### Changed
