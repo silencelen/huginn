@@ -126,10 +126,11 @@ const beat = (run, id, version) => run.api(`/v1/devices/${id}/beat`, { method: '
 /**
  * Pings the daemon until stopped; the worst answer time is the loop's worst hold. `worstCpu` is the most CPU time
  * the daemon's main thread used during one ping (on a starved box a ping waits for the CPU, not for the loop), and
- * `cpu.series` bounds the CPU of each hold the daemon logs meanwhile.
+ * `cpu.series` bounds the CPU of each hold the daemon logs meanwhile. A check passes the meter it sampled before
+ * the request ahead of its mark in the output, so a hold whose line lands after the mark began after a sample.
  */
-function pinger(run) {
-  const p = { worst: 0, worstCpu: 0, pings: 0, failed: [], done: false, cpu: cpuMeter(run.child.pid) };
+function pinger(run, cpu = cpuMeter(run.child.pid)) {
+  const p = { worst: 0, worstCpu: 0, pings: 0, failed: [], done: false, cpu };
   p.cpu.sample();
   p.running = (async () => {
     while (!p.done) {
@@ -156,13 +157,15 @@ after(async () => {
 test('A (daemon): two devices beating every 100 ms for 5 s, an enrol, a watch and a removal, every devices.json call taking 1 s, then 5 s more of beats with every call taking 6 s: loop under 250 ms, no sync call on the file, beats under 3 s, the newest beats land (main-thread CPU)', async () => {
   const root = makeRoot();
   const run = await startDaemon(root);
+  const cpu = cpuMeter(run.child.pid);
+  cpu.sample(); // before the enrols ahead of `from` (see pinger)
   const a = await enrol(run, 'ALPHA');
   const b = await enrol(run, 'BETA');
   await until(() => diskDevice(root, a.id) && diskDevice(root, b.id), 10_000, 'both enrolments on disk');
   fs.writeFileSync(path.join(root, 'slow.log'), '');
   const from = run.out.length;
   gate(root, 1000);
-  const p = pinger(run);
+  const p = pinger(run, cpu);
   const sent = { [a.id]: [], [b.id]: [] };
   // Each beat gets a version newer than every one before it, in both windows.
   const beater = async (id, window, t0) => {
@@ -296,11 +299,13 @@ test('D (daemon): the devices tick says a watched device went quiet and saves it
     devices: { [id]: { name: 'QUIET', platform: 'windows', scope: 'work', registeredAt: now - 3 * 3600_000, lastSeen: now - 2 * 3600_000, watch: true } },
   }), { mode: 0o600 });
   const run = await startDaemon(root);
+  const cpu = cpuMeter(run.child.pid);
+  cpu.sample(); // before the GET ahead of `from` (see pinger)
   assert.equal((await run.api(`/v1/devices/${id}`)).status, 200, 'the seeded registry was not loaded');
   fs.writeFileSync(path.join(root, 'slow.log'), '');
   const from = run.out.length;
   gate(root, 1000);
-  const p = pinger(run);
+  const p = pinger(run, cpu);
   const memo = path.join(root, 'data', 'device-watch.json');
   try {
     await until(() => (readJson(memo) || {})[id], 45_000, 'the watch memo on disk (the first devices tick is 30 s after the start)');

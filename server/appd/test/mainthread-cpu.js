@@ -73,17 +73,19 @@ function cpuMeter(pid) {
  * The daemon's "loop: held N ms" lines in `out` (the lines the tests' `holds()` finds),
  * each with the CPU its main thread used across the stretch. The lag timer ticks every
  * `intervalMs`, so the stretch began N + intervalMs before the line's time stamp. The CPU
- * runs from the last sample at or before that start (the first sample, for a stretch that
- * began before any) to the first sample at or after the line: an upper bound of the
- * stretch's own CPU. A line without a readable time stamp, or with no sample after it,
- * gets cpu Infinity: the check fails on it, never skips it.
+ * runs from the last sample at or before that start to the first sample at or after the
+ * line: an upper bound of the stretch's own CPU. A line without a readable time stamp, with
+ * no sample at or before its stretch's start, or with no sample after it, gets cpu Infinity:
+ * the check fails on it, never skips it. So a check takes its first sample before anything
+ * whose hold could land in the output it reads (the request before its mark in the output),
+ * and its last one after.
  */
 function holdsWithCpu(out, series, intervalMs = 100) {
   return [...String(out).matchAll(/(?:(\S+) )?loop: held (\d+) ms; in flight: ([^\n]*)/g)].map((m) => {
     const ms = Number(m[2]);
     const end = Date.parse(m[1]);
     const start = end - ms - intervalMs;
-    let from = series[0];
+    let from = null;
     for (const s of series) { if (s[0] <= start) from = s; }
     const to = series.find((s) => s[0] >= end);
     const cpu = Number.isFinite(end) && from && to ? Math.round(to[1] - from[1]) : Infinity;

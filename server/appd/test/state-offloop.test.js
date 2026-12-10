@@ -262,12 +262,14 @@ test('attack 1+4 (daemon): with every data-dir call taking 2 s, alert ticks, sta
   const run = await startDaemon(root);
   setState(root, 'running');
   await until(() => prevOnDisk(root) === 'running', 20_000, 'the first tick\'s baseline on disk');
-  await wait(1500);
-  fs.writeFileSync(path.join(root, 'slow.log'), '');
   // Each ping and each logged hold is bounded by the CPU time the daemon's main thread
   // used across it (on a starved box both wait for the CPU, not for the loop); the
-  // slow.log record still names every sync call on the loop.
+  // slow.log record still names every sync call on the loop. The first sample comes
+  // before the quiet wait, so a hold whose line lands after `from` began after a sample.
   const cpu = cpuMeter(run.child.pid);
+  cpu.sample();
+  await wait(1500);
+  fs.writeFileSync(path.join(root, 'slow.log'), '');
   cpu.sample();
   const from = run.out.length;
   fs.writeFileSync(path.join(root, 'slow.gate'), '2000');
@@ -317,6 +319,7 @@ test('attack 1+4 (daemon): with every data-dir call taking 2 s, alert ticks, sta
   t.diagnostic(`slowest ping ${worst} ms (most daemon main-thread CPU in one ping ${Math.round(worstCpu)} ms) of ${pings} answered${failures}; loop holds >= 100 ms: ${lagLines.map((h) => `${h.ms} (cpu ${h.cpu}; ${h.jobs})`).join('; ') || 'none'}`);
   assert.equal(slow, '', `sync fs calls under the data dir or sync child calls on the loop (slowest ping ${worst} ms${failures}):\n${slow.split('\n').slice(0, 40).join('\n')}`);
   assert.ok(pings > 50, `only ${pings} pings answered${failures}`);
+  assert.deepEqual(failed, [], `pings that failed (slowest ping ${worst} ms)`);
   cpu.check();
   assert.ok(worstCpu < CPU_CEILING_MS, `/v1/ping used ${Math.round(worstCpu)} ms of the daemon main thread's CPU (it waited ${worst} ms)${failures}`);
   const big = lagLines.filter((h) => h.cpu >= CPU_CEILING_MS);
