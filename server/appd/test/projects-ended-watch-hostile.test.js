@@ -310,7 +310,7 @@ test('cost: one tmux call per watched member per 2 s with 50 watched, then 1, th
   // longer caught. A pass's start is the stamp of its first call, which that
   // call's bash takes once it has started, so a start reads late by one spawn;
   // STAMP_SLACK_MS is how much that delay may differ between two passes.
-  const STAMP_SLACK_MS = 250;
+  const STAMP_SLACK_MS = 50;
   const watched = [...names, HOLD, NUL];
   await until(() => watchPasses(shimCalls(), watched, from).length >= 4, 60_000);
   const passes = watchPasses(shimCalls(), watched, from);

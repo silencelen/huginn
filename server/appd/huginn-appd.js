@@ -1190,6 +1190,22 @@ async function queueAddressRename(name, { record = true } = {}) {
   if (projectOfSession(name) || (!nameSupported() && claudeVersionKnown())) return false;
   const send = sessionNames.renameSend(name);
   if (!send) return false;
+  // An older `/rename` still waiting in the queue would only name it what it
+  // is no longer called: only the latest goes. Let go of BEFORE the registry
+  // read below (Train K): when that read answers null nothing new is queued,
+  // and an older one left behind was typed into the session under its newer
+  // name (rename-offloop-check 4). Asked again just before this one is queued,
+  // for one queued meanwhile.
+  const letGoOlder = () => {
+    const q = sendQueues.get(name);
+    if (!q) return;
+    for (let i = q.entries.length - 1; i >= 0; i--) {
+      if (q.entries[i].kind !== 'rename') continue;
+      const [old] = q.entries.splice(i, 1);
+      old.settle({ delivered: false, dropped: 'superseded' });
+    }
+  };
+  letGoOlder();
   // ⚠ RECORDED FIRST, ON THE REGISTRY ENTRY (D13 fix). The queue is memory and
   // a queued `/rename` can still be lost: given up behind a draft, timed out
   // behind a long turn, refused in shell mode, or with the daemon's restart.
@@ -1201,12 +1217,16 @@ async function queueAddressRename(name, { record = true } = {}) {
     // A FRESH read (E19): the memo can be two seconds older than a row, and a
     // `from` missed here makes the person's earlier name look newly typed. Made
     // on libuv's pool (Train K), and bounded: when no read comes back in time (a
-    // disk that hangs) nothing is recorded and nothing is queued this time.
+    // disk that hangs) nothing is recorded and nothing is queued this time. The
+    // name is kept in memory instead (addressWishes), and the address reconcile
+    // asks here again once a read comes back (rename-offloop-check 3).
     const rows = await readNativeRegistry(Date.now(), { force: true, offLoop: true });
     if (!rows) {
-      log(`rename: ${name}: no registry read came back in time; /rename not queued, nothing recorded`);
+      addressWishes.set(name, { at: Date.now(), born: sessionBorn.get(name) || null });
+      log(`rename: ${name}: no registry read came back in time; /rename not queued, nothing recorded; asked again once a read comes back`);
       return false;
     }
+    addressWishes.delete(name);
     const row = sessionNames.liveRowFor(rows, st && st.sessionId);
     from = row && row.name ? row.name : null;
     registryAddress(name, { want: send.text.slice('/rename '.length), from, at: Date.now(), triedAt: 0 });
@@ -1217,16 +1237,7 @@ async function queueAddressRename(name, { record = true } = {}) {
   if ((await sessionExists(name, seen)) !== true) return false;
   const claude = claudeProcessOf(seen.panePid);
   if (!claude || !runtimeLib.looksLikeClaude(claude.argv)) return false;
-  // An older `/rename` still waiting in the queue would only name it what it
-  // is no longer called: only the latest goes.
-  const q = sendQueues.get(name);
-  if (q) {
-    for (let i = q.entries.length - 1; i >= 0; i--) {
-      if (q.entries[i].kind !== 'rename') continue;
-      const [old] = q.entries.splice(i, 1);
-      old.settle({ delivered: false, dropped: 'superseded' });
-    }
-  }
+  letGoOlder();
   const want = send.text.slice('/rename '.length);
   registryOwnName(name, want);
   const s = loadRegistry();
@@ -1245,6 +1256,16 @@ async function queueAddressRename(name, { record = true } = {}) {
  * again is not typed at more often than this.
  */
 const ADDRESS_RETRY_MS = Math.max(200, Number(process.env.HUGINN_APPD_ADDRESS_RETRY_MS) || 3 * 60 * 1000);
+
+/**
+ * Renames whose own registry read did not come back in time (queueAddressRename
+ * answered null): nothing was recorded or queued for them, so the name is kept
+ * here, in memory, by session name: one per session, the newest wins. The
+ * address reconcile asks queueAddressRename again once a read begun after that
+ * null has come back, and the wish is let go of once that call recorded it, or
+ * when the session ends or is renamed again (the newer rename's own call speaks).
+ */
+const addressWishes = new Map();   // name -> { at, born }
 
 /**
  * The address reconcile, on the registry reconcile's pass: for each live
@@ -1297,6 +1318,22 @@ async function reconcileAddresses(liveNames) {
     log(`rename: ${name}: Claude Code is still "${row.name}"; sending /rename ${a.want} again`);
     await queueAddressRename(name, { record: false });
   }
+  // A rename made while no registry read came back left only a wish (above).
+  // Asked again on a pass whose read came back and was BEGUN after that null:
+  // a read that hung across it says nothing about the disk now. Let go of when
+  // the session ended or another took its name.
+  for (const name of [...addressWishes.keys()]) {
+    const wish = addressWishes.get(name);
+    if (!wish) continue;
+    const born = sessionBorn.get(name);
+    if (!liveNames.has(name) || projectOfSession(name) || (wish.born && born && born !== wish.born)) {
+      addressWishes.delete(name);
+      continue;
+    }
+    if (!rows || nativeRegistryAt <= wish.at) continue;
+    log(`rename: ${name}: a registry read came back; asking again for the /rename its rename could not queue`);
+    await queueAddressRename(name);
+  }
 }
 
 /**
@@ -1317,12 +1354,14 @@ async function reconcileAddresses(liveNames) {
  *
  * The read is made on libuv's pool (Train K), bounded: 'unread' when no read
  * came back in time (a disk that hangs). The /rename is then neither typed nor
- * let go: pumpQueue holds it and asks again on its next pass.
+ * let go: pumpQueue holds it and asks again on its next pass. The session
+ * state is read here, after that read, not taken from the pump's earlier gate.
  */
-async function queuedRenameOvertaken(name, entry, st) {
+async function queuedRenameOvertaken(name, entry) {
   const want = String(entry.text || '').slice('/rename '.length);
   const rows = await readNativeRegistry(Date.now(), { force: true, offLoop: true });
   if (!rows) return 'unread';
+  const st = readSessionState(name);
   const reg = loadRegistry()[name] || null;
   const row = sessionNames.liveRowFor(rows, (st && st.sessionId) || (reg && reg.claudeSessionId));
   if (!row) return null;
@@ -5858,8 +5897,14 @@ async function pumpQueue(name) {
   if (q.pumping) return;
   q.pumping = true;
   try {
+    // A queued `/rename` whose registry check said "type it" goes round once
+    // more from the top (below), so the gate it is typed on was read after
+    // that check's wait; only that next round, in this same call, skips it.
+    let recheck = null;
     while (q.entries.length) {
       const entry = q.entries[0];
+      const rechecked = recheck === entry;
+      recheck = null;
       // ⚠ ADDRESSED TO A SESSION, NOT TO A NAME. A session killed at a terminal
       // leaves a state file no hook can update, and its `attention` held a
       // person's reply for ten minutes against a pane that no longer existed —
@@ -5932,17 +5977,27 @@ async function pumpQueue(name) {
       }
       // A queued `/rename` that Claude Code's live name has overtaken (a name
       // typed by hand, or the one it would give) is let go, never typed. Asked
-      // on every pass, after the gate; its registry read, made on libuv's pool,
-      // is the one await between the gate and sendTextToPane (Train K). That
+      // on every pass, after the gate. Its registry read is made on libuv's pool
+      // (Train K) and can take up to NATIVE_REGISTRY_STUCK_MS, and the gate read
+      // before that wait is stale by its end: a draft typed or a turn begun
+      // meanwhile went unseen, and the /rename was pasted into them
+      // (rename-offloop-check 1, 2). So a check that says "type it" is never
+      // typed on that gate: once that gate releases it, the pass goes round
+      // again from the top (`recheck`, below the hold), and it is typed only on
+      // the next round's gate, read after the check, with the head, the
+      // session's birth and the drop rules asked again; that round skips the
+      // check. BOTH gates must release, so a check made before a turn ended is
+      // never typed on a gate read after it (rename-offloop 2, check 4). That
       // call still waits on a few tmux round trips (the pane capture, the
-      // buffer load) before its paste, so a name that reaches the record inside
-      // that last moment is not seen (a known, narrow gap: the test
-      // "A3 (seam)" in routes-rename-overtaken-checks pins it, skipped). No read
-      // back in time ('unread'): held, neither typed nor let go, and asked again
-      // on the next pass; the queue's own drop rules (below) still apply to it.
+      // buffer load) before its paste, so a name that reaches the record after
+      // the check is not seen; since Train K that window also holds the second
+      // gate's reads (a known, narrow gap: the test "A3 (seam)" in
+      // routes-rename-overtaken-checks pins it, skipped). No read back in time
+      // ('unread'): held, neither typed nor let go, and asked again on the next
+      // pass; the queue's own drop rules (below) still apply to it.
       let unread = false;
-      if (entry.kind === 'rename') {
-        const overtaken = await queuedRenameOvertaken(name, entry, gate.sessionState);
+      if (entry.kind === 'rename' && !rechecked) {
+        const overtaken = await queuedRenameOvertaken(name, entry);
         if (q.entries[0] !== entry) continue;   // taken out while the registry was read
         if (overtaken === 'unread') {
           if (!entry.registryUnread) log(`rename: ${name}: the queued ${entry.text} is held: no registry read came back in time; asked again on the next pass`);
@@ -6171,6 +6226,9 @@ async function pumpQueue(name) {
         armQueueTimer(name);
         return;
       }
+      // Its registry check said "type it" with this gate read before the
+      // check's wait: round again for a gate read after it (see above).
+      if (entry.kind === 'rename' && !rechecked) { recheck = entry; continue; }
       // ⚠ THE GATE JUST OPENED ON A QUEUE THAT WAS HELD (#10). Everything a
       // person queued behind it is a separate PROMPT, not a comment on the
       // turn the head is about to start: release the head, and make the rest
@@ -22525,6 +22583,8 @@ async function handleRequest(req, res) {
       // Its former name (its launches' `--name`) is one of its own names: never
       // its description, and never taken for a name somebody typed by hand.
       if (actual !== from) registryOwnName(actual, from);
+      // A wish its former name left (addressWishes) is overtaken: the call below speaks.
+      if (actual !== from) addressWishes.delete(from);
       releaseQueue(heldQueue);
       // The address follows the name at once (queueAddressRename).
       const addressQueued = actual !== from ? await queueAddressRename(actual) : false;
