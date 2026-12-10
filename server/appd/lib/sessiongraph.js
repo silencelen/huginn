@@ -223,6 +223,45 @@ function walkLines(file, from, to, onLine, clock = null) {
 }
 
 /**
+ * walkLines with the bytes [from, to) read on libuv's pool first (P10b: the budget reads walk
+ * member transcripts every minute), a CHUNK per read as walkLines reads them, then walked by the
+ * same walk over those bytes (walkSource over memSource), so the cursor it returns, the clock
+ * and every onLine are walkLines'. A read that comes up short is the end, as it is there; a file
+ * that cannot be opened is `from`. A read that fails (a bad sector partway) fails the walk where
+ * walkLines' failed: the lines of the chunks read before it are handed on first, then the error
+ * is thrown at that chunk, as walkLines' readSync threw there, and the caller takes back what the
+ * failed step handed on. Not stepOffLoop/readWholeLines: those cut a step at its last newline and
+ * widen a STEP at a time, and a caller that steps and widens by itself (lib/projectbudget.js)
+ * must see the same cursors and byte counts it saw before.
+ */
+async function walkLinesAsync(file, from, to, onLine, clock = null) {
+  if (to <= from) return from;
+  let fh;
+  try { fh = await fs.promises.open(file, 'r'); } catch { return from; }
+  let buf;
+  let got = 0;
+  let failure = null;
+  try {
+    buf = Buffer.allocUnsafe(to - from);
+    while (got < buf.length) {
+      let n;
+      try {
+        ({ bytesRead: n } = await fh.read(buf, got, Math.min(CHUNK, buf.length - got), from + got));
+      } catch (err) { failure = err; break; }
+      if (n <= 0) break;
+      got += n;
+    }
+  } finally { await fh.close().catch(() => { }); }
+  const mem = memSource(buf.subarray(0, got), from);
+  if (!failure) return walkSource(mem, from, from + got, onLine, clock);
+  // Without `view` the walk asks a CHUNK at a time, as it asks the file, and meets the failure
+  // at the chunk the file's read failed at, after handing on the lines below it.
+  const end = from + got;
+  const failing = { read: (b, off, len, pos) => { if (pos >= end) throw failure; return mem.read(b, off, len, pos); } };
+  return walkSource(failing, from, to, onLine, clock);
+}
+
+/**
  * walkLines over any byte source `{read(buf, off, len, pos) -> n}`: the file
  * itself (sync), or bytes already read off the loop (memSource). The same walk
  * either way, so the two can never compute different things. A source with
@@ -1380,6 +1419,6 @@ function resetCache() { cache.clear(); resetAgentDirs(); }
 
 module.exports = {
   sessionGraph, sessionOverview, sessionGraphAsync, sessionOverviewAsync, sessionCursorAsync, agentBytesOf, resetCache,
-  walkLines, usageOnce, creationSplit, turnNodes, newState, consume, buildWire, buildHeader, clip,
+  walkLines, walkLinesAsync, usageOnce, creationSplit, turnNodes, newState, consume, buildWire, buildHeader, clip,
   CACHE_MAX, LABEL_MAX, AGENT_RECHECK_MS,
 };

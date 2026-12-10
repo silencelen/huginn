@@ -27,12 +27,13 @@
 // SMALL READS STAY ON THE LOOP (readPage). A live-tail poll — an `offset` within
 // INLINE_MAX_BYTES of the end and no `until` — and any read of a file that small
 // cost a few ms; on a thread they would make the live view wait behind somebody
-// else's history page.
+// else's history page. Only their parse runs on the loop: the bytes are read on
+// libuv's pool first (readLittle).
 
 const fs = require('node:fs');
 const nodePath = require('node:path');
 const { Worker } = require('node:worker_threads');
-const { readTranscript } = require('./transcript');
+const { readTranscript, windowOf, WindowShort, DRAIN_LOOKBACK_BYTES } = require('./transcript');
 
 const WORKER_FILE = nodePath.join(__dirname, 'transcript-worker.js');
 /** Pages read at once. Each holds at most one 64 MiB window. */
@@ -260,16 +261,64 @@ function createTranscriptPool({
    */
   async function readPage(file, opts = {}, signal = null) {
     let st;
-    try { st = fs.statSync(file); } catch (e) { throw failed(e); }
+    try { st = await fs.promises.stat(file); } catch (e) { throw failed(e); }
     if (readsLittle(st.size, opts)) {
-      try {
-        return readTranscript(file, pageOptions(opts));
-      } catch (e) {
-        log(`transcript page could not be read: ${e && e.message}`);
-        throw failed(e);
-      }
+      const page = await readLittle(file, pageOptions(opts));
+      if (page !== null) return page;
     }
     return read(file, opts, signal);
+  }
+
+  /**
+   * A little read (readsLittle) with its bytes read on libuv's pool first (P10b: the live-tail
+   * poll used to read up to INLINE_MAX_BYTES with readSync on the loop), then handed to
+   * readTranscript as its window (windowOf, reading nothing more), so only the parse runs on the
+   * loop. It reads the bytes the synchronous read read: all of a small file, where a history
+   * page (`until`) pages up in that window and finds what was delivered below the page in it
+   * too (deliveredBelow), so on the loop it waits behind no thread; in a big one, the page (at
+   * most INLINE_MAX_BYTES, from the resumed poll's offset to the end) and the
+   * DRAIN_LOOKBACK_BYTES above it, which drainAbove asks whether a drain still waits for its
+   * echoes. Its size and end are the open handle's stat, taken after the size check as
+   * readTranscript took its own inline, so a file that grew or shrank in between is read as it
+   * is now.
+   *
+   * Null, and the page goes to a reader thread like every bigger page, when that size no longer
+   * reads little, for an offset or an `until` that is not a whole number (where readTranscript
+   * throws, or answers, exactly as it did inline), a read that came up short (the file shrank
+   * under it), or a page that asks for bytes the window does not hold (WindowShort).
+   */
+  async function readLittle(file, o) {
+    if (o.offset != null && !Number.isInteger(o.offset)) return null;
+    if (o.until != null && !Number.isInteger(o.until)) return null;
+    let fh;
+    let st;
+    let lo;
+    let bytes;
+    try {
+      fh = await fs.promises.open(file, 'r');
+      st = await fh.stat();
+      if (!readsLittle(st.size, o)) return null;
+      const resuming = o.offset != null && o.offset >= 0 && o.offset <= st.size;
+      lo = resuming && st.size > INLINE_MAX_BYTES ? Math.max(0, o.offset - DRAIN_LOOKBACK_BYTES) : 0;
+      bytes = Buffer.alloc(st.size - lo);
+      let got = 0;
+      while (got < bytes.length) {
+        const { bytesRead } = await fh.read(bytes, got, bytes.length - got, lo + got);
+        if (bytesRead <= 0) break;
+        got += bytesRead;
+      }
+      if (got !== bytes.length) return null;
+    } catch (e) {
+      log(`transcript page could not be read: ${e && e.message}`);
+      throw failed(e);
+    } finally { if (fh) await fh.close().catch(() => { /* closed */ }); }
+    try {
+      return readTranscript(file, { ...o, _win: windowOf(file, st, lo, bytes, st.size, { readsBelow: false }) });
+    } catch (e) {
+      if (e instanceof WindowShort) return null;
+      log(`transcript page could not be read: ${e && e.message}`);
+      throw failed(e);
+    }
   }
 
   function stats() {

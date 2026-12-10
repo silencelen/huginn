@@ -124,12 +124,18 @@ function openWindow(path, st, end) {
  * windowBytes reads only below `lo`, and with `readsBelow: false` not even
  * that: it throws WindowShort instead (the caller widens its read and asks
  * again, off the loop). `st` needs only `size`.
+ *
+ * `ahead`: read ahead by a caller for a read of its own, never a probe's (a
+ * probe gets its read's window, and passes `_resuming`). A history page
+ * (`until`) pages up in it as in a window of its own, and `end` may lie past
+ * the page's: a small file read whole holds the records below the page too,
+ * which deliveredBelow then takes from it.
  */
 function windowOf(path, st, lo, bytes, end, { readsBelow = true } = {}) {
   const cap = bytes.subarray(0, end - lo);
   const nls = [];
   for (let i = cap.indexOf(0x0a); i !== -1; i = cap.indexOf(0x0a, i + 1)) nls.push(lo + i);
-  return { path, st, end, lo, cap, capLo: lo, nls, parsed: new Map(), keptBytes: 0, readsBelow };
+  return { path, st, end, lo, cap, capLo: lo, nls, parsed: new Map(), keptBytes: 0, readsBelow, ahead: true };
 }
 
 /**
@@ -982,11 +988,47 @@ const SCAN_CHUNK = 4 * 1024 * 1024;
  * Reads forward from `from` only as far as it takes to account for every one of
  * them, and parses only the lines that are queue records — the rest of a long
  * session is tool output, and a page should not pay for parsing it.
+ *
+ * `win`, the page's window: one read ahead past the page (windowOf's, holding
+ * [from, to): a small file read whole, off the loop) gives the bytes, and
+ * nothing is read. One that may not read (readsBelow: false) and does not hold
+ * them throws WindowShort, for its caller to have the page read elsewhere.
  */
-function deliveredBelow(path, from, to, queued) {
+function deliveredBelow(path, from, to, queued, win = null) {
   const waiting = new Map();
   for (const [content, evs] of queued) if (evs.length) waiting.set(content, evs.slice());
   const done = new Set();
+  // What the whole lines of `chunk` account for; a line its end cuts is still
+  // being written, or is carried into the next chunk.
+  const scan = (chunk) => {
+    for (let at = 0; waiting.size;) {
+      const hit = chunk.indexOf(QUEUE_OP, at);
+      if (hit === -1) break;
+      const lineEnd = chunk.indexOf(0x0a, hit);
+      if (lineEnd === -1) break;                   // still being written: the carry has it
+      const lineStart = chunk.lastIndexOf(0x0a, hit) + 1;
+      at = lineEnd + 1;
+      let d;
+      try { d = JSON.parse(chunk.toString('utf8', lineStart, lineEnd)); } catch { continue; }
+      if (!d || d.type !== 'queue-operation') continue;
+      if (d.operation === 'dequeue') {
+        for (const evs of waiting.values()) for (const ev of evs) done.add(ev);
+        waiting.clear();
+      } else if (d.operation === 'remove' || d.operation === 'popAll' || d.operation === 'popOne') {
+        const content = typeof d.content === 'string' ? d.content : '';
+        const evs = waiting.get(content);
+        if (evs) {
+          done.add(evs.shift());
+          if (!evs.length) waiting.delete(content);
+        }
+      }
+    }
+  };
+  if (win && from >= win.lo && to <= win.end) {
+    if (from < to) scan(win.cap.subarray(from - win.capLo, to - win.capLo));
+    return done;
+  }
+  if (win && win.readsBelow === false) throw new WindowShort(from);
   let fd;
   try { fd = fs.openSync(path, 'r'); } catch { return done; }
   try {
@@ -998,28 +1040,7 @@ function deliveredBelow(path, from, to, queued) {
       if (n <= 0) break;
       pos += n;
       const chunk = carry.length ? Buffer.concat([carry, buf.subarray(0, n)]) : buf.subarray(0, n);
-      for (let at = 0; waiting.size;) {
-        const hit = chunk.indexOf(QUEUE_OP, at);
-        if (hit === -1) break;
-        const lineEnd = chunk.indexOf(0x0a, hit);
-        if (lineEnd === -1) break;                   // still being written: the carry has it
-        const lineStart = chunk.lastIndexOf(0x0a, hit) + 1;
-        at = lineEnd + 1;
-        let d;
-        try { d = JSON.parse(chunk.toString('utf8', lineStart, lineEnd)); } catch { continue; }
-        if (!d || d.type !== 'queue-operation') continue;
-        if (d.operation === 'dequeue') {
-          for (const evs of waiting.values()) for (const ev of evs) done.add(ev);
-          waiting.clear();
-        } else if (d.operation === 'remove' || d.operation === 'popAll' || d.operation === 'popOne') {
-          const content = typeof d.content === 'string' ? d.content : '';
-          const evs = waiting.get(content);
-          if (evs) {
-            done.add(evs.shift());
-            if (!evs.length) waiting.delete(content);
-          }
-        }
-      }
+      scan(chunk);
       const lastNl = chunk.lastIndexOf(0x0a);
       carry = Buffer.from(lastNl === -1 ? chunk : chunk.subarray(lastNl + 1));
     }
@@ -1037,18 +1058,29 @@ const DRAIN_LOOKBACK_BYTES = 256 * 1024;
  * Bounded: an echo lands a second or two behind its drain, behind at most a few
  * records the old turn flushed late, so a drain further up than
  * DRAIN_LOOKBACK_BYTES is not one this window can be the rest of.
+ *
+ * `win`, the read's window: bytes it holds are taken from it, not read again (P10b: a page
+ * whose bytes were read off the loop reads nothing on it). A window that may not read
+ * (windowOf's `readsBelow: false`) throws WindowShort for bytes it does not hold, as
+ * windowBytes does; its caller reads them elsewhere.
  */
-function drainAbove(path, start) {
+function drainAbove(path, start, win = null) {
   if (!(start > 0)) return null;
   const from = Math.max(0, start - DRAIN_LOOKBACK_BYTES);
   let buf;
-  let fd;
-  try {
-    fd = fs.openSync(path, 'r');
-    buf = Buffer.alloc(start - from);
-    buf = buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, from));
-  } catch { return null; } finally {
-    if (fd !== undefined) { try { fs.closeSync(fd); } catch { } }
+  if (win && from >= win.lo && start <= win.end) {
+    buf = win.cap.subarray(from - win.capLo, start - win.capLo);
+  } else if (win && win.readsBelow === false) {
+    throw new WindowShort(from);
+  } else {
+    let fd;
+    try {
+      fd = fs.openSync(path, 'r');
+      buf = Buffer.alloc(start - from);
+      buf = buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, from));
+    } catch { return null; } finally {
+      if (fd !== undefined) { try { fs.closeSync(fd); } catch { } }
+    }
   }
   // The first line is a fragment unless the read began at the top of the file.
   const first = from > 0 ? buf.indexOf(0x0a) + 1 : 0;
@@ -1111,13 +1143,15 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
   // probe below or a read that resumes: the one read that may step over a record no
   // window can hold (see the step further down). `_from` is the same page built
   // again from a later record boundary, when the first build sent too much (pageCut).
+  // Its window may be one a caller read ahead (windowOf's `ahead`: a small file read
+  // whole, off the loop), which it pages up in as in its own; a probe's never does.
   //
   // It starts where ONE pass backwards over the records above `end` stopped,
   // at about HISTORY_PAGE_BYTES of events or `limit` of them (historyStart). It
   // used to try window sizes like the tail below, building the page once per
   // size, toward a 64 MB window of records it never shows.
   let pagingUp = false;
-  if ((start == null || start < 0 || start > st.size) && until != null && _resuming == null && (!_win || _from != null)) {
+  if ((start == null || start < 0 || start > st.size) && until != null && _resuming == null && (!_win || _win.ahead || _from != null)) {
     pagingUp = true;
     // The pass parses each record it walks once and the build takes it from the
     // cache: kept up to the window (at most WINDOW_MAX_BYTES), not PARSED_KEEP_BYTES,
@@ -1822,7 +1856,7 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
         // have had if the poll had not split there.
         if (!drainedAbove && resuming && !sawDequeue && !lookedAbove) {
           lookedAbove = true;
-          const above = drainAbove(path, windowStart);
+          const above = drainAbove(path, windowStart, win);
           if (above && (newestAssistantMs === null || above.tsMs === null || newestAssistantMs < above.tsMs)) {
             drainedAbove = true;
             drainedAboveTs = above.tsMs;
@@ -2011,7 +2045,7 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
   // is still waiting, and only that one keeps its badge and its float.
   // Not in the window-size probes at the top, which only count.
   if (until != null && _resuming == null && end < st.size && queued.size) {
-    const below = deliveredBelow(path, end, st.size, queued);
+    const below = deliveredBelow(path, end, st.size, queued, win);
     if (below.size) out.events = out.events.filter((e) => !below.has(e));
   }
 
@@ -2594,5 +2628,5 @@ module.exports = { readTranscript, digestToolInput, workflowName, textOf, liveAc
   injectedByTool, typedByHuman, notificationEcho, skillNameFromBody,
   peerBody, peerNote, peerNoteFromQueue, projectRelayNote, unwrapPasted, lastWorkAt, lastWorkAtAsync,
   sentMessageSince, sentMessageSinceAsync, transcriptHead, transcriptHeadAsync, readTranscriptTailAsync, windowOf,
-  firstElement, CROSS_TAG, AGENT_TAG, contextBreakdownBody,
+  WindowShort, DRAIN_LOOKBACK_BYTES, firstElement, CROSS_TAG, AGENT_TAG, contextBreakdownBody,
 };
