@@ -328,8 +328,26 @@ test('cost: one tmux call per watched member per 2 s with 50 watched, then 1, th
   // Leave one: 49 sessions exit, their rows leave.
   const keep = names[0];
   for (const n of names.slice(1)) killPane(n);
-  const allLeft = await until(() => cost.every((p) => roles(p.id).every((r) => r === cost[0].members[0].role || !r.startsWith('c'))), 9_000);
-  assert.ok(allLeft !== null, 'the 49 ended rows left the roster');
+  // ⚠ WITHIN TWO WATCH PASSES, NOT WITHIN 9 s (restated 2026-12-10). On a
+  // loaded box a pass over 52 names and the reconcile pass it starts can take
+  // longer than 9 s together. What the watch decides is the same on any box:
+  // the first pass begun after the sessions ended sees every one of them gone
+  // and starts the pass that drops their rows, so the rows are gone within two
+  // whole passes begun after that. A pass counts once it is over (its last
+  // call) before the rows were seen gone; one that has only begun does not, as
+  // on a starved box the next pass starts the moment one ends. 60 s is a
+  // safety stop. A watch that never drops the rows, or needs a third pass, is
+  // still caught; one that drops them slowly no longer is.
+  const killedAt = Date.now();
+  const allLeft = await until(() => cost.every((p) => roles(p.id).every((r) => r === cost[0].members[0].role || !r.startsWith('c'))), 60_000);
+  const goneAt = Date.now();
+  assert.ok(allLeft !== null, 'the 49 ended rows are still on the roster 60 s after their sessions ended');
+  // The pass under way when the rows were seen gone is over once a later one has begun.
+  await until(() => { const ps = watchPasses(shimCalls(), watched, from); return ps.length > 0 && ps[ps.length - 1][0].t > goneAt; }, 30_000);
+  const counted = watchPasses(shimCalls(), watched, from).filter((p) => p[0].t > killedAt && p[p.length - 1].t < goneAt);
+  const spans = counted.map((p) => `${Math.round(p[0].t - killedAt)}-${Math.round(p[p.length - 1].t - killedAt)} ms (${p.length} calls)`).join(', ') || 'none';
+  t.diagnostic(`ended rows seen gone ${goneAt - killedAt} ms after the sessions ended; whole passes before that: ${spans}`);
+  assert.ok(counted.length <= 2, `the 49 ended rows were seen gone ${goneAt - killedAt} ms after their sessions ended, after ${counted.length} whole watch passes begun after that (want <= 2): ${spans}`);
   // The watch forgets them in its first pass begun after the rows left: the
   // one that asks `keep` after a pass that did (passes run one at a time, and
   // each asks a name once). Waited on, not slept (2026-12-10).
