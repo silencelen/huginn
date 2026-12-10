@@ -9,6 +9,27 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.30.3 — 2026-12-10
+
+### Fixed
+- The usage numbers' sweep of transcripts, the read of Claude Code's session registry and the session list's check
+  that each session's transcript exists run off the event loop: on a slow disk they no longer hold every other
+  request (the sweep read each new agent transcript on the loop, and the list checked each row's transcript on
+  every tick).
+- A disk read that never returns no longer freezes the session list, the project pages or the usage numbers: a
+  registry or transcript read that has not returned in 5 s is set aside and one fresh read starts beside it, and a
+  transcript that still cannot be read is left out of the usage count, which is marked stale and says what it
+  leaves out, until it can be read. The daemon starts 16 threads for file reads (unless `UV_THREADPOOL_SIZE` is
+  set), so reads set aside on such a disk no longer hold up transcript pages and session lists.
+- Auto-resume decides a stalled session only on a fresh registry read, never on a registry row kept from before the
+  disk stopped answering, and a usage-limit stall is noted and announced once even when two checks see it at the
+  same moment. Adding a session to a project takes its name only from a registry read begun after the request:
+  while the registry cannot be read it answers 503 instead of recording an address nothing can deliver to, or a
+  name the session has since given up.
+- The tmux-health tests give every daemon they start a scratch Claude folder (four of them read the folder of the
+  machine they ran on), and a test file that is timed out or killed no longer leaves its daemon and tmux server
+  running.
+
 ## 3.30.2 — 2026-12-09
 
 ### Fixed
