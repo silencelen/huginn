@@ -147,8 +147,12 @@ before(async () => {
   }, null, 2));
   for (const k of Object.keys(S)) {
     tmux(['new-session', '-d', '-s', S[k].name, '-c', tmp, '-x', '80', '-y', '24', 'cat >/dev/null']);
+    // Stamped after its session exists, as the hook does: a stamp older than the
+    // session's birth is a previous session's state, which the daemon drops, and
+    // on a starved box the second can turn over before the last session is made.
     fs.writeFileSync(path.join(tmp, 'state', S[k].name), JSON.stringify({
-      state: 'idle', sessionId: S[k].id, transcript: k === 'lead' ? leadFile : null, cwd: tmp, ts: now,
+      state: 'idle', sessionId: S[k].id, transcript: k === 'lead' ? leadFile : null, cwd: tmp,
+      ts: Math.floor(Date.now() / 1000),
     }));
   }
 
