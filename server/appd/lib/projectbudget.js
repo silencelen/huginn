@@ -81,7 +81,7 @@ const { priceTokens, bucketKey } = require('./pricing');
 // The walks, stats and opens below are fs.promises (P10b): a budget look reads member
 // transcripts every minute, and a sync read of a file Claude appends to can wait in the kernel.
 const { walkLinesAsync, usageOnce, creationSplit } = require('./sessiongraph');
-const { listAgentFiles, nextTurn } = require('./agents');
+const { listAgentFilesAsync, nextTurn } = require('./agents');
 
 const WEEK_MS = 7 * 24 * 3600 * 1000;
 const THRESHOLDS = [50, 80, 100];
@@ -590,9 +590,10 @@ async function readConversation(conv, { key, file, weekStart, now }, { pause = n
   const files = plain();
   for (const [name, e] of Object.entries(prev)) files[name] = e;
   // Listed BEFORE the transcript is read: a listing that fails holds back the agents alone.
+  // Off the loop, as the reads are: a slow disk holds the look, never the daemon.
   let listed = null;
   try {
-    listed = listAgentFiles(path.join(path.dirname(file), key, 'subagents'), fs, { strict: true });
+    listed = await listAgentFilesAsync(path.join(path.dirname(file), key, 'subagents'), { strict: true });
   } catch (err) { fail(err); }
   const week = plain();
   const later = plain();

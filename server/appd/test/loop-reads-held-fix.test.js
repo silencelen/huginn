@@ -358,3 +358,192 @@ test('(5) a small file\'s history page is answered with no synchronous read and 
   }
   assert.deepEqual(bad, []);
 });
+
+// ------------------------------------------------------------------ from the poll's place; the agents off the loop
+// (6) A resumed live-tail poll reads what the synchronous reader read: from its place (and the byte above it), and
+//     the drain lookback above it only when its page asks for that (drainAbove), in a small file as in a big one. An
+//     idle poll at the end reads a few bytes, not the whole small file. Every page is the inline reader's.
+// (7) A budget look of a member with an agents folder lists that folder off the loop: on a slowed disk it makes no
+//     synchronous call and holds the loop under the margin, and its figures are a look's on a quick disk. The listing
+//     off the loop is the synchronous one, entry for entry and in order, and fails (strict) or reads as none exactly
+//     where that one does.
+
+/** [fn]'s value, and the bytes read through the handles fs.promises.open gave for [file]. */
+async function bytesReadOf(file, fn) {
+  const probe = await fs.promises.open(file, 'r');
+  const FH = Object.getPrototypeOf(probe);
+  await probe.close();
+  const realOpen = fs.promises.open;
+  const realRead = FH.read;
+  const mine = new WeakSet();
+  let bytes = 0;
+  fs.promises.open = async function open(p, ...rest) {
+    const fh = await realOpen.call(this, p, ...rest);
+    if (String(p) === file) mine.add(fh);
+    return fh;
+  };
+  FH.read = async function read(...args) {
+    const r = await realRead.apply(this, args);
+    if (mine.has(this)) bytes += r.bytesRead;
+    return r;
+  };
+  try { return { value: await fn(), bytes }; } finally { fs.promises.open = realOpen; FH.read = realRead; }
+}
+
+test('(6) a resumed live-tail poll reads from its place, in a small file as in a big one: an idle one at the end reads a few bytes', async () => {
+  const small = fileIn('poll-small.jsonl');
+  const gs = genTranscript(small, { blocks: 16, seed: 61, bigEvery: 0, resultBytes: 9000, apiBytes: 9000 });
+  const big = fileIn('poll-big.jsonl');
+  const gb = genTranscript(big, { blocks: 40, seed: 62 });
+  assert.ok(gs.size > LOOKBACK + 65_536 && gs.size <= INLINE_MAX_BYTES, `the small file: ${gs.size} bytes`);
+  assert.ok(gb.size > INLINE_MAX_BYTES, `the big file: ${gb.size} bytes`);
+  const polls = [];
+  for (const [file, size, starts] of [[small, gs.size, gs.starts], [big, gb.size, gb.starts]]) {
+    // The end (an idle poll) and every record start within the inline size of it: real nextOffsets.
+    for (const offset of new Set([size, ...starts.filter((s) => size - s <= INLINE_MAX_BYTES)])) polls.push([file, size, offset]);
+  }
+  const pool = createTranscriptPool({ size: 1 });
+  const bad = [];
+  let fromPlace = 0;
+  let lookedBack = 0;
+  try {
+    for (const [file, size, offset] of polls) {
+      const what = `${path.basename(file)} offset ${offset} (${size - offset} from the end)`;
+      const o = { offset, limit: 400 };
+      const want = inline(file, o);
+      const { value: got, bytes } = await bytesReadOf(file, () => viaPool(pool.readPage(file, o)));
+      const d = differs(want, got);
+      if (d) bad.push(`${what}: ${d}`);
+      if (pool.stats().threads > 0) { bad.push(`${what}: sent to a thread`); break; }
+      const page = size - Math.max(0, offset - 1);   // from the byte above its place to the end
+      if (offset === size && bytes > 4096) bad.push(`${what}: an idle poll read ${bytes} bytes`);
+      if (bytes > page + LOOKBACK) bad.push(`${what}: read ${bytes} bytes, past its page and the drain lookback (${page + LOOKBACK})`);
+      if (bytes > page) lookedBack += 1; else fromPlace += 1;
+      if (bad.length > 12) break;
+    }
+  } finally { await pool.close(); }
+  assert.ok(polls.length > 40, `${polls.length} polls`);
+  assert.deepEqual(bad, []);
+  // Both kinds were met: polls that read only from their place, and polls whose page asked for the drain above it.
+  assert.ok(fromPlace > 0 && lookedBack > 0, `${fromPlace} polls read from their place, ${lookedBack} looked back`);
+});
+
+/**
+ * [fn] on a slow disk under [root]: a synchronous fs call on a path there (or on a descriptor opened there) holds the
+ * loop [ms] and is logged; an fs.promises call there waits [ms] on a timer first. [fn]'s value, the synchronous
+ * calls, and the longest gap a 10 ms ticker saw.
+ */
+async function onSlowDisk(root, ms, fn) {
+  const under = (p) => { const s = String(p); return s === root || s.startsWith(root + path.sep); };
+  const hold = new Int32Array(new SharedArrayBuffer(4));
+  const sync = [];
+  const fds = new Set();
+  const realSync = {};
+  for (const name of ['readdirSync', 'statSync', 'lstatSync', 'openSync', 'readFileSync', 'existsSync', 'opendirSync', 'accessSync']) {
+    realSync[name] = fs[name];
+    fs[name] = function slowSync(p, ...rest) {
+      if (!under(p)) return realSync[name].call(this, p, ...rest);
+      sync.push(`${name} ${path.basename(String(p))}`);
+      Atomics.wait(hold, 0, 0, ms);
+      const r = realSync[name].call(this, p, ...rest);
+      if (name === 'openSync') fds.add(r);
+      return r;
+    };
+  }
+  for (const name of ['readSync', 'fstatSync', 'closeSync']) {
+    realSync[name] = fs[name];
+    fs[name] = function slowFd(fd, ...rest) {
+      if (fds.has(fd)) {
+        if (name === 'closeSync') fds.delete(fd);
+        else { sync.push(name); Atomics.wait(hold, 0, 0, ms); }
+      }
+      return realSync[name].call(this, fd, ...rest);
+    };
+  }
+  const realAsync = {};
+  for (const name of ['readdir', 'stat', 'lstat', 'open', 'readFile', 'opendir']) {
+    realAsync[name] = fs.promises[name];
+    fs.promises[name] = async function slowAsync(p, ...rest) {
+      if (under(p)) await new Promise((ok) => setTimeout(ok, ms));
+      return realAsync[name].call(this, p, ...rest);
+    };
+  }
+  let last = Date.now();
+  let gap = 0;
+  const tick = setInterval(() => { const t = Date.now(); gap = Math.max(gap, t - last); last = t; }, 10);
+  try {
+    const value = await fn();
+    gap = Math.max(gap, Date.now() - last);
+    return { value, sync, gap };
+  } finally {
+    clearInterval(tick);
+    Object.assign(fs, realSync);
+    Object.assign(fs.promises, realAsync);
+  }
+}
+
+/** [run] with every readdir of [target] (fs.readdirSync and fs.promises.readdir) failing with [code]. */
+async function withReaddirFault(target, code, run) {
+  const fail = () => Object.assign(new Error(`${code}: injected, readdir`), { code });
+  const realSync = fs.readdirSync;
+  const realAsync = fs.promises.readdir;
+  fs.readdirSync = function readdirSync(p, ...rest) { if (String(p) === target) throw fail(); return realSync.call(this, p, ...rest); };
+  fs.promises.readdir = function readdir(p, ...rest) { if (String(p) === target) return Promise.reject(fail()); return realAsync.call(this, p, ...rest); };
+  try { return await run(); } finally { fs.readdirSync = realSync; fs.promises.readdir = realAsync; }
+}
+
+test('(7) a budget look of a member with an agents folder lists it off the loop, and that listing is the synchronous one, errors and all', async () => {
+  const b = require('../lib/projectbudget');
+  const agents = require('../lib/agents');
+  const T0 = 1_760_000_000_000;
+  let calls = 0;
+  const call = (at) => `${JSON.stringify({
+    type: 'assistant', requestId: `q${++calls}`, uuid: `v-${calls}`, timestamp: new Date(at).toISOString(),
+    message: {
+      role: 'assistant', model: 'claude-haiku-4-5', content: [{ type: 'text', text: 'x'.repeat(2048) }],
+      usage: { input_tokens: 0, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    },
+  })}\n`;
+  const dir = fileIn('budget');
+  const key = 'sid-budget';
+  const file = path.join(dir, `${key}.jsonl`);
+  const sub = path.join(dir, key, 'subagents');
+  const put = (rel, text) => { const p = path.join(dir, key, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); };
+  fs.mkdirSync(dir);
+  fs.writeFileSync(file, call(T0 + 1000) + call(T0 + 1001));
+  put('subagents/agent-a1.jsonl', call(T0 + 1100));
+  put('subagents/agent-b2.jsonl', call(T0 + 1101));
+  put('subagents/notes.txt', 'not an agent');
+  fs.mkdirSync(path.join(sub, 'agent-dir.jsonl'));            // a folder by an agent's name
+  put('subagents/workflows/run1/agent-w1.jsonl', call(T0 + 1200));
+  put('subagents/workflows/run1/other.jsonl', call(T0 + 1201));
+  put('subagents/workflows/stray.jsonl', call(T0 + 1202));    // a file where a run's folder goes
+  put('workflows/run1/agent-w1.jsonl', call(T0 + 1300));      // the same run's agent by the other root: listed once
+  put('workflows/run2/agent-w2.jsonl', call(T0 + 1301));
+  const weekStart = b.weekOf(null, T0);
+  const look = () => b.readConversation(null, { key, file, weekStart });
+  const quick = JSON.stringify(await look());
+  const r = await onSlowDisk(dir, 400, look);
+  assert.deepEqual(r.sync, [], 'a synchronous call on the slowed disk during the budget look');
+  assert.ok(r.gap < 250, `the budget look held the loop ${r.gap} ms`);
+  assert.equal(JSON.stringify(r.value), quick, 'the look on the slowed disk is the look on a quick one');
+  assert.deepEqual(Object.keys(r.value.files).sort(), ['.', 'agent-a1.jsonl', 'agent-b2.jsonl', 'run1/agent-w1.jsonl', 'run2/agent-w2.jsonl']);
+
+  // The listing off the loop is the synchronous one: entry for entry, in order; strict or not; absent or unreadable.
+  const outcome = async (f) => { try { return { ok: await f() }; } catch (e) { return { code: (e && e.code) || String(e) }; } };
+  const both = async (at, strict) => [
+    await outcome(async () => agents.listAgentFiles(at, fs, { strict })),
+    await outcome(() => agents.listAgentFilesAsync(at, { strict })),
+  ];
+  for (const strict of [false, true]) {
+    for (const at of [sub, path.join(dir, 'nowhere', 'subagents'), file]) {
+      const [want, got] = await both(at, strict);
+      assert.deepEqual(got, want, `${path.relative(dir, at)}, strict ${strict}`);
+    }
+    for (const target of [sub, path.join(sub, 'workflows'), path.join(sub, 'workflows', 'run1'), path.join(dir, key, 'workflows')]) {
+      const [want, got] = await withReaddirFault(target, 'EACCES', () => both(sub, strict));
+      assert.deepEqual(got, want, `EACCES listing ${path.relative(dir, target)}, strict ${strict}`);
+      if (strict) assert.equal(got.code, 'EACCES', `strict: EACCES listing ${path.relative(dir, target)} is thrown`);
+    }
+  }
+});

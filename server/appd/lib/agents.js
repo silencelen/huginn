@@ -60,23 +60,64 @@ function workflowDirs(dir) {
  * make it forget the files it knows.
  */
 function listAgentFiles(dir, fsImpl = fs, { strict = false } = {}) {
+  const walk = agentFilesWalk(dir, strict);
+  let step = walk.next();
+  while (!step.done) {
+    let read;
+    try { read = { entries: fsImpl.readdirSync(step.value, { withFileTypes: true }) }; } catch (error) { read = { error }; }
+    step = walk.next(read);
+  }
+  return step.value;
+}
+
+/**
+ * listAgentFiles(dir, fs, { strict }) with each folder listed off the event loop
+ * (fs.promises.readdir), for a caller on the loop whose disk may be slow (the soft
+ * budget's minute look): the same walk, so the same entries in the same order, and
+ * the same errors thrown or read as none.
+ */
+async function listAgentFilesAsync(dir, { strict = false } = {}) {
+  const walk = agentFilesWalk(dir, strict);
+  let step = walk.next();
+  while (!step.done) {
+    let read;
+    try { read = { entries: await fs.promises.readdir(step.value, { withFileTypes: true }) }; } catch (error) { read = { error }; }
+    step = walk.next(read);
+  }
+  return step.value;
+}
+
+const NO_AGENTS = Symbol('no agents');
+
+/**
+ * The walk both listings share. It yields each folder it lists and is handed back
+ * `{ entries }` or `{ error }` for it, so the two differ only in how a folder is read.
+ */
+function* agentFilesWalk(dir, strict) {
   const out = [];
   const seen = new Set();
-  const absent = (e) => !strict || (!!e && (e.code === 'ENOENT' || e.code === 'ENOTDIR'));
-  let entries = [];
-  try { entries = fsImpl.readdirSync(dir, { withFileTypes: true }); } catch (e) { if (absent(e)) return out; throw e; }
+  // A folder's entries; NO_AGENTS for one that holds none (see listAgentFiles).
+  function* list(d) {
+    const read = yield d;
+    if (!('error' in read)) return read.entries;
+    const e = read.error;
+    if (!strict || (!!e && (e.code === 'ENOENT' || e.code === 'ENOTDIR'))) return NO_AGENTS;
+    throw e;
+  }
+  const entries = yield* list(dir);
+  if (entries === NO_AGENTS) return out;
   for (const e of entries) {
     if (e.isFile() && /^agent-.*\.jsonl$/.test(e.name)) {
       out.push({ file: path.join(dir, e.name), workflow: null });
     }
   }
   for (const wfRoot of workflowDirs(dir)) {
-    let wfs = [];
-    try { wfs = fsImpl.readdirSync(wfRoot, { withFileTypes: true }); } catch (e) { if (absent(e)) continue; throw e; }
+    const wfs = yield* list(wfRoot);
+    if (wfs === NO_AGENTS) continue;
     for (const w of wfs) {
       if (!w.isDirectory()) continue;
-      let files = [];
-      try { files = fsImpl.readdirSync(path.join(wfRoot, w.name), { withFileTypes: true }); } catch (e) { if (absent(e)) continue; throw e; }
+      const files = yield* list(path.join(wfRoot, w.name));
+      if (files === NO_AGENTS) continue;
       for (const f of files) {
         if (!f.isFile() || !/^agent-.*\.jsonl$/.test(f.name)) continue;
         // Keyed on run + agent, not on the path: the same run reached through
@@ -1043,7 +1084,7 @@ function* listAgentsSteps(dir, nowSec, fsImpl, max, opts) {
 }
 
 module.exports = {
-  agentsDirFor, workflowDirs, listAgentFiles, agentTask, agentLastLine, agentMeta, agentDescription,
+  agentsDirFor, workflowDirs, listAgentFiles, listAgentFilesAsync, agentTask, agentLastLine, agentMeta, agentDescription,
   journalSummaries, journalSettled, journalIndex, agentStatus, listAgents, listAgentsAsync,
   agentTaskCached, agentMetaCached, journalIndexCached, resetAgentCaches, nextTurn, isRequestLine,
   agentTaskCachedAsync, agentMetaCachedAsync, journalIndexCachedAsync, agentLastLineAsync,
