@@ -12,7 +12,13 @@
 // The values must be scratch ones: HUGINN_APPD_CLAUDE_DIR not '' or unset (appd
 // then reads ~/.claude), not the test's own value, not under the home; and
 // HUGINN_USAGE_CCUSAGE the literal '0' ('1' only beside
-// HUGINN_CCUSAGE_MEMORY_MAX 'off').
+// HUGINN_CCUSAGE_MEMORY_MAX 'off'). Two conservative rules close the aliases
+// this reader does not track: a Claude folder built from userInfo(), from a
+// name HOME, USERPROFILE or homedir, or from a name that holds process.env or
+// was destructured from it or from process is named; and in a file that
+// starts the daemon, a delete of HUGINN_APPD_CLAUDE_DIR from any object, or an
+// Object.assign that sets HUGINN_APPD_CLAUDE_DIR or HUGINN_USAGE_CCUSAGE, names
+// every start, unless DEFAULTS_TESTS lists the file with its reason.
 
 // This file starts no daemon; its sample sources only LOOK like spawns to the
 // no-owner-contact guard, which is satisfied the honest way.
@@ -455,11 +461,63 @@ function objKeys(m, a, b, depth = 0) {
   return out;
 }
 
-/** A HUGINN_APPD_CLAUDE_DIR value that can be the real folder: '' or unset, the test's own value, a home path. */
+/** The names a destructuring pattern binds, read from its inside [a, b), into `out`. */
+function patternNames(m, a, b, out) {
+  for (const [p, q] of parts(m.mask, a, b)) {
+    // `key: binding = default` binds the binding, `name = default` the name, `...rest` the rest
+    let s = p;
+    let end = q;
+    let depth = 0;
+    for (let i = p; i < q; i++) {
+      const c = m.mask[i];
+      if ('([{'.includes(c)) depth++;
+      else if (')]}'.includes(c)) depth--;
+      else if (!depth && c === ':' && s === p) s = i + 1;
+      else if (!depth && c === '=' && m.mask[i + 1] !== '>') { end = i; break; }
+    }
+    while (s < end && /[\s.]/.test(m.mask[s])) s++;
+    if (m.mask[s] === '{' || m.mask[s] === '[') patternNames(m, s + 1, closeOf(m.mask, s), out);
+    else {
+      const n = /^[A-Za-z_$][\w$]*/.exec(m.mask.slice(s, end));
+      if (n) out.add(n[0]);
+    }
+  }
+}
+
+/**
+ * The names that hold the test's own env, file-wide and in any scope: bound to process.env
+ * (`const penv = process.env`) or destructured from it or from process (`const { HOME } =
+ * process.env`, `const { env } = process`). No alias is followed further than that.
+ */
+function envNames(m) {
+  if (m.envNames) return m.envNames;
+  const out = new Set();
+  const held = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=(?![=>])(?=\s*(?:[A-Za-z_$][\w$]*\s*=(?![=>])\s*)*process\s*\.\s*env\b(?!\s*\??\.|\s*\[))/g;
+  for (const x of m.mask.matchAll(held)) out.add(x[1]);
+  const from = /^\s*=\s*process\b(?:\s*\.\s*env\b)?(?!\s*\??\.|\s*\[)/;
+  for (const x of m.mask.matchAll(/\b(?:const|let|var)\s*([{[])/g)) {
+    const open = x.index + x[0].length - 1;
+    const close = closeOf(m.mask, open);
+    if (close > open && from.test(m.mask.slice(close + 1, close + 64))) patternNames(m, open + 1, close, out);
+  }
+  return (m.envNames = out);
+}
+
+/**
+ * A HUGINN_APPD_CLAUDE_DIR value that can be the real folder: '' or unset, the test's own value, a
+ * home path, or one built from the home or the test's own env by any name: from `userInfo(`, from
+ * a name HOME, USERPROFILE or homedir, or from a name envNames() lists. The rules are conservative:
+ * a scratch folder built from such a name is named too.
+ */
 function notScratch(m, v, depth = 0) {
   if (v.ok) return false;
   const s = m.code.slice(v.a, v.b).trim();
   if (/^(?:''|""|``|undefined|null)$/.test(s)) return true;
+  if (/\b(?:HOME|USERPROFILE|homedir)\b|\buserInfo\s*\(/.test(resolved(m, v.a, v.b))) return true;
+  const env = envNames(m);
+  // read on the mask, so a word inside a string is not a name
+  const words = env.size ? resolved({ ...m, code: m.mask }, v.a, v.b).matchAll(/(?<![\w$.])[A-Za-z_$][\w$]*/g) : [];
+  for (const w of words) if (env.has(w[0])) return true;
   if (/^[A-Za-z_$][\w$]*$/.test(s)) {
     const held = depth < 4 ? valuesOf(m, s, v.a) : null;
     return !!(held && held.spans && held.spans.some(([p, q]) => notScratch(m, { a: p, b: q }, depth + 1)));
@@ -506,8 +564,47 @@ function problemsOf(m, env) {
 // is not followed to the callers, except a parameter spread into an object,
 // whose calls in the same file are merged without telling them apart.
 
-/** Every start of huginn-appd.js in a source: { line, env, problems } (env: its keys, or null when inherited). */
-function daemonStarts(src) {
+// A test of appd's defaults may delete the Claude folder, or set a key with Object.assign, on
+// purpose: list it here as file name -> why, and envChanges() is not applied to it. None today.
+const DEFAULTS_TESTS = new Map();
+
+/**
+ * Changes to an env that this reader does not tie to one start: `delete X.HUGINN_APPD_CLAUDE_DIR`
+ * (dot or bracket) and an `Object.assign(X, …)` whose object literal sets HUGINN_APPD_CLAUDE_DIR or
+ * HUGINN_USAGE_CCUSAGE, X anything: [{ key, problem }], the problem with the change's line.
+ */
+function envChanges(m, src) {
+  const out = [];
+  const line = (i) => src.slice(0, i).split('\n').length;
+  for (const x of m.mask.matchAll(/\bdelete\s+([^;\n]*)/g)) {
+    const a = x.index + x[0].length - x[1].length;
+    if (/(?:\.\s*|\[\s*['"`])HUGINN_APPD_CLAUDE_DIR\b/.test(m.code.slice(a, a + x[1].length))) {
+      out.push({ key: 'HUGINN_APPD_CLAUDE_DIR', problem: `HUGINN_APPD_CLAUDE_DIR deleted (line ${line(x.index)})` });
+    }
+  }
+  for (const x of m.mask.matchAll(/\bObject\s*\.\s*assign\s*\(/g)) {
+    const open = x.index + x[0].length - 1;
+    const close = closeOf(m.mask, open);
+    if (close < 0) continue;
+    for (let [p, q] of parts(m.mask, open + 1, close).slice(1)) {
+      while (p < q && /\s/.test(m.mask[p])) p++;
+      while (q > p && /\s/.test(m.mask[q - 1])) q--;
+      if (m.mask[p] !== '{' || closeOf(m.mask, p) !== q - 1) continue;
+      for (const [kp, kq] of parts(m.mask, p + 1, q - 1)) {
+        const c = m.mask.slice(kp, kq).indexOf(':');
+        const k = /^\s*\[?\s*(['"`]?)(HUGINN_APPD_CLAUDE_DIR|HUGINN_USAGE_CCUSAGE)\1\s*\]?\s*$/.exec(m.code.slice(kp, c < 0 ? kq : kp + c));
+        if (k) out.push({ key: k[2], problem: `${k[2]} set by Object.assign (line ${line(x.index)})` });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Every start of huginn-appd.js in a source: { line, env, problems } (env: its keys, or null when
+ * inherited). `file` is the source's file name, for DEFAULTS_TESTS.
+ */
+function daemonStarts(src, file) {
   const m = masks(src);
   const out = [];
   const call = /\b(spawn|spawnSync|fork|execFile|execFileSync)\s*\(/g;
@@ -545,6 +642,12 @@ function daemonStarts(src) {
     }
     out.push({ line, env, problems: problemsOf(m, env) });
   }
+  // a Claude folder deleted, or a key set by Object.assign, anywhere in the file names every start
+  // in it; a start already named for that key keeps its own problem
+  const changes = out.length && !DEFAULTS_TESTS.has(file) ? envChanges(m, src) : [];
+  for (const s of out) {
+    for (const c of changes) if (!s.problems.some((p) => p.includes(c.key))) s.problems.push(c.problem);
+  }
   return out;
 }
 
@@ -566,7 +669,7 @@ test('every test that starts a daemon gives it a scratch Claude folder and no cc
   let spawners = 0;
   for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.js'))) {
     const src = fs.readFileSync(path.join(dir, f), 'utf8');
-    const starts = daemonStarts(src);
+    const starts = daemonStarts(src, f);
     if (starts.length) spawners++;
     for (const s of startProblems(src, starts)) bad.push(`${f}:${s.line} (${s.problems.join(', ')})`);
   }
@@ -668,6 +771,46 @@ test('the guard reads the env a start really gets: borrowed, overridden, reassig
     [`function startDaemon(extra) {\n  return ${D}{ env: { ...process.env${KEYS}, ...extra } });\n}\nstartDaemon({ HUGINN_APPD_PORT: p });`, []],
     [`${D}{ env: { ...process.env, HUGINN_APPD_CLAUDE_DIR: c, HUGINN_USAGE_CCUSAGE: process.env.HUGINN_USAGE_CCUSAGE } });`, [{ line: 1, problems: CC0 }]],
     [`${D}{ env: appdEnv(tmp, { HUGINN_USAGE_CCUSAGE: '' }) });`, [{ line: 1, problems: CC0 }]],
+  ];
+  for (const [src, want] of cases) assert.deepEqual(startProblems(src), want, src);
+});
+
+test('the guard names a Claude folder built from the home or the env by any name, and a delete or Object.assign of the keys', () => {
+  const D = 'spawn(process.execPath, [DAEMON], ';
+  const isolated = `{ ...process.env${KEYS} }`;
+  const DIR = ['HUGINN_APPD_CLAUDE_DIR not a scratch folder'];
+  const dir = (v) => `${D}{ env: { ...process.env, HUGINN_APPD_CLAUDE_DIR: ${v}, HUGINN_USAGE_CCUSAGE: '0' } });`;
+  const del = (line) => [`HUGINN_APPD_CLAUDE_DIR deleted (line ${line})`];
+  const cases = [
+    // built from userInfo(), or from a name HOME, USERPROFILE or homedir
+    [dir("path.join('/srv', os.userInfo().username, '.claude')"), [{ line: 1, problems: DIR }]],
+    [`function go(HOME) {\n  ${dir("path.join(HOME, '.claude')")}\n}`, [{ line: 2, problems: DIR }]],
+    [`function go(USERPROFILE) {\n  ${dir("path.join(USERPROFILE, '.claude')")}\n}`, [{ line: 2, problems: DIR }]],
+    [`const h = os.homedir;\n${dir("path.join(h(), '.claude')")}`, [{ line: 2, problems: DIR }]],
+    // built from a name bound to process.env, or destructured from it or from process
+    [`const penv = process.env;\n${dir("path.join(penv.TMPDIR, 'claude')")}`, [{ line: 2, problems: DIR }]],
+    [`let e;\ne = process.env;\n${dir("path.join(e.TMPDIR, 'claude')")}`, [{ line: 3, problems: DIR }]],
+    [`const { TMPDIR } = process.env;\n${dir("path.join(TMPDIR, 'claude')")}`, [{ line: 2, problems: DIR }]],
+    [`const { TMPDIR: t = '/tmp' } = process.env;\n${dir('t')}`, [{ line: 2, problems: DIR }]],
+    [`const { env } = process;\n${dir("path.join(env.TMPDIR, 'claude')")}`, [{ line: 2, problems: DIR }]],
+    [`const { env: { TMPDIR } } = process;\n${dir("path.join(TMPDIR, 'claude')")}`, [{ line: 2, problems: DIR }]],
+    // a scratch folder still passes: a lowercase home under the scratch, an env name the value does not use
+    [`const home = path.join(tmp, 'home');\n${dir("path.join(home, '.claude')")}`, []],
+    [`const { PATH } = process.env;\n${dir("path.join(tmp, 'claude')")}`, []],
+    // a delete of the Claude folder (dot or bracket), through any name, names every start in the file
+    [`const env = ${isolated};\nconst e2 = env;\ndelete e2.HUGINN_APPD_CLAUDE_DIR;\n${D}{ env });\n${D}{ env: ${isolated} });`,
+      [{ line: 4, problems: del(3) }, { line: 5, problems: del(3) }]],
+    [`const env = ${isolated};\ndelete opts.env['HUGINN_APPD_CLAUDE_DIR'];\n${D}{ env });`, [{ line: 3, problems: del(2) }]],
+    // so does an Object.assign whose object literal sets either key
+    [`const env = ${isolated};\nObject.assign(env, { HUGINN_APPD_CLAUDE_DIR: c2 });\n${D}{ env });`,
+      [{ line: 3, problems: ['HUGINN_APPD_CLAUDE_DIR set by Object.assign (line 2)'] }]],
+    [`const env = ${isolated};\nObject.assign(env, x, { 'HUGINN_USAGE_CCUSAGE': '1' });\n${D}{ env });`,
+      [{ line: 3, problems: ['HUGINN_USAGE_CCUSAGE set by Object.assign (line 2)'] }]],
+    // other keys are not named; a start already named for the key keeps its own problem
+    [`const env = ${isolated};\ndelete env.HUGINN_APPD_PORT;\nObject.assign(env, { HUGINN_APPD_PORT: p });\n${D}{ env });`, []],
+    [`const env = ${isolated};\ndelete env.HUGINN_APPD_CLAUDE_DIR;\n${D}{ env });`, [{ line: 3, problems: ['no HUGINN_APPD_CLAUDE_DIR'] }]],
+    // a file that starts no daemon is not named
+    ['const env = {};\ndelete env.HUGINN_APPD_CLAUDE_DIR;', []],
   ];
   for (const [src, want] of cases) assert.deepEqual(startProblems(src), want, src);
 });
