@@ -323,3 +323,84 @@ test('a growing agent is seen growing, and overlapping walks read only its new b
   assert.strictEqual(after.tokens.output, before.tokens.output + 6 * 3 * 5);
   assert.ok(worst < size0 / 2, `a round of overlapping walks read ${worst} bytes: the growing agent (${size0}) was walked again from its start`);
 });
+
+test('overlapping walks of a cold session read its bytes once', async (t) => {
+  // The live storm: a session nobody had walked since the daemon came up was
+  // opened in the app, and the map's polls kept coming while its cold walk ran.
+  // Every poll began a walk of the same cache entry, and every walk read each
+  // step before it found the cursor moved, so N overlapping walks read the
+  // whole session N times over (2 GB in 14 s for one 0.69 GB session, four
+  // requests, on a copy of the live one), each walk N times slower for it.
+  const sess = `agvr2_${process.pid}`;
+  const claudeId = `agvr2-${process.pid}-0001`;
+  const projects = path.join(tmp, 'projects');
+  const dir = path.join(projects, claudeId, 'subagents');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(projects, `${claudeId}.jsonl`);
+  const t0 = Date.now() - 2 * 60 * 60 * 1000;
+  const old = new Date(t0 + 60 * 1000);
+  const big = 'b'.repeat(64 * 1024);
+  const usage = { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+  let bytes = 0;
+  let p = line({ type: 'user', timestamp: ts(t0, 0), sessionId: claudeId, message: { role: 'user', content: 'Fan out again.' } });
+  for (let i = 0; i < 24; i++) {
+    // About 1 MB each: one step of a walk, and its head a small part of it.
+    const id = `a${crypto.randomBytes(8).toString('hex')}`;
+    let text = line({
+      parentUuid: null, isSidechain: true, agentId: id, type: 'user', timestamp: ts(t0, 0), sessionId: claudeId,
+      message: { role: 'user', content: `Cold task ${i}` },
+    });
+    for (let k = 0; k < 16; k++) {
+      text += assistantLine(id, k, ts(t0, 2 * k + 1));
+      text += line({
+        type: 'user', isSidechain: true, agentId: id, timestamp: ts(t0, 2 * k + 2),
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_${id}_${k}`, content: big }] },
+      });
+    }
+    const f = path.join(dir, `agent-${id}.jsonl`);
+    fs.writeFileSync(f, text);
+    fs.writeFileSync(path.join(dir, `agent-${id}.meta.json`), JSON.stringify({
+      agentType: 'general-purpose', description: `Cold ${i}`, toolUseId: `toolu_cold_${i}`, spawnDepth: 1,
+    }));
+    fs.utimesSync(f, old, old);
+    bytes += text.length;
+    p += line({
+      type: 'assistant', timestamp: ts(t0, 1), sessionId: claudeId,
+      message: { id: `msg_cold_${i}`, model: 'claude-opus-4-1', role: 'assistant', usage,
+        content: [{ type: 'tool_use', id: `toolu_cold_${i}`, name: 'Agent', input: { description: `Cold ${i}`, subagent_type: 'general-purpose', prompt: `Cold task ${i}` } }] },
+    });
+    p += line({
+      type: 'user', timestamp: ts(t0, 50), sessionId: claudeId,
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_cold_${i}`, content: `done ${i} ${big}` }] },
+    });
+  }
+  fs.writeFileSync(file, p);
+  fs.utimesSync(file, old, old);
+  bytes += p.length;
+  sh('tmux', ['new-session', '-d', '-s', sess, '-c', tmp, '-x', '80', '-y', '24', 'cat >/dev/null']);
+  fs.writeFileSync(path.join(tmp, 'state', sess), JSON.stringify({
+    state: 'idle', sessionId: claudeId, transcript: file, cwd: tmp, ts: Math.floor(Date.now() / 1000),
+  }));
+  const s2 = `/v1/sessions/${sess}`;
+  try {
+    const from = rchar();
+    const answers = await Promise.all([api(`${s2}/graph`), api(`${s2}/graph`), api(`${s2}/overview`), api(`${s2}/graph`)]);
+    const read = rchar() - from;
+    t.diagnostic(`four overlapping walks of a cold session of ${bytes} bytes read ${read}`);
+    for (const r of answers) assert.strictEqual(r.status, 200, JSON.stringify(r.body).slice(0, 200));
+    // GUARD: the same answer from every walk, and from a warm one after.
+    const graphs = [answers[0], answers[1], answers[3]].map((r) => r.body.agents);
+    assert.strictEqual(graphs[0].length, 24);
+    assert.deepStrictEqual(graphs[1], graphs[0]);
+    assert.deepStrictEqual(graphs[2], graphs[0]);
+    const warm = await measured(`${s2}/graph`);
+    assert.deepStrictEqual(warm.body.agents, graphs[0], 'the warm answer is the cold one');
+    assert.ok(warm.bytes <= BUDGET, `a warm /graph read ${warm.bytes} bytes`);
+    const zero = graphs[0].find((a) => a.description === 'Cold 0');
+    assert.strictEqual(zero.toolCalls, 16);
+    assert.strictEqual(zero.tokens.output, 5 * 16);
+    assert.ok(read < 2 * bytes, `four overlapping walks read ${read} bytes for a session of ${bytes}: each walk read it again`);
+  } finally {
+    try { sh('tmux', ['kill-session', '-t', `=${sess}`]); } catch { /* gone */ }
+  }
+});

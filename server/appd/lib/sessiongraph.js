@@ -1138,6 +1138,9 @@ function finishGraph(entry, key, file, sessionId, size, nowSec, pre = null, head
 /** What one step may parse before the loop gets its turn. */
 const STEP = 2 * 1024 * 1024;
 
+/** The step being read for each cursor (a walk's state, or one agent's), while it is read. */
+const stepping = new WeakMap();
+
 /**
  * Advances `target` (anything with a `parsedBytes` cursor and a clock) to
  * `size`, a STEP at a time. A line longer than a step is read on, a STEP more
@@ -1147,7 +1150,21 @@ const STEP = 2 * 1024 * 1024;
  */
 async function advance(target, file, size, onLine, pause) {
   while (target.parsedBytes < size) {
-    const r = await stepOffLoop(target, file, target.parsedBytes, size, onLine);
+    // ⚠ ONE READER PER CURSOR (2026-12-09). Overlapping walks of one session
+    // share its entry, but each used to read every step and only then find the
+    // cursor moved: the polls that came while a cold walk ran each read the
+    // whole session again (2 GB in 14 s for one 0.69 GB session, four requests),
+    // and each walk went that much slower. A walk that finds this cursor's step
+    // being read waits for it, then goes on from where it left the cursor.
+    const busy = stepping.get(target);
+    if (busy) {
+      try { await busy; } catch { /* its walk reports it; this one reads for itself next */ }
+      continue;
+    }
+    const step = stepOffLoop(target, file, target.parsedBytes, size, onLine);
+    stepping.set(target, step);
+    let r;
+    try { r = await step; } finally { if (stepping.get(target) === step) stepping.delete(target); }
     // 'moved': another walk parsed this step meanwhile; the loop gets its turn as
     // after any step that parsed something, then this walk goes on from the cursor.
     if (r !== 'parsed' && r !== 'moved') return;
