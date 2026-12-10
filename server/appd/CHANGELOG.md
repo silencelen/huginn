@@ -9,6 +9,19 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.30.2 — 2026-12-09
+
+### Fixed
+- Several views of one session at once (its map, its overview, a project's dashboard) share one read of each part
+  of its transcripts instead of each reading the whole session again, a read that failed and a last line still
+  being written included. A burst of four requests for a session with a large agent history read 2 GB in 14 s
+  before, and 0.74 GB in 6.7 s now; an unchanged session that ends in a line being written is not read again.
+- The project budget's minute look (its transcripts and each conversation's agents folder) and the live transcript
+  page read their bytes off the event loop: a live-tail poll near the end of a long transcript and a small
+  transcript's history pages no longer wait for a reader thread, a transcript that grows while a page is read is
+  answered as it is now, and an idle poll reads only from its place.
+- The headroom tick is named in the daemon's log line about a held event loop.
+
 ## 3.30.1 — 2026-12-09
 
 ### Fixed
