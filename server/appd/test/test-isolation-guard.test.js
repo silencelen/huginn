@@ -6,6 +6,13 @@
 // reads the real ~/.claude (see appd-env.js for the 2026-11-29 outage this
 // prevents). The check is per start, not per file: a file with one isolated
 // start once passed while four other starts in it read the real folder.
+// "The env that start is given" is read the way JavaScript builds it: the last
+// `env` wins, a let reassigned or a key deleted before the start counts, and a
+// key read out of another env (`other.PORT`) brings none of that env's keys.
+// The values must be scratch ones: HUGINN_APPD_CLAUDE_DIR not '' or unset (appd
+// then reads ~/.claude), not the test's own value, not under the home; and
+// HUGINN_USAGE_CCUSAGE the literal '0' ('1' only beside
+// HUGINN_CCUSAGE_MEMORY_MAX 'off').
 
 // This file starts no daemon; its sample sources only LOOK like spawns to the
 // no-owner-contact guard, which is satisfied the honest way.
@@ -232,36 +239,274 @@ function resolved(m, a, b, seen = new Set(), depth = 0) {
   return text;
 }
 
-/** The env that the options in [p, q) give a child, resolved; null when they set none (it inherits). */
-function envOf(m, p, q, depth = 0) {
-  if (depth > 3) return null;
-  const t = m.mask.slice(p, q).trim();
-  if (/^[A-Za-z_$][\w$]*$/.test(t)) {
-    const held = meaning(m, t, p);
-    for (const [a, b] of (held && held.spans) || []) {
-      const r = envOf(m, a, b, depth + 1);
-      if (r !== null) return r;
-    }
-    return null;
+/**
+ * The values NAME may hold at offset `at`, as spans: its initializer (a
+ * function declaration is its own value) and, for a let or var, every
+ * assignment to it in its block, so a reassigned env is read as each value it
+ * may hold; `blk` is that block. { param: true } for a parameter; null unset.
+ */
+function valuesOf(m, name, at) {
+  const held = meaning(m, name, at);
+  if (!held || held.param) return held;
+  const esc = name.replace(/\$/g, '\\$');
+  const lead = new RegExp(`^(?:(?:const|let|var)\\s+)?${esc}\\s*=`);
+  const spans = [];
+  for (const [p, q] of held.spans) {
+    const x = lead.exec(m.mask.slice(p, q));
+    if (x) spans.push([p + x[0].length, q]);
+    else if (/^function\b/.test(m.mask.slice(p, q))) spans.push([p, q]);
   }
-  const lb = m.mask.indexOf('{', p);
-  if (lb < 0 || lb >= q) return null;
-  for (const [a, b] of parts(m.mask, lb + 1, closeOf(m.mask, lb))) {
-    const e = m.mask.slice(a, b);
-    const kv = /^\s*(?:env|'_*'|"_*")\s*(:|$)/.exec(e);
-    if (kv && (/^\s*env/.test(e) || /^\s*['"]env['"]/.test(m.code.slice(a, b)))) {
-      return kv[1] === ':' ? resolved(m, a + e.indexOf(':') + 1, b) : resolved(m, a, b);
-    }
-    const sp = /^\s*\.\.\.\s*([A-Za-z_$][\w$]*)\s*$/.exec(e);
-    if (sp) {
-      const r = envOf(m, a + e.indexOf(sp[1]), b, depth + 1);
-      if (r !== null) return r;
+  const first = m.mask.slice(held.spans[0][0], held.spans[0][1]);
+  let blk = [0, m.mask.length];
+  if (/^(?:const|let|var|function)\b/.test(first)) blk = blockOf(m, held.spans[0][0]) || blk;
+  if (/^(?:let|var)\b/.test(first)) {
+    const assign = new RegExp(`(?<!\\b(?:const|let|var)\\s+)(?<![\\w$.])${esc}\\s*=(?![=>])`, 'g');
+    let x;
+    while ((x = assign.exec(m.mask))) {
+      const v = x.index + x[0].length;
+      if (x.index > blk[0] && x.index < blk[1]) spans.push([v, exprEnd(m.mask, v)]);
     }
   }
-  return null;
+  return { spans, blk };
 }
 
-/** Every start of huginn-appd.js in a source: { line, env } (env resolved, or null when inherited). */
+/** What is done to NAME's object inside [a, b): `delete NAME.K` (del) and `NAME.K = v` (a value span). */
+function mutations(m, name, [a, b]) {
+  const esc = name.replace(/\$/g, '\\$');
+  const re = new RegExp(`(\\bdelete\\s+)?(?<![\\w$.])${esc}\\s*(?:\\.\\s*([A-Za-z_$][\\w$]*)|\\[\\s*(['"])_*\\3\\s*\\])(\\s*=(?![=>]))?`, 'g');
+  const out = [];
+  let x;
+  while ((x = re.exec(m.mask))) {
+    if (x.index < a || x.index >= b || !(x[1] || x[4])) continue;
+    const key = x[2] || /\[\s*(['"])(.*?)\1/.exec(m.code.slice(x.index, x.index + x[0].length))[2];
+    const v = x.index + x[0].length;
+    out.push(x[1] ? { key, del: true } : { key, a: v, b: exprEnd(m.mask, v) });
+  }
+  return out;
+}
+
+/** objKeys of a name: each value it may hold, then the members deleted from it or set on it in its block. */
+function nameKeys(m, name, at, depth) {
+  const held = valuesOf(m, name, at);
+  if (!held || held.param) return new Map();
+  m.busy = m.busy || new Set();
+  // met again inside its own new value (`env = { ...env, K: v }`), a name stands for its first value
+  const again = m.busy.has(name);
+  m.busy.add(name);
+  let out;
+  try {
+    out = combine((again ? held.spans.slice(0, 1) : held.spans).map(([p, q]) => objKeys(m, p, q, depth + 1)));
+  } finally {
+    if (!again) m.busy.delete(name);
+  }
+  for (const mu of mutations(m, name, held.blk)) {
+    const e = out.get(mu.key);
+    if (mu.del) { if (e) e.sure = false; } else out.set(mu.key, { vals: [...(e ? e.vals : []), { a: mu.a, b: mu.b }], sure: !!(e && e.sure) });
+  }
+  return out;
+}
+
+/** The keys of a value that is one of several: set surely only when every one sets it; any of their values. */
+function combine(maps) {
+  const out = new Map();
+  for (const mp of maps) for (const [k, v] of mp) out.set(k, { vals: [...(out.has(k) ? out.get(k).vals : []), ...v.vals], sure: true });
+  for (const [k, e] of out) e.sure = maps.every((mp) => mp.has(k) && mp.get(k).sure);
+  return out;
+}
+
+/** Spread `src` into `dst`, in order: a key src surely sets replaces dst's; a key it may set adds its values. */
+function merge(dst, src) {
+  for (const [k, v] of src) {
+    const d = dst.get(k);
+    dst.set(k, v.sure || !d ? { vals: v.vals.slice(), sure: v.sure } : { vals: d.vals.concat(v.vals), sure: d.sure });
+  }
+  return dst;
+}
+
+/** The alternatives of `c ? A : B`, `A || B` and `A ?? B` at the top of [a, b); [[a, b]] for none. */
+function branches(mask, a, b) {
+  let d = 0;
+  for (let k = a; k < b; k++) {
+    const c = mask[k];
+    if (OPEN[c]) d++;
+    else if (c === ')' || c === ']' || c === '}') d--;
+    else if (d === 0 && (c === '|' || c === '?') && mask[k + 1] === c) return [[a, k], ...branches(mask, k + 2, b)];
+    else if (d === 0 && c === '?' && mask[k + 1] !== '.') {
+      let dd = 0;
+      let q = 0;
+      for (let j = k + 1; j < b; j++) {
+        const e = mask[j];
+        if (OPEN[e]) dd++;
+        else if (e === ')' || e === ']' || e === '}') dd--;
+        else if (dd === 0 && e === '?' && mask[j + 1] !== '.' && mask[j + 1] !== '?' && mask[j - 1] !== '?') q++;
+        else if (dd === 0 && e === ':') { if (!q) return [[k + 1, j], [j + 1, b]]; q--; }
+      }
+      return [[a, b]];
+    }
+  }
+  return [[a, b]];
+}
+
+/** The keys a spread (or a merged argument) brings; a parameter brings what this file's calls pass for it. */
+function spreadKeys(m, p, q, depth) {
+  const t = m.mask.slice(p, q).trim();
+  const held = /^[A-Za-z_$][\w$]*$/.test(t) ? meaning(m, t, p) : null;
+  return held && held.param ? callerKeys(m, t, p, depth) : objKeys(m, p, q, depth + 1);
+}
+
+/** A parameter spread into an object: what the calls of its function in this file pass there, never surely. */
+function callerKeys(m, name, at, depth) {
+  const out = new Map();
+  const f = m.fns.filter((g) => g.bodyAt <= at && at <= g.bodyEnd && g.names.includes(name))
+    .sort((x, y) => (x.bodyEnd - x.at) - (y.bodyEnd - y.at))[0];
+  if (!f || depth > 6) return out;
+  const esc = name.replace(/\$/g, '\\$');
+  const pc = m.mask[f.at] === '(' ? closeOf(m.mask, f.at) : -1;
+  const idx = pc < 0 ? 0 : parts(m.mask, f.at + 1, pc).findIndex(([p, q]) => new RegExp(`(?<![\\w$])${esc}(?![\\w$])`).test(m.mask.slice(p, q)));
+  const nm = /(?:\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)|\b([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?|\b([A-Za-z_$][\w$]*))\s*$/.exec(m.mask.slice(Math.max(0, f.at - 60), f.at));
+  const fname = nm && (nm[1] || nm[2] || nm[3]);
+  if (idx < 0 || !fname || /^(?:async|function|if|for|while|switch|catch|return)$/.test(fname)) return out;
+  const call = new RegExp(`(?<![\\w$.])${fname.replace(/\$/g, '\\$')}\\s*\\(`, 'g');
+  let x;
+  while ((x = call.exec(m.mask))) {
+    const open = x.index + x[0].length - 1;
+    const close = closeOf(m.mask, open);
+    if (open === f.at || close < 0) continue;
+    const arg = parts(m.mask, open + 1, close)[idx];
+    if (arg) for (const [k, v] of objKeys(m, arg[0], arg[1], depth + 1)) merge(out, new Map([[k, { vals: v.vals, sure: false }]]));
+  }
+  return out;
+}
+
+/** The expressions a local function NAME returns; [] when NAME is not one. */
+function returnsOf(m, name, at) {
+  const held = valuesOf(m, name, at);
+  const out = [];
+  for (const [p, q] of (held && held.spans) || []) {
+    if (!/^\s*(?:async\b|function\b|\(|[A-Za-z_$][\w$]*\s*=>)/.test(m.mask.slice(p, q))) continue;
+    const f = m.fns.find((g) => g.at >= p && g.at < q);
+    if (!f) continue;
+    if (m.mask[f.bodyAt] !== '{') { out.push([f.bodyAt, f.bodyEnd]); continue; }
+    for (const r of m.mask.slice(f.bodyAt, f.bodyEnd).matchAll(/\breturn\b/g)) {
+      const ra = f.bodyAt + r.index;
+      if (!m.fns.some((g) => g.bodyAt > f.bodyAt && g.bodyAt < ra && ra < g.bodyEnd)) out.push([ra + 6, exprEnd(m.mask, ra + 6)]);
+    }
+  }
+  return out;
+}
+
+/**
+ * The keys the expression in [a, b) sets when it is used as an object (an env,
+ * or a child's options): Map key -> { vals, sure }, `vals` the value spans the
+ * key may hold ({ ok } / { lit } for appdEnv's own), `sure` when every path
+ * sets it. It follows names, object literals and their spreads in order (the
+ * last key wins, as in JavaScript), `x.key` of an object it reads, branches,
+ * local functions' returns, appdEnv() and Object.assign(). A key's VALUE is
+ * never read for keys: `{ PORT: other.PORT }` brings none of `other`'s.
+ */
+function objKeys(m, a, b, depth = 0) {
+  const out = new Map();
+  while (a < b && /\s/.test(m.mask[a])) a++;
+  while (b > a && /\s/.test(m.mask[b - 1])) b--;
+  const aw = /^await\s+/.exec(m.mask.slice(a, b));
+  if (aw) a += aw[0].length;
+  if (depth > 8 || a >= b) return out;
+  const s = m.mask.slice(a, b);
+  if (s[0] === '(' && closeOf(m.mask, a) === b - 1) return objKeys(m, a + 1, b - 1, depth + 1);
+  // an assignment is its value: `const env = daemonEnv = { ... }`
+  const asg = /^[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*=(?![=>])/.exec(s);
+  if (asg) return objKeys(m, a + asg[0].length, b, depth + 1);
+  const alt = branches(m.mask, a, b);
+  if (alt.length > 1) return combine(alt.map(([p, q]) => objKeys(m, p, q, depth + 1)));
+  if (/^[A-Za-z_$][\w$]*$/.test(s)) return nameKeys(m, s, a, depth);
+  const mem = /^([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)$/.exec(s);
+  if (mem) {
+    const e = nameKeys(m, mem[1], a, depth).get(mem[2]);
+    return e ? combine(e.vals.filter((v) => v.b !== undefined).map((v) => objKeys(m, v.a, v.b, depth + 1))) : out;
+  }
+  if (s[0] === '{' && closeOf(m.mask, a) === b - 1) {
+    for (const [p, q] of parts(m.mask, a + 1, b - 1)) {
+      const e = m.mask.slice(p, q);
+      const sp = /^\s*\.\.\./.exec(e);
+      if (sp) { merge(out, spreadKeys(m, p + sp[0].length, q, depth)); continue; }
+      const c = e.indexOf(':');
+      const k = /^\s*(?:([A-Za-z_$][\w$]*)|(['"])(.*)\2)\s*$/.exec(m.code.slice(p, c < 0 ? q : p + c));
+      if (k) out.set(k[1] || k[3], { vals: [c < 0 ? { a: p, b: q } : { a: p + c + 1, b: q }], sure: true });
+    }
+    return out;
+  }
+  const call = /^([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?)\s*\(/.exec(s);
+  if (call && closeOf(m.mask, a + call[0].length - 1) === b - 1) {
+    const args = parts(m.mask, a + call[0].length, b - 1);
+    const fn = call[1].replace(/\s+/g, '');
+    if (fn === 'appdEnv') {
+      // ./appd-env: a scratch Claude folder and no ccusage, then `extra` wins
+      out.set('HUGINN_APPD_CLAUDE_DIR', { vals: [{ ok: true }], sure: true });
+      out.set('HUGINN_USAGE_CCUSAGE', { vals: [{ lit: '0' }], sure: true });
+      out.set('HUGINN_CCUSAGE_MEMORY_MAX', { vals: [{ lit: 'off' }], sure: true });
+      return args[1] ? merge(out, spreadKeys(m, args[1][0], args[1][1], depth)) : out;
+    }
+    if (fn === 'Object.assign') {
+      for (const [p, q] of args) merge(out, spreadKeys(m, p, q, depth));
+      return out;
+    }
+    if (!fn.includes('.')) return combine(returnsOf(m, fn, a).map(([p, q]) => objKeys(m, p, q, depth + 1)));
+  }
+  return out;
+}
+
+/** A HUGINN_APPD_CLAUDE_DIR value that can be the real folder: '' or unset, the test's own value, a home path. */
+function notScratch(m, v, depth = 0) {
+  if (v.ok) return false;
+  const s = m.code.slice(v.a, v.b).trim();
+  if (/^(?:''|""|``|undefined|null)$/.test(s)) return true;
+  if (/^[A-Za-z_$][\w$]*$/.test(s)) {
+    const held = depth < 4 ? valuesOf(m, s, v.a) : null;
+    return !!(held && held.spans && held.spans.some(([p, q]) => notScratch(m, { a: p, b: q }, depth + 1)));
+  }
+  return /\bhomedir\s*\(|\bprocess\.env\s*(?:\.\s*(?:HOME|USERPROFILE|HUGINN_APPD_CLAUDE_DIR)\b|\[)|['"`]\s*(?:~|\/root\b|\/home\/)/.test(resolved(m, v.a, v.b));
+}
+
+/** The string a value is when it is one literal (a name followed to its one value); null otherwise. */
+function literalOf(m, v, depth = 0) {
+  if (v.lit !== undefined) return v.lit;
+  const s = m.code.slice(v.a, v.b).trim();
+  const l = /^(['"`])([^'"`$\\]*)\1$/.exec(s);
+  if (l) return l[2];
+  const held = depth < 4 && /^[A-Za-z_$][\w$]*$/.test(s) ? valuesOf(m, s, v.a) : null;
+  return held && held.spans && held.spans.length === 1 ? literalOf(m, { a: held.spans[0][0], b: held.spans[0][1] }, depth + 1) : null;
+}
+
+/** What is wrong with the env a start gets (its keys, or null when it inherits the test's own). */
+function problemsOf(m, env) {
+  const problems = [];
+  const dir = env && env.get('HUGINN_APPD_CLAUDE_DIR');
+  const cc = env && env.get('HUGINN_USAGE_CCUSAGE');
+  const mem = env && env.get('HUGINN_CCUSAGE_MEMORY_MAX');
+  if (!dir || !dir.sure) problems.push('no HUGINN_APPD_CLAUDE_DIR');
+  else if (dir.vals.some((v) => notScratch(m, v))) problems.push('HUGINN_APPD_CLAUDE_DIR not a scratch folder');
+  if (!cc || !cc.sure) problems.push('no HUGINN_USAGE_CCUSAGE');
+  else {
+    const lits = cc.vals.map((v) => literalOf(m, v));
+    // A daemon with the weekly job ON would put it in a REAL systemd scope on a
+    // systemd host (lib/hostguard ccusageInvocation): such a test switches it off.
+    if (lits.some((l) => l !== '0' && l !== '1')) problems.push("HUGINN_USAGE_CCUSAGE not '0'");
+    else if (lits.includes('1') && !(mem && mem.vals.length && mem.vals.every((v) => literalOf(m, v) === 'off'))) {
+      problems.push("HUGINN_USAGE_CCUSAGE '1' without HUGINN_CCUSAGE_MEMORY_MAX 'off'");
+    }
+  }
+  return problems;
+}
+
+// Known limits: starts this reader never sees, which no test here uses (the
+// guard before the per-start check missed them too): node held in a variable
+// or taken as process.argv[0], a promisified execFile, exec of a command line,
+// the script imported under a name other than DAEMON or written without .js,
+// an argv built with .concat. A value that reaches a start through a parameter
+// is not followed to the callers, except a parameter spread into an object,
+// whose calls in the same file are merged without telling them apart.
+
+/** Every start of huginn-appd.js in a source: { line, env, problems } (env: its keys, or null when inherited). */
 function daemonStarts(src) {
   const m = masks(src);
   const out = [];
@@ -272,7 +517,7 @@ function daemonStarts(src) {
     const close = closeOf(m.mask, open);
     const line = src.slice(0, x.index).split('\n').length;
     // A call this reader cannot follow is named, never passed unseen.
-    if (close < 0) { out.push({ line, env: null, unread: true }); continue; }
+    if (close < 0) { out.push({ line, env: null, unread: true, problems: ['a call the guard cannot read'] }); continue; }
     const args = parts(m.mask, open + 1, close);
     // fork(module, ...); the others start node itself with the script in their argv
     const argvAt = x[1] === 'fork' ? 0 : 1;
@@ -289,30 +534,23 @@ function daemonStarts(src) {
     if (argvAt === 1 && lb >= 0 && lb < ab) els = parts(m.mask, lb + 1, closeOf(m.mask, lb));
     if (!els.some(([p, q]) => m.code.slice(p, q).trim() === 'DAEMON' || /huginn-appd\.js/.test(resolved(m, p, q)))) continue;
     let env = null;
-    for (const [p, q] of args.slice(argvAt + 1)) if (env === null) env = envOf(m, p, q);
-    out.push({ line, env });
+    for (const [p, q] of args.slice(argvAt + 1)) {
+      const o = objKeys(m, p, q).get('env');
+      if (!o) continue;
+      const vs = o.vals.filter((v) => v.b !== undefined).map((v) => objKeys(m, v.a, v.b));
+      // an env set on only some paths leaves the others inheriting the test's own
+      if (!o.sure) vs.push(new Map());
+      env = combine(vs);
+      break;
+    }
+    out.push({ line, env, problems: problemsOf(m, env) });
   }
   return out;
 }
 
 /** The problems with each daemon start in a source: [{ line, problems }], only the starts that have some. */
 function startProblems(src, starts = daemonStarts(src)) {
-  const out = [];
-  for (const { line, env, unread } of starts) {
-    if (unread) { out.push({ line, problems: ['a call the guard cannot read'] }); continue; }
-    const text = env === null ? '' : env;
-    const problems = [];
-    const helper = /\bappdEnv\s*\(/.test(text);
-    if (!helper && !/\bHUGINN_APPD_CLAUDE_DIR\s*:/.test(text)) problems.push('no HUGINN_APPD_CLAUDE_DIR');
-    if (!helper && !/\bHUGINN_USAGE_CCUSAGE\s*:/.test(text)) problems.push('no HUGINN_USAGE_CCUSAGE');
-    // A daemon with the weekly job ON would put it in a REAL systemd scope on a
-    // systemd host (lib/hostguard ccusageInvocation): such a test switches it off.
-    if (/\bHUGINN_USAGE_CCUSAGE\s*:\s*['"]1['"]/.test(text) && !/\bHUGINN_CCUSAGE_MEMORY_MAX\s*:\s*['"]off['"]/.test(text)) {
-      problems.push("HUGINN_USAGE_CCUSAGE '1' without HUGINN_CCUSAGE_MEMORY_MAX 'off'");
-    }
-    if (problems.length) out.push({ line, problems });
-  }
-  return out;
+  return starts.filter((s) => s.problems.length).map(({ line, problems }) => ({ line, problems }));
 }
 
 /** The problems with one test file's source, as short phrases; [] when it is fine. */
@@ -400,6 +638,38 @@ test('the guard follows the names a start takes its env through, in their scope'
   // A child that is not the daemon is not checked; a call the reader cannot follow is named.
   assert.deepEqual(startProblems("spawnSync('pgrep', ['-f', 'huginn-appd.js']);\nspawn(process.execPath, [HARNESS], {});"), []);
   assert.deepEqual(startProblems('\nspawn(process.execPath, [DAEMON], { env: {'), [{ line: 2, problems: ['a call the guard cannot read'] }]);
+});
+
+test('the guard reads the env a start really gets: borrowed, overridden, reassigned, deleted or wrong keys are named', () => {
+  const D = 'spawn(process.execPath, [DAEMON], ';
+  const isolated = `{ ...process.env${KEYS} }`;
+  const DIR = ['HUGINN_APPD_CLAUDE_DIR not a scratch folder'];
+  const CC0 = ["HUGINN_USAGE_CCUSAGE not '0'"];
+  const cases = [
+    // a key read out of another env is a value: it brings none of that env's keys
+    [`const envA = { ...process.env${KEYS}, HUGINN_APPD_PORT: '1' };\n${D}{ env: envA });\n` +
+      `${D}{ env: { ...process.env, HUGINN_APPD_PORT: String(Number(envA.HUGINN_APPD_PORT) + 1) } });`, [{ line: 3, problems: BOTH }]],
+    [`${D}{ env: { ...process.env, HUGINN_APPD_DATA: appdEnv(tmp).HUGINN_APPD_DATA } });`, [{ line: 1, problems: BOTH }]],
+    // the last env wins, as in JavaScript
+    [`const common = { env: ${isolated} };\n${D}{ ...common, env: process.env });`, [{ line: 2, problems: BOTH }]],
+    [`const common = { env: ${isolated} };\n${D}{ env: process.env, ...common });`, []],
+    // a let reassigned before the start is read as each value it may hold
+    [`let env = ${isolated};\ntest('x', () => {\n  env = { ...process.env, HUGINN_APPD_DATA: d };\n  ${D}{ env });\n});`, [{ line: 4, problems: BOTH }]],
+    [`let env = ${isolated};\nenv = { ...env, HUGINN_APPD_PORT: p };\n${D}{ env });`, []],
+    [`let daemonEnv;\nconst env = daemonEnv = ${isolated};\n${D}{ env });`, []],
+    // a key deleted from the env
+    [`const env = ${isolated};\ndelete env.HUGINN_APPD_CLAUDE_DIR;\n${D}{ env });`, [{ line: 3, problems: ['no HUGINN_APPD_CLAUDE_DIR'] }]],
+    // wrong values: appd reads the real ~/.claude when the folder is unset or ''
+    [`${D}{ env: { ...process.env, HUGINN_APPD_CLAUDE_DIR: process.env.HUGINN_APPD_CLAUDE_DIR, HUGINN_USAGE_CCUSAGE: '0' } });`, [{ line: 1, problems: DIR }]],
+    [`${D}{ env: { ...process.env, HUGINN_APPD_CLAUDE_DIR: '', HUGINN_USAGE_CCUSAGE: '0' } });`, [{ line: 1, problems: DIR }]],
+    [`${D}{ env: { ...process.env, HUGINN_APPD_CLAUDE_DIR: path.join(os.homedir(), '.claude'), HUGINN_USAGE_CCUSAGE: '0' } });`, [{ line: 1, problems: DIR }]],
+    [`${D}{ env: appdEnv(tmp, { HUGINN_APPD_CLAUDE_DIR: '' }) });`, [{ line: 1, problems: DIR }]],
+    [`function startDaemon(extra) {\n  return ${D}{ env: { ...process.env${KEYS}, ...extra } });\n}\nstartDaemon({ HUGINN_APPD_CLAUDE_DIR: '' });`, [{ line: 2, problems: DIR }]],
+    [`function startDaemon(extra) {\n  return ${D}{ env: { ...process.env${KEYS}, ...extra } });\n}\nstartDaemon({ HUGINN_APPD_PORT: p });`, []],
+    [`${D}{ env: { ...process.env, HUGINN_APPD_CLAUDE_DIR: c, HUGINN_USAGE_CCUSAGE: process.env.HUGINN_USAGE_CCUSAGE } });`, [{ line: 1, problems: CC0 }]],
+    [`${D}{ env: appdEnv(tmp, { HUGINN_USAGE_CCUSAGE: '' }) });`, [{ line: 1, problems: CC0 }]],
+  ];
+  for (const [src, want] of cases) assert.deepEqual(startProblems(src), want, src);
 });
 
 test('appdEnv: an empty scratch Claude folder, no ccusage, extra wins', () => {
