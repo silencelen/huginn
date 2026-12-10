@@ -115,10 +115,19 @@ test('a sweep reads only new bytes, however many members (30, past the dashboard
     members.push(c);
   }
   const total = members.reduce((a, c) => a + fs.statSync(c.file).size, 0);
-  // A spy on the reads themselves: every byte asked of the disk is counted, whatever the reader says.
+  // A spy on the reads themselves: every byte asked of the disk is counted, whatever the reader says, and whichever
+  // way it reads: `fs.readSync`, or `read()` on a handle from `fs.promises.open`. (Restated 2026-12-09, when the
+  // budget's walk moved its reads off the loop: this test pinned the bytes read, not the synchronous call.)
   const realRead = fs.readSync;
+  const realOpen = fs.promises.open;
   let spied = 0;
   fs.readSync = function spy(fd, buf, off, len, pos) { const got = realRead.call(fs, fd, buf, off, len, pos); spied += got; return got; };
+  fs.promises.open = async function spyOpen(...a) {
+    const fh = await realOpen.apply(this, a);
+    const realHandleRead = fh.read;
+    fh.read = async function spyRead() { const r = await realHandleRead.apply(fh, arguments); spied += r.bytesRead; return r; };
+    return fh;
+  };
   try {
     let s = await lookAt(null, members, T0);
     assert.ok(s.bytes <= total && spied <= total, `the first sight reads each transcript at most once (${s.bytes}, ${spied} of ${total})`);
@@ -139,7 +148,7 @@ test('a sweep reads only new bytes, however many members (30, past the dashboard
     assert.equal(s.bytes, added, 'the sweep\'s cost is the new bytes');
     assert.equal(spied, added, 'and the disk agrees');
     assert.equal(s.spentUsd, 3);
-  } finally { fs.readSync = realRead; }
+  } finally { fs.readSync = realRead; fs.promises.open = realOpen; }
 });
 
 test('a price-table change re-prices this week\'s tokens, all of them and only them', async () => {

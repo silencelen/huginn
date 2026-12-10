@@ -88,18 +88,28 @@ test('an agent transcript missing at one look (gzipped by the storage cleanup, t
 
 const W = b.WEEK_MS;
 
-/** Runs [run] with fs[fn] failing with [code] for [target] alone (an error a look may meet once). */
+/**
+ * Runs [run] with fs[fn] failing with [code] for [target] alone (an error a look may meet once). The fault is the
+ * call's, whichever way the look makes it: `statSync` also fails `fs.promises.stat` for the target, `readdirSync`
+ * `fs.promises.readdir`, so a look that reads off the loop meets the very same error. (Restated 2026-12-09, when the
+ * budget's walk moved its stats off the loop: these tests pinned the error, not the synchronous call.)
+ */
 async function withFault(target, fn, code, run) {
+  const fail = (p) => { const e = new Error(`${code}: injected, ${fn} '${p}'`); e.code = code; return e; };
   const real = fs[fn];
   fs[fn] = function faulty(p, ...rest) {
-    if (String(p) === target) {
-      const e = new Error(`${code}: injected, ${fn} '${p}'`);
-      e.code = code;
-      throw e;
-    }
+    if (String(p) === target) throw fail(p);
     return real.call(this, p, ...rest);
   };
-  try { return await run(); } finally { fs[fn] = real; }
+  const twin = { statSync: 'stat', readdirSync: 'readdir', lstatSync: 'lstat' }[fn];
+  const realAsync = twin ? fs.promises[twin] : null;
+  if (twin) {
+    fs.promises[twin] = function faultyAsync(p, ...rest) {
+      if (String(p) === target) return Promise.reject(fail(p));
+      return realAsync.call(this, p, ...rest);
+    };
+  }
+  try { return await run(); } finally { fs[fn] = real; if (twin) fs.promises[twin] = realAsync; }
 }
 
 /** A conversation with one agent: one call in the transcript, one in the agent, both this week. */
