@@ -10,6 +10,9 @@
 //
 // Each over-cap upload makes the daemon write 128 MiB into its scratch store
 // (deleted at once); this file sends two, the fewest that show both clients.
+// The store (HUGINN_APPD_DATA) sits on /dev/shm when the host has it, so those
+// bodies cost memory for a moment instead of 256 MiB of disk writes; after()
+// removes it with the rest of the scratch.
 //
 // SAFETY: a scratch HOME, Claude folder, data and token, a private tmux socket,
 // no weekly ccusage, and a port from this file's own block (daemon-port.js).
@@ -31,13 +34,16 @@ const CAP = 128 * MiB;     // UPLOAD_MAX_BYTES
 const DRAIN = 8 * MiB;     // what the daemon reads past the cap at most before it cuts
 const TOO_LARGE = 'that file is too large (max 128MB)';
 const PORT = 18660 + (process.pid % 20);
-let tmp, token, daemon, port, mounted = null;
+let tmp, shm, data, token, daemon, port, mounted = null;
 let daemonOut = '';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 before(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'appd-upcap-'));
-  for (const d of ['data', 'state', 'claude', 'home', 'shim']) fs.mkdirSync(path.join(tmp, d));
+  shm = fs.existsSync('/dev/shm') ? fs.mkdtempSync('/dev/shm/appd-upcap-') : null;
+  data = shm || path.join(tmp, 'data');
+  for (const d of ['state', 'claude', 'home', 'shim']) fs.mkdirSync(path.join(tmp, d));
+  fs.mkdirSync(data, { recursive: true });
   token = crypto.randomBytes(32).toString('hex');
   fs.writeFileSync(path.join(tmp, 'token'), token, { mode: 0o600 });
   fs.writeFileSync(path.join(tmp, 'shim', 'claude'), '#!/bin/sh\nexec cat >/dev/null\n', { mode: 0o755 });
@@ -50,7 +56,7 @@ before(async () => {
       HUGINN_APPD_PORT: String(port),
       HUGINN_APPD_BIND: '127.0.0.1',
       HUGINN_USAGE_CCUSAGE: '0',
-      HUGINN_APPD_DATA: path.join(tmp, 'data'),
+      HUGINN_APPD_DATA: data,
       HUGINN_APPD_TOKEN_FILE: path.join(tmp, 'token'),
       HUGINN_APPD_STATE_DIR: path.join(tmp, 'state'),
       HUGINN_APPD_CLAUDE_DIR: path.join(tmp, 'claude'),
@@ -68,7 +74,7 @@ before(async () => {
 after(async () => {
   if (daemon) { daemon.kill('SIGKILL'); await wait(200); }
   if (mounted) { try { execFileSync('umount', [mounted], { stdio: 'ignore' }); } catch { /* busy or gone */ } }
-  if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  for (const d of [tmp, shm]) if (d) fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 /**
@@ -174,7 +180,7 @@ test('a body just over the cap, written whole before reading, gets the same 413 
 });
 
 test('a store that cannot take the file still answers with its errno, unchanged', async (t) => {
-  const store = path.join(tmp, 'data', 'uploads');
+  const store = path.join(data, 'uploads');
   fs.mkdirSync(store, { recursive: true });
   const mount = (args) => {
     try { execFileSync('mount', args, { stdio: 'ignore' }); return true; } catch { return false; }

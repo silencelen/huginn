@@ -23557,10 +23557,12 @@ async function handleRequest(req, res) {
            * then cuts the socket. A body that ends inside that bound closes
            * cleanly, so a client that writes everything first reads it too.
            * Nothing past the cap is kept: no more memory and no more disk.
+           * The count starts with the `tail` of the chunk that crossed the cap,
+           * so at most one read chunk more than CUT_DRAIN_BYTES is read past it.
            */
           const CUT_DRAIN_BYTES = 8 * 1024 * 1024;
           const CUT_DRAIN_MS = 5000;
-          const answerOverCap = () => {
+          const answerOverCap = (tail) => {
             const mb = Math.floor(UPLOAD_MAX_BYTES / 1024 / 1024);
             const body = JSON.stringify({ error: `that file is too large (max ${mb}MB)` });
             res.writeHead(413, {
@@ -23569,7 +23571,7 @@ async function handleRequest(req, res) {
               Connection: 'close',
             });
             res.write(body);
-            let past = 0;
+            let past = tail;
             let over = false;
             const end = (how) => {
               if (over) return;
@@ -23590,9 +23592,9 @@ async function handleRequest(req, res) {
             req.once('end', () => end('the body ended'));
             req.once('close', () => end('the caller closed'));
           };
-          const stop = (err, { cut = false } = {}) => {
+          const stop = (err, { cut = false, tail = 0 } = {}) => {
             failed = err;
-            if (cut) answerOverCap();
+            if (cut) answerOverCap(tail);
             try { req.resume(); } catch { }
             out.destroy();
             reject(err);
@@ -23610,7 +23612,7 @@ async function handleRequest(req, res) {
             if (bytes > UPLOAD_MAX_BYTES) {
               const tooBig = new Error('too large');
               tooBig.tooBig = true;
-              return stop(tooBig, { cut: true });
+              return stop(tooBig, { cut: true, tail: bytes - UPLOAD_MAX_BYTES });
             }
             if (!out.write(chunk)) req.pause();
           });
