@@ -18,6 +18,14 @@
 
 'use strict';
 
+// libuv's thread pool, before anything can use it (Train J, J4): its size is
+// read once, at the first call that needs a thread, and Node's default is 4.
+// The usage sweep may leave 2 reads it gave up on a disk that hangs, and the
+// session registry 2 more; with 4 threads every other fs.promises call (a
+// transcript page, a listing, a state file) would then wait behind them. Only
+// when the environment did not set it.
+if (process.env.UV_THREADPOOL_SIZE === undefined) process.env.UV_THREADPOOL_SIZE = '16';
+
 const http = require('node:http');
 const https = require('node:https');
 const net = require('node:net');
@@ -1240,7 +1248,11 @@ const ADDRESS_RETRY_MS = Math.max(200, Number(process.env.HUGINN_APPD_ADDRESS_RE
  */
 async function reconcileAddresses(liveNames) {
   const reg = loadRegistry();
-  const rows = readNativeRegistry();
+  // Null when no registry read came back in time (a disk that hangs): rows older
+  // than the memo's window would drop an address as done, or send a /rename,
+  // from a name Claude Code may no longer have. Nothing is decided from rows on
+  // this pass; the next pass reads again.
+  const rows = await readNativeRegistryAsync(Date.now(), { stale: null });
   for (const [name, entry] of Object.entries(reg)) {
     const a = entry && entry.address;
     if (!a || !liveNames.has(name)) continue;
@@ -1256,6 +1268,7 @@ async function reconcileAddresses(liveNames) {
       registryAddress(name, null);
       continue;
     }
+    if (!rows) continue;
     const st = readSessionState(name);
     const row = sessionNames.liveRowFor(rows, (st && st.sessionId) || entry.claudeSessionId);
     const step = sessionNames.addressStep({
@@ -2781,10 +2794,13 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
       name, created, attached, activity, windows, w, h, wsize, sessActivity, panePid, addressable, st,
       status: liveStatusFor(name, st, { ceiling: ceilingOfHit(membership.get(name)) }),
       meta: loadSessionMetaAsync(st.sessionId ?? null),
+      // Whether its transcript is there, asked off the loop (Train J, J4): an
+      // existsSync per row per listing, and the listing runs on every tick.
+      has: st.transcript ? fs.promises.access(st.transcript).then(() => true, () => false) : false,
     });
   }
-  const looked = await Promise.all(looks.map(async (l) => ({ ...l, status: await l.status, meta: await l.meta })));
-  for (const { name, created, attached, activity, windows, w, h, wsize, sessActivity, panePid, addressable, st, status, meta } of looked) {
+  const looked = await Promise.all(looks.map(async (l) => ({ ...l, status: await l.status, meta: await l.meta, has: await l.has })));
+  for (const { name, created, attached, activity, windows, w, h, wsize, sessActivity, panePid, addressable, st, status, meta, has } of looked) {
     // LAST REAL WORK, not the pane's last output: window_activity moves on every
     // TUI redraw and every title the state hook writes, which put a session idle
     // since yesterday at "5 minutes ago". A Claude session answers from its
@@ -2853,7 +2869,7 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
       // whether it is waiting for a window. Cheap by construction: headroom.json
       // in memory plus one session-meta read, never a transcript walk.
       headroom: headroomForSession(st.sessionId ?? null, { settings: headroomSettings, meta }),
-      hasTranscript: !!(st.transcript && fs.existsSync(st.transcript)),
+      hasTranscript: !!(st.transcript && has),
       title: null,
       preview: [],
       panePid: Number(panePid) || null,
@@ -2895,7 +2911,7 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
   // know what to keep off its Sessions page (a project session is never on it:
   // owner rule, 2026-09-19). Null is the answer for a session outside every
   // project, and for every row from a daemon older than 3.7.0.
-  const nativeRows = readNativeRegistry();
+  const nativeRows = await readNativeRegistry(Date.now(), { offLoop: true });
   for (const r of rows) {
     const hit = membership.get(r.name);
     r.project = hit ? projectsLib.sessionProjectTag(hit.project, hit.member) : null;
@@ -15205,7 +15221,7 @@ function sharedOverview(file, id) {
  */
 async function memberTranscripts(project, sessions = null) {
   const live = sessions || await listSessions();
-  const joined = projectsLib.joinMembers(project, live || [], readNativeRegistry());
+  const joined = projectsLib.joinMembers(project, live || [], await readNativeRegistry(Date.now(), { offLoop: true }));
   const withFiles = joined.map((r) => {
     const st = r.name ? readSessionState(r.name) : null;
     const sessionId = (st && st.sessionId) || r.sessionId || null;
@@ -15782,15 +15798,50 @@ function usageRoots() {
 /** One sweep of the transcript trees into the ledger, then the ledger to disk. Never two at once. */
 async function sweepUsage(reason = 'request') {
   if (usageState.running) return;
+  // Never a third thread on a disk that hangs: while two reads a sweep gave up
+  // are still out, no sweep starts (lib/statefile.js cached() keeps the same rule).
+  if (usageLedgerLib.stuckReads() >= usageLedgerLib.STUCK_OUT_MAX) return;
   usageState.running = true;
   try {
     const ledger = usageLedger();
     const backfillMs = usageState.backfilled ? 0 : USAGE_BACKFILL_MS;
     const r = await usageLedgerLib.sweep(ledger, usageRoots(), { backfillMs });
-    usageState.backfilled = true;
-    usageState.sweptAt = Date.now();
-    usageState.error = null;
     usageState.sweep = r;
+    const gaveUp = r.gaveUp || [];
+    const skipped = r.skipped || [];
+    if (gaveUp.length || skipped.length) {
+      // Left out (Train J, J4): a transcript given up at a read the disk did not
+      // answer, or passed by while a read of it given up earlier is still out
+      // (no new read, so no new thread), is as it was; every other one is in,
+      // unless the pass ended with two given-up reads out. Not swept: stale,
+      // with this error, until a pass counts every file; any backfill still owed.
+      // What is named is counted, never less: a folder is not one transcript
+      // (every transcript under it is out, how many is not known), and a pass
+      // that ended at the limit says it did not look at what came after.
+      const folders = (r.folders || []).length;
+      const files = gaveUp.length + skipped.length - folders;
+      const count = (k, one, many) => (k === 1 ? `a ${one}` : `${k} ${many}`);
+      const named = [files && count(files, 'transcript', 'transcripts'), folders && count(folders, 'project folder', 'project folders')].filter(Boolean);
+      const full = !!r.ended || usageLedgerLib.stuckReads() >= usageLedgerLib.STUCK_OUT_MAX;
+      usageState.error = `${named.join(' and ')} ${files + folders === 1 ? 'is' : 'are'} left out${r.unlisted ? ', and what came after was not looked at' : ''}: `
+        + `a read did not return in ${usageLedgerLib.READ_STUCK_MS / 1000} s; ${full ? 'no sweep reads on until a read given up returns' : 'the rest are counted'}`;
+      // Said when what is left out, or why, changes; not again on every pass.
+      // A few names, then how many more: the error counts them all, and a line
+      // naming every file grew with the listing (one line of 29,864 B at 300
+      // transcripts; journald splits a line over 48 KB).
+      const some = (list) => (list.length > 5 ? `${list.slice(0, 5).join(', ')} and ${list.length - 5} more` : list.join(', '));
+      const said = JSON.stringify([gaveUp, skipped, full]);
+      if (said !== usageState.leftOut) {
+        if (gaveUp.length) log(`usage: ${reason} sweep gave up at ${some(gaveUp)}: ${usageState.error}`);
+        if (skipped.length) log(`usage: ${reason} sweep gave up at ${some(skipped)} (not read again: a read given up earlier is still out)`);
+      }
+      usageState.leftOut = said;
+    } else {
+      usageState.leftOut = null;
+      usageState.backfilled = true;
+      usageState.sweptAt = Date.now();
+      usageState.error = null;
+    }
     // Off the loop, and only when the sweep changed it (P10b, 2026-12-09); on disk
     // when the sweep resolves, as before.
     usageState.writer = usageState.writer || usageLedgerLib.writer(USAGE_LEDGER_FILE);
@@ -16833,7 +16884,10 @@ const NATIVE_REGISTRY_MEMO_MS = 2_000;
 let nativeRegistryAt = 0;
 let nativeRegistryRows = [];
 
-function readNativeRegistry(now = Date.now(), { force = false } = {}) {
+function readNativeRegistry(now = Date.now(), { force = false, offLoop = false } = {}) {
+  // [offLoop]: the same answer as a promise, read on libuv's pool (readNativeRegistryAsync).
+  // A caller that has only this name (a function lifted on its own) still reads off the loop.
+  if (offLoop) return (async () => await readNativeRegistryAsync(now, { force }))();
   if (!force && now - nativeRegistryAt < NATIVE_REGISTRY_MEMO_MS) return nativeRegistryRows;
   const dir = path.join(CLAUDE_DIR, 'sessions');
   const rows = [];
@@ -16852,13 +16906,111 @@ function readNativeRegistry(now = Date.now(), { force = false } = {}) {
 }
 
 /**
+ * readNativeRegistry off the loop (Train J, J4): the directory and each row's
+ * file read on libuv's pool, ONE read out at a time. What the memo would answer
+ * is the memo's. A stale memo waits for a read fresh enough for it: the one out,
+ * when it began inside the memo's two seconds, else the next. [force] waits for
+ * a read begun after the ask, never one begun before it. A read installs its
+ * rows, stamped with the time it BEGAN, only when no newer read installed its
+ * own meanwhile (a forced synchronous one).
+ *
+ * ⚠ BOUNDED, the way lib/statefile.js cached() bounds its reads. A disk that
+ * never answers one read must not hold every later caller for good: the session
+ * list, and every tick that lists sessions behind its busy flag. A read out
+ * longer than NATIVE_REGISTRY_STUCK_MS (from its start) is stuck: it is said
+ * once, it holds nobody any more, and ONE fresh read starts beside it, never a
+ * third. A caller whose read got stuck answers the memo's rows, or with [force]
+ * null: no fresh read could be had, so that caller decides nothing now and asks
+ * again at its next turn (nativeRegistryEntry). With two reads out and both
+ * stuck, a caller answers so at once.
+ *
+ * Three forced callers still read synchronously: queueAddressRename and
+ * queuedRenameOvertaken, whose directory reads routes-rename-overtaken-checks
+ * counts through fs.readdirSync, and conversationRunning, a synchronous answer
+ * with four callers.
+ */
+const NATIVE_REGISTRY_STUCK_MS = stateFileLib.RETRY_AFTER_MS;
+const nativeRegistryReads = [];   // the reads out: at most one not stuck, at most two in all
+let nativeRegistrySeq = 0;        // reads started: [force] takes only one started after its ask
+function startNativeRegistryRead() {
+  const startedAt = Date.now();
+  const read = { seq: ++nativeRegistrySeq, startedAt, stuck: false, promise: null, stalled: null, timer: null };
+  read.stalled = new Promise((ok) => {
+    read.timer = setTimeout(() => {
+      read.stuck = true;
+      log(`registry: the session registry read has not returned in ${NATIVE_REGISTRY_STUCK_MS / 1000} s (a disk that hangs?); one more read starts beside it, and what waited on it is answered without it`);
+      ok();
+      if (nativeRegistryReads.length < 2 && !nativeRegistryReads.some((r) => !r.stuck)) startNativeRegistryRead();
+    }, NATIVE_REGISTRY_STUCK_MS);
+  });
+  read.timer.unref();
+  read.promise = (async () => {
+    const dir = path.join(CLAUDE_DIR, 'sessions');
+    const rows = [];
+    let names = [];
+    try { names = await fs.promises.readdir(dir); } catch { names = []; }
+    for (const n of names) {
+      if (!n.endsWith('.json')) continue;
+      try {
+        const o = JSON.parse(await fs.promises.readFile(path.join(dir, n), 'utf8'));
+        if (o && o.sessionId) rows.push({ ...o, alive: pidLive(o.pid, o.procStart) });
+      } catch { /* a file being written, or one we have no business reading */ }
+    }
+    if (startedAt >= nativeRegistryAt) { nativeRegistryRows = rows; nativeRegistryAt = startedAt; }
+    return rows;
+  })();
+  nativeRegistryReads.push(read);
+  read.promise.finally(() => {
+    clearTimeout(read.timer);
+    nativeRegistryReads.splice(nativeRegistryReads.indexOf(read), 1);
+  }).catch(() => { });
+  return read;
+}
+
+async function readNativeRegistryAsync(now = Date.now(), { force = false, stale = undefined } = {}) {
+  const asked = nativeRegistrySeq;
+  // No read back in time: [force] gets null; any other caller the last rows had,
+  // older than the memo's window, unless it passed [stale] to get instead (one
+  // that changes a record from them must not decide on rows that old).
+  const late = () => (force ? null : stale === undefined ? nativeRegistryRows : stale);
+  for (;;) {
+    if (!force && now - nativeRegistryAt < NATIVE_REGISTRY_MEMO_MS) return nativeRegistryRows;
+    let read = nativeRegistryReads.find((r) => !r.stuck);
+    if (!read) {
+      if (nativeRegistryReads.length >= 2) return late();   // both stuck: never a third
+      read = startNativeRegistryRead();
+    }
+    const enough = force ? read.seq > asked : now - read.startedAt < NATIVE_REGISTRY_MEMO_MS;
+    const back = await Promise.race([read.promise.then(() => true, () => true), read.stalled.then(() => false)]);
+    if (!back) return late();   // it got stuck: past the bound
+    if (enough) return read.promise;
+  }
+}
+
+/** Whether [file] is there, asked on libuv's pool: fs.existsSync's answer, off the loop (Train J, J4). */
+function transcriptThere(file) {
+  return fs.promises.access(file).then(() => true, () => false);
+}
+
+/**
  * The row for one Claude session id, or null — which is the honest answer for a
  * process that has exited: its entry is removed within seconds.
  */
-function nativeRegistryEntry(claudeSessionId) {
+async function nativeRegistryEntry(claudeSessionId, { unread = null, fresh = false, stale = undefined } = {}) {
   if (!claudeSessionId) return null;
-  const hit = projectsLib.pickNativeRows(readNativeRegistry()).get(claudeSessionId);
-  if (hit) return hit;
+  // [fresh]: only a read begun after this ask answers, a hit as well as a miss:
+  // a caller that RECORDS the name it gets (the member adopt) must not take one
+  // from the memo, which a disk that hangs leaves however old (Train J, J4).
+  // [stale]: what the memo answers once it is older than its window and no read
+  // came back in time (readNativeRegistryAsync). null, for a caller that DECIDES
+  // on the row (the stall), answers [unread] then; a memo within its window, or
+  // a read that came back for this ask, answers as before.
+  if (!fresh) {
+    const rows = await readNativeRegistryAsync(Date.now(), { stale });
+    if (!rows) return unread;
+    const hit = projectsLib.pickNativeRows(rows).get(claudeSessionId);
+    if (hit) return hit;
+  }
   // ⚠ A MISS RE-READS, AND THAT IS NOT BELT-AND-BRACES. The memo is there so a
   // twelve-member dashboard costs one directory scan, and a two-second-old row
   // is harmless when the row is THERE. It is not harmless when it is absent: a
@@ -16868,9 +17020,19 @@ function nativeRegistryEntry(claudeSessionId) {
   // after a stall is seen. A stale "no row" there makes appd type its
   // continuation while the CLI is about to send its own, and the task runs
   // twice. Caught by routes-resume.test.js the day the memo was added.
-  return projectsLib.pickNativeRows(readNativeRegistry(Date.now(), { force: true }))
-    .get(claudeSessionId) || null;
+  //
+  // A re-read that could not be had fresh (a disk that hangs) answers [unread],
+  // never that stale "no row": the resume decision passes a mark of its own and
+  // decides nothing until a read comes back (noteStall).
+  const rows = await readNativeRegistryAsync(Date.now(), { force: true });
+  if (!rows) return unread;
+  return projectsLib.pickNativeRows(rows).get(claudeSessionId) || null;
 }
+
+/** What nativeRegistryEntry answers noteStall when no fresh registry read could be had. */
+const REGISTRY_UNREAD = Symbol('registry unread');
+/** The session records whose stall waits for a registry read this turn: applyResumes passes them by. */
+const stallUndecided = new WeakSet();
 
 /**
  * The raw records at the end of a transcript, newest last.
@@ -19086,6 +19248,7 @@ function clockOf(ms) {
  * @returns the transcript tail it read, so the caller does not read it twice.
  */
 async function noteStall(rec, s, settings, activeWindows, now) {
+  stallUndecided.delete(rec);
   const file = transcriptPath(s.name);
   const records = tailRecords(file);
   if (!records.length) return records;
@@ -19114,7 +19277,20 @@ async function noteStall(rec, s, settings, activeWindows, now) {
     }
     return records;
   }
-  const entry = nativeRegistryEntry(s.claudeSessionId);
+  // stale: null: only rows within the memo's window or a read that came back
+  // for this ask; never a row the memo kept from before the registry hung,
+  // however old (a wrong "not armed" types into a session Claude Code resumes).
+  const entry = await nativeRegistryEntry(s.claudeSessionId, { unread: REGISTRY_UNREAD, stale: null });
+  // ⚠ ASKED AGAIN AFTER THAT WAIT. The minute tick waits only for its own busy
+  // flag, so it can run this for the same session while the ten-second poll
+  // waits here on a registry read: both passed the "same stall?" test above,
+  // and the second would note the stall again and send a second push for it.
+  if (rec.stall && rec.stall.at === found.at) return records;
+  // No fresh registry read (a disk that hangs): whether Claude Code's own wait
+  // is armed is never decided on a "no row" nobody read. Nothing is noted,
+  // pushed, typed or given up for this session this turn (applyResumes passes
+  // it by), and the next turn asks again.
+  if (entry === REGISTRY_UNREAD) { stallUndecided.add(rec); return records; }
   const reg = loadRegistry()[s.name] || null;
   const armed = resumeLib.nativeArmed({
     registryEntry: entry,
@@ -19323,7 +19499,7 @@ async function applyResumes(ctx) {
   const resumed = [];
   for (const s of sessions) {
     const rec = state.sessions[s.claudeSessionId];
-    if (!rec || !rec.stall || !rec.stall.at || rec.stall.resumedAt || rec.stall.gaveUpAt) continue;
+    if (!rec || !rec.stall || !rec.stall.at || rec.stall.resumedAt || rec.stall.gaveUpAt || stallUndecided.has(rec)) continue;
     try {
       const line = await resumeSession(rec, s, settings, ctx);
       if (line) resumed.push(line);
@@ -21551,7 +21727,8 @@ async function handleRequest(req, res) {
 
     // --- usage
     if (req.method === 'GET' && p === '/v1/usage') {
-      const stale = Date.now() - usageState.sweptAt > USAGE_SWEEP_TTL_MS;
+      // Stale as well while the last pass left a transcript out (sweepUsage): the next request sweeps again.
+      const stale = Date.now() - usageState.sweptAt > USAGE_SWEEP_TTL_MS || usageState.leftOut != null;
       if (stale && !usageState.running) sweepUsage('request').catch(() => { });
       const ledger = usageLedger();
       return sendJson(res, 200, {
@@ -21763,7 +21940,7 @@ async function handleRequest(req, res) {
       if (!st || !st.transcript) {
         return sendErr(res, 409, 'no transcript recorded for this session yet — the Claude hook fires on the first prompt');
       }
-      if (!fs.existsSync(st.transcript)) return sendErr(res, 409, noTranscriptMessage(st.transcript));
+      if (!(await transcriptThere(st.transcript))) return sendErr(res, 409, noTranscriptMessage(st.transcript));
       rememberTranscript(st.transcript);
       const offsetParam = u.searchParams.get('offset');
       const offsetNum = offsetParam == null ? null : Number(offsetParam);
@@ -21811,7 +21988,7 @@ async function handleRequest(req, res) {
       if (!st || !st.transcript) {
         return sendErr(res, 409, 'no transcript recorded for this session yet — the Claude hook fires on the first prompt');
       }
-      if (!fs.existsSync(st.transcript)) return sendErr(res, 409, noTranscriptMessage(st.transcript));
+      if (!(await transcriptThere(st.transcript))) return sendErr(res, 409, noTranscriptMessage(st.transcript));
       rememberTranscript(st.transcript);
       let idx;
       try { idx = await personIndex(st.transcript); } catch (e) {
@@ -24248,6 +24425,10 @@ async function handleRequest(req, res) {
       // two seconds: a memo older than that waits for one refresh, 300 ms at
       // most, and is answered from memory either way.
       await projectsFresh(300);
+      // The members' registry rows are the ones this listing reads (Train J,
+      // J4): a read slower than the memo lands stale, stamped with its start, and
+      // asked as of this request it is taken, never read again on the loop.
+      const asked = Date.now();
       const sessions = await listSessions();
       const rows = [];
       for (const listed of listProjects()) {
@@ -24260,7 +24441,7 @@ async function handleRequest(req, res) {
         const project = await detectManifest(jsonCopy(held));
         if (!all && project.status === 'archived') continue;
         rows.push(projectsLib.projectRow(project,
-          projectsLib.joinMembers(project, sessions || [], readNativeRegistry())));
+          projectsLib.joinMembers(project, sessions || [], await readNativeRegistryAsync(asked))));
       }
       // `dir` is where a project with no directory of its own will be made, so a
       // client can show the path before the project exists.
@@ -24541,7 +24722,14 @@ async function handleRequest(req, res) {
             + `the project "${owner.project.name}"`);
         }
         const st = readSessionState(name);
-        const native = st && st.sessionId ? nativeRegistryEntry(st.sessionId) : null;
+        // A registry that could not be read fresh (a disk that hangs) is not "no
+        // row": recorded on it, the member would carry <slug>/<role>, an address
+        // nothing delivers to. Nor is the last row read: the session may have
+        // been renamed since, and the member would carry a name it gave up. Only
+        // a read begun after this request; without one nothing is recorded, and
+        // the client may try again.
+        const native = st && st.sessionId ? await nativeRegistryEntry(st.sessionId, { unread: REGISTRY_UNREAD, fresh: true }) : null;
+        if (native === REGISTRY_UNREAD) return sendErr(res, 503, 'the session registry could not be read in time; try again');
         const member = projectsLib.memberRow({
           role,
           name,
@@ -24744,8 +24932,9 @@ async function handleRequest(req, res) {
        */
       if (req.method === 'GET' && sub === '') {
         const project = await detectManifest(stored);
+        const asked = Date.now();   // the listing's registry rows, as GET /v1/projects takes them
         const sessions = await listSessions();
-        const joined = projectsLib.joinMembers(project, sessions || [], readNativeRegistry());
+        const joined = projectsLib.joinMembers(project, sessions || [], await readNativeRegistryAsync(asked));
         return sendJson(res, 200, {
           project: projectsLib.publicProject(project),
           row: projectsLib.projectRow(project, joined),

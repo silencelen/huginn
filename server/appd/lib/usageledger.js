@@ -58,6 +58,53 @@ const FORGET_FILE_MS = 30 * 86_400_000;
 const DEFAULT_SINCE_MS = 10 * 60 * 1000;
 /** How deep under a projects root transcripts live: <slug>/<id>.jsonl, <slug>/<id>/subagents/*.jsonl and <slug>/<id>/subagents/workflows/<wf>/*.jsonl (Claude Code 2.1.316). */
 const MAX_DEPTH = 6;
+/**
+ * How long one listing, stat, open or read of a sweep may go unanswered (Train
+ * J, J4; lib/statefile.js RETRY_AFTER_MS): past it the sweep gives that file up
+ * for this pass and goes on with the rest. A disk that never answers one read
+ * must not hold the sweep, nor keep every other file from being counted.
+ */
+const READ_STUCK_MS = require('./statefile').RETRY_AFTER_MS;
+/**
+ * At most this many reads given up and still out, each holding one of libuv's
+ * threads: a pass ends when it reaches them and reads nothing more, and the
+ * daemon starts no pass while they are out, so a disk that hangs for every file
+ * cannot take every thread of the pool.
+ */
+const STUCK_OUT_MAX = 2;
+const STUCK = 'ESWEEPSTUCK';
+let stuckOut = 0;   // reads given up and not back yet: each still holds one of libuv's threads
+/** The files and folders with a read given up still out (how many): a pass passes them by, no new read, no new thread. */
+const stuckAt = new Map();
+const isStuck = (e) => !!e && e.code === STUCK;
+/** [p], or an ESWEEPSTUCK error past [ms], counted against [at] until it settles; what it answers later goes to [late] (a handle opened late is closed). */
+function bounded(p, ms, late = () => { }, at = null) {
+  let timer;
+  const bound = new Promise((_, no) => {
+    timer = setTimeout(() => {
+      stuckOut += 1;
+      if (at) stuckAt.set(at, (stuckAt.get(at) || 0) + 1);
+      p.then(late, () => { }).catch(() => { }).finally(() => {
+        stuckOut -= 1;
+        if (!at) return;
+        const n = stuckAt.get(at) - 1;
+        if (n > 0) stuckAt.set(at, n); else stuckAt.delete(at);
+      });
+      no(Object.assign(new Error('a transcript read did not return in time'), { code: STUCK }));
+    }, ms);
+  });
+  return Promise.race([p, bound]).finally(() => clearTimeout(timer));
+}
+/** The days one file's pass counted (scanFile), added into the ledger's. */
+function addDays(ledger, found) {
+  for (const [day, row] of Object.entries(found.days)) {
+    const into = ledger.days[day] || (ledger.days[day] = { byModel: {} });
+    for (const [key, b] of Object.entries(row.byModel)) {
+      const t = into.byModel[key] || (into.byModel[key] = emptyBucket());
+      for (const k of Object.keys(b)) t[k] += b[k];
+    }
+  }
+}
 
 const RAW_ASSISTANT = Buffer.from('"type":"assistant"');
 const RAW_USAGE = Buffer.from('"usage"');
@@ -256,24 +303,43 @@ function wantLine(line) {
  * in pieces) is left for the next scan, and the offset stops before it. A file
  * shorter than its offset was replaced — it is re-read from the start.
  *
- * Async so a long backfill can yield between chunks; the reads themselves are
- * synchronous and small.
+ * Async so a long backfill can yield between chunks, and every stat, open and
+ * read is on libuv's pool, never the daemon's thread (Train J, J4): a sampler on
+ * a live daemon found its main thread waiting in these reads, mostly of the
+ * subagent transcripts of running sessions, and on a busy disk one such read
+ * holds every request behind it. The bytes read and what is made of them are
+ * the same.
  *
  * @returns {bytesRead, lines, counted}
  */
-async function scanFile(ledger, file, { now = Date.now(), yieldEvery = 4 } = {}) {
+async function scanFile(ledger, file, { now = Date.now(), yieldEvery = 4, readMs = READ_STUCK_MS } = {}) {
   const out = { bytesRead: 0, lines: 0, counted: 0 };
+  // Every read below is bounded; one given up counts against this file until it answers (sweep passes the file by meanwhile).
+  const within = (p, ms, late) => bounded(p, ms, late, file);
+  const givenUp = () => { out.stuck = true; return out; };
   let st;
-  try { st = fs.statSync(file); } catch { return out; }
-  const entry = ledger.files[file] || (ledger.files[file] = { offset: 0, seen: [] });
-  if (!Array.isArray(entry.seen)) entry.seen = [];
+  try { st = await within(fs.promises.stat(file), readMs); } catch (e) { return isStuck(e) ? givenUp() : out; }
+  // What this pass learns is kept aside and put into the ledger only where the
+  // pass stops (Train J, J4): a pass given up at a read the disk never answered
+  // leaves the file's offset, its seen ring and the days as they were, so the
+  // pass after it counts nothing twice.
+  const known = ledger.files[file];
+  const entry = { ...(known || { offset: 0 }), seen: known && Array.isArray(known.seen) ? known.seen.slice() : [] };
   entry.seenAt = now;
   entry.mtimeMs = st.mtimeMs;
   if (st.size < entry.offset) { entry.offset = 0; entry.seen = []; }
-  if (st.size === entry.offset) return out;
+  const found = { days: {} };
+  const commit = () => {
+    if (known) Object.assign(known, entry); else ledger.files[file] = entry;
+    addDays(ledger, found);
+    return out;
+  };
+  if (st.size === entry.offset) return commit();
 
-  let fd;
-  try { fd = fs.openSync(file, 'r'); } catch { return out; }
+  let fh;
+  try { fh = await within(fs.promises.open(file, 'r'), readMs, (late) => late.close().catch(() => { })); } catch (e) { return isStuck(e) ? givenUp() : commit(); }
+  let failed = null;
+  let stuck = false;
   try {
     let pos = entry.offset;
     let carry = Buffer.alloc(0);
@@ -281,7 +347,7 @@ async function scanFile(ledger, file, { now = Date.now(), yieldEvery = 4 } = {})
     const end = st.size;
     while (pos < end) {
       const buf = Buffer.alloc(Math.min(CHUNK, end - pos));
-      const n = fs.readSync(fd, buf, 0, buf.length, pos);
+      const { bytesRead: n } = await within(fh.read(buf, 0, buf.length, pos), readMs);
       if (n <= 0) break;
       pos += n;
       out.bytesRead += n;
@@ -298,14 +364,20 @@ async function scanFile(ledger, file, { now = Date.now(), yieldEvery = 4 } = {})
         if (!wantLine(line)) continue;
         let d;
         try { d = JSON.parse(line.toString('utf8')); } catch { continue; }
-        if (ingestRecord(ledger, d, null, entry.seen)) out.counted += 1;
+        if (ingestRecord(found, d, null, entry.seen)) out.counted += 1;
       }
       carry = Buffer.from(chunk.subarray(at));
       if (++chunks % yieldEvery === 0) await new Promise((r) => setImmediate(r));
     }
-  } finally {
-    try { fs.closeSync(fd); } catch { /* closed */ }
+  } catch (e) {
+    if (isStuck(e)) stuck = true; else failed = e;
   }
+  // Nor is a close waited on past the bound: the bytes are read by then.
+  if (stuck) fh.close().catch(() => { }); else await within(fh.close(), readMs).catch(() => { });
+  if (stuck) return givenUp();
+  // A read that failed keeps what came before it, as it always did.
+  commit();
+  if (failed) throw failed;
   return out;
 }
 
@@ -325,6 +397,35 @@ function listTranscripts(root, depth = 0, out = []) {
 }
 
 /**
+ * listTranscripts with the listings and stats on libuv's pool (sweep): the same
+ * files, in the same order. Not read (Train J, J4), and listed without a stat: a
+ * file or folder with a read given up earlier still out ({ skipped }), one whose
+ * read is given up here ({ stuck }, and the listing goes on), and, once
+ * STUCK_OUT_MAX given-up reads are out, the next one ({ stuck }): the listing
+ * ends there (out.ended).
+ */
+async function listTranscriptsAsync(root, depth = 0, out = [], readMs = READ_STUCK_MS) {
+  const passBy = (p, dir) => {
+    if (stuckAt.has(p)) out.push({ file: p, dir, skipped: true });
+    else if (stuckOut >= STUCK_OUT_MAX) { out.push({ file: p, dir, stuck: true }); out.ended = true; } else return false;
+    return true;
+  };
+  if (out.ended || passBy(root, true)) return out;
+  let names;
+  try { names = await bounded(fs.promises.readdir(root, { withFileTypes: true }), readMs, undefined, root); } catch (e) { if (isStuck(e)) out.push({ file: root, dir: true, stuck: true }); return out; }
+  for (const e of names) {
+    if (out.ended) return out;
+    const p = path.join(root, e.name);
+    if (e.isDirectory()) {
+      if (depth < MAX_DEPTH) await listTranscriptsAsync(p, depth + 1, out, readMs);
+    } else if (e.isFile() && e.name.endsWith('.jsonl') && !passBy(p, false)) {
+      try { out.push({ file: p, st: await bounded(fs.promises.stat(p), readMs, undefined, p) }); } catch (err) { if (isStuck(err)) out.push({ file: p, stuck: true }); /* else raced away */ }
+    }
+  }
+  return out;
+}
+
+/**
  * Bring the ledger up to date from the transcript trees.
  *
  * A file is read when it changed within `sinceMs`, when it is known and grew past
@@ -333,16 +434,38 @@ function listTranscripts(root, depth = 0, out = []) {
  * week fills in; 0 otherwise). Nothing else is opened. Entries for files that
  * are gone or unseen for a month, and days older than KEEP_DAYS, are dropped.
  *
- * @returns {files: stat'ed, candidates: opened, scanned: read (had new bytes), bytesRead, counted, ms}
+ * @returns {files: stat'ed, candidates: opened, scanned: read (had new bytes), bytesRead, counted, ms}, and
+ *   what it left out (Train J, J4), each only when there is one: gaveUp (every file or folder given up: a read
+ *   unanswered past [readMs], or none started once STUCK_OUT_MAX given-up reads were out), stuck (the first of
+ *   them), skipped (passed by while a read of it given up earlier is still out), folders (those of gaveUp and
+ *   skipped that are folders: every transcript under one is out), ended (stopped at the limit), unlisted (what
+ *   a listing cut at the limit, or a root after the stop, held was not looked at: no number for it)
  */
-async function sweep(ledger, roots, { sinceMs = DEFAULT_SINCE_MS, backfillMs = 0, now = Date.now() } = {}) {
+async function sweep(ledger, roots, { sinceMs = DEFAULT_SINCE_MS, backfillMs = 0, now = Date.now(), readMs = READ_STUCK_MS } = {}) {
   const t0 = Date.now();
   const stats = { files: 0, candidates: 0, scanned: 0, bytesRead: 0, counted: 0, ms: 0 };
   const present = new Set();
+  // A file left out keeps its offset and seen ring, and the pass goes on with
+  // the rest until STUCK_OUT_MAX given-up reads are out: then it reads nothing
+  // more and ends. Nothing is forgotten on a listing it did not finish.
+  let whole = true;
+  // At the limit no read starts, and every listed file the pass would have read
+  // is named as given up: what is left out is never counted short.
+  let full = false;
+  const leftOut = ({ file, dir, skipped }) => {
+    if (dir) { whole = false; (stats.folders || (stats.folders = [])).push(file); }
+    if (skipped) { (stats.skipped || (stats.skipped = [])).push(file); return; }
+    if (stats.stuck === undefined) stats.stuck = file;
+    (stats.gaveUp || (stats.gaveUp = [])).push(file);
+  };
+  const stop = () => { stats.ended = true; stats.ms = Date.now() - t0; return stats; };
   for (const root of roots) {
-    for (const { file, st } of listTranscripts(root)) {
+    const listed = await listTranscriptsAsync(root, 0, [], readMs);
+    for (const it of listed) {
+      const { file, st } = it;
+      if (!it.dir) present.add(file);
+      if (!st) { leftOut(it); continue; }
       stats.files += 1;
-      present.add(file);
       const entry = ledger.files[file];
       const age = now - st.mtimeMs;
       const recent = age <= sinceMs;
@@ -352,15 +475,21 @@ async function sweep(ledger, roots, { sinceMs = DEFAULT_SINCE_MS, backfillMs = 0
         if (entry) entry.seenAt = now;
         continue;
       }
-      const r = await scanFile(ledger, file, { now });
+      if (full || stuckOut >= STUCK_OUT_MAX) { full = true; leftOut({ file }); continue; }
+      const r = await scanFile(ledger, file, { now, readMs });
+      if (r.stuck) { leftOut({ file }); continue; }
       stats.candidates += 1;
       if (r.bytesRead) stats.scanned += 1;
       stats.bytesRead += r.bytesRead;
       stats.counted += r.counted;
     }
+    if (listed.ended || (full && roots.indexOf(root) < roots.length - 1)) stats.unlisted = true;
+    if (listed.ended || full) return stop();
   }
-  for (const [file, entry] of Object.entries(ledger.files)) {
-    if (!present.has(file) && now - (entry.seenAt || 0) > FORGET_FILE_MS) delete ledger.files[file];
+  if (whole) {
+    for (const [file, entry] of Object.entries(ledger.files)) {
+      if (!present.has(file) && now - (entry.seenAt || 0) > FORGET_FILE_MS) delete ledger.files[file];
+    }
   }
   const cutoff = localDay(new Date(now - KEEP_DAYS * 86_400_000));
   for (const day of Object.keys(ledger.days)) if (day < cutoff) delete ledger.days[day];
@@ -562,6 +691,7 @@ function modelsOf(ledger, date) {
 
 module.exports = {
   emptyLedger, load, save, writer, localDay, ingestRecord, wantLine, scanFile, listTranscripts, sweep,
+  stuckReads: () => stuckOut, READ_STUCK_MS, STUCK_OUT_MAX,
   summarize, dayRow, dayWindow, dayTotals, correlate, correlationDue, modelsOf,
   beginCorrelationAttempt, settleCorrelationAttempt, CORRELATION_TRIES, CORRELATION_RETRY_MS,
   LEDGER_VERSION, SEEN_RING, KEEP_DAYS, DEFAULT_SINCE_MS, MAX_DEPTH,
