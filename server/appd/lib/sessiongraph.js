@@ -1139,15 +1139,75 @@ function finishGraph(entry, key, file, sessionId, size, nowSec, pre = null, head
 const STEP = 2 * 1024 * 1024;
 
 /**
- * Advances `target` (anything with a `parsedBytes` cursor and a clock) to
- * `size`, a STEP at a time. A line longer than a step is read on, a STEP more
- * at a time, until it completes; an unfinished line at the end is left for the
- * next call, as the sync walk leaves it. Pauses only after a step that parsed
- * something.
+ * Each cursor's last step (a walk's state, or one agent's): the one being read,
+ * or what the last one came to. `from` is the cursor it was read at and `seq`
+ * its place among every step begun; `error` its read's failure; `end`, when it
+ * found no whole line, how far that holds (bytes [from, end) of the file it
+ * stat'd, `ino` and `mtimeMs`), and -1 otherwise.
  */
-async function advance(target, file, size, onLine, pause) {
+const stepping = new WeakMap();
+
+/** Steps begun so far, of every cursor: a walk notes the count when it comes to a cursor. */
+let stepsBegun = 0;
+
+/**
+ * Whether a step that found no whole line answers for a walk that goes to
+ * `seen` (the size, inode and mtime it stat'd): the walk ends no further than
+ * the step looked, in the same file, not written since the step's stat.
+ */
+function noLineFor(step, seen) {
+  if (step.end < 0 || seen.size > step.end) return false;
+  if (seen.ino !== undefined && step.ino !== undefined && seen.ino !== step.ino) return false;
+  return !(seen.mtimeMs > step.mtimeMs);
+}
+
+/**
+ * Advances `target` (anything with a `parsedBytes` cursor and a clock) to
+ * `seen.size`, a STEP at a time. A line longer than a step is read on, a STEP
+ * more at a time, until it completes; an unfinished line at the end is left for
+ * the next call, as the sync walk leaves it, and not read again until the file
+ * has grown past where that read stopped, or changed. Pauses only after a step
+ * that parsed something.
+ */
+async function advance(target, file, seen, onLine, pause) {
+  const size = seen.size;
+  let at = -1;        // the cursor this walk came to
+  let since = 0;      // the steps begun, of any cursor, when it came there
   while (target.parsedBytes < size) {
-    const r = await stepOffLoop(target, file, target.parsedBytes, size, onLine);
+    // ⚠ ONE READER PER CURSOR, AND ITS OUTCOME IS EVERY WAITER'S (2026-12-09).
+    // Overlapping walks of one session share its entry, but each used to read
+    // every step and only then find the cursor moved: the polls that came while
+    // a cold walk ran each read the whole session again (2 GB in 14 s for one
+    // 0.69 GB session, four requests). A walk that finds this cursor's step
+    // being read waits for it and takes what it came to. Not only a parse: a
+    // step that found no whole line (a session being written ends inside one)
+    // and a step whose read failed were read again by every waiter, one after
+    // another (ten walks 4.2 s where one took 0.55 s, and 1.5 s to fail where
+    // one failed in 0.17 s). Now "no whole line up to here" holds for every walk
+    // that goes no further in the same unchanged file, the next one included,
+    // and a failure is shared with the walks that came before the failing read
+    // began; the walks that came while it was under way read once more,
+    // together, as each would have read for itself.
+    if (target.parsedBytes !== at) { at = target.parsedBytes; since = stepsBegun; }
+    const last = stepping.get(target);
+    if (last && last.from === at) {
+      if (!last.settled) { await last.done; continue; }
+      if (last.error) { if (last.seq > since) throw last.error; } else if (noLineFor(last, seen)) return;
+    }
+    const step = { from: at, seq: ++stepsBegun, settled: false, done: null, error: null, end: -1, ino: undefined, mtimeMs: 0 };
+    let settle;
+    step.done = new Promise((r) => { settle = r; });
+    stepping.set(target, step);
+    let r;
+    try {
+      r = await stepOffLoop(target, file, at, size, onLine, step);
+    } catch (e) {
+      step.error = e;
+      throw e;
+    } finally {
+      step.settled = true;
+      settle();
+    }
     // 'moved': another walk parsed this step meanwhile; the loop gets its turn as
     // after any step that parsed something, then this walk goes on from the cursor.
     if (r !== 'parsed' && r !== 'moved') return;
@@ -1168,10 +1228,11 @@ async function advance(target, file, size, onLine, pause) {
  * still where the read began ('moved' otherwise: the caller starts again from
  * where it is now, so a walk that ran meanwhile is never parsed twice).
  * 'short': no whole line between `from` and the end (`size`, or less if the
- * file is shorter now). 'parsed': the cursor moved.
+ * file is shorter now); how far that holds goes on `found` (see stepping).
+ * 'parsed': the cursor moved.
  */
-async function stepOffLoop(target, file, from, size, onLine) {
-  const mem = await readWholeLines(file, from, size);
+async function stepOffLoop(target, file, from, size, onLine, found = null) {
+  const mem = await readWholeLines(file, from, size, found);
   if (target.parsedBytes !== from) return 'moved';
   if (!mem) return 'short';
   const at = walkSource(memSource(mem, from), from, from + mem.length, onLine, target);
@@ -1193,16 +1254,25 @@ async function stepOffLoop(target, file, from, size, onLine) {
  * the next STEP, so a step holds the line and at most one STEP more, never a
  * doubled window on top of the walk's carry (128 MB for a 70 MB line): the
  * pieces are joined once, cut at the last newline, and walked in place.
+ *
+ * With `found`, a null after the file was stat'd notes on it how far there is
+ * no newline (`end`: every byte from `from` up to it was looked at) and the
+ * file that holds for (`ino`, `mtimeMs`). A file that cannot be opened or
+ * stat'd notes nothing.
  */
-async function readWholeLines(file, from, limit) {
+async function readWholeLines(file, from, limit, found = null) {
   let fh;
   try { fh = await fs.promises.open(file, 'r'); } catch { return null; }
   try {
     // The path's size, not the handle's: the step opened the path just now, so
     // it is the same file, and only read() and close() are asked of the handle.
-    let now;
-    try { now = (await fs.promises.stat(file)).size; } catch { return null; }   // gone since the open
-    const end = Math.min(limit, now);
+    let fst;
+    try { fst = await fs.promises.stat(file); } catch { return null; }   // gone since the open
+    const none = (to) => {
+      if (found) { found.end = Math.max(from, to); found.ino = fst.ino; found.mtimeMs = fst.mtimeMs; }
+      return null;
+    };
+    const end = Math.min(limit, fst.size);
     const pieces = [];
     let held = 0;                                    // bytes in `pieces`: no newline in any
     for (let pos = from; pos < end;) {
@@ -1220,12 +1290,12 @@ async function readWholeLines(file, from, limit) {
         pieces.push(buf);
         return Buffer.concat(pieces, held + nl + 1);
       }
-      if (got < want) return null;                   // the end came first, and no line ended
+      if (got < want) return none(pos + got);        // the end came first, and no line ended
       pieces.push(buf);
       held += got;
       pos += got;
     }
-    return null;
+    return none(end);
   } finally { await fh.close().catch(() => { }); }
 }
 
@@ -1275,7 +1345,7 @@ async function walkAsync(file, sessionId, { now = Date.now(), pause = nextTurn }
   const entry = entryFor(key, file, sessionId, st.size);
   // In the cache before the first pause, so a second caller shares this walk.
   touch(key, entry);
-  await advance(entry.state, file, st.size, (d) => consume(entry.state, d), pause);
+  await advance(entry.state, file, st, (d) => consume(entry.state, d), pause);
   const dir = agentsDirOf(file, sessionId);
   // The first listing is taken without waiting for the watches' news (see
   // agentSnapshot), so this walk steps beside other walks as it always did.
@@ -1304,7 +1374,7 @@ async function walkAsync(file, sessionId, { now = Date.now(), pause = nextTurn }
   // files being appended to right then. Now it is advanced the way the walk
   // is — the parent to its size now, the agents to the last listing's — and the
   // wire is built from what was walked, reading nothing.
-  await advance(entry.state, file, st.size, (d) => consume(entry.state, d), pause);
+  await advance(entry.state, file, st, (d) => consume(entry.state, d), pause);
   const pre = snap ? await walkAgentsAsync(snap, entry.agentCache, pause, true) : NO_AGENTS;
   return finishGraph(entry, key, file, sessionId, st.size, Math.floor(now / 1000), pre, header);
 }
@@ -1324,7 +1394,7 @@ async function walkAgentsAsync(snap, agentCache, pause, journals) {
   const runs = new Map();
   for (const f of snap.files) {
     const st = await agentEntryAsync(agentCache, f.file, f.st);
-    if (st.parsedBytes < f.st.size) await advance(st, f.file, f.st.size, agentLine(st), pause);
+    if (st.parsedBytes < f.st.size) await advance(st, f.file, f.st, agentLine(st), pause);
     if (journals && f.workflow && !runs.has(f.workflow)) {
       runs.set(f.workflow, await journalIndexCachedAsync(path.join(path.dirname(f.file), 'journal.jsonl')));
     }
