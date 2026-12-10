@@ -63,6 +63,33 @@ async function lookAt(ledger, c, now) {
 const begun = (at) => b.budgetStep(null, [], { now: at, weeklyUsd: 1000, price: cents }).ledger;
 const entry = (ledger, key) => b.convOf(ledger, key).files['.'];
 
+/**
+ * Runs [run] with every read that covers byte [sector] of a file failing with EIO (a bad sector), whichever way the
+ * look reads: `fs.readSync` at a position, or `read(buffer, offset, length, position)` on a handle from
+ * `fs.promises.open`. (Restated 2026-12-09, when the budget's walk moved its reads off the loop: this test pinned the
+ * failing sector, not the synchronous call.)
+ */
+async function withBadSector(sector, run) {
+  const covers = (at, n) => typeof at === 'number' && at <= sector && sector < at + n;
+  const eio = () => Object.assign(new Error('EIO: injected, read'), { code: 'EIO' });
+  const realRead = fs.readSync;
+  fs.readSync = function read(fd, buf, off, n, at) {
+    if (covers(at, n)) throw eio();
+    return realRead.call(this, fd, buf, off, n, at);
+  };
+  const realOpen = fs.promises.open;
+  fs.promises.open = async function open(...a) {
+    const fh = await realOpen.apply(this, a);
+    const realHandleRead = fh.read;
+    fh.read = function read(buf, off, n, at) {
+      if (covers(at, n)) return Promise.reject(eio());
+      return realHandleRead.apply(fh, arguments);
+    };
+    return fh;
+  };
+  try { return await run(); } finally { fs.readSync = realRead; fs.promises.open = realOpen; }
+}
+
 test('a replaced file with different earlier records but the same last record is read again from byte 0', async () => {
   const c = conv('same-last');
   fs.writeFileSync(c.file, '');
@@ -172,16 +199,7 @@ test('a read that fails partway keeps the chain of what it read through: a copy 
   fs.appendFileSync(c.file, k1 + k2 + k3);
   const size = fs.statSync(c.file).size;
   const sector = size - 1024;   // in k3, in the last chunk of the widened step
-  const real = fs.readSync;
-  fs.readSync = function read(fd, buf, off, n, at) {
-    if (typeof at === 'number' && at <= sector && sector < at + n) {
-      const e = new Error('EIO: injected, read');
-      e.code = 'EIO';
-      throw e;
-    }
-    return real.call(this, fd, buf, off, n, at);
-  };
-  try { s = await lookAt(s.ledger, c, T0 + 4000); } finally { fs.readSync = real; }
+  s = await withBadSector(sector, () => lookAt(s.ledger, c, T0 + 4000));
   assert.deepEqual([s.spentUsd, s.incomplete, s.read.skipped, entry(s.ledger, c.key).off], [1, true, 'EIO', len(p)]);
   restore(c.file, fs.readFileSync(c.file));
   s = await lookAt(s.ledger, c, T0 + 5000);

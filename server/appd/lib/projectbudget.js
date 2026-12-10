@@ -78,8 +78,10 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { priceTokens, bucketKey } = require('./pricing');
-const { walkLines, usageOnce, creationSplit } = require('./sessiongraph');
-const { listAgentFiles, nextTurn } = require('./agents');
+// The walks, stats and opens below are fs.promises (P10b): a budget look reads member
+// transcripts every minute, and a sync read of a file Claude appends to can wait in the kernel.
+const { walkLinesAsync, usageOnce, creationSplit } = require('./sessiongraph');
+const { listAgentFilesAsync, nextTurn } = require('./agents');
 
 const WEEK_MS = 7 * 24 * 3600 * 1000;
 const THRESHOLDS = [50, 80, 100];
@@ -360,10 +362,10 @@ async function chainOver(file, from, to, fp, pause) {
     let end = Math.min(to, off + STEP);
     let at;
     try {
-      at = walkLines(file, off, end, onLine, clock);
+      at = await walkLinesAsync(file, off, end, onLine, clock);
       while (at === off && end < to) {
         end = Math.min(to, off + (end - off) * 2);
-        at = walkLines(file, off, end, onLine, clock);
+        at = await walkLinesAsync(file, off, end, onLine, clock);
       }
     } catch (err) {
       return { fp: mark, at: off, bytes, error: err };
@@ -390,7 +392,7 @@ async function sameChain(prev, file, node, pause) {
   const fp = typeof prev.fp === 'string' && FP_RE.test(prev.fp) ? prev.fp : null;
   if (!fp || !(prev.off > 0)) return { copy: false, bytes: 0 };
   try {
-    const st = fs.statSync(file);
+    const st = await fs.promises.stat(file);
     if (`${st.dev}:${st.ino}` !== node || st.size < prev.off) return { copy: false, bytes: 0 };
   } catch {
     return { copy: false, bytes: 0 };
@@ -455,8 +457,8 @@ async function readFile(prev, file, st, { weekStart, now, pause, parentPath }) {
   const cold = !same && st.mtimeMs < weekStart;
   if (cold) e.hw = upToNow(Math.max(e.hw || 0, Math.floor(st.mtimeMs)));
   if (st.size <= e.off) return answer(0);
-  // walkLines takes a file it cannot open for one with nothing more in it: opened here first, so it is said.
-  try { fs.closeSync(fs.openSync(file, 'r')); } catch (err) { return none(0, err); }
+  // walkLinesAsync takes a file it cannot open for one with nothing more in it: opened here first, so it is said.
+  try { await (await fs.promises.open(file, 'r')).close(); } catch (err) { return none(0, err); }
   if (cold) {
     // Untouched since before the week began: all of it is history, read for
     // its chain alone (nothing filed), so `off` never passes what `fp` covers.
@@ -517,11 +519,11 @@ async function readFile(prev, file, st, { weekStart, now, pause, parentPath }) {
     let to = Math.min(st.size, from + STEP);
     let at;
     try {
-      at = walkLines(file, from, to, onLine, clock);
+      at = await walkLinesAsync(file, from, to, onLine, clock);
       while (at === from && to < st.size) {
         // A line longer than a step: widen until it ends.
         to = Math.min(st.size, from + (to - from) * 2);
-        at = walkLines(file, from, to, onLine, clock);
+        at = await walkLinesAsync(file, from, to, onLine, clock);
       }
     } catch (err) {
       // A read that failed (a bad sector): nothing of this step is filed or remembered.
@@ -582,15 +584,16 @@ async function readConversation(conv, { key, file, weekStart, now }, { pause = n
   let skipped = null;
   const fail = (err) => { if (!skipped) skipped = (err && typeof err.code === 'string' && err.code) || 'error'; };
   let st = null;
-  try { st = fs.statSync(file); } catch (err) { if (gone(err)) return out; fail(err); }
+  try { st = await fs.promises.stat(file); } catch (err) { if (gone(err)) return out; fail(err); }
   if (st && !st.isFile()) return out;
   const prev = conv && isObj(conv.files) ? conv.files : plain();
   const files = plain();
   for (const [name, e] of Object.entries(prev)) files[name] = e;
   // Listed BEFORE the transcript is read: a listing that fails holds back the agents alone.
+  // Off the loop, as the reads are: a slow disk holds the look, never the daemon.
   let listed = null;
   try {
-    listed = listAgentFiles(path.join(path.dirname(file), key, 'subagents'), fs, { strict: true });
+    listed = await listAgentFilesAsync(path.join(path.dirname(file), key, 'subagents'), { strict: true });
   } catch (err) { fail(err); }
   const week = plain();
   const later = plain();
@@ -616,7 +619,7 @@ async function readConversation(conv, { key, file, weekStart, now }, { pause = n
       const name = f.workflow ? `${f.workflow}/${path.basename(f.file)}` : path.basename(f.file);
       let ast;
       try {
-        ast = fs.statSync(f.file);
+        ast = await fs.promises.stat(f.file);
       } catch (err) {
         if (gone(err)) continue;   // gone since the listing: as if not listed
         fail(err);

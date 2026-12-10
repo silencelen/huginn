@@ -35,6 +35,29 @@ async function viaPool(p) {
 }
 const show = (o) => JSON.stringify(o, (k, v) => (v instanceof Map ? [...v] : v));
 
+/**
+ * Hooks the size check of [file] (`fs.statSync` or `fs.promises.stat`, whichever the reader makes) to run [act] once,
+ * right after that stat and before the read it decides. (Restated 2026-12-09, when the inline page moved its read
+ * off the loop and its check to `fs.promises.stat`: attacks 5b and 5c pinned "between the check and the read", not
+ * the synchronous stat.)
+ */
+function afterSizeCheck(file, act) {
+  let fired = false;
+  const realStat = fs.statSync;
+  const realAsync = fs.promises.stat;
+  fs.statSync = function statOnce(p, ...rest) {
+    const st = realStat.call(this, p, ...rest);
+    if (!fired && p === file) { fired = true; act(); }
+    return st;
+  };
+  fs.promises.stat = async function statOnceAsync(p, ...rest) {
+    const st = await realAsync.call(this, p, ...rest);
+    if (!fired && p === file) { fired = true; act(); }
+    return st;
+  };
+  return { fired: () => fired, restore: () => { fs.statSync = realStat; fs.promises.stat = realAsync; } };
+}
+
 /** '' when the pool's outcome is the inline reader's; else what differs. */
 function differs(want, got) {
   if (want.ok !== undefined) {
@@ -129,28 +152,21 @@ test('attack 5b: the file grows past 1 MiB between the size check and the inline
     assert.ok(size < INLINE_MAX_BYTES, `starts small: ${size}`);
     const o = opts || { offset: size - 2000 };
     const pool = createTranscriptPool({ size: 1 });
-    const realStat = fs.statSync;
-    let fired = false;
-    fs.statSync = function statOnce(p, ...rest) {
-      const st = realStat.call(this, p, ...rest);
-      if (!fired && p === file) {
-        fired = true;
-        const line = `${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ tool_use_id: 'g', type: 'tool_result', content: textOf(grow, r) }] } })}\n`;
-        fs.appendFileSync(file, line);
-        fs.appendFileSync(file, `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'after the growth' }] } })}\n`);
-      }
-      return st;
-    };
+    const hook = afterSizeCheck(file, () => {
+      const line = `${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ tool_use_id: 'g', type: 'tool_result', content: textOf(grow, r) }] } })}\n`;
+      fs.appendFileSync(file, line);
+      fs.appendFileSync(file, `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'after the growth' }] } })}\n`);
+    });
     let got;
     const t0 = performance.now();
     try {
       got = JSON.stringify(await pool.readPage(file, o));
     } finally {
-      fs.statSync = realStat;
+      hook.restore();
       await pool.close();
     }
     const took = performance.now() - t0;
-    assert.ok(fired, 'the growth happened between the check and the read');
+    assert.ok(hook.fired(), 'the growth happened between the check and the read');
     t.diagnostic(`${label}: ${Math.round(took)} ms on the loop for a read the check judged small`);
     assert.strictEqual(got, JSON.stringify(readTranscript(file, o)), label);
   }
@@ -162,23 +178,16 @@ test('attack 5c: the file is replaced by a directory or removed between the chec
     const file = path.join(dir, `gone-${how}.jsonl`);
     genTranscript(file, { blocks: 4, seed: 7, bigEvery: 0, apiBytes: 10_000, resultBytes: 10_000 });
     const pool = createTranscriptPool({ size: 1 });
-    const realStat = fs.statSync;
-    let fired = false;
-    fs.statSync = function statOnce(p, ...rest) {
-      const st = realStat.call(this, p, ...rest);
-      if (!fired && p === file) {
-        fired = true;
-        fs.unlinkSync(file);
-        if (how === 'dir') fs.mkdirSync(file);
-      }
-      return st;
-    };
+    const hook = afterSizeCheck(file, () => {
+      fs.unlinkSync(file);
+      if (how === 'dir') fs.mkdirSync(file);
+    });
     let err = null;
     try { await pool.readPage(file, {}); } catch (e) { err = e; } finally {
-      fs.statSync = realStat;
+      hook.restore();
       await pool.close();
     }
-    assert.ok(fired);
+    assert.ok(hook.fired());
     assert.ok(err, `${how}: the read failed`);
     assert.strictEqual(err.status, 500, `${how}: ${err && err.message}`);
     assert.ok(!err.message.includes(dir), `${how}: no path in "${err.message}"`);

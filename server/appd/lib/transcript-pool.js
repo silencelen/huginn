@@ -27,12 +27,13 @@
 // SMALL READS STAY ON THE LOOP (readPage). A live-tail poll — an `offset` within
 // INLINE_MAX_BYTES of the end and no `until` — and any read of a file that small
 // cost a few ms; on a thread they would make the live view wait behind somebody
-// else's history page.
+// else's history page. Only their parse runs on the loop: the bytes are read on
+// libuv's pool first (readLittle).
 
 const fs = require('node:fs');
 const nodePath = require('node:path');
 const { Worker } = require('node:worker_threads');
-const { readTranscript } = require('./transcript');
+const { readTranscript, windowOf, WindowShort, DRAIN_LOOKBACK_BYTES } = require('./transcript');
 
 const WORKER_FILE = nodePath.join(__dirname, 'transcript-worker.js');
 /** Pages read at once. Each holds at most one 64 MiB window. */
@@ -86,6 +87,18 @@ function readsLittle(size, opts) {
   if (size <= INLINE_MAX_BYTES) return true;
   const { offset = null, until = null } = opts || {};
   return until == null && offset != null && offset >= 0 && offset <= size && size - offset <= INLINE_MAX_BYTES;
+}
+
+/** The bytes [from, to) through an open handle, off the loop; null when the file ends before `to`. */
+async function readSpan(fh, from, to) {
+  const bytes = Buffer.alloc(to - from);
+  let got = 0;
+  while (got < bytes.length) {
+    const { bytesRead } = await fh.read(bytes, got, bytes.length - got, from + got);
+    if (bytesRead <= 0) break;
+    got += bytesRead;
+  }
+  return got === bytes.length ? bytes : null;
 }
 
 const failed = (e) => new PageReadError('READER_FAILED', 500,
@@ -260,16 +273,74 @@ function createTranscriptPool({
    */
   async function readPage(file, opts = {}, signal = null) {
     let st;
-    try { st = fs.statSync(file); } catch (e) { throw failed(e); }
+    try { st = await fs.promises.stat(file); } catch (e) { throw failed(e); }
     if (readsLittle(st.size, opts)) {
+      const page = await readLittle(file, pageOptions(opts));
+      if (page !== null) return page;
+    }
+    return read(file, opts, signal);
+  }
+
+  /**
+   * A little read (readsLittle) with its bytes read on libuv's pool first (P10b: the live-tail
+   * poll used to read up to INLINE_MAX_BYTES with readSync on the loop), then handed to
+   * readTranscript as its window (windowOf, reading nothing more), so only the parse runs on the
+   * loop. It reads what the synchronous reader read. A resumed poll (an offset in the file), in
+   * a small file as in a big one: from the byte above its place to the end, so an idle poll at
+   * the end reads one byte; and the DRAIN_LOOKBACK_BYTES above its place only when its page asks
+   * for them (drainAbove, whether a drain still waits for its echoes: WindowShort), read then
+   * from the same handle and the page parsed again with them. Any other little read, the whole
+   * small file: a cold open probes its tail in it, and a history page (`until`) pages up in it
+   * and finds what was delivered below the page in it too (deliveredBelow), so on the loop it
+   * waits behind no thread. Its size and end are the open handle's stat, taken after the size
+   * check as readTranscript took its own inline, so a file that grew or shrank in between is
+   * read as it is now.
+   *
+   * Null, and the page goes to a reader thread like every bigger page, when that size no longer
+   * reads little, for an offset or an `until` that is not a whole number (where readTranscript
+   * throws, or answers, exactly as it did inline), a read that came up short (the file shrank
+   * under it), a drain lookback that could not be read (the inline read took that as no drain:
+   * the thread's read answers as it did), or a page that asks for other bytes the window does
+   * not hold (WindowShort).
+   */
+  async function readLittle(file, o) {
+    if (o.offset != null && !Number.isInteger(o.offset)) return null;
+    if (o.until != null && !Number.isInteger(o.until)) return null;
+    let fh;
+    try {
+      let st;
+      let lo;
+      let bytes;
+      let above = 0;   // where the drain lookback above a resumed poll starts
       try {
-        return readTranscript(file, pageOptions(opts));
+        fh = await fs.promises.open(file, 'r');
+        st = await fh.stat();
+        if (!readsLittle(st.size, o)) return null;
+        const resuming = o.offset != null && o.offset >= 0 && o.offset <= st.size;
+        lo = resuming ? Math.max(0, o.offset - 1) : 0;
+        above = resuming ? Math.max(0, o.offset - DRAIN_LOOKBACK_BYTES) : 0;
+        bytes = await readSpan(fh, lo, st.size);
       } catch (e) {
         log(`transcript page could not be read: ${e && e.message}`);
         throw failed(e);
       }
-    }
-    return read(file, opts, signal);
+      if (!bytes) return null;
+      for (;;) {
+        try {
+          return readTranscript(file, { ...o, _win: windowOf(file, st, lo, bytes, st.size, { readsBelow: false }) });
+        } catch (e) {
+          if (!(e instanceof WindowShort)) {
+            log(`transcript page could not be read: ${e && e.message}`);
+            throw failed(e);
+          }
+          if (!(e.start >= above && e.start < lo)) return null;
+          const more = await readSpan(fh, above, lo).catch(() => null);
+          if (!more) return null;
+          bytes = Buffer.concat([more, bytes]);
+          lo = above;
+        }
+      }
+    } finally { if (fh) await fh.close().catch(() => { /* closed */ }); }
   }
 
   function stats() {
