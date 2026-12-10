@@ -127,6 +127,15 @@ function fixtureMain() {
       endWithThisProcess(null);
       endWithThisProcess({});
     }
+    if (plan.records) {
+      // Records written straight into the watchdog's stdin, as only a bug could
+      // write them (dry runs only): none may reach a kill.
+      const w = daemonLike();
+      out.wrong = rec(w);
+      const fill = (t) => t.split('{start1}').join(String(startOf(1))).split('{wx}').join(w.pid.toString(16))
+        .split('{ws}').join(String(out.wrong.start)).split('{w}').join(String(w.pid));
+      for (const t of plan.records) wd.stdin.write(`${fill(t)}\n`);
+    }
     if (plan.exited) {
       const c = daemonLike();
       endWithThisProcess(c);
@@ -176,6 +185,7 @@ async function fixture(s, plan) {
     WD_PLAN: JSON.stringify({ helper: HELPER, log: path.join(s.root, 'out.log'), ...plan }),
   };
   if (plan.dry) env.PATH = `${path.join(s.root, 'bin')}:${process.env.PATH}`;
+  if (plan.pathOnly) env.PATH = plan.pathOnly;
   const child = spawn(process.execPath, ['-e', `(${fixtureMain})()`], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   let text = '';
   let errText = '';
@@ -344,4 +354,66 @@ test('a file that hands over a hundred children has every one ended', async () =
     const left = r.info.kids.filter(alive).map((k) => k.pid);
     assert.deepEqual(left, [], 'no handed-over child is left');
   } finally { await tidy(s, runs); }
+});
+
+// The shell keeps its own pid checks, and kill-server now runs under
+// `timeout -s KILL 3`: neither may let a bad record through, and neither may
+// leave a server running whose socket file was removed (nothing could find it).
+
+test('a record with leading zeros, spaces, a huge number, a sign or a colon never reaches a kill', async () => {
+  const s = scratch();
+  const runs = [];
+  try {
+    const r = await fixture(s, { dry: true, kids: 1, end: 'wait', records: [
+      '01 {start1}', '0001 {start1}', '  1 {start1}', '1\t{start1}', '1 {start1} -1:1', '', ':', '* *',
+      '99999999999999999999 1', '18446744073709551617 1', '4294967297 1',
+      '0{w} {ws}', '+{w} {ws}', '-{w} {ws}', '{w}.0 {ws}', '0x{wx} {ws}',
+      '{w}:{ws} 0', '{w} {ws}:', '{w} {ws}:{ws}', '{w}:{ws}'] });
+    runs.push(r);
+    assert.ok(r.info.injected, 'the watchdog could not be dry-run');
+    r.child.kill('SIGKILL');
+    assert.ok(await until(() => !alive(r.info.wd), 20000), 'the watchdog finished');
+    assert.deepEqual(wouldKill(s), [String(r.info.kids[0].pid)], 'only the handed-over child');
+  } finally { await tidy(s, runs); }
+});
+
+test('with no timeout on PATH a tmux server is still stopped, or its socket kept', async () => {
+  const s = scratch();
+  const runs = [];
+  const bin = path.join(s.root, 'notimeout');
+  fs.mkdirSync(bin);
+  const found = String(spawnSync('/bin/sh', ['-c', 'for n in tmux sed cut rm sleep; do command -v "$n"; done'],
+    { encoding: 'utf8' }).stdout).trim().split('\n');
+  for (const p of found) fs.symlinkSync(p, path.join(bin, path.basename(p)));
+  try {
+    assert.equal(found.length, 5, `found: ${found.join(' ')}`);
+    const r = await fixture(s, { kids: 1, tmux: true, end: 'wait', pathOnly: bin });
+    runs.push(r);
+    const { tmux: server, wd } = r.info;
+    assert.ok(server && server.start, 'the private tmux server started');
+    r.child.kill('SIGKILL');
+    assert.ok(await until(() => !alive(wd), 20000), 'the watchdog finished');
+    assert.ok(!alive(server) || fs.existsSync(server.sock), 'no server left running with its socket removed');
+  } finally { await tidy(s, runs); }
+});
+
+test('a tmux server not scheduled for 3 s ends once it runs again, or keeps its socket', async () => {
+  const s = scratch();
+  const runs = [];
+  let server = null;
+  try {
+    const r = await fixture(s, { kids: 1, tmux: true, end: 'wait' });
+    runs.push(r);
+    server = r.info.tmux;
+    assert.ok(alive(server), 'the private tmux server started');
+    process.kill(server.pid, 'SIGSTOP'); // as a loaded box leaves it
+    r.child.kill('SIGKILL');
+    assert.ok(await until(() => !alive(r.info.wd), 20000), 'the watchdog finished');
+    if (alive(server)) process.kill(server.pid, 'SIGCONT');
+    await until(() => !alive(server), 5000);
+    assert.ok(!alive(server) || fs.existsSync(server.sock), 'no server left running with its socket removed');
+  } finally {
+    if (alive(server)) process.kill(server.pid, 'SIGCONT');
+    await tidy(s, runs);
+  }
 });
