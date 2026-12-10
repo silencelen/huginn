@@ -1240,7 +1240,7 @@ const ADDRESS_RETRY_MS = Math.max(200, Number(process.env.HUGINN_APPD_ADDRESS_RE
  */
 async function reconcileAddresses(liveNames) {
   const reg = loadRegistry();
-  const rows = readNativeRegistry();
+  const rows = await readNativeRegistryAsync();
   for (const [name, entry] of Object.entries(reg)) {
     const a = entry && entry.address;
     if (!a || !liveNames.has(name)) continue;
@@ -2781,10 +2781,13 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
       name, created, attached, activity, windows, w, h, wsize, sessActivity, panePid, addressable, st,
       status: liveStatusFor(name, st, { ceiling: ceilingOfHit(membership.get(name)) }),
       meta: loadSessionMetaAsync(st.sessionId ?? null),
+      // Whether its transcript is there, asked off the loop (Train J, J4): an
+      // existsSync per row per listing, and the listing runs on every tick.
+      has: st.transcript ? transcriptThere(st.transcript) : false,
     });
   }
-  const looked = await Promise.all(looks.map(async (l) => ({ ...l, status: await l.status, meta: await l.meta })));
-  for (const { name, created, attached, activity, windows, w, h, wsize, sessActivity, panePid, addressable, st, status, meta } of looked) {
+  const looked = await Promise.all(looks.map(async (l) => ({ ...l, status: await l.status, meta: await l.meta, has: await l.has })));
+  for (const { name, created, attached, activity, windows, w, h, wsize, sessActivity, panePid, addressable, st, status, meta, has } of looked) {
     // LAST REAL WORK, not the pane's last output: window_activity moves on every
     // TUI redraw and every title the state hook writes, which put a session idle
     // since yesterday at "5 minutes ago". A Claude session answers from its
@@ -2853,7 +2856,7 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
       // whether it is waiting for a window. Cheap by construction: headroom.json
       // in memory plus one session-meta read, never a transcript walk.
       headroom: headroomForSession(st.sessionId ?? null, { settings: headroomSettings, meta }),
-      hasTranscript: !!(st.transcript && fs.existsSync(st.transcript)),
+      hasTranscript: !!(st.transcript && has),
       title: null,
       preview: [],
       panePid: Number(panePid) || null,
@@ -2895,7 +2898,7 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
   // know what to keep off its Sessions page (a project session is never on it:
   // owner rule, 2026-09-19). Null is the answer for a session outside every
   // project, and for every row from a daemon older than 3.7.0.
-  const nativeRows = readNativeRegistry();
+  const nativeRows = await readNativeRegistryAsync();
   for (const r of rows) {
     const hit = membership.get(r.name);
     r.project = hit ? projectsLib.sessionProjectTag(hit.project, hit.member) : null;
@@ -15205,7 +15208,7 @@ function sharedOverview(file, id) {
  */
 async function memberTranscripts(project, sessions = null) {
   const live = sessions || await listSessions();
-  const joined = projectsLib.joinMembers(project, live || [], readNativeRegistry());
+  const joined = projectsLib.joinMembers(project, live || [], await readNativeRegistryAsync());
   const withFiles = joined.map((r) => {
     const st = r.name ? readSessionState(r.name) : null;
     const sessionId = (st && st.sessionId) || r.sessionId || null;
@@ -16852,12 +16855,65 @@ function readNativeRegistry(now = Date.now(), { force = false } = {}) {
 }
 
 /**
+ * readNativeRegistry off the loop (Train J, J4): the directory and each row's
+ * file read on libuv's pool, ONE read out at a time. What the memo would answer
+ * is the memo's. A stale memo waits for a read fresh enough for it: the one out,
+ * when it began inside the memo's two seconds, else the next. [force] waits for
+ * a read begun no earlier than the ask, never one begun before it. A read
+ * installs its rows only when no newer read installed its own meanwhile (a
+ * forced synchronous one).
+ *
+ * Three forced callers still read synchronously: queueAddressRename and
+ * queuedRenameOvertaken, whose directory reads routes-rename-overtaken-checks
+ * counts through fs.readdirSync, and conversationRunning, a synchronous answer
+ * with four callers.
+ */
+let nativeRegistryRead = null;   // { startedAt, promise }: the read out, if any
+function startNativeRegistryRead() {
+  const startedAt = Date.now();
+  const promise = (async () => {
+    const dir = path.join(CLAUDE_DIR, 'sessions');
+    const rows = [];
+    let names = [];
+    try { names = await fs.promises.readdir(dir); } catch { names = []; }
+    for (const n of names) {
+      if (!n.endsWith('.json')) continue;
+      try {
+        const o = JSON.parse(await fs.promises.readFile(path.join(dir, n), 'utf8'));
+        if (o && o.sessionId) rows.push({ ...o, alive: pidLive(o.pid, o.procStart) });
+      } catch { /* a file being written, or one we have no business reading */ }
+    }
+    if (startedAt >= nativeRegistryAt) { nativeRegistryRows = rows; nativeRegistryAt = startedAt; }
+    return rows;
+  })();
+  const read = { startedAt, promise };
+  nativeRegistryRead = read;
+  promise.finally(() => { if (nativeRegistryRead === read) nativeRegistryRead = null; }).catch(() => { });
+  return read;
+}
+
+async function readNativeRegistryAsync(now = Date.now(), { force = false } = {}) {
+  for (;;) {
+    if (!force && now - nativeRegistryAt < NATIVE_REGISTRY_MEMO_MS) return nativeRegistryRows;
+    const out = nativeRegistryRead;
+    if (!out) return startNativeRegistryRead().promise;
+    if (force ? out.startedAt >= now : now - out.startedAt < NATIVE_REGISTRY_MEMO_MS) return out.promise;
+    await out.promise;
+  }
+}
+
+/** Whether [file] is there, asked on libuv's pool: fs.existsSync's answer, off the loop (Train J, J4). */
+function transcriptThere(file) {
+  return fs.promises.access(file).then(() => true, () => false);
+}
+
+/**
  * The row for one Claude session id, or null — which is the honest answer for a
  * process that has exited: its entry is removed within seconds.
  */
-function nativeRegistryEntry(claudeSessionId) {
+async function nativeRegistryEntry(claudeSessionId) {
   if (!claudeSessionId) return null;
-  const hit = projectsLib.pickNativeRows(readNativeRegistry()).get(claudeSessionId);
+  const hit = projectsLib.pickNativeRows(await readNativeRegistryAsync()).get(claudeSessionId);
   if (hit) return hit;
   // ⚠ A MISS RE-READS, AND THAT IS NOT BELT-AND-BRACES. The memo is there so a
   // twelve-member dashboard costs one directory scan, and a two-second-old row
@@ -16868,7 +16924,7 @@ function nativeRegistryEntry(claudeSessionId) {
   // after a stall is seen. A stale "no row" there makes appd type its
   // continuation while the CLI is about to send its own, and the task runs
   // twice. Caught by routes-resume.test.js the day the memo was added.
-  return projectsLib.pickNativeRows(readNativeRegistry(Date.now(), { force: true }))
+  return projectsLib.pickNativeRows(await readNativeRegistryAsync(Date.now(), { force: true }))
     .get(claudeSessionId) || null;
 }
 
@@ -19114,7 +19170,7 @@ async function noteStall(rec, s, settings, activeWindows, now) {
     }
     return records;
   }
-  const entry = nativeRegistryEntry(s.claudeSessionId);
+  const entry = await nativeRegistryEntry(s.claudeSessionId);
   const reg = loadRegistry()[s.name] || null;
   const armed = resumeLib.nativeArmed({
     registryEntry: entry,
@@ -21763,7 +21819,7 @@ async function handleRequest(req, res) {
       if (!st || !st.transcript) {
         return sendErr(res, 409, 'no transcript recorded for this session yet — the Claude hook fires on the first prompt');
       }
-      if (!fs.existsSync(st.transcript)) return sendErr(res, 409, noTranscriptMessage(st.transcript));
+      if (!(await transcriptThere(st.transcript))) return sendErr(res, 409, noTranscriptMessage(st.transcript));
       rememberTranscript(st.transcript);
       const offsetParam = u.searchParams.get('offset');
       const offsetNum = offsetParam == null ? null : Number(offsetParam);
@@ -21811,7 +21867,7 @@ async function handleRequest(req, res) {
       if (!st || !st.transcript) {
         return sendErr(res, 409, 'no transcript recorded for this session yet — the Claude hook fires on the first prompt');
       }
-      if (!fs.existsSync(st.transcript)) return sendErr(res, 409, noTranscriptMessage(st.transcript));
+      if (!(await transcriptThere(st.transcript))) return sendErr(res, 409, noTranscriptMessage(st.transcript));
       rememberTranscript(st.transcript);
       let idx;
       try { idx = await personIndex(st.transcript); } catch (e) {
@@ -24541,7 +24597,7 @@ async function handleRequest(req, res) {
             + `the project "${owner.project.name}"`);
         }
         const st = readSessionState(name);
-        const native = st && st.sessionId ? nativeRegistryEntry(st.sessionId) : null;
+        const native = st && st.sessionId ? await nativeRegistryEntry(st.sessionId) : null;
         const member = projectsLib.memberRow({
           role,
           name,

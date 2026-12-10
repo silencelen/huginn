@@ -256,15 +256,19 @@ function wantLine(line) {
  * in pieces) is left for the next scan, and the offset stops before it. A file
  * shorter than its offset was replaced — it is re-read from the start.
  *
- * Async so a long backfill can yield between chunks; the reads themselves are
- * synchronous and small.
+ * Async so a long backfill can yield between chunks, and every stat, open and
+ * read is on libuv's pool, never the daemon's thread (Train J, J4): a sampler on
+ * a live daemon found its main thread waiting in these reads, mostly of the
+ * subagent transcripts of running sessions, and on a busy disk one such read
+ * holds every request behind it. The bytes read and what is made of them are
+ * the same.
  *
  * @returns {bytesRead, lines, counted}
  */
 async function scanFile(ledger, file, { now = Date.now(), yieldEvery = 4 } = {}) {
   const out = { bytesRead: 0, lines: 0, counted: 0 };
   let st;
-  try { st = fs.statSync(file); } catch { return out; }
+  try { st = await fs.promises.stat(file); } catch { return out; }
   const entry = ledger.files[file] || (ledger.files[file] = { offset: 0, seen: [] });
   if (!Array.isArray(entry.seen)) entry.seen = [];
   entry.seenAt = now;
@@ -272,8 +276,8 @@ async function scanFile(ledger, file, { now = Date.now(), yieldEvery = 4 } = {})
   if (st.size < entry.offset) { entry.offset = 0; entry.seen = []; }
   if (st.size === entry.offset) return out;
 
-  let fd;
-  try { fd = fs.openSync(file, 'r'); } catch { return out; }
+  let fh;
+  try { fh = await fs.promises.open(file, 'r'); } catch { return out; }
   try {
     let pos = entry.offset;
     let carry = Buffer.alloc(0);
@@ -281,7 +285,7 @@ async function scanFile(ledger, file, { now = Date.now(), yieldEvery = 4 } = {})
     const end = st.size;
     while (pos < end) {
       const buf = Buffer.alloc(Math.min(CHUNK, end - pos));
-      const n = fs.readSync(fd, buf, 0, buf.length, pos);
+      const { bytesRead: n } = await fh.read(buf, 0, buf.length, pos);
       if (n <= 0) break;
       pos += n;
       out.bytesRead += n;
@@ -304,7 +308,7 @@ async function scanFile(ledger, file, { now = Date.now(), yieldEvery = 4 } = {})
       if (++chunks % yieldEvery === 0) await new Promise((r) => setImmediate(r));
     }
   } finally {
-    try { fs.closeSync(fd); } catch { /* closed */ }
+    try { await fh.close(); } catch { /* closed */ }
   }
   return out;
 }
@@ -319,6 +323,21 @@ function listTranscripts(root, depth = 0, out = []) {
       if (depth < MAX_DEPTH) listTranscripts(p, depth + 1, out);
     } else if (e.isFile() && e.name.endsWith('.jsonl')) {
       try { out.push({ file: p, st: fs.statSync(p) }); } catch { /* raced away */ }
+    }
+  }
+  return out;
+}
+
+/** listTranscripts with the listings and stats on libuv's pool (sweep): the same files, in the same order. */
+async function listTranscriptsAsync(root, depth = 0, out = []) {
+  let names;
+  try { names = await fs.promises.readdir(root, { withFileTypes: true }); } catch { return out; }
+  for (const e of names) {
+    const p = path.join(root, e.name);
+    if (e.isDirectory()) {
+      if (depth < MAX_DEPTH) await listTranscriptsAsync(p, depth + 1, out);
+    } else if (e.isFile() && e.name.endsWith('.jsonl')) {
+      try { out.push({ file: p, st: await fs.promises.stat(p) }); } catch { /* raced away */ }
     }
   }
   return out;
@@ -340,7 +359,7 @@ async function sweep(ledger, roots, { sinceMs = DEFAULT_SINCE_MS, backfillMs = 0
   const stats = { files: 0, candidates: 0, scanned: 0, bytesRead: 0, counted: 0, ms: 0 };
   const present = new Set();
   for (const root of roots) {
-    for (const { file, st } of listTranscripts(root)) {
+    for (const { file, st } of await listTranscriptsAsync(root)) {
       stats.files += 1;
       present.add(file);
       const entry = ledger.files[file];
