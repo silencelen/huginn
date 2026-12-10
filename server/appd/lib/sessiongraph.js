@@ -85,11 +85,20 @@ function knob(name, dflt, lo, hi) {
  */
 const CACHE_MAX = 24;
 const CACHE_BYTES = knob('HUGINN_APPD_GRAPH_CACHE_BYTES', 256 * MB, 1, 4096 * MB);
-/** weightOf's estimates: an entry, a kept key (a request id, a file path), a spine node, an agent's summary. */
-const ENTRY_BYTES = 16 * 1024;
-const KEY_BYTES = 96;
-const NODE_BYTES = 512;
-const AGENT_BYTES = 1024;
+/**
+ * weightOf's estimates: an entry, a kept key (a request id, a file path), a spine
+ * node, an agent's summary. MEASURED (2026-12-09, the heap an entry frees after a
+ * full gc, by shape): an entry about 4.6 KB, a node 0.8-1.25 KB (its label and
+ * its detail of up to 400 characters, since clip copies), a request id 64 bytes,
+ * an agent's summary about 720 bytes. Set so the real heap is within about a
+ * fifth of the estimate either way: 0.87-1.21x over six shapes, a node-heavy one
+ * at the top. They were a third of a node and three times an entry, and the
+ * cache held about 1.9x its bound.
+ */
+const ENTRY_BYTES = 4 * 1024;
+const KEY_BYTES = 80;
+const NODE_BYTES = 1024;
+const AGENT_BYTES = 640;
 
 /** Longest label that travels; the client ellipsizes, it does not need the rest. */
 const LABEL_MAX = 80;
@@ -105,7 +114,21 @@ const RATE_60M = 3600;
 
 function clip(s, n) {
   const t = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
-  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+  return own(t.length > n ? `${t.slice(0, n - 1)}…` : t);
+}
+
+/**
+ * `s` as a string of its own.
+ *
+ * ⚠ A SLICE IS A VIEW (2026-12-09). V8 keeps a slice of a long string as a
+ * pointer into it, so a node's 80-character label held the whole message it was
+ * cut from: measured, a node of a 4 KB message held 5.5 KB, and a pasted log
+ * would have held all of itself in the graph cache. Copied, a node holds at most
+ * its label and detail, which is what the cache's weight counts (weightOf).
+ * JSON's round trip keeps every code unit, a lone surrogate included.
+ */
+function own(s) {
+  return typeof s === 'string' && s.length > 12 ? JSON.parse(JSON.stringify(s)) : s;
 }
 
 function tsOf(d) {
@@ -844,21 +867,86 @@ function agentEntry(cache, file, fileStat, look = true) {
   // not a read: an agent whose head yields no label (a first record with no
   // text, a garbled line) used to re-read up to a megabyte of head on every
   // poll, and a meta that never lands re-tried its read the same way.
-  if (!look) return st;   // agentEntryAsync looks, off the loop
+  if (!look) return st;   // agentLooksAsync looks, off the loop
   if (!st.meta || !Object.keys(st.meta).length) st.meta = agentMetaCached(file) || {};
-  if (!st.task) st.task = agentTaskCached(file, fileStat);
+  if (!st.task) st.task = own(agentTaskCached(file, fileStat));
   // Cheap by construction: what runs above is a stat or two for agents still
   // missing a meta or a label, and nothing at all for the ones that have both —
   // which is all of them, a moment after they start.
   return st;
 }
 
-/** agentEntry for the async walk: the meta and the task head read on libuv's pool. */
-async function agentEntryAsync(cache, file, fileStat) {
-  const st = agentEntry(cache, file, fileStat, false);
-  if (!st.meta || !Object.keys(st.meta).length) st.meta = (await agentMetaCachedAsync(file)) || {};
-  if (!st.task) st.task = await agentTaskCachedAsync(file, fileStat);
-  return st;
+/**
+ * agentEntry's looks for the async walk, once its steps are read: the meta and
+ * the task head read on libuv's pool, every byte counted (countedFsp).
+ *
+ * ⚠ THE HEAD IS THE FIRST STEP'S (2026-12-09). The task head used to be read
+ * before the steps, 64 KB at a time, and then the steps read the same bytes
+ * again: a session of many small agents read about twice its size, and its
+ * cold walk twice what its budget paid for. An agent walked from byte zero
+ * keeps its first step's head (stepOffLoop), and the task is read from that,
+ * by lib/agents' own reader, past it from the file.
+ */
+async function agentLooksAsync(st, file, fileStat) {
+  const head = heads.get(st);
+  if (head) heads.delete(st);
+  if (!st.meta || !Object.keys(st.meta).length) st.meta = (await agentMetaCachedAsync(file, countedFsp)) || {};
+  if (!st.task) st.task = own(await agentTaskCachedAsync(file, fileStat, head ? fspWithHead(file, head) : countedFsp));
+}
+
+/** The agent states whose walk is from byte zero with no task yet, and the head each one's first step read. */
+const wantHead = new WeakSet();
+const heads = new WeakMap();
+/** The most of a head kept: lib/agents reads a task head no further (TASK_MAX); past it reads from the file. */
+const HEAD_KEEP = 1024 * 1024;
+
+/** The first line of `mem` (at most HEAD_KEEP bytes of it), as bytes of its own. */
+function headOf(mem) {
+  const nl = mem.indexOf(0x0a);
+  return Buffer.from(mem.subarray(0, Math.min(nl < 0 ? mem.length : nl + 1, HEAD_KEEP)));
+}
+
+/**
+ * fs.promises for the reads beside the steps (an agent's task head and meta, a
+ * run's journal), with every byte they read counted where the steps' are
+ * (stepBytes): the cold walks' budget is the disk's.
+ */
+const countedFsp = {
+  stat: (...a) => fs.promises.stat(...a),
+  async readFile(...a) {
+    const r = await fs.promises.readFile(...a);
+    stepBytes += Buffer.byteLength(r);
+    return r;
+  },
+  async open(...a) {
+    const fh = await fs.promises.open(...a);
+    return {
+      async read(...b) { const r = await fh.read(...b); stepBytes += r.bytesRead; return r; },
+      stat: (...b) => fh.stat(...b),
+      close: () => fh.close(),
+    };
+  },
+};
+
+/** countedFsp, with the bytes of `file` below head.length read from `head`, which a step read already. */
+function fspWithHead(file, head) {
+  return {
+    ...countedFsp,
+    async open(p, ...rest) {
+      if (String(p) !== file) return countedFsp.open(p, ...rest);
+      let real = null;
+      return {
+        async read(buf, off, len, pos) {
+          if (pos >= 0 && pos < head.length) {
+            return { bytesRead: head.copy(buf, off, pos, Math.min(head.length, pos + len)), buffer: buf };
+          }
+          if (!real) real = await countedFsp.open(p, ...rest);
+          return real.read(buf, off, len, pos);
+        },
+        async close() { if (real) await real.close(); },
+      };
+    },
+  };
 }
 
 /** What one agent record adds to its file's summary `st`. */
@@ -1335,6 +1423,8 @@ async function advance(target, file, seen, onLine, pause) {
  */
 async function stepOffLoop(target, file, from, size, onLine, found = null) {
   const mem = await readWholeLines(file, from, size, found);
+  // An agent's first step holds its head: kept for its task (agentLooksAsync).
+  if (mem && from === 0 && wantHead.has(target)) heads.set(target, headOf(mem));
   if (target.parsedBytes !== from) return 'moved';
   if (!mem) return 'short';
   const at = walkSource(memSource(mem, from), from, from + mem.length, onLine, target);
@@ -1428,64 +1518,109 @@ function memSource(mem, base) {
 // 45%, and every synchronous file call left on the loop waited behind those reads
 // (holds of 4-66 s). The restart before did the same.
 //
-// So the first walk of an entry, when it has more than COLD_MIN bytes to read, is
-// COLD, and reads under three rules (coldCatchUp):
+// So a walk with more than COLD_MIN bytes left to read is COLD — its entry's
+// first walk, or one that grew by that much while nobody asked (a fan-out nobody
+// watched) — and reads under four rules (coldCatchUp):
 //   - one cold walk reads at a time across the daemon, first come first served
-//     (coldTurn); a warm walk, which reads only what is new, is never held back;
-//   - at most COLD_BPS bytes a second, counting every step's bytes (coldPace);
+//     (coldHold); a warm walk, which reads only what is new, is never held back;
+//   - the turn is a LEASE on each step: a step not back within COLD_LEASE_MS
+//     gives the turn up, and the walk asks for it again before it reads on;
+//   - at most COLD_BPS bytes a second, counting every read's bytes (coldPace);
 //   - after each step it rests COLD_REST times as long as the stretch before took,
 //     so on a slow disk its reads take at most a quarter of the time.
 // A walk of the same session that comes meanwhile — a dashboard poll, a /graph —
 // waits for it and goes on from where it got to, which is only what landed since:
 // one walk. The dashboard answers with the member `pending` meanwhile, as before.
 
-/** More than this to read on an entry nothing has walked yet makes a walk cold. */
+/** More than this left to read makes a walk cold, whether its entry was walked before or not. */
 const COLD_MIN = knob('HUGINN_APPD_COLDWALK_MIN', 64 * MB, MB, 2 ** 40);
 /** What the cold walks may read per second, together. */
 const COLD_BPS = knob('HUGINN_APPD_COLDWALK_BPS', 32 * MB, MB, 1024 * MB);
 /** A cold walk rests this many times as long as its last stretch took. */
 const COLD_REST = 3;
+/**
+ * How long a step of a cold walk may be out before the walk gives the turn up.
+ *
+ * ⚠ A READ CAN NEVER COME BACK (2026-12-09). The turn was held until the walk
+ * ended, so a read stuck in the kernel (a disk that hangs, a file being
+ * journalled) held it for good: every other big session's /graph and dashboard
+ * row waited until a restart. Now the stuck walk holds only its own read; at
+ * most one more cold walk starts per lease, so a disk that hangs for good costs
+ * one stuck read per COLD_LEASE_MS, not the daemon's answers.
+ */
+const COLD_LEASE_MS = knob('HUGINN_APPD_COLDWALK_LEASE_MS', 30_000, 10, 3_600_000);
 
-let coldReading = false;     // a cold walk has the turn
-const coldWaiting = [];      // the turns asked for meanwhile, in order
+let coldHolder = null;       // the hold that has the turn
+const coldWaiting = [];      // the holds that asked for it meanwhile, in order
 let coldDue = 0;             // when what the cold walks read so far is paid for (Date.now's clock)
 
-/** The cold walks' turn, once no other cold walk has it: resolves with the function that ends it. */
-function coldTurn() {
-  return new Promise((resolve) => {
-    const grant = () => {
-      coldReading = true;
-      let ended = false;
-      resolve(() => {
-        if (ended) return;
-        ended = true;
-        const next = coldWaiting.shift();
-        if (next) next(); else coldReading = false;
+/** The turn to the next hold that asked for it, or free. */
+function coldPass() {
+  coldHolder = null;
+  const next = coldWaiting.shift();
+  if (next) next();
+}
+
+/**
+ * One cold walk's hold on the turn. `take()` resolves once the walk has it; the
+ * lease runs while a step is out (`renew()` as a step begins, `rest()` when it
+ * is back), and when it runs out the turn passes on and `has` is false: the walk
+ * takes it again before it reads on (coldPace). `end()` gives it up, if held.
+ */
+function coldHold() {
+  let timer = null;
+  const hold = {
+    has: false,
+    take() {
+      return new Promise((resolve) => {
+        const grant = () => { hold.has = true; coldHolder = hold; hold.renew(); resolve(); };
+        if (coldHolder) coldWaiting.push(grant); else grant();
       });
-    };
-    if (coldReading) coldWaiting.push(grant); else grant();
-  });
+    },
+    renew() {
+      hold.rest();
+      timer = setTimeout(() => { timer = null; if (hold.has) { hold.has = false; coldPass(); } }, COLD_LEASE_MS);
+    },
+    rest() { if (timer !== null) { clearTimeout(timer); timer = null; } },
+    end() { hold.rest(); if (hold.has) { hold.has = false; coldPass(); } },
+  };
+  return hold;
 }
 
 /**
  * A cold walk's pause between steps: `pause`, after a rest as long as the budget
- * and the rest rule ask. The bytes are every step's since the last rest, a warm
- * walk's included: the budget is the disk's.
+ * and the rest rule ask, the turn taken again first if the lease ran out while
+ * the step was out. The bytes are every read's since the last rest, a warm
+ * walk's included, and the agents' heads, metas and journals beside the steps
+ * (countedFsp): the budget is the disk's. `paced.book()` counts the last
+ * stretch when the walk ends, for the next cold walk to pay.
  */
-function coldPace(pause) {
+function coldPace(pause, hold) {
   let counted = stepBytes;
   let mark = Date.now();
-  return async () => {
+  const book = () => {
     const now = Date.now();
     const busy = now - mark;
     const bytes = stepBytes - counted;
     counted = stepBytes;
     coldDue = Math.max(coldDue, now - busy) + (bytes * 1000) / COLD_BPS;
-    const rest = Math.max(coldDue - now, busy * COLD_REST);
+    return busy;
+  };
+  const paced = async () => {
+    hold.rest();
+    const busy = book();
+    if (!hold.has) { await hold.take(); hold.rest(); }
+    // Never more than a lease: a step that hung for minutes would rest three times that, holding the turn.
+    const rest = Math.min(Math.max(coldDue - Date.now(), busy * COLD_REST), COLD_LEASE_MS);
     if (rest >= 1) await new Promise((r) => setTimeout(r, rest));
     await pause();
+    hold.renew();
     mark = Date.now();
   };
+  paced.book = book;
+  // Before a run of steps: the turn, taken again if the lease ran out between steps (a stat, a listing, a meta).
+  paced.ready = async () => { if (!hold.has) await hold.take(); };
+  return paced;
 }
 
 /** What a walk of `entry` has to read: the parent from its cursor to `st`, each listed agent from its own. */
@@ -1501,27 +1636,46 @@ function unreadOf(entry, st, snap) {
 }
 
 /**
- * An entry's first walk, paced when it is cold: the parent and every listed agent
- * advanced to their sizes, under the rules above. Nothing is built here; the walk
- * that called goes on from the cursors as from any other walk's. The entry is
- * `checked` once this has run through, cold or not, so its next walk is warm; a
- * failure leaves it unchecked, and the next walk paces what is left.
+ * A walk with more than COLD_MIN left to read is COLD, whether its entry was
+ * walked before or not, and reads under the rules above (coldCatchUp); a walk
+ * of the same entry that comes meanwhile waits for it and goes on from where it
+ * got to: one walk. Less than that to read, the everyday case, goes on at once.
+ * A failed cold walk fails its caller; a walk that waited for it looks again,
+ * and paces what is left.
  */
-async function coldCatchUp(entry, file, sessionId, st, pause) {
+async function coldFirst(entry, file, sessionId, st, pause) {
   const dir = agentsDirOf(file, sessionId);
-  let snap = dir ? await agentSnapshot(dir, { wait: false }) : null;
-  if (unreadOf(entry, st, snap) > COLD_MIN) {
-    const end = await coldTurn();
-    try {
-      // Again once the turn came, which can be a long wait: what landed meanwhile is paced too.
-      try { st = await fs.promises.stat(file); } catch { return; }
-      if (dir) snap = await agentSnapshot(dir, { wait: false });
-      const paced = coldPace(pause);
-      await advance(entry.state, file, st, (d) => consume(entry.state, d), paced);
-      if (snap) await walkAgentsAsync(snap, entry.agentCache, paced, false);
-    } finally { end(); }
+  for (;;) {
+    while (entry.cold) await entry.cold;
+    const snap = dir ? await agentSnapshot(dir, { wait: false }) : null;
+    if (entry.cold) continue;   // another walk of it turned cold meanwhile: join it
+    if (unreadOf(entry, st, snap) <= COLD_MIN) return;
+    const run = coldCatchUp(entry, file, sessionId, pause);
+    entry.cold = run.then(() => { entry.cold = null; }, () => { entry.cold = null; });
+    await run;
+    return;
   }
-  entry.checked = true;
+}
+
+/**
+ * A cold walk's reads, under the turn: the parent and every listed agent
+ * advanced to their sizes, stat'd and listed again once the turn came (which can
+ * be a long wait: what landed meanwhile is paced too). Nothing is built here;
+ * the walk that called goes on from the cursors as from any other walk's.
+ */
+async function coldCatchUp(entry, file, sessionId, pause) {
+  const hold = coldHold();
+  await hold.take();
+  const paced = coldPace(pause, hold);
+  try {
+    let st;
+    try { st = await fs.promises.stat(file); } catch { return; }
+    const dir = agentsDirOf(file, sessionId);
+    const snap = dir ? await agentSnapshot(dir, { wait: false }) : null;
+    await paced.ready();
+    await advance(entry.state, file, st, (d) => consume(entry.state, d), paced);
+    if (snap) await walkAgentsAsync(snap, entry.agentCache, paced, false);
+  } finally { paced.book(); hold.end(); }
 }
 
 /**
@@ -1556,14 +1710,8 @@ async function walkAsync(file, sessionId, { now = Date.now(), pause = nextTurn }
   touch(key, entry);
   const leave = walkOn(key, entry);
   try {
-    // A cold walk of this entry under way is JOINED, never repeated: this walk
-    // waits for it and goes on from where it got to.
-    while (entry.cold) await entry.cold;
-    if (!entry.checked) {
-      const run = coldCatchUp(entry, file, sessionId, st, pause);
-      entry.cold = run.then(() => { entry.cold = null; }, () => { entry.cold = null; });
-      await run;   // its failure is this walk's, as a failed step's would be
-    }
+    // A cold walk of this entry under way is JOINED, never repeated (coldFirst).
+    await coldFirst(entry, file, sessionId, st, pause);
     return await walkOnward(entry, key, file, sessionId, st, now, pause, again, header);
   } finally { leave(); }
 }
@@ -1618,10 +1766,18 @@ const NO_AGENTS = Object.freeze({ files: [], journals: new Map() });
 async function walkAgentsAsync(snap, agentCache, pause, journals) {
   const runs = new Map();
   for (const f of snap.files) {
-    const st = await agentEntryAsync(agentCache, f.file, f.st);
-    if (st.parsedBytes < f.st.size) await advance(st, f.file, f.st, agentLine(st), pause);
+    const st = agentEntry(agentCache, f.file, f.st, false);
+    if (st.parsedBytes < f.st.size) {
+      if (pause.ready) await pause.ready();
+      const head = !st.task && st.parsedBytes === 0;
+      if (head) wantHead.add(st);
+      try {
+        await advance(st, f.file, f.st, agentLine(st), pause);
+      } catch (e) { heads.delete(st); throw e; } finally { if (head) wantHead.delete(st); }
+    }
+    await agentLooksAsync(st, f.file, f.st);
     if (journals && f.workflow && !runs.has(f.workflow)) {
-      runs.set(f.workflow, await journalIndexCachedAsync(path.join(path.dirname(f.file), 'journal.jsonl')));
+      runs.set(f.workflow, await journalIndexCachedAsync(path.join(path.dirname(f.file), 'journal.jsonl'), countedFsp));
     }
   }
   return { files: snap.files, journals: runs };
@@ -1676,5 +1832,5 @@ function resetCache() { cache.clear(); cacheBytes = 0; walking.clear(); resetAge
 module.exports = {
   sessionGraph, sessionOverview, sessionGraphAsync, sessionOverviewAsync, sessionCursorAsync, agentBytesOf, resetCache,
   walkLines, walkLinesAsync, usageOnce, creationSplit, turnNodes, newState, consume, buildWire, buildHeader, clip,
-  CACHE_MAX, CACHE_BYTES, COLD_MIN, COLD_BPS, LABEL_MAX, AGENT_RECHECK_MS,
+  CACHE_MAX, CACHE_BYTES, COLD_MIN, COLD_BPS, COLD_LEASE_MS, LABEL_MAX, AGENT_RECHECK_MS,
 };

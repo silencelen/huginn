@@ -376,3 +376,117 @@ test('c (guard): the cache stays bounded: past its byte bound and its 24 session
   assert.deepStrictEqual(got, want.graph);
   assert.ok(w.total() >= want.bytes - 64 * KB, `read ${w.total()} of ${want.bytes}: the entry was kept past the bound`);
 });
+
+// ------------------------------------------------------------------ the fix round
+//
+//   (f) the turn is a lease: while reads hang, at most one new cold walk starts per
+//       lease, and a walk whose stuck read comes back reads on only once it has the
+//       turn again (never beside the walk that has it);
+//   (g) an agent's task head is the bytes its first step read: a first line longer
+//       than a head chunk, and one past the most a head is read to, are read once,
+//       and the task is the one the sync walk reads from the file;
+//   (h) the dashboard asks the small and warm members first; the rows stay in
+//       member order.
+
+const agentsLib = require('../lib/agents');
+
+test('f: the turn is a lease: one new cold walk per lease while reads hang, and a stuck walk reads on only once it has the turn again', { timeout: 120_000 }, async (t) => {
+  const LEASE = 300;
+  const lib = freshLib({ HUGINN_APPD_COLDWALK_MIN: String(MB), HUGINN_APPD_COLDWALK_BPS: String(2 * MB), HUGINN_APPD_COLDWALK_LEASE_MS: String(LEASE) });
+  const dir = tmp();
+  const [A, B, C] = [1101, 1102, 1103].map((n) => store(dir, n, 2 * MB, [512 * KB]));
+  const want = new Map();
+  for (const s of [A, B, C]) want.set(s.sid, (await lone(s)).graph);
+  const gates = new Map();
+  const stuckAt = new Map();
+  let aStuck = null;
+  const aIsStuck = new Promise((r) => { aStuck = r; });
+  let cBegan = null;
+  const cReads = new Promise((r) => { cBegan = r; });
+  // A's and B's first reads sit in the kernel until released; C's first read releases A.
+  const w = watchReads([A.file, B.file, C.file], async (file, a, when) => {
+    if (file === C.file) { if (when === 'after') cBegan(); return; }
+    if (when !== 'before' || stuckAt.has(file)) return;
+    stuckAt.set(file, performance.now());
+    if (file === A.file) aStuck();
+    await new Promise((r) => gates.set(file, r));
+  });
+  const settle = (p) => p.then((v) => ({ v }), (e) => ({ e }));
+  let pA;
+  let pB;
+  let pC;
+  try {
+    pA = settle(g(lib, A));
+    await aIsStuck;
+    pB = settle(g(lib, B));
+    await sleep(50);
+    pC = settle(g(lib, C));
+    await cReads;
+    gates.get(A.file)();
+    const rC = await pC;
+    assert.ifError(rC.e);
+    assert.deepStrictEqual(rC.v, want.get(C.sid), 'C is answered while B\'s read hangs');
+    const rA = await pA;
+    assert.ifError(rA.e);
+    assert.deepStrictEqual(rA.v, want.get(A.sid));
+    gates.get(B.file)();
+    const rB = await pB;
+    assert.ifError(rB.e);
+    assert.deepStrictEqual(rB.v, want.get(B.sid));
+  } finally {
+    for (const r of gates.values()) r();
+    w.restore();
+  }
+  const t0 = stuckAt.get(A.file);
+  const firstRead = (f) => Math.min(...w.log.filter((e) => e.file === f).map((e) => e.t0));
+  const bAfter = stuckAt.get(B.file) - t0;
+  const cAfter = firstRead(C.file) - t0;
+  const cEnd = Math.max(...w.log.filter((e) => e.file === C.file).map((e) => e.t1));
+  const aLater = w.log.filter((e) => e.file === A.file).slice(1);
+  t.diagnostic(`B began ${Math.round(bAfter)} ms and C ${Math.round(cAfter)} ms after A's read hung (lease ${LEASE} ms); A read on ${aLater.length ? Math.round(Math.min(...aLater.map((e) => e.t0)) - cEnd) : '-'} ms after C's last read`);
+  assert.ok(bAfter >= LEASE - 100, `B waits out A's lease (${Math.round(bAfter)} ms)`);
+  assert.ok(cAfter >= 2 * LEASE - 100, `at most one new cold walk per lease: C waits out B's too (${Math.round(cAfter)} ms)`);
+  assert.ok(aLater.length > 0, 'A read on after its read came back');
+  for (const e of aLater) assert.ok(e.t0 >= cEnd, 'A reads on only once it has the turn again, never beside C');
+});
+
+test('g: an agent\'s task head is the bytes its first step read: a first line past a head chunk, and one past the most a head is read to, are read once; the task is the sync walk\'s', { timeout: 120_000 }, async (t) => {
+  const lib = freshLib({ HUGINN_APPD_COLDWALK_MIN: String(2 ** 40) });
+  const dir = tmp();
+  const L = store(dir, 1201, 64 * KB, [128 * KB, 128 * KB, 128 * KB]);
+  const headLine = (tag, words) => JSON.stringify({
+    type: 'user', isSidechain: true, agentId: tag, timestamp: iso(0), uuid: `${tag}-task`,
+    message: { role: 'user', content: `Task ${tag} ${'word '.repeat(words)}` },
+  });
+  fs.writeFileSync(L.agentFiles[0], `${headLine('g1201x0', 40_000)}\n${lines('g1201x0', 128 * KB, { side: true, from: 1 })}`);    // 200 KB
+  fs.writeFileSync(L.agentFiles[1], `${headLine('g1201x1', 250_000)}\n${lines('g1201x1', 128 * KB, { side: true, from: 1 })}`);   // 1.25 MB
+  const files = L.files.reduce((n, f) => n + fs.statSync(f).size, 0);
+  agentsLib.resetAgentCaches();
+  const w = watchReads(L.files);
+  let got;
+  try { got = await g(lib, L); } finally { w.restore(); }
+  agentsLib.resetAgentCaches();
+  free.resetCache();
+  const want = free.sessionGraph(L.file, L.sid, { now: NOW });
+  free.resetCache();
+  t.diagnostic(`files ${files} bytes, read ${w.total()} (${(w.total() / files).toFixed(2)}x)`);
+  assert.deepStrictEqual(got, want, 'the async walk\'s graph is the sync walk\'s, tasks included');
+  assert.ok(w.total() <= files + 64 * KB, `each agent read once (${w.total()} of ${files} bytes)`);
+});
+
+test('h: the dashboard asks the small and warm members first; the rows stay in member order', async () => {
+  const sizes = { b1: 900, b2: 800, w: 1000, s: 50, b3: 700 };
+  const members = Object.keys(sizes).map((k) => ({ name: k, sessionId: `sid-${k}`, transcript: `/t/${k}.jsonl` }));
+  const cache = new Map([['sid-w', { size: 990, agentBytes: 0, file: '/t/w.jsonl', overview: null }]]);
+  const asked = [];
+  const { rows, pending } = await projectsLib.rollupMembersConcurrent(members, {
+    cache: { get: (k) => cache.get(k), set: (k, v) => cache.set(k, v) },
+    sizeOf: (f) => sizes[path.basename(f, '.jsonl')],
+    agentBytesOf: () => 0,
+    overview: async (file, id) => { asked.push(id); return { id }; },
+    limit: 1,
+  });
+  assert.deepStrictEqual(asked, ['sid-w', 'sid-s', 'sid-b3', 'sid-b2', 'sid-b1'], 'by what each has left to read');
+  assert.deepStrictEqual(rows.map((r) => [r.name, r.overview && r.overview.id]), Object.keys(sizes).map((k) => [k, `sid-${k}`]));
+  assert.strictEqual(pending, 0);
+});
