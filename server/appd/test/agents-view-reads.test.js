@@ -161,6 +161,11 @@ before(async () => {
   });
   fs.writeFileSync(parent, p);
   fs.utimesSync(parent, old, old);
+  // Agent 0, the one the guards look at, a second newer than the rest: `/agents?all=1` keeps the newest 200, and with
+  // every mtime equal which 200 those were followed readdir's order of random ids (agent 0 missing about one run in 3).
+  const newer = new Date(old.getTime() + 1000);
+  fs.utimesSync(path.join(agentsDir, `agent-${ids[0]}.jsonl`), newer, newer);
+  fs.utimesSync(path.join(agentsDir, `agent-${ids[0]}.meta.json`), newer, newer);
 
   // A project whose lead is this session: its dashboard rolls the session up.
   fs.mkdirSync(path.join(tmp, 'data', 'projects'), { recursive: true });
