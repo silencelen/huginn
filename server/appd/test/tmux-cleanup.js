@@ -87,21 +87,49 @@ function startTime(pid) {
 // be the user's own), and a server that accepts and never answers (it would
 // hold the watchdog, and every socket after it, for good): the same rules
 // cleanup() keeps with lstat and its 3 s timeout.
+//
+// "Finished" means its work is done, not only begun. A SIGKILL marks a process
+// to die, and a starved box can leave the killed child, or a tmux server told
+// to stop, running for a CPU throttle period and more after the signal. So the
+// watchdog waits, at most about 2 s, until each pid it killed, and each server
+// it stopped (which reports its pid in the same tmux call), is gone, a zombie
+// (dead: reaping it is its parent's or init's work) or another process by its
+// start time. It never signals a pid it only waits for, and the wait uses shell
+// builtins and sleep alone. kill-server comes first in that call (it only
+// signals the server itself, so the pid is still printed), so it never hangs on
+// the pid; and the pid is read through `sed q` under the same timeout because a
+// tmux client hands its stdout to the server: a stopped server would hold a
+// plain capture open, and the watchdog with it.
 const WATCHDOG = [
-  'dir=$1; self=$2; kids=""',
+  'dir=$1; self=$2; kids=""; ended=""',
   'while read -r pid start; do kids="$kids $pid:$start"; done',
   'for k in $kids; do',
   '  pid=${k%%:*}; start=${k#*:}',
   '  case $pid in ""|*[!0-9]*) continue;; esac',
   '  [ "$pid" -gt 1 ] || continue',
   '  now=$(sed "s/^.*) //" "/proc/$pid/stat" 2>/dev/null | cut -d" " -f20)',
-  '  [ -n "$now" ] && [ "$now" = "$start" ] && kill -KILL "$pid" 2>/dev/null',
+  '  [ -n "$now" ] && [ "$now" = "$start" ] && kill -KILL "$pid" 2>/dev/null && ended="$ended $k"',
   'done',
   'for s in "$dir"/huginn-*-"$self"; do',
   '  [ -S "$s" ] && [ ! -L "$s" ] || continue',
-  '  if command -v timeout >/dev/null 2>&1; then timeout -s KILL 3 tmux -S "$s" kill-server 2>/dev/null',
-  '  else tmux -S "$s" kill-server 2>/dev/null; fi',
+  '  if command -v timeout >/dev/null 2>&1; then',
+  '    spid=$(timeout -s KILL 3 tmux -S "$s" kill-server ";" display-message -p "#{pid}" 2>/dev/null | timeout -s KILL 3 sed q)',
+  '  else spid=$(tmux -S "$s" kill-server ";" display-message -p "#{pid}" 2>/dev/null | sed q); fi',
   '  rm -f "$s"',
+  '  case $spid in ""|*[!0-9]*) continue;; esac',
+  '  now=$(sed "s/^.*) //" "/proc/$spid/stat" 2>/dev/null | cut -d" " -f20)',
+  '  [ -n "$now" ] && ended="$ended $spid:$now"',
+  'done',
+  'n=0',
+  'while [ -n "$ended" ] && [ "$n" -lt 40 ]; do',
+  '  left=""',
+  '  for k in $ended; do',
+  '    line=""; { read -r line < "/proc/${k%%:*}/stat"; } 2>/dev/null',
+  '    set -- ${line##*) }',
+  '    [ "$#" -ge 20 ] && [ "$1" != Z ] && [ "$1" != X ] && [ "${20}" = "${k#*:}" ] && left="$left $k"',
+  '  done',
+  '  ended=$left; n=$((n+1))',
+  '  [ -z "$ended" ] || sleep 0.05 2>/dev/null',
   'done',
 ].join('\n');
 
