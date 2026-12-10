@@ -1,0 +1,378 @@
+'use strict';
+// Cold walks (2026-12-09). After a daemon restart a project's dashboard walked a
+// member with gigabytes of agent transcripts from byte zero, at the disk's full
+// speed, for about two hours: every synchronous file call left on the loop waited
+// behind those reads (holds of 4-66 s). And the graph cache, an LRU of 24 sessions,
+// let a big session go and paid the whole walk again, a second time over when a
+// caller came while the first walk still ran on the entry it had let go.
+//
+//   (a) two cold big sessions and a dashboard: one cold walk reads at a time, and
+//       the reads stay under the byte budget (bytes counted over time);
+//   (b) one cold session asked by the dashboard and by /graph, thirty other
+//       sessions walked meanwhile: one walk (with the cache as it is, and with a
+//       cache bounded at its old count, which lets the entry go mid-walk);
+//   (c) thirty sessions walked, then the first asked again: still warm, only the
+//       new bytes read;
+//   (d) every answer a lone, unpaced walk's;
+//   (e) a cheap route answers under 100 ms throughout (a GUARD: it was green before
+//       the change too; a test box has no disk for the walks to saturate).
+//
+// The knobs are read once, when the library loads, so they are set first: here a
+// walk is cold past 4 MB (the daemon's default is far higher) and reads 16 MB a
+// second. No daemon is started: the dashboard is the daemon's own projectRollup and
+// sharedOverview, lifted out of its source and run here.
+
+const { test, after } = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const { performance } = require('node:perf_hooks');
+
+const MB = 1024 * 1024;
+const KB = 1024;
+const STEP = 2 * MB;
+const COLD_MIN = 4 * MB;
+const BPS = 16 * MB;
+process.env.HUGINN_APPD_COLDWALK_MIN = String(COLD_MIN);
+process.env.HUGINN_APPD_COLDWALK_BPS = String(BPS);
+delete process.env.HUGINN_APPD_GRAPH_CACHE_BYTES;
+
+const LIB = path.join(__dirname, '..', 'lib', 'sessiongraph');
+const sg = require(LIB);
+const projectsLib = require('../lib/projects');
+const { lift } = require('./lift-appd');
+
+/** Another instance of the library, loaded with `env` set (its knobs are read at load). */
+function freshLib(env) {
+  const saved = {};
+  for (const [k, v] of Object.entries(env)) { saved[k] = process.env[k]; process.env[k] = v; }
+  const id = require.resolve(LIB);
+  const kept = require.cache[id];
+  delete require.cache[id];
+  try { return require(LIB); } finally {
+    require.cache[id] = kept;
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+}
+/** Never cold: the lone, unpaced walk every answer is held to. */
+const free = freshLib({ HUGINN_APPD_COLDWALK_MIN: String(2 ** 40) });
+/** A graph cache bounded by its old count alone: past 24 sessions the least recent entry goes. */
+const tight = freshLib({ HUGINN_APPD_GRAPH_CACHE_BYTES: '1' });
+
+const scratch = [];
+after(() => { for (const d of scratch) fs.rmSync(d, { recursive: true, force: true }); });
+function tmp() { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'coldwalk-')); scratch.push(d); return d; }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const T0 = Date.parse('2026-12-09T10:00:00.000Z');
+const NOW = T0 + 10_000_000;
+const iso = (s) => new Date(T0 + s * 1000).toISOString();
+const sidOf = (n) => `0a1b2c3d-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const aidOf = (n, k) => `a${String(n * 10 + k).padStart(16, '0')}`;
+
+const userLine = (tag, s, pad, side) => JSON.stringify({
+  type: 'user', timestamp: iso(s), uuid: `${tag}-u${s}`, ...(side ? { isSidechain: true } : {}),
+  message: { role: 'user', content: `ask ${tag} ${s} ${'u'.repeat(pad)}` },
+});
+const asstLine = (tag, s, pad, side) => JSON.stringify({
+  type: 'assistant', timestamp: iso(s), uuid: `${tag}-a${s}`, requestId: `req-${tag}-${s}`,
+  ...(side ? { isSidechain: true } : {}),
+  message: {
+    id: `msg-${tag}-${s}`, role: 'assistant', model: 'claude-opus-4-1',
+    content: s % 4 === 1
+      ? [{ type: 'tool_use', id: `toolu-${tag}-${s}`, name: 'Read', input: { file_path: `/w/f${s}.txt` } }, { type: 'text', text: 'a'.repeat(pad) }]
+      : [{ type: 'text', text: 'a'.repeat(pad) }],
+    usage: { input_tokens: 10 + s, output_tokens: 5 + (s % 7), cache_read_input_tokens: s, cache_creation_input_tokens: 2 },
+  },
+});
+
+/** About `bytes` of whole lines of `each` bytes, user and assistant in turn. */
+function lines(tag, bytes, { each = 100 * KB, side = false, from = 0 } = {}) {
+  const out = [];
+  let n = 0;
+  for (let s = from; n < bytes; s++) {
+    const l = s % 2 ? asstLine(tag, s, each, side) : userLine(tag, s, each, side);
+    out.push(l);
+    n += l.length + 1;
+  }
+  return out.join('\n') + '\n';
+}
+
+function agentText(tag, bytes) {
+  const head = JSON.stringify({
+    type: 'user', isSidechain: true, agentId: tag, timestamp: iso(0), uuid: `${tag}-task`,
+    message: { role: 'user', content: `Task ${tag}` },
+  });
+  return head + '\n' + lines(tag, bytes, { side: true, from: 1 });
+}
+
+/** A session `n` under `dir`: a parent of `parent` bytes and `agents.length` agents of the sizes given. */
+function store(dir, n, parent, agents = []) {
+  const sid = sidOf(n);
+  const file = path.join(dir, `${sid}.jsonl`);
+  fs.writeFileSync(file, lines(`p${n}`, parent));
+  const sub = path.join(dir, sid, 'subagents');
+  fs.mkdirSync(sub, { recursive: true });
+  const agentFiles = agents.map((bytes, k) => {
+    const id = aidOf(n, k);
+    const f = path.join(sub, `agent-${id}.jsonl`);
+    fs.writeFileSync(f, agentText(`g${n}x${k}`, bytes));
+    fs.writeFileSync(path.join(sub, `agent-${id}.meta.json`), JSON.stringify({ agentType: 'general-purpose', description: `Check ${id}`, spawnDepth: 1 }));
+    return f;
+  });
+  return { name: `m${n}`, sid, file, agentFiles, files: [file, ...agentFiles] };
+}
+const big = (dir, n) => store(dir, n, 6 * MB, [4 * MB, 4 * MB]);          // 14 MB: cold here
+const small = (dir, n) => store(dir, n, 300 * KB, [300 * KB, 300 * KB]);  // under a megabyte
+const tiny = (dir, n) => store(dir, n, 64 * KB);
+const member = (s) => ({ name: s.name, sessionId: s.sid, transcript: s.file });
+
+/** fs.promises.open, watched for `paths`: each read's file, bytes and time; `hook(file, args, when)` around it. */
+function watchReads(paths, hook = null) {
+  const realOpen = fs.promises.open;
+  const log = [];
+  fs.promises.open = async function watchedOpen(p, ...rest) {
+    const fh = await realOpen.call(fs.promises, p, ...rest);
+    const file = String(p);
+    if (!paths.includes(file)) return fh;
+    const realRead = fh.read.bind(fh);
+    fh.read = async (...a) => {
+      if (hook) await hook(file, a, 'before');
+      const t0 = performance.now();
+      const r = await realRead(...a);
+      log.push({ file, bytes: r.bytesRead, t0, t1: performance.now() });
+      if (hook) await hook(file, a, 'after');
+      return r;
+    };
+    return fh;
+  };
+  return {
+    log,
+    of: (files) => log.filter((e) => files.includes(e.file)).reduce((s, e) => s + e.bytes, 0),
+    total: () => log.reduce((s, e) => s + e.bytes, 0),
+    restore() { fs.promises.open = realOpen; },
+  };
+}
+
+const g = (lib, s) => lib.sessionGraphAsync(s.file, s.sid, { now: NOW });
+const o = (lib, s) => lib.sessionOverviewAsync(s.file, s.sid, { now: NOW });
+
+/** A lone, unpaced walk of the files as they are now, from an empty cache: its graph, its overview, its bytes. */
+async function lone(s) {
+  free.resetCache();
+  const w = watchReads(s.files);
+  let graph;
+  try { graph = await g(free, s); } finally { w.restore(); }
+  free.resetCache();
+  const overview = await o(free, s);
+  free.resetCache();
+  return { graph, overview, bytes: w.total() };
+}
+
+/** The daemon's dashboard (projectRollup and sharedOverview, lifted) over `members`, walking with `lib`. */
+function dashboard(lib, members, capMs) {
+  const remembered = new Map();
+  const box = lift(['sharedOverview', 'projectRollup'], {
+    sessionOverviewAsync: lib.sessionOverviewAsync,
+    agentBytesOf: lib.agentBytesOf,
+    projectsLib,
+    fs,
+    memberTranscripts: async () => ({ joined: members, withFiles: members }),
+    projectOverviewCache: remembered,
+    rememberOverview: (k, v) => { remembered.set(k, v); },
+    DASHBOARD_WALKS_AT_ONCE: 4,
+    DASHBOARD_CAP_MS: capMs,
+  }, 'const overviewWalks = new Map();');
+  return () => box.projectRollup({ id: 'p1', members });
+}
+
+/** Grows `s`: a line on its parent and one on its first agent. The bytes added. */
+function grow(s, tag) {
+  const p = lines(`${tag}p`, 10 * KB, { from: 9001 });
+  const a = lines(`${tag}a`, 10 * KB, { side: true, from: 9001 });
+  fs.appendFileSync(s.file, p);
+  fs.appendFileSync(s.agentFiles[0], a);
+  return Buffer.byteLength(p) + Buffer.byteLength(a);
+}
+
+// ------------------------------------------------------------------ a + d + e
+
+test('a + d + e: two cold big sessions and a dashboard: one cold walk reads at a time, under the byte budget; warm walks are not held; every answer a lone walk\'s; a cheap route answers throughout', { timeout: 300_000 }, async (t) => {
+  const dir = tmp();
+  const A = big(dir, 1);
+  const B = big(dir, 2);
+  const S = small(dir, 3);
+  const W = small(dir, 4);
+  const want = new Map();
+  for (const s of [A, B, S]) want.set(s.sid, await lone(s));
+
+  const marker = path.join(dir, 'marker');
+  fs.writeFileSync(marker, 'x');
+  const server = http.createServer((req, res) => { fs.statSync(marker); res.end('{"ok":true}'); });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  const ask = () => new Promise((resolve, reject) => {
+    const t0 = performance.now();
+    http.get({ host: '127.0.0.1', port, path: '/' }, (res) => { res.resume(); res.on('end', () => resolve(performance.now() - t0)); })
+      .on('error', reject);
+  });
+  const probe = async (until) => {
+    let worst = 0;
+    let n = 0;
+    while (!until()) { worst = Math.max(worst, await ask()); n++; await sleep(20); }
+    return { worst, n };
+  };
+
+  let base;
+  let live;
+  let warmMs = null;
+  let warmWhileCold = false;
+  const polls = [];
+  const w = watchReads([...A.files, ...B.files]);
+  try {
+    const quietUntil = Date.now() + 500;
+    base = await probe(() => Date.now() > quietUntil);   // the box's own noise, nothing walking
+    sg.resetCache();
+    await g(sg, W);                                      // W is warm before the restart's cold walks begin
+    let done = false;
+    const probing = probe(() => done);
+    try {
+      const poll = dashboard(sg, [A, B, S].map(member), 150);
+      const t0 = performance.now();
+      polls.push({ ms: 0, ...(await poll()) });
+      polls[0].ms = performance.now() - t0;
+      // A warm walk while the cold ones run: it reads only its new bytes, and waits for no cold walk.
+      grow(W, 'w1');
+      const tw = performance.now();
+      await g(sg, W);
+      warmMs = performance.now() - tw;
+      warmWhileCold = (await poll()).pending > 0;
+      for (const t1 = Date.now(); polls[polls.length - 1].pending > 0;) {
+        if (Date.now() - t1 > 240_000) assert.fail('the dashboard never landed its members');
+        await sleep(100);
+        polls.push(await poll());
+      }
+    } finally { done = true; }
+    live = await probing;
+  } finally { w.restore(); server.close(); }
+
+  // (a) one cold walk reads at a time: every read of one session's files ends before the other's first begins.
+  const span = (s) => {
+    const es = w.log.filter((e) => s.files.includes(e.file));
+    return { from: Math.min(...es.map((e) => e.t0)), to: Math.max(...es.map((e) => e.t1)), n: es.length };
+  };
+  const a = span(A);
+  const b = span(B);
+  t.diagnostic(`A read from ${a.from.toFixed(0)} to ${a.to.toFixed(0)} ms (${a.n} reads), B from ${b.from.toFixed(0)} to ${b.to.toFixed(0)} ms (${b.n} reads)`);
+  assert.ok(a.n > 0 && b.n > 0, 'both sessions were read');
+  assert.ok(a.to <= b.from || b.to <= a.from, `the two cold walks read at the same time: A ${a.from.toFixed(0)}-${a.to.toFixed(0)} ms, B ${b.from.toFixed(0)}-${b.to.toFixed(0)} ms`);
+
+  // (a) the read rate stays under the budget: by any moment, at most what the budget paid since the first read, and one step.
+  const start = Math.min(a.from, b.from);
+  let sum = 0;
+  let worst = -Infinity;
+  for (const e of [...w.log].sort((x, y) => x.t1 - y.t1)) {
+    sum += e.bytes;
+    worst = Math.max(worst, sum - (BPS * (e.t1 - start + 5)) / 1000);
+  }
+  const elapsed = Math.max(a.to, b.to) - start;
+  t.diagnostic(`${(sum / MB).toFixed(1)} MB read in ${elapsed.toFixed(0)} ms (${(sum / MB / (elapsed / 1000)).toFixed(1)} MB/s; budget ${BPS / MB} MB/s); most ahead of the budget: ${(worst / KB).toFixed(0)} KB`);
+  assert.ok(worst <= STEP + 256 * KB, `the cold walks read ${(worst / KB).toFixed(0)} KB more than the budget had paid for`);
+
+  // The dashboard kept answering at its cap, the cold members pending; the small one landed while they still were.
+  t.diagnostic(`first dashboard answer in ${polls[0].ms.toFixed(0)} ms, pending ${polls[0].pending}; ${polls.length} polls in all`);
+  assert.ok(polls[0].ms < 150 + 1000, `the first dashboard answer took ${polls[0].ms.toFixed(0)} ms`);
+  assert.ok(polls[0].pending >= 2, 'the cold members were pending at the cap');
+  const early = polls.find((p) => p.pending > 0 && p.rows.some((r) => r.sessionId === S.sid && !r.pending && r.overview));
+  assert.ok(early, 'the small member landed only once the cold ones had: it waited for a cold walk');
+
+  // Warm walks are not held back by the cold ones.
+  t.diagnostic(`a warm walk took ${warmMs.toFixed(0)} ms while the cold walks ${warmWhileCold ? 'still ran' : 'had finished'}`);
+  assert.ok(warmMs < 1000, `a warm walk took ${warmMs.toFixed(0)} ms beside the cold ones`);
+
+  // (d) every answer a lone, unpaced walk's.
+  const last = polls[polls.length - 1];
+  for (const s of [A, B, S]) {
+    const row = last.rows.find((r) => r.sessionId === s.sid);
+    assert.ok(row && row.overview && !row.pending, `${s.name} landed`);
+    assert.ok(row.overview.totals && row.overview.totals.tokens, `${s.name}: the overview has its tokens`);
+    assert.deepStrictEqual(row.overview.totals.tokens, want.get(s.sid).overview.totals.tokens, `${s.name}: the dashboard's tokens`);
+    assert.deepStrictEqual(row.overview.cursor, want.get(s.sid).overview.cursor, `${s.name}: the dashboard's cursor`);
+    assert.deepStrictEqual(await g(sg, s), want.get(s.sid).graph, `${s.name}: the graph`);
+    assert.deepStrictEqual(await o(sg, s), want.get(s.sid).overview, `${s.name}: the overview`);
+  }
+
+  // (e, a guard) a cheap route answered under 100 ms throughout (beyond the box's own noise).
+  t.diagnostic(`cheap route: worst ${live.worst.toFixed(1)} ms over ${live.n} asks while walking; ${base.worst.toFixed(1)} ms over ${base.n} with nothing walking`);
+  assert.ok(live.n >= 5, 'the route was asked throughout');
+  assert.ok(live.worst < 100 + base.worst, `a cheap route took ${live.worst.toFixed(0)} ms while the cold walks ran`);
+});
+
+// ------------------------------------------------------------------ b + d
+
+test('b + d: one cold session asked by the dashboard and by /graph, thirty other sessions walked meanwhile: one walk, every answer a lone walk\'s', { timeout: 300_000 }, async (t) => {
+  for (const [name, lib] of [['the cache as it is', sg], ['a cache bounded at its old count', tight]]) {
+    const dir = tmp();
+    const A = big(dir, 10);
+    const others = Array.from({ length: 30 }, (_, i) => tiny(dir, 100 + i));
+    const want = await lone(A);
+    lib.resetCache();
+    let graphAsk = null;
+    let evicting = false;
+    const w = watchReads(A.files, async (f, a, when) => {
+      if (when !== 'after' || evicting) return;
+      evicting = true;
+      for (const s of others) await o(lib, s);   // the rest of the daemon's polls, while the walk runs
+      graphAsk = g(lib, A);                        // then /graph asks for the same session
+    });
+    let res;
+    let graph;
+    try {
+      const poll = dashboard(lib, [member(A)], 120_000);
+      res = await poll();
+      assert.ok(graphAsk, `${name}: /graph asked while the dashboard's walk ran`);
+      graph = await graphAsk;
+    } finally { w.restore(); }
+    const read = w.total();
+    t.diagnostic(`${name}: a lone walk reads ${want.bytes} bytes; the dashboard and /graph together read ${read}`);
+    assert.ok(read <= want.bytes + A.files.length * 64 * KB, `${name}: ${read} bytes read where one walk reads ${want.bytes}: a second walk`);
+    assert.deepStrictEqual(graph, want.graph, `${name}: /graph answers a lone walk's graph`);
+    const row = res.rows[0];
+    assert.ok(row && row.overview && !row.pending, `${name}: the dashboard landed it`);
+    assert.deepStrictEqual(row.overview.totals.tokens, want.overview.totals.tokens, `${name}: the dashboard's tokens`);
+    assert.deepStrictEqual(await o(lib, A), want.overview, `${name}: the overview after`);
+  }
+});
+
+// ------------------------------------------------------------------ c
+
+test('c: thirty sessions walked, then the first asked again: still warm, only the new bytes are read', { timeout: 120_000 }, async (t) => {
+  const dir = tmp();
+  const ss = Array.from({ length: 30 }, (_, i) => small(dir, 200 + i));
+  sg.resetCache();
+  for (const s of ss) await g(sg, s);
+  const added = grow(ss[0], 'c');
+  const w = watchReads(ss[0].files);
+  let got;
+  try { got = await g(sg, ss[0]); } finally { w.restore(); }
+  const want = await lone(ss[0]);
+  t.diagnostic(`${added} bytes added; the walk after thirty others read ${w.total()} (a cold walk reads ${want.bytes})`);
+  assert.deepStrictEqual(got, want.graph, 'the answer is a lone walk\'s');
+  assert.ok(w.total() <= added + 64 * KB, `the first of thirty sessions read ${w.total()} bytes for ${added} new ones: it was walked cold again`);
+});
+
+test('c (guard): the cache stays bounded: past its byte bound and its 24 sessions, the least recent entry goes', { timeout: 120_000 }, async () => {
+  const dir = tmp();
+  const ss = Array.from({ length: 30 }, (_, i) => small(dir, 300 + i));
+  tight.resetCache();
+  for (const s of ss) await g(tight, s);
+  grow(ss[0], 'cg');
+  const w = watchReads(ss[0].files);
+  let got;
+  try { got = await g(tight, ss[0]); } finally { w.restore(); }
+  const want = await lone(ss[0]);
+  assert.deepStrictEqual(got, want.graph);
+  assert.ok(w.total() >= want.bytes - 64 * KB, `read ${w.total()} of ${want.bytes}: the entry was kept past the bound`);
+});

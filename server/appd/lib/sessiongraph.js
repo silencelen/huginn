@@ -53,9 +53,16 @@ const { agentSnapshot, resetAgentDirs, RECHECK_MS: AGENT_RECHECK_MS } = require(
 
 /** Bytes read per pass. Bounded so a 32MB transcript never lands in RAM whole. */
 const CHUNK = 4 * 1024 * 1024;
+const MB = 1024 * 1024;
+
+/** A knob for tests, from the environment: `dflt` unless a number of at least `lo` is set (held to `hi`). */
+function knob(name, dflt, lo, hi) {
+  const v = Number(process.env[name]);
+  return Number.isFinite(v) && v >= lo ? Math.min(v, hi) : dflt;
+}
 
 /**
- * Sessions kept warm.
+ * Sessions kept warm, at the least.
  *
  * Was 8 — a phone and a desktop watching two sessions each, plus slack. A
  * PROJECT is up to twelve sessions summed on a five-second poll, and against an
@@ -66,8 +73,23 @@ const CHUNK = 4 * 1024 * 1024;
  *
  * The size is half the fix; the other half is that a project dashboard does not
  * ASK for a member whose transcript has not grown (`rollupMembers`).
+ *
+ * ⚠ AND MORE THAN 24 WHEN THEY ARE LIGHT (2026-12-09). Counted, the cache let a
+ * member with 3,149 agent transcripts (6.0 GB) and a 1.5 GB parent go as soon as
+ * 24 other sessions had been asked about — and a dashboard asks only for members
+ * that grew, so an idle big member is the least recent one — and its next ask
+ * was a walk of 7.5 GB from byte zero. What an entry holds is a key per request,
+ * a node per turn and a summary per agent file (weightOf), not the bytes walked;
+ * so past CACHE_MAX the cache keeps entries while their weights stay under
+ * CACHE_BYTES, and only then lets the least recent go. Never fewer than 24.
  */
 const CACHE_MAX = 24;
+const CACHE_BYTES = knob('HUGINN_APPD_GRAPH_CACHE_BYTES', 256 * MB, 1, 4096 * MB);
+/** weightOf's estimates: an entry, a kept key (a request id, a file path), a spine node, an agent's summary. */
+const ENTRY_BYTES = 16 * 1024;
+const KEY_BYTES = 96;
+const NODE_BYTES = 512;
+const AGENT_BYTES = 1024;
 
 /** Longest label that travels; the client ellipsizes, it does not need the rest. */
 const LABEL_MAX = 80;
@@ -1106,13 +1128,50 @@ function totalsOf(state, preview, agents, agentModelMaps) {
 
 // ---------------------------------------------------------------- the cache
 
-/** claudeSessionId -> {file, state, agentCache}. Plain Map, LRU by insertion. */
+/** claudeSessionId -> {file, state, agentCache, weight}. Plain Map, LRU by insertion. */
 const cache = new Map();
+/** The weights of the entries in the cache, each as it was when last touched. */
+let cacheBytes = 0;
 
 function touch(key, value) {
-  cache.delete(key);
+  const old = cache.get(key);
+  if (old) { cacheBytes -= old.weight || 0; cache.delete(key); }
+  value.weight = weightOf(value);
+  cacheBytes += value.weight;
   cache.set(key, value);
-  while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+  while (cache.size > CACHE_MAX && cacheBytes > CACHE_BYTES) {
+    const k = cache.keys().next().value;
+    cacheBytes -= cache.get(k).weight || 0;
+    cache.delete(k);
+  }
+}
+
+/**
+ * What an entry holds, estimated from what grows with its session: the request
+ * keys of the usage dedupe (the parent's and each agent's), the spine's nodes,
+ * the paths it touched, and one running summary per agent file.
+ */
+function weightOf(entry) {
+  const s = entry.state;
+  let w = ENTRY_BYTES + (s.seenRequests.size + s.sentMessages.size + s.files.size) * KEY_BYTES + s.nodes.length * NODE_BYTES;
+  for (const a of entry.agentCache.values()) w += AGENT_BYTES + a.seen.size * KEY_BYTES;
+  return w;
+}
+
+/**
+ * key -> {entry, n}: the entries walks are under way on, and how many walks. A
+ * walk can outlast its entry's place in the cache (a cold one runs for minutes
+ * while other sessions are asked about), and a caller that found no entry then
+ * began a second walk from byte zero beside the first. It finds the entry here.
+ */
+const walking = new Map();
+
+/** Notes a walk under way on `entry`; returns the function that notes its end. */
+function walkOn(key, entry) {
+  let w = walking.get(key);
+  if (!w || w.entry !== entry) { w = { entry, n: 0 }; walking.set(key, w); }
+  w.n += 1;
+  return () => { w.n -= 1; if (w.n === 0 && walking.get(key) === w) walking.delete(key); };
 }
 
 /**
@@ -1133,7 +1192,8 @@ function sessionGraph(file, sessionId, { now = Date.now() } = {}) {
 
 /** The cached walk for this session, or a fresh one when the cache cannot be it. */
 function entryFor(key, file, sessionId, size) {
-  const entry = cache.get(key);
+  const w = walking.get(key);
+  const entry = cache.get(key) || (w && w.entry);
   if (!entry || entry.file !== file || entry.state.parsedBytes > size) {
     return { file, state: newState(sessionId || null), agentCache: new Map() };
   }
@@ -1188,6 +1248,9 @@ const stepping = new WeakMap();
 
 /** Steps begun so far, of every cursor: a walk notes the count when it comes to a cursor. */
 let stepsBegun = 0;
+
+/** Bytes the steps have read so far, of every walk: what a cold walk's budget counts (coldPace). */
+let stepBytes = 0;
 
 /**
  * Whether a step that found no whole line answers for a walk that goes to
@@ -1323,6 +1386,7 @@ async function readWholeLines(file, from, limit, found = null) {
         if (bytesRead <= 0) break;
         got += bytesRead;
       }
+      stepBytes += got;
       const nl = buf.subarray(0, got).lastIndexOf(0x0a);
       if (nl !== -1) {
         if (!pieces.length) return buf.subarray(0, nl + 1);
@@ -1355,6 +1419,111 @@ function memSource(mem, base) {
   };
 }
 
+// ------------------------------------------------------------------ cold walks
+//
+// ⚠ THE STEPS KEEP THE LOOP FREE, NOT THE DISK (2026-12-09). After a restart a
+// project dashboard walked its members from byte zero (this cache is in memory
+// only), one of them 3,149 agent transcripts (6.0 GB) and a 1.5 GB parent: about
+// 600 MB a minute, mostly from disk, for two hours, the daemon's io.pressure near
+// 45%, and every synchronous file call left on the loop waited behind those reads
+// (holds of 4-66 s). The restart before did the same.
+//
+// So the first walk of an entry, when it has more than COLD_MIN bytes to read, is
+// COLD, and reads under three rules (coldCatchUp):
+//   - one cold walk reads at a time across the daemon, first come first served
+//     (coldTurn); a warm walk, which reads only what is new, is never held back;
+//   - at most COLD_BPS bytes a second, counting every step's bytes (coldPace);
+//   - after each step it rests COLD_REST times as long as the stretch before took,
+//     so on a slow disk its reads take at most a quarter of the time.
+// A walk of the same session that comes meanwhile — a dashboard poll, a /graph —
+// waits for it and goes on from where it got to, which is only what landed since:
+// one walk. The dashboard answers with the member `pending` meanwhile, as before.
+
+/** More than this to read on an entry nothing has walked yet makes a walk cold. */
+const COLD_MIN = knob('HUGINN_APPD_COLDWALK_MIN', 64 * MB, MB, 2 ** 40);
+/** What the cold walks may read per second, together. */
+const COLD_BPS = knob('HUGINN_APPD_COLDWALK_BPS', 32 * MB, MB, 1024 * MB);
+/** A cold walk rests this many times as long as its last stretch took. */
+const COLD_REST = 3;
+
+let coldReading = false;     // a cold walk has the turn
+const coldWaiting = [];      // the turns asked for meanwhile, in order
+let coldDue = 0;             // when what the cold walks read so far is paid for (Date.now's clock)
+
+/** The cold walks' turn, once no other cold walk has it: resolves with the function that ends it. */
+function coldTurn() {
+  return new Promise((resolve) => {
+    const grant = () => {
+      coldReading = true;
+      let ended = false;
+      resolve(() => {
+        if (ended) return;
+        ended = true;
+        const next = coldWaiting.shift();
+        if (next) next(); else coldReading = false;
+      });
+    };
+    if (coldReading) coldWaiting.push(grant); else grant();
+  });
+}
+
+/**
+ * A cold walk's pause between steps: `pause`, after a rest as long as the budget
+ * and the rest rule ask. The bytes are every step's since the last rest, a warm
+ * walk's included: the budget is the disk's.
+ */
+function coldPace(pause) {
+  let counted = stepBytes;
+  let mark = Date.now();
+  return async () => {
+    const now = Date.now();
+    const busy = now - mark;
+    const bytes = stepBytes - counted;
+    counted = stepBytes;
+    coldDue = Math.max(coldDue, now - busy) + (bytes * 1000) / COLD_BPS;
+    const rest = Math.max(coldDue - now, busy * COLD_REST);
+    if (rest >= 1) await new Promise((r) => setTimeout(r, rest));
+    await pause();
+    mark = Date.now();
+  };
+}
+
+/** What a walk of `entry` has to read: the parent from its cursor to `st`, each listed agent from its own. */
+function unreadOf(entry, st, snap) {
+  let n = Math.max(0, st.size - entry.state.parsedBytes);
+  if (snap) {
+    for (const f of snap.files) {
+      const a = entry.agentCache.get(f.file);
+      n += Math.max(0, f.st.size - (a && a.ino === f.st.ino ? a.parsedBytes : 0));
+    }
+  }
+  return n;
+}
+
+/**
+ * An entry's first walk, paced when it is cold: the parent and every listed agent
+ * advanced to their sizes, under the rules above. Nothing is built here; the walk
+ * that called goes on from the cursors as from any other walk's. The entry is
+ * `checked` once this has run through, cold or not, so its next walk is warm; a
+ * failure leaves it unchecked, and the next walk paces what is left.
+ */
+async function coldCatchUp(entry, file, sessionId, st, pause) {
+  const dir = agentsDirOf(file, sessionId);
+  let snap = dir ? await agentSnapshot(dir, { wait: false }) : null;
+  if (unreadOf(entry, st, snap) > COLD_MIN) {
+    const end = await coldTurn();
+    try {
+      // Again once the turn came, which can be a long wait: what landed meanwhile is paced too.
+      try { st = await fs.promises.stat(file); } catch { return; }
+      if (dir) snap = await agentSnapshot(dir, { wait: false });
+      const paced = coldPace(pause);
+      await advance(entry.state, file, st, (d) => consume(entry.state, d), paced);
+      if (snap) await walkAgentsAsync(snap, entry.agentCache, paced, false);
+    } finally { end(); }
+  }
+  entry.checked = true;
+}
+
 /**
  * sessionGraph without holding the event loop: the same answer, with the walk
  * done in steps that pause between them. A graph with nothing new to walk never
@@ -1382,8 +1551,25 @@ async function walkAsync(file, sessionId, { now = Date.now(), pause = nextTurn }
   try { st = fs.statSync(file); } catch { return null; }
   const key = sessionId || file;
   const entry = entryFor(key, file, sessionId, st.size);
-  // In the cache before the first pause, so a second caller shares this walk.
+  // In the cache before the first pause, so a second caller shares this walk;
+  // and among the walks under way, so one that comes after the cache let it go does too.
   touch(key, entry);
+  const leave = walkOn(key, entry);
+  try {
+    // A cold walk of this entry under way is JOINED, never repeated: this walk
+    // waits for it and goes on from where it got to.
+    while (entry.cold) await entry.cold;
+    if (!entry.checked) {
+      const run = coldCatchUp(entry, file, sessionId, st, pause);
+      entry.cold = run.then(() => { entry.cold = null; }, () => { entry.cold = null; });
+      await run;   // its failure is this walk's, as a failed step's would be
+    }
+    return await walkOnward(entry, key, file, sessionId, st, now, pause, again, header);
+  } finally { leave(); }
+}
+
+/** The rest of walkAsync: from the cursors as they are, to the answer. */
+async function walkOnward(entry, key, file, sessionId, st, now, pause, again, header) {
   await advance(entry.state, file, st, (d) => consume(entry.state, d), pause);
   const dir = agentsDirOf(file, sessionId);
   // The first listing is taken without waiting for the watches' news (see
@@ -1485,10 +1671,10 @@ function agentBytesOf(file, sessionId) {
 }
 
 /** Forgets every walk, and every kept agent listing with its watches. */
-function resetCache() { cache.clear(); resetAgentDirs(); }
+function resetCache() { cache.clear(); cacheBytes = 0; walking.clear(); resetAgentDirs(); }
 
 module.exports = {
   sessionGraph, sessionOverview, sessionGraphAsync, sessionOverviewAsync, sessionCursorAsync, agentBytesOf, resetCache,
   walkLines, walkLinesAsync, usageOnce, creationSplit, turnNodes, newState, consume, buildWire, buildHeader, clip,
-  CACHE_MAX, LABEL_MAX, AGENT_RECHECK_MS,
+  CACHE_MAX, CACHE_BYTES, COLD_MIN, COLD_BPS, LABEL_MAX, AGENT_RECHECK_MS,
 };
