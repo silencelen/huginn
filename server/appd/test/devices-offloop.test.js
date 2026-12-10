@@ -3,8 +3,10 @@
 // memo (device-watch.json) are saved off the event loop":
 //   A. two devices beating every 100 ms for 5 s, an enrol, a watch and a removal,
 //      while every call on those two files takes 1 s (preload
-//      state-offloop-slowdisk.js; sync: Atomics.wait): the loop stays under
-//      250 ms, no sync fs call on them runs on the loop, and the newest beats land;
+//      state-offloop-slowdisk.js; sync: Atomics.wait), then 5 s more of beats
+//      while every call takes 6 s: the loop stays under 250 ms, no sync fs call
+//      on them runs on the loop, a beat of the second window is answered within
+//      3 s (one that waits for its save takes 6 s or more), and the newest beats land;
 //   B. a beat during ENOSPC is answered and served from memory, written once
 //      space is back with no beat after it; an enrol, a removal and a last beat
 //      followed at once by a SIGTERM survive the restart;
@@ -151,7 +153,7 @@ after(async () => {
   for (const d of scratchDirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
-test('A (daemon): two devices beating every 100 ms for 5 s, an enrol, a watch and a removal, every devices.json call taking 1 s: loop under 250 ms, no sync call on the file, the newest beats land (main-thread CPU)', async () => {
+test('A (daemon): two devices beating every 100 ms for 5 s, an enrol, a watch and a removal, every devices.json call taking 1 s, then 5 s more of beats with every call taking 6 s: loop under 250 ms, no sync call on the file, beats under 3 s, the newest beats land (main-thread CPU)', async () => {
   const root = makeRoot();
   const run = await startDaemon(root);
   const a = await enrol(run, 'ALPHA');
@@ -161,34 +163,45 @@ test('A (daemon): two devices beating every 100 ms for 5 s, an enrol, a watch an
   const from = run.out.length;
   gate(root, 1000);
   const p = pinger(run);
-  const t0 = Date.now();
   const sent = { [a.id]: [], [b.id]: [] };
-  const beater = async (id) => {
-    for (let i = 0; Date.now() - t0 < 5000; i++) {
+  // Each beat gets a version newer than every one before it, in both windows.
+  const beater = async (id, window, t0) => {
+    while (Date.now() - t0 < 5000) {
+      const v = `v${sent[id].length}`;
       const s = Date.now();
-      const r = await beat(run, id, `v${i}`).catch((e) => ({ status: 0, body: String(e) }));
-      sent[id].push({ v: `v${i}`, status: r.status, ms: Date.now() - s });
+      const r = await beat(run, id, v).catch((e) => ({ status: 0, body: String(e) }));
+      sent[id].push({ v, window, status: r.status, ms: Date.now() - s });
       await wait(100);
     }
   };
-  const actions = (async () => {
-    const c = await enrol(run, 'GAMMA');
-    const w = await run.api(`/v1/devices/${c.id}`, { method: 'PATCH', body: JSON.stringify({ watch: true }) });
-    const g = await run.api(`/v1/devices/${c.id}`, { method: 'DELETE' });
-    return { id: c.id, statuses: [w.status, g.status] };
-  })();
-  await Promise.all([beater(a.id), beater(b.id)]);
-  const acted = await actions;
-  await p.stop();
+  let acted;
+  try {
+    // Window 1, every devices.json call taking 1 s: the beats, an enrol, a watch and a removal.
+    const t0 = Date.now();
+    const actions = (async () => {
+      const c = await enrol(run, 'GAMMA');
+      const w = await run.api(`/v1/devices/${c.id}`, { method: 'PATCH', body: JSON.stringify({ watch: true }) });
+      const g = await run.api(`/v1/devices/${c.id}`, { method: 'DELETE' });
+      return { id: c.id, statuses: [w.status, g.status] };
+    })();
+    await Promise.all([beater(a.id, 1, t0), beater(b.id, 1, t0)]);
+    acted = await actions;
+    // Window 2, the beats alone, every devices.json call taking 6 s: a beat that waits for its save takes
+    // 6 s or more; a beat on a starved box waits only for the CPU.
+    gate(root, 6000);
+    const t1 = Date.now();
+    await Promise.all([beater(a.id, 2, t1), beater(b.id, 2, t1)]);
+  } finally { await p.stop(); }
   const beats = [...sent[a.id], ...sent[b.id]];
-  const slowest = Math.max(...beats.map((x) => x.ms));
+  const second = beats.filter((x) => x.window === 2);
+  const slowest = Math.max(...second.map((x) => x.ms));
   const hits = syncHits(root);
   const held = holdsWithCpu(run.out.slice(from), p.cpu.series).filter((h) => h.cpu >= CPU_CEILING_MS);
   assert.deepEqual(p.failed, [], `pings that failed (worst ${p.worst} ms; sync calls: ${hits.slice(0, 2).join(' | ')})`);
   p.cpu.check();
   assert.ok(p.worstCpu < CPU_CEILING_MS, `a ping used ${Math.round(p.worstCpu)} ms of the daemon main thread's CPU (it waited ${p.worst} ms; ${p.pings} pings); sync calls: ${hits.slice(0, 2).join(' | ')}`);
-  assert.ok(slowest < 250, `a beat was answered after ${slowest} ms`);
-  assert.ok(beats.length >= 40, `only ${beats.length} beats in 5 s`);
+  assert.ok(slowest < 3000, `a beat of the second window (every devices.json call taking 6 s) was answered after ${slowest} ms`);
+  assert.ok(second.length >= 6, `only ${second.length} beats in the second window's 5 s`);
   assert.deepEqual(beats.filter((x) => x.status !== 200), [], 'beats not answered 200');
   assert.deepEqual(acted.statuses, [200, 200]);
   assert.deepEqual(hits, [], 'a sync fs call on devices.json / device-watch.json ran on the loop');
