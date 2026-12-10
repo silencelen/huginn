@@ -29,8 +29,9 @@ const { cpuMeter, CPU_CEILING_MS } = require('./mainthread-cpu');
 const { readTranscript } = require('../lib/transcript');
 const { writeTranscript } = require('./synthetic-transcript');
 
-const PORT = 15130 + (process.pid % 50);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 15130 + (process.pid % 50);   // the block's pick; before() moves to a free port of it (./daemon-port)
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');
 const SESS = `toff_${process.pid}`;
 const BROKEN = `toffx_${process.pid}`;
 const CLAUDE_ID = `toff-${process.pid}-0000`;
@@ -76,6 +77,14 @@ before(async () => {
   const notAFile = path.join(tmp, 'projects', 'p', 'not-a-file.jsonl');
   fs.mkdirSync(notAFile);
   session(BROKEN, notAFile);
+  // Another run of this file (another clone, on the same box) may hold this
+  // port: the daemon could not listen, and the setup read another's answers.
+  PORT = await freePortInBlock(15130, PORT, 50);
+  BASE = `http://127.0.0.1:${PORT}`;
+  // What the daemon prints goes to a file (it went nowhere before): never a
+  // pipe the test could leave unread while it measures the daemon.
+  const said = path.join(tmp, 'daemon.out');
+  const saidFd = fs.openSync(said, 'w');
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -89,13 +98,15 @@ before(async () => {
       HUGINN_APPD_WORKDIR: tmp,
       HUGINN_APPD_TMUX_SOCKET: TMUX_SOCK,
     },
-    stdio: 'ignore',
+    stdio: ['ignore', saidFd, saidFd],
   });
+  fs.closeSync(saidFd);
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < 300; i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => fs.readFileSync(said, 'utf8'), PORT);   // what answered is this daemon, or the error says what it printed
   if ((await api('/v1/scratchpads')).status === 401) throw new Error(`port ${PORT} is held by another huginn-appd`);
 });
 
