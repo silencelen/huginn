@@ -21,6 +21,11 @@ version number collided. Entries below are reconstructed from the shipping commi
   transcript's history pages no longer wait for a reader thread, a transcript that grows while a page is read is
   answered as it is now, and an idle poll reads only from its place.
 - The headroom tick is named in the daemon's log line about a held event loop.
+- After a restart, or when a session's history grew a lot while nobody looked, the daemon reads a large history one
+  session at a time and at a measured pace (at most about a quarter of a slow disk's time) instead of at the disk's
+  full speed: a read that hangs gives its turn up after 30 s instead of stalling every other large session, a second
+  request for the same session joins that read instead of starting another, a project's dashboard shows its small
+  members first, and the session-map cache keeps more sessions within a memory bound that matches what it holds.
 
 ## 3.30.1 — 2026-12-09
 
