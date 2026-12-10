@@ -71,17 +71,27 @@ function startTime(pid) {
   } catch { return null; }
 }
 
+// The watchdog runs as whoever runs the tests, which in the release gate is
+// root, so it refuses anything it was not plainly handed: a pid that is not a
+// whole number above 1 (a `kill -KILL -1` or `0` from root would reach every
+// process or the whole group), a socket path that is a symlink (`[ -S ]`
+// follows it, and `kill-server` would stop the server it points to, which can
+// be the user's own), and a server that accepts and never answers (it would
+// hold the watchdog, and every socket after it, for good): the same rules
+// cleanup() keeps with lstat and its 3 s timeout.
 const WATCHDOG = [
   'dir=$1; self=$2; kids=""',
   'while read -r pid start; do kids="$kids $pid:$start"; done',
   'for k in $kids; do',
   '  pid=${k%%:*}; start=${k#*:}',
+  '  case $pid in ""|*[!0-9]*) continue;; esac',
+  '  [ "$pid" -gt 1 ] || continue',
   '  now=$(sed "s/^.*) //" "/proc/$pid/stat" 2>/dev/null | cut -d" " -f20)',
   '  [ -n "$now" ] && [ "$now" = "$start" ] && kill -KILL "$pid" 2>/dev/null',
   'done',
   'for s in "$dir"/huginn-*-"$self"; do',
-  '  [ -S "$s" ] || continue',
-  '  tmux -S "$s" kill-server 2>/dev/null',
+  '  [ -S "$s" ] && [ ! -L "$s" ] || continue',
+  '  timeout -s KILL 3 tmux -S "$s" kill-server 2>/dev/null',
   '  rm -f "$s"',
   'done',
 ].join('\n');
@@ -94,7 +104,7 @@ let watchdog = null;
  * pid's scratch sockets. Call it right after spawning a daemon.
  */
 function endWithThisProcess(child) {
-  const start = child && child.pid ? startTime(child.pid) : null;
+  const start = child && Number.isInteger(child.pid) && child.pid > 1 ? startTime(child.pid) : null;
   if (!start) return;
   if (!watchdog) {
     const env = { ...process.env };
