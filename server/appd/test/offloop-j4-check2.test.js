@@ -37,7 +37,8 @@ require('./tmux-cleanup');
 const { stopDaemon } = require('./stop-daemon');
 const ledgerLib = require('../lib/usageledger');
 
-const PORT = 10550 + (process.pid % 20);
+let PORT = 10550 + (process.pid % 20);   // the block's pick; startDaemon() moves to a free port of it (./daemon-port)
+const { freePortInBlock, ownDaemon } = require('./daemon-port');
 const TMUX_SOCK = `huginn-test-j4c2-${process.pid}`;
 const HEX = String(process.pid).padStart(12, '0');
 const uuid = (n) => `0f4e0c20-0000-4000-80${String(n).padStart(2, '0')}-${HEX}`;
@@ -169,6 +170,9 @@ before(async () => {
 /** The test daemon on the scratch dirs with this file preloaded; resolves once it answers. */
 async function startDaemon() {
   const tmp = run.tmp;
+  // Another run of this file (another clone, on the same box) may hold this
+  // port: the daemon could not listen, and the setup read another's answers.
+  PORT = await freePortInBlock(10550, PORT);
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -197,6 +201,7 @@ async function startDaemon() {
     if ((await api('/v1/ping', { ms: 5000 })).status === 200) break;
     await wait(100);
   }
+  await ownDaemon(child, () => run.out, PORT);   // what answered is this daemon, or the error says what it printed
   if ((await api('/v1/scratchpads')).status === 401) throw new Error(`port ${PORT} is held by another huginn-appd`);
 }
 

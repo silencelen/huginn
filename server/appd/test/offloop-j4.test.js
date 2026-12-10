@@ -38,7 +38,8 @@ const sg = require('../lib/sessiongraph');
 const ledgerLib = require('../lib/usageledger');
 
 const APPD = path.join(__dirname, '..', 'huginn-appd.js');
-const PORT = 18360 + (process.pid % 20);
+let PORT = 18360 + (process.pid % 20);   // the block's pick; before() moves to a free port of it (./daemon-port)
+const { freePortInBlock, ownDaemon } = require('./daemon-port');
 const SESS = `jfour_${process.pid}`;
 const SESS_GONE = `jfourgone_${process.pid}`;
 const HEX = String(process.pid).padStart(12, '0');
@@ -140,6 +141,9 @@ before(async () => {
   run.log = path.join(tmp, 'slow.log');
   run.gate = path.join(tmp, 'slow.gate');
   fs.writeFileSync(run.log, '');
+  // Another run of this file (another clone, on the same box) may hold this
+  // port: the daemon could not listen, and the setup read another's answers.
+  PORT = await freePortInBlock(18360, PORT);
   const child = spawn(process.execPath, [APPD], {
     env: {
       ...process.env,
@@ -167,6 +171,7 @@ before(async () => {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up yet */ }
     await wait(100);
   }
+  await ownDaemon(child, () => run.out, PORT);   // what answered is this daemon, or the error says what it printed
   if ((await api('/v1/scratchpads')).status === 401) throw new Error(`port ${PORT} is held by another huginn-appd`);
 });
 
