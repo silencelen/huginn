@@ -136,6 +136,21 @@ function fixtureMain() {
         .split('{ws}').join(String(out.wrong.start)).split('{w}').join(String(w.pid));
       for (const t of plan.records) wd.stdin.write(`${fill(t)}\n`);
     }
+    if (plan.strangers) {
+      // Pids that are not this process's children (dry runs only): its parent,
+      // itself, one its parent started, and an orphaned grandchild.
+      const g = cp.spawnSync('/bin/sh', ['-c', 'sleep 600 >/dev/null 2>&1 & echo $!'], { encoding: 'utf8' });
+      const orphan = Number(String(g.stdout).trim());
+      out.others = [{ pid: orphan, start: startOf(orphan) }];
+      for (const pid of [process.ppid, process.pid, ...plan.strangers, orphan]) endWithThisProcess({ pid });
+    }
+    if (plan.ownKinds) {
+      // Own children of other shapes: one detached in a session of its own, and
+      // a shell that execs the real program in its place.
+      const d = cp.spawn('sleep', ['600'], { stdio: 'ignore', detached: true });
+      const e = cp.spawn('/bin/sh', ['-c', 'exec sleep 600'], { stdio: 'ignore' });
+      for (const c of [d, e]) { endWithThisProcess(c); out.kids.push(rec(c)); }
+    }
     if (plan.exited) {
       const c = daemonLike();
       endWithThisProcess(c);
@@ -210,7 +225,7 @@ async function tidy(s, runs, extra = []) {
   for (const r of runs) {
     const i = r.info;
     if (alive(i.tmux)) tmux(['-S', i.tmux.sock, 'kill-server']);
-    for (const p of [...i.kids, i.free, i.wrong, i.exited, i.tmux]) stop(p);
+    for (const p of [...i.kids, i.free, i.wrong, i.exited, i.tmux, ...(i.others || [])]) stop(p);
     if (i.wd && !(await until(() => !alive(i.wd), 10000))) stop(i.wd);
   }
   for (const p of extra) stop(p);
@@ -416,4 +431,33 @@ test('a tmux server not scheduled for 3 s ends once it runs again, or keeps its 
     if (alive(server)) process.kill(server.pid, 'SIGCONT');
     await tidy(s, runs);
   }
+});
+
+test('a pid that is not the file\'s own child is never signalled: its parent, itself, a stranger, an orphan', async () => {
+  const s = scratch();
+  const runs = [];
+  const sib = spawn('sleep', ['600'], { stdio: 'ignore' });
+  const stranger = { pid: sib.pid, start: startOf(sib.pid) };
+  try {
+    const r = await fixture(s, { dry: true, kids: 1, end: 'wait', strangers: [stranger.pid] });
+    runs.push(r);
+    assert.ok(r.info.injected, 'the watchdog could not be dry-run');
+    assert.ok(r.info.others[0].start, 'the orphaned grandchild was running');
+    r.child.kill('SIGKILL');
+    assert.ok(await until(() => !alive(r.info.wd), 20000), 'the watchdog finished');
+    assert.deepEqual(wouldKill(s), [String(r.info.kids[0].pid)], 'only the file\'s own child');
+  } finally { await tidy(s, runs, [stranger]); }
+});
+
+test('an own child started detached, or as sh -c exec, is still handed over and ended', async () => {
+  const s = scratch();
+  const runs = [];
+  try {
+    const r = await fixture(s, { kids: 1, ownKinds: true, end: 'wait' });
+    runs.push(r);
+    assert.equal(r.info.kids.length, 3, 'three own children');
+    r.child.kill('SIGKILL');
+    assert.ok(await until(() => !alive(r.info.wd), 20000), 'the watchdog finished');
+    assert.deepEqual(r.info.kids.filter(alive).map((k) => k.pid), [], 'every own child is gone');
+  } finally { await tidy(s, runs); }
 });
