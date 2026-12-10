@@ -437,7 +437,9 @@ async function listTranscriptsAsync(root, depth = 0, out = [], readMs = READ_STU
  * @returns {files: stat'ed, candidates: opened, scanned: read (had new bytes), bytesRead, counted, ms}, and
  *   what it left out (Train J, J4), each only when there is one: gaveUp (every file or folder given up: a read
  *   unanswered past [readMs], or none started once STUCK_OUT_MAX given-up reads were out), stuck (the first of
- *   them), skipped (passed by while a read of it given up earlier is still out), ended (stopped at the limit)
+ *   them), skipped (passed by while a read of it given up earlier is still out), folders (those of gaveUp and
+ *   skipped that are folders: every transcript under one is out), ended (stopped at the limit), unlisted (what
+ *   a listing cut at the limit, or a root after the stop, held was not looked at: no number for it)
  */
 async function sweep(ledger, roots, { sinceMs = DEFAULT_SINCE_MS, backfillMs = 0, now = Date.now(), readMs = READ_STUCK_MS } = {}) {
   const t0 = Date.now();
@@ -447,8 +449,11 @@ async function sweep(ledger, roots, { sinceMs = DEFAULT_SINCE_MS, backfillMs = 0
   // the rest until STUCK_OUT_MAX given-up reads are out: then it reads nothing
   // more and ends. Nothing is forgotten on a listing it did not finish.
   let whole = true;
+  // At the limit no read starts, and every listed file the pass would have read
+  // is named as given up: what is left out is never counted short.
+  let full = false;
   const leftOut = ({ file, dir, skipped }) => {
-    if (dir) whole = false;
+    if (dir) { whole = false; (stats.folders || (stats.folders = [])).push(file); }
     if (skipped) { (stats.skipped || (stats.skipped = [])).push(file); return; }
     if (stats.stuck === undefined) stats.stuck = file;
     (stats.gaveUp || (stats.gaveUp = [])).push(file);
@@ -470,7 +475,7 @@ async function sweep(ledger, roots, { sinceMs = DEFAULT_SINCE_MS, backfillMs = 0
         if (entry) entry.seenAt = now;
         continue;
       }
-      if (stuckOut >= STUCK_OUT_MAX) { leftOut({ file }); return stop(); }
+      if (full || stuckOut >= STUCK_OUT_MAX) { full = true; leftOut({ file }); continue; }
       const r = await scanFile(ledger, file, { now, readMs });
       if (r.stuck) { leftOut({ file }); continue; }
       stats.candidates += 1;
@@ -478,7 +483,8 @@ async function sweep(ledger, roots, { sinceMs = DEFAULT_SINCE_MS, backfillMs = 0
       stats.bytesRead += r.bytesRead;
       stats.counted += r.counted;
     }
-    if (listed.ended) return stop();
+    if (listed.ended || (full && roots.indexOf(root) < roots.length - 1)) stats.unlisted = true;
+    if (listed.ended || full) return stop();
   }
   if (whole) {
     for (const [file, entry] of Object.entries(ledger.files)) {
