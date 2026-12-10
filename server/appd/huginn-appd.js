@@ -18420,9 +18420,8 @@ function headroomCadence(sessions) {
 
 function scheduleHeadroom(ms) {
   if (headroomTimer) clearTimeout(headroomTimer);
-  headroomTimer = setTimeout(() => {
-    headroomTick().catch((e) => log('headroom: tick failed', e.message));
-  }, ms);
+  // Marked, so a loop hold during the tick names it ("headroom" in the lag line): unmarked, its holds named no job.
+  headroomTimer = setTimeout(marked('headroom', () => headroomTick().catch((e) => log('headroom: tick failed', e.message))), ms);
   if (headroomTimer.unref) headroomTimer.unref();
 }
 
@@ -20023,7 +20022,7 @@ async function autoswitchTick() {
 // The first pass runs a few seconds after start rather than immediately: the
 // session list, the state files and the account store all settle first, and a
 // tick that runs before them sees an empty host and writes it down.
-setTimeout(() => { headroomTick().catch(() => { }); }, 5_000).unref();
+setTimeout(marked('headroom', () => headroomTick().catch(() => { })), 5_000).unref();
 
 
 let alertTimer = null;
