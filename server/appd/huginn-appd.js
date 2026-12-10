@@ -1199,8 +1199,15 @@ async function queueAddressRename(name, { record = true } = {}) {
   if (record) {
     const st = readSessionState(name);
     // A FRESH read (E19): the memo can be two seconds older than a row, and a
-    // `from` missed here makes the person's earlier name look newly typed.
-    const row = sessionNames.liveRowFor(readNativeRegistry(Date.now(), { force: true }), st && st.sessionId);
+    // `from` missed here makes the person's earlier name look newly typed. Made
+    // on libuv's pool (Train K), and bounded: when no read comes back in time (a
+    // disk that hangs) nothing is recorded and nothing is queued this time.
+    const rows = await readNativeRegistry(Date.now(), { force: true, offLoop: true });
+    if (!rows) {
+      log(`rename: ${name}: no registry read came back in time; /rename not queued, nothing recorded`);
+      return false;
+    }
+    const row = sessionNames.liveRowFor(rows, st && st.sessionId);
     from = row && row.name ? row.name : null;
     registryAddress(name, { want: send.text.slice('/rename '.length), from, at: Date.now(), triedAt: 0 });
   }
@@ -1307,12 +1314,17 @@ async function reconcileAddresses(liveNames) {
  * daemon's own names: the name it was renamed from (`renameFrom`) or a registry
  * entry, whose own names hold its launches'; with neither, only "already called
  * that" holds. Null types it; anything else is the drop reason, said in the journal.
+ *
+ * The read is made on libuv's pool (Train K), bounded: 'unread' when no read
+ * came back in time (a disk that hangs). The /rename is then neither typed nor
+ * let go: pumpQueue holds it and asks again on its next pass.
  */
-function queuedRenameOvertaken(name, entry, st) {
+async function queuedRenameOvertaken(name, entry, st) {
   const want = String(entry.text || '').slice('/rename '.length);
+  const rows = await readNativeRegistry(Date.now(), { force: true, offLoop: true });
+  if (!rows) return 'unread';
   const reg = loadRegistry()[name] || null;
-  const row = sessionNames.liveRowFor(readNativeRegistry(Date.now(), { force: true }),
-    (st && st.sessionId) || (reg && reg.claudeSessionId));
+  const row = sessionNames.liveRowFor(rows, (st && st.sessionId) || (reg && reg.claudeSessionId));
   if (!row) return null;
   const step = sessionNames.addressStep({
     want, from: entry.renameFrom, own: reg && reg.claudeNames, live: row.name, liveSource: row.nameSource, retryMs: 0,
@@ -5920,19 +5932,28 @@ async function pumpQueue(name) {
       }
       // A queued `/rename` that Claude Code's live name has overtaken (a name
       // typed by hand, or the one it would give) is let go, never typed. Asked
-      // on every pass, after the gate and with no await before sendTextToPane;
-      // that call still waits on a few tmux round trips (the pane capture, the
+      // on every pass, after the gate; its registry read, made on libuv's pool,
+      // is the one await between the gate and sendTextToPane (Train K). That
+      // call still waits on a few tmux round trips (the pane capture, the
       // buffer load) before its paste, so a name that reaches the record inside
       // that last moment is not seen (a known, narrow gap: the test
-      // "A3 (seam)" in routes-rename-overtaken-checks pins it, skipped).
+      // "A3 (seam)" in routes-rename-overtaken-checks pins it, skipped). No read
+      // back in time ('unread'): held, neither typed nor let go, and asked again
+      // on the next pass; the queue's own drop rules (below) still apply to it.
+      let unread = false;
       if (entry.kind === 'rename') {
-        const overtaken = queuedRenameOvertaken(name, entry, gate.sessionState);
-        if (overtaken) {
+        const overtaken = await queuedRenameOvertaken(name, entry, gate.sessionState);
+        if (q.entries[0] !== entry) continue;   // taken out while the registry was read
+        if (overtaken === 'unread') {
+          if (!entry.registryUnread) log(`rename: ${name}: the queued ${entry.text} is held: no registry read came back in time; asked again on the next pass`);
+          entry.registryUnread = true;
+          unread = true;
+        } else if (overtaken) {
           q.entries.shift();
           draftHeld.delete(name);
           entry.settle({ delivered: false, dropped: overtaken });
           continue;
-        }
+        } else entry.registryUnread = false;
       }
       const now = Date.now();
       const reason = typing.dropReason(entry, {
@@ -5957,6 +5978,7 @@ async function pumpQueue(name) {
         entry.settle({ delivered: false, dropped: reason });
         continue;
       }
+      if (unread) return;   // the /rename's check had no registry read: held for the next pass
       // HOTFIX 3.0.3: a PERSON's message never waits for a turn boundary. 3.0.0
       // held it in this queue until the turn ended — invisible to the sender,
       // and on a session inside a long agent turn "the message just disappears".
@@ -16924,10 +16946,10 @@ function readNativeRegistry(now = Date.now(), { force = false, offLoop = false }
  * again at its next turn (nativeRegistryEntry). With two reads out and both
  * stuck, a caller answers so at once.
  *
- * Three forced callers still read synchronously: queueAddressRename and
- * queuedRenameOvertaken, whose directory reads routes-rename-overtaken-checks
- * counts through fs.readdirSync, and conversationRunning, a synchronous answer
- * with four callers.
+ * One forced caller still reads synchronously: conversationRunning, a
+ * synchronous answer with four callers. queueAddressRename and
+ * queuedRenameOvertaken read here since Train K (offLoop), each answering a
+ * null of its own: nothing recorded or queued, or the /rename held.
  */
 const NATIVE_REGISTRY_STUCK_MS = stateFileLib.RETRY_AFTER_MS;
 const nativeRegistryReads = [];   // the reads out: at most one not stuck, at most two in all
