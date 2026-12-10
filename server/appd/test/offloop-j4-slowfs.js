@@ -11,8 +11,11 @@
 //   - a read of Claude Code's session registry: readdirSync of
 //     `<root>/sessions`, readFileSync of a file in it;
 //   - existsSync of a transcript (`*.jsonl` under the root).
-// The test asserts the log holds none of these: nothing is timed, so a loaded
-// box can neither pass nor fail it.
+// A read of the registry through fs.promises.readdir is logged too, as
+// `async readdir`, and never held: it shows that a read was made at all, and by
+// what, so a check cannot pass because nothing read.
+// The test asserts the log holds none of the synchronous lines: nothing is
+// timed, so a loaded box can neither pass nor fail it.
 const fs = require('node:fs');
 const path = require('node:path');
 const { isMainThread } = require('node:worker_threads');
@@ -24,6 +27,7 @@ if (root && isMainThread) {
   const gate = process.env.J4_SLOW_GATE || '';
   const real = {};
   for (const n of ['openSync', 'closeSync', 'readSync', 'readFileSync', 'readdirSync', 'existsSync', 'appendFileSync']) real[n] = fs[n];
+  const preaddir = fs.promises.readdir;
   const hold = new Int32Array(new SharedArrayBuffer(4));
   const registry = path.join(root, 'sessions');
   const str = (p) => ((typeof p === 'string' || Buffer.isBuffer(p)) ? String(p) : (p instanceof URL ? p.pathname : ''));
@@ -32,13 +36,15 @@ if (root && isMainThread) {
   const registryFile = (s) => s.startsWith(registry + path.sep);
   const fds = new Map();
   const armed = () => !!gate && real.existsSync(gate);
-  const block = (what, s) => {
-    const where = String(new Error().stack || '').split('\n').slice(3)
-      .filter((l) => /huginn-appd\.js|[\\/]lib[\\/]/.test(l)).slice(0, 6)
-      .map((l) => l.trim().replace(/^at /, '').replace(/\(.*[\\/]/, '(')).join(' < ');
-    try { if (log) real.appendFileSync(log, `${what} ${path.relative(root, s)} :: ${where}\n`); } catch { /* best effort */ }
-    Atomics.wait(hold, 0, 0, ms);
+  // The daemon's own frames (this file's are left out), async callers included.
+  const where = () => String(new Error().stack || '').split('\n').slice(1)
+    .filter((l) => /huginn-appd\.js|[\\/]lib[\\/]/.test(l)).slice(0, 8)
+    .map((l) => l.trim().replace(/^at /, '').replace(/\(.*[\\/]/, '(')).join(' < ');
+  const note = (what, s) => {
+    try { if (log) real.appendFileSync(log, `${what} ${path.relative(root, s)} :: ${where()}\n`); } catch { /* best effort */ }
   };
+  const block = (what, s) => { note(what, s); Atomics.wait(hold, 0, 0, ms); };
+
   fs.openSync = function openSync(p, ...a) {
     const fd = real.openSync.call(this, p, ...a);
     const s = str(p);
@@ -64,5 +70,10 @@ if (root && isMainThread) {
     const s = str(p);
     if (inRoot(s) && s.endsWith('.jsonl') && armed()) block('existsSync', s);
     return real.existsSync.call(this, p);
+  };
+  fs.promises.readdir = function readdir(p, ...a) {
+    const s = str(p).replace(/[\\/]+$/, '');
+    if (s === registry && armed()) note('async readdir', s);
+    return preaddir.call(this, p, ...a);
   };
 }

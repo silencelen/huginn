@@ -58,6 +58,38 @@ const FORGET_FILE_MS = 30 * 86_400_000;
 const DEFAULT_SINCE_MS = 10 * 60 * 1000;
 /** How deep under a projects root transcripts live: <slug>/<id>.jsonl, <slug>/<id>/subagents/*.jsonl and <slug>/<id>/subagents/workflows/<wf>/*.jsonl (Claude Code 2.1.316). */
 const MAX_DEPTH = 6;
+/**
+ * How long one listing, stat, open or read of a sweep may go unanswered (Train
+ * J, J4; lib/statefile.js RETRY_AFTER_MS): past it the sweep gives that file up
+ * for this pass and ends. A disk that never answers one read must not hold the
+ * sweep, and with it every sweep after it, for good.
+ */
+const READ_STUCK_MS = require('./statefile').RETRY_AFTER_MS;
+const STUCK = 'ESWEEPSTUCK';
+let stuckOut = 0;   // reads given up and not back yet: each still holds one of libuv's threads
+const isStuck = (e) => !!e && e.code === STUCK;
+/** [p], or an ESWEEPSTUCK error past [ms]; what it answers later goes to [late] (a handle opened late is closed). */
+function within(p, ms, late = () => { }) {
+  let timer;
+  const bound = new Promise((_, no) => {
+    timer = setTimeout(() => {
+      stuckOut += 1;
+      p.then(late, () => { }).catch(() => { }).finally(() => { stuckOut -= 1; });
+      no(Object.assign(new Error('a transcript read did not return in time'), { code: STUCK }));
+    }, ms);
+  });
+  return Promise.race([p, bound]).finally(() => clearTimeout(timer));
+}
+/** The days one file's pass counted (scanFile), added into the ledger's. */
+function addDays(ledger, found) {
+  for (const [day, row] of Object.entries(found.days)) {
+    const into = ledger.days[day] || (ledger.days[day] = { byModel: {} });
+    for (const [key, b] of Object.entries(row.byModel)) {
+      const t = into.byModel[key] || (into.byModel[key] = emptyBucket());
+      for (const k of Object.keys(b)) t[k] += b[k];
+    }
+  }
+}
 
 const RAW_ASSISTANT = Buffer.from('"type":"assistant"');
 const RAW_USAGE = Buffer.from('"usage"');
@@ -265,19 +297,32 @@ function wantLine(line) {
  *
  * @returns {bytesRead, lines, counted}
  */
-async function scanFile(ledger, file, { now = Date.now(), yieldEvery = 4 } = {}) {
+async function scanFile(ledger, file, { now = Date.now(), yieldEvery = 4, readMs = READ_STUCK_MS } = {}) {
   const out = { bytesRead: 0, lines: 0, counted: 0 };
+  const givenUp = () => { out.stuck = true; return out; };
   let st;
-  try { st = await fs.promises.stat(file); } catch { return out; }
-  const entry = ledger.files[file] || (ledger.files[file] = { offset: 0, seen: [] });
-  if (!Array.isArray(entry.seen)) entry.seen = [];
+  try { st = await within(fs.promises.stat(file), readMs); } catch (e) { return isStuck(e) ? givenUp() : out; }
+  // What this pass learns is kept aside and put into the ledger only where the
+  // pass stops (Train J, J4): a pass given up at a read the disk never answered
+  // leaves the file's offset, its seen ring and the days as they were, so the
+  // pass after it counts nothing twice.
+  const known = ledger.files[file];
+  const entry = { ...(known || { offset: 0 }), seen: known && Array.isArray(known.seen) ? known.seen.slice() : [] };
   entry.seenAt = now;
   entry.mtimeMs = st.mtimeMs;
   if (st.size < entry.offset) { entry.offset = 0; entry.seen = []; }
-  if (st.size === entry.offset) return out;
+  const found = { days: {} };
+  const commit = () => {
+    if (known) Object.assign(known, entry); else ledger.files[file] = entry;
+    addDays(ledger, found);
+    return out;
+  };
+  if (st.size === entry.offset) return commit();
 
   let fh;
-  try { fh = await fs.promises.open(file, 'r'); } catch { return out; }
+  try { fh = await within(fs.promises.open(file, 'r'), readMs, (late) => late.close().catch(() => { })); } catch (e) { return isStuck(e) ? givenUp() : commit(); }
+  let failed = null;
+  let stuck = false;
   try {
     let pos = entry.offset;
     let carry = Buffer.alloc(0);
@@ -285,7 +330,7 @@ async function scanFile(ledger, file, { now = Date.now(), yieldEvery = 4 } = {})
     const end = st.size;
     while (pos < end) {
       const buf = Buffer.alloc(Math.min(CHUNK, end - pos));
-      const { bytesRead: n } = await fh.read(buf, 0, buf.length, pos);
+      const { bytesRead: n } = await within(fh.read(buf, 0, buf.length, pos), readMs);
       if (n <= 0) break;
       pos += n;
       out.bytesRead += n;
@@ -302,14 +347,20 @@ async function scanFile(ledger, file, { now = Date.now(), yieldEvery = 4 } = {})
         if (!wantLine(line)) continue;
         let d;
         try { d = JSON.parse(line.toString('utf8')); } catch { continue; }
-        if (ingestRecord(ledger, d, null, entry.seen)) out.counted += 1;
+        if (ingestRecord(found, d, null, entry.seen)) out.counted += 1;
       }
       carry = Buffer.from(chunk.subarray(at));
       if (++chunks % yieldEvery === 0) await new Promise((r) => setImmediate(r));
     }
-  } finally {
-    try { await fh.close(); } catch { /* closed */ }
+  } catch (e) {
+    if (isStuck(e)) stuck = true; else failed = e;
   }
+  // Nor is a close waited on past the bound: the bytes are read by then.
+  if (stuck) fh.close().catch(() => { }); else await within(fh.close(), readMs).catch(() => { });
+  if (stuck) return givenUp();
+  // A read that failed keeps what came before it, as it always did.
+  commit();
+  if (failed) throw failed;
   return out;
 }
 
@@ -329,15 +380,15 @@ function listTranscripts(root, depth = 0, out = []) {
 }
 
 /** listTranscripts with the listings and stats on libuv's pool (sweep): the same files, in the same order. */
-async function listTranscriptsAsync(root, depth = 0, out = []) {
+async function listTranscriptsAsync(root, depth = 0, out = [], readMs = READ_STUCK_MS) {
   let names;
-  try { names = await fs.promises.readdir(root, { withFileTypes: true }); } catch { return out; }
+  try { names = await within(fs.promises.readdir(root, { withFileTypes: true }), readMs); } catch (e) { if (isStuck(e)) throw e; return out; }
   for (const e of names) {
     const p = path.join(root, e.name);
     if (e.isDirectory()) {
-      if (depth < MAX_DEPTH) await listTranscriptsAsync(p, depth + 1, out);
+      if (depth < MAX_DEPTH) await listTranscriptsAsync(p, depth + 1, out, readMs);
     } else if (e.isFile() && e.name.endsWith('.jsonl')) {
-      try { out.push({ file: p, st: await fs.promises.stat(p) }); } catch { /* raced away */ }
+      try { out.push({ file: p, st: await within(fs.promises.stat(p), readMs) }); } catch (err) { if (isStuck(err)) throw err; /* raced away */ }
     }
   }
   return out;
@@ -354,12 +405,17 @@ async function listTranscriptsAsync(root, depth = 0, out = []) {
  *
  * @returns {files: stat'ed, candidates: opened, scanned: read (had new bytes), bytesRead, counted, ms}
  */
-async function sweep(ledger, roots, { sinceMs = DEFAULT_SINCE_MS, backfillMs = 0, now = Date.now() } = {}) {
+async function sweep(ledger, roots, { sinceMs = DEFAULT_SINCE_MS, backfillMs = 0, now = Date.now(), readMs = READ_STUCK_MS } = {}) {
   const t0 = Date.now();
   const stats = { files: 0, candidates: 0, scanned: 0, bytesRead: 0, counted: 0, ms: 0 };
   const present = new Set();
+  // Given up at a read unanswered past [readMs] (Train J, J4): the pass ends
+  // there, and nothing is forgotten on a listing it did not finish.
+  const stop = (where) => { stats.stuck = where; stats.ms = Date.now() - t0; return stats; };
   for (const root of roots) {
-    for (const { file, st } of await listTranscriptsAsync(root)) {
+    let listed;
+    try { listed = await listTranscriptsAsync(root, 0, [], readMs); } catch (e) { if (isStuck(e)) return stop(root); throw e; }
+    for (const { file, st } of listed) {
       stats.files += 1;
       present.add(file);
       const entry = ledger.files[file];
@@ -371,7 +427,8 @@ async function sweep(ledger, roots, { sinceMs = DEFAULT_SINCE_MS, backfillMs = 0
         if (entry) entry.seenAt = now;
         continue;
       }
-      const r = await scanFile(ledger, file, { now });
+      const r = await scanFile(ledger, file, { now, readMs });
+      if (r.stuck) return stop(file);
       stats.candidates += 1;
       if (r.bytesRead) stats.scanned += 1;
       stats.bytesRead += r.bytesRead;
@@ -581,6 +638,7 @@ function modelsOf(ledger, date) {
 
 module.exports = {
   emptyLedger, load, save, writer, localDay, ingestRecord, wantLine, scanFile, listTranscripts, sweep,
+  stuckReads: () => stuckOut, READ_STUCK_MS,
   summarize, dayRow, dayWindow, dayTotals, correlate, correlationDue, modelsOf,
   beginCorrelationAttempt, settleCorrelationAttempt, CORRELATION_TRIES, CORRELATION_RETRY_MS,
   LEDGER_VERSION, SEEN_RING, KEEP_DAYS, DEFAULT_SINCE_MS, MAX_DEPTH,
