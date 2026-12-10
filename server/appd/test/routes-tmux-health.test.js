@@ -37,6 +37,9 @@ const BASE = `http://127.0.0.1:${PORT}`;
 require('./retry-fetch');
 const { budget } = require('./load-budget');
 const { stopDaemon } = require('./stop-daemon');
+// Every daemon below is handed to it: a file timeout or a kill must not leave
+// one running, nor this file's tmux server (see tmux-cleanup.js).
+const { endWithThisProcess } = require('./tmux-cleanup');
 const PFX = `hlth-${process.pid}`;
 const TMUX_SOCK = `huginn-test-${process.pid}`;
 
@@ -118,11 +121,15 @@ before(async () => {
       HUGINN_APPD_DATA: path.join(tmp, 'data'),
       HUGINN_APPD_TOKEN_FILE: path.join(tmp, 'token'),
       HUGINN_APPD_STATE_DIR: stateDir,
+      // A scratch Claude folder: with the real one this daemon read the host's
+      // transcripts and stalled in disk reads for minutes under load.
+      HUGINN_APPD_CLAUDE_DIR: path.join(tmp, 'claude'),
       HUGINN_APPD_WORKDIR: tmp,
       HUGINN_APPD_TMUX_SOCKET: TMUX_SOCK,
     },
     stdio: 'ignore',
   });
+  endWithThisProcess(daemon);
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < budget(300); i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
@@ -271,6 +278,7 @@ test('a gate bound to a different sentinel directory is called out at startup (#
       },
       stdio: ['ignore', fd, fd],
     });
+    endWithThisProcess(child);
     fs.closeSync(fd);
     for (let i = 0; i < budget(200); i++) {
       if (/listening on/.test(fs.readFileSync(out, 'utf8'))) break;
@@ -444,11 +452,13 @@ test('an unwritable upload store is not reported as "too large" (#42)', async (t
         HUGINN_APPD_DATA: dir,
         HUGINN_APPD_TOKEN_FILE: path.join(tmp, 'token'),
         HUGINN_APPD_STATE_DIR: path.join(tmp, 'state'),
+        HUGINN_APPD_CLAUDE_DIR: path.join(tmp, 'claude'),
         HUGINN_APPD_WORKDIR: tmp,
         HUGINN_APPD_TMUX_SOCKET: TMUX_SOCK,
       },
       stdio: ['ignore', fd, fd],
     });
+    endWithThisProcess(child);
     fs.closeSync(fd);
     try {
       const base = `http://127.0.0.1:${SPARE_PORT}`;
@@ -533,11 +543,13 @@ test('a claude that cannot be started says so, not "claude exited -13" (#43)', a
       HUGINN_APPD_DATA: path.join(scratch, 'data'),
       HUGINN_APPD_TOKEN_FILE: path.join(tmp, 'token'),
       HUGINN_APPD_STATE_DIR: path.join(scratch, 'state'),
+      HUGINN_APPD_CLAUDE_DIR: path.join(scratch, 'claude'),
       HUGINN_APPD_WORKDIR: scratch,
       HUGINN_APPD_TMUX_SOCKET: TMUX_SOCK,
     },
     stdio: ['ignore', fd, fd],
   });
+  endWithThisProcess(child);
   fs.closeSync(fd);
   const base = `http://127.0.0.1:${SPARE_PORT}`;
   const call = async (p, init = {}) => {
@@ -626,11 +638,13 @@ test('a restart does not seal a Round chat over its queued messages (#38)', asyn
       HUGINN_APPD_DATA: data,
       HUGINN_APPD_TOKEN_FILE: path.join(tmp, 'token'),
       HUGINN_APPD_STATE_DIR: path.join(scratch, 'state'),
+      HUGINN_APPD_CLAUDE_DIR: path.join(scratch, 'claude'),
       HUGINN_APPD_WORKDIR: scratch,
       HUGINN_APPD_TMUX_SOCKET: TMUX_SOCK,
     },
     stdio: ['ignore', fd, fd],
   });
+  endWithThisProcess(child);
   fs.closeSync(fd);
   try {
     for (let i = 0; i < budget(200); i++) {

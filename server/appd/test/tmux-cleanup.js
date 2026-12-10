@@ -18,7 +18,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 
 /** Where tmux keeps this user's sockets for `-L <name>`. */
 function socketDir() {
@@ -51,4 +51,62 @@ function cleanup(dir = socketDir(), pid = process.pid) {
 // 'exit' handlers must be synchronous, which spawnSync and unlinkSync are.
 process.on('exit', () => cleanup());
 
-module.exports = { socketDir, ownSockets, cleanup };
+// ⚠ A FILE THAT IS KILLED RUNS NO 'exit' HANDLER AND NO after(). node --test
+// applies --test-timeout to each FILE as well as to each test: a file whose
+// tests together run past it is sent SIGTERM by the runner, and that ends the
+// process on the spot. Its daemon (a plain child) and its tmux server (a daemon
+// of its own) were left running with no parent, from routes-tmux-health under
+// load. Nothing inside a process survives a SIGKILL either, so the cover is a
+// watchdog OUTSIDE it: a shell holding the read end of a pipe that only this
+// process writes to. The pipe closes when this process is gone, however it
+// went; the watchdog then stops every child handed to endWithThisProcess()
+// whose start time still matches (a reused pid is never hit) and the tmux
+// servers on this pid's sockets, as cleanup() does at a normal exit. After a
+// normal exit it finds nothing left to stop.
+
+/** [pid]'s start time from /proc (clock ticks since boot), or null. */
+function startTime(pid) {
+  try {
+    return fs.readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /, '').split(' ')[19] || null;
+  } catch { return null; }
+}
+
+const WATCHDOG = [
+  'dir=$1; self=$2; kids=""',
+  'while read -r pid start; do kids="$kids $pid:$start"; done',
+  'for k in $kids; do',
+  '  pid=${k%%:*}; start=${k#*:}',
+  '  now=$(sed "s/^.*) //" "/proc/$pid/stat" 2>/dev/null | cut -d" " -f20)',
+  '  [ -n "$now" ] && [ "$now" = "$start" ] && kill -KILL "$pid" 2>/dev/null',
+  'done',
+  'for s in "$dir"/huginn-*-"$self"; do',
+  '  [ -S "$s" ] || continue',
+  '  tmux -S "$s" kill-server 2>/dev/null',
+  '  rm -f "$s"',
+  'done',
+].join('\n');
+
+let watchdog = null;
+
+/**
+ * Stop [child] when this process ends, however it ends — a file timeout, a
+ * kill, or an exit that skipped after() — and with it the tmux servers on this
+ * pid's scratch sockets. Call it right after spawning a daemon.
+ */
+function endWithThisProcess(child) {
+  const start = child && child.pid ? startTime(child.pid) : null;
+  if (!start) return;
+  if (!watchdog) {
+    const env = { ...process.env };
+    delete env.TMUX;
+    watchdog = spawn('/bin/sh', ['-c', WATCHDOG, 'tmux-watchdog', socketDir(), String(process.pid)],
+      { stdio: ['pipe', 'ignore', 'ignore'], detached: true, env });
+    watchdog.on('error', () => { /* no watchdog: the 'exit' cleanup still runs */ });
+    watchdog.stdin.on('error', () => { /* the watchdog is gone */ });
+    watchdog.unref();
+    watchdog.stdin.unref();
+  }
+  watchdog.stdin.write(`${child.pid} ${start}\n`);
+}
+
+module.exports = { socketDir, ownSockets, cleanup, endWithThisProcess };
