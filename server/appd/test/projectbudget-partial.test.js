@@ -121,18 +121,46 @@ function call(at, text = 'x') {
   })}\n`;
 }
 
+// The three helpers below meet a fault however the look makes the call (restated 2026-12-09, when the budget's walk
+// moved its reads off the loop: these tests pinned the error and the bad sector, not the synchronous call). A fault on
+// `statSync` / `openSync` / `readdirSync` / `lstatSync` also fails `fs.promises.stat` / `open` / `readdir` / `lstat`
+// for the target; a bad sector also fails `read()` on handles `fs.promises.open` gives for the target, counted with
+// the synchronous reads (`withBadSector`) or judged by the same position (`withBadSectorAt`).
+
 /** Runs [run] with fs[fn] failing with [code] for [target] alone. */
 async function withFault(target, fn, code, run) {
+  const fail = (p) => { const e = new Error(`${code}: injected, ${fn} '${p}'`); e.code = code; return e; };
   const real = fs[fn];
   fs[fn] = function faulty(p, ...rest) {
-    if (String(p) === target) {
-      const e = new Error(`${code}: injected, ${fn} '${p}'`);
-      e.code = code;
-      throw e;
-    }
+    if (String(p) === target) throw fail(p);
     return real.call(this, p, ...rest);
   };
-  try { return await run(); } finally { fs[fn] = real; }
+  const twin = { statSync: 'stat', openSync: 'open', readdirSync: 'readdir', lstatSync: 'lstat' }[fn];
+  const realAsync = twin ? fs.promises[twin] : null;
+  if (twin) {
+    fs.promises[twin] = function faultyAsync(p, ...rest) {
+      if (String(p) === target) return Promise.reject(fail(p));
+      return realAsync.call(this, p, ...rest);
+    };
+  }
+  try { return await run(); } finally { fs[fn] = real; if (twin) fs.promises[twin] = realAsync; }
+}
+
+/** Runs [run] with the handles `fs.promises.open` gives for [target] reading through [fail] (null: read as usual). */
+function wrapHandles(target, fail) {
+  const realOpen = fs.promises.open;
+  fs.promises.open = async function open(p, ...rest) {
+    const fh = await realOpen.call(this, p, ...rest);
+    if (String(p) !== target) return fh;
+    const realHandleRead = fh.read;
+    fh.read = function read(buf, off, len, at) {
+      const e = fail(at, len);
+      if (e) return Promise.reject(e);
+      return realHandleRead.apply(fh, arguments);
+    };
+    return fh;
+  };
+  return () => { fs.promises.open = realOpen; };
 }
 
 /** Runs [run] with every read of [target] from its [nth] on (over every descriptor opened on it) failing: a bad sector. */
@@ -140,6 +168,7 @@ async function withBadSector(target, nth, run) {
   const real = { openSync: fs.openSync, readSync: fs.readSync, closeSync: fs.closeSync };
   const fds = new Set();
   let reads = 0;
+  const eio = () => Object.assign(new Error('EIO: injected, read'), { code: 'EIO' });
   fs.openSync = function open(p, ...rest) {
     const fd = real.openSync.call(this, p, ...rest);
     if (String(p) === target) fds.add(fd);
@@ -147,20 +176,19 @@ async function withBadSector(target, nth, run) {
   };
   fs.closeSync = function close(fd) { fds.delete(fd); return real.closeSync.call(this, fd); };
   fs.readSync = function read(fd, ...rest) {
-    if (fds.has(fd) && ++reads >= nth) {
-      const e = new Error('EIO: injected, read');
-      e.code = 'EIO';
-      throw e;
-    }
+    if (fds.has(fd) && ++reads >= nth) throw eio();
     return real.readSync.call(this, fd, ...rest);
   };
-  try { return await run(); } finally { Object.assign(fs, real); }
+  const unwrap = wrapHandles(target, () => (++reads >= nth ? eio() : null));
+  try { return await run(); } finally { Object.assign(fs, real); unwrap(); }
 }
 
 /** Runs [run] with every read of [target] that covers byte [pos] failing: a bad sector at that place. */
 async function withBadSectorAt(target, pos, run) {
   const real = { openSync: fs.openSync, readSync: fs.readSync, closeSync: fs.closeSync };
   const fds = new Set();
+  const covers = (at, len) => typeof at === 'number' && at <= pos && pos < at + len;
+  const eio = () => Object.assign(new Error('EIO: injected, read'), { code: 'EIO' });
   fs.openSync = function open(p, ...rest) {
     const fd = real.openSync.call(this, p, ...rest);
     if (String(p) === target) fds.add(fd);
@@ -168,14 +196,11 @@ async function withBadSectorAt(target, pos, run) {
   };
   fs.closeSync = function close(fd) { fds.delete(fd); return real.closeSync.call(this, fd); };
   fs.readSync = function read(fd, buf, off, len, at) {
-    if (fds.has(fd) && typeof at === 'number' && at <= pos && pos < at + len) {
-      const e = new Error('EIO: injected, read');
-      e.code = 'EIO';
-      throw e;
-    }
+    if (fds.has(fd) && covers(at, len)) throw eio();
     return real.readSync.call(this, fd, buf, off, len, at);
   };
-  try { return await run(); } finally { Object.assign(fs, real); }
+  const unwrap = wrapHandles(target, (at, len) => (covers(at, len) ? eio() : null));
+  try { return await run(); } finally { Object.assign(fs, real); unwrap(); }
 }
 
 function agentFile(c, name = 'agent-a1.jsonl') {
