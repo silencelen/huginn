@@ -10,9 +10,11 @@
 //
 // Each over-cap upload makes the daemon write 128 MiB into its scratch store
 // (deleted at once); this file sends two, the fewest that show both clients.
-// The store (HUGINN_APPD_DATA) sits on /dev/shm when the host has it, so those
-// bodies cost memory for a moment instead of 256 MiB of disk writes; after()
-// removes it with the rest of the scratch.
+// The store (HUGINN_APPD_DATA) sits on /dev/shm when it has room for the cap,
+// the drain past it and a margin, so those bodies cost memory for a moment
+// instead of 256 MiB of disk writes; a smaller /dev/shm (a container's 64 MiB)
+// would fail the upload with 507 ENOSPC instead of the 413, so the store then
+// stays in the OS tmp dir. after() removes it with the rest of the scratch.
 //
 // SAFETY: a scratch HOME, Claude folder, data and token, a private tmux socket,
 // no weekly ccusage, and a port from this file's own block (daemon-port.js).
@@ -40,7 +42,9 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 before(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'appd-upcap-'));
-  shm = fs.existsSync('/dev/shm') ? fs.mkdtempSync('/dev/shm/appd-upcap-') : null;
+  let room = 0;
+  try { const s = fs.statfsSync('/dev/shm'); room = s.bavail * s.bsize; } catch { /* none: the OS tmp dir */ }
+  shm = room >= CAP + DRAIN + 16 * MiB ? fs.mkdtempSync('/dev/shm/appd-upcap-') : null;
   data = shm || path.join(tmp, 'data');
   for (const d of ['state', 'claude', 'home', 'shim']) fs.mkdirSync(path.join(tmp, d));
   fs.mkdirSync(data, { recursive: true });

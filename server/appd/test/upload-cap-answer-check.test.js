@@ -7,8 +7,11 @@
 //   before the cap's answer changed (507 ENOSPC, 500 EROFS).
 //
 // One over-cap body per run: the daemon writes 128 MiB into its store before the
-// cap (deleted at once). The data dir sits on /dev/shm when the host has it, so
-// that body costs memory for a moment instead of 128 MiB of disk writes.
+// cap (deleted at once). The data dir sits on /dev/shm when it has room for the
+// cap, the 8 MiB drain past it and a margin, so that body costs memory for a
+// moment instead of 128 MiB of disk writes; a smaller /dev/shm (a container's
+// 64 MiB) would fail the upload with 507 ENOSPC, so the store then stays in the
+// OS tmp dir.
 //
 // SAFETY: a scratch HOME, Claude folder, data and token, a private tmux socket,
 // no weekly ccusage, and a port from this file's own block (daemon-port.js).
@@ -35,7 +38,9 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 before(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'appd-upcap-check-'));
-  shm = fs.existsSync('/dev/shm') ? fs.mkdtempSync('/dev/shm/appd-upcap-check-') : null;
+  let room = 0;
+  try { const s = fs.statfsSync('/dev/shm'); room = s.bavail * s.bsize; } catch { /* none: the OS tmp dir */ }
+  shm = room >= CAP + 8 * MiB + 16 * MiB ? fs.mkdtempSync('/dev/shm/appd-upcap-check-') : null;
   const data = shm || path.join(tmp, 'data');
   for (const d of ['state', 'claude', 'home', 'shim']) fs.mkdirSync(path.join(tmp, d));
   fs.mkdirSync(data, { recursive: true });
