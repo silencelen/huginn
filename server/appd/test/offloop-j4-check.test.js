@@ -193,6 +193,7 @@ before(async () => {
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  const from = run.out.length;   // nothing of this child is read yet: what it prints starts here
   run.child = child;
   child.stdout.on('data', (b) => { run.out += b; });
   child.stderr.on('data', (b) => { run.out += b; });
@@ -200,7 +201,7 @@ before(async () => {
     if ((await api('/v1/ping', { ms: 5000 })).status === 200) break;
     await wait(100);
   }
-  await ownDaemon(child, () => run.out, PORT);   // what answered is this daemon, or the error says what it printed
+  await ownDaemon(child, () => run.out.slice(from), PORT);   // what answered is this daemon, or the error says what it printed
   if ((await api('/v1/scratchpads')).status === 401) throw new Error(`port ${PORT} is held by another huginn-appd`);
   // Each row shows its own session id from the first listing on (the listing
   // reads the state files, stamped after their sessions above); one that does

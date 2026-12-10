@@ -140,10 +140,11 @@ before(async () => {
   delete env.UV_THREADPOOL_SIZE;
   if (process.env.J4P_POOL_SIZE) env.UV_THREADPOOL_SIZE = process.env.J4P_POOL_SIZE;
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const from = run.out.length;   // nothing of this child is read yet: what it prints starts here
   run.child = child;
   child.stdout.on('data', (b) => { run.out += b; });
   child.stderr.on('data', (b) => { run.out += b; });
-  await ownDaemon(child, () => run.out, PORT);
+  await ownDaemon(child, () => run.out.slice(from), PORT);
   if ((await api('/v1/scratchpads')).status === 401) throw new Error(`port ${PORT} is held by another huginn-appd`);
   await until('the lead to show its session id', async () => rowsOf((await api('/v1/sessions')).body)
     .some((r) => r.name === LEAD.name && r.claudeSessionId === LEAD.id), 60_000, 250);

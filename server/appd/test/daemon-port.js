@@ -30,12 +30,19 @@ async function freePortInBlock(base, port, size = 20) {
  * Resolves once [child] has said it listens on [port]; throws, with what it
  * printed, when it exits first or says nothing of the kind within [ms]: an
  * answer on the port would not be this test's daemon.
+ *
+ * [out] gives only what [child] printed, from its own spawn on: a setup that
+ * restarts its daemon keeps the stopped one's listen line in the same buffer.
+ * A child that has exited or been killed throws whatever [out] holds: a daemon
+ * that exited is never the one answering.
  */
 async function ownDaemon(child, out, port, ms = 60_000) {
   const said = `listening on 127.0.0.1:${port} `;
   const end = Date.now() + ms;
-  while (!out().includes(said)) {
-    if (child.exitCode !== null || child.signalCode !== null || Date.now() > end) {
+  for (;;) {
+    const gone = child.exitCode !== null || child.signalCode !== null || child.killed;
+    if (!gone && out().includes(said)) return;
+    if (gone || Date.now() > end) {
       throw new Error(`the daemon did not listen on ${port} (exit ${child.exitCode}, signal ${child.signalCode}): ${out().slice(-1500)}`);
     }
     await new Promise((r) => { setTimeout(r, 100); });

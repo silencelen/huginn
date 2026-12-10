@@ -15826,10 +15826,14 @@ async function sweepUsage(reason = 'request') {
       usageState.error = `${named.join(' and ')} ${files + folders === 1 ? 'is' : 'are'} left out${r.unlisted ? ', and what came after was not looked at' : ''}: `
         + `a read did not return in ${usageLedgerLib.READ_STUCK_MS / 1000} s; ${full ? 'no sweep reads on until a read given up returns' : 'the rest are counted'}`;
       // Said when what is left out, or why, changes; not again on every pass.
+      // A few names, then how many more: the error counts them all, and a line
+      // naming every file grew with the listing (one line of 29,864 B at 300
+      // transcripts; journald splits a line over 48 KB).
+      const some = (list) => (list.length > 5 ? `${list.slice(0, 5).join(', ')} and ${list.length - 5} more` : list.join(', '));
       const said = JSON.stringify([gaveUp, skipped, full]);
       if (said !== usageState.leftOut) {
-        if (gaveUp.length) log(`usage: ${reason} sweep gave up at ${gaveUp.join(', ')}: ${usageState.error}`);
-        if (skipped.length) log(`usage: ${reason} sweep gave up at ${skipped.join(', ')} (not read again: a read given up earlier is still out)`);
+        if (gaveUp.length) log(`usage: ${reason} sweep gave up at ${some(gaveUp)}: ${usageState.error}`);
+        if (skipped.length) log(`usage: ${reason} sweep gave up at ${some(skipped)} (not read again: a read given up earlier is still out)`);
       }
       usageState.leftOut = said;
     } else {
@@ -16992,13 +16996,19 @@ function transcriptThere(file) {
  * The row for one Claude session id, or null — which is the honest answer for a
  * process that has exited: its entry is removed within seconds.
  */
-async function nativeRegistryEntry(claudeSessionId, { unread = null, fresh = false } = {}) {
+async function nativeRegistryEntry(claudeSessionId, { unread = null, fresh = false, stale = undefined } = {}) {
   if (!claudeSessionId) return null;
   // [fresh]: only a read begun after this ask answers, a hit as well as a miss:
   // a caller that RECORDS the name it gets (the member adopt) must not take one
   // from the memo, which a disk that hangs leaves however old (Train J, J4).
+  // [stale]: what the memo answers once it is older than its window and no read
+  // came back in time (readNativeRegistryAsync). null, for a caller that DECIDES
+  // on the row (the stall), answers [unread] then; a memo within its window, or
+  // a read that came back for this ask, answers as before.
   if (!fresh) {
-    const hit = projectsLib.pickNativeRows(await readNativeRegistryAsync()).get(claudeSessionId);
+    const rows = await readNativeRegistryAsync(Date.now(), { stale });
+    if (!rows) return unread;
+    const hit = projectsLib.pickNativeRows(rows).get(claudeSessionId);
     if (hit) return hit;
   }
   // ⚠ A MISS RE-READS, AND THAT IS NOT BELT-AND-BRACES. The memo is there so a
@@ -19267,7 +19277,10 @@ async function noteStall(rec, s, settings, activeWindows, now) {
     }
     return records;
   }
-  const entry = await nativeRegistryEntry(s.claudeSessionId, { unread: REGISTRY_UNREAD });
+  // stale: null: only rows within the memo's window or a read that came back
+  // for this ask; never a row the memo kept from before the registry hung,
+  // however old (a wrong "not armed" types into a session Claude Code resumes).
+  const entry = await nativeRegistryEntry(s.claudeSessionId, { unread: REGISTRY_UNREAD, stale: null });
   // ⚠ ASKED AGAIN AFTER THAT WAIT. The minute tick waits only for its own busy
   // flag, so it can run this for the same session while the ten-second poll
   // waits here on a registry read: both passed the "same stall?" test above,
