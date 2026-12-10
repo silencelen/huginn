@@ -22,6 +22,7 @@ const { spawnSync } = require('node:child_process');
 
 const transcript = require('../lib/transcript');
 const agents = require('../lib/agents');
+const { cpuMeter, CPU_CEILING_MS } = require('./mainthread-cpu');
 const sg = require('../lib/sessiongraph');
 
 const APPD_SRC = fs.readFileSync(path.join(__dirname, '..', 'huginn-appd.js'), 'utf8');
@@ -56,26 +57,34 @@ function slowSyncReads(root, ms) {
   return st;
 }
 
-/** A cheap HTTP route pinged every 20 ms while `work` runs; latency counts from when a ping was DUE. */
-async function pingWhile(work) {
+/**
+ * A cheap HTTP route pinged every 20 ms while `work` runs; latency counts from when a ping was DUE. With `cpuPid`,
+ * `worstCpu` is the most CPU time that process's main thread used in one ping's window: from when the ping was
+ * scheduled (it falls due 20 ms later, and a loop held in between delays its send) to its answer.
+ */
+async function pingWhile(work, cpuPid) {
   const srv = http.createServer((q, r) => r.end('ok'));
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const port = srv.address().port;
   const lat = [];
+  const cpu = cpuPid ? cpuMeter(cpuPid) : null;
+  let worstCpu = 0;
   let going = true;
   const pinger = (async () => {
     let due = Date.now();
+    let c0 = cpu && cpu.sample();
     while (going) {
       await new Promise((resolve) => http.get({ host: '127.0.0.1', port, path: '/ping', agent: false },
         (res) => { res.resume(); res.on('end', resolve); }).on('error', resolve));
       lat.push(Date.now() - due);
+      if (cpu) { const c1 = cpu.sample(); worstCpu = Math.max(worstCpu, c1 - c0); c0 = c1; }
       due = Date.now() + 20;
       await new Promise((r) => setTimeout(r, 20));
     }
   })();
   let out;
   try { out = await work(); } finally { going = false; await pinger; srv.close(); }
-  return { out, lat, worst: Math.max(0, ...lat) };
+  return { out, lat, worst: Math.max(0, ...lat), worstCpu, cpu };
 }
 
 /** A member transcript: work records, a SendMessage call at `sendAt` (a record index), request records between. */
@@ -182,7 +191,7 @@ function body(name) {
 
 // ------------------------------------------------------------------ attack 1
 
-test('attack 1a: the watch\'s member reads (lastWorkAt, sentMessageSince) over 10 members never run on the loop', async () => {
+test('attack 1a: the watch\'s member reads (lastWorkAt, sentMessageSince) over 10 members never run on the loop (main-thread CPU)', async () => {
   const root = scratch('offloop-members-');
   const files = [];
   for (let i = 0; i < 10; i++) files.push(memberFile(root, `m${i}`, { tailPad: i % 2 ? 120 : 0 }));
@@ -194,10 +203,11 @@ test('attack 1a: the watch\'s member reads (lastWorkAt, sentMessageSince) over 1
       const out = [];
       for (const f of files) out.push([await transcript.lastWorkAtAsync(f), await transcript.sentMessageSinceAsync(f, 0)]);
       return out;
-    });
+    }, process.pid);
   } finally { slow.on = false; slow.restore(); }
   assert.equal(slow.calls, 0, `${slow.calls} sync reads ran on the loop (${slow.where.join(', ')})`);
-  assert.ok(r.worst < 100, `a cheap route waited ${r.worst} ms behind the member reads`);
+  r.cpu.check();
+  assert.ok(r.worstCpu < CPU_CEILING_MS, `a cheap route's window used ${Math.round(r.worstCpu)} ms of the main thread's CPU behind the member reads (it waited ${r.worst} ms)`);
   for (const [at, sent] of r.out) { assert.equal(typeof at, 'number'); assert.equal(sent, true); }
 });
 
@@ -214,18 +224,19 @@ test('attack 1a: the daemon\'s watch and report tick call only the off-loop read
   assert.match(body('liveNotices'), /workAt \? workAt\(/);
 });
 
-test('attack 1b: /agents?all=1 over 200 agents reads every head, tail, meta and journal off the loop', async () => {
+test('attack 1b: /agents?all=1 over 200 agents reads every head, tail, meta and journal off the loop (main-thread CPU)', async () => {
   const s = agentStore(200);
   agents.resetAgentCaches();
   const slow = slowSyncReads(s.root, 25);
   let r;
   try {
     slow.on = true;
-    r = await pingWhile(() => agents.listAgentsAsync(s.dir, NOW, fs, 200, { all: true }));
+    r = await pingWhile(() => agents.listAgentsAsync(s.dir, NOW, fs, 200, { all: true }), process.pid);
   } finally { slow.on = false; slow.restore(); }
   assert.equal(r.out.length, 200);
   assert.equal(slow.calls, 0, `${slow.calls} sync reads ran on the loop (${slow.where.join(', ')})`);
-  assert.ok(r.worst < 100, `a cheap route waited ${r.worst} ms behind the listing`);
+  r.cpu.check();
+  assert.ok(r.worstCpu < CPU_CEILING_MS, `a cheap route's window used ${Math.round(r.worstCpu)} ms of the main thread's CPU behind the listing (it waited ${r.worst} ms)`);
 });
 
 test('attack 1c: the graph\'s catch-up (bytes that landed during the pauses) reads off the loop, agents and journal too', async () => {

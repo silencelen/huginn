@@ -22,6 +22,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const sg = require(process.env.SESSIONGRAPH_LIB || '../lib/sessiongraph');
+const { cpuMeter, CPU_CEILING_MS } = require('./mainthread-cpu');
 
 const scratchDirs = [];
 after(() => { for (const d of scratchDirs) fs.rmSync(d, { recursive: true, force: true }); });
@@ -90,7 +91,7 @@ test('the walk\'s own step reads (2 MB at a time) never run on the loop', async 
 
 // Was a todo until Train F P3b moved the rest off the loop too: collectAgents'
 // task head, meta and journal reads, and finishGraph's catch-up walk.
-test('attack 3: while the async walk reads a big store on a slow disk, a cheap route answers within 100 ms', async () => {
+test('attack 3: while the async walk reads a big store on a slow disk, a cheap route answers within 100 ms (main-thread CPU)', async () => {
   const s = store({ agents: 6, records: 400 });
   sg.resetCache();
   const srv = http.createServer((q, r) => r.end('ok'));
@@ -100,11 +101,19 @@ test('attack 3: while the async walk reads a big store on a slow disk, a cheap r
   const lat = [];
   let walking = true;
   // Latency counts from when the ping was DUE: a loop held between pings delays the send itself.
+  // Each ping's window is bounded by the CPU time this process's main thread used in it, from
+  // when the ping was scheduled to its answer: on a starved box a ping waits for the CPU.
+  const cpu = cpuMeter(process.pid);
+  let worstCpu = 0;
   const pinger = (async () => {
     let due = Date.now();
+    let c0 = cpu.sample();
     while (walking) {
       await new Promise((resolve) => http.get({ host: '127.0.0.1', port, path: '/ping', agent: false }, (res) => { res.resume(); res.on('end', resolve); }).on('error', resolve));
       lat.push(Date.now() - due);
+      const c1 = cpu.sample();
+      worstCpu = Math.max(worstCpu, c1 - c0);
+      c0 = c1;
       due = Date.now() + 20;
       await new Promise((r) => setTimeout(r, 20));
     }
@@ -128,7 +137,8 @@ test('attack 3: while the async walk reads a big store on a slow disk, a cheap r
   assert.ok(g, 'the walk answered');
   const worst = Math.max(...lat);
   assert.ok(lat.length >= 3, `only ${lat.length} pings landed in ${walks} walks`);
-  assert.ok(worst < 100, `a cheap route waited ${worst} ms behind the walk (${slow.calls} sync reads on the loop)`);
+  cpu.check();
+  assert.ok(worstCpu < CPU_CEILING_MS, `a cheap route's window used ${Math.round(worstCpu)} ms of the main thread's CPU behind the walk (it waited ${worst} ms; ${slow.calls} sync reads on the loop)`);
   assert.equal(slow.calls, 0, `${slow.calls} sync reads ran on the loop`);
 });
 

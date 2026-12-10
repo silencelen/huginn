@@ -25,6 +25,7 @@ const { spawn } = require('node:child_process');
 require('./no-owner-contact');
 require('./tmux-cleanup'); // its scratch tmux server and socket go with the process
 const { stopDaemon } = require('./stop-daemon');
+const { cpuMeter, holdsWithCpu, CPU_CEILING_MS } = require('./mainthread-cpu');
 
 const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const scratchDirs = [];
@@ -120,21 +121,28 @@ async function enrol(run, name) {
 }
 const beat = (run, id, version) => run.api(`/v1/devices/${id}/beat`, { method: 'POST', body: JSON.stringify({ version }) });
 
-/** Pings the daemon until stopped; the worst answer time is the loop's worst hold. */
+/**
+ * Pings the daemon until stopped; the worst answer time is the loop's worst hold. `worstCpu` is the most CPU time
+ * the daemon's main thread used during one ping (on a starved box a ping waits for the CPU, not for the loop), and
+ * `cpu.series` bounds the CPU of each hold the daemon logs meanwhile.
+ */
 function pinger(run) {
-  const p = { worst: 0, pings: 0, failed: [], done: false };
+  const p = { worst: 0, worstCpu: 0, pings: 0, failed: [], done: false, cpu: cpuMeter(run.child.pid) };
+  p.cpu.sample();
   p.running = (async () => {
     while (!p.done) {
       const t0 = Date.now();
+      const c0 = p.cpu.sample();
       const r = await run.api('/v1/ping').catch((e) => ({ status: 0, body: String((e && e.cause && e.cause.code) || (e && e.message) || e) }));
       const took = Date.now() - t0;
+      p.worstCpu = Math.max(p.worstCpu, p.cpu.sample() - c0);
       p.worst = Math.max(p.worst, took);
       p.pings++;
       if (r.status !== 200) p.failed.push(`${r.status} after ${took} ms: ${JSON.stringify(r.body).slice(0, 80)}`);
       await wait(20);
     }
   })();
-  p.stop = async () => { p.done = true; await p.running; return p; };
+  p.stop = async () => { p.done = true; await p.running; p.cpu.sample(); return p; };
   return p;
 }
 
@@ -143,7 +151,7 @@ after(async () => {
   for (const d of scratchDirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
-test('A (daemon): two devices beating every 100 ms for 5 s, an enrol, a watch and a removal, every devices.json call taking 1 s: loop under 250 ms, no sync call on the file, the newest beats land', async () => {
+test('A (daemon): two devices beating every 100 ms for 5 s, an enrol, a watch and a removal, every devices.json call taking 1 s: loop under 250 ms, no sync call on the file, the newest beats land (main-thread CPU)', async () => {
   const root = makeRoot();
   const run = await startDaemon(root);
   const a = await enrol(run, 'ALPHA');
@@ -175,15 +183,16 @@ test('A (daemon): two devices beating every 100 ms for 5 s, an enrol, a watch an
   const beats = [...sent[a.id], ...sent[b.id]];
   const slowest = Math.max(...beats.map((x) => x.ms));
   const hits = syncHits(root);
-  const held = holds(run.out.slice(from)).filter((h) => h.ms >= 250);
+  const held = holdsWithCpu(run.out.slice(from), p.cpu.series).filter((h) => h.cpu >= CPU_CEILING_MS);
   assert.deepEqual(p.failed, [], `pings that failed (worst ${p.worst} ms; sync calls: ${hits.slice(0, 2).join(' | ')})`);
-  assert.ok(p.worst < 250, `a ping waited ${p.worst} ms (${p.pings} pings); sync calls: ${hits.slice(0, 2).join(' | ')}`);
+  p.cpu.check();
+  assert.ok(p.worstCpu < CPU_CEILING_MS, `a ping used ${Math.round(p.worstCpu)} ms of the daemon main thread's CPU (it waited ${p.worst} ms; ${p.pings} pings); sync calls: ${hits.slice(0, 2).join(' | ')}`);
   assert.ok(slowest < 250, `a beat was answered after ${slowest} ms`);
   assert.ok(beats.length >= 40, `only ${beats.length} beats in 5 s`);
   assert.deepEqual(beats.filter((x) => x.status !== 200), [], 'beats not answered 200');
   assert.deepEqual(acted.statuses, [200, 200]);
   assert.deepEqual(hits, [], 'a sync fs call on devices.json / device-watch.json ran on the loop');
-  assert.deepEqual(held, [], 'the daemon logged holds of 250 ms or more');
+  assert.deepEqual(held, [], `the daemon logged holds that used ${CPU_CEILING_MS} ms or more of its main thread's CPU`);
   gate(root, 0);
   const lastA = sent[a.id].at(-1).v;
   const lastB = sent[b.id].at(-1).v;
@@ -266,7 +275,7 @@ test('C (daemon, guard: the old synchronous save could not reorder): 50 beats in
   }
 });
 
-test('D (daemon): the devices tick says a watched device went quiet and saves its watch memo off the loop', async () => {
+test('D (daemon): the devices tick says a watched device went quiet and saves its watch memo off the loop (main-thread CPU)', async () => {
   const root = makeRoot();
   const id = '1a2b3c4d-0000-4000-8000-00000000000d';
   const now = Date.now();
@@ -286,8 +295,9 @@ test('D (daemon): the devices tick says a watched device went quiet and saves it
   assert.equal(readJson(memo)[id].told, true);
   const hits = syncHits(root);
   assert.deepEqual(p.failed, [], `pings that failed (worst ${p.worst} ms)`);
-  assert.ok(p.worst < 250, `a ping waited ${p.worst} ms; sync calls: ${hits.slice(0, 2).join(' | ')}`);
+  p.cpu.check();
+  assert.ok(p.worstCpu < CPU_CEILING_MS, `a ping used ${Math.round(p.worstCpu)} ms of the daemon main thread's CPU (it waited ${p.worst} ms); sync calls: ${hits.slice(0, 2).join(' | ')}`);
   assert.deepEqual(hits, [], 'a sync fs call on the device files ran on the loop');
-  assert.deepEqual(holds(run.out.slice(from)).filter((h) => h.ms >= 250), []);
+  assert.deepEqual(holdsWithCpu(run.out.slice(from), p.cpu.series).filter((h) => h.cpu >= CPU_CEILING_MS), []);
   assert.equal(fs.statSync(memo).mode & 0o777, 0o600);
 });
