@@ -64,6 +64,14 @@ process.on('exit', () => cleanup());
 // servers on this pid's sockets, as cleanup() does at a normal exit. After a
 // normal exit it finds nothing left to stop.
 
+/** [pid]'s parent pid from /proc, or null. */
+function parentOf(pid) {
+  try {
+    const m = /^PPid:\s*(\d+)/m.exec(fs.readFileSync(`/proc/${pid}/status`, 'utf8'));
+    return m ? Number(m[1]) : null;
+  } catch { return null; }
+}
+
 /** [pid]'s start time from /proc (clock ticks since boot), or null. */
 function startTime(pid) {
   try {
@@ -91,7 +99,8 @@ const WATCHDOG = [
   'done',
   'for s in "$dir"/huginn-*-"$self"; do',
   '  [ -S "$s" ] && [ ! -L "$s" ] || continue',
-  '  timeout -s KILL 3 tmux -S "$s" kill-server 2>/dev/null',
+  '  if command -v timeout >/dev/null 2>&1; then timeout -s KILL 3 tmux -S "$s" kill-server 2>/dev/null',
+  '  else tmux -S "$s" kill-server 2>/dev/null; fi',
   '  rm -f "$s"',
   'done',
 ].join('\n');
@@ -104,7 +113,10 @@ let watchdog = null;
  * pid's scratch sockets. Call it right after spawning a daemon.
  */
 function endWithThisProcess(child) {
-  const start = child && Number.isInteger(child.pid) && child.pid > 1 ? startTime(child.pid) : null;
+  // Only this process's own children: a pid handed in that is anything else
+  // (the test runner's, a reused one) is never registered.
+  const own = child && Number.isInteger(child.pid) && child.pid > 1 && parentOf(child.pid) === process.pid;
+  const start = own ? startTime(child.pid) : null;
   if (!start) return;
   if (!watchdog) {
     const env = { ...process.env };
