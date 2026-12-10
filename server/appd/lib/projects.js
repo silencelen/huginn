@@ -1757,11 +1757,22 @@ async function rollupMembersConcurrent(members, opts) {
   const { cache, overview, limit = 4, capMs = Infinity, setTimer = setTimeout, clearTimer = clearTimeout } = opts;
   const plan = rollupPlan(members, opts);
   if (!plan.asks.length) return { rows: plan.rows, pending: 0 };
+  // ⚠ THE SMALL AND WARM MEMBERS FIRST (2026-12-09). A big cold walk waits for
+  // the daemon's one cold turn and then reads paced, minutes a gigabyte
+  // (lib/sessiongraph.js), and the workers took the members in their order: four
+  // big cold members ahead of a small one held all four workers, one walking and
+  // three waiting for the turn, and the small member stayed pending for a whole
+  // paced walk. When the asks outnumber the workers they go by what each has
+  // left to read, as far as the cache's last answer knows (equal ones keep their
+  // order); when they do not, every ask starts at once, in member order.
+  const asks = plan.asks.length <= Math.max(1, limit) ? plan.asks
+    : plan.asks.map((ask) => ({ ask, left: leftToRead(ask, cache) }))
+      .sort((a, b) => a.left - b.left).map((x) => x.ask);
   let next = 0;
   let landed = 0;
   const worker = async () => {
-    while (next < plan.asks.length) {
-      const ask = plan.asks[next++];
+    while (next < asks.length) {
+      const ask = asks[next++];
       let o = null;
       try { o = await overview(ask.member.transcript, ask.member.sessionId); } catch { o = null; }
       rollupLand(plan, ask, o, cache);
@@ -1780,6 +1791,16 @@ async function rollupMembersConcurrent(members, opts) {
   // A snapshot: a worker landing after this return must not change what was
   // answered. The workers go on; the cache learns what they find.
   return { rows: [...plan.rows], pending: plan.asks.length - landed };
+}
+
+/** What an ask has left to read, as far as the cache's last answer for it knows: what grew since, or all of it. */
+function leftToRead(ask, cache) {
+  const hit = cache.get(ask.member.sessionId);
+  const agentBytes = ask.agentBytes || 0;
+  if (hit && hit.file === ask.member.transcript && ask.size >= hit.size) {
+    return (ask.size - hit.size) + Math.max(0, agentBytes - (hit.agentBytes || 0));
+  }
+  return ask.size + agentBytes;
 }
 
 /**
