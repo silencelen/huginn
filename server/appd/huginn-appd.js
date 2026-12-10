@@ -1245,7 +1245,13 @@ async function queueAddressRename(name, { record = true } = {}) {
   // The name it is renamed FROM, as the address rule reads it (the record's), so
   // the pump can ask the rule again just before typing (queuedRenameOvertaken).
   const renameFrom = (s[name] && s[name].address && s[name].address.from) || from;
-  enqueueSend(name, send.text, { ...send.opts, renameFrom }).catch(() => { });
+  // Let go of unchecked in front of what is queued behind it (pumpQueue, 'unread'):
+  // kept as a wish, as a null read above is, and asked again once a read comes back.
+  // (onSettle: enqueueSend's own promise answers after one pump pass, not with the outcome.)
+  const onSettle = (v) => {
+    if (v && v.dropped === 'unread') addressWishes.set(name, { at: Date.now(), born: sessionBorn.get(name) || null });
+  };
+  enqueueSend(name, send.text, { ...send.opts, renameFrom, onSettle }).catch(() => { });
   log(`rename: ${name}: ${send.text} queued, so Claude Code's own name follows`);
   return true;
 }
@@ -1259,8 +1265,10 @@ const ADDRESS_RETRY_MS = Math.max(200, Number(process.env.HUGINN_APPD_ADDRESS_RE
 
 /**
  * Renames whose own registry read did not come back in time (queueAddressRename
- * answered null): nothing was recorded or queued for them, so the name is kept
- * here, in memory, by session name: one per session, the newest wins. The
+ * answered null: nothing was recorded or queued for them), and queued /renames
+ * let go unchecked, with items queued behind them, when their check got no read
+ * back (pumpQueue, 'unread'). The name is kept here, in memory, by session
+ * name: one per session, the newest wins. The
  * address reconcile asks queueAddressRename again once a read begun after that
  * null has come back, and the wish is let go of once that call recorded it, or
  * when the session ends or is renamed again (the newer rename's own call speaks).
@@ -1353,9 +1361,11 @@ async function reconcileAddresses(liveNames) {
  * that" holds. Null types it; anything else is the drop reason, said in the journal.
  *
  * The read is made on libuv's pool (Train K), bounded: 'unread' when no read
- * came back in time (a disk that hangs). The /rename is then neither typed nor
- * let go: pumpQueue holds it and asks again on its next pass. The session
- * state is read here, after that read, not taken from the pump's earlier gate.
+ * came back in time (a disk that hangs). The /rename is then not typed:
+ * pumpQueue holds it and asks again on its next pass when it is alone in its
+ * queue, and lets it go, kept as a wish, when anything is queued behind it.
+ * The session state is read here, after that read, not taken from the pump's
+ * earlier gate.
  */
 async function queuedRenameOvertaken(name, entry) {
   const want = String(entry.text || '').slice('/rename '.length);
@@ -5993,12 +6003,27 @@ async function pumpQueue(name) {
       // the check is not seen; since Train K that window also holds the second
       // gate's reads (a known, narrow gap: the test "A3 (seam)" in
       // routes-rename-overtaken-checks pins it, skipped). No read back in time
-      // ('unread'): held, neither typed nor let go, and asked again on the next
-      // pass; the queue's own drop rules (below) still apply to it.
+      // ('unread'): alone in its queue, held, neither typed nor let go, and
+      // asked again on the next pass; the queue's own drop rules (below) still
+      // apply to it.
       let unread = false;
       if (entry.kind === 'rename' && !rechecked) {
         const overtaken = await queuedRenameOvertaken(name, entry);
         if (q.entries[0] !== entry) continue;   // taken out while the registry was read
+        if (overtaken === 'unread' && q.entries.length > 1) {
+          // ⚠ NOT HELD IN FRONT OF WHAT IS QUEUED BEHIND IT (Train K). With every
+          // read stuck, that hold held the items behind it, a person's message
+          // included, until a read came back or the /rename's own ten-minute
+          // limit let it go. With anything behind it, it is let go ('unread'),
+          // and queueAddressRename keeps its wish (addressWishes): the address
+          // reconcile queues it again once a read comes back. What waits behind
+          // it waits at most this one bounded read (rename-hold-behind).
+          q.entries.shift();
+          draftHeld.delete(name);
+          log(`rename: ${name}: the queued ${entry.text} is let go, not held in front of the ${q.entries.length} queued behind it: no registry read came back in time; asked again once a read comes back`);
+          entry.settle({ delivered: false, dropped: 'unread' });
+          continue;
+        }
         if (overtaken === 'unread') {
           if (!entry.registryUnread) log(`rename: ${name}: the queued ${entry.text} is held: no registry read came back in time; asked again on the next pass`);
           entry.registryUnread = true;
