@@ -15787,21 +15787,34 @@ async function sweepUsage(reason = 'request') {
   if (usageState.running) return;
   // Never a third thread on a disk that hangs: while two reads a sweep gave up
   // are still out, no sweep starts (lib/statefile.js cached() keeps the same rule).
-  if (usageLedgerLib.stuckReads() >= 2) return;
+  if (usageLedgerLib.stuckReads() >= usageLedgerLib.STUCK_OUT_MAX) return;
   usageState.running = true;
   try {
     const ledger = usageLedger();
     const backfillMs = usageState.backfilled ? 0 : USAGE_BACKFILL_MS;
     const r = await usageLedgerLib.sweep(ledger, usageRoots(), { backfillMs });
     usageState.sweep = r;
-    if (r.stuck) {
-      // Given up at a read the disk did not answer (Train J, J4): that file is
-      // as it was, the files before it are in, and the next sweep (never one
-      // beside this) reads on from there. Not swept: still stale, any backfill
-      // still owed.
-      usageState.error = `a transcript read did not return in ${usageLedgerLib.READ_STUCK_MS / 1000} s; the sweep goes on at the next one`;
-      log(`usage: ${reason} sweep gave up at ${r.stuck}: ${usageState.error}`);
+    const gaveUp = r.gaveUp || [];
+    const skipped = r.skipped || [];
+    if (gaveUp.length || skipped.length) {
+      // Left out (Train J, J4): a transcript given up at a read the disk did not
+      // answer, or passed by while a read of it given up earlier is still out
+      // (no new read, so no new thread), is as it was; every other one is in,
+      // unless the pass ended with two given-up reads out. Not swept: stale,
+      // with this error, until a pass counts every file; any backfill still owed.
+      const n = gaveUp.length + skipped.length;
+      const full = !!r.ended || usageLedgerLib.stuckReads() >= usageLedgerLib.STUCK_OUT_MAX;
+      usageState.error = `${n === 1 ? 'a transcript is' : `${n} transcripts are`} left out: a read did not return in `
+        + `${usageLedgerLib.READ_STUCK_MS / 1000} s; ${full ? 'no sweep reads on until a read given up returns' : 'the rest are counted'}`;
+      // Said when what is left out, or why, changes; not again on every pass.
+      const said = JSON.stringify([gaveUp, skipped, full]);
+      if (said !== usageState.leftOut) {
+        if (gaveUp.length) log(`usage: ${reason} sweep gave up at ${gaveUp.join(', ')}: ${usageState.error}`);
+        if (skipped.length) log(`usage: ${reason} sweep gave up at ${skipped.join(', ')} (not read again: a read given up earlier is still out)`);
+      }
+      usageState.leftOut = said;
     } else {
+      usageState.leftOut = null;
       usageState.backfilled = true;
       usageState.sweptAt = Date.now();
       usageState.error = null;
@@ -21670,7 +21683,8 @@ async function handleRequest(req, res) {
 
     // --- usage
     if (req.method === 'GET' && p === '/v1/usage') {
-      const stale = Date.now() - usageState.sweptAt > USAGE_SWEEP_TTL_MS;
+      // Stale as well while the last pass left a transcript out (sweepUsage): the next request sweeps again.
+      const stale = Date.now() - usageState.sweptAt > USAGE_SWEEP_TTL_MS || usageState.leftOut != null;
       if (stale && !usageState.running) sweepUsage('request').catch(() => { });
       const ledger = usageLedger();
       return sendJson(res, 200, {
@@ -24664,7 +24678,11 @@ async function handleRequest(req, res) {
             + `the project "${owner.project.name}"`);
         }
         const st = readSessionState(name);
-        const native = st && st.sessionId ? await nativeRegistryEntry(st.sessionId) : null;
+        // A registry that could not be read fresh (a disk that hangs) is not "no
+        // row": recorded on it, the member would carry <slug>/<role>, an address
+        // nothing delivers to. Nothing is recorded; the client may try again.
+        const native = st && st.sessionId ? await nativeRegistryEntry(st.sessionId, { unread: REGISTRY_UNREAD }) : null;
+        if (native === REGISTRY_UNREAD) return sendErr(res, 503, 'the session registry could not be read in time; try again');
         const member = projectsLib.memberRow({
           role,
           name,

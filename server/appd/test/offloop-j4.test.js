@@ -353,11 +353,16 @@ test('FINDING 9 (sweep bound): a read the disk never answers gives that file up 
     assert.equal(held.files[big], undefined, 'its offset and seen ring are as they were');
     assert.equal(held.days[ledgerLib.localDay(new Date(old))], undefined, 'nothing read before the stuck read is counted');
     assert.equal(ledgerLib.stuckReads(), 1, 'the read given up is still out');
+    // The next sweep, while that read is still out, passes the file by: no new read on a disk that did not answer.
     const r2 = await ledgerLib.sweep(held, [root], { ...opts, readMs: 1000 });
     assert.equal(r2.stuck, undefined);
+    assert.deepEqual(r2.skipped, [big], 'passed by while the read given up is out');
+    assert.equal(held.files[big], undefined, 'and kept as it was');
     letGo();   // the stuck read answers, late
     await ticks();
     assert.equal(ledgerLib.stuckReads(), 0);
+    const r3 = await ledgerLib.sweep(held, [root], { ...opts, readMs: 1000 });   // the read answered: this pass reads the file
+    assert.deepEqual([r3.stuck, r3.skipped], [undefined, undefined]);
     assert.deepEqual(ledgerLib.summarize(held), ledgerLib.summarize(clean));
     assert.deepEqual({ offset: held.files[big].offset, seen: held.files[big].seen }, { offset: clean.files[big].offset, seen: clean.files[big].seen });
   } finally {

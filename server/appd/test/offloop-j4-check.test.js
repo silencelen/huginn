@@ -155,7 +155,12 @@ before(async () => {
 
   for (const k of Object.keys(S)) {
     tmux(['new-session', '-d', '-s', S[k].name, '-c', tmp, '-x', '80', '-y', '24', 'cat >/dev/null']);
-    fs.writeFileSync(path.join(tmp, 'state', S[k].name), JSON.stringify({ state: 'idle', sessionId: S[k].id, transcript: P[k], cwd: tmp, ts: now }));
+    // Stamped after its session exists, as the hook does. A stamp older than the
+    // session's birth is a previous session's state, which the daemon drops
+    // (ofThisIncarnation): `now` is taken before tmux starts, and on a starved box
+    // the second turns over before the last session is made, so that row never
+    // showed its session id.
+    fs.writeFileSync(path.join(tmp, 'state', S[k].name), JSON.stringify({ state: 'idle', sessionId: S[k].id, transcript: P[k], cwd: tmp, ts: Date.now() }));
   }
 
   run.log = path.join(tmp, 'j4c.log');
@@ -192,14 +197,17 @@ before(async () => {
     await wait(100);
   }
   if ((await api('/v1/scratchpads')).status === 401) throw new Error(`port ${PORT} is held by another huginn-appd`);
-  // The session state files are read in the background: on a starved box the
-  // first listings come before them (no session id, no transcript, in every
-  // row), which is older than this commit. Wait until each row has its own.
+  // Each row shows its own session id from the first listing on (the listing
+  // reads the state files, stamped after their sessions above); one that does
+  // not says what the rows showed and when each session was born.
   const end = Date.now() + 60_000;
   for (;;) {
     const rows = rowsOf((await api('/v1/sessions')).body);
     if (Object.values(S).every((s) => rows.some((r) => r.name === s.name && r.claudeSessionId === s.id))) break;
-    if (Date.now() > end) throw new Error('the sessions never showed their state');
+    if (Date.now() > end) {
+      throw new Error(`the sessions never showed their state: rows ${JSON.stringify(rows.map((r) => [r.name, r.claudeSessionId]))}, `
+        + `born ${tmux(['list-sessions', '-F', '#{session_name}=#{session_created}']).split('\n').join(' ')}`);
+    }
     await wait(250);
   }
 });
