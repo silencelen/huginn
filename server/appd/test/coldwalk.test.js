@@ -490,3 +490,45 @@ test('h: the dashboard asks the small and warm members first; the rows stay in m
   assert.deepStrictEqual(rows.map((r) => [r.name, r.overview && r.overview.id]), Object.keys(sizes).map((k) => [k, `sid-${k}`]));
   assert.strictEqual(pending, 0);
 });
+
+// ------------------------------------------------------------------ i, j: inside a long line
+
+test('i: a cold walk reads a line longer than a step (a big tool result) at its budget, piece by piece, and answers as a lone walk', { timeout: 120_000 }, async (t) => {
+  const rate = 4 * MB;
+  const lib = freshLib({ HUGINN_APPD_COLDWALK_MIN: String(MB), HUGINN_APPD_COLDWALK_BPS: String(rate) });
+  const dir = tmp();
+  const L = store(dir, 9101, 64 * KB);
+  // One line of 12 MB (seven pieces of a step), then a few turns.
+  fs.writeFileSync(L.file, `${userLine('p9101', 0, 12 * MB)}\n${lines('p9101', 256 * KB, { from: 1 })}`);
+  const want = await lone(L);
+  const w = watchReads(L.files);
+  let got;
+  try { got = await g(lib, L); } finally { w.restore(); lib.resetCache(); }
+  const bytes = w.total();
+  const span = Math.max(...w.log.map((e) => e.t1)) - Math.min(...w.log.map((e) => e.t0));
+  t.diagnostic(`read ${bytes} bytes in ${w.log.length} reads over ${Math.round(span)} ms (the budget pays ${Math.round((rate * span) / 1000)})`);
+  assert.deepStrictEqual(got, want.graph, 'the lone walk\'s graph');
+  assert.ok(bytes <= (rate * span) / 1000 + 2 * STEP, `read ${bytes} bytes in ${Math.round(span)} ms at a budget of ${rate} a second: the pieces of one line are paced as steps are`);
+});
+
+test('j (guard): a parent and an agent that end inside an unfinished record longer than COLD_MIN: the cold walk ends, reads no more than a lone walk, and answers as one', { timeout: 120_000 }, async (t) => {
+  const lib = freshLib({ HUGINN_APPD_COLDWALK_MIN: String(MB), HUGINN_APPD_COLDWALK_BPS: String(64 * MB) });
+  const dir = tmp();
+  const U = store(dir, 9201, 512 * KB, [256 * KB]);
+  // Both end inside a 3 MB record still being written: no newline after it.
+  const open = (tag) => userLine(tag, 9999, 3 * MB).slice(0, 3 * MB);
+  fs.appendFileSync(U.file, open('p9201'));
+  fs.appendFileSync(U.agentFiles[0], open('g9201x0'));
+  const want = await lone(U);
+  const w = watchReads(U.files);
+  let timer;
+  let got;
+  try {
+    const late = new Promise((r) => { timer = setTimeout(() => r('late'), 60_000); });
+    got = await Promise.race([g(lib, U), late]);
+  } finally { clearTimeout(timer); w.restore(); lib.resetCache(); }
+  t.diagnostic(`read ${w.total()} bytes, a lone walk ${want.bytes}`);
+  assert.notStrictEqual(got, 'late', 'the walk ends: bytes it cannot parse yet are not caught up again and again');
+  assert.deepStrictEqual(got, want.graph, 'the lone walk\'s graph');
+  assert.ok(w.total() <= want.bytes + 64 * KB, `no more than a lone walk reads (${w.total()} of ${want.bytes})`);
+});

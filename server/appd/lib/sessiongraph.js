@@ -1354,10 +1354,11 @@ function noLineFor(step, seen) {
 /**
  * Advances `target` (anything with a `parsedBytes` cursor and a clock) to
  * `seen.size`, a STEP at a time. A line longer than a step is read on, a STEP
- * more at a time, until it completes; an unfinished line at the end is left for
- * the next call, as the sync walk leaves it, and not read again until the file
- * has grown past where that read stopped, or changed. Pauses only after a step
- * that parsed something.
+ * more at a time, until it completes, a cold walk's `pause.piece` between the
+ * pieces (coldPace); an unfinished line at the end is left for the next call,
+ * as the sync walk leaves it, and not read again until the file has grown past
+ * where that read stopped, or changed. Pauses only after a step that parsed
+ * something.
  */
 async function advance(target, file, seen, onLine, pause) {
   const size = seen.size;
@@ -1390,7 +1391,7 @@ async function advance(target, file, seen, onLine, pause) {
     stepping.set(target, step);
     let r;
     try {
-      r = await stepOffLoop(target, file, at, size, onLine, step);
+      r = await stepOffLoop(target, file, at, size, onLine, step, pause.piece || null);
     } catch (e) {
       step.error = e;
       throw e;
@@ -1421,8 +1422,8 @@ async function advance(target, file, seen, onLine, pause) {
  * file is shorter now); how far that holds goes on `found` (see stepping).
  * 'parsed': the cursor moved.
  */
-async function stepOffLoop(target, file, from, size, onLine, found = null) {
-  const mem = await readWholeLines(file, from, size, found);
+async function stepOffLoop(target, file, from, size, onLine, found = null, between = null) {
+  const mem = await readWholeLines(file, from, size, found, between);
   // An agent's first step holds its head: kept for its task (agentLooksAsync).
   if (mem && from === 0 && wantHead.has(target)) heads.set(target, headOf(mem));
   if (target.parsedBytes !== from) return 'moved';
@@ -1451,8 +1452,16 @@ async function stepOffLoop(target, file, from, size, onLine, found = null) {
  * no newline (`end`: every byte from `from` up to it was looked at) and the
  * file that holds for (`ino`, `mtimeMs`). A file that cannot be opened or
  * stat'd notes nothing.
+ *
+ * ⚠ A LONG LINE IS PACED PIECE BY PIECE (2026-12-09). The turn and the pace of
+ * a cold walk were looked at only between steps, and a line longer than a step
+ * is read in one: a walk whose stuck read came back read the line's other
+ * pieces (3.76 MB) while another walk had the turn, and a line of tens of MB
+ * (one tool result) went at the disk's speed. `between`, a cold walk's
+ * `paced.piece`, is awaited before every piece after the first: the turn,
+ * taken again if the lease ran out, and the rest the budget asks.
  */
-async function readWholeLines(file, from, limit, found = null) {
+async function readWholeLines(file, from, limit, found = null, between = null) {
   let fh;
   try { fh = await fs.promises.open(file, 'r'); } catch { return null; }
   try {
@@ -1468,6 +1477,7 @@ async function readWholeLines(file, from, limit, found = null) {
     const pieces = [];
     let held = 0;                                    // bytes in `pieces`: no newline in any
     for (let pos = from; pos < end;) {
+      if (between && pos > from) await between();
       const want = Math.min(STEP, end - pos);
       const buf = Buffer.allocUnsafe(want);
       let got = 0;
@@ -1523,8 +1533,9 @@ function memSource(mem, base) {
 // watched) — and reads under four rules (coldCatchUp):
 //   - one cold walk reads at a time across the daemon, first come first served
 //     (coldHold); a warm walk, which reads only what is new, is never held back;
-//   - the turn is a LEASE on each step: a step not back within COLD_LEASE_MS
-//     gives the turn up, and the walk asks for it again before it reads on;
+//   - the turn is a LEASE on each step (each piece of a line longer than one): a
+//     read not back within COLD_LEASE_MS gives the turn up, and the walk asks
+//     for it again before it reads on, its task heads and metas included;
 //   - at most COLD_BPS bytes a second, counting every read's bytes (coldPace);
 //   - after each step it rests COLD_REST times as long as the stretch before took,
 //     so on a slow disk its reads take at most a quarter of the time.
@@ -1593,7 +1604,8 @@ function coldHold() {
  * the step was out. The bytes are every read's since the last rest, a warm
  * walk's included, and the agents' heads, metas and journals beside the steps
  * (countedFsp): the budget is the disk's. `paced.book()` counts the last
- * stretch when the walk ends, for the next cold walk to pay.
+ * stretch when the walk ends, for the next cold walk to pay; `paced.piece()` is
+ * the turn and the rest between the pieces of a line longer than a step.
  */
 function coldPace(pause, hold) {
   let counted = stepBytes;
@@ -1606,18 +1618,24 @@ function coldPace(pause, hold) {
     coldDue = Math.max(coldDue, now - busy) + (bytes * 1000) / COLD_BPS;
     return busy;
   };
-  const paced = async () => {
+  // After a stretch of reads: the turn, taken again if the lease ran out while
+  // they were out, then the rest; the loop's turn (`pause`) only between steps.
+  const between = async (turn) => {
     hold.rest();
     const busy = book();
     if (!hold.has) { await hold.take(); hold.rest(); }
     // Never more than a lease: a step that hung for minutes would rest three times that, holding the turn.
     const rest = Math.min(Math.max(coldDue - Date.now(), busy * COLD_REST), COLD_LEASE_MS);
     if (rest >= 1) await new Promise((r) => setTimeout(r, rest));
-    await pause();
+    if (turn) await pause();
     hold.renew();
     mark = Date.now();
   };
+  const paced = () => between(true);
   paced.book = book;
+  // Between the pieces of a line longer than a step (readWholeLines): the turn and the rest, not the
+  // loop's turn: the reads are off the loop, and the pauses a caller counts stay the steps'.
+  paced.piece = () => between(false);
   // Before a run of steps: the turn, taken again if the lease ran out between steps (a stat, a listing, a meta).
   paced.ready = async () => { if (!hold.has) await hold.take(); };
   return paced;
@@ -1662,19 +1680,33 @@ async function coldFirst(entry, file, sessionId, st, pause) {
  * advanced to their sizes, stat'd and listed again once the turn came (which can
  * be a long wait: what landed meanwhile is paced too). Nothing is built here;
  * the walk that called goes on from the cursors as from any other walk's.
+ *
+ * ⚠ WHAT LANDS WHILE IT WALKS IS PACED TOO (2026-12-09). It made one paced
+ * pass, and the walk went on warm: 12.4 MB that a fan-out wrote while the pass
+ * rested was read in 151 ms against a 1 MB/s budget. Now it is stat'd and
+ * listed again (the watches' news delivered) after each pass, and walked again,
+ * paced, while more than COLD_MIN is left; only the last stretch under it is
+ * the calling walk's, unpaced. A pass that moved no cursor ends it as well:
+ * what is left ends inside a line (a record still being written), and another
+ * pass would find no more than this one did.
  */
 async function coldCatchUp(entry, file, sessionId, pause) {
   const hold = coldHold();
   await hold.take();
   const paced = coldPace(pause, hold);
   try {
-    let st;
-    try { st = await fs.promises.stat(file); } catch { return; }
     const dir = agentsDirOf(file, sessionId);
-    const snap = dir ? await agentSnapshot(dir, { wait: false }) : null;
-    await paced.ready();
-    await advance(entry.state, file, st, (d) => consume(entry.state, d), paced);
-    if (snap) await walkAgentsAsync(snap, entry.agentCache, paced, false);
+    for (let pass = 0; ; pass++) {
+      let st;
+      try { st = await fs.promises.stat(file); } catch { return; }
+      const snap = dir ? await agentSnapshot(dir, { wait: pass > 0 }) : null;
+      const left = unreadOf(entry, st, snap);
+      if (pass > 0 && left <= COLD_MIN) return;
+      await paced.ready();
+      await advance(entry.state, file, st, (d) => consume(entry.state, d), paced);
+      if (snap) await walkAgentsAsync(snap, entry.agentCache, paced, false);
+      if (unreadOf(entry, st, snap) >= left) return;
+    }
   } finally { paced.book(); hold.end(); }
 }
 
@@ -1775,6 +1807,11 @@ async function walkAgentsAsync(snap, agentCache, pause, journals) {
         await advance(st, f.file, f.st, agentLine(st), pause);
       } catch (e) { heads.delete(st); throw e; } finally { if (head) wantHead.delete(st); }
     }
+    // The looks read too (a meta, a task head past what the step kept): under the
+    // turn. A step that ended inside a line ('short') comes back without a pause,
+    // its lease maybe run out while it was out (a first record still being
+    // written): an agent's head was read beside the walk that had the turn.
+    if (pause.ready) await pause.ready();
     await agentLooksAsync(st, f.file, f.st);
     if (journals && f.workflow && !runs.has(f.workflow)) {
       runs.set(f.workflow, await journalIndexCachedAsync(path.join(path.dirname(f.file), 'journal.jsonl'), countedFsp));
