@@ -110,6 +110,38 @@ test('GUARD A3 (scope): a record whose from is unknown keeps the rule it had: th
   assert.deepStrictEqual(w.typed, ['/rename cedar']);
 });
 
+// The first /rename path (the rename route: record: true, no wish). Claude Code is birch
+// when /rename cedar is queued; the name it shows at the pump's last look decides.
+const firstPath = async (fns, w) => {
+  assert.equal(await fns.queueAddressRename('cedar'), true);
+  assert.deepStrictEqual(w.queued.map((e) => [e.text, e.renameFrom, e.renameWish]), [['/rename cedar', 'birch', false]]);
+};
+
+test('GUARD A4-new-name (the first /rename path): /rename cedar is queued while Claude Code is birch; the person names it rowan, a name the session never had, by hand before it is typed: the last look lets it go, nothing is typed', async () => {
+  const { w, pump, fns } = renameWorld({ from: null, live: { name: 'birch', source: 'user' } });
+  await firstPath(fns, w);
+  w.live = { name: 'rowan', source: 'user' };
+  await pump();
+  assert.deepStrictEqual(w.typed, [], `typed over a new name given by hand: ${JSON.stringify(w.typed)}`);
+  assert.ok(w.logs.includes('rename: cedar: the queued /rename cedar is not typed: Claude Code was named "rowan" by hand; that name stands'), w.logs.join('\n'));
+});
+
+test('GUARD A4: the same, with no name typed while it waits: the /rename is typed', async () => {
+  const { w, pump, fns } = renameWorld({ from: null, live: { name: 'birch', source: 'user' } });
+  await firstPath(fns, w);
+  await pump();
+  assert.deepStrictEqual(w.typed, ['/rename cedar']);
+});
+
+test('GUARD A2-first-path: the same, with the live name falling back to alder, an earlier name the daemon gave the session, while it waits: the /rename is typed (the rename in the app is followed; an earlier name typed back by hand looks the same and is renamed over)', async () => {
+  const { w, pump, fns } = renameWorld({ from: null, live: { name: 'birch', source: 'user' } });
+  await firstPath(fns, w);
+  w.live = { name: 'alder', source: 'user' };
+  await pump();
+  assert.deepStrictEqual(w.typed, ['/rename cedar']);
+  assert.ok(!w.logs.some((l) => l.includes('that name stands')), w.logs.join('\n'));
+});
+
 // ---- B: the second /exit --------------------------------------------------------------
 
 const DIR = path.join(__dirname, 'fixtures', 'prompts');
