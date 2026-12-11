@@ -179,7 +179,8 @@ const slots = new Map();
 const SAVE_SLOTS = 4;
 /** A write not returned within this is set aside (said once, waiters told no). */
 const SAVE_BOUND_MS = 5000;
-let saveGen = 0; // one counter for every file: a generation is never reused
+/** Each file's newest generation: one more with every saveSoon of it, kept when its slot goes (never reused). */
+const fileGens = new Map();
 let savesOut = 0;
 const turns = [];
 
@@ -259,20 +260,22 @@ function slotLater(s) {
 
 /**
  * Saves [text] as [file]'s whole content, off the loop (see above). Returns its
- * generation; landed(file) waits for it. Never throws for the disk: a write
- * that fails is said and tried again.
+ * generation, one more than the file's previous one; landed(file, ms, gen)
+ * waits for it. Never throws for the disk: a write that fails is said and
+ * tried again.
  * @param {object} [o]
  * @param {object} [o.fsp]  `fs.promises` (writeFile, rename, mkdir); tests pass a slow or failing one
  */
 function saveSoon(file, text, { mode = 0o600, log = () => { }, label = 'file', fsp = fs.promises, boundMs = SAVE_BOUND_MS } = {}) {
   let s = slots.get(file);
   if (!s) {
-    // A file with no slot is current on disk: every generation before now landed.
-    s = { file, text: '', gen: 0, savedGen: saveGen, running: null, failing: false, late: false, backoff: 0, retry: null, waiters: [] };
+    // A file with no slot is current on disk: every generation it had landed.
+    s = { file, text: '', gen: 0, savedGen: fileGens.get(file) || 0, running: null, failing: false, late: false, backoff: 0, retry: null, waiters: [] };
     slots.set(file, s);
   }
   Object.assign(s, { text: String(text), mode, log, label, fsp, boundMs });
-  s.gen = ++saveGen;
+  s.gen = (fileGens.get(file) || 0) + 1;
+  fileGens.set(file, s.gen);
   slotStart(s);
   return s.gen;
 }
@@ -284,14 +287,29 @@ function pending(file) {
 }
 
 /**
- * Resolves true once [file]'s newest text as of this call (or a newer one) is
- * on disk; false when [ms] passes first, the write fails or is set aside. A
- * request that answers "saved" waits for this, off the loop.
+ * [file]'s generations: `newest`, the one its latest saveSoon returned (0 when
+ * it was never saved here), and `saved`, the newest one known on disk (a write
+ * carries the newest generation it took). A request that made a save answers
+ * "saved" once `saved` reaches that save's generation.
  */
-function landed(file, ms = SAVE_BOUND_MS) {
+function generation(file) {
+  const newest = fileGens.get(file) || 0;
   const s = slots.get(file);
-  if (!s || s.savedGen >= s.gen) return Promise.resolve(true);
-  const g = s.gen;
+  return { newest, saved: s ? s.savedGen : newest };
+}
+
+/**
+ * Resolves true once a write of [file] carrying generation [gen] or a newer
+ * one is on disk (no [gen]: the newest as of this call); false when [ms]
+ * passes first, or the write that would carry it fails or is set aside. A
+ * request that answers "saved" waits for its own save's generation, off the
+ * loop: a newer save still out never holds it.
+ */
+function landed(file, ms = SAVE_BOUND_MS, gen = 0) {
+  const s = slots.get(file);
+  if (!s) return Promise.resolve(true);
+  const g = gen > 0 ? Math.min(gen, s.gen) : s.gen;
+  if (s.savedGen >= g) return Promise.resolve(true);
   return new Promise((ok) => {
     const w = { g, done: null };
     const timer = setTimeout(() => { s.waiters = s.waiters.filter((x) => x !== w); ok(false); }, ms);
@@ -695,5 +713,5 @@ async function flushAll(ms = 2000, also = null) {
 
 module.exports = {
   open, cached, flushAll, readSmall, readSmallSync, changeKey, bornAgain, isLate, READ_CAP, READ_WITHIN_MS, RETRY_AFTER_MS,
-  saveSoon, pending, landed, SAVE_SLOTS, SAVE_BOUND_MS,
+  saveSoon, pending, generation, landed, SAVE_SLOTS, SAVE_BOUND_MS,
 };

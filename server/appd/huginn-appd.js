@@ -2572,26 +2572,33 @@ function registryRoute(method, p) {
   return false;
 }
 
-/** Marks a registry route's request before it changes anything; its 2xx answer then waits (registryAnswerHeld). */
+/**
+ * Marks a registry route's request before it changes anything: the registry's
+ * generation now. Its 2xx answer then waits for its own save (registryAnswerHeld).
+ */
 function registryHold(res) {
-  const q = stateFileLib.pending(SESSION_REGISTRY_FILE);
-  res.registryHeld = { since: q ? q.gen : 0 };
+  res.registryHeld = { since: stateFileLib.generation(SESSION_REGISTRY_FILE).newest };
 }
 
 /**
- * sendJson's, for a marked request's 2xx answer: when a registry save was
- * queued since the mark and is not on disk yet, the answer waits for it off the
+ * sendJson's, for a marked request's 2xx answer: when the save that carries
+ * the request's own change is not on disk yet, the answer waits for it off the
  * loop (stateFileLib.landed, bounded by the same 5 s as the notes route) and is
  * a 503 when it does not land in time: the change stays the newest here and is
- * written as soon as the disk answers. True when the answer is held. Ticks and
- * reconcile passes never wait; they answer nobody.
+ * written as soon as the disk answers. Its own save: the one it made (`gen`, a
+ * list that saved a description), else the first registry save queued since
+ * the mark. A write carries the newest text and generation it took, so a newer
+ * save still out (a tick's, another route's) never holds an answer whose own
+ * save is on disk. True when the answer is held. Ticks and reconcile passes
+ * never wait; they answer nobody.
  */
 function registryAnswerHeld(res, code, obj) {
-  const { since } = res.registryHeld;
+  const { since, gen } = res.registryHeld;
   res.registryHeld = null;
-  const q = stateFileLib.pending(SESSION_REGISTRY_FILE);
-  if (!q || q.gen <= since) return false;
-  stateFileLib.landed(SESSION_REGISTRY_FILE).then((ok) => {
+  const at = stateFileLib.generation(SESSION_REGISTRY_FILE);
+  const own = gen || (at.newest > since ? since + 1 : 0);
+  if (!own || at.saved >= own) return false;
+  stateFileLib.landed(SESSION_REGISTRY_FILE, undefined, own).then((ok) => {
     if (ok) sendJson(res, code, obj);
     else sendErr(res, 503, 'the change is not on disk yet: the disk is slow; it is kept and saved as soon as it answers');
   }).catch((e) => log(`session registry: a held answer was not sent: ${e && e.message}`));
@@ -3374,7 +3381,8 @@ async function listSessions({ preview = false, shared = false, queue = 'items', 
           const mine = sessionNames.personTitle(seen);
           const sid = st.sessionId || null;
           const kept = sid && entry.descriptionSessionId === sid ? entry.description : null;
-          if (mine && sid && mine !== kept && registryDescription(r.name, mine, sid) && noted) noted.description = true;
+          // The list answers once its own save landed: the generation that save took.
+          if (mine && sid && mine !== kept && registryDescription(r.name, mine, sid) && noted) noted.description = stateFileLib.generation(SESSION_REGISTRY_FILE).newest;
           const title = sessionNames.describeSession({ ...seen, kept: mine || kept, aiTitle: t.title });
           if (title) r.title = title;
           if (t.permissionMode) r.permissionMode = t.permissionMode;
@@ -22151,11 +22159,12 @@ async function handleRequest(req, res) {
         const noted = {};
         const sess = await listSessions({ preview, queue, noted });
         if (sess === null) return sendErr(res, 503, 'tmux is not answering right now');
-        // A list that saved a description answers once it landed, or 503 after
-        // 5 s with it kept (registryAnswerHeld: any registry save still queued
-        // holds it, this list's or a newer one). A list that wrote nothing never
-        // waits, however slow another save is: every client polls this route.
-        if (noted.description) res.registryHeld = { since: 0 };
+        // A list that saved a description answers once its own save landed, or
+        // 503 after 5 s with it kept (registryAnswerHeld, for the generation that
+        // save took: a newer save still out never holds it). A list that wrote
+        // nothing never waits, however slow another save is: every client polls
+        // this route.
+        if (noted.description) res.registryHeld = { since: 0, gen: noted.description };
         return sendJson(res, 200, { sessions: sess });
       }
     }
