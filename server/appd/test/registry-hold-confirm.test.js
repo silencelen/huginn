@@ -83,7 +83,7 @@ function lifted(file) {
   return ctx.api;
 }
 
-test('1: a route whose own registry save landed answers 200, not 503 "not on disk yet", while a newer registry save is slow', async () => {
+test('1: a route whose own registry save landed while a newer registry save is slow answers 200, or 503 saying the change is kept and its write is not confirmed yet; the file holds its change at the end', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rhc-lift-'));
   scratch.push(dir);
   const file = path.join(dir, 'active-sessions.json');
@@ -110,11 +110,19 @@ test('1: a route whose own registry save landed answers 200, not 503 "not on dis
   await until(() => res.done, 9_000);
   const ms = Date.now() - t0;
   await until(() => !stateFileLib.pending(file), 15_000); // the slow write ends before the scratch goes
-  const said = `answered ${res.code} after ${ms} ms (${res.body}); the file held the route's change then: ${res.fileThen === ROUTE}`;
+  const said = `answered ${res.code} after ${ms} ms (${res.body})`;
   assert.ok(res.done, `no answer: ${said}`);
-  assert.ok(!(res.code === 503 && res.fileThen === ROUTE),
-    `the route's change was on disk, yet its answer said it is not (registryAnswerHeld waits for the newest save, not the route's own): ${said}`);
-  assert.equal(res.code, 200, said);
+  assert.ok(res.code === 200 || res.code === 503, said);
+  if (res.code === 503) {
+    assert.match(String(res.body), /kept/, `a 503 that does not say the change is kept: ${said}`);
+    assert.match(String(res.body), /not confirmed yet/, `a 503 that is not the registry hold's: ${said}`);
+    // At the answer the daemon cannot tell its own change from a slower, newer save still out.
+    assert.doesNotMatch(String(res.body), /not on disk/, `a 503 that says more than the daemon knows: ${said}`);
+  }
+  // Either way, the file holds the route's change at the end.
+  let end = {};
+  try { end = JSON.parse(readOr(file)).sessions || {}; } catch { /* unreadable: the check below says so */ }
+  assert.equal((end.a || {}).renamedBy, 'the route', `the file does not hold the route's change at the end (${readOr(file)}): ${said}`);
 });
 
 test('2: a request held for its registry save when the daemon stops is answered (its 2xx or a 503), not dropped', async () => {

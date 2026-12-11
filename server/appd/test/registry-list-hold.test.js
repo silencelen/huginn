@@ -240,7 +240,7 @@ test('1: a list that saves a description answers once the file holds it, or 503 
         assert.ok(r.ms < 8_000, `a held answer gives up at the save bound (about 5 s): ${said}`);
       } else {
         assert.equal(r.status, 503, said);
-        assert.match(JSON.stringify(r.error), /not on disk/, `a 503 that is not the save's: ${said}`);
+        assert.match(JSON.stringify(r.error), /not confirmed yet/, `a 503 that is not the save's: ${said}`);
         assert.ok(r.ms >= HELD_MS, `the 503 came before the save bound: ${said}`);
         fast();
         const landed = await until(() => onDisk(sess.name) === title, 30_000, 200);
@@ -296,11 +296,75 @@ test('3: two lists racing, one of them saving a description: only that one waits
     assert.equal(quick.length, 1, `the list that wrote nothing must answer at once: ${shown(pair)}`);
     assert.equal(quick[0].status, 200, `the list that wrote nothing: ${shown(pair)}`);
     const w = waited[0];
-    assert.ok(w.status === 503 ? /not on disk/.test(JSON.stringify(w.error)) : w.held === title,
+    assert.ok(w.status === 503 ? /not confirmed yet/.test(JSON.stringify(w.error)) : w.held === title,
       `the waiting list answers once the file holds it, or 503 at the bound: ${shown(pair)}`);
   } finally {
     fast();
     await until(() => onDisk(sess.name) === title, 30_000, 200);
   }
   assert.equal(onDisk(sess.name), title, 'the description reached the file once the disk answered');
+});
+
+// A route marks the registry's generation when its request arrives and its 2xx
+// answer waits until its change is on disk. A tick's save that begins after the
+// mark and before the route's change carries the registry WITHOUT that change:
+// its landing is not the route's. Here the rename's headers go first (the mark),
+// a tmux session nobody asked for makes the reconcile tick save while the gate
+// holds that write, and only then the body goes, so the rename's own save queues
+// behind the tick's.
+const http = require('node:http');
+
+/** A POST whose headers go now and whose body goes on send(); `file` is what active-sessions.json held the moment the answer came. */
+function postLater(pathname, obj) {
+  const data = Buffer.from(JSON.stringify(obj));
+  const req = http.request(BASE + pathname, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'content-length': data.length },
+  });
+  let t0 = Date.now();
+  const answer = new Promise((resolve, reject) => {
+    req.on('response', (res) => {
+      const file = registry();
+      const ms = Date.now() - t0;
+      let s = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => { s += d; });
+      res.on('end', () => {
+        let body = null;
+        try { body = JSON.parse(s); } catch { /* no body */ }
+        resolve({ status: res.statusCode, body, file, ms });
+      });
+    });
+    req.on('error', reject);
+  });
+  req.flushHeaders();
+  return { send: () => { t0 = Date.now(); req.end(data); }, answer };
+}
+
+test("4: a route's change saved after a tick's save: the answer waits for its own change on disk (200 only once the file holds it, else 503)", async () => {
+  const s = await readySession('r');
+  const to = `${PFX}-r2`;
+  await quiet();
+  const began = slowWrites();
+  slow(1_000);
+  try {
+    const post = postLater(`/v1/sessions/${s.name}/rename`, { name: to });
+    await wait(300); // the headers arrived: the route marked the registry
+    tmux(['new-session', '-d', '-s', `${PFX}-tick4`, 'sleep 600']);
+    const ticked = await until(() => slowWrites() > began, 8_000, 20);
+    assert.ok(ticked, `setup: the tick saved no registry after the mark (slow log: ${readOr(slowLog).slice(-400)})`);
+    post.send();
+    const r = await post.answer;
+    const said = JSON.stringify({ status: r.status, ms: r.ms, error: r.status === 200 ? null : r.body, fileHeld: Object.keys(r.file) });
+    if (r.status === 200) {
+      assert.ok(r.file[to], `the rename answered 200 while active-sessions.json did not hold its change (the tick's save landed, its own did not): ${said}`);
+    } else {
+      assert.equal(r.status, 503, said);
+      assert.match(JSON.stringify(r.body), /not confirmed yet/, `a 503 that is not the save's: ${said}`);
+    }
+  } finally {
+    fast();
+    await until(() => !!registry()[to], 30_000, 200);
+  }
+  assert.ok(registry()[to], 'the rename reached the file once the disk answered');
 });

@@ -2574,7 +2574,8 @@ function registryRoute(method, p) {
 
 /**
  * Marks a registry route's request before it changes anything: the registry's
- * generation now. Its 2xx answer then waits for its own save (registryAnswerHeld).
+ * generation now. Its 2xx answer then waits for the registry's newest
+ * generation as of that answer (registryAnswerHeld).
  */
 function registryHold(res) {
   res.registryHeld = { since: stateFileLib.generation(SESSION_REGISTRY_FILE).newest };
@@ -2584,23 +2585,28 @@ function registryHold(res) {
  * sendJson's, for a marked request's 2xx answer: when the save that carries
  * the request's own change is not on disk yet, the answer waits for it off the
  * loop (stateFileLib.landed, bounded by the same 5 s as the notes route) and is
- * a 503 when it does not land in time: the change stays the newest here and is
- * written as soon as the disk answers. Its own save: the one it made (`gen`, a
- * list that saved a description), else the first registry save queued since
- * the mark. A write carries the newest text and generation it took, so a newer
- * save still out (a tick's, another route's) never holds an answer whose own
- * save is on disk. True when the answer is held. Ticks and reconcile passes
+ * a 503 when it does not land in time. That 503 says only what is known here:
+ * the change is kept (the newest here, written as soon as the disk answers) and
+ * its write is not confirmed yet; whether its own save or a slower, newer one
+ * is the write still out cannot be told apart. Its own save: the one it made (`gen`, a
+ * list that saved a description), else the registry's newest generation as of
+ * this answer. saveSoon bumps it when called, so every change this request made
+ * is in it, also when a tick's or another request's save came between the mark
+ * and the change: the first save after the mark can carry the registry without
+ * the change. No generation since the mark: the answer goes at once. A write
+ * carries the newest text and generation it took, so a save after this answer
+ * never holds it. True when the answer is held. Ticks and reconcile passes
  * never wait; they answer nobody.
  */
 function registryAnswerHeld(res, code, obj) {
   const { since, gen } = res.registryHeld;
   res.registryHeld = null;
   const at = stateFileLib.generation(SESSION_REGISTRY_FILE);
-  const own = gen || (at.newest > since ? since + 1 : 0);
+  const own = gen || (at.newest > since ? at.newest : 0);
   if (!own || at.saved >= own) return false;
   stateFileLib.landed(SESSION_REGISTRY_FILE, undefined, own).then((ok) => {
     if (ok) sendJson(res, code, obj);
-    else sendErr(res, 503, 'the change is not on disk yet: the disk is slow; it is kept and saved as soon as it answers');
+    else sendErr(res, 503, 'the change is kept, but its write to disk is not confirmed yet; it is written as soon as the disk answers');
   }).catch((e) => log(`session registry: a held answer was not sent: ${e && e.message}`));
   return true;
 }
