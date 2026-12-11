@@ -1,10 +1,12 @@
 'use strict';
-// The quit's keys on a pane whose mode hint under the box shows background work: no key
-// at all lands on such a pane, and the restart holds as `background` with no prompt drawn
-// (typing-edges C). Lifted quitClaude, submitExit, awaitQuit, backOutOfExitDialog and
-// enterAfterLook over the real lib/typing and lib/pane, fed stand-in panes made from
-// fixtures/prompts: no daemon, no tmux, no port, no disk. Every key is recorded, and so is
-// every key sent right after a look whose hint under the box counted work.
+// The quit's keys on a pane whose mode hint under the box shows background work: after a
+// look that shows work no Enter is typed, and the only key is the guarded clear (C-u) of
+// the daemon's own /exit (Esc alone when the clear's look finds a prompt); the restart
+// holds as `background` with no prompt drawn (typing-edges C). Lifted quitClaude,
+// submitExit, awaitQuit, backOutOfExitDialog and enterAfterLook over the real lib/typing
+// and lib/pane, fed stand-in panes made from fixtures/prompts: no daemon, no tmux, no
+// port, no disk. Every key is recorded, and so is every key sent right after a look whose
+// hint under the box counted work.
 //
 //   1  the first /exit's Enter: work shown under the box after the /exit was typed.
 //   2  the C-u that clears a held second /exit: its own look shows work.

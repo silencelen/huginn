@@ -9,14 +9,13 @@
 // push.json and a clients.json whose renames the test holds, fails or lets land
 // one at a time.
 //
-// FINDING: the two retirements write clients.json separately, and a write
-// serializes the state when it starts. A check-in by one of the installs while
-// the first row save is out (its app still runs and polls) is carried to disk
-// by the second retirement's write. The first retirement then drops its token
-// and drops that row again only in memory (retireDeadInstall's backstop flush,
-// not awaited), and the second retirement saves push.json without the token
-// while clients.json on disk still holds the row. A crash before the next
-// clients.json write keeps a row that no verdict can drop.
+// GUARD (a check-in during the first row save): the two retirements write
+// clients.json separately, and a write serializes the state when it starts. A
+// check-in by one of the installs while the first row save is out (its app
+// still runs and polls) is carried to disk by the second retirement's write.
+// The retirement that finds its install's row back in memory keeps the token
+// and the row for the next verdict, so push.json is never saved without that
+// install's token while clients.json on disk still holds its row.
 // GUARD: with no check-in, both rows land before their tokens leave, the two
 // saves landing one at a time and the second failing once; a re-registration of
 // the token under the first install after its retirement is kept; the live
@@ -89,8 +88,6 @@ async function world(phones, dead) {
     return done();
   };
   w.holds = (id) => !!(w.pushDisk.tokens && w.pushDisk.tokens[id]);
-  // push.json saves without `tok` while clients.json on disk still held `id`'s row.
-  w.early = (tok, id) => w.pushSaves.filter((x) => !x.push.includes(tok) && x.clients.includes(id));
   // push.json saves without `id`'s token while clients.json on disk still held `id`'s row.
   w.rowLate = (id) => w.pushSaves.filter((x) => !(JSON.parse(x.push).tokens || {})[id] && x.clients.includes(id));
   w.releaseAll = () => { w.hold = false; for (const r of w.renames) r.release('ok'); };

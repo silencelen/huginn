@@ -2,7 +2,9 @@
 // Confirming check of the chat notes: a dropped queued message is said on the
 // chat's page (a note kept on the meta, with a stable noteId, only on the
 // newest read); a Stop with no run answers 409 and empties a queue with a note.
-// FINDING = fails on the commit that brought the chat notes; GUARD = holds there.
+// FINDING = fails on the commit that brought the chat notes; GUARD = holds there,
+// except GUARD 2, restated after that commit: it kept the queue on a Stop with no
+// run, so GUARD 2 is red there by design.
 //
 //   1 GUARD    a Stop during a plain chat's run: the queued message is dropped
 //              and said exactly once on the newest page, after what the run had
