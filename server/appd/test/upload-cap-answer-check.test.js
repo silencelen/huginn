@@ -30,6 +30,12 @@ const { freePortInBlock, ownDaemon } = require('./daemon-port');
 
 const MiB = 1024 * 1024;
 const CAP = 128 * MiB; // UPLOAD_MAX_BYTES
+// The room /dev/shm needs to hold the store counts TWO over-cap bodies (the cap
+// and the 8 MiB drain past it) and a margin: upload-cap-answer sorts next to
+// this file and runs beside it at a test concurrency of 2 or more, its store on
+// /dev/shm too. Counting one body, both took a /dev/shm with 152-288 MiB free
+// (a container's 256 MiB, say) and filled it: 507 ENOSPC.
+const SHM_ROOM = 2 * (CAP + 8 * MiB) + 16 * MiB;
 const TOO_LARGE = 'that file is too large (max 128MB)';
 const PORT = 18680 + (process.pid % 20);
 let tmp, shm, store, token, daemon, port, mounted = null;
@@ -40,7 +46,7 @@ before(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'appd-upcap-check-'));
   let room = 0;
   try { const s = fs.statfsSync('/dev/shm'); room = s.bavail * s.bsize; } catch { /* none: the OS tmp dir */ }
-  shm = room >= CAP + 8 * MiB + 16 * MiB ? fs.mkdtempSync('/dev/shm/appd-upcap-check-') : null;
+  shm = room >= SHM_ROOM ? fs.mkdtempSync('/dev/shm/appd-upcap-check-') : null;
   const data = shm || path.join(tmp, 'data');
   for (const d of ['state', 'claude', 'home', 'shim']) fs.mkdirSync(path.join(tmp, d));
   fs.mkdirSync(data, { recursive: true });
