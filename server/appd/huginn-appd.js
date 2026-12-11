@@ -16765,21 +16765,42 @@ async function deliverPush(alert) {
       outcomes.push({ kind: 'fail', installId: d.installId, token: d.token });
     }
   }
-  if (outcomes.length) {
-    // The rows first, on disk; then the tokens, from a read taken after that
-    // wait (a registration may have landed meanwhile). See retireClientRows.
-    const rowsGone = await retireClientRows(outcomes.filter((o) => o.kind === 'dead'));
+  // Successes and ordinary failures are noted at once, from a read taken after
+  // the sends (a registration may have landed meanwhile).
+  if (outcomes.some((o) => o.kind !== 'dead')) {
     const fresh = loadPushState();
     for (const o of outcomes) {
       if (o.kind === 'ok') pushLib.noteSuccess(fresh, o.installId, o.at);
-      // Only while the install still holds the token that failed: a drop keyed on
-      // the install alone would delete a registration made while we were sending.
-      // The client row goes with it — see retireDeadInstall for why the install id
-      // is the join, and why devices.json is deliberately not part of it.
-      else if (o.kind === 'dead') { if (rowsGone) retireDeadInstall(fresh, o.installId, o.token); }
-      else pushLib.noteFailure(fresh, o.installId);
+      else if (o.kind === 'fail') pushLib.noteFailure(fresh, o.installId);
     }
     savePushState(fresh);
+  }
+  // ⚠ A DEAD TOKEN NEVER HOLDS THE CALLER (2026-12-11). Its retirement waits up
+  // to 5 s for clients.json (retireClientRows), and the alert tick awaits each
+  // deliverPush in turn, so a save that did not land made every later push of
+  // that tick, to the live phones too, 5 s late. So the retirement runs off the
+  // caller's path, one at a time per token (a verdict while one is out adds
+  // nothing): the rows first, on disk; then the token, from a read taken after
+  // that wait (a registration may have landed meanwhile), and push.json is saved
+  // either way, as before. Only while the install still holds the token that
+  // failed: a drop keyed on the install alone would delete a registration made
+  // while we were sending. The client row goes with it — see retireDeadInstall
+  // for why the install id is the join, and why devices.json is deliberately not
+  // part of it. The set hangs off this function: lifted copies know no new name.
+  const retiring = deliverPush.retiring || (deliverPush.retiring = new Set());
+  for (const o of outcomes) {
+    if (o.kind !== 'dead' || retiring.has(o.token)) continue;
+    retiring.add(o.token);
+    (async () => {
+      try {
+        const rowsGone = await retireClientRows([o]);
+        const fresh = loadPushState();
+        if (rowsGone) retireDeadInstall(fresh, o.installId, o.token);
+        savePushState(fresh);
+      } finally {
+        retiring.delete(o.token);
+      }
+    })().catch((e) => log('push: retiring a dead token failed', e.message));
   }
   return { sent, dead, failed };
 }
