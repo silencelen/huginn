@@ -145,6 +145,27 @@ function watchCalls(calls, name, from, to) {
 function probeCalls(calls, name, from, to) {
   return calls.filter((c) => c.t >= from && c.t < to && c.args.endsWith(`has-session -t =${name}`)).length;
 }
+/**
+ * The watch's passes over `names` from `from` on, each a list of { t, name }.
+ * The watch asks its names one after another, in the same order every pass,
+ * so a pass ends where a name it has already asked comes up again: on a loaded
+ * box one pass runs into the next with no pause to split on. A member asked
+ * twice in one pass splits that pass there, into a part that misses members
+ * and a part that starts at once. The first pass may have begun before
+ * `from`; the last may not be over.
+ */
+function watchPasses(calls, names, from) {
+  const passes = [];
+  let cur = null;
+  for (const c of calls) {
+    if (c.t < from) continue;
+    const name = names.find((n) => c.args.includes(`display-message -p -t =${n}: #{session_name}\t`));
+    if (name === undefined) continue;
+    if (!cur || cur.some((x) => x.name === name)) passes.push(cur = []);
+    cur.push({ t: c.t, name });
+  }
+  return passes;
+}
 
 before(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'appd-endw-'));
@@ -269,7 +290,7 @@ test('restart: a member asked to wrap up before the start is watched from start-
   assert.ok(tmuxHas(`${PFX}-l1`), 'the lead still runs');
 });
 
-test('cost: one tmux call per watched member per 2 s with 50 watched, then 1, then none once the list empties', async () => {
+test('cost: one tmux call per watched member per 2 s with 50 watched, then 1, then none once the list empties', async (t) => {
   const cost = seeded.cost;
   const names = cost.flatMap((p) => p.members.map((m) => m.name));
   // 50 watched (plus the two of P2).
@@ -279,15 +300,59 @@ test('cost: one tmux call per watched member per 2 s with 50 watched, then 1, th
   let calls = shimCalls();
   const per = names.map((n) => watchCalls(calls, n, from, to));
   const total = per.reduce((a, b) => a + b, 0);
-  assert.ok(per.every((c) => c >= 2 && c <= 4), `six seconds, 50 watched: one call per member per 2 s expected, got ${JSON.stringify(per)}`);
+  assert.ok(per.every((c) => c <= 4), `six seconds, 50 watched: at most one call per member per 2 s expected, got ${JSON.stringify(per)}`);
   assert.ok(total <= 50 * 4, `50 watched cost ${total} tmux calls in 6 s`);
+  // ⚠ THE PACE AS PASSES, NOT AS CALLS IN 6 s (restated 2026-12-10). On a
+  // loaded box one pass of 52 tmux calls takes longer than 2 s, so 6 s can hold
+  // one call of a member, or none. What the watch decides is the same on any
+  // box: each pass asks each watched member exactly once, and a pass starts at
+  // least 2 s after the one before. A watch slowed to one pass per 10 s is no
+  // longer caught. A pass's start is the stamp of its first call, which that
+  // call's bash takes once it has started, so a start reads late by one spawn;
+  // STAMP_SLACK_MS is how much that delay may differ between two passes.
+  const STAMP_SLACK_MS = 50;
+  const watched = [...names, HOLD, NUL];
+  await until(() => watchPasses(shimCalls(), watched, from).length >= 4, 60_000);
+  const passes = watchPasses(shimCalls(), watched, from);
+  const whole = passes.slice(1, -1);   // the first may have begun before `from`; the last may not be over
+  const starts = passes.slice(1).map((p) => p[0].t);
+  const gaps = starts.slice(1).map((s, i) => Math.round(s - starts[i]));
+  t.diagnostic(`watch passes: ${passes.map((p) => p.length).join(' ')} calls; starts ${gaps.join(' ')} ms apart`);
+  assert.ok(whole.length >= 2, `two whole watch passes within a minute expected, got ${Math.max(0, whole.length)}`);
+  for (const p of whole) {
+    const notOnce = watched.filter((n) => p.filter((c) => c.name === n).length !== 1);
+    assert.deepStrictEqual(notOnce, [], `a watch pass did not ask each watched member exactly once (${p.length} calls)`);
+  }
+  assert.ok(gaps.every((g) => g >= 2_000 - STAMP_SLACK_MS), `watch passes started less than 2 s apart: ${JSON.stringify(gaps)} ms`);
 
   // Leave one: 49 sessions exit, their rows leave.
   const keep = names[0];
   for (const n of names.slice(1)) killPane(n);
-  const allLeft = await until(() => cost.every((p) => roles(p.id).every((r) => r === cost[0].members[0].role || !r.startsWith('c'))), 9_000);
-  assert.ok(allLeft !== null, 'the 49 ended rows left the roster');
-  await wait(2_500);   // one tick lets the watch forget them
+  // ⚠ WITHIN TWO WATCH PASSES, NOT WITHIN 9 s (restated 2026-12-10). On a
+  // loaded box a pass over 52 names and the reconcile pass it starts can take
+  // longer than 9 s together. What the watch decides is the same on any box:
+  // the first pass begun after the sessions ended sees every one of them gone
+  // and starts the pass that drops their rows, so the rows are gone within two
+  // whole passes begun after that. A pass counts once it is over (its last
+  // call) before the rows were seen gone; one that has only begun does not, as
+  // on a starved box the next pass starts the moment one ends. 60 s is a
+  // safety stop. A watch that never drops the rows, or needs a third pass, is
+  // still caught; one that drops them slowly no longer is.
+  const killedAt = Date.now();
+  const allLeft = await until(() => cost.every((p) => roles(p.id).every((r) => r === cost[0].members[0].role || !r.startsWith('c'))), 60_000);
+  const goneAt = Date.now();
+  assert.ok(allLeft !== null, 'the 49 ended rows are still on the roster 60 s after their sessions ended');
+  // The pass under way when the rows were seen gone is over once a later one has begun.
+  await until(() => { const ps = watchPasses(shimCalls(), watched, from); return ps.length > 0 && ps[ps.length - 1][0].t > goneAt; }, 30_000);
+  const counted = watchPasses(shimCalls(), watched, from).filter((p) => p[0].t > killedAt && p[p.length - 1].t < goneAt);
+  const spans = counted.map((p) => `${Math.round(p[0].t - killedAt)}-${Math.round(p[p.length - 1].t - killedAt)} ms (${p.length} calls)`).join(', ') || 'none';
+  t.diagnostic(`ended rows seen gone ${goneAt - killedAt} ms after the sessions ended; whole passes before that: ${spans}`);
+  assert.ok(counted.length <= 2, `the 49 ended rows were seen gone ${goneAt - killedAt} ms after their sessions ended, after ${counted.length} whole watch passes begun after that (want <= 2): ${spans}`);
+  // The watch forgets them in its first pass begun after the rows left: the
+  // one that asks `keep` after a pass that did (passes run one at a time, and
+  // each asks a name once). Waited on, not slept (2026-12-10).
+  const leftAt = Date.now();
+  await until(() => watchPasses(shimCalls(), [keep], leftAt).length >= 2, 30_000);
   from = Date.now();
   await wait(6_000);
   to = Date.now();

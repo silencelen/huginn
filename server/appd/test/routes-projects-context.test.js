@@ -376,10 +376,15 @@ test('A7: a member killed during the wait for its compaction is never typed its 
   // its wait for the compaction ended with the session, and nothing is left
   // queued on the name, so the task behind that wait has been settled. Anything
   // typed meanwhile ends the wait at once, for the asserts below to report.
+  // EITHER LINE (restated 2026-12-10): when the swap lands before the queued
+  // wait has started, the queue's own rule fails that job and the task on the
+  // replaced session instead, the right outcome by the other path. Which one
+  // ran is the box's timing; the checks that nothing is typed stay.
+  const waitEnded = /project: ceil-docs: stopped waiting for a compaction|typing: ceil-docs: delivery failed: the session it was sent to was replaced by a new one under the same name/;
   const settleBy = Date.now() + budget(10_000);
   for (;;) {
     if (readOr(outFor('ceil-docs')).length !== mark) break;
-    if (/project: ceil-docs: stopped waiting for a compaction/.test(readOr(logFile).slice(logBase))) {
+    if (waitEnded.test(readOr(logFile).slice(logBase))) {
       const now = (await api('/v1/sessions')).body.sessions.find((x) => x.name === 'ceil-docs');
       if (!now || !now.pendingSends) break;
     }
@@ -392,7 +397,7 @@ test('A7: a member killed during the wait for its compaction is never typed its 
   assert.ok(!/new task for role docs|a task for nobody/.test(after.slice(base)), `the task was typed:\n${after.slice(base)}`);
   assert.equal(after.length, mark, 'nothing at all was typed after the swap');
   const log = readOr(path.join(tmp, 'daemon.log'));
-  assert.match(log, /project: ceil-docs: stopped waiting for a compaction/, 'the wait ended with its session');
+  assert.match(log, waitEnded, 'the wait ended with its session, or its job failed on the session that replaced it');
   const row = (await api('/v1/sessions')).body.sessions.find((x) => x.name === 'ceil-docs');
   assert.ok(!row || !row.pendingSends, `no job is left on the name: ${JSON.stringify(row && row.pendingSends)}`);
 });

@@ -8,8 +8,9 @@
 // test/fixtures/fake-claude.js. HOME, state, data, projects and CLAUDE_DIR are
 // scratch; tmux is PRIVATE (`-L huginn-test-<pid>`) and dies in after(). Two
 // more seams, both inside the scratch dir:
-//   * a `--require` preload in the DAEMON only, logging every readdirSync of
-//     <CLAUDE_DIR>/sessions with its caller (attack 4: count the reads);
+//   * a `--require` preload in the DAEMON only, logging every listing of
+//     <CLAUDE_DIR>/sessions with its caller, synchronous or on libuv's pool
+//     (attack 4: count the reads);
 //   * a pass-through `tmux` ahead of the real one on the daemon's PATH that,
 //     when armed, moves a prepared registry row into place at the next
 //     `load-buffer`, i.e. after the check and before the paste (attack 3).
@@ -51,7 +52,7 @@ const notTyped = (to) => notTypedLine(to) !== '';
 const notTypedLines = (to) => readOr(logFile).split('\n')
   .filter((l) => l.includes(`rename: ${to}: the queued /rename ${to} is not typed`))
   .map((line) => ({ at: Date.parse(line.slice(0, line.indexOf(' '))), line }));
-/** readdirSync calls on <CLAUDE_DIR>/sessions made from `who` (overtaken | queue | other). */
+/** Listings of <CLAUDE_DIR>/sessions (readdirSync, readdir, fs.promises.readdir) made from `who` (overtaken | queue | other). */
 const reads = (who) => readOr(readsLog).split('\n').filter((l) => l.endsWith(` ${who}`)).length;
 
 async function api(pathname, init = {}) {
@@ -167,21 +168,38 @@ before(async () => {
     + `export HG_FAKE_CLAUDE_ARGV_OUT="${tmp}/$name.argv"\n`
     + `exec ${process.execPath} ${path.join(tmp, 'claude', 'cli.js')} "$@"\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(binDir, 'package.json'), JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.1.316' }));
-  // Seam 1 (attack 4): every directory read of the native registry, with its caller.
+  // Seam 1 (attack 4): every directory read of the native registry, with its caller. Synchronous, or
+  // on libuv's pool (restated 2026-12-10): a read made there names its caller in the stack's async
+  // frames, so the deeper stack is kept for the count; the numbers expected per caller are the same.
   readsLog = path.join(tmp, 'reads.log');
   fs.writeFileSync(path.join(tmp, 'count-reads.js'), [
     "'use strict';",
     "const fs = require('node:fs');",
     `const DIR = ${JSON.stringify(sessionsDir)};`,
     `const OUT = ${JSON.stringify(readsLog)};`,
+    'function count(p) {',
+    '  if (String(p) !== DIR) return;',
+    '  const limit = Error.stackTraceLimit;',
+    '  Error.stackTraceLimit = 50;',
+    "  const st = String(new Error().stack || '');",
+    '  Error.stackTraceLimit = limit;',
+    "  const who = st.includes('queuedRenameOvertaken') ? 'overtaken' : st.includes('queueAddressRename') ? 'queue' : 'other';",
+    "  try { fs.appendFileSync(OUT, Date.now() + ' ' + who + '\\n'); } catch { /* best effort */ }",
+    '}',
     'const orig = fs.readdirSync;',
     'fs.readdirSync = function readdirSyncCounted(p, ...rest) {',
-    '  if (String(p) === DIR) {',
-    "    const st = String(new Error().stack || '');",
-    "    const who = st.includes('queuedRenameOvertaken') ? 'overtaken' : st.includes('queueAddressRename') ? 'queue' : 'other';",
-    "    try { fs.appendFileSync(OUT, Date.now() + ' ' + who + '\\n'); } catch { /* best effort */ }",
-    '  }',
+    '  count(p);',
     '  return orig.call(this, p, ...rest);',
+    '};',
+    'const origCallback = fs.readdir;',
+    'fs.readdir = function readdirCounted(p, ...rest) {',
+    '  count(p);',
+    '  return origCallback.call(this, p, ...rest);',
+    '};',
+    'const origPromise = fs.promises.readdir;',
+    'fs.promises.readdir = function readdirPromiseCounted(p, ...rest) {',
+    '  count(p);',
+    '  return origPromise.call(this, p, ...rest);',
     '};',
     '',
   ].join('\n'));
