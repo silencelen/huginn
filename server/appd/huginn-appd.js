@@ -23543,19 +23543,59 @@ async function handleRequest(req, res) {
           const out = fs.createWriteStream(file, { mode: 0o600 });
           /**
            * ⚠ `cut` DECIDES WHETHER THE CALLER EVER HEARS THE ANSWER (#42).
-           * `req.destroy()` resets the connection, so a response written after
-           * it never arrives — which is right for the size cap (the point is to
-           * stop a 100 MB body early, and a small over-cap body is buffered
-           * before we get here, so its 413 still lands) and WRONG for a store
-           * that cannot be written: the caller would get a network error
-           * instead of the errno that says what to fix. So a store failure
-           * DRAINS the rest of the body instead, exactly as readBodyRaw does
-           * when it refuses an over-sized one.
+           * A store that cannot be written DRAINS the rest of the body, exactly
+           * as readBodyRaw does when it refuses an over-sized one, so the caller
+           * reads the errno that says what to fix instead of a network error.
+           *
+           * The size cap stops a big body early, but it used to do that with
+           * `req.destroy()` at once: the 413 written after it never arrived, the
+           * caller saw only a reset, and a client that retries a reset sent the
+           * whole body again (a 200 MB test body went six times). So the cap
+           * writes its 413 NOW, with Connection: close, reads on and throws away
+           * at most CUT_DRAIN_BYTES more or CUT_DRAIN_MS, whichever comes first,
+           * so a client that reads while it writes hears the answer, and only
+           * then cuts the socket. A body that ends inside that bound closes
+           * cleanly, so a client that writes everything first reads it too.
+           * Nothing past the cap is kept: no more memory and no more disk.
+           * The count starts with the `tail` of the chunk that crossed the cap,
+           * so at most one read chunk more than CUT_DRAIN_BYTES is read past it.
            */
-          const stop = (err, { cut = false } = {}) => {
+          const CUT_DRAIN_BYTES = 8 * 1024 * 1024;
+          const CUT_DRAIN_MS = 5000;
+          const answerOverCap = (tail) => {
+            const mb = Math.floor(UPLOAD_MAX_BYTES / 1024 / 1024);
+            const body = JSON.stringify({ error: `that file is too large (max ${mb}MB)` });
+            res.writeHead(413, {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Content-Length': Buffer.byteLength(body),
+              Connection: 'close',
+            });
+            res.write(body);
+            let past = tail;
+            let over = false;
+            const end = (how) => {
+              if (over) return;
+              over = true;
+              clearTimeout(timer);
+              req.removeListener('data', count);
+              log(`uploads: ${name || 'unnamed'} over the size cap: ${past} bytes past it read and dropped, ${how}`);
+              try { res.end(); } catch { }
+              if (how !== 'the body ended') { try { req.destroy(); } catch { } }
+            };
+            const timer = setTimeout(() => end(`cut after ${CUT_DRAIN_MS} ms`), CUT_DRAIN_MS);
+            timer.unref();
+            const count = (chunk) => {
+              past += chunk.length;
+              if (past > CUT_DRAIN_BYTES) end(`cut past ${CUT_DRAIN_BYTES} bytes`);
+            };
+            req.on('data', count);
+            req.once('end', () => end('the body ended'));
+            req.once('close', () => end('the caller closed'));
+          };
+          const stop = (err, { cut = false, tail = 0 } = {}) => {
             failed = err;
-            if (cut) { try { req.destroy(); } catch { } }
-            else { try { req.resume(); } catch { } }
+            if (cut) answerOverCap(tail);
+            try { req.resume(); } catch { }
             out.destroy();
             reject(err);
           };
@@ -23572,7 +23612,7 @@ async function handleRequest(req, res) {
             if (bytes > UPLOAD_MAX_BYTES) {
               const tooBig = new Error('too large');
               tooBig.tooBig = true;
-              return stop(tooBig, { cut: true });
+              return stop(tooBig, { cut: true, tail: bytes - UPLOAD_MAX_BYTES });
             }
             if (!out.write(chunk)) req.pause();
           });
@@ -23591,15 +23631,13 @@ async function handleRequest(req, res) {
         // 128MB)", which the phone renders verbatim and which names a remedy
         // that can never work. The log said only "aborted after N bytes", never
         // the errno, and that log line is the ONLY surface for the mid-stream
-        // case (the connection is reset before any response can be written).
+        // case (back then the connection was reset before any answer was written).
         const code = (failed && failed.code) || (e && e.code) || null;
         const tooBig = !!((failed && failed.tooBig) || (e && e.tooBig));
         log(`uploads: ${name || 'unnamed'} aborted after ${bytes} bytes`
           + `${tooBig ? ' (over the size cap)' : ''}${code ? ` (${code})` : ''}`);
-        if (tooBig) {
-          const mb = Math.floor(UPLOAD_MAX_BYTES / 1024 / 1024);
-          return sendErr(res, 413, `that file is too large (max ${mb}MB)`);
-        }
+        // The cap's 413 is already on its way: stop() wrote it (see there).
+        if (tooBig) return undefined;
         // ENOSPC/EDQUOT is the store being full; everything else is the host
         // refusing to write. 507 rather than 500 for the full case because it is
         // the one a person can act on, and the errno travels either way.
