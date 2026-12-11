@@ -12027,12 +12027,16 @@ function finishRoundRun(meta, failure, { status: statusOverride = null } = {}) {
   try {
     const waiting = drainPending(meta);
     if (waiting.length) {
+      const text = droppedNote(waiting, 'this round finished');
+      const ts = Math.floor(Date.now() / 1000);
+      // ⚠ SAID WHERE THE CHAT IS READ, not only in the store. The transcript page
+      // never shows a store note (a local chat's page is Claude's transcript file
+      // plus the queue; a remote one leaves `system` records out), so the sender
+      // watched the queued bubble vanish with nothing in its place. Kept on the
+      // meta, which both pages read, as the closed chat's last word.
+      meta.closingNotes = (Array.isArray(meta.closingNotes) ? meta.closingNotes : []).concat({ ts, text });
       saveMeta(meta);
-      appendMsg(meta.id, {
-        type: 'system',
-        text: droppedNote(waiting, 'this round finished'),
-        ts: Math.floor(Date.now() / 1000),
-      });
+      appendMsg(meta.id, { type: 'system', text, ts });
       log(`round run ${meta.id} dropped ${waiting.length} queued message(s): the run is closed`);
     }
   } catch (e) { log(`round run ${meta.id}: could not drain the queue: ${e.message}`); }
@@ -26349,10 +26353,23 @@ async function handleRequest(req, res) {
       }
       if (req.method === 'GET' && sub === '/transcript') {
         const remote = !!(meta.host && meta.host !== 'local');
+        // The newest page's tail: what a closed Round dropped from its queue
+        // (finishRoundRun's closing note), then what is still queued. Sealed only:
+        // nothing follows a sealed chat's close, so the end of the newest page is
+        // where that note belongs and stays.
+        const liveTail = (m, base) => {
+          const notes = (m.sealed && Array.isArray(m.closingNotes) ? m.closingNotes : [])
+            .map((n, i) => ({ seq: base + i + 1, kind: 'system', ts: n.ts ?? null, sidechain: false, text: String(n.text || '') }));
+          return notes.concat(queuedEvents(m, base + notes.length));
+        };
         // Checked BEFORE claudeSessionId: a remote chat should show the message
         // you just sent while the device is still picking the job up, and the
         // session id only arrives with the run's first event.
-        if (remote) {
+        // A SEALED local chat whose run never named a session has no transcript
+        // file and never will: its store is the whole record, and a 409 "has not
+        // run yet" hid it, dropped message included. Sealed only: a chat that can
+        // run again must not change its page's source under a reader's offsets.
+        if (remote || (!meta.claudeSessionId && meta.sealed)) {
           // ABSENCE FIRST, then validity. `Number(null)` is 0, not NaN, so a
           // finite-check on a missing param reads as "0" — which made both offset
           // and until zero on an ordinary read, and `until` wins, so the window
@@ -26381,7 +26398,7 @@ async function handleRequest(req, res) {
             // rather than a live defect — but `prependTranscriptPage` concatenates
             // without deduping, so it would duplicate mid-conversation bubbles the
             // day chat paging is added, as it already exists for sessions and agents.
-            events: until == null ? t.events.concat(queuedEvents(meta, t.events.length)) : t.events,
+            events: until == null ? t.events.concat(liveTail(meta, t.events.length)) : t.events,
             modelDisplay: formatModel(t.model),
             running: meta.running,
             mode: meta.mode,
@@ -26414,9 +26431,12 @@ async function handleRequest(req, res) {
         // the transcript was delivered (it only writes a prompt when it starts a
         // run), and anything genuinely waiting is in meta.pending.
         const delivered = t.events.map((e) => (e.queued ? { ...e, queued: false } : e));
-        // Live tail only, same as the remote branch above (#33).
+        // Live tail only, same as the remote branch above (#33), from a FRESH
+        // read: `meta` predates the transcript read's await, and a Round that
+        // closed inside it has already traded its queue for its closing note.
+        const now = loadMeta(id) || meta;
         const events = untilNum == null
-          ? delivered.concat(queuedEvents(meta, delivered.length))
+          ? delivered.concat(liveTail(now, delivered.length))
           : delivered;
         return sendJson(res, 200, {
           ...t,
