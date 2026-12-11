@@ -25,7 +25,7 @@ const countOf = (c) => async () => ({
   ...(c.stale ? { stale: true } : {}),
 });
 
-test('a go read on a count that missed a shell begun during its scan: /exit goes in, Claude Code asks, and the daemon answers only with Esc (Stay), never Enter, a digit or a signal; the next hold is background, forced or not', async () => {
+test('a go read on a count that missed a shell begun during its scan: no key at all on that pane, the restart held as background and no prompt; the next hold is background, from the pane\'s hint and not a prompt, forced or not', async () => {
   const idle = load('statusline-background-80.txt');   // the box, empty, "1 shell, 1 monitor" under it
   const asks = load('exit-background-work-80.txt');    // Claude Code's prompt: Enter takes "Exit and stop tasks"
   let caret = -1;
@@ -51,9 +51,9 @@ test('a go read on a count that missed a shell begun during its scan: /exit goes
   const signals = [];
   const { fns: quit } = lift(['quitClaude', 'submitExit', 'awaitQuit', 'backOutOfExitDialog', 'enterAfterLook'], {
     capturePaneLines: async (name, { escapes = false } = {}) => (escapes ? screen.slice() : screen.map((l) => pane.stripAnsi(l))),
-    typing, exitDialog: pane.exitDialog, run,
+    typing, exitDialog: pane.exitDialog, parseBackgroundHint: pane.parseBackgroundHint, run,
     sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 10))),
-    pidLive: () => true,   // Claude stays: it is asking
+    pidLive: () => true,   // Claude stays
     signalClaude: async (c) => { signals.push(c.pid); return { ok: true }; },
     log: () => {},
     QUIT_WAIT_MS: 3000, QUIT_LOOK_MS: 50, SUBMIT_BEAT_MS: 0,
@@ -67,17 +67,26 @@ test('a go read on a count that missed a shell begun during its scan: /exit goes
   const rec = { lastHold: null };
   assert.equal(await hold.restartHold('tk', { panePid: 4242, rec }), null, 'the go, on a count that missed the shell');
   const r = await quit.quitClaude('tk', { pid: 4243, start: 1 }, rec);
-  assert.deepStrictEqual(keys, ['/exit', 'Enter', 'Escape'], `keys sent: ${JSON.stringify(keys)}`);
-  assert.deepStrictEqual(stopped, [], 'nothing but Esc reached the prompt');
+  assert.deepStrictEqual(keys, [], `keys sent: ${JSON.stringify(keys)}`);
+  assert.deepStrictEqual(stopped, [], 'no key reached a prompt');
   assert.deepStrictEqual(signals, [], 'no signal');
-  assert.strictEqual(screen, idle, 'Stay: the box is back, the work runs on');
+  assert.strictEqual(screen, idle, 'no prompt: the box as it was, the work runs on');
   assert.equal(r.ok, false);
   assert.equal(r.held, 'background');
-  assert.ok(rec.exitDialogAt > 0, 'the prompt is remembered');
-  // The job keeps the quit's word, then re-reads on the same blind count: background, force or not.
+  assert.strictEqual(rec.exitDialogAt, undefined, 'no prompt, so none is remembered');
+  // The quit's word, set HOLD_RECHECK_MS ago, is no longer kept, so the hold is read again: the tasks
+  // directory still finds none, and the pane's hint under the box (the gate's read of the pane, counted
+  // by backgroundCount) counts the shell and the monitor: background, force or not, and no prompt.
+  const { fns: seen } = lift(['restartHold', 'backgroundCount'], {
+    HOLD_RECHECK_MS: 3000, EXIT_DIALOG_HOLD_MS: 60_000,
+    checkGates: async () => ({ ...(await gateSaysIdle()), lines: screen.slice() }),
+    typing: { paneBlocks: () => false, jobHold: () => false }, attachedCount: async () => 0,
+    runtimeLib, cycleBusy: null, loadLull: () => true,
+    backgroundWorkBounded: async () => ({ shells: [], agents: 0 }), parseBackgroundHint: pane.parseBackgroundHint,
+  });
   rec.lastHold = { at: Date.now() - 3000, word: r.held };
-  assert.equal(await hold.restartHold('tk', { force: true, panePid: 4242, rec }), 'background');
-  assert.equal(await hold.restartHold('tk', { panePid: 4242, rec: { ...rec, lastHold: null } }), 'background');
+  assert.equal(await seen.restartHold('tk', { force: true, panePid: 4242, rec }), 'background');
+  assert.equal(await seen.restartHold('tk', { panePid: 4242, rec: { ...rec, lastHold: null } }), 'background');
   // The one automatic answerer of a numbered dialog (the consent backstop) does not take this prompt.
   const ex = pane.exitDialog(asks);
   assert.equal(pane.consentRecommended(asks.map((l) => pane.stripAnsi(l)), ex.prompt.options), null);

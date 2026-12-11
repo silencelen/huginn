@@ -1163,22 +1163,52 @@ function loginPaneState(lines) {
 // from the hint row only: the turn summary above the box (`… · 1 shell, 1
 // monitor still running`) is history and does not change when the work ends.
 const BG_COUNT_RE = /(\d+)\s+(shell|monitor|agent|subagent|task)s?\b/gi;
+// The composer box as lib/typing composerBox finds it: a rule from column 0 with the
+// input row (`❯`, or `!` in shell mode) directly under it, closed by the next rule.
+const BOX_RULE_RE = /^[─━—–_=-]{3,}$/;
+const BOX_INPUT_RE = /^(?:\s*❯|!(?:\s|$))/;
+
+/** The row of the live box's closing rule in `plain` rows, or -1 when no box is closed. */
+function boxBottomRow(plain) {
+  for (let i = plain.length - 1; i >= 1; i--) {
+    if (!BOX_INPUT_RE.test(plain[i]) || !BOX_RULE_RE.test(plain[i - 1])) continue;
+    for (let j = i + 1; j < plain.length; j++) { if (BOX_RULE_RE.test(plain[j])) return j; }
+    return -1;
+  }
+  return -1;
+}
 
 /**
  * What Claude Code says it is running in the background, off the mode-hint
  * row: `{shells, monitors, agents, total}`, zeros for a hint row that counts
  * nothing, null when no hint row is on the pane (a dialog has replaced the
  * box, or this is not a Claude pane).
+ *
+ * ⚠ ONLY UNDER THE BOX (Train L, typing-edges B). Claude Code draws the hint in
+ * its footer, under the box's closing rule (a status line may come first): the
+ * lowest row there that begins with a mode glyph is the hint; no closed box, or
+ * no such row under it, is no hint. Read anywhere in the last ten rows, a reply
+ * row above the box that begins with one (`  ▶ …`) passed for a hint counting
+ * nothing on a pane with no hint row, and the quit typed its second /exit and
+ * the Enter on that word. `anywhere` keeps that older read, for a caller whose
+ * count only ever adds a hold (backgroundCount), never a key.
  */
-function parseBackgroundHint(lines) {
+function parseBackgroundHint(lines, { anywhere = false } = {}) {
   const arr = Array.isArray(lines) ? lines : String(lines || '').split('\n');
   const plain = arr.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
   let hint = null;
-  for (let i = plain.length - 1, seen = 0; i >= 0 && seen < 10; i--) {
-    const t = plain[i];
-    if (!t.trim()) continue;
-    seen += 1;
-    if (MODE_HINT_RE.test(t)) { hint = t; break; }
+  if (anywhere) {
+    for (let i = plain.length - 1, seen = 0; i >= 0 && seen < 10; i--) {
+      const t = plain[i];
+      if (!t.trim()) continue;
+      seen += 1;
+      if (MODE_HINT_RE.test(t)) { hint = t; break; }
+    }
+  } else {
+    const bottom = boxBottomRow(plain);
+    for (let i = plain.length - 1; bottom >= 0 && i > bottom; i--) {
+      if (MODE_HINT_RE.test(plain[i])) { hint = plain[i]; break; }
+    }
   }
   if (hint === null) return null;
   const out = { shells: 0, monitors: 0, agents: 0, total: 0 };
