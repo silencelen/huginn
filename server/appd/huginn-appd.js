@@ -87,6 +87,7 @@ const cleanupNoticeLib = require('./lib/cleanupnotice');
 const devicesLib = require('./lib/devices');
 const appsLib = require('./lib/apps');           // next to devices on purpose: it is the registry devices is NOT (lib/apps.js)
 const { taskDirFor, parsePs, scanTasks, extractBgIds } = require('./lib/tasks');
+const walksLib = require('./lib/walks');        // the request-path folder walks, off the loop (Train L, L3)
 const { agentsDirFor, listAgentsAsync, listAgentFiles } = require('./lib/agents');
 const {
   sessionGraphAsync, sessionOverviewAsync, sessionCursorAsync, agentBytesOf, CACHE_MAX: GRAPH_CACHE_MAX,
@@ -1971,7 +1972,7 @@ function saveArchive(rec) {
   fs.mkdirSync(archiveDirFor(rec.id), { recursive: true });
   fs.writeFileSync(`${file}.tmp`, JSON.stringify(rec, null, 2), { mode: 0o600 });
   fs.renameSync(`${file}.tmp`, file);
-  refreshArchivedIds();
+  refreshArchivedIds({ id: rec.id, rec });
   return rec;
 }
 
@@ -1986,6 +1987,61 @@ function listArchives() {
   return out;
 }
 
+/**
+ * listArchives OFF THE LOOP (Train L, L3): `{recs, present}`, the same rows read on
+ * libuv's pool inside the walks' bound (lib/walks), the directory read too. It was a
+ * synchronous read per record on every GET /v1/archive and after every save. [present]:
+ * each row's transcriptPresent as GET /v1/archive says it, in the same walk, keyed by the
+ * row: its copy, else Claude Code's own transcript (findTranscriptFile's lookup, the
+ * projects folder read once a walk rather than once a row).
+ */
+async function listArchivesOffLoop({ present = false } = {}) {
+  const fsp = fs.promises;
+  const place = walksLib.onPlace;
+  const out = { recs: [], present: new Map() };
+  let dirs = [];
+  try { dirs = await place(() => fsp.readdir(ARCHIVE_DIR)); } catch { return out; }
+  for (const d of dirs) {
+    if (!sessreg.UUID_RE.test(String(d || ''))) continue;   // loadArchive's rule
+    let rec = null;
+    try { rec = JSON.parse(await place(() => fsp.readFile(archiveRecordPath(d), 'utf8'))); } catch { rec = null; }
+    if (rec && rec.id) out.recs.push(rec);
+  }
+  if (!present) return out;
+  const exists = (p) => place(() => fsp.access(p)).then(() => true, () => false);
+  const root = archiveLib.projectsRoot(CLAUDE_DIR);
+  let storeDirs = null;
+  for (const rec of out.recs) {
+    let found = await exists(archiveTranscriptPath(rec.id));
+    if (!found && /^[0-9a-f-]{36}$/.test(rec.id)) {
+      found = await exists(path.join(root, WORKDIR.replace(/\//g, '-'), `${rec.id}.jsonl`));
+      if (!found && storeDirs === null) storeDirs = await place(() => fsp.readdir(root)).catch(() => []);
+      for (const d of found ? [] : storeDirs) if ((found = await exists(path.join(root, d, `${rec.id}.jsonl`)))) break;
+    }
+    out.present.set(rec, found);
+  }
+  return out;
+}
+
+/**
+ * The archive's walks (Train L, L3), one of each kind out at a time (lib/walks walker),
+ * set aside past WALK_STUCK_MS (Train J's 5 s, counted from the walk's start):
+ * - `list`, GET /v1/archive's rows with their transcriptPresent: past the set-aside the
+ *   route answers the last rows a walk gave, marked `stale: true`;
+ * - `records`, the bare rows the cap (enforceArchiveCap) and the archived set
+ *   (refreshArchivedIds) are decided on: these WAIT for a walk begun after their ask and
+ *   are never answered from an older one, since what they decide removes rows or hides
+ *   sessions.
+ * `changes`: the saves and removals made here, so a re-read of the archived set lands only
+ * when no change came after it was asked for.
+ */
+const WALK_STUCK_MS = stateFileLib.RETRY_AFTER_MS;
+const archiveWalks = {
+  list: walksLib.walker('archive list', () => listArchivesOffLoop({ present: true }), { stuckMs: WALK_STUCK_MS, log: (m) => log(m) }),
+  records: walksLib.walker('archive records', () => listArchivesOffLoop().then((r) => r.recs), { stuckMs: WALK_STUCK_MS, log: (m) => log(m) }),
+  changes: 0,
+};
+
 /** Reload, change, save — the updateRound/updatePad funnel, for the same reason. */
 function updateArchive(id, mutate) {
   const rec = loadArchive(id);
@@ -1998,7 +2054,7 @@ function updateArchive(id, mutate) {
 function removeArchive(id) {
   if (!sessreg.UUID_RE.test(String(id || ''))) return false;
   try { fs.rmSync(archiveDirFor(id), { recursive: true, force: true }); } catch { return false; }
-  refreshArchivedIds();
+  refreshArchivedIds({ id, rec: null });
   return true;
 }
 
@@ -2024,11 +2080,24 @@ function removeArchive(id) {
  */
 const archivedIds = new Map();   // claude session id -> endedAt (epoch seconds)
 
-function refreshArchivedIds() {
-  archivedIds.clear();
-  for (const rec of listArchives()) {
-    if (rec.endedAt && !rec.revivedAt) archivedIds.set(rec.id, rec.endedAt);
-  }
+function refreshArchivedIds(change = null) {
+  const fill = (recs) => {
+    archivedIds.clear();
+    for (const rec of recs) {
+      if (rec.endedAt && !rec.revivedAt) archivedIds.set(rec.id, rec.endedAt);
+    }
+  };
+  if (!change) { fill(listArchives()); return; }   // at start, before anything can list a session (see there)
+  // After a save or a removal here (Train L, L3; it was a synchronous read of every record,
+  // on the loop, per save): that row at once, then the whole set read again OFF THE LOOP by a
+  // walk begun after this change, which lands only when no later change came (that one's own
+  // re-read lands instead), so the set ends up as the synchronous walk left it.
+  if (change.rec && change.rec.endedAt && !change.rec.revivedAt) archivedIds.set(change.id, change.rec.endedAt);
+  else archivedIds.delete(change.id);
+  const gen = ++archiveWalks.changes;
+  archiveWalks.records.ask({ fresh: true, wait: true }).then((walked) => {
+    if (!walked.stale && archiveWalks.changes === gen) fill(walked.value);
+  }, () => { });
 }
 
 /**
@@ -2155,8 +2224,13 @@ function archiveLiveName(rec, liveIds) {
  * it says which, because a conversation disappearing silently is the failure mode
  * a cap has.
  */
-function enforceArchiveCap() {
-  const drop = archiveLib.evictions(listArchives());
+async function enforceArchiveCap() {
+  // Decided on the store as it is after this archive, read off the loop (Train L, L3): a walk
+  // begun after the ask, and it WAITS for that walk, however long, never set aside, since
+  // a stale list would drop the wrong rows. A walk that failed drops nothing.
+  const walked = await archiveWalks.records.ask({ fresh: true, wait: true });
+  if (walked.stale) return 0;
+  const drop = archiveLib.evictions(walked.value);
   for (const rec of drop) {
     removeArchive(rec.id);
     log(`archive: at the ${archiveLib.MAX_ARCHIVES}-row cap, dropped the oldest `
@@ -2617,6 +2691,50 @@ function recentDirs() {
 }
 
 /**
+ * recentDirs OFF THE LOOP (Train L, L3), for GET /v1/sessions/recent-dirs: the same folders
+ * in the same order, every read and stat on libuv's pool inside the walks' bound
+ * (lib/walks), the archive's directory read too. On a busy disk each synchronous stat of a
+ * cold folder waited with the loop. The candidates are recentDirs' (the registry as
+ * loadRegistry reads it, then the archive's records, newest first, each folder once); the
+ * first 12 of them that are folders answer.
+ */
+async function recentDirsOffLoop() {
+  const fsp = fs.promises;
+  const place = walksLib.onPlace;
+  const seen = new Set();
+  const cands = [];
+  const want = (d) => {
+    if (typeof d !== 'string' || !path.isAbsolute(d) || seen.has(d)) return;
+    seen.add(d);
+    cands.push(d);
+  };
+  want(WORKDIR);
+  let reg = {};
+  try {
+    const o = JSON.parse(await place(() => fsp.readFile(SESSION_REGISTRY_FILE, 'utf8')));
+    reg = o && o.sessions && typeof o.sessions === 'object' ? o.sessions : {};
+  } catch { reg = {}; }
+  for (const r of sessreg.newestFirst(reg)) want(r.cwd);
+  try {
+    const dir = path.join(DATA_DIR, 'archive');
+    const rows = [];
+    for (const id of await place(() => fsp.readdir(dir))) {
+      try { rows.push(JSON.parse(await place(() => fsp.readFile(path.join(dir, id, 'record.json'), 'utf8')))); } catch { /* not a record */ }
+    }
+    rows.sort((a, b) => Number(b.archivedAt || 0) - Number(a.archivedAt || 0));
+    for (const r of rows) want(r.cwd);
+  } catch { /* no archive yet */ }
+  const out = [];
+  for (const d of cands) {
+    if (out.length >= 12) break;
+    try { if ((await place(() => fsp.stat(d))).isDirectory()) out.push(d); } catch { /* gone */ }
+  }
+  return out;
+}
+/** One walk out at a time; past WALK_STUCK_MS the route answers the last folders, marked stale (lib/walks). */
+const recentDirsWalk = walksLib.walker('recent folders', recentDirsOffLoop, { stuckMs: WALK_STUCK_MS, log: (m) => log(m) });
+
+/**
  * The tmux server last seen answering (`{pid, start}`), from a registry
  * listing, a probe (probeSessionEnded) or the session-start gate
  * (ensureTmuxServer), or null before the first one. registryAdd stamps a
@@ -2771,13 +2889,40 @@ function registryRename(from, to) {
  * and a parse per poll of a file that changes a few times an hour is waste.
  */
 let registryCache = { key: null, sessions: {} };
-function registryCached() {
+/**
+ * [offLoop] (Train L, L3): the same answer as a promise, for the session list. Its stat, and
+ * its read when the file changed, go to libuv's pool in a check begun after the ask (the
+ * memo's "changed?" rule as here), one check out at a time, so at most one thread of the
+ * pool. A check out past WALK_STUCK_MS answers the registry as last read (lib/walks: said
+ * once; no other check starts until it returns): the list shows its rows' registry fields
+ * from it, and a list that waited on a disk that hangs held every request. The other
+ * callers, which decide restarts and claims, keep the synchronous read.
+ */
+function registryCached({ offLoop = false } = {}) {
+  if (offLoop) return registryCheck.ask({ fresh: true }).then(() => registryCache.sessions);
   let st;
   try { st = fs.statSync(SESSION_REGISTRY_FILE); } catch { registryCache = { key: null, sessions: {} }; return registryCache.sessions; }
   const key = `${st.mtimeMs}:${st.size}`;
   if (registryCache.key !== key) registryCache = { key, sessions: loadRegistry() };
   return registryCache.sessions;
 }
+/** registryCached's check off the loop: its stat, and loadRegistry's read when the key moved. A memo a synchronous call renewed meanwhile stands. */
+const registryCheck = walksLib.walker('session registry', async () => {
+  const before = registryCache;
+  let st;
+  try { st = await fs.promises.stat(SESSION_REGISTRY_FILE); } catch {
+    if (registryCache === before) registryCache = { key: null, sessions: {} };
+    return;
+  }
+  const key = `${st.mtimeMs}:${st.size}`;
+  if (before.key === key) return;
+  let sessions = {};
+  try {
+    const o = JSON.parse(await fs.promises.readFile(SESSION_REGISTRY_FILE, 'utf8'));
+    sessions = o && o.sessions && typeof o.sessions === 'object' ? o.sessions : {};
+  } catch { sessions = {}; }
+  if (registryCache === before) registryCache = { key, sessions };
+}, { stuckMs: WALK_STUCK_MS, log: (m) => log(m) });
 
 /**
  * Background shells + agents for one session, or the empty shape: ONE scan of its tasks
@@ -2996,8 +3141,8 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
   // The headroom settings, once per listing rather than once per row (headroomForSession).
   const headroomSettings = loadHeadroomSettings();
   const seen = new Set();
-  // One registry read for every row's runtime generation (runtimeOf).
-  const reg = registryCached();
+  // One registry read for every row's runtime generation (runtimeOf), off the loop (Train L, L3).
+  const reg = await registryCached({ offLoop: true });
   // One read of the projects for every row: the context ceiling a project
   // session was launched with (ceilingOfHit), and the membership join below.
   const membership = projectsLib.membershipIndex(listProjects());
@@ -3259,7 +3404,7 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
     // because the spinner/progress state a user wants at a glance is drawn by the
     // TUI and never lands in the transcript.
     // The registry once for every row: a title write (registryDescription) touches only its own row.
-    const regNow = registryCached();
+    const regNow = await registryCached({ offLoop: true });
     await Promise.all(rows.map(async (r) => {
       const st = stateOf.has(r.name) ? stateOf.get(r.name) : readSessionState(r.name);
       if (st && st.transcript) {
@@ -6823,7 +6968,7 @@ async function archiveAndEnd(name, opts = {}) {
   const { err, stderr } = await hardEndSession(name);
   if (err) return { err: `tmux: ${(stderr || err.message || '').trim() || 'could not end the session'}`, rec: cap.rec };
   const rec = updateArchive(cap.rec.id, (r) => { r.endedAt = Math.floor(Date.now() / 1000); }) || cap.rec;
-  enforceArchiveCap();
+  await enforceArchiveCap();
   log(`archive: ${name} archived as ${rec.id}`);
   return { rec };
 }
@@ -22070,7 +22215,10 @@ async function handleRequest(req, res) {
     // picker (2026-11-02): this server's default first, then the live registry's
     // and the archive's, newest first, only those that still exist.
     if (req.method === 'GET' && p === '/v1/sessions/recent-dirs') {
-      return sendJson(res, 200, { dirs: recentDirs(), default: WORKDIR });
+      // Walked off the loop (Train L, L3): a walk begun after this ask; one out past the
+      // set-aside answers the last folders a walk gave (none yet: none), marked `stale: true`.
+      const walked = await recentDirsWalk.ask({ fresh: true });
+      return sendJson(res, 200, { dirs: walked.value || [], default: WORKDIR, ...(walked.stale ? { stale: true } : {}) });
     }
 
     // --- the sessions lost with their tmux server (restore after a lost
@@ -24576,17 +24724,22 @@ async function handleRequest(req, res) {
     // a door that leads to an error — the scratchpads/refreshRounds precedent.
     if (req.method === 'GET' && p === '/v1/archive') {
       const liveIds = await liveSessionIds();
-      const rows = archiveLib.sortArchives(listArchives()).map((rec) => archiveLib.archiveRow(rec, {
+      // The records and each row's transcript, walked off the loop (Train L, L3): a walk begun
+      // after this ask; one out past the set-aside answers the last rows a walk gave (none
+      // yet: none), marked `stale: true`. Live is always this ask's own.
+      const walked = await archiveWalks.list.ask({ fresh: true });
+      const { recs, present } = walked.value || { recs: [], present: new Map() };
+      const rows = archiveLib.sortArchives(recs).map((rec) => archiveLib.archiveRow(rec, {
         // Live means THIS conversation is running under that name — the id has to
         // match, because a tmux name is reused and a stranger holding it is not
         // this archive coming back.
         live: !!archiveLiveName(rec, liveIds),
         // Recomputed every list, never stored: the thing it describes (Claude
         // Code's 21-day sweep of its own transcripts) happens while this daemon
-        // is not looking.
-        transcriptPresent: fs.existsSync(archiveTranscriptPath(rec.id)) || !!findTranscriptFile(rec.id),
+        // is not looking. Read in the walk: the copy, else findTranscriptFile's lookup.
+        transcriptPresent: !!present.get(rec),
       }));
-      return sendJson(res, 200, { archives: rows, max: archiveLib.MAX_ARCHIVES });
+      return sendJson(res, 200, { archives: rows, max: archiveLib.MAX_ARCHIVES, ...(walked.stale ? { stale: true } : {}) });
     }
 
     // The conversation of an archived session, read from the COPY.
