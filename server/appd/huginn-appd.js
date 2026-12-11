@@ -2621,7 +2621,13 @@ function registryCached() {
   return registryCache.sessions;
 }
 
-/** Background shells + agents for one session, or the empty shape. */
+/**
+ * Background shells + agents for one session, or the empty shape: ONE scan of its tasks
+ * directory, all of it off the loop (Train K, K3a). The directory is read once, on libuv's
+ * pool, and handed to the scan, whose stats go there too (lib/tasks scanTasksOffLoop); it
+ * used to be read twice and every entry stat'ed on the loop, and a busy disk held the daemon
+ * 15.7 s under the session list. Callers ask through backgroundWorkBounded.
+ */
 async function backgroundWork(name, panePid, known = undefined) {
   // `known`: the session's state as the caller already read it (the preview list), else read here.
   const st = known === undefined ? readSessionState(name) : known;
@@ -2635,10 +2641,69 @@ async function backgroundWork(name, panePid, known = undefined) {
   // transcript poll, for a session with no tasks directory at all or only
   // agents in it, where scanTasks never looks at either.
   let entries;
-  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return { shells: [], agents: 0 }; }
+  try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return { shells: [], agents: 0 }; }
   const shells = entries.some((e) => e.name.endsWith('.output') && !e.isSymbolicLink());
-  return scanTasks(dir, shells ? await psSnapshot() : new Map(), panePid, Math.floor(Date.now() / 1000),
-    fs, shells ? await knownBackgroundIdsAsync(st) : null);
+  const procs = shells ? await psSnapshot() : new Map();
+  return scanTasks.offLoop(dir, procs, panePid, Math.floor(Date.now() / 1000),
+    { entries, knownBgIds: shells ? await knownBackgroundIdsAsync(st) : null });
+}
+
+/**
+ * backgroundWork BOUNDED, one scan per session at a time (Train K, K3a). The list asks for
+ * every row on each poll, a history poll for its session, the restart hold before it types
+ * `/exit`: an ask while the session's scan is out joins it. A scan out longer than
+ * BG_SCAN_STUCK_MS (from its start; lib/statefile's bound, as Train J bounds its reads) is
+ * stuck: it is said once, it holds nobody any more, and no other scan of that session starts
+ * until it returns. A caller past the bound gets the last answer a scan of the session gave,
+ * marked `stale: true` (none yet: the empty shape, marked so). The list shows it as the last
+ * count; the restart hold takes it for work running, so `/exit` is never typed on a count
+ * nobody could read. [fresh]: only a scan begun after the ask answers (the restart hold).
+ */
+const BG_SCAN_STUCK_MS = stateFileLib.RETRY_AFTER_MS;
+const bgScans = new Map();   // session name -> { scan, last }: its one scan out, and the last answer one gave
+let bgScanSeq = 0;           // scans begun, over every session: [fresh] takes only one begun after its ask
+
+function startBackgroundScan(name, panePid, known) {
+  const s = bgScans.get(name) || { scan: null, last: null };
+  bgScans.set(name, s);
+  const scan = { seq: ++bgScanSeq, stuck: false, promise: null, stalled: null, timer: null };
+  scan.stalled = new Promise((ok) => {
+    scan.timer = setTimeout(() => {
+      scan.stuck = true;
+      log(`background work: ${name}: the tasks directory scan has not returned in ${BG_SCAN_STUCK_MS / 1000} s (a disk that hangs?); the list shows the last count, marked stale, no restart decides on it, and no other scan of it starts until it returns`);
+      ok();
+    }, BG_SCAN_STUCK_MS);
+  });
+  scan.timer.unref();
+  scan.promise = backgroundWork(name, panePid, known);
+  s.scan = scan;
+  const done = (r) => {
+    clearTimeout(scan.timer);
+    if (s.scan === scan) s.scan = null;
+    if (r) s.last = r;
+    // No scan out and no work seen last: nothing to keep (an absent entry answers the same).
+    const idle = !s.last || (!s.last.shells.length && !s.last.agents);
+    if (!s.scan && idle && bgScans.get(name) === s) bgScans.delete(name);
+  };
+  scan.promise.then(done, () => done(null));
+  return scan;
+}
+
+async function backgroundWorkBounded(name, panePid, known = undefined, { fresh = false } = {}) {
+  if (!panePid) return { shells: [], agents: 0 };
+  const asked = bgScanSeq;
+  for (;;) {
+    const out = bgScans.has(name) ? bgScans.get(name).scan : null;
+    const scan = out || startBackgroundScan(name, panePid, known);
+    const r = scan.stuck ? null
+      : await Promise.race([scan.promise.catch(() => null), scan.stalled.then(() => null)]);
+    if (!r) {
+      const last = bgScans.has(name) ? bgScans.get(name).last : null;
+      return { shells: last ? last.shells : [], agents: last ? last.agents : 0, stale: true };
+    }
+    if (!fresh || scan.seq > asked) return r;
+    // [fresh], and this scan was out before the ask: the next one, begun after it.
+  }
 }
 
 /**
@@ -2659,9 +2724,13 @@ async function backgroundWork(name, panePid, known = undefined) {
  * taken together, the larger count of each kind winning: the hint is the
  * truth about what Claude Code will refuse to leave, the files say which
  * command.
+ *
+ * `stale: true` when the tasks directory's scan did not come back within its bound
+ * (backgroundWorkBounded): the shells and agents are then the last ones read, and no
+ * decision may rest on them. [fresh]: a scan begun after this ask (the restart hold).
  */
-async function backgroundCount(name, panePid, { lines = null, st = undefined } = {}) {
-  const found = await backgroundWork(name, panePid, st);
+async function backgroundCount(name, panePid, { lines = null, st = undefined, fresh = false } = {}) {
+  const found = await backgroundWorkBounded(name, panePid, st, { fresh });
   const hint = lines ? parseBackgroundHint(lines) : null;
   const counts = {
     shells: Math.max(found.shells.length, hint ? hint.shells : 0),
@@ -2671,6 +2740,7 @@ async function backgroundCount(name, panePid, { lines = null, st = undefined } =
   return {
     shells: found.shells, agents: counts.agents, monitors: counts.monitors, counts,
     total: counts.shells + counts.agents + counts.monitors,
+    ...(found.stale ? { stale: true } : {}),
   };
 }
 
@@ -3013,6 +3083,8 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
       r.bgAgents = bg.counts.agents;
       r.bgMonitors = bg.counts.monitors;
       r.bgTask = bg.shells[0] ? bg.shells[0].command : null;
+      // The scan is out past its bound (backgroundWorkBounded): these are the last counts read.
+      if (bg.stale) r.bgStale = true;
     }));
     // Title comes from the transcript (Claude Code's own ai-title, which is a far
     // better label than the tmux name); the preview lines come from the pane,
@@ -8521,8 +8593,10 @@ async function restartHold(name, { force = false, panePid = null, rec = null } =
   const holds = gate.composerHolds;
   // `/exit` in the box is this restart's own, left by an attempt a dialog held.
   const draft = typing.jobHold({ composerHolds: holds }) && String(holds).trim() !== '/exit';
-  const bg = panePid ? await backgroundCount(name, panePid, { lines }) : { total: 0 };
-  const exitSaid = !!(rec && rec.exitDialogAt && Date.now() - rec.exitDialogAt < EXIT_DIALOG_HOLD_MS);
+  // A count read after this ask, never one out already; `stale` (no scan back within its bound) is
+  // no count at all, and holds as work running does: /exit is never typed on it (Train K, K3a).
+  const bg = panePid ? await backgroundCount(name, panePid, { lines, fresh: true }) : { total: 0 };
+  const exitSaid =!!(rec && rec.exitDialogAt && Date.now() - rec.exitDialogAt < EXIT_DIALOG_HOLD_MS);
   const attached = ((await attachedCount(name)) || 0) > 0;
   const stateWord = st ? st.state : null;
   const word = runtimeLib.safePointHold({
@@ -8532,7 +8606,7 @@ async function restartHold(name, { force = false, panePid = null, rec = null } =
     state: stateWord === 'running' || gate.idle === false || gate.noTurnYet ? 'running' : stateWord,
     dialog,
     draft,
-    bg: bg.total > 0 || exitSaid,
+    bg: bg.total > 0 || !!bg.stale || exitSaid,
     attached,
     force,
     lull: cycleBusy && cycleBusy !== name ? false : (force ? true : loadLull()),
@@ -21970,8 +22044,8 @@ async function handleRequest(req, res) {
         // Background shells and agents, so a session blocked on a long build does
         // not read as stalled from the conversation.
         ...await (async () => {
-          const bg = await backgroundWork(name, seen.panePid);
-          return { tasks: bg.shells, bgAgents: bg.agents };
+          const bg = await backgroundWorkBounded(name, seen.panePid);
+          return { tasks: bg.shells, bgAgents: bg.agents, ...(bg.stale ? { bgStale: true } : {}) };
         })(),
       });
     }

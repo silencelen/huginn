@@ -147,22 +147,32 @@ function scanTasks(dir, procs, panePid, nowSec, fsImpl = fs, knownBgIds = null) 
   if (!dir) return empty;
   let entries = [];
   try { entries = fsImpl.readdirSync(dir, { withFileTypes: true }); } catch { return empty; }
+  const plan = scanPlan(dir, entries, procs, panePid, fsImpl, knownBgIds);
+  const stats = new Map();
+  for (const full of plan.stat) {
+    try { stats.set(full, fsImpl.statSync(full)); } catch { /* gone: see scanResult */ }
+  }
+  return scanResult(plan, stats, procs, nowSec);
+}
 
-  const pids = descendantsOf(procs, panePid);
-  const writers = openTaskFiles(dir, pids, fsImpl);
-
-  const shells = [];
-  let agents = 0;
+/**
+ * What a scan of the tasks directory's [entries] stats, in their order, and what
+ * each stat counts for. Shared by scanTasks and scanTasksOffLoop, so the two
+ * answer the same for the same directory. Nothing here reads the disk: only the
+ * fd lists of the session's own descendants, under /proc (openTaskFiles).
+ */
+function scanPlan(dir, entries, procs, panePid, fsImpl, knownBgIds) {
+  const writers = openTaskFiles(dir, descendantsOf(procs, panePid), fsImpl);
+  const plan = { stat: [], agents: [], shells: [] };
   for (const e of entries) {
     if (!e.name.endsWith('.output')) continue;
     const full = path.join(dir, e.name);
     if (e.isSymbolicLink()) {
       // A background agent: the link points at its transcript, which grows while
-      // the agent works. Growth is the only liveness signal an agent leaves.
-      try {
-        const st = fsImpl.statSync(full);            // follows the link
-        if (nowSec - Math.floor(st.mtimeMs / 1000) <= AGENT_FRESH_S) agents++;
-      } catch { /* target gone: the agent is over */ }
+      // the agent works. Growth is the only liveness signal an agent leaves: its
+      // stat follows the link.
+      plan.agents.push(full);
+      plan.stat.push(full);
       continue;
     }
     const id = e.name.replace(/\.output$/, '');
@@ -179,25 +189,93 @@ function scanTasks(dir, procs, panePid, nowSec, fsImpl = fs, knownBgIds = null) 
       const q = procs.get(h);
       return q && /shell-snapshots|eval '/.test(q.args);
     }) ?? holders[0];
+    plan.shells.push({ id, full, pid });
+    plan.stat.push(full);
+  }
+  return plan;
+}
+
+/** The summary from [plan] and its stats (`full path -> fs.Stats`; a path missing from [stats] could not be read). */
+function scanResult(plan, stats, procs, nowSec) {
+  let agents = 0;
+  for (const full of plan.agents) {
+    // No stat: the link's target is gone, and the agent is over.
+    const st = stats.get(full);
+    if (st && nowSec - Math.floor(st.mtimeMs / 1000) <= AGENT_FRESH_S) agents++;
+  }
+  const shells = plan.shells.map(({ id, full, pid }) => {
     const p = procs.get(pid);
     // Elapsed from the file's own birth, because ps etimes is garbage inside
     // this LXC (returned ~4.1e9 seconds — a time-namespace artifact).
-    let started = 0;
-    try {
-      const st = fsImpl.statSync(full);
-      started = Math.floor((st.birthtimeMs || st.ctimeMs || 0) / 1000);
-    } catch { }
-    shells.push({
+    const st = stats.get(full);
+    const started = st ? Math.floor((st.birthtimeMs || st.ctimeMs || 0) / 1000) : 0;
+    return {
       id,
       command: cleanCommand(p ? p.args : ''),
       forSeconds: started > 0 ? Math.max(0, nowSec - started) : 0,
-    });
-  }
+    };
+  });
   shells.sort((a, b) => b.forSeconds - a.forSeconds);
   return { shells, agents };
 }
 
+/**
+ * The off-loop scans' stats out at once, over every session. The daemon's pool
+ * has sixteen threads (UV_THREADPOOL_SIZE) and every off-loop read shares them:
+ * a disk that holds each stat in the kernel holds at most these four.
+ */
+const SCAN_STATS_AT_ONCE = 4;
+const statQueue = { out: 0, waiting: [] };
+
+/** fsImpl.promises.stat inside that bound: a stat that ends hands its place to the next one waiting. */
+async function boundedStat(fsImpl, full) {
+  if (statQueue.out < SCAN_STATS_AT_ONCE) statQueue.out++;
+  else await new Promise((ok) => statQueue.waiting.push(ok));
+  try {
+    return await fsImpl.promises.stat(full);
+  } finally {
+    const next = statQueue.waiting.shift();
+    if (next) next(); else statQueue.out--;
+  }
+}
+
+/**
+ * scanTasks off the event loop: the directory read and every stat on libuv's
+ * pool, at most SCAN_STATS_AT_ONCE stats out over every session. A long-running
+ * session keeps hundreds of task files, and on a busy disk each synchronous
+ * stat waited in the kernel with the loop: a daemon held 15.7 s under the
+ * session list. The descendants' fd lists stay synchronous: /proc, never a disk.
+ *
+ * [entries]: the directory as the caller already read it (fs.promises.readdir,
+ * withFileTypes), so a scan reads it once; read here when absent. The answer is
+ * scanTasks' for the same directory (scanPlan, scanResult).
+ */
+async function scanTasksOffLoop(dir, procs, panePid, nowSec, { entries = null, knownBgIds = null, fsImpl = fs } = {}) {
+  const empty = { shells: [], agents: 0 };
+  if (!dir) return empty;
+  let list = entries;
+  if (!list) {
+    try { list = await fsImpl.promises.readdir(dir, { withFileTypes: true }); } catch { return empty; }
+  }
+  const plan = scanPlan(dir, list, procs, panePid, fsImpl, knownBgIds);
+  const stats = new Map();
+  let next = 0;
+  const worker = async () => {
+    while (next < plan.stat.length) {
+      const full = plan.stat[next++];
+      try { stats.set(full, await boundedStat(fsImpl, full)); } catch { /* gone: see scanResult */ }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(SCAN_STATS_AT_ONCE, plan.stat.length) }, worker));
+  return scanResult(plan, stats, procs, nowSec);
+}
+
+// The off-loop scan also rides on scanTasks, for backgroundWork in
+// huginn-appd.js: the tests that lift that function into a sandbox hand it this
+// module's scanTasks, and a name of its own would be one they do not stub.
+scanTasks.offLoop = scanTasksOffLoop;
+
 module.exports = {
-  taskDirFor, parsePs, descendantsOf, cleanCommand, openTaskFiles, scanTasks, extractBgIds,
-  AGENT_FRESH_S,
+  taskDirFor, parsePs, descendantsOf, cleanCommand, openTaskFiles, scanTasks, scanTasksOffLoop, extractBgIds,
+  AGENT_FRESH_S, SCAN_STATS_AT_ONCE,
 };
