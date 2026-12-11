@@ -198,7 +198,12 @@ let daemonEnv = null;
 async function startDaemon() {
   const since = readOr(logFile).length;
   const logFd = fs.openSync(logFile, 'a');
-  daemon = spawn(process.execPath, [DAEMON], { env: daemonEnv, stdio: ['ignore', logFd, logFd] });
+  // The isolating keys are named on this start itself (the isolation guard reads each start's own env), and a start
+  // before the setup filled daemonEnv throws here instead of inheriting this process's environment.
+  daemon = spawn(process.execPath, [DAEMON], {
+    env: { ...daemonEnv, HUGINN_APPD_CLAUDE_DIR: daemonEnv.HUGINN_APPD_CLAUDE_DIR, HUGINN_USAGE_CCUSAGE: '0' },
+    stdio: ['ignore', logFd, logFd],
+  });
   daemon.on('error', (e) => { throw e; });
   await ownDaemon(daemon, () => readOr(logFile).slice(since), PORT);
   for (let i = 0; i < 300; i++) {
