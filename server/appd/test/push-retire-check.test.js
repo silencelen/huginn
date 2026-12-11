@@ -97,6 +97,11 @@ test('GUARD: two alerts at once: the dead token leaves push.json only once clien
   w.gate = new Promise((r) => { open = r; });
   const timer = setTimeout(() => open(), 300);
   await Promise.all([w.box.deliverPush({ kind: 'alert', key: 'a' }), w.box.deliverPush({ kind: 'alert', key: 'b' })]);
+  // deliverPush returns right after its sends (the FINDING): the retirement runs
+  // off its path, so wait for the retirement itself, with a time limit.
+  for (const end = Date.now() + 4000; (has(w.pushDisk, DEAD_TOK) || has(w.clientsDisk, DEAD)) && Date.now() < end;) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
   clearTimeout(timer);
   const early = w.pushSaves.filter((s) => !s.token && s.row);
   assert.deepEqual(early, [], 'push.json was saved without the token while clients.json still held the row');
@@ -116,6 +121,13 @@ test('GUARD: a phone that registers a new token while its row save is out keeps 
     setTimeout(() => open(), 100);
   };
   await w.box.deliverPush({ kind: 'alert', key: 'c' });
+  // The retirement runs off deliverPush's path: wait for it, with a time limit.
+  // The registration already took the old token out of push.json, so its verdict
+  // is the push.json save made once clients.json lacks the row.
+  for (const end = Date.now() + 4000; (has(w.pushDisk, DEAD_TOK) || has(w.clientsDisk, DEAD)
+    || !w.pushSaves.some((s) => !s.row)) && Date.now() < end;) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
   const mine = pushLib.list(w.pushDisk).find((d) => d.installId === DEAD);
   assert.equal(mine && mine.token, 'fresh-token', 'the new registration survives the verdict on the old token');
   assert.ok(has(w.pushDisk, LIVE_TOK), 'the live phone keeps its token');
