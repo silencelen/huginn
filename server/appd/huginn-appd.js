@@ -731,6 +731,8 @@ async function handlePairRedeem(req, res) {
 }
 
 function sendJson(res, code, obj) {
+  // A route that changed the session registry answers once it landed (registryHold).
+  if (res.registryHeld && code >= 200 && code < 300 && registryAnswerHeld(res, code, obj)) return;
   const body = JSON.stringify(obj);
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) });
   res.end(body);
@@ -1883,22 +1885,43 @@ const MAX_NOTES = 20_000;
 
 function sessionMetaPath(id) { return path.join(SESSION_META_DIR, `${id}.json`); }
 
+// A save still on its way to disk (stateFileLib.saveSoon) is the newest content:
+// every read takes it from memory first, so no reader sees an older file.
 function loadSessionMeta(id) {
   if (!id || !/^[0-9a-zA-Z_-]{1,64}$/.test(id)) return null;
-  try { return JSON.parse(fs.readFileSync(sessionMetaPath(id), 'utf8')); } catch { return null; }
+  const queued = stateFileLib.pending(sessionMetaPath(id));
+  try { return JSON.parse(queued ? queued.text : fs.readFileSync(sessionMetaPath(id), 'utf8')); } catch { return null; }
 }
 /** loadSessionMeta off the loop (fs.promises): the per-row read of every list of sessions. */
 async function loadSessionMetaAsync(id) {
   if (!id || !/^[0-9a-zA-Z_-]{1,64}$/.test(id)) return null;
-  try { return JSON.parse(await fs.promises.readFile(sessionMetaPath(id), 'utf8')); } catch { return null; }
+  const file = sessionMetaPath(id);
+  const readNow = async () => { try { return await fs.promises.readFile(file, 'utf8'); } catch { return null; /* none on disk */ } };
+  // Asked before the read and after it. A save queued while the read was out
+  // is newer than what it read: taken from memory. A save queued before the
+  // read and gone after it landed meanwhile, maybe after the read had opened
+  // the older file, and its route may have answered "saved" already: the file
+  // is read again (nothing is queued as that read begins, so it gets that save
+  // or a newer one).
+  const before = stateFileLib.pending(file);
+  let text = await readNow();
+  let queued = stateFileLib.pending(file);
+  if (!queued && before) {
+    text = await readNow();
+    queued = stateFileLib.pending(file);
+  }
+  try { return JSON.parse(queued ? queued.text : text); } catch { return null; }
 }
 
-/** tmp+rename at 0600, like every other store here. */
+/**
+ * tmp+rename at 0600, OFF THE LOOP (Train L): clients autosave notes as they
+ * are typed, and the synchronous write and rename waited on the disk journal
+ * with every request behind them. Readers here see the newest notes at once
+ * (loadSessionMeta); the route answers "saved" only once they are on disk
+ * (stateFileLib.landed), and the stop writes a queued save before it exits.
+ */
 function saveSessionMeta(meta) {
-  fs.mkdirSync(SESSION_META_DIR, { recursive: true });
-  const file = sessionMetaPath(meta.sessionId);
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify(meta, null, 2), { mode: 0o600 });
-  fs.renameSync(`${file}.tmp`, file);
+  stateFileLib.saveSoon(sessionMetaPath(meta.sessionId), JSON.stringify(meta, null, 2), { log, label: 'session notes' });
   return meta;
 }
 
@@ -2637,21 +2660,96 @@ const SESSION_REGISTRY_FILE = path.join(DATA_DIR, 'active-sessions.json');
 
 function loadRegistry() {
   try {
-    const o = JSON.parse(fs.readFileSync(SESSION_REGISTRY_FILE, 'utf8'));
+    // A save still on its way to disk is the newest registry (saveRegistry).
+    const queued = stateFileLib.pending(SESSION_REGISTRY_FILE);
+    const o = JSON.parse(queued ? queued.text : fs.readFileSync(SESSION_REGISTRY_FILE, 'utf8'));
     return o && o.sessions && typeof o.sessions === 'object' ? o.sessions : {};
   } catch { return {}; }
 }
 
 /** tmp+rename at 0600, like every other store here. Best effort: a registry that
- * fails to save costs a restore after the NEXT reboot, never a live session now. */
+ * fails to save costs a restore after the NEXT reboot, never a live session now.
+ * ⚠ OFF THE LOOP (Train L): the reconcile tick's write and rename were seen
+ * waiting on the disk journal and on writeback with the loop held. The registry
+ * in memory is the newest at once for every reader here (loadRegistry,
+ * registryCached); its file's reader is the next start (restore), and the stop
+ * writes a queued save before it exits. A failed write is said once and tried
+ * again with the newest registry (lib/statefile saveSoon). */
 function saveRegistry(sessions) {
   try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(`${SESSION_REGISTRY_FILE}.tmp`,
-      JSON.stringify({ version: 1, sessions }, null, 2), { mode: 0o600 });
-    fs.renameSync(`${SESSION_REGISTRY_FILE}.tmp`, SESSION_REGISTRY_FILE);
+    stateFileLib.saveSoon(SESSION_REGISTRY_FILE, JSON.stringify({ version: 1, sessions }, null, 2), { log, label: 'session registry' });
     return true;
   } catch (e) { log(`session registry: save failed: ${e.message}`); return false; }
+}
+
+/**
+ * The routes whose change goes through saveRegistry (Train L). Each answers
+ * only once that save has landed: the host tools and the next start read the
+ * file, not this daemon's memory. Mirrors the routes' own patterns; a route
+ * that starts changing the registry is added here. Not here: the sessions list
+ * (GET /v1/sessions), which holds only when that list saved a description
+ * itself (a list that wrote nothing never waits on another save), and a
+ * session's question answers, which hold only for a session request
+ * (registryHold in that route): an answer typed into a pane never waits.
+ *   POST   /v1/sessions, /v1/sessions/restore
+ *   POST   /v1/sessions/<name>/rename, /archive, /restart
+ *   DELETE /v1/sessions/<name>
+ *   POST   /v1/archive/<id>/revive
+ *   POST   /v1/projects, /v1/projects/<id>/members, /reopen, /spawn, /approve-change
+ *   DELETE /v1/projects/<id>
+ *   POST   /v1/chats/<id>/questions/<qid> (a chat's session request)
+ */
+function registryRoute(method, p) {
+  if (method === 'POST') {
+    return p === '/v1/sessions' || p === '/v1/sessions/restore' || p === '/v1/projects'
+      || /^\/v1\/sessions\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,49}\/(rename|archive|restart)$/.test(p)
+      || /^\/v1\/archive\/[0-9a-f-]{36}\/revive$/.test(p)
+      || /^\/v1\/projects\/[0-9a-f-]{36}\/(members|reopen|spawn|approve-change)$/.test(p)
+      || /^\/v1\/chats\/[0-9a-f-]{36}\/questions\/[A-Za-z0-9_.-]{1,80}$/.test(p);
+  }
+  if (method === 'DELETE') {
+    return /^\/v1\/sessions\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,49}$/.test(p) || /^\/v1\/projects\/[0-9a-f-]{36}$/.test(p);
+  }
+  return false;
+}
+
+/**
+ * Marks a registry route's request before it changes anything: the registry's
+ * generation now. Its 2xx answer then waits for the registry's newest
+ * generation as of that answer (registryAnswerHeld).
+ */
+function registryHold(res) {
+  res.registryHeld = { since: stateFileLib.generation(SESSION_REGISTRY_FILE).newest };
+}
+
+/**
+ * sendJson's, for a marked request's 2xx answer: when the save that carries
+ * the request's own change is not on disk yet, the answer waits for it off the
+ * loop (stateFileLib.landed, bounded by the same 5 s as the notes route) and is
+ * a 503 when it does not land in time. That 503 says only what is known here:
+ * the change is kept (the newest here, written as soon as the disk answers) and
+ * its write is not confirmed yet; whether its own save or a slower, newer one
+ * is the write still out cannot be told apart. Its own save: the one it made (`gen`, a
+ * list that saved a description), else the registry's newest generation as of
+ * this answer. saveSoon bumps it when called, so every change this request made
+ * is in it, also when a tick's or another request's save came between the mark
+ * and the change: the first save after the mark can carry the registry without
+ * the change. No generation since the mark: the answer goes at once. A write
+ * carries the newest text and generation it took, so a save after this answer
+ * never holds it. True when the answer is held. Ticks and reconcile passes
+ * never wait; they answer nobody.
+ */
+function registryAnswerHeld(res, code, obj) {
+  const { since, gen } = res.registryHeld;
+  res.registryHeld = null;
+  const at = stateFileLib.generation(SESSION_REGISTRY_FILE);
+  const own = gen || (at.newest > since ? at.newest : 0);
+  if (!own || at.saved >= own) return false;
+  stateFileLib.landed(SESSION_REGISTRY_FILE, undefined, own).then((ok) => {
+    if (ok) sendJson(res, code, obj);
+    else sendErr(res, 503, 'the change is kept, but its write to disk is not confirmed yet; it is written as soon as the disk answers');
+  }).catch((e) => log(`session registry: a held answer was not sent: ${e && e.message}`));
+  return true;
 }
 
 /**
@@ -2903,13 +3001,14 @@ function registryOwnName(name, claudeName) {
  * Keep the person's own /rename title, the session's description
  * (sessionNames.personTitle), with the Claude session id of the conversation it
  * names: a `/clear` goes on in the same tmux session as a new conversation.
+ * True when it saved one: the sessions list that noted it answers once it landed.
  */
 function registryDescription(name, text, sessionId) {
   const s = loadRegistry();
-  if (!s[name] || (s[name].description === text && s[name].descriptionSessionId === sessionId)) return;
+  if (!s[name] || (s[name].description === text && s[name].descriptionSessionId === sessionId)) return false;
   s[name].description = text;
   s[name].descriptionSessionId = sessionId;
-  saveRegistry(s);
+  return saveRegistry(s);
 }
 
 /** Set (or with null, clear) the address a queued `/rename` must still reach. */
@@ -2966,6 +3065,13 @@ let registryCache = { key: null, sessions: {} };
  * callers, which decide restarts and claims, keep the synchronous read.
  */
 function registryCached({ offLoop = false } = {}) {
+  // A save on its way to disk: the file is not the newest yet, its generation is the key.
+  const queued = stateFileLib.pending(SESSION_REGISTRY_FILE);
+  if (queued) {
+    const key = `queued:${queued.gen}`;
+    if (registryCache.key !== key) registryCache = { key, sessions: loadRegistry() };
+    return registryCache.sessions;
+  }
   if (offLoop) return registryCheck.ask({ fresh: true }).then(() => registryCache.sessions);
   let st;
   try { st = fs.statSync(SESSION_REGISTRY_FILE); } catch { registryCache = { key: null, sessions: {} }; return registryCache.sessions; }
@@ -3172,7 +3278,8 @@ async function tmuxListSessions({ fresh = false } = {}) {
 // The preview list's pane text per row, until the row changes (lib/previewmemo; Train F, F-b).
 const previewMemo = new PreviewMemo();
 
-async function listSessions({ preview = false, shared = false, queue = 'items' } = {}) {
+async function listSessions({ preview = false, shared = false, queue = 'items', noted = null } = {}) {
+  // noted (GET /v1/sessions's): its `description` is set when this list saved one.
   // Fresh unless the caller can live with an answer up to TMUX_LIST_TTL_MS old:
   // the list routes are a live view; the watch digests and the ticks share.
   const { err, stdout, stderr } = await tmuxListSessions({ fresh: !shared });
@@ -3492,7 +3599,8 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
           const mine = sessionNames.personTitle(seen);
           const sid = st.sessionId || null;
           const kept = sid && entry.descriptionSessionId === sid ? entry.description : null;
-          if (mine && sid && mine !== kept) registryDescription(r.name, mine, sid);
+          // The list answers once its own save landed: the generation that save took.
+          if (mine && sid && mine !== kept && registryDescription(r.name, mine, sid) && noted) noted.description = stateFileLib.generation(SESSION_REGISTRY_FILE).newest;
           const title = sessionNames.describeSession({ ...seen, kept: mine || kept, aiTitle: t.title });
           if (title) r.title = title;
           if (t.permissionMode) r.permissionMode = t.permissionMode;
@@ -21607,6 +21715,7 @@ async function handleRequest(req, res) {
   try { u = new URL(req.url, 'http://x'); } catch { /* a 400, below */ }
   const p = u ? (u.pathname.replace(/\/+$/, '') || '/')
     : `<unparseable ${JSON.stringify(String(req.url).slice(0, 64))}>`;
+  if (registryRoute(req.method, p)) registryHold(res);
   // ` PLAIN <addr>` marks a plain-HTTP request from off this host: under
   // HUGINN_APPD_PLAINTEXT=any that is a client still sending its token in the
   // clear, and the migration window ends when these stop appearing. (A 426 is
@@ -22537,8 +22646,15 @@ async function handleRequest(req, res) {
       // queue=count: rows carry ccQueue {certain, count}, no item bodies (appd 3.29).
       const queue = u.searchParams.get('queue') === 'count' ? 'count' : 'items';
       {
-        const sess = await listSessions({ preview, queue });
+        const noted = {};
+        const sess = await listSessions({ preview, queue, noted });
         if (sess === null) return sendErr(res, 503, 'tmux is not answering right now');
+        // A list that saved a description answers once its own save landed, or
+        // 503 after 5 s with it kept (registryAnswerHeld, for the generation that
+        // save took: a newer save still out never holds it). A list that wrote
+        // nothing never waits, however slow another save is: every client polls
+        // this route.
+        if (noted.description) res.registryHeld = { since: 0, gen: noted.description };
         return sendJson(res, 200, { sessions: sess });
       }
     }
@@ -23033,6 +23149,12 @@ async function handleRequest(req, res) {
           else meta.autoResume = body.autoResume;
         }
       });
+      // Answered as saved only once on disk, waited for off the loop. Not there
+      // in time: the notes stay the newest here and are written when the disk
+      // answers, and the client is told they are not on disk yet.
+      if (!(await stateFileLib.landed(sessionMetaPath(st.sessionId)))) {
+        return sendErr(res, 503, 'the notes are not on disk yet: the disk is slow; they are kept and saved as soon as it answers');
+      }
       return sendJson(res, 200, {
         ok: true,
         claudeSessionId: st.sessionId,
@@ -24136,6 +24258,8 @@ async function handleRequest(req, res) {
             question: questionsLib.publicQuestion(q),
           });
         }
+        // A session request's yes makes a session (registryRoute); a typed answer never waits.
+        if (q.kind === 'session') registryHold(res);
         const r = await answerQuestion(name, q, body);
         return sendJson(res, r.status, r.body);
       });
@@ -27405,17 +27529,25 @@ resolveBind().then(async (bind) => {
 // anything still recorded as the process goes.
 
 /**
- * The stop's flush, all within one ceiling of [ms]: the daemon's state files
- * (lib/statefile.js flushAll) and a usage-ledger write still in flight, waited
- * for together (P10b, 2026-12-09: a stop during a ledger write held up by the
- * disk left usage/ledger.json.<pid>.tmp behind for good). A ledger write that
- * does not land in time still leaves its file, which the next start's load
- * removes. True when everything landed.
+ * The stop's flush: the daemon's state files (lib/statefile.js flushAll) and a
+ * usage-ledger write still in flight, waited for together within [ms] (P10b,
+ * 2026-12-09: a stop during a ledger write held up by the disk left
+ * usage/ledger.json.<pid>.tmp behind for good), and the queued saves of the
+ * session registry and session notes within [savesMs], 30 s unless given
+ * (3.30.4 wrote the registry on the loop, so a slow disk lost nothing there).
+ * A request held for its save (registryAnswerHeld) is answered before this
+ * returns: 200 when its save is on disk, else 503. A ledger write that does
+ * not land in time still leaves its file, which the next start's load removes.
+ * True when everything landed.
  */
-async function flushAtStop(ms) {
+async function flushAtStop(ms, savesMs = Math.max(ms, 30_000)) {
+  const ledgerLands = usageState.writer ? usageState.writer.flush(ms).catch(() => false) : true;
   const [files, ledger] = await Promise.all([
-    stateFileLib.flushAll(ms).catch(() => false),
-    usageState.writer ? usageState.writer.flush(ms).catch(() => false) : true,
+    // Answered no sooner than the ledger's wait (within the ceiling): a save
+    // made while that is still out (the daemon's timers and requests run until
+    // the exit) is written too, or named.
+    stateFileLib.flushAll(ms, ledgerLands, { savesMs, last: true }).catch(() => false),
+    ledgerLands,
   ]);
   if (!ledger) log(`usage: the ledger write in flight did not land within ${ms} ms of the stop; the next start removes its temporary file`);
   return files && ledger;
@@ -27433,8 +27565,10 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
     try { await stopping; } catch { }
     // The daemon's own state files (lib/statefile.js): a save still being
     // written, or one that failed and waits for its retry, is written now, for
-    // at most two seconds; a file left behind is named in the log. A usage
-    // ledger write in flight is waited for in the same two seconds.
+    // at most two seconds (a usage ledger write in flight too), and the session
+    // registry's and session notes' queued saves for at most 30 s (the unit
+    // allows the stop 90 s); a file left behind is named in the log, and a
+    // request held for its save is answered (200 or 503) before the exit.
     try { await flushAtStop(2000); } catch { }
     process.exit(0);
   });

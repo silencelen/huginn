@@ -11,7 +11,9 @@
 //   - a sync child-process call (execFileSync, execSync, spawnSync) is logged and
 //     held the same way, wherever it points: the loop waits on the child's pipe;
 //   - an async (fs.promises) call under the root waits the delay first, on a
-//     timer: slow for the caller, free for the loop.
+//     timer: slow for the caller, free for the loop; with SLOWDISK_ASYNC set, a
+//     write or rename is logged too (`async writeFile`, `async rename`), so a
+//     test can count the saves made off the main thread.
 // While the file SLOWDISK_FAIL exists, a write under the root (writeFile, rename,
 // appendFile, copyFile, an open for writing; sync or async) fails with the code
 // the file holds (EIO, ENOSPC), and is counted in SLOWDISK_LOG as `fail`.
@@ -115,6 +117,7 @@ if (root && isMainThread) {
     fs.promises[name] = async function slowAsync(p, ...a) {
       const hit = under(p) || ((name === 'rename' || name === 'copyFile') && under(a[0]));
       const ms = hit ? armedMs() : 0;
+      if (ms && process.env.SLOWDISK_ASYNC && (name === 'writeFile' || name === 'rename')) note(`async ${name} ${path.basename(String(str(p)))} :: ${frames()}`);
       if (ms) await new Promise((ok) => setTimeout(ok, ms));
       if (hit) {
         const code = (WRITES.has(name) || (name === 'open' && isWriteOpen(a[0]))) ? failCode() : null;

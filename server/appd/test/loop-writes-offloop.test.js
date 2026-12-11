@@ -352,6 +352,7 @@ async function startDaemon(root, extra = {}) {
       SLOWDISK_ROOT: data,
       SLOWDISK_GATE: path.join(root, 'slow.gate'),
       SLOWDISK_LOG: path.join(root, 'slow.log'),
+      SLOWDISK_ASYNC: '1',
       SLOWDISK_MS: '2000',
       // The write path only: the tmp files the row 1, 3 and 4 writers rename into place.
       SLOWDISK_ONLY: '^(active-sessions\\.json\\.tmp|headroom\\.json\\.tmp|headroom/fable-sessions\\.tmp)$',
@@ -376,7 +377,8 @@ async function startDaemon(root, extra = {}) {
 
 const registry = (root) => { try { return JSON.parse(fs.readFileSync(path.join(root, 'data', 'active-sessions.json'), 'utf8')).sessions; } catch { return null; } };
 const slowLines = (root) => fs.readFileSync(path.join(root, 'slow.log'), 'utf8').split('\n');
-const writesOf = (root, base) => slowLines(root).filter((l) => l.startsWith(`sync writeFileSync ${base} `)).length;
+// One write of the tmp per save, made on the main thread (sync) or off it (fs.promises).
+const writesOf = (root, base) => slowLines(root).filter((l) => l.startsWith(`sync writeFileSync ${base} `) || l.startsWith(`async writeFile ${base} `)).length;
 const holds = (out) => [...out.matchAll(/loop: held (\d+) ms; in flight: ([^\n]*)/g)].map((m) => ({ ms: Number(m[1]), jobs: m[2] }));
 const tick = (run) => run.api('/v1/headroom/settings', { method: 'PATCH', body: '{}' });
 
