@@ -9,6 +9,32 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.30.4 — 2026-12-10
+
+### Fixed
+- The session list no longer freezes the daemon on a slow disk. Each session's background-task directory is read off
+  the event loop, with at most four disk reads out at once (two for any one session), so one hung session no longer
+  holds the others. A count that is not back within 5 s shows the last one read, marked `bgStale`. A restart never
+  quits Claude Code on a count it could not read: it waits as `background-unread`, also when forced, and acts only on a
+  count asked for less than 3 s before.
+- The `/rename` that makes Claude Code's own name follow a session rename reads Claude Code's session registry off the
+  event loop, with a bounded wait, and types only on a check of the session (turn, message box, dialog) made after that
+  read. With no read back in time nothing is typed, and a message queued behind it waits at most one bounded read. The
+  rename is asked again once reads return, also after a restart. A name typed by hand in Claude Code meanwhile stands,
+  an older queued `/rename` is dropped when the session is renamed again, and a session made again under the same name
+  never gets the old session's `/rename`.
+- An upload over the 128 MB limit gets a readable 413 ("that file is too large (max 128MB)") before the connection
+  closes, instead of a bare connection reset that made clients send the whole file again. The daemon reads at most
+  8 MiB more (or 5 s) past the limit, keeps none of it, then closes.
+- Tests: the load-sensitive speed checks bound the daemon main thread's CPU time instead of wall-clock time and keep
+  their slowed-call records; the test-isolation guard checks every daemon a test starts and the values it gets; a test
+  file's cleanup and watchdog wait for the processes they stop; several checks wait for events instead of fixed times;
+  more test files take a free port in their block, so two checkouts running the same file at once no longer collide.
+
+### Added
+- Session rows and transcript responses carry `bgStale: true` when the background-task count shown is the last one
+  read rather than a fresh one, and a restart held because that count could not be read reports `background-unread`.
+
 ## 3.30.3 — 2026-12-10
 
 ### Fixed
