@@ -16779,18 +16779,26 @@ async function deliverPush(alert) {
   // to 5 s for clients.json (retireClientRows), and the alert tick awaits each
   // deliverPush in turn, so a save that did not land made every later push of
   // that tick, to the live phones too, 5 s late. So the retirement runs off the
-  // caller's path, one at a time per token (a verdict while one is out adds
-  // nothing): the rows first, on disk; then the token, from a read taken after
-  // that wait (a registration may have landed meanwhile), and push.json is saved
-  // either way, as before. Only while the install still holds the token that
-  // failed: a drop keyed on the install alone would delete a registration made
-  // while we were sending. The client row goes with it — see retireDeadInstall
-  // for why the install id is the join, and why devices.json is deliberately not
-  // part of it. The set hangs off this function: lifted copies know no new name.
+  // caller's path, one at a time per install and token (a verdict while one is
+  // out adds nothing): the rows first, on disk; then the token, from a read
+  // taken after that wait (a registration may have landed meanwhile), and
+  // push.json is saved either way, as before. Only while the install still holds
+  // the token that failed: a drop keyed on the install alone would delete a
+  // registration made while we were sending. The client row goes with it — see
+  // retireDeadInstall for why the install id is the join, and why devices.json is
+  // deliberately not part of it. The set hangs off this function: lifted copies
+  // know no new name.
   const retiring = deliverPush.retiring || (deliverPush.retiring = new Set());
   for (const o of outcomes) {
-    if (o.kind !== 'dead' || retiring.has(o.token)) continue;
-    retiring.add(o.token);
+    if (o.kind !== 'dead') continue;
+    // Keyed by the install AND the token, never the token alone: a retirement
+    // acts on one install, and one token can be registered under two install
+    // ids. Keyed by the token, the second install's verdict was skipped: its row
+    // stayed in the state appOnline reads, and the alert tick held Telegram back
+    // for an alert no phone got.
+    const key = JSON.stringify([o.installId, o.token]);
+    if (retiring.has(key)) continue;
+    retiring.add(key);
     (async () => {
       try {
         const rowsGone = await retireClientRows([o]);
@@ -16798,7 +16806,7 @@ async function deliverPush(alert) {
         if (rowsGone) retireDeadInstall(fresh, o.installId, o.token);
         savePushState(fresh);
       } finally {
-        retiring.delete(o.token);
+        retiring.delete(key);
       }
     })().catch((e) => log('push: retiring a dead token failed', e.message));
   }
