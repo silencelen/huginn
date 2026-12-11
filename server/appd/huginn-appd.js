@@ -16670,25 +16670,29 @@ function savePushState(st) {
  * is another MACHINE that runs claude work; phones never enrol as devices, and an
  * install id is not a device id. The two registries share no key.
  *
- * @returns true when the token was actually dropped (see pushLib.drop's token guard).
+ * @returns true when the token was actually dropped (see pushLib.drop's token guard);
+ *   false also when the install's row is back in memory (kept, see below).
  */
 function retireDeadInstall(freshPush, installId, token) {
-  if (!pushLib.drop(freshPush, installId, token)) return false;
-  if (clientsLib.dropClient(clientState, installId)) {
-    clientDirty = true;
-    // ⚠ WRITTEN NOW, NOT ON THE 60-SECOND TIMER. The caller persists push.json
-    // as soon as this returns, so the two halves of one retirement were landing
-    // up to a minute apart — and a restart in that minute (a deploy, a crash,
-    // an OOM kill) brought back a clients.json still naming a phone whose token
-    // had already gone. That row can never be retired again: the only thing that
-    // drops it is a dead-token verdict, and there is no longer a token to get
-    // one for. It sits in the clients panel saying "still listening" about an
-    // uninstalled app until its seven-day prune, and `appOnline` reads it.
-    // Both callers now drop and save the row first and wait for it to land
-    // (retireClientRows), so this flush is only the backstop.
-    flushClients();
+  // ⚠ A ROW BACK IN MEMORY KEEPS ITS TOKEN (2026-12-11). Both callers drop the
+  // install's row and wait for that save to land before they come here
+  // (retireClientRows), so a row found now came back during the wait: the app
+  // still runs and checked in. Any clients.json write that began after that
+  // check-in carries the row to disk again, while a drop here could only be in
+  // memory and the caller saves push.json at once. A crash before the next
+  // clients.json write then kept a row with no token, and only a dead-token
+  // verdict drops a row: it sat in the clients panel saying "still listening"
+  // until its seven-day prune, and `appOnline` reads it. So the token and the
+  // row both stay, push.json is not saved without the token, and the next
+  // failed send (or the daily sweep) retires the install again, row first.
+  const cur = ((freshPush && freshPush.tokens) || {})[installId];
+  const rows = (clientState && clientState.clients) || {};
+  if (cur && (token === undefined || cur.token === token)
+      && Object.prototype.hasOwnProperty.call(rows, installId)) {
+    log(`push: install ${installId} checked in while its token was retired; token and client row kept for the next verdict`);
+    return false;
   }
-  return true;
+  return pushLib.drop(freshPush, installId, token);
 }
 
 /**
