@@ -17052,23 +17052,59 @@ function savePushState(st) {
  * is another MACHINE that runs claude work; phones never enrol as devices, and an
  * install id is not a device id. The two registries share no key.
  *
- * @returns true when the token was actually dropped (see pushLib.drop's token guard).
+ * @returns true when the token was actually dropped (see pushLib.drop's token guard);
+ *   false also when the install's row is back in memory (kept, see below).
  */
 function retireDeadInstall(freshPush, installId, token) {
-  if (!pushLib.drop(freshPush, installId, token)) return false;
-  if (clientsLib.dropClient(clientState, installId)) {
-    clientDirty = true;
-    // ⚠ WRITTEN NOW, NOT ON THE 60-SECOND TIMER. The caller persists push.json
-    // as soon as this returns, so the two halves of one retirement were landing
-    // up to a minute apart — and a restart in that minute (a deploy, a crash,
-    // an OOM kill) brought back a clients.json still naming a phone whose token
-    // had already gone. That row can never be retired again: the only thing that
-    // drops it is a dead-token verdict, and there is no longer a token to get
-    // one for. It sits in the clients panel saying "still listening" about an
-    // uninstalled app until its seven-day prune, and `appOnline` reads it.
-    flushClients();
+  // ⚠ A ROW BACK IN MEMORY KEEPS ITS TOKEN (2026-12-11). Both callers drop the
+  // install's row and wait for that save to land before they come here
+  // (retireClientRows), so a row found now came back during the wait: the app
+  // still runs and checked in. Any clients.json write that began after that
+  // check-in carries the row to disk again, while a drop here could only be in
+  // memory and the caller saves push.json at once. A crash before the next
+  // clients.json write then kept a row with no token, and only a dead-token
+  // verdict drops a row: it sat in the clients panel saying "still listening"
+  // until its seven-day prune, and `appOnline` reads it. So the token and the
+  // row both stay, push.json is not saved without the token, and the next
+  // failed send (or the daily sweep) retires the install again, row first.
+  const cur = ((freshPush && freshPush.tokens) || {})[installId];
+  const rows = (clientState && clientState.clients) || {};
+  if (cur && (token === undefined || cur.token === token)
+      && Object.prototype.hasOwnProperty.call(rows, installId)) {
+    log(`push: install ${installId} checked in while its token was retired; token and client row kept for the next verdict`);
+    return false;
   }
-  return true;
+  return pushLib.drop(freshPush, installId, token);
+}
+
+/**
+ * ⚠ THE ROW LANDS BEFORE THE TOKEN LEAVES (2026-12-11).
+ *
+ * clients.json is saved off the loop (lib/statefile.js) and push.json
+ * synchronously, so after the flush above the token left push.json at once and
+ * the phone's row left clients.json only when the async write landed: on a
+ * congested disk, seconds later (push-retire.test.js caught it on a loaded box).
+ * A crash, an OOM kill or a power cut in between kept the row nothing can drop.
+ * The other order heals itself: a token still in push.json gets its dead verdict
+ * again at the next send, and that retires it. So the rows of the installs that
+ * still hold the failed token are dropped and saved here first, and the caller
+ * drops the tokens, from a fresh read, only once that save is on disk. When it
+ * does not land within `ms` (a disk that hangs, a full one) the tokens stay for
+ * the next verdict.
+ *
+ * @param {{installId: string, token: string}[]} dead
+ * @returns {Promise<boolean>} true when clients.json on disk holds none of those rows
+ */
+async function retireClientRows(dead, ms = 5_000) {
+  if (!dead.length) return true;
+  // A throwaway read: only an install still holding the failed token loses its
+  // row (pushLib.drop's token guard, as in retireDeadInstall).
+  const probe = loadPushState();
+  for (const d of dead) {
+    if (pushLib.drop(probe, d.installId, d.token) && clientsLib.dropClient(clientState, d.installId)) clientDirty = true;
+  }
+  flushClients();
+  return clientStore.savedThrough(clientStore.generation(), ms);
 }
 
 /**
@@ -17107,7 +17143,7 @@ async function deliverPush(alert) {
       log(`push: delivered ${alert.kind || 'alert'} to ${d.installId}${d.model ? ` (${d.model})` : ''}`);
     } else if (r.dead) {
       dead++;
-      log(`push: dropping dead token for ${d.installId} (${r.error})`);
+      log(`push: dead token reported for ${d.installId} (${r.error}); retiring`);
       outcomes.push({ kind: 'dead', installId: d.installId, token: d.token });
     } else {
       failed++;
@@ -17115,18 +17151,50 @@ async function deliverPush(alert) {
       outcomes.push({ kind: 'fail', installId: d.installId, token: d.token });
     }
   }
-  if (outcomes.length) {
+  // Successes and ordinary failures are noted at once, from a read taken after
+  // the sends (a registration may have landed meanwhile).
+  if (outcomes.some((o) => o.kind !== 'dead')) {
     const fresh = loadPushState();
     for (const o of outcomes) {
       if (o.kind === 'ok') pushLib.noteSuccess(fresh, o.installId, o.at);
-      // Only while the install still holds the token that failed: a drop keyed on
-      // the install alone would delete a registration made while we were sending.
-      // The client row goes with it — see retireDeadInstall for why the install id
-      // is the join, and why devices.json is deliberately not part of it.
-      else if (o.kind === 'dead') retireDeadInstall(fresh, o.installId, o.token);
-      else pushLib.noteFailure(fresh, o.installId);
+      else if (o.kind === 'fail') pushLib.noteFailure(fresh, o.installId);
     }
     savePushState(fresh);
+  }
+  // ⚠ A DEAD TOKEN NEVER HOLDS THE CALLER (2026-12-11). Its retirement waits up
+  // to 5 s for clients.json (retireClientRows), and the alert tick awaits each
+  // deliverPush in turn, so a save that did not land made every later push of
+  // that tick, to the live phones too, 5 s late. So the retirement runs off the
+  // caller's path, one at a time per install and token (a verdict while one is
+  // out adds nothing): the rows first, on disk; then the token, from a read
+  // taken after that wait (a registration may have landed meanwhile), and
+  // push.json is saved either way, as before. Only while the install still holds
+  // the token that failed: a drop keyed on the install alone would delete a
+  // registration made while we were sending. The client row goes with it — see
+  // retireDeadInstall for why the install id is the join, and why devices.json is
+  // deliberately not part of it. The set hangs off this function: lifted copies
+  // know no new name.
+  const retiring = deliverPush.retiring || (deliverPush.retiring = new Set());
+  for (const o of outcomes) {
+    if (o.kind !== 'dead') continue;
+    // Keyed by the install AND the token, never the token alone: a retirement
+    // acts on one install, and one token can be registered under two install
+    // ids. Keyed by the token, the second install's verdict was skipped: its row
+    // stayed in the state appOnline reads, and the alert tick held Telegram back
+    // for an alert no phone got.
+    const key = JSON.stringify([o.installId, o.token]);
+    if (retiring.has(key)) continue;
+    retiring.add(key);
+    (async () => {
+      try {
+        const rowsGone = await retireClientRows([o]);
+        const fresh = loadPushState();
+        if (rowsGone) retireDeadInstall(fresh, o.installId, o.token);
+        savePushState(fresh);
+      } finally {
+        retiring.delete(key);
+      }
+    })().catch((e) => log('push: retiring a dead token failed', e.message));
   }
   return { sent, dead, failed };
 }
@@ -17169,6 +17237,9 @@ async function pushReconcileTick() {
 
   // Applied against a FRESH read: the sweep held the network for one round trip
   // per phone, and POST /v1/push/register writes this same file.
+  // The rows first, on disk (retireClientRows); a save that does not land
+  // leaves every token for the next verdict.
+  if (!(await retireClientRows(r.dead))) return { checked: r.checked, dead: 0 };
   const fresh = loadPushState();
   let dropped = 0;
   for (const d of r.dead) {

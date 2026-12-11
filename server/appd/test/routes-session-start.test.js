@@ -108,7 +108,7 @@ async function drains(name, ms = 10_000) {
   const until = Date.now() + ms;
   for (;;) {
     const st = await typingOf(name);
-    if (st && st.queued === 0) return st;
+    if (st && st.queued === 0 && !st.delivering) return st;
     if (Date.now() > until) return st;
     await wait(120);
   }
