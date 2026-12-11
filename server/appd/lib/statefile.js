@@ -675,9 +675,16 @@ async function bornAgain(was, st, parent) {
  * goes on is in it.
  * @param {number} [ms]
  * @param {Promise<unknown>|null} [also]  answered no sooner than this settles (within `ms`)
+ * @param {object} [o]
+ * @param {number} [o.savesMs]  the ceiling for the queued saves (saveSoon's: the session registry, a
+ *   session's notes), `ms` by default; the stop gives them longer than the stores
+ * @param {boolean} [o.last]  the stop's: each request still waiting on a save (landed) is told at the
+ *   end whether its generation is on disk, so the process never exits with one unanswered
  */
-async function flushAll(ms = 2000, also = null) {
-  const until = Date.now() + ms;
+async function flushAll(ms = 2000, also = null, { savesMs = ms, last = false } = {}) {
+  const t0 = Date.now();
+  const until = t0 + ms;
+  const savesUntil = t0 + savesMs;
   const all = [...stores];
   let storesOk = null;
   let alsoDone = !also;
@@ -687,10 +694,12 @@ async function flushAll(ms = 2000, also = null) {
   const alsoSettled = Promise.resolve(also).then(() => { alsoDone = true; }, () => { alsoDone = true; });
   const failedAt = new Map(); // a file whose write failed in this flush -> the generation it failed at
   for (;;) {
-    const left = until - Date.now();
-    const queued = left > 0 ? [...slots.values()].filter((s) => s.gen > s.savedGen && failedAt.get(s) !== s.gen) : [];
+    const now = Date.now();
+    const left = until - now;
+    const savesLeft = savesUntil - now;
+    const queued = savesLeft > 0 ? [...slots.values()].filter((s) => s.gen > s.savedGen && failedAt.get(s) !== s.gen) : [];
     if (queued.length) {
-      const r = await Promise.all(queued.map((s) => slotFlush(s, left)));
+      const r = await Promise.all(queued.map((s) => slotFlush(s, savesLeft)));
       // False with the write still out (set aside past its bound) is waited for again; a failed one is not.
       r.forEach((ok, i) => { if (!ok && queued[i].failing) failedAt.set(queued[i], queued[i].gen); });
       continue;
@@ -698,12 +707,14 @@ async function flushAll(ms = 2000, also = null) {
     if (storesOk && (alsoDone || left <= 0)) break;
     // Nothing to write now and the stop still waits: a save may come meanwhile.
     const wake = [storesOk ? null : storesDone, alsoDone || left <= 0 ? null : alsoSettled].filter(Boolean);
-    if (left > 0) wake.push(new Promise((ok) => { setTimeout(ok, Math.min(50, left)); }));
+    const nap = Math.min(50, Math.max(left, savesLeft));
+    if (nap > 0) wake.push(new Promise((ok) => { setTimeout(ok, nap); }));
     await Promise.race(wake);
   }
   let ok = true;
   storesOk.forEach((done, i) => { if (!done) { ok = false; all[i].lost(); } });
   for (const s of slots.values()) {
+    if (last) { for (const w of s.waiters) w.done(s.savedGen >= w.g); s.waiters = []; }
     if (s.gen <= s.savedGen) continue;
     ok = false;
     s.log(`${s.label}: NOT SAVED at the stop: ${s.file} keeps an older content, and the newest one is lost`);

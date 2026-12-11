@@ -26969,20 +26969,24 @@ resolveBind().then(async (bind) => {
 // anything still recorded as the process goes.
 
 /**
- * The stop's flush, all within one ceiling of [ms]: the daemon's state files
- * (lib/statefile.js flushAll) and a usage-ledger write still in flight, waited
- * for together (P10b, 2026-12-09: a stop during a ledger write held up by the
- * disk left usage/ledger.json.<pid>.tmp behind for good). A ledger write that
- * does not land in time still leaves its file, which the next start's load
- * removes. True when everything landed.
+ * The stop's flush: the daemon's state files (lib/statefile.js flushAll) and a
+ * usage-ledger write still in flight, waited for together within [ms] (P10b,
+ * 2026-12-09: a stop during a ledger write held up by the disk left
+ * usage/ledger.json.<pid>.tmp behind for good), and the queued saves of the
+ * session registry and session notes within [savesMs], 30 s unless given
+ * (3.30.4 wrote the registry on the loop, so a slow disk lost nothing there).
+ * A request held for its save (registryAnswerHeld) is answered before this
+ * returns: 200 when its save is on disk, else 503. A ledger write that does
+ * not land in time still leaves its file, which the next start's load removes.
+ * True when everything landed.
  */
-async function flushAtStop(ms) {
+async function flushAtStop(ms, savesMs = Math.max(ms, 30_000)) {
   const ledgerLands = usageState.writer ? usageState.writer.flush(ms).catch(() => false) : true;
   const [files, ledger] = await Promise.all([
     // Answered no sooner than the ledger's wait (within the ceiling): a save
     // made while that is still out (the daemon's timers and requests run until
     // the exit) is written too, or named.
-    stateFileLib.flushAll(ms, ledgerLands).catch(() => false),
+    stateFileLib.flushAll(ms, ledgerLands, { savesMs, last: true }).catch(() => false),
     ledgerLands,
   ]);
   if (!ledger) log(`usage: the ledger write in flight did not land within ${ms} ms of the stop; the next start removes its temporary file`);
@@ -27001,8 +27005,10 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
     try { await stopping; } catch { }
     // The daemon's own state files (lib/statefile.js): a save still being
     // written, or one that failed and waits for its retry, is written now, for
-    // at most two seconds; a file left behind is named in the log. A usage
-    // ledger write in flight is waited for in the same two seconds.
+    // at most two seconds (a usage ledger write in flight too), and the session
+    // registry's and session notes' queued saves for at most 30 s (the unit
+    // allows the stop 90 s); a file left behind is named in the log, and a
+    // request held for its save is answered (200 or 503) before the exit.
     try { await flushAtStop(2000); } catch { }
     process.exit(0);
   });
