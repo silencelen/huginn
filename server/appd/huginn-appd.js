@@ -9142,6 +9142,12 @@ function seedStateFile(name, rec) {
  *     and an Enter that lands on it stops the work. Work on the pane holds as
  *     `background`, with one more wait for that prompt, backed out of with Esc.
  *
+ * ⚠ NO KEY AT ALL ON A PANE THAT SHOWS WORK (Train L, typing-edges C): work the
+ * mode hint under the box counts (lib/pane parseBackgroundHint) holds the restart
+ * as `background` before the first /exit, and submitExit decides it again on its
+ * own read; the restart waits until the hint shows none. The prompt above is then
+ * met only when work begins after that read, or on a pane with no hint row.
+ *
  * A pane with no composer at all — a Claude already on its way out, or hung —
  * gets SIGTERM, and only then; so does one whose prompt is gone after `/exit`.
  * `held` ('draft' | 'dialog' | 'background') sends the job back to waiting;
@@ -9154,6 +9160,13 @@ async function quitClaude(name, claude, rec = null) {
   // at all, and read as "no composer" it got SIGTERM. Held, like submitExit.
   if (first && typing.paneBlocks(typing.paneReadyForInput(first).why)) {
     return { ok: false, held: 'dialog', reason: 'a dialog is on screen' };
+  }
+  // ⚠ WORK ON THE PANE HOLDS BEFORE ANY KEY (typing-edges C): a go read's count can
+  // miss what Claude Code counts under the box, and /exit there draws the prompt whose
+  // Enter row stops the work. No hint row keeps the /exit: no read says work runs.
+  const hint = first ? parseBackgroundHint(first) : null;
+  if (hint && hint.total > 0) {
+    return { ok: false, held: 'background', reason: `the pane shows background work (${hint.total}); /exit not typed` };
   }
   if (!first || !typing.composerDrawn(first)) {
     log(`restart: ${name}: no composer on screen; sending claude (pid ${claude.pid}) SIGTERM`);
@@ -9220,6 +9233,11 @@ async function submitExit(name, { again = false } = {}) {
   if (again) {
     const no = unsafe(lines);
     if (no) return no.blind ? { failed: true, reason: `${no.why}; /exit not typed again` } : { held: 'background', reason: `${no.why}; /exit not typed again` };
+  } else {
+    // The first /exit: work on the pane holds before any key (typing-edges C), decided
+    // again on this read, since quitClaude's look came an await before it.
+    const hint = parseBackgroundHint(lines);
+    if (hint && hint.total > 0) return { held: 'background', reason: `the pane shows background work (${hint.total}); /exit not typed` };
   }
   const holds = typing.composerText(lines, { dropGhost: true });
   const mine = holds !== null && String(holds).trim() === '/exit';

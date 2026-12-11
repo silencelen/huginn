@@ -141,18 +141,22 @@ function exitPanes({ idleWork, typedWork, menu = false }) {
   // its rows is in the fixtures: this row stands in for them; what counts is that no mode
   // hint is under the box while /exit is in it.
   if (menu) typed[hint] = '  /exit                        Exit the REPL';
-  return { idle, typed, asks: load('exit-background-work-80.txt') };
+  // `showWork`: from now on the box, empty or holding /exit, has "1 shell, 1 monitor" under it.
+  const showWork = () => { idle[hint] = base[hint]; if (!menu) typed[hint] = base[hint]; };
+  return { idle, typed, asks: load('exit-background-work-80.txt'), showWork };
 }
 
 /**
  * quitClaude over a stand-in whose first /exit is taken and nothing happens yet (the box
  * comes back empty). `late` draws the first /exit's prompt LATE_MS after its Enter, or at
  * once after the look that precedes a second /exit's Enter (`betweenLookAndKey`).
+ * `workFrom`: the pane shows no work until the first Enter ('enter') or until the second
+ * look ('look 2', submitExit's read before the first /exit), and work from then on.
  */
-function quitWorld({ idleWork, typedWork, late = false, betweenLookAndKey = false, goesOnSecond = false, menu = false }) {
-  const { idle, typed, asks } = exitPanes({ idleWork, typedWork, menu });
+function quitWorld({ idleWork, typedWork, late = false, betweenLookAndKey = false, goesOnSecond = false, menu = false, workFrom = null }) {
+  const { idle, typed, asks, showWork } = exitPanes({ idleWork, typedWork, menu });
   const LATE_MS = 3000;   // half way into the one more wait (QUIT_WAIT_MS 2000), slack both ways
-  const s = { screen: idle, typed, keys: [], onPrompt: [], exits: 0, enters: 0, firstEnterAt: 0, armed: false, drawn: false, logs: [] };
+  const s = { screen: idle, typed, keys: [], onPrompt: [], exits: 0, enters: 0, looks: 0, firstEnterAt: 0, armed: false, drawn: false, logs: [] };
   const run = async (cmd, args) => {
     const k = args.slice(3);
     const key = k[k.length - 1];
@@ -166,6 +170,7 @@ function quitWorld({ idleWork, typedWork, late = false, betweenLookAndKey = fals
       if (s.exits === 2 && betweenLookAndKey) s.armed = true;
     } else if (s.screen === typed && key === 'Enter') {
       s.enters += 1;
+      if (workFrom === 'enter') showWork();
       s.screen = idle;                         // taken; nothing to see yet
       if (!s.firstEnterAt) s.firstEnterAt = Date.now();
     } else if (s.screen === typed && key === 'C-u') {
@@ -174,6 +179,8 @@ function quitWorld({ idleWork, typedWork, late = false, betweenLookAndKey = fals
     return { err: null, stdout: '', stderr: '' };
   };
   const capturePaneLines = async (name, { escapes = false } = {}) => {
+    s.looks += 1;
+    if (workFrom === 'look 2' && s.looks === 2) showWork();
     if (late && !s.drawn && s.firstEnterAt && Date.now() - s.firstEnterAt >= LATE_MS) { s.drawn = true; s.screen = asks; }
     const now = s.screen;
     // The look before the second /exit's Enter: the first one's prompt is drawn right after it.
@@ -193,7 +200,9 @@ function quitWorld({ idleWork, typedWork, late = false, betweenLookAndKey = fals
 }
 
 test('FINDING B: the first /exit is taken, its "Background work is running" prompt comes late, drawn between the second attempt\'s look and its key: the prompt is never answered; Esc (Stay) is the only key it gets', async () => {
-  const { s, quit } = quitWorld({ idleWork: true, typedWork: true, late: true, betweenLookAndKey: true });
+  // No work at the first read, work from the first Enter on: a pane that shows work at the
+  // first read gets no key at all (typing-edges C).
+  const { s, quit } = quitWorld({ idleWork: false, typedWork: false, late: true, betweenLookAndKey: true, workFrom: 'enter' });
   const rec = { exitDialogAt: null };
   const r = await quit(rec);
   assert.deepStrictEqual(s.onPrompt, [], `keys that reached the prompt (Enter takes "Exit and stop tasks"): ${JSON.stringify(s.onPrompt)}; all keys ${JSON.stringify(s.keys)}`);
@@ -201,6 +210,17 @@ test('FINDING B: the first /exit is taken, its "Background work is running" prom
   assert.equal(r.ok, false);
   assert.equal(r.held, 'background');
   assert.ok(rec.exitDialogAt > 0, 'the prompt is remembered: restartHold says background for a while');
+});
+
+test('FINDING C (decided again before the key): no work at quitClaude\'s look, work at submitExit\'s, the read just before the first /exit: no key at all, the restart held as background, no prompt', async () => {
+  const { s, quit } = quitWorld({ idleWork: false, typedWork: false, workFrom: 'look 2' });
+  const rec = { exitDialogAt: null };
+  const r = await quit(rec);
+  assert.deepStrictEqual(s.keys, [], `keys sent: ${JSON.stringify(s.keys)}`);
+  assert.equal(r.ok, false);
+  assert.equal(r.held, 'background');
+  assert.match(r.reason, /\/exit not typed$/);
+  assert.strictEqual(rec.exitDialogAt, null, 'no prompt');
 });
 
 test('FINDING B (the look before the key): a second /exit typed on a hint that counted nothing is not submitted when the look before its Enter shows work; the /exit it typed is cleared from the box (C-u), nothing else is typed, and the restart holds as background', async () => {

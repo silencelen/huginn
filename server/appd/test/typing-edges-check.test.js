@@ -114,10 +114,10 @@ test('GUARD B-blind: no hint row under the box and no glyph above it: the second
   assert.match(r.reason, /no mode hint/);
 });
 
-test('GUARD B-lowest: the hint row counts work and a glyph reply row sits above the box: the hint row is the one read, the restart holds as background, no second /exit', async () => {
+test('GUARD B-lowest: the hint row counts work and a glyph reply row sits above the box: the hint row is the one read, so the first read shows work: no key at all, the restart holds as background', async () => {
   const { s, quit } = quitWorld({ glyphRow: true, hintRow: true });
   const r = await quit({ exitDialogAt: null });
-  assert.deepStrictEqual(s.keys, ['/exit', 'Enter'], `keys sent: ${JSON.stringify(s.keys)}`);
+  assert.deepStrictEqual(s.keys, [], `keys sent: ${JSON.stringify(s.keys)}`);
   assert.deepStrictEqual(s.onPrompt, []);
   assert.equal(r.ok, false);
   assert.equal(r.held, 'background');
