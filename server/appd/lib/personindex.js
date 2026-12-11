@@ -34,6 +34,12 @@ const T = require('./transcript');
 
 /** Bytes read per step; the scan yields to the event loop between steps. */
 const CHUNK = 4 * 1024 * 1024;
+/**
+ * Bytes of a step parsed between yields (Train L). A whole 4 MB step parsed at once held the
+ * loop about 0.6 s on a box at a quarter of a CPU; the read stays one step, the parse yields
+ * after each piece of whole records this long (a longer record is parsed whole first).
+ */
+const PIECE = 256 * 1024;
 /** A longer record is skipped, as the reader skips one longer than its window. */
 const MAX_LINE = 64 * 1024 * 1024;
 /** Messages kept per file, the newest. */
@@ -229,7 +235,9 @@ async function scan(e, path, size) {
     if (e.list.length > MAX_ENTRIES + 1024) e.list.splice(0, e.list.length - MAX_ENTRIES);
     return entry;
   };
-  const fd = fs.openSync(path, 'r');
+  // On libuv's pool (Train L): a first scan reads a whole transcript, and on the loop it
+  // held the daemon's main thread in pread for seconds. O_NONBLOCK: a FIFO never holds the open.
+  const fh = await fs.promises.open(path, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOCTTY || 0));
   try {
     const chunk = Buffer.allocUnsafe(CHUNK);
     let pos = e.end;
@@ -238,12 +246,18 @@ async function scan(e, path, size) {
     let partialLen = 0;
     let skipping = false;
     while (pos < size) {
-      const n = fs.readSync(fd, chunk, 0, Math.min(CHUNK, size - pos), pos);
+      const { bytesRead: n } = await fh.read(chunk, 0, Math.min(CHUNK, size - pos), pos);
       if (n <= 0) break;
       e.stats.bytesScanned += n;
       const view = chunk.subarray(0, n);
       let i = 0;
+      let piece = 0;   // where in `view` this piece of the parse began
       for (;;) {
+        if (i - piece >= PIECE) {
+          // `view` is `chunk`, which is not read into again until this step is parsed.
+          piece = i;
+          await new Promise((r) => setImmediate(r));
+        }
         const nl = view.indexOf(0x0a, i);
         if (nl === -1) {
           if (!skipping && partialLen + (n - i) > MAX_LINE) { skipping = true; partial = []; partialLen = 0; }
@@ -272,7 +286,7 @@ async function scan(e, path, size) {
       await new Promise((r) => setImmediate(r));
     }
   } finally {
-    fs.closeSync(fd);
+    await fh.close().catch(() => { });
   }
 }
 
@@ -294,8 +308,11 @@ function result(e) {
 async function personIndex(path) {
   const held = cache.get(path);
   if (held && held.building) return held.building;
-  const stat = fs.statSync(path);
-  let e = held;
+  const stat = await fs.promises.stat(path);
+  // A caller that came while this one stat'ed may be scanning already: share its scan.
+  const now = cache.get(path);
+  if (now && now.building) return now.building;
+  let e = now;
   if (!e || e.dev !== stat.dev || e.ino !== stat.ino || stat.size < e.end) e = fresh(stat);
   cache.delete(path);
   cache.set(path, e);
