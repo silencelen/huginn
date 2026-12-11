@@ -2034,12 +2034,20 @@ async function listArchivesOffLoop({ present = false } = {}) {
  *   sessions.
  * `changes`: the saves and removals made here, so a re-read of the archived set lands only
  * when no change came after it was asked for.
+ * `cap` (L3b): the cap's pass out now, or null, and its bookkeeping (see enforceArchiveCap). A
+ * `list` walk begins by waiting for a pass that is out, inside its own set-aside, so the list a
+ * client reads after an archive's answer never shows the row that archive's cap is removing.
+ * (No line in this literal may end with a semicolon: test/appd-lift.js lifts it up to the first.)
  */
 const WALK_STUCK_MS = stateFileLib.RETRY_AFTER_MS;
 const archiveWalks = {
-  list: walksLib.walker('archive list', () => listArchivesOffLoop({ present: true }), { stuckMs: WALK_STUCK_MS, log: (m) => log(m) }),
+  list: walksLib.walker('archive list',
+    () => Promise.resolve(archiveWalks.cap.out).then(() => listArchivesOffLoop({ present: true })),
+    { stuckMs: WALK_STUCK_MS, log: (m) => log(m) }),
   records: walksLib.walker('archive records', () => listArchivesOffLoop().then((r) => r.recs), { stuckMs: WALK_STUCK_MS, log: (m) => log(m) }),
   changes: 0,
+  /** The cap's pass out now (a promise that never rejects) or null, when it began, whether an ask came for one more, whether a held pass was said. */
+  cap: { out: null, since: 0, again: false, said: false },
 };
 
 /** Reload, change, save — the updateRound/updatePad funnel, for the same reason. */
@@ -2224,8 +2232,41 @@ function archiveLiveName(rec, liveIds) {
  * it says which, because a conversation disappearing silently is the failure mode
  * a cap has.
  */
-async function enforceArchiveCap() {
-  // Decided on the store as it is after this archive, read off the loop (Train L, L3): a walk
+async function enforceArchiveCap({ pass = false } = {}) {
+  // ONE PASS AT A TIME, AFTER THE ANSWER (Train L, L3b). archiveAndEnd asks for the cap and
+  // answers without waiting for it: a pass waits for its walk however long, and a disk that
+  // hangs held the end-and-archive answer with it. An ask while a pass is out gets ONE more pass
+  // after it (its walk begins after that archive's save), never a second walk beside it; the
+  // answer is the rows the passes dropped, and it never rejects. A pass out past WALK_STUCK_MS
+  // is logged once, by the first ask that finds it so; the archives behind it are capped when it
+  // returns, or by the next archive's pass if it failed. The archive list waits for a pass that
+  // is out (archiveWalks.list), so it never shows the row an archive's cap is removing.
+  if (!pass) {
+    const c = archiveWalks.cap;
+    if (c.out) {
+      c.again = true;
+      if (!c.said && Date.now() - c.since >= WALK_STUCK_MS) {
+        c.said = true;
+        log(`archive: the cap's last pass is still waiting on its walk after ${Math.round((Date.now() - c.since) / 1000)} s `
+          + '(a disk that hangs?); the archives since are capped when it returns');
+      }
+      return c.out;
+    }
+    c.out = (async () => {
+      let dropped = 0;
+      try {
+        do {
+          c.again = false; c.said = false; c.since = Date.now();
+          try { dropped += await enforceArchiveCap({ pass: true }); } catch (e) {
+            log(`archive: the cap failed (${(e && e.message) || e}); the next archive runs it again`);
+          }
+        } while (c.again);
+      } finally { c.out = null; }   // in the same turn as the last look at `again`: no ask falls between
+      return dropped;
+    })();
+    return c.out;
+  }
+  // One pass. Decided on the store as it is after this archive, read off the loop (Train L, L3): a walk
   // begun after the ask, and it WAITS for that walk, however long, never set aside, since
   // a stale list would drop the wrong rows. A walk that failed drops nothing.
   //
@@ -6994,8 +7035,10 @@ async function archiveAndEnd(name, opts = {}) {
   const { err, stderr } = await hardEndSession(name);
   if (err) return { err: `tmux: ${(stderr || err.message || '').trim() || 'could not end the session'}`, rec: cap.rec };
   const rec = updateArchive(cap.rec.id, (r) => { r.endedAt = Math.floor(Date.now() / 1000); }) || cap.rec;
-  await enforceArchiveCap();
   log(`archive: ${name} archived as ${rec.id}`);
+  // The cap after the answer, never on it (Train L, L3b): its walk waits however long the disk
+  // takes, and a disk that hangs held this answer with it. One pass at a time, every rule kept.
+  enforceArchiveCap();   // never rejects
   return { rec };
 }
 
