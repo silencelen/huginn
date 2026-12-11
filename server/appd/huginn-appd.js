@@ -2546,8 +2546,9 @@ function saveRegistry(sessions) {
  * only once that save has landed: the host tools and the next start read the
  * file, not this daemon's memory. Mirrors the routes' own patterns; a route
  * that starts changing the registry is added here. Not here: the sessions list
- * (a GET; the description it notes is a reconcile and never holds a list) and
- * a session's question answers, which hold only for a session request
+ * (GET /v1/sessions), which holds only when that list saved a description
+ * itself (a list that wrote nothing never waits on another save), and a
+ * session's question answers, which hold only for a session request
  * (registryHold in that route): an answer typed into a pane never waits.
  *   POST   /v1/sessions, /v1/sessions/restore
  *   POST   /v1/sessions/<name>/rename, /archive, /restart
@@ -2802,13 +2803,14 @@ function registryOwnName(name, claudeName) {
  * Keep the person's own /rename title, the session's description
  * (sessionNames.personTitle), with the Claude session id of the conversation it
  * names: a `/clear` goes on in the same tmux session as a new conversation.
+ * True when it saved one: the sessions list that noted it answers once it landed.
  */
 function registryDescription(name, text, sessionId) {
   const s = loadRegistry();
-  if (!s[name] || (s[name].description === text && s[name].descriptionSessionId === sessionId)) return;
+  if (!s[name] || (s[name].description === text && s[name].descriptionSessionId === sessionId)) return false;
   s[name].description = text;
   s[name].descriptionSessionId = sessionId;
-  saveRegistry(s);
+  return saveRegistry(s);
 }
 
 /** Set (or with null, clear) the address a queued `/rename` must still reach. */
@@ -3051,7 +3053,8 @@ async function tmuxListSessions({ fresh = false } = {}) {
 // The preview list's pane text per row, until the row changes (lib/previewmemo; Train F, F-b).
 const previewMemo = new PreviewMemo();
 
-async function listSessions({ preview = false, shared = false, queue = 'items' } = {}) {
+async function listSessions({ preview = false, shared = false, queue = 'items', noted = null } = {}) {
+  // noted (GET /v1/sessions's): its `description` is set when this list saved one.
   // Fresh unless the caller can live with an answer up to TMUX_LIST_TTL_MS old:
   // the list routes are a live view; the watch digests and the ticks share.
   const { err, stdout, stderr } = await tmuxListSessions({ fresh: !shared });
@@ -3371,7 +3374,7 @@ async function listSessions({ preview = false, shared = false, queue = 'items' }
           const mine = sessionNames.personTitle(seen);
           const sid = st.sessionId || null;
           const kept = sid && entry.descriptionSessionId === sid ? entry.description : null;
-          if (mine && sid && mine !== kept) registryDescription(r.name, mine, sid);
+          if (mine && sid && mine !== kept && registryDescription(r.name, mine, sid) && noted) noted.description = true;
           const title = sessionNames.describeSession({ ...seen, kept: mine || kept, aiTitle: t.title });
           if (title) r.title = title;
           if (t.permissionMode) r.permissionMode = t.permissionMode;
@@ -22145,8 +22148,14 @@ async function handleRequest(req, res) {
       // queue=count: rows carry ccQueue {certain, count}, no item bodies (appd 3.29).
       const queue = u.searchParams.get('queue') === 'count' ? 'count' : 'items';
       {
-        const sess = await listSessions({ preview, queue });
+        const noted = {};
+        const sess = await listSessions({ preview, queue, noted });
         if (sess === null) return sendErr(res, 503, 'tmux is not answering right now');
+        // A list that saved a description answers once it landed, or 503 after
+        // 5 s with it kept (registryAnswerHeld: any registry save still queued
+        // holds it, this list's or a newer one). A list that wrote nothing never
+        // waits, however slow another save is: every client polls this route.
+        if (noted.description) res.registryHeld = { since: 0 };
         return sendJson(res, 200, { sessions: sess });
       }
     }
