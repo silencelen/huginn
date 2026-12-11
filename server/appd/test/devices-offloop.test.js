@@ -164,7 +164,10 @@ test('A (daemon): two devices beating every 100 ms for 5 s, an enrol, a watch an
   const root = makeRoot();
   const run = await startDaemon(root);
   const cpu = cpuMeter(run.child.pid);
-  cpu.sample(); // before the enrols ahead of `from` (see pinger)
+  // The first CPU sample, 150 ms before the enrols ahead of `from` (see pinger): a logged hold's stretch starts up
+  // to 100 ms before the hold, so a hold the enrols cause still starts its stretch after this sample.
+  cpu.sample();
+  await wait(150);
   const a = await enrol(run, 'ALPHA');
   const b = await enrol(run, 'BETA');
   await until(() => diskDevice(root, a.id) && diskDevice(root, b.id), 10_000, 'both enrolments on disk');
@@ -306,7 +309,10 @@ test('D (daemon): the devices tick says a watched device went quiet and saves it
   }), { mode: 0o600 });
   const run = await startDaemon(root);
   const cpu = cpuMeter(run.child.pid);
-  cpu.sample(); // before the GET ahead of `from` (see pinger)
+  // The first CPU sample, 150 ms before the GET ahead of `from` (see pinger): a logged hold's stretch starts up
+  // to 100 ms before the hold, so a hold the GET causes still starts its stretch after this sample.
+  cpu.sample();
+  await wait(150);
   assert.equal((await run.api(`/v1/devices/${id}`)).status, 200, 'the seeded registry was not loaded');
   fs.writeFileSync(path.join(root, 'slow.log'), '');
   const from = run.out.length;
