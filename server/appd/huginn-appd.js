@@ -1882,22 +1882,32 @@ const MAX_NOTES = 20_000;
 
 function sessionMetaPath(id) { return path.join(SESSION_META_DIR, `${id}.json`); }
 
+// A save still on its way to disk (stateFileLib.saveSoon) is the newest content:
+// every read takes it from memory first, so no reader sees an older file.
 function loadSessionMeta(id) {
   if (!id || !/^[0-9a-zA-Z_-]{1,64}$/.test(id)) return null;
-  try { return JSON.parse(fs.readFileSync(sessionMetaPath(id), 'utf8')); } catch { return null; }
+  const queued = stateFileLib.pending(sessionMetaPath(id));
+  try { return JSON.parse(queued ? queued.text : fs.readFileSync(sessionMetaPath(id), 'utf8')); } catch { return null; }
 }
 /** loadSessionMeta off the loop (fs.promises): the per-row read of every list of sessions. */
 async function loadSessionMetaAsync(id) {
   if (!id || !/^[0-9a-zA-Z_-]{1,64}$/.test(id)) return null;
-  try { return JSON.parse(await fs.promises.readFile(sessionMetaPath(id), 'utf8')); } catch { return null; }
+  let text = null;
+  try { text = await fs.promises.readFile(sessionMetaPath(id), 'utf8'); } catch { /* none on disk */ }
+  // Asked after the read: a save queued while it was out is newer than what it read.
+  const queued = stateFileLib.pending(sessionMetaPath(id));
+  try { return JSON.parse(queued ? queued.text : text); } catch { return null; }
 }
 
-/** tmp+rename at 0600, like every other store here. */
+/**
+ * tmp+rename at 0600, OFF THE LOOP (Train L): clients autosave notes as they
+ * are typed, and the synchronous write and rename waited on the disk journal
+ * with every request behind them. Readers here see the newest notes at once
+ * (loadSessionMeta); the route answers "saved" only once they are on disk
+ * (stateFileLib.landed), and the stop writes a queued save before it exits.
+ */
 function saveSessionMeta(meta) {
-  fs.mkdirSync(SESSION_META_DIR, { recursive: true });
-  const file = sessionMetaPath(meta.sessionId);
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify(meta, null, 2), { mode: 0o600 });
-  fs.renameSync(`${file}.tmp`, file);
+  stateFileLib.saveSoon(sessionMetaPath(meta.sessionId), JSON.stringify(meta, null, 2), { log, label: 'session notes' });
   return meta;
 }
 
@@ -2496,19 +2506,24 @@ const SESSION_REGISTRY_FILE = path.join(DATA_DIR, 'active-sessions.json');
 
 function loadRegistry() {
   try {
-    const o = JSON.parse(fs.readFileSync(SESSION_REGISTRY_FILE, 'utf8'));
+    // A save still on its way to disk is the newest registry (saveRegistry).
+    const queued = stateFileLib.pending(SESSION_REGISTRY_FILE);
+    const o = JSON.parse(queued ? queued.text : fs.readFileSync(SESSION_REGISTRY_FILE, 'utf8'));
     return o && o.sessions && typeof o.sessions === 'object' ? o.sessions : {};
   } catch { return {}; }
 }
 
 /** tmp+rename at 0600, like every other store here. Best effort: a registry that
- * fails to save costs a restore after the NEXT reboot, never a live session now. */
+ * fails to save costs a restore after the NEXT reboot, never a live session now.
+ * ⚠ OFF THE LOOP (Train L): the reconcile tick's write and rename were seen
+ * waiting on the disk journal and on writeback with the loop held. The registry
+ * in memory is the newest at once for every reader here (loadRegistry,
+ * registryCached); its file's reader is the next start (restore), and the stop
+ * writes a queued save before it exits. A failed write is said once and tried
+ * again with the newest registry (lib/statefile saveSoon). */
 function saveRegistry(sessions) {
   try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(`${SESSION_REGISTRY_FILE}.tmp`,
-      JSON.stringify({ version: 1, sessions }, null, 2), { mode: 0o600 });
-    fs.renameSync(`${SESSION_REGISTRY_FILE}.tmp`, SESSION_REGISTRY_FILE);
+    stateFileLib.saveSoon(SESSION_REGISTRY_FILE, JSON.stringify({ version: 1, sessions }, null, 2), { log, label: 'session registry' });
     return true;
   } catch (e) { log(`session registry: save failed: ${e.message}`); return false; }
 }
@@ -2772,6 +2787,13 @@ function registryRename(from, to) {
  */
 let registryCache = { key: null, sessions: {} };
 function registryCached() {
+  // A save on its way to disk: the file is not the newest yet, its generation is the key.
+  const queued = stateFileLib.pending(SESSION_REGISTRY_FILE);
+  if (queued) {
+    const key = `queued:${queued.gen}`;
+    if (registryCache.key !== key) registryCache = { key, sessions: loadRegistry() };
+    return registryCache.sessions;
+  }
   let st;
   try { st = fs.statSync(SESSION_REGISTRY_FILE); } catch { registryCache = { key: null, sessions: {} }; return registryCache.sessions; }
   const key = `${st.mtimeMs}:${st.size}`;
@@ -22546,6 +22568,12 @@ async function handleRequest(req, res) {
           else meta.autoResume = body.autoResume;
         }
       });
+      // Answered as saved only once on disk, waited for off the loop. Not there
+      // in time: the notes stay the newest here and are written when the disk
+      // answers, and the client is told they are not on disk yet.
+      if (!(await stateFileLib.landed(sessionMetaPath(st.sessionId)))) {
+        return sendErr(res, 503, 'the notes are not on disk yet: the disk is slow; they are kept and saved as soon as it answers');
+      }
       return sendJson(res, 200, {
         ok: true,
         claudeSessionId: st.sessionId,

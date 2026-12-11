@@ -25,6 +25,7 @@
  * writeback), with every request and every other job queued behind it.
  */
 const fs = require('node:fs');
+const path = require('node:path');
 
 const stores = new Set();
 
@@ -152,6 +153,158 @@ function open({ file, fallback, mode = 0o600, pretty = 0, log = () => { }, label
   };
   stores.add(store);
   return store;
+}
+
+// ---- whole files saved off the loop, by path --------------------------------
+//
+// saveSoon(file, text) is open()'s writer for a file the daemon keeps no store
+// for (the session registry, a session's notes). The text is at once the
+// file's newest intended content for every reader in this process (pending),
+// and is written off the loop: `<file>.tmp` (mode 0600), then a rename over the
+// file, so a crash at any point leaves the previous file whole. One write per
+// file is out at a time and a newer text replaces a queued older one, so an
+// older text never lands after a newer one. At most SAVE_SLOTS writes are out
+// across all files: a congested disk then holds a few of libuv's threads, never
+// all of them, and every read waiting behind them.
+//
+// A write that has not returned within its bound is set aside: said ONCE, its
+// waiters told no (landed() resolves false), and when it returns the newest
+// text is written after it, never a second write beside it. A failed write
+// keeps the text, is said once, and is tried again with the newest text after
+// a back-off (as open()'s stores). flushAll() writes every queued text at the
+// stop and names each file it leaves behind.
+
+const slots = new Map();
+/** Writes out at once across all files; the rest wait their turn. */
+const SAVE_SLOTS = 4;
+/** A write not returned within this is set aside (said once, waiters told no). */
+const SAVE_BOUND_MS = 5000;
+let saveGen = 0; // one counter for every file: a generation is never reused
+let savesOut = 0;
+const turns = [];
+
+function slotTurn() {
+  if (savesOut < SAVE_SLOTS) { savesOut++; return Promise.resolve(); }
+  return new Promise((ok) => { turns.push(ok); });
+}
+function slotFree() {
+  const next = turns.shift();
+  if (next) next(); else savesOut--;
+}
+/** Settles waiters: those whose generation is on disk (`ok`), or every one (a write that failed or is late). */
+function tell(s, ok) {
+  s.waiters = s.waiters.filter((w) => {
+    if (ok && w.g > s.savedGen) return true;
+    w.done(ok);
+    return false;
+  });
+}
+
+async function slotDrain(s) {
+  await slotTurn();
+  try {
+    while (s.gen > s.savedGen) {
+      // The newest text, taken as this write begins: a save from here on waits
+      // for this write and is written by the next turn of this loop.
+      const g = s.gen;
+      const text = s.text;
+      const tmp = `${s.file}.tmp`;
+      const bound = setTimeout(() => {
+        if (!s.late) {
+          s.late = true;
+          s.log(`${s.label}: a save of ${path.basename(s.file)} has not returned in ${s.boundMs} ms; set aside, the newest content is written once it returns`);
+        }
+        tell(s, false);
+      }, s.boundMs);
+      if (bound.unref) bound.unref();
+      try {
+        try {
+          await s.fsp.writeFile(tmp, text, { mode: s.mode });
+        } catch (e) {
+          if (!e || e.code !== 'ENOENT') throw e;
+          await s.fsp.mkdir(path.dirname(s.file), { recursive: true });
+          await s.fsp.writeFile(tmp, text, { mode: s.mode });
+        }
+        await s.fsp.rename(tmp, s.file);
+      } catch (e) {
+        if (!s.failing) { s.failing = true; s.log(`${s.label}: could not save ${path.basename(s.file)}`, e && e.message); }
+        tell(s, false);
+        return false;
+      } finally { clearTimeout(bound); }
+      if (g > s.savedGen) s.savedGen = g;
+      s.backoff = 0;
+      if (s.failing || s.late) { s.failing = false; s.late = false; s.log(`${s.label}: ${path.basename(s.file)} saved again`); }
+      tell(s, true);
+    }
+    return true;
+  } finally { slotFree(); }
+}
+function slotStart(s) {
+  if (s.running) return;
+  if (s.retry) { clearTimeout(s.retry); s.retry = null; }
+  s.running = slotDrain(s).then((ok) => {
+    s.running = null;
+    if (!ok) slotLater(s);
+    else if (s.gen > s.savedGen) slotStart(s);
+    // Current on disk and nobody waiting: readers go to the file again.
+    else if (!s.waiters.length && slots.get(s.file) === s) slots.delete(s.file);
+    return ok;
+  });
+}
+function slotLater(s) {
+  s.backoff = s.backoff ? Math.min(s.backoff * 2, RETRY_MAX_MS) : RETRY_FIRST_MS;
+  s.retry = setTimeout(() => { s.retry = null; if (s.gen > s.savedGen) slotStart(s); }, s.backoff);
+  if (s.retry.unref) s.retry.unref();
+}
+
+/**
+ * Saves [text] as [file]'s whole content, off the loop (see above). Returns its
+ * generation; landed(file) waits for it. Never throws for the disk: a write
+ * that fails is said and tried again.
+ * @param {object} [o]
+ * @param {object} [o.fsp]  `fs.promises` (writeFile, rename, mkdir); tests pass a slow or failing one
+ */
+function saveSoon(file, text, { mode = 0o600, log = () => { }, label = 'file', fsp = fs.promises, boundMs = SAVE_BOUND_MS } = {}) {
+  let s = slots.get(file);
+  if (!s) {
+    // A file with no slot is current on disk: every generation before now landed.
+    s = { file, text: '', gen: 0, savedGen: saveGen, running: null, failing: false, late: false, backoff: 0, retry: null, waiters: [] };
+    slots.set(file, s);
+  }
+  Object.assign(s, { text: String(text), mode, log, label, fsp, boundMs });
+  s.gen = ++saveGen;
+  slotStart(s);
+  return s.gen;
+}
+
+/** [file]'s newest saved text not yet known on disk, with its generation; null when the file is current. */
+function pending(file) {
+  const s = slots.get(file);
+  return s && s.gen > s.savedGen ? { text: s.text, gen: s.gen } : null;
+}
+
+/**
+ * Resolves true once [file]'s newest text as of this call (or a newer one) is
+ * on disk; false when [ms] passes first, the write fails or is set aside. A
+ * request that answers "saved" waits for this, off the loop.
+ */
+function landed(file, ms = SAVE_BOUND_MS) {
+  const s = slots.get(file);
+  if (!s || s.savedGen >= s.gen) return Promise.resolve(true);
+  const g = s.gen;
+  return new Promise((ok) => {
+    const w = { g, done: null };
+    const timer = setTimeout(() => { s.waiters = s.waiters.filter((x) => x !== w); ok(false); }, ms);
+    w.done = (v) => { clearTimeout(timer); ok(v); };
+    s.waiters.push(w);
+  });
+}
+
+/** The stop's, for one queued file: written now (a failed one too, without its back-off). */
+function slotFlush(s, ms) {
+  if (s.retry) { clearTimeout(s.retry); s.retry = null; }
+  slotStart(s);
+  return landed(s.file, ms);
 }
 
 // ---- files someone may also edit by hand -------------------------------------
@@ -499,9 +652,18 @@ async function bornAgain(was, st, parent) {
  */
 async function flushAll(ms = 2000) {
   const all = [...stores];
-  const r = await Promise.all(all.map((s) => s.flush(ms)));
-  r.forEach((ok, i) => { if (!ok) all[i].lost(); });
+  const queued = [...slots.values()].filter((s) => s.gen > s.savedGen);
+  const r = await Promise.all([...all.map((s) => s.flush(ms)), ...queued.map((s) => slotFlush(s, ms))]);
+  r.forEach((ok, i) => {
+    if (ok) return;
+    if (i < all.length) { all[i].lost(); return; }
+    const s = queued[i - all.length];
+    s.log(`${s.label}: NOT SAVED at the stop: ${s.file} keeps an older content, and the newest one is lost`);
+  });
   return r.every(Boolean);
 }
 
-module.exports = { open, cached, flushAll, readSmall, readSmallSync, changeKey, bornAgain, isLate, READ_CAP, READ_WITHIN_MS, RETRY_AFTER_MS };
+module.exports = {
+  open, cached, flushAll, readSmall, readSmallSync, changeKey, bornAgain, isLate, READ_CAP, READ_WITHIN_MS, RETRY_AFTER_MS,
+  saveSoon, pending, landed, SAVE_SLOTS, SAVE_BOUND_MS,
+};
