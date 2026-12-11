@@ -8848,10 +8848,18 @@ async function restartHold(name, { force = false, panePid = null, rec = null } =
   const bg = panePid ? await backgroundCount(name, panePid, { lines, fresh: true }) : { total: 0 };
   // ⚠ AFTER A LOOK'S HOLD ONLY A READ WITH THE BOX EMPTY AND NO WORK LETS GO (Train L, L4g): the
   // hint read here, with a closed box drawn and nothing in it, counts no work (`bg`, below). A read
-  // that does not come back, no box drawn, or anything in the box holds as work running does.
+  // that does not come back, no box drawn, or anything else in the box holds as work running does.
+  // ⚠ A BOX HOLDING EXACTLY /exit COUNTS AS EMPTY HERE (Train L, L4h): when the read that decides
+  // the look's clear does not come back, its /exit stays in the box (nothing typed) and the box
+  // never read empty: the restart held to the queue's drop with that /exit in the person's box.
+  // The same read decides (`bg`, below): with /exit in the box the hint under it shows the work
+  // while the work runs, and any work it counts holds. quitClaude then types no new /exit
+  // (submitExit's `mine`: no new pair, the cap of two stays) and gives that one its Enter after a
+  // look that shows no work.
   const boxText = rec && rec.lookHold && lines && typing.composerDrawn(lines)
     ? typing.composerText(lines, { dropGhost: true }) : null;
-  const lookSaid = !!(rec && rec.lookHold) && !(boxText != null && String(boxText).trim() === '');
+  const boxWord = boxText != null ? String(boxText).trim() : null;
+  const lookSaid = !!(rec && rec.lookHold) && !(boxWord === '' || boxWord === '/exit');
   const exitSaid = lookSaid || !!(rec && rec.exitDialogAt && Date.now() - rec.exitDialogAt < EXIT_DIALOG_HOLD_MS);
   const attached = ((await attachedCount(name)) || 0) > 0;
   const stateWord = st ? st.state : null;
