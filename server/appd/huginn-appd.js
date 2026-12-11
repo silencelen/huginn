@@ -2228,15 +2228,41 @@ async function enforceArchiveCap() {
   // Decided on the store as it is after this archive, read off the loop (Train L, L3): a walk
   // begun after the ask, and it WAITS for that walk, however long, never set aside, since
   // a stale list would drop the wrong rows. A walk that failed drops nothing.
-  const walked = await archiveWalks.records.ask({ fresh: true, wait: true });
-  if (walked.stale) return 0;
-  const drop = archiveLib.evictions(walked.value);
-  for (const rec of drop) {
-    removeArchive(rec.id);
-    log(`archive: at the ${archiveLib.MAX_ARCHIVES}-row cap, dropped the oldest `
-      + `(${rec.tmuxName || rec.id}${rec.title ? `: ${rec.title}` : ''})`);
+  //
+  // ⚠ A WALK IS ONLY AS GOOD AS THE STORE STAYED STILL WHILE IT WAS OUT. A conversation
+  // archived again while the walk is out keeps its id (a revived session that ends again
+  // keeps its claude session id), so its NEW row is on disk and its OLD one is in the walk:
+  // deciding on the walk deleted the newest row, transcript copy and all, and kept the true
+  // oldest. So a save or a removal here while the walk was out (archiveWalks.changes moved,
+  // the rule refreshArchivedIds keeps) walks again, up to 5 walks, then drops nothing this
+  // time (the next archive's cap catches up: a row over the cap is harmless, a lost
+  // conversation is not). And each victim's row is read again on disk right before it goes,
+  // with no await between that read and the removal, and stays unless it is still the row the
+  // decision was made on (the same archivedAt): a row newer than that one is never deleted.
+  for (let walks = 1; ; walks++) {
+    const asked = archiveWalks.changes;
+    const walked = await archiveWalks.records.ask({ fresh: true, wait: true });
+    if (walked.stale) return 0;
+    if (archiveWalks.changes !== asked) {
+      if (walks < 5) continue;
+      log(`archive: the store changed during each of ${walks} walks of the cap; dropped nothing this time`);
+      return 0;
+    }
+    let dropped = 0;
+    for (const rec of archiveLib.evictions(walked.value)) {
+      const now = loadArchive(rec.id);   // synchronous on purpose: decided again from the disk, then removed at once
+      if (!now || now.archivedAt !== rec.archivedAt) {
+        log(`archive: the cap kept ${rec.tmuxName || rec.id}: it was chosen as archived at ${rec.archivedAt}, `
+          + `the store now holds ${now ? `a row archived at ${now.archivedAt}` : 'no row'}`);
+        continue;
+      }
+      removeArchive(rec.id);
+      dropped++;
+      log(`archive: at the ${archiveLib.MAX_ARCHIVES}-row cap, dropped the oldest `
+        + `(${rec.tmuxName || rec.id}${rec.title ? `: ${rec.title}` : ''})`);
+    }
+    return dropped;
   }
-  return drop.length;
 }
 
 // ---- server storage cleanup (lib/cleanup.js, the huginn-cleanup CLI) --------
