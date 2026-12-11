@@ -5950,6 +5950,12 @@ async function startupGate(name, lines) {
  * queued, which is exactly the window the rule is about.
  */
 async function humanSpokeSince(entry, name) {
+  // ⚠ ONCE SEEN, A PERSON STAYS SEEN (Train L). The scan's cursor moves past every record it
+  // reads, so a `true` is in no later read: a pass that saw the person and then stopped before
+  // the drop rules (tmux silent on the birth re-check, the head taken out meanwhile) threw it
+  // away, and the next pass scanned only the bytes after it and typed the send over them. Kept
+  // on the entry, the answer is given again on every later pass without a read.
+  if (entry.humanSpoke === true) return true;
   let file = entry.transcript;
   let from = entry.transcriptAt;
   if (!file && name) {
@@ -5964,10 +5970,13 @@ async function humanSpokeSince(entry, name) {
   // ⚠ OFF THE LOOP, AND ASKED BEFORE THE GATE (Train L). Read on the loop, a pass's
   // window (up to 8 MB, from byte 0 for a path re-resolved above) held every request
   // behind a cold disk. The pump asks this BEFORE it reads its gate, so every typing
-  // condition is decided on a gate read after this read came back. No read back within
-  // the set-aside bound: 'unread', and the pump types nothing and asks again.
+  // condition is decided on a gate read after this read came back, and the pump types
+  // only while the transcript holds nothing past this read (`humanScan.at`, pumpQueue).
+  // No read back within the set-aside bound: 'unread', and the pump types nothing and
+  // asks again.
   const said = await scanOffLoop(entry.humanScan, file, typing.HUMAN_SCAN_MAX_BYTES,
     (c, read) => typing.scanForHuman(c, read, typing.HUMAN_SCAN_MAX_BYTES, { ours: ownPromptTest(name) }));
+  if (said === true) entry.humanSpoke = true;
   return said === undefined ? 'unread' : said;
 }
 
@@ -6169,6 +6178,9 @@ async function pumpQueue(name) {
     // more from the top (below), so the gate it is typed on was read after
     // that check's wait; only that next round, in this same call, skips it.
     let recheck = null;
+    // An automated send whose transcript grew past the human rule's read goes
+    // round once more in this call (below the release); twice, it is held.
+    let rescanned = null;
     while (q.entries.length) {
       const entry = q.entries[0];
       const rechecked = recheck === entry;
@@ -6526,6 +6538,25 @@ async function pumpQueue(name) {
       // Its registry check said "type it" with this gate read before the
       // check's wait: round again for a gate read after it (see above).
       if (entry.kind === 'rename' && !rechecked) { recheck = entry; continue; }
+      // ⚠ NOT OVER BYTES THE HUMAN RULE HAS NOT READ (Train L). Its read is made before the
+      // gate's, so a person's whole turn that landed between the two was seen by neither: the
+      // gate read an idle session, the scan the bytes before the turn, and the send was typed
+      // over it. So an automated send is typed only while its transcript ends where the scan
+      // stopped (`humanScan.at`): this stat, on the file the scan reads, with no await between
+      // it and the paste, as 3.30.4's scan read it there. More there: round again from the top
+      // (a scan of those bytes, then a gate read after it); a second time in this call, held,
+      // typing nothing, for the next pass. No file to stat: nothing for the scan to read either.
+      if (entry.automated && humanSaid === false && entry.humanScan) {
+        let size = null;
+        try { size = fs.statSync(entry.humanScan.file).size; } catch { size = null; }
+        if (size != null && size > entry.humanScan.at) {
+          if (rescanned !== entry) { rescanned = entry; continue; }
+          if (!entry.humanBehind) log(`typing: ${name}: held: the transcript grew past the human rule's read again while the gate was read; asked again on the next pass`);
+          entry.humanBehind = true;
+          return;
+        }
+        entry.humanBehind = false;
+      }
       // ⚠ THE GATE JUST OPENED ON A QUEUE THAT WAS HELD (#10). Everything a
       // person queued behind it is a separate PROMPT, not a comment on the
       // turn the head is about to start: release the head, and make the rest
@@ -16930,6 +16961,14 @@ async function suggestionsFor(id, transcriptPath) {
     if (raced.promise) await raced.promise;
     const now3 = suggestCache.get(id);
     return { suggestions: (now3 && now3.suggestions) || [], forSize: size };
+  }
+  // ⚠ NEVER AN OLDER SIZE OVER A NEWER ONE (Train L). A poll whose read came back after a later
+  // poll's (the transcript grew in between) found that poll's larger size cached, and set over
+  // it, the next poll at that size asked the API for it a second time. An entry set while this
+  // read was made, for more bytes than it read, is the newer one: shared, never replaced.
+  if (raced && raced !== hit && raced.size > size) {
+    if (raced.promise) await raced.promise;
+    return { suggestions: raced.suggestions || [], forSize: raced.size };
   }
   const context = suggestionContext(t.events);
   if (!context) return { suggestions: [], reason: 'nothing to react to' };
