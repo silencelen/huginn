@@ -88,6 +88,7 @@ object SessionRestart {
         "dialog" -> "a dialog on the screen"
         "draft" -> "unsent text in the live view"
         "background" -> "background work to finish"
+        "background-unread" -> "can't check background work"
         "attached" -> "a terminal is attached"
         "load" -> "the host to be less busy"
         else -> blockedBy.orEmpty()
