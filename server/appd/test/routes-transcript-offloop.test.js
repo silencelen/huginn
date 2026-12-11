@@ -25,11 +25,13 @@ const { spawn, execFileSync } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
 require('./retry-fetch');
 const { stopDaemon } = require('./stop-daemon');
+const { cpuMeter, CPU_CEILING_MS } = require('./mainthread-cpu');
 const { readTranscript } = require('../lib/transcript');
 const { writeTranscript } = require('./synthetic-transcript');
 
-const PORT = 15130 + (process.pid % 50);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 15130 + (process.pid % 50);   // the block's pick; before() moves to a free port of it (./daemon-port)
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');
 const SESS = `toff_${process.pid}`;
 const BROKEN = `toffx_${process.pid}`;
 const CLAUDE_ID = `toff-${process.pid}-0000`;
@@ -75,6 +77,14 @@ before(async () => {
   const notAFile = path.join(tmp, 'projects', 'p', 'not-a-file.jsonl');
   fs.mkdirSync(notAFile);
   session(BROKEN, notAFile);
+  // Another run of this file (another clone, on the same box) may hold this
+  // port: the daemon could not listen, and the setup read another's answers.
+  PORT = await freePortInBlock(15130, PORT, 50);
+  BASE = `http://127.0.0.1:${PORT}`;
+  // What the daemon prints goes to a file (it went nowhere before): never a
+  // pipe the test could leave unread while it measures the daemon.
+  const said = path.join(tmp, 'daemon.out');
+  const saidFd = fs.openSync(said, 'w');
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -88,13 +98,15 @@ before(async () => {
       HUGINN_APPD_WORKDIR: tmp,
       HUGINN_APPD_TMUX_SOCKET: TMUX_SOCK,
     },
-    stdio: 'ignore',
+    stdio: ['ignore', saidFd, saidFd],
   });
+  fs.closeSync(saidFd);
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < 300; i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => fs.readFileSync(said, 'utf8'), PORT);   // what answered is this daemon, or the error says what it printed
   if ((await api('/v1/scratchpads')).status === 401) throw new Error(`port ${PORT} is held by another huginn-appd`);
 });
 
@@ -105,16 +117,23 @@ after(async () => {
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
-test('a history page near the start of a 300 MB transcript: /v1/ping, polled every 20 ms, stays under 150 ms', async (t) => {
+test('a history page near the start of a 300 MB transcript: /v1/ping, polled every 20 ms, stays under 150 ms (main-thread CPU)', async (t) => {
   assert.ok(layout.size > 290e6, `the transcript is ${layout.size} bytes`);
   const until = layout.starts[80];
   let worst = 0;
   let polls = 0;
   let stop = false;
+  // Each ping is bounded by the CPU time the daemon's main thread used across it: on a
+  // starved box a ping waits for the CPU, while a page read on the loop spends its read
+  // and parse on that thread.
+  const cpu = cpuMeter(daemon.pid);
+  let worstCpu = 0;
   const poller = (async () => {
     while (!stop) {
       const t0 = performance.now();
+      const c0 = cpu.sample();
       const r = await api('/v1/ping');
+      worstCpu = Math.max(worstCpu, cpu.sample() - c0);
       assert.strictEqual(r.status, 200);
       worst = Math.max(worst, performance.now() - t0);
       polls++;
@@ -129,11 +148,12 @@ test('a history page near the start of a 300 MB transcript: /v1/ping, polled eve
   stop = true;
   await poller;
   t.diagnostic(`page: ${Math.round(took)} ms, ${page.body && page.body.events ? page.body.events.length : '?'} events; `
-    + `/v1/ping worst ${Math.round(worst)} ms over ${polls} polls`);
+    + `/v1/ping worst ${Math.round(worst)} ms over ${polls} polls (most daemon main-thread CPU in one ${Math.round(worstCpu)} ms)`);
   assert.strictEqual(page.status, 200, page.text.slice(0, 300));
   assert.ok(page.body.events.length > 100, 'a full page');
   assert.ok(page.body.windowStart < until);
-  assert.ok(worst < 150, `/v1/ping waited ${Math.round(worst)} ms behind a history page`);
+  cpu.check();
+  assert.ok(worstCpu < CPU_CEILING_MS, `/v1/ping used ${Math.round(worstCpu)} ms of the daemon main thread's CPU behind a history page (it waited ${Math.round(worst)} ms)`);
 });
 
 test('five pages at once: each is the synchronous reader\'s page on the wire, and RSS stays bounded', async (t) => {

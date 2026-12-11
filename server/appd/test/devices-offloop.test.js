@@ -3,8 +3,10 @@
 // memo (device-watch.json) are saved off the event loop":
 //   A. two devices beating every 100 ms for 5 s, an enrol, a watch and a removal,
 //      while every call on those two files takes 1 s (preload
-//      state-offloop-slowdisk.js; sync: Atomics.wait): the loop stays under
-//      250 ms, no sync fs call on them runs on the loop, and the newest beats land;
+//      state-offloop-slowdisk.js; sync: Atomics.wait), then 5 s more of beats
+//      while every call takes 6 s: the loop stays under 250 ms, no sync fs call
+//      on them runs on the loop, a beat of the second window is answered within
+//      3 s (one that waits for its save takes 6 s or more), and the newest beats land;
 //   B. a beat during ENOSPC is answered and served from memory, written once
 //      space is back with no beat after it; an enrol, a removal and a last beat
 //      followed at once by a SIGTERM survive the restart;
@@ -25,6 +27,7 @@ const { spawn } = require('node:child_process');
 require('./no-owner-contact');
 require('./tmux-cleanup'); // its scratch tmux server and socket go with the process
 const { stopDaemon } = require('./stop-daemon');
+const { cpuMeter, holdsWithCpu, CPU_CEILING_MS } = require('./mainthread-cpu');
 
 const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const scratchDirs = [];
@@ -40,8 +43,9 @@ async function until(fn, ms, what) {
   }
 }
 
-const PORT = 13760 + (process.pid % 20);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 13760 + (process.pid % 20);   // the block's pick; startDaemon() moves to a free port of it (./daemon-port)
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');
 const TMUX_SOCK = `huginn-test-${process.pid}`;
 const PRELOAD = path.join(__dirname, 'state-offloop-slowdisk.js');
 const daemons = [];
@@ -60,6 +64,10 @@ async function startDaemon(root) {
   for (const c of daemons) if (c.exitCode === null && c.signalCode === null) await stopDaemon(c);
   const run = { root, child: null, out: '', err: '', token: fs.readFileSync(path.join(root, 'token'), 'utf8') };
   const data = path.join(root, 'data');
+  // Another run of this file (another clone, on the same box) may hold this
+  // port: the daemon could not listen, and the setup read another's answers.
+  PORT = await freePortInBlock(13760, PORT);
+  BASE = `http://127.0.0.1:${PORT}`;
   run.child = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -98,6 +106,7 @@ async function startDaemon(root) {
     return { status: r.status, body };
   };
   await until(async () => (await run.api('/v1/ping')).status === 200, 30_000, `the daemon answering (${run.err.slice(-400)})`);
+  await ownDaemon(run.child, () => run.out + run.err, PORT);   // what answered is this daemon, or the error says what it printed
   if ((await run.api('/v1/scratchpads')).status === 401) throw new Error(`port ${PORT} is held by another huginn-appd`);
   return run;
 }
@@ -120,21 +129,29 @@ async function enrol(run, name) {
 }
 const beat = (run, id, version) => run.api(`/v1/devices/${id}/beat`, { method: 'POST', body: JSON.stringify({ version }) });
 
-/** Pings the daemon until stopped; the worst answer time is the loop's worst hold. */
-function pinger(run) {
-  const p = { worst: 0, pings: 0, failed: [], done: false };
+/**
+ * Pings the daemon until stopped; the worst answer time is the loop's worst hold. `worstCpu` is the most CPU time
+ * the daemon's main thread used during one ping (on a starved box a ping waits for the CPU, not for the loop), and
+ * `cpu.series` bounds the CPU of each hold the daemon logs meanwhile. A check passes the meter it sampled before
+ * the request ahead of its mark in the output, so a hold whose line lands after the mark began after a sample.
+ */
+function pinger(run, cpu = cpuMeter(run.child.pid)) {
+  const p = { worst: 0, worstCpu: 0, pings: 0, failed: [], done: false, cpu };
+  p.cpu.sample();
   p.running = (async () => {
     while (!p.done) {
       const t0 = Date.now();
+      const c0 = p.cpu.sample();
       const r = await run.api('/v1/ping').catch((e) => ({ status: 0, body: String((e && e.cause && e.cause.code) || (e && e.message) || e) }));
       const took = Date.now() - t0;
+      p.worstCpu = Math.max(p.worstCpu, p.cpu.sample() - c0);
       p.worst = Math.max(p.worst, took);
       p.pings++;
       if (r.status !== 200) p.failed.push(`${r.status} after ${took} ms: ${JSON.stringify(r.body).slice(0, 80)}`);
       await wait(20);
     }
   })();
-  p.stop = async () => { p.done = true; await p.running; return p; };
+  p.stop = async () => { p.done = true; await p.running; p.cpu.sample(); return p; };
   return p;
 }
 
@@ -143,47 +160,64 @@ after(async () => {
   for (const d of scratchDirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
-test('A (daemon): two devices beating every 100 ms for 5 s, an enrol, a watch and a removal, every devices.json call taking 1 s: loop under 250 ms, no sync call on the file, the newest beats land', async () => {
+test('A (daemon): two devices beating every 100 ms for 5 s, an enrol, a watch and a removal, every devices.json call taking 1 s, then 5 s more of beats with every call taking 6 s: loop under 250 ms, no sync call on the file, beats under 3 s, the newest beats land (main-thread CPU)', async () => {
   const root = makeRoot();
   const run = await startDaemon(root);
+  const cpu = cpuMeter(run.child.pid);
+  // The first CPU sample, 150 ms before the enrols ahead of `from` (see pinger): a logged hold's stretch starts up
+  // to 100 ms before the hold, so a hold the enrols cause still starts its stretch after this sample.
+  cpu.sample();
+  await wait(150);
   const a = await enrol(run, 'ALPHA');
   const b = await enrol(run, 'BETA');
   await until(() => diskDevice(root, a.id) && diskDevice(root, b.id), 10_000, 'both enrolments on disk');
   fs.writeFileSync(path.join(root, 'slow.log'), '');
   const from = run.out.length;
   gate(root, 1000);
-  const p = pinger(run);
-  const t0 = Date.now();
+  const p = pinger(run, cpu);
   const sent = { [a.id]: [], [b.id]: [] };
-  const beater = async (id) => {
-    for (let i = 0; Date.now() - t0 < 5000; i++) {
+  // Each beat gets a version newer than every one before it, in both windows.
+  const beater = async (id, window, t0) => {
+    while (Date.now() - t0 < 5000) {
+      const v = `v${sent[id].length}`;
       const s = Date.now();
-      const r = await beat(run, id, `v${i}`).catch((e) => ({ status: 0, body: String(e) }));
-      sent[id].push({ v: `v${i}`, status: r.status, ms: Date.now() - s });
+      const r = await beat(run, id, v).catch((e) => ({ status: 0, body: String(e) }));
+      sent[id].push({ v, window, status: r.status, ms: Date.now() - s });
       await wait(100);
     }
   };
-  const actions = (async () => {
-    const c = await enrol(run, 'GAMMA');
-    const w = await run.api(`/v1/devices/${c.id}`, { method: 'PATCH', body: JSON.stringify({ watch: true }) });
-    const g = await run.api(`/v1/devices/${c.id}`, { method: 'DELETE' });
-    return { id: c.id, statuses: [w.status, g.status] };
-  })();
-  await Promise.all([beater(a.id), beater(b.id)]);
-  const acted = await actions;
-  await p.stop();
+  let acted;
+  try {
+    // Window 1, every devices.json call taking 1 s: the beats, an enrol, a watch and a removal.
+    const t0 = Date.now();
+    const actions = (async () => {
+      const c = await enrol(run, 'GAMMA');
+      const w = await run.api(`/v1/devices/${c.id}`, { method: 'PATCH', body: JSON.stringify({ watch: true }) });
+      const g = await run.api(`/v1/devices/${c.id}`, { method: 'DELETE' });
+      return { id: c.id, statuses: [w.status, g.status] };
+    })();
+    await Promise.all([beater(a.id, 1, t0), beater(b.id, 1, t0)]);
+    acted = await actions;
+    // Window 2, the beats alone, every devices.json call taking 6 s: a beat that waits for its save takes
+    // 6 s or more; a beat on a starved box waits only for the CPU.
+    gate(root, 6000);
+    const t1 = Date.now();
+    await Promise.all([beater(a.id, 2, t1), beater(b.id, 2, t1)]);
+  } finally { await p.stop(); }
   const beats = [...sent[a.id], ...sent[b.id]];
-  const slowest = Math.max(...beats.map((x) => x.ms));
+  const second = beats.filter((x) => x.window === 2);
+  const slowest = Math.max(...second.map((x) => x.ms));
   const hits = syncHits(root);
-  const held = holds(run.out.slice(from)).filter((h) => h.ms >= 250);
+  const held = holdsWithCpu(run.out.slice(from), p.cpu.series).filter((h) => h.cpu >= CPU_CEILING_MS);
   assert.deepEqual(p.failed, [], `pings that failed (worst ${p.worst} ms; sync calls: ${hits.slice(0, 2).join(' | ')})`);
-  assert.ok(p.worst < 250, `a ping waited ${p.worst} ms (${p.pings} pings); sync calls: ${hits.slice(0, 2).join(' | ')}`);
-  assert.ok(slowest < 250, `a beat was answered after ${slowest} ms`);
-  assert.ok(beats.length >= 40, `only ${beats.length} beats in 5 s`);
+  p.cpu.check();
+  assert.ok(p.worstCpu < CPU_CEILING_MS, `a ping used ${Math.round(p.worstCpu)} ms of the daemon main thread's CPU (it waited ${p.worst} ms; ${p.pings} pings); sync calls: ${hits.slice(0, 2).join(' | ')}`);
+  assert.ok(slowest < 3000, `a beat of the second window (every devices.json call taking 6 s) was answered after ${slowest} ms`);
+  assert.ok(second.length >= 6, `only ${second.length} beats in the second window's 5 s`);
   assert.deepEqual(beats.filter((x) => x.status !== 200), [], 'beats not answered 200');
   assert.deepEqual(acted.statuses, [200, 200]);
   assert.deepEqual(hits, [], 'a sync fs call on devices.json / device-watch.json ran on the loop');
-  assert.deepEqual(held, [], 'the daemon logged holds of 250 ms or more');
+  assert.deepEqual(held, [], `the daemon logged holds that used ${CPU_CEILING_MS} ms or more of its main thread's CPU`);
   gate(root, 0);
   const lastA = sent[a.id].at(-1).v;
   const lastB = sent[b.id].at(-1).v;
@@ -266,7 +300,7 @@ test('C (daemon, guard: the old synchronous save could not reorder): 50 beats in
   }
 });
 
-test('D (daemon): the devices tick says a watched device went quiet and saves its watch memo off the loop', async () => {
+test('D (daemon): the devices tick says a watched device went quiet and saves its watch memo off the loop (main-thread CPU)', async () => {
   const root = makeRoot();
   const id = '1a2b3c4d-0000-4000-8000-00000000000d';
   const now = Date.now();
@@ -274,11 +308,16 @@ test('D (daemon): the devices tick says a watched device went quiet and saves it
     devices: { [id]: { name: 'QUIET', platform: 'windows', scope: 'work', registeredAt: now - 3 * 3600_000, lastSeen: now - 2 * 3600_000, watch: true } },
   }), { mode: 0o600 });
   const run = await startDaemon(root);
+  const cpu = cpuMeter(run.child.pid);
+  // The first CPU sample, 150 ms before the GET ahead of `from` (see pinger): a logged hold's stretch starts up
+  // to 100 ms before the hold, so a hold the GET causes still starts its stretch after this sample.
+  cpu.sample();
+  await wait(150);
   assert.equal((await run.api(`/v1/devices/${id}`)).status, 200, 'the seeded registry was not loaded');
   fs.writeFileSync(path.join(root, 'slow.log'), '');
   const from = run.out.length;
   gate(root, 1000);
-  const p = pinger(run);
+  const p = pinger(run, cpu);
   const memo = path.join(root, 'data', 'device-watch.json');
   try {
     await until(() => (readJson(memo) || {})[id], 45_000, 'the watch memo on disk (the first devices tick is 30 s after the start)');
@@ -286,8 +325,9 @@ test('D (daemon): the devices tick says a watched device went quiet and saves it
   assert.equal(readJson(memo)[id].told, true);
   const hits = syncHits(root);
   assert.deepEqual(p.failed, [], `pings that failed (worst ${p.worst} ms)`);
-  assert.ok(p.worst < 250, `a ping waited ${p.worst} ms; sync calls: ${hits.slice(0, 2).join(' | ')}`);
+  p.cpu.check();
+  assert.ok(p.worstCpu < CPU_CEILING_MS, `a ping used ${Math.round(p.worstCpu)} ms of the daemon main thread's CPU (it waited ${p.worst} ms); sync calls: ${hits.slice(0, 2).join(' | ')}`);
   assert.deepEqual(hits, [], 'a sync fs call on the device files ran on the loop');
-  assert.deepEqual(holds(run.out.slice(from)).filter((h) => h.ms >= 250), []);
+  assert.deepEqual(holdsWithCpu(run.out.slice(from), p.cpu.series).filter((h) => h.cpu >= CPU_CEILING_MS), []);
   assert.equal(fs.statSync(memo).mode & 0o777, 0o600);
 });

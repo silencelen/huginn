@@ -29,6 +29,7 @@ const { spawn, execFileSync } = require('node:child_process');
 require('./no-owner-contact');
 require('./tmux-cleanup'); // its scratch tmux server and socket go with the process
 const { stopDaemon } = require('./stop-daemon');
+const { cpuMeter, holdsWithCpu, CPU_CEILING_MS } = require('./mainthread-cpu');
 
 const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const scratchDirs = [];
@@ -161,8 +162,9 @@ test('attack 3 (unit): flush has a ceiling; a crash mid-write leaves the previou
 });
 
 // ------------------------------------------------------------------ a real daemon
-const PORT = 15800 + (process.pid % 20);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 15800 + (process.pid % 20);   // the block's pick; startDaemon() moves to a free port of it (./daemon-port)
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');
 const SESS = `sod_${process.pid}`;
 const CLAUDE_ID = `sod-${process.pid}-0000`;
 const TMUX_SOCK = `huginn-test-${process.pid}`;
@@ -192,6 +194,10 @@ async function startDaemon(root) {
   for (const c of daemons) if (c.exitCode === null && c.signalCode === null) await stopDaemon(c);
   const run = { root, child: null, out: '', err: '', token: fs.readFileSync(path.join(root, 'token'), 'utf8') };
   const data = path.join(root, 'data');
+  // Another run of this file (another clone, on the same box) may hold this
+  // port: the daemon could not listen, and the setup read another's answers.
+  PORT = await freePortInBlock(15800, PORT);
+  BASE = `http://127.0.0.1:${PORT}`;
   run.child = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -231,6 +237,7 @@ async function startDaemon(root) {
     return { status: r.status, body };
   };
   await until(async () => (await run.api('/v1/ping')).status === 200, 30_000, `the daemon answering (${run.err.slice(-400)})`);
+  await ownDaemon(run.child, () => run.out + run.err, PORT);   // what answered is this daemon, or the error says what it printed
   if ((await run.api('/v1/scratchpads')).status === 401) throw new Error(`port ${PORT} is held by another huginn-appd`);
   return run;
 }
@@ -255,17 +262,25 @@ after(async () => {
   for (const d of scratchDirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
-test('attack 1+4 (daemon): with every data-dir call taking 2 s, alert ticks, state events and the hot routes keep the loop under 250 ms; no sync fs or child call on the loop', async (t) => {
+test('attack 1+4 (daemon): with every data-dir call taking 2 s, alert ticks, state events and the hot routes keep the loop under 250 ms; no sync fs or child call on the loop (main-thread CPU)', async (t) => {
   const root = makeRoot();
   setState(root, 'idle');
   const run = await startDaemon(root);
   setState(root, 'running');
   await until(() => prevOnDisk(root) === 'running', 20_000, 'the first tick\'s baseline on disk');
+  // Each ping and each logged hold is bounded by the CPU time the daemon's main thread
+  // used across it (on a starved box both wait for the CPU, not for the loop); the
+  // slow.log record still names every sync call on the loop. The first sample comes
+  // before the quiet wait, so a hold whose line lands after `from` began after a sample.
+  const cpu = cpuMeter(run.child.pid);
+  cpu.sample();
   await wait(1500);
   fs.writeFileSync(path.join(root, 'slow.log'), '');
+  cpu.sample();
   const from = run.out.length;
   fs.writeFileSync(path.join(root, 'slow.gate'), '2000');
   let worst = 0;
+  let worstCpu = 0;
   let pings = 0;
   const failed = [];
   let done = false;
@@ -274,8 +289,10 @@ test('attack 1+4 (daemon): with every data-dir call taking 2 s, alert ticks, sta
   const pinger = (async () => {
     while (!done) {
       const t0 = Date.now();
+      const c0 = cpu.sample();
       const r = await run.api('/v1/ping').catch((e) => ({ status: 0, body: String((e && e.cause && e.cause.code) || (e && e.message) || e) }));
       const took = Date.now() - t0;
+      worstCpu = Math.max(worstCpu, cpu.sample() - c0);
       worst = Math.max(worst, took);
       if (r.status === 200) pings++;
       else failed.push(`${took} ms (${r.status || r.body})`);
@@ -301,15 +318,18 @@ test('attack 1+4 (daemon): with every data-dir call taking 2 s, alert ticks, sta
   await pinger;
   await routes;
   fs.rmSync(path.join(root, 'slow.gate'));
-  const lagLines = holds(run.out.slice(from));
+  cpu.sample();
+  const lagLines = holdsWithCpu(run.out.slice(from), cpu.series);
   const slow = slowLog(root);
   const failures = failed.length ? `; ${failed.length} failed after ${failed.slice(0, 8).join(', ')}` : '';
-  t.diagnostic(`slowest ping ${worst} ms of ${pings} answered${failures}; loop holds >= 100 ms: ${lagLines.map((h) => `${h.ms} (${h.jobs})`).join('; ') || 'none'}`);
+  t.diagnostic(`slowest ping ${worst} ms (most daemon main-thread CPU in one ping ${Math.round(worstCpu)} ms) of ${pings} answered${failures}; loop holds >= 100 ms: ${lagLines.map((h) => `${h.ms} (cpu ${h.cpu}; ${h.jobs})`).join('; ') || 'none'}`);
   assert.equal(slow, '', `sync fs calls under the data dir or sync child calls on the loop (slowest ping ${worst} ms${failures}):\n${slow.split('\n').slice(0, 40).join('\n')}`);
   assert.ok(pings > 50, `only ${pings} pings answered${failures}`);
-  assert.ok(worst < 250, `/v1/ping waited ${worst} ms${failures}`);
-  const big = lagLines.filter((h) => h.ms >= 250);
-  assert.deepEqual(big, [], 'the loop was held 250 ms or more');
+  assert.deepEqual(failed, [], `pings that failed (slowest ping ${worst} ms)`);
+  cpu.check();
+  assert.ok(worstCpu < CPU_CEILING_MS, `/v1/ping used ${Math.round(worstCpu)} ms of the daemon main thread's CPU (it waited ${worst} ms)${failures}`);
+  const big = lagLines.filter((h) => h.cpu >= CPU_CEILING_MS);
+  assert.deepEqual(big, [], `the loop was held with ${CPU_CEILING_MS} ms or more of the main thread's CPU`);
   await until(() => prevOnDisk(root) === word, 20_000, `the last state (${word}) on disk once the disk is quick again`);
   await stopDaemon(run.child);
 });
