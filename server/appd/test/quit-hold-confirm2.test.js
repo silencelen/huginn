@@ -154,3 +154,20 @@ test('GUARD 2 (attack 2): on that pane no Enter and no prompt, the only key afte
   assert.equal(b.s.asked, 0, 'no prompt drawn');
   assert.ok(perB.every((p) => p.ok && p.held === 'background'), `every poll holds as background: ${JSON.stringify(perB)}`);
 });
+
+// 3  GUARD (L4f): the hold a look leaves is kept only until the rows under the box change.
+test('GUARD 3 (L4f): work that is real and then ends: while it runs the restart types nothing more, and once the rows under the box change to no work the restart goes on with one /exit and its Enter', async () => {
+  let ended = false;
+  // The work starts as the quit types its /exit and runs on with the box cleared, until it ends.
+  const w = world({ shows: (s) => !ended && s.keys.includes('/exit') });
+  const running = await w.hold(4);
+  assert.ok(running.every((p) => p.ok && p.held === 'background'), `held as background while the work runs: ${JSON.stringify(running)}`);
+  assert.deepStrictEqual(w.s.keys, ['/exit', 'C-u'], `keys while the work runs: ${JSON.stringify(running)}`);
+  ended = true;
+  const [after] = await w.hold(1);
+  // The stand-in Claude never leaves and answers any Enter on /exit with its prompt (backed out
+  // of with Esc), so the proof is the keys: one /exit, then its Enter.
+  assert.deepStrictEqual(after.keys.slice(0, 2), ['/exit', 'Enter'], `keys once the work ended: ${JSON.stringify(after)}`);
+  assert.equal(after.keys.filter((k) => k === '/exit').length, 1, `one /exit: ${JSON.stringify(after)}`);
+  assert.equal(w.s.asked, 1, 'the Enter went in once');
+});
