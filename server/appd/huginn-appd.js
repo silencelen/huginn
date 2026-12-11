@@ -5974,8 +5974,14 @@ async function humanSpokeSince(entry, name) {
   // only while the transcript holds nothing past this read (`humanScan.at`, pumpQueue).
   // No read back within the set-aside bound: 'unread', and the pump types nothing and
   // asks again.
+  // Where that read ended stays on the cursor (`readTo`): bytes past `at` that the read had
+  // already reached are a last line still being written, and the pump's hold line says so.
   const said = await scanOffLoop(entry.humanScan, file, typing.HUMAN_SCAN_MAX_BYTES,
-    (c, read) => typing.scanForHuman(c, read, typing.HUMAN_SCAN_MAX_BYTES, { ours: ownPromptTest(name) }));
+    (c, read) => typing.scanForHuman(c, (at, max) => {
+      const slice = read(at, max);
+      c.readTo = slice && slice.buf ? slice.start + slice.buf.length : null;
+      return slice;
+    }, typing.HUMAN_SCAN_MAX_BYTES, { ours: ownPromptTest(name) }));
   if (said === true) entry.humanSpoke = true;
   return said === undefined ? 'unread' : said;
 }
@@ -6181,6 +6187,9 @@ async function pumpQueue(name) {
     // An automated send whose transcript grew past the human rule's read goes
     // round once more in this call (below the release); twice, it is held.
     let rescanned = null;
+    // A send whose session's birth time was asked of tmux again after its gate was read goes
+    // round once more in this call (below the birth check); twice, it is held.
+    let reborn = null;
     while (q.entries.length) {
       const entry = q.entries[0];
       const rechecked = recheck === entry;
@@ -6243,6 +6252,7 @@ async function pumpQueue(name) {
       // another time: failed as replaced. Null (tmux did not answer) holds, as above. A send that
       // never had a birth goes as before.
       if (entry.born) {
+        let bornAskedAgain = false;
         if (!sessionBorn.get(name)) {
           const again = await sessionExists(name);
           if (again === null) return;
@@ -6253,6 +6263,7 @@ async function pumpQueue(name) {
             failSend(name, entry, SEND_SESSION_ENDED);
             continue;
           }
+          bornAskedAgain = true;
         }
         if (sessionBorn.get(name) !== entry.born) {
           q.entries.shift();
@@ -6260,6 +6271,21 @@ async function pumpQueue(name) {
           failSend(name, entry, SEND_SESSION_REPLACED);
           continue;
         }
+        // ⚠ NEVER TYPED ON THE GATE READ BEFORE THAT WAIT (Train L). The gate was read before tmux
+        // was asked again, and a draft typed into the box at an attached terminal in that wait (or a
+        // dialog opened, a turn begun) was seen by no read: a job or a bare-caret phrase was pasted
+        // into the person's draft, and its Enter submitted the two as one. So the pass goes round
+        // again from the top: the head, the birth, the human rule and the gate are all read after
+        // the wait, and the send is typed only on a gate with no await between it and the paste. A
+        // second time in this call (the birth let go during that gate read too), held, typing
+        // nothing, for the next pass.
+        if (bornAskedAgain) {
+          if (reborn !== entry) { reborn = entry; continue; }
+          if (!entry.bornBehind) log(`typing: ${name}: held: the session's birth time was let go of while the gate was read, twice in a row; asked again on the next pass`);
+          entry.bornBehind = true;
+          return;
+        }
+        entry.bornBehind = false;
       }
       // A queued `/rename` that Claude Code's live name has overtaken (a name
       // typed by hand, or the one it would give) is let go, never typed. Asked
@@ -6551,7 +6577,13 @@ async function pumpQueue(name) {
         try { size = fs.statSync(entry.humanScan.file).size; } catch { size = null; }
         if (size != null && size > entry.humanScan.at) {
           if (rescanned !== entry) { rescanned = entry; continue; }
-          if (!entry.humanBehind) log(`typing: ${name}: held: the transcript grew past the human rule's read again while the gate was read; asked again on the next pass`);
+          // Said as it happened: bytes the scan's last read had already reached (`readTo`, the
+          // file not grown since) are a last line still being written, read once it is whole.
+          if (!entry.humanBehind) {
+            log(entry.humanScan.readTo === size
+              ? `typing: ${name}: held: the transcript ends in a half-written line (${size - entry.humanScan.at} B) that the human rule reads once it is whole; asked again on the next pass`
+              : `typing: ${name}: held: the transcript grew past the human rule's read again while the gate was read; asked again on the next pass`);
+          }
           entry.humanBehind = true;
           return;
         }
