@@ -76,7 +76,7 @@ function renameWorld({ from, live }) {
   };
   const reconcile = () => fns.reconcileAddresses(new Set(['cedar']));
   const pass = async () => { await reconcile(); await pump(); };
-  return { reg, w, pass, pump, reconcile };
+  return { reg, w, pass, pump, reconcile, fns };
 }
 const stands = (w) => w.logs.filter((l) => l === 'rename: cedar: Claude Code was named "alder" by hand; that name stands');
 
@@ -121,7 +121,7 @@ const NO_WORK = '  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents';
  * it, or a hint that counts nothing), the box with /exit typed, and the exit prompt
  * (exit-background-work-80, where Enter takes "Exit and stop tasks" and Esc is Stay).
  */
-function exitPanes({ idleWork, typedWork }) {
+function exitPanes({ idleWork, typedWork, menu = false }) {
   const base = load('statusline-background-80.txt');
   let caret = -1;
   let hint = -1;
@@ -136,6 +136,11 @@ function exitPanes({ idleWork, typedWork }) {
   const typed = base.slice();
   typed[caret] = base[caret] + '/exit';
   if (!typedWork) typed[hint] = NO_WORK;
+  // `menu`: the slash-command menu Claude Code opens on the typed /exit (measured on
+  // 2.1.316, docs/dev/claude-code-integration.md) in the rows under the box. No capture of
+  // its rows is in the fixtures: this row stands in for them; what counts is that no mode
+  // hint is under the box while /exit is in it.
+  if (menu) typed[hint] = '  /exit                        Exit the REPL';
   return { idle, typed, asks: load('exit-background-work-80.txt') };
 }
 
@@ -144,10 +149,10 @@ function exitPanes({ idleWork, typedWork }) {
  * comes back empty). `late` draws the first /exit's prompt LATE_MS after its Enter, or at
  * once after the look that precedes a second /exit's Enter (`betweenLookAndKey`).
  */
-function quitWorld({ idleWork, typedWork, late = false, betweenLookAndKey = false, goesOnSecond = false }) {
-  const { idle, typed, asks } = exitPanes({ idleWork, typedWork });
+function quitWorld({ idleWork, typedWork, late = false, betweenLookAndKey = false, goesOnSecond = false, menu = false }) {
+  const { idle, typed, asks } = exitPanes({ idleWork, typedWork, menu });
   const LATE_MS = 3000;   // half way into the one more wait (QUIT_WAIT_MS 2000), slack both ways
-  const s = { screen: idle, keys: [], onPrompt: [], exits: 0, enters: 0, firstEnterAt: 0, armed: false, drawn: false, logs: [] };
+  const s = { screen: idle, typed, keys: [], onPrompt: [], exits: 0, enters: 0, firstEnterAt: 0, armed: false, drawn: false, logs: [] };
   const run = async (cmd, args) => {
     const k = args.slice(3);
     const key = k[k.length - 1];
@@ -163,6 +168,8 @@ function quitWorld({ idleWork, typedWork, late = false, betweenLookAndKey = fals
       s.enters += 1;
       s.screen = idle;                         // taken; nothing to see yet
       if (!s.firstEnterAt) s.firstEnterAt = Date.now();
+    } else if (s.screen === typed && key === 'C-u') {
+      s.screen = idle;                         // the box cleared, nothing submitted
     }
     return { err: null, stdout: '', stderr: '' };
   };
@@ -196,12 +203,24 @@ test('FINDING B: the first /exit is taken, its "Background work is running" prom
   assert.ok(rec.exitDialogAt > 0, 'the prompt is remembered: restartHold says background for a while');
 });
 
-test('FINDING B (the look before the key): a second /exit typed on a hint that counted nothing is not submitted when the look before its Enter shows work; nothing else is typed, and the restart holds as background', async () => {
+test('FINDING B (the look before the key): a second /exit typed on a hint that counted nothing is not submitted when the look before its Enter shows work; the /exit it typed is cleared from the box (C-u), nothing else is typed, and the restart holds as background', async () => {
   const { s, quit } = quitWorld({ idleWork: false, typedWork: true, goesOnSecond: true });
   const r = await quit({ exitDialogAt: null });
-  assert.deepStrictEqual(s.keys, ['/exit', 'Enter', '/exit'], `keys sent: ${JSON.stringify(s.keys)}`);
+  assert.deepStrictEqual(s.keys, ['/exit', 'Enter', '/exit', 'C-u'], `keys sent: ${JSON.stringify(s.keys)}`);
+  assert.notStrictEqual(s.screen, s.typed, '/exit is not left in the box');
   assert.equal(r.ok, false);
   assert.equal(r.held, 'background');
+});
+
+test('FINDING B (the slash menu): the menu Claude Code opens on the typed /exit takes the rows under the box, so the look before the second Enter finds no hint and holds; the /exit the daemon typed is not left in the person\'s box: one C-u, nothing else', async () => {
+  const { s, quit } = quitWorld({ idleWork: false, typedWork: false, menu: true });
+  const r = await quit({ exitDialogAt: null });
+  assert.deepStrictEqual(s.keys, ['/exit', 'Enter', '/exit', 'C-u'], `keys sent: ${JSON.stringify(s.keys)}`);
+  assert.notStrictEqual(s.screen, s.typed, '/exit is not left in the box');
+  assert.deepStrictEqual(s.onPrompt, []);
+  assert.equal(r.ok, false);
+  assert.equal(r.held, 'background');
+  assert.match(r.reason, /not submitted, and cleared from the box/);
 });
 
 test('GUARD B: the first /exit taken and nothing happening, on a pane whose hint counts no work: /exit once more, and it goes', async () => {

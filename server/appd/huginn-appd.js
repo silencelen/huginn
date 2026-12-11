@@ -2906,7 +2906,8 @@ async function backgroundWorkBounded(name, panePid, known = undefined, { fresh =
  */
 async function backgroundCount(name, panePid, { lines = null, st = undefined, fresh = false } = {}) {
   const found = await backgroundWorkBounded(name, panePid, st, { fresh });
-  const hint = lines ? parseBackgroundHint(lines) : null;
+  // The hint read as before (`anywhere`): a count here only ever adds a hold, never a key.
+  const hint = lines ? parseBackgroundHint(lines, { anywhere: true }) : null;
   const counts = {
     shells: Math.max(found.shells.length, hint ? hint.shells : 0),
     agents: Math.max(found.agents, hint ? hint.agents : 0),
@@ -9207,7 +9208,9 @@ async function submitExit(name, { again = false } = {}) {
   // prompt drawn between a look and the key gets it whatever the look said. So the
   // look before typing and the look before the Enter (the same read as the key)
   // must both show the mode hint, where Claude Code counts the work that prompt
-  // lists, counting none: work holds as `background`; no hint to read fails.
+  // lists, counting none: work holds as `background`; no hint to read fails. The
+  // hint is read only under the box (lib/pane parseBackgroundHint): a reply row
+  // above it that begins with a mode glyph is not one.
   const unsafe = (l) => {
     const hint = parseBackgroundHint(l);
     if (!hint) return { blind: true, why: 'after the first /exit the pane shows no mode hint that says whether background work runs' };
@@ -9234,7 +9237,24 @@ async function submitExit(name, { again = false } = {}) {
   });
   if (look.held) {
     if (look.held.blockedBy === 'shell') return { failed: true, reason: look.held.why };
-    if (look.held.blockedBy === 'background') return { held: 'background', reason: `${look.held.why}; /exit left in the box, not submitted` };
+    if (look.held.blockedBy === 'background') {
+      // ⚠ NOT LEFT IN THE PERSON'S BOX (Train L, typing-edges B). Claude Code opens its
+      // slash-command menu on the typed /exit, under the box, where the mode hint is, so
+      // this look can find no hint at all and hold. The /exit this attempt typed is
+      // cleared (C-u, as /model's clean-up does) after one more look, and only while that
+      // look shows no dialog and the box holding exactly it: no read, a prompt drawn or
+      // anything else in the box, and nothing is sent.
+      let cleared = false;
+      if (!mine) {
+        const now = await capturePaneLines(name, { escapes: true });
+        const box = now && !typing.paneBlocks(typing.paneReadyForInput(now).why) && typing.composerDrawn(now)
+          ? typing.composerText(now, { dropGhost: true }) : null;
+        if (box !== null && String(box).trim() === '/exit') {
+          cleared = !(await run('tmux', ['send-keys', '-t', target, 'C-u'])).err;
+        }
+      }
+      return { held: 'background', reason: `${look.held.why}; /exit not submitted, ${cleared ? 'and cleared from the box' : 'left in the box'}` };
+    }
     return { held: 'dialog', reason: `a dialog opened before /exit was submitted (${look.held.why})` };
   }
   if (look.failed) return { failed: true, reason: 'could not submit /exit' };
