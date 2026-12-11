@@ -155,12 +155,15 @@ test('GUARD 2 (attack 2): on that pane no Enter and no prompt, the only key afte
   assert.ok(perB.every((p) => p.ok && p.held === 'background'), `every poll holds as background: ${JSON.stringify(perB)}`);
 });
 
-// 3  GUARD (L4f): the hold a look leaves is kept only until the rows under the box change.
-test('GUARD 3 (L4f): work that is real and then ends: while it runs the restart types nothing more, and once the rows under the box change to no work the restart goes on with one /exit and its Enter', async () => {
+// 3  GUARD (L4f, restated L4g): the hold a look leaves lets go once the work has ended and 30 s have passed.
+test('GUARD 3 (L4f, L4g): work that is real and then ends: while it runs the restart types nothing more, before and after the look\'s 30 s, and once it has ended and the 30 s have passed the restart goes on with one /exit and its Enter', async () => {
   let ended = false;
   // The work starts as the quit types its /exit and runs on with the box cleared, until it ends.
   const w = world({ shows: (s) => !ended && s.keys.includes('/exit') });
   const running = await w.hold(4);
+  // The look's 30 s (10 x HOLD_RECHECK_MS) pass while the work runs: the hint read with the box empty shows it.
+  w.rec.lookHold.at -= 10 * HOLD_RECHECK_MS;
+  running.push(...await w.hold(2));
   assert.ok(running.every((p) => p.ok && p.held === 'background'), `held as background while the work runs: ${JSON.stringify(running)}`);
   assert.deepStrictEqual(w.s.keys, ['/exit', 'C-u'], `keys while the work runs: ${JSON.stringify(running)}`);
   ended = true;
