@@ -9249,19 +9249,32 @@ async function submitExit(name, { again = false } = {}) {
     if (typed.err) return { failed: true, reason: 'could not type /exit' };
     await sleep(SUBMIT_BEAT_MS);
   }
+  // ⚠ NO ENTER AFTER A LOOK THAT SHOWS WORK, FIRST /exit OR SECOND (Train L, typing-edges E).
+  // Work can show under the box only once /exit is in it, and an Enter then draws the prompt
+  // whose Enter row stops the work. So the look before the Enter (the same read as the key)
+  // decides on its own: work under the box holds as `background` on either attempt, and the
+  // second also holds on no hint (`unsafe`). The first goes on with no hint: the slash menu
+  // drawn on the typed /exit takes the hint's row, and no read there says work runs.
   const look = await enterAfterLook(name, '/exit', {
     hadComposer: true,
-    refuse: again ? (l) => { const no = unsafe(l); return no ? { blockedBy: 'background', why: no.why } : null; } : null,
+    refuse: (l) => {
+      if (again) { const no = unsafe(l); return no ? { blockedBy: 'background', why: no.why } : null; }
+      const hint = parseBackgroundHint(l);
+      return hint && hint.total > 0
+        ? { blockedBy: 'background', why: `with /exit typed the pane shows background work (${hint.total}), so an Enter would draw the prompt that stops it` }
+        : null;
+    },
   });
   if (look.held) {
     if (look.held.blockedBy === 'shell') return { failed: true, reason: look.held.why };
     if (look.held.blockedBy === 'background') {
-      // ⚠ NOT LEFT IN THE PERSON'S BOX (Train L, typing-edges B). Claude Code opens its
-      // slash-command menu on the typed /exit, under the box, where the mode hint is, so
-      // this look can find no hint at all and hold. The /exit this attempt typed is
-      // cleared (C-u, as /model's clean-up does) after one more look, and only while that
-      // look shows no dialog and the box holding exactly it: no read, a prompt drawn or
-      // anything else in the box, and nothing is sent.
+      // ⚠ NOT LEFT IN THE PERSON'S BOX (Train L, typing-edges B and E). A held /exit, first
+      // or second, would quit on the person's next Enter and glue their next words to it. The
+      // /exit this attempt typed is cleared (C-u, as /model's clean-up does) after one more
+      // look, and only while that look shows no dialog and the box holding exactly it: no
+      // read, a prompt drawn or anything else in the box, and nothing is sent. This C-u is
+      // the only key the quit types after a look that shows work, and it takes only its own
+      // text; the quit then holds as `background` with no prompt drawn.
       let cleared = false;
       if (!mine) {
         const now = await capturePaneLines(name, { escapes: true });
