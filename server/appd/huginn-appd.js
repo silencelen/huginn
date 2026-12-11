@@ -16761,7 +16761,7 @@ async function deliverPush(alert) {
       log(`push: delivered ${alert.kind || 'alert'} to ${d.installId}${d.model ? ` (${d.model})` : ''}`);
     } else if (r.dead) {
       dead++;
-      log(`push: dropping dead token for ${d.installId} (${r.error})`);
+      log(`push: dead token reported for ${d.installId} (${r.error}); retiring`);
       outcomes.push({ kind: 'dead', installId: d.installId, token: d.token });
     } else {
       failed++;

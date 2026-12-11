@@ -129,7 +129,10 @@ test('GUARD: one dead token under two install ids, the row saves landing one at 
   assert.deepEqual(w.failed(), []);
 });
 
-test('FINDING: one dead token under two install ids: a check-in during the first row save rides the second retirement\'s write to disk, and the token leaves push.json while clients.json still holds that row', async () => {
+test('GUARD: one dead token under two install ids, phone-one checking in during the first row save, which the second retirement\'s write carries to disk: phone-one keeps its token and its row for the next verdict, and push.json is never saved without an install\'s token while clients.json on disk holds its row', async () => {
+  // This was the FINDING: the first retirement dropped the token, and the row
+  // that came back was dropped again only in memory. A retirement that finds
+  // its install's row back now keeps both (retireDeadInstall).
   const w = await world({ 'phone-one': 'tok-dead', 'phone-two': 'tok-dead' }, ['tok-dead']);
   w.hold = true;
   try {
@@ -138,18 +141,21 @@ test('FINDING: one dead token under two install ids: a check-in during the first
     // phone-one's app still runs: its long poll stamps it as listening again.
     seen(w.state, 'phone-one');
     w.renames[0].release('ok');
-    assert.ok(await w.until(() => !w.holds('phone-one') && w.renames.length === 2, 2000),
-      'phone-one\'s retirement saved push.json, and phone-two\'s row save is out');
+    assert.ok(await w.until(() => inFlight(w) === 1 && w.renames.length === 2, 2000),
+      'phone-one\'s retirement reached its verdict, and phone-two\'s row save is out');
     assert.ok(has(JSON.parse(w.renames[1].text), 'phone-one'), 'the second write, taken after the check-in, carries phone-one\'s row');
     w.renames[1].release('ok');
     assert.ok(await w.until(() => inFlight(w) === 0, 4000), 'both retirements reached their verdict');
   } finally { w.releaseAll(); }
-  assert.ok(await w.until(() => !has(w.clientsDisk, 'phone-one') && !has(w.clientsDisk, 'phone-two'), 2000),
-    'both rows leave clients.json in the end');
-  assert.deepEqual(Object.keys(w.pushDisk.tokens), [], 'the dead token left for both installs');
-  assert.deepEqual(w.early('tok-dead', 'phone-one'), [],
-    'push.json was saved without the dead token while clients.json on disk still held phone-one\'s row: a crash '
-    + 'before the next clients.json write keeps a row that no verdict can drop');
+  for (const id of ['phone-one', 'phone-two']) {
+    assert.deepEqual(w.rowLate(id), [], `push.json was saved without ${id}'s token while clients.json on disk held its row`);
+  }
+  assert.deepEqual(Object.keys(w.pushDisk.tokens), ['phone-one'], 'phone-one keeps its token for the next verdict; phone-two\'s left');
+  assert.ok(has(w.state, 'phone-one') && has(w.clientsDisk, 'phone-one') && !has(w.clientsDisk, 'phone-two'),
+    'phone-one keeps its row, in memory and on disk; phone-two\'s left clients.json');
+  const kept = w.logs.filter((l) => /kept/.test(l));
+  assert.equal(kept.length, 1, 'the kept token is logged once');
+  assert.match(kept[0], /install phone-one /);
   assert.deepEqual(w.failed(), []);
 });
 
