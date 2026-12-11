@@ -2623,8 +2623,8 @@ function registryCached() {
 
 /**
  * Background shells + agents for one session, or the empty shape: ONE scan of its tasks
- * directory, all of it off the loop (Train K, K3a). The directory is read once, on libuv's
- * pool, and handed to the scan, whose stats go there too (lib/tasks scanTasksOffLoop); it
+ * directory, all of it off the loop (Train K, K3a). The scan reads the directory once, on
+ * libuv's pool and inside the scans' bound, as it does its stats (lib/tasks scanTasksOffLoop); it
  * used to be read twice and every entry stat'ed on the loop, and a busy disk held the daemon
  * 15.7 s under the session list. Callers ask through backgroundWorkBounded.
  */
@@ -2640,12 +2640,16 @@ async function backgroundWork(name, panePid, known = undefined) {
   // grown — a tail read and parse, per session on every list poll and every
   // transcript poll, for a session with no tasks directory at all or only
   // agents in it, where scanTasks never looks at either.
-  let entries;
-  try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return { shells: [], agents: 0 }; }
-  const shells = entries.some((e) => e.name.endsWith('.output') && !e.isSymbolicLink());
-  const procs = shells ? await psSnapshot() : new Map();
-  return scanTasks.offLoop(dir, procs, panePid, Math.floor(Date.now() / 1000),
-    { entries, knownBgIds: shells ? await knownBackgroundIdsAsync(st) : null });
+  // The scan reads the directory inside its bound on the pool, as it stats, and hands the
+  // listing here before it stats anything: a read made here, outside that bound, let sixteen
+  // sessions on a disk that hangs fill the pool every other file read needs (K3a-fix).
+  return scanTasks.offLoop(dir, null, panePid, null, {
+    prepare: async (entries) => {
+      const shells = entries.some((e) => e.name.endsWith('.output') && !e.isSymbolicLink());
+      const procs = shells ? await psSnapshot() : new Map();
+      return { procs, nowSec: Math.floor(Date.now() / 1000), knownBgIds: shells ? await knownBackgroundIdsAsync(st) : null };
+    },
+  });
 }
 
 /**
@@ -2680,12 +2684,18 @@ function startBackgroundScan(name, panePid, known) {
   const done = (r) => {
     clearTimeout(scan.timer);
     if (s.scan === scan) s.scan = null;
-    if (r) s.last = r;
-    // No scan out and no work seen last: nothing to keep (an absent entry answers the same).
-    const idle = !s.last || (!s.last.shells.length && !s.last.agents);
+    if (r) { s.last = r; s.failed = false; }
+    // No scan out, no work seen last, no failure to remember: nothing to keep (an absent entry answers the same).
+    const idle = !s.failed && (!s.last || (!s.last.shells.length && !s.last.agents));
     if (!s.scan && idle && bgScans.get(name) === s) bgScans.delete(name);
   };
-  scan.promise.then(done, () => done(null));
+  scan.promise.then(done, (e) => {
+    // A scan that throws gave no count: its askers read stale. Said once, until a scan of the
+    // session reads again (K3a-fix: it was silent).
+    if (!s.failed) log(`background work: ${name}: the tasks directory scan failed (${(e && e.message) || e}); the list shows the last count, marked stale, and no restart decides on it until a scan reads`);
+    s.failed = true;
+    done(null);
+  });
   return scan;
 }
 
@@ -8586,6 +8596,8 @@ async function attachedCount(name) {
  */
 async function restartHold(name, { force = false, panePid = null, rec = null } = {}) {
   if (rec && rec.lastHold && Date.now() - rec.lastHold.at < HOLD_RECHECK_MS) return rec.lastHold.word;
+  // The ask: every fact below, the background count's scan included, is read after it.
+  const asked = Date.now();
   const gate = await checkGates(name);
   const st = gate.sessionState;
   const lines = gate.lines;
@@ -8611,8 +8623,15 @@ async function restartHold(name, { force = false, panePid = null, rec = null } =
     force,
     lull: cycleBusy && cycleBusy !== name ? false : (force ? true : loadLull()),
   });
-  if (rec) rec.lastHold = { at: Date.now(), word };
-  return word;
+  // A count nobody could read (`stale`: no scan back within its bound, or one that failed) holds
+  // where work running holds, ahead of `force` (lib/runtime), and says so in its own word; work
+  // Claude Code's own exit prompt reported is `background` whatever the count (K3a-fix).
+  const said = word === 'background' && bg.stale && !exitSaid ? 'background-unread' : word;
+  // A hold is kept HOLD_RECHECK_MS from when it was read, a go from the ask (K3a-fix): a count may
+  // take up to BG_SCAN_STUCK_MS to come back, and a go timed from then let a queued job type /exit
+  // on a directory read about 8 s before (3.30.3, its count read synchronously: about 3 s).
+  if (rec) rec.lastHold = { at: said ? Date.now() : asked, word: said };
+  return said;
 }
 
 /** Every process's parent and start time, from /proc: `pid -> {ppid, start}`. */

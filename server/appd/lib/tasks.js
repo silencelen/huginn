@@ -220,19 +220,29 @@ function scanResult(plan, stats, procs, nowSec) {
 }
 
 /**
- * The off-loop scans' stats out at once, over every session. The daemon's pool
- * has sixteen threads (UV_THREADPOOL_SIZE) and every off-loop read shares them:
- * a disk that holds each stat in the kernel holds at most these four.
+ * The off-loop scans' disk calls out at once, over every session: every stat and
+ * every read of a tasks directory. The daemon's pool has sixteen threads
+ * (UV_THREADPOOL_SIZE) and every off-loop read shares them: a disk that holds
+ * each call in the kernel holds at most these four. (The directory reads were
+ * outside the bound, and sixteen sessions on a disk that hangs could fill the
+ * pool every other file read needs.)
  */
 const SCAN_STATS_AT_ONCE = 4;
+/**
+ * The places ONE scan holds at most: half of them. A session whose stats hang
+ * holds two, and every other session's scan still gets the other two (with one
+ * scan out per session, the caller's rule). It takes two such sessions to hold
+ * all four; their rows then read stale and no restart decides on them.
+ */
+const SCAN_STATS_PER_SCAN = SCAN_STATS_AT_ONCE / 2;
 const statQueue = { out: 0, waiting: [] };
 
-/** fsImpl.promises.stat inside that bound: a stat that ends hands its place to the next one waiting. */
-async function boundedStat(fsImpl, full) {
+/** [call], one fs.promises call, inside that bound: a call that ends hands its place to the next one waiting. */
+async function onScanPlace(call) {
   if (statQueue.out < SCAN_STATS_AT_ONCE) statQueue.out++;
   else await new Promise((ok) => statQueue.waiting.push(ok));
   try {
-    return await fsImpl.promises.stat(full);
+    return await call();
   } finally {
     const next = statQueue.waiting.shift();
     if (next) next(); else statQueue.out--;
@@ -241,32 +251,38 @@ async function boundedStat(fsImpl, full) {
 
 /**
  * scanTasks off the event loop: the directory read and every stat on libuv's
- * pool, at most SCAN_STATS_AT_ONCE stats out over every session. A long-running
- * session keeps hundreds of task files, and on a busy disk each synchronous
- * stat waited in the kernel with the loop: a daemon held 15.7 s under the
- * session list. The descendants' fd lists stay synchronous: /proc, never a disk.
+ * pool, at most SCAN_STATS_AT_ONCE calls out over every session and
+ * SCAN_STATS_PER_SCAN for this scan. A long-running session keeps hundreds of
+ * task files, and on a busy disk each synchronous stat waited in the kernel
+ * with the loop: a daemon held 15.7 s under the session list. The descendants'
+ * fd lists stay synchronous: /proc, never a disk.
  *
- * [entries]: the directory as the caller already read it (fs.promises.readdir,
- * withFileTypes), so a scan reads it once; read here when absent. The answer is
- * scanTasks' for the same directory (scanPlan, scanResult).
+ * [entries]: the directory as the caller already read it (withFileTypes), so a
+ * scan reads it once; read here, inside the bound, when absent. [prepare]:
+ * `async (entries) => ({procs, nowSec, knownBgIds})`, what the caller reads only
+ * once it has seen the listing (huginn-appd.js backgroundWork: the process table
+ * and the transcript's background ids, only when a shell could be running); its
+ * answer stands for those arguments. The answer is scanTasks' for the same
+ * directory (scanPlan, scanResult).
  */
-async function scanTasksOffLoop(dir, procs, panePid, nowSec, { entries = null, knownBgIds = null, fsImpl = fs } = {}) {
+async function scanTasksOffLoop(dir, procs, panePid, nowSec, { entries = null, knownBgIds = null, prepare = null, fsImpl = fs } = {}) {
   const empty = { shells: [], agents: 0 };
   if (!dir) return empty;
   let list = entries;
   if (!list) {
-    try { list = await fsImpl.promises.readdir(dir, { withFileTypes: true }); } catch { return empty; }
+    try { list = await onScanPlace(() => fsImpl.promises.readdir(dir, { withFileTypes: true })); } catch { return empty; }
   }
+  if (prepare) ({ procs, nowSec, knownBgIds } = await prepare(list));
   const plan = scanPlan(dir, list, procs, panePid, fsImpl, knownBgIds);
   const stats = new Map();
   let next = 0;
   const worker = async () => {
     while (next < plan.stat.length) {
       const full = plan.stat[next++];
-      try { stats.set(full, await boundedStat(fsImpl, full)); } catch { /* gone: see scanResult */ }
+      try { stats.set(full, await onScanPlace(() => fsImpl.promises.stat(full))); } catch { /* gone: see scanResult */ }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(SCAN_STATS_AT_ONCE, plan.stat.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(SCAN_STATS_PER_SCAN, plan.stat.length) }, worker));
   return scanResult(plan, stats, procs, nowSec);
 }
 
@@ -277,5 +293,5 @@ scanTasks.offLoop = scanTasksOffLoop;
 
 module.exports = {
   taskDirFor, parsePs, descendantsOf, cleanCommand, openTaskFiles, scanTasks, scanTasksOffLoop, extractBgIds,
-  AGENT_FRESH_S, SCAN_STATS_AT_ONCE,
+  AGENT_FRESH_S, SCAN_STATS_AT_ONCE, SCAN_STATS_PER_SCAN,
 };
