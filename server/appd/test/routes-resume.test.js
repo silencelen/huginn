@@ -113,7 +113,7 @@ const human = (at) => JSON.stringify({
 });
 
 let tmp, stateDir, claudeDir, dataDir, token, daemon;
-let usageServer, acctServer, usageFile, tgLog, claudeLog;
+let usageServer, acctServer, usageFile, tgLog, claudeLog, daemonLog;
 const madeSessions = new Set();
 
 function sh(cmd, args) {
@@ -369,6 +369,21 @@ async function untilQuiet(fn, ms = 45_000, what = 'the condition', about = null)
   }
 }
 const sessionRow = (body, name) => (body.sessions || []).find((s) => s.name === name) || null;
+/**
+ * Has a headroom pass STORED this test's own session-window reading? The ten-second resume
+ * poll stamps a new stall with the windows the last pass stored (activeWindowsNow), not
+ * with the plan cache, so a 429 armed before that is stamped with the previous test's reset.
+ */
+const storedReset = (body, resetsAt) => !!(body && body.accounts) && Object.values(body.accounts)
+  .some((a) => a && a.windows && a.windows.session && a.windows.session.percent === 100
+    && Math.abs(Date.parse(a.windows.session.resetsAt) - resetsAt) < 1_000);
+/**
+ * The daemon's own output, kept in a file. A verdict on a stall ("resumed by native",
+ * "resumed by human") is logged in the same step that writes it onto the record, and the
+ * next headroom pass blanks a resolved record, so /v1/headroom can show the verdict for
+ * only a few milliseconds on a loaded host. The log line stays.
+ */
+const daemonOutput = () => { try { return fs.readFileSync(daemonLog, 'utf8'); } catch { return ''; } };
 
 
 /**
@@ -482,6 +497,8 @@ before(async () => {
   });
   await new Promise((r) => acctServer.listen(0, '127.0.0.1', r));
 
+  daemonLog = path.join(tmp, 'daemon.log');
+  const daemonOut = fs.openSync(daemonLog, 'a');
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -503,8 +520,9 @@ before(async () => {
       HUGINN_APPD_NATIVE_GRACE_MS: String(GRACE_MS),
       HUGINN_APPD_TELEGRAM_SCRIPT: tg,
     },
-    stdio: 'ignore',
+    stdio: ['ignore', daemonOut, daemonOut],
   });
+  fs.closeSync(daemonOut);
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < 300; i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
@@ -666,9 +684,11 @@ test('the phrase is typed only AFTER the native grace, and the notification says
   // ten-second grace, means the low reading is in place well before the phrase
   // is allowed to go.
   const resetsAt = Date.now() + 8_000;
-  const s = await stalledSession('b', { native: true });
+  const s = await stalledSession('b', { native: true, armStall: false });
   setUsage({ session: 100, weekly_all: 10, weekly_fable: 20, resetsAt: new Date(resetsAt).toISOString() });
   await tick({ cooldownMs: 0 });
+  await until(async (b) => storedReset(b, resetsAt), 45_000, 'the daemon to store b\'s own reading');
+  s.armStall();
   await until(async (b) => !!(sessionRow(b, s.name) || {}).stall, 45_000, 'the stall on b');
 
   // The window comes back, before the reset instant is even reached.
@@ -725,11 +745,10 @@ test('the CLI continuing by itself is seen, and NOTHING is typed', async () => {
   fs.appendFileSync(s.transcript, `${NATIVE}\n`);
   setUsage({ session: 2, weekly_all: 10, weekly_fable: 20 });
   await tick({});
-  const hr = await until(async (b) => {
-    const row = sessionRow(b, s.name);
-    return !!(row && row.stall && row.stall.how);
-  }, 45_000, 'a verdict on d');
-  assert.equal(sessionRow(hr, s.name).stall.how, 'native');
+  const verdict = new RegExp(`headroom: ${s.name} resumed by (\\w+)`);
+  let line = null;
+  await until(async () => !!(line = verdict.exec(daemonOutput())), 45_000, 'a verdict on d');
+  assert.equal(line[1], 'native');
   assert.equal(typed(s.out), '', 'two continuations would run the task twice');
   const nativeNamed = new RegExp(`${s.name} \\(native\\)`);
   await untilLogged(nativeNamed, 30_000, `the resumed digest naming ${s.name} (native)`);
@@ -746,11 +765,10 @@ test('a person answering it first cancels the resume', async () => {
   fs.appendFileSync(s.transcript, `${human(Date.now())}\n`);
   setUsage({ session: 2, weekly_all: 10, weekly_fable: 20 });
   await tick({});
-  const hr = await until(async (b) => {
-    const row = sessionRow(b, s.name);
-    return !!(row && row.stall && row.stall.how);
-  }, 45_000, 'a verdict on e');
-  assert.equal(sessionRow(hr, s.name).stall.how, 'human');
+  const verdict = new RegExp(`headroom: ${s.name} resumed by (\\w+)`);
+  let line = null;
+  await until(async () => !!(line = verdict.exec(daemonOutput())), 45_000, 'a verdict on e');
+  assert.equal(line[1], 'human');
   assert.equal(typed(s.out), '', 'their turn is the conversation now');
 });
 
@@ -913,11 +931,12 @@ test('a queued resume the pump DROPS leaves the stall unresumed and unspent', as
   // daemon's own resume poll found this stall the instant its state file landed
   // and stamped it with the PREVIOUS test's reading — a reset an hour out — and a
   // stall keeps the reset it was recorded with, so the resume this test waits
-  // for was never coming ("the window has not reset yet"). The wait outlasts
-  // the 1 s plan cache, so any pass from here on reads this reading.
+  // for was never coming ("the window has not reset yet"). The wait is for a
+  // pass to have STORED this reading (storedReset), so the stall is stamped with it.
   const s = await stalledSession('h', { make: mkBlockedSink, armStall: false });
-  setUsage({ session: 100, weekly_all: 10, weekly_fable: 20, resetsAt: new Date(Date.now() - 1_000).toISOString() });
-  await wait(1_200);
+  const hResetsAt = Date.now() - 1_000;
+  setUsage({ session: 100, weekly_all: 10, weekly_fable: 20, resetsAt: new Date(hResetsAt).toISOString() });
+  await until(async (b) => storedReset(b, hResetsAt), 45_000, 'the daemon to store h\'s own reading');
   s.armStall();
   await tick({ cooldownMs: 0 });
   await until(async (b) => !!(sessionRow(b, s.name) || {}).stall, 45_000, 'the stall on h');
