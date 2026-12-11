@@ -1311,9 +1311,11 @@ async function queueAddressRename(name, { record = true, wish = null } = {}) {
   const onSettle = (v) => {
     if (v && v.dropped === 'unread') addressWishes.set(name, { at: Date.now(), born: bornQueued, from: renameFrom || null });
   };
-  // Asked again from a wish that knows the name it had: the paste check counts
-  // only that name and the wanted one as the daemon's, as the wish did above.
-  const renameWish = !!(record && wish && wish.from);
+  // Asked again from a wish that knows the name it had, or sent again by the
+  // address reconcile for a record that knows it (record: false; typing-edges
+  // A2): the paste check counts only that name and the wanted one as the
+  // daemon's, as the wish did above and the reconcile does.
+  const renameWish = !!(record ? (wish && wish.from) : renameFrom);
   enqueueSend(name, send.text, { ...send.opts, renameFrom, renameWish, onSettle }).catch(() => { });
   log(`rename: ${name}: ${send.text} queued, so Claude Code's own name follows`);
   return true;
@@ -1377,8 +1379,13 @@ async function reconcileAddresses(liveNames) {
     if (!rows) continue;
     const st = readSessionState(name);
     const row = sessionNames.liveRowFor(rows, (st && st.sessionId) || entry.claudeSessionId);
+    // ⚠ A RECORD THAT KNOWS ITS `from` COUNTS ONLY THAT NAME AND THE WANTED ONE AS
+    // THE DAEMON'S (Train L, typing-edges A1; the wish path's rule since 3.30.4).
+    // The session's earlier names (claudeNames) gave an exception here, so a name a
+    // person gave back by hand that was one of them had /rename typed over it. A
+    // record with no `from` (its rename read no name) keeps the daemon's own names.
     const step = sessionNames.addressStep({
-      want: a.want, from: a.from, own: entry.claudeNames, live: row ? row.name : null,
+      want: a.want, from: a.from, own: a.from ? [] : entry.claudeNames, live: row ? row.name : null,
       liveSource: row ? row.nameSource : null, triedAt: a.triedAt, retryMs: ADDRESS_RETRY_MS,
     });
     if (step === 'done' || step === 'yielded') {
@@ -5014,16 +5021,19 @@ async function recoverLostPaste(name, text, settle, before) {
  * prompt, a hook's question — would take the Enter on its highlighted row, which
  * on a permission prompt is Yes. The capture is the last thing before the key.
  *
+ * `refuse(lines)`: the caller's own refusal on that same read, `{blockedBy, why}`
+ * or null (quitClaude's second /exit: work on the pane, typing-edges B).
+ *
  * @returns {{held?: object, failed?: object}} `held` when no Enter was pressed
  *          and why; `failed` is a result to hand straight back (tmux refused)
  */
-async function enterAfterLook(name, text, { hadComposer = false, shell = false } = {}) {
+async function enterAfterLook(name, text, { hadComposer = false, shell = false, refuse = null } = {}) {
   // A shell entry's look keeps the escapes: in shell mode Claude Code draws the
   // rest of an earlier command dim after ours, and only an `-e` capture tells
   // that ghost from text somebody put in the box (typing.enterRefusal). Every
   // other send keeps the plain capture it has always had.
   const lines = await capturePaneLines(name, { escapes: shell });
-  const held = typing.enterRefusal(lines, text, { hadComposer, shell });
+  const held = typing.enterRefusal(lines, text, { hadComposer, shell }) || (refuse ? refuse(lines) : null);
   if (held) {
     log(typing.enterHeldLogLine(name, held, lines));
     return { held };
@@ -9126,6 +9136,10 @@ function seedStateFile(name, rec) {
  *     the process alive): `/exit` once more; a second no-op leaves the process
  *     alone — `{ok: false}` with the reason, and NO signal while a composer is
  *     drawn, because a prompt on screen is a Claude somebody may be using.
+ *     ⚠ Once more ONLY while the pane's mode hint counts no work (submitExit
+ *     `again`, Train L typing-edges B): the first /exit's prompt can come late,
+ *     and an Enter that lands on it stops the work. Work on the pane holds as
+ *     `background`, with one more wait for that prompt, backed out of with Esc.
  *
  * A pane with no composer at all — a Claude already on its way out, or hung —
  * gets SIGTERM, and only then; so does one whose prompt is gone after `/exit`.
@@ -9145,8 +9159,12 @@ async function quitClaude(name, claude, rec = null) {
     return signalClaude(claude);
   }
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const sent = await submitExit(name);
-    if (sent.held) return { ok: false, held: sent.held, reason: sent.reason };
+    const sent = await submitExit(name, { again: attempt > 1 });
+    // A second /exit held by work on the pane (submitExit `again`) types nothing
+    // more: the first one's prompt may still come, so one more wait reads for it
+    // and backs out of it with Esc, as below.
+    const waitOnly = attempt > 1 && sent.held === 'background';
+    if (sent.held && !waitOnly) return { ok: false, held: sent.held, reason: sent.reason };
     if (sent.failed) return { ok: false, reason: sent.reason };
     const out = await awaitQuit(name, claude);
     if (out.gone) return { ok: true };
@@ -9161,6 +9179,7 @@ async function quitClaude(name, claude, rec = null) {
         reason: `claude asked before exiting (${work}); ${backed ? 'backed out with Esc' : 'the prompt went away on its own'}`,
       };
     }
+    if (waitOnly) return { ok: false, held: 'background', reason: sent.reason };
     if (!typing.composerDrawn(out.lines)) {
       log(`restart: ${name}: claude is still running ${Math.round(QUIT_WAIT_MS / 1000)}s after /exit and its prompt is gone; sending SIGTERM`);
       return signalClaude(claude);
@@ -9175,12 +9194,30 @@ async function quitClaude(name, claude, rec = null) {
  * reason}` for a draft or a dialog (nothing typed over either), `{failed,
  * reason}` when tmux would not, or the pane is not a Claude's any more.
  */
-async function submitExit(name) {
+async function submitExit(name, { again = false } = {}) {
   const target = `=${name}:`;
   const lines = await capturePaneLines(name, { escapes: true });
   if (!lines) return { failed: true, reason: 'could not read the pane' };
   if (typing.paneBlocks(typing.paneReadyForInput(lines).why)) return { held: 'dialog', reason: 'a dialog is on screen' };
   if (!typing.composerDrawn(lines)) return { failed: true, reason: 'the composer is gone' };
+  // ⚠ A SECOND /exit (`again`) ONLY ON A PANE THAT SAYS NO WORK RUNS (Train L,
+  // typing-edges B). The first one was taken, and Claude Code draws its
+  // "Background work is running" prompt only while work runs, sometimes more than
+  // QUIT_WAIT_MS late. An Enter that lands on it takes "Exit and stop tasks", and a
+  // prompt drawn between a look and the key gets it whatever the look said. So the
+  // look before typing and the look before the Enter (the same read as the key)
+  // must both show the mode hint, where Claude Code counts the work that prompt
+  // lists, counting none: work holds as `background`; no hint to read fails.
+  const unsafe = (l) => {
+    const hint = parseBackgroundHint(l);
+    if (!hint) return { blind: true, why: 'after the first /exit the pane shows no mode hint that says whether background work runs' };
+    if (hint.total > 0) return { blind: false, why: `after the first /exit the pane still shows background work (${hint.total}), so its prompt may yet come and an Enter would answer it` };
+    return null;
+  };
+  if (again) {
+    const no = unsafe(lines);
+    if (no) return no.blind ? { failed: true, reason: `${no.why}; /exit not typed again` } : { held: 'background', reason: `${no.why}; /exit not typed again` };
+  }
   const holds = typing.composerText(lines, { dropGhost: true });
   const mine = holds !== null && String(holds).trim() === '/exit';
   if (!mine && typing.jobHold({ composerHolds: holds })) {
@@ -9191,9 +9228,13 @@ async function submitExit(name) {
     if (typed.err) return { failed: true, reason: 'could not type /exit' };
     await sleep(SUBMIT_BEAT_MS);
   }
-  const look = await enterAfterLook(name, '/exit', { hadComposer: true });
+  const look = await enterAfterLook(name, '/exit', {
+    hadComposer: true,
+    refuse: again ? (l) => { const no = unsafe(l); return no ? { blockedBy: 'background', why: no.why } : null; } : null,
+  });
   if (look.held) {
     if (look.held.blockedBy === 'shell') return { failed: true, reason: look.held.why };
+    if (look.held.blockedBy === 'background') return { held: 'background', reason: `${look.held.why}; /exit left in the box, not submitted` };
     return { held: 'dialog', reason: `a dialog opened before /exit was submitted (${look.held.why})` };
   }
   if (look.failed) return { failed: true, reason: 'could not submit /exit' };
