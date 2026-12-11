@@ -9,6 +9,42 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.30.5 — 2026-12-11
+
+### Fixed
+- A slow disk no longer stalls the daemon through its state files and reads. The session registry and session notes
+  are saved off the event loop (one write per file at a time, the newest change wins). The transcript reads behind
+  `/suggestions`, `/transcript/index` and the send queue's checks, the recent-directories walk, the archive list and the
+  registry read for the session list all run off the event loop too, and the person index is parsed in small pieces.
+  A walk that is stuck answers with its last result, marked stale.
+- A change to the session list or to session notes is answered once the save that carries it is on disk. When the disk
+  takes longer than 5 s the answer is a 503 that says the change is kept and its write is not confirmed yet; the change
+  is written as soon as the disk answers. A session list that saved something waits the same way; a list that saved
+  nothing never waits, and a list never returns notes older than a save it reported done. On stop the daemon waits up to
+  30 s for these saves, answers every request still waiting on one, and names any file it could not write.
+- Ending and archiving a session no longer waits for the archive cap. The cap runs right after the answer, one pass at
+  a time; it walks again while records change and checks each record on disk before removing it.
+- An automated send is never typed over a message the person sent, over transcript lines not yet read, or on a screen
+  read made before the send queue's last wait. A transcript that ends in a half-written line holds automated sends
+  until the line is whole, and the journal says so. `/suggestions` asks the model once per transcript size, and an older
+  answer never replaces a newer one.
+- Restarts type more carefully. A restart types nothing into a session whose pane shows background work under the input
+  box, the only place it reads that hint: a requested restart waits as `background` until the hint shows none, for up
+  to the queue's 10 minutes, and the restart sweep does not wait for it. If work shows only once `/exit` is typed, no
+  Enter is pressed: the daemon clears its own `/exit` when the box holds just that and no prompt is up, waits at least
+  30 s, and tries again only when the hint shows no work, at most twice per restart. An `/exit` it typed but could not
+  clear gets its Enter once a read shows no work, with no new `/exit`.
+- When the daemon sends a lost `/rename` again, it no longer types over a name given by hand, even one the session had
+  before, as long as it knows the name it is renaming from.
+- A queued chat message that gets dropped (a Stop, a finished scheduled run, or a re-run after a usage limit that was
+  given up) is now quoted once, as not delivered, on the chat's newest page. A Stop while a chat waits for a usage limit
+  to reset still clears its queued messages, and now says so.
+- A phone whose push token no longer works no longer holds up alerts to your other phones when the disk is slow or
+  full: the token is retired in the background, the phone's listing is saved before its token leaves, and a phone that
+  checks in meanwhile keeps its token until the next failed send.
+- Tests: many new checks for the paths above; a test's write counter also counts saves made off the event loop, and
+  the session-start tests wait until nothing is being delivered before they go on.
+
 ## 3.30.4 — 2026-12-10
 
 ### Fixed
