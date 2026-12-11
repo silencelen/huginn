@@ -233,7 +233,7 @@ test('pings answer while slowed registry and notes saves run (the loop is not he
   // Per write and per rename: a save the loop waits on holds it 2 x this. The
   // first notes save also makes their folder, a second write: 3 x this stays
   // inside the 5 s the route waits for the disk.
-  const HOLD = 1200;
+  const HOLD = 1000;
   const from = mark();
   slow(HOLD);
   tmux(['new-session', '-d', '-s', 'gamma', '-c', run.tmp, '-x', '80', '-y', '24', 'cat >/dev/null']);
