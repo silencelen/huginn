@@ -8570,8 +8570,8 @@ const RUNTIME_FILE = path.join(DATA_DIR, 'runtime.json');
 let runtimeNow = null;
 /**
  * Restarts queued or running, by tmux name: `{phase: 'queued'|'cycling', since, force, by, blockedBy, oldGen, lastHold,
- * exitDialogAt, lookHold, onDone}`. `lookHold` (quitClaude, Train L): `{rows, looks}`, the rows under the box read
- * after the last look that showed work only once /exit was typed, and how many such looks this request has had.
+ * exitDialogAt, lookHold, onDone}`. `lookHold` (quitClaude, Train L): `{at, looks}`, when the last look that showed
+ * work once /exit was typed held (ms), and how many such looks this request has had.
  */
 const restarts = new Map();
 /** Two relaunch failures: waits for a manual restart or a new generation. */
@@ -8813,15 +8813,24 @@ async function attachedCount(name) {
  * after it said work was running (`rec.exitDialogAt`) — tmux (an attached
  * client), the PSI file (the lull) — and another session mid-cycle, which
  * counts as load, so two never run at once. `rec.lastHold` throttles the
- * re-reads while a queued job polls; `rec.lookHold` keeps the rows under the box
- * after a look that showed work only once /exit was typed (Train L, L4f): the
- * restart holds as `background` until they change, and for good after a second.
+ * re-reads while a queued job polls; `rec.lookHold` keeps a look that showed work
+ * once /exit was typed (Train L, L4f/L4g): the restart holds as `background` until
+ * 30 s have passed AND a read with the box empty shows no work, and for good after
+ * a second such look.
  */
 async function restartHold(name, { force = false, panePid = null, rec = null } = {}) {
   if (rec && rec.lastHold && Date.now() - rec.lastHold.at < HOLD_RECHECK_MS) return rec.lastHold.word;
   // ⚠ TWO SUCH LOOKS AT MOST PER REQUEST (Train L, L4f): after the second, nothing is typed for
   // this restart again; it holds as `background` until the queue drops it (quitClaude logs it).
   if (rec && rec.lookHold && rec.lookHold.looks >= 2) {
+    rec.lastHold = { at: Date.now(), word: 'background' };
+    return 'background';
+  }
+  // ⚠ A LOOK'S HOLD WAITS 30 S (Train L, L4g): work that shows under the box only while /exit is
+  // in it is gone from a read with the box empty, so no read can say it ended; the next attempt
+  // waits 10 x HOLD_RECHECK_MS from that look, then for a read with the box empty and no work
+  // (below). Real work that ends goes on then; work that still runs spends the second look.
+  if (rec && rec.lookHold && Date.now() - rec.lookHold.at < 10 * HOLD_RECHECK_MS) {
     rec.lastHold = { at: Date.now(), word: 'background' };
     return 'background';
   }
@@ -8837,15 +8846,12 @@ async function restartHold(name, { force = false, panePid = null, rec = null } =
   // A count read after this ask, never one out already; `stale` (no scan back within its bound) is
   // no count at all, and holds as work running does: /exit is never typed on it (Train K, K3a).
   const bg = panePid ? await backgroundCount(name, panePid, { lines, fresh: true }) : { total: 0 };
-  // ⚠ A LOOK'S HOLD IS REMEMBERED (Train L, L4f). Work that shows under the box only while /exit
-  // is in it is gone from this read once the quit cleared its /exit, and each re-read typed /exit
-  // and its clear again (about 175 pairs in the queue's 10 minutes). The rows under the box read
-  // after that look's hold (submitExit) say work runs, as the exit prompt's word does, until a read
-  // shows them changed. No read holds; a read with no closed box is a change (the quit reads again
-  // before any key, and two such looks per request at most, above).
-  const kept = rec && rec.lookHold && typeof rec.lookHold.rows === 'string' ? rec.lookHold.rows : null;
-  const under = kept !== null && lines ? typing.rowsUnderBox(lines) : null;
-  const lookSaid = kept !== null && (!lines || (under !== null && under.join('\n') === kept));
+  // ⚠ AFTER A LOOK'S HOLD ONLY A READ WITH THE BOX EMPTY AND NO WORK LETS GO (Train L, L4g): the
+  // hint read here, with a closed box drawn and nothing in it, counts no work (`bg`, below). A read
+  // that does not come back, no box drawn, or anything in the box holds as work running does.
+  const boxText = rec && rec.lookHold && lines && typing.composerDrawn(lines)
+    ? typing.composerText(lines, { dropGhost: true }) : null;
+  const lookSaid = !!(rec && rec.lookHold) && !(boxText != null && String(boxText).trim() === '');
   const exitSaid = lookSaid || !!(rec && rec.exitDialogAt && Date.now() - rec.exitDialogAt < EXIT_DIALOG_HOLD_MS);
   const attached = ((await attachedCount(name)) || 0) > 0;
   const stateWord = st ? st.state : null;
@@ -8864,7 +8870,10 @@ async function restartHold(name, { force = false, panePid = null, rec = null } =
   // A count nobody could read (`stale`: no scan back within its bound, or one that failed) holds
   // where work running holds, ahead of `force` (lib/runtime), and says so in its own word; work
   // Claude Code's own exit prompt reported is `background` whatever the count (K3a-fix).
-  const said = word === 'background' && bg.stale && !exitSaid ? 'background-unread' : word;
+  // A look's hold that this read does not let go (above) is `background` whatever else it shows,
+  // as before its 30 s (a read with no box drawn is no dialog of the person's to report).
+  const said = lookSaid ? 'background'
+    : word === 'background' && bg.stale && !exitSaid ? 'background-unread' : word;
   // A hold is kept HOLD_RECHECK_MS from when it was read, a go from the ask (K3a-fix): a count may
   // take up to BG_SCAN_STUCK_MS to come back, and a go timed from then let a queued job type /exit
   // on a directory read about 8 s before (3.30.3, its count read synchronously: about 3 s).
@@ -9195,12 +9204,12 @@ async function quitClaude(name, claude, rec = null) {
   }
   for (let attempt = 1; attempt <= 2; attempt++) {
     const sent = await submitExit(name, { again: attempt > 1 });
-    // ⚠ A LOOK THAT HELD ON WORK IS REMEMBERED, TWICE AT MOST (Train L, L4f): its rows under the
-    // box hold the restart in restartHold until they change, and a second such look holds it for
-    // good, so a held restart types at most two /exit and C-u pairs in all.
+    // ⚠ A LOOK THAT HELD ON WORK IS REMEMBERED, TWICE AT MOST (Train L, L4f/L4g): restartHold holds
+    // the restart 30 s from it and then until a read with the box empty shows no work, and a second
+    // such look holds it for good, so a held restart types at most two /exit and C-u pairs in all.
     if (sent.lookHold && rec) {
       const looks = (rec.lookHold ? rec.lookHold.looks : 0) + 1;
-      rec.lookHold = { rows: sent.lookHold.rows, looks };
+      rec.lookHold = { at: Date.now(), looks };
       if (looks === 2) log(`restart: ${name}: /exit showed background work under the box a second time; holding as background until the queue drops this restart`);
     }
     // A second /exit held by work on the pane (submitExit `again`) types nothing
@@ -9305,25 +9314,20 @@ async function submitExit(name, { again = false } = {}) {
       // the only key the quit types after a look that shows work, and it takes only its own
       // text; the quit then holds as `background` with no prompt drawn.
       let cleared = false;
-      let now = null;
       if (!mine) {
-        now = await capturePaneLines(name, { escapes: true });
+        const now = await capturePaneLines(name, { escapes: true });
         const box = now && !typing.paneBlocks(typing.paneReadyForInput(now).why) && typing.composerDrawn(now)
           ? typing.composerText(now, { dropGhost: true }) : null;
         if (box !== null && String(box).trim() === '/exit') {
           cleared = !(await run('tmux', ['send-keys', '-t', target, 'C-u'])).err;
         }
       }
-      // ⚠ THE HOLD IS REMEMBERED (Train L, L4f): the rows under the box as read right after the
-      // clear (a beat for the redraw), or after the hold when nothing was cleared, go back with it
-      // (`lookHold`, kept by quitClaude). Work that shows only while /exit is in the box is gone
-      // again once it is cleared, and every re-read typed /exit and its clear once more;
-      // restartHold now holds until these rows change. A read that does not come back keeps none.
-      if (cleared) await sleep(SUBMIT_BEAT_MS);
-      const after = cleared || !now ? await capturePaneLines(name, { escapes: true }) : now;
-      const rows = after ? typing.rowsUnderBox(after) : null;
+      // ⚠ THE HOLD IS REMEMBERED (Train L, L4f/L4g): `lookHold` goes back with it (kept by
+      // quitClaude). Work that shows only while /exit is in the box is gone again once it is
+      // cleared, and every re-read typed /exit and its clear once more; restartHold now holds 30 s
+      // from this look, then until a read with the box empty shows no work.
       return {
-        held: 'background', lookHold: { rows: rows ? rows.join('\n') : null },
+        held: 'background', lookHold: true,
         reason: `${look.held.why}; /exit not submitted, ${cleared ? 'and cleared from the box' : 'left in the box'}`,
       };
     }

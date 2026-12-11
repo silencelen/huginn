@@ -1065,22 +1065,6 @@ function composerBox(plain, last) {
   return null;
 }
 
-/**
- * The rows under the composer box's closing rule (the footer: a status line, the mode hint, a
- * menu drawn under the box), escapes stripped and trailing blanks dropped, or null when no
- * closed box is drawn. Two reads' rows say whether the footer changed between them: a held
- * restart keeps them after a look that showed work only once its /exit was typed, and types no
- * new /exit until they differ (huginn-appd submitExit and restartHold, Train L).
- */
-function rowsUnderBox(lines) {
-  const arr = Array.isArray(lines) ? lines : String(lines || '').split('\n');
-  const plain = arr.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
-  let last = -1;
-  for (let i = plain.length - 1; i >= 0; i--) { if (plain[i].trim()) { last = i; break; } }
-  const box = last >= 1 ? composerBox(plain, last) : null;
-  return box && box.bottom >= 0 ? plain.slice(box.bottom + 1, last + 1) : null;
-}
-
 /** Is the composer box drawn, and in shell mode? (`plain` rows, `last` non-blank.) */
 function shellModeBox(plain, last) {
   const box = last >= 0 ? composerBox(plain, last) : null;
@@ -2335,7 +2319,7 @@ module.exports = {
   SESSION_TEXT_MAX, SENDKEYS_BUDGET, CHUNK_SIZE, TYPING_POLL_MS,
   QUEUE_MAX_WAIT_MS, STARTUP_GRACE_MS,
   PASTE_SETTLE_MS, PASTE_SETTLE_POLL_MS, SUBMIT_CONFIRM_MS, SUBMIT_CONFIRM_POLL_MS,
-  composerText, rowsUnderBox, pasteProbe, pasteProbes, pasteLanded, pasteIndistinguishable, composerCleared,
+  composerText, pasteProbe, pasteProbes, pasteLanded, pasteIndistinguishable, composerCleared,
   composerEmpty, recoveryDecision, stripGhost, pasteSafe, sendable, boxHoldsExactly, boxIsOurs,
   enterRefusal, enterHeldLogLine,
   composerHoldsDraft, draftHold, jobHold, DRAFT_HOLD_MAX_MS, LIVE_KEYS_WINDOW_MS,
