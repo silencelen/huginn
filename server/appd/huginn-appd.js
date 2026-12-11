@@ -1257,11 +1257,19 @@ async function queueAddressRename(name, { record = true, wish = null } = {}) {
     if (wish) {
       // Asked again: a name typed by hand while it waited stands, by the rule
       // the reconcile and the pump apply (addressStep): neither the name it had
-      // nor the one it wants nor one of the daemon's own, typed by a person.
-      // Nothing is typed, queued or recorded.
+      // nor the one it wants, typed by a person. Nothing is typed, queued or
+      // recorded.
+      //
+      // ⚠ THE DAEMON'S OWN EARLIER NAMES GIVE NO EXCEPTION HERE (Train K,
+      // rename-final-check 1). The rename route keeps the session's earlier tmux
+      // names among its own (claudeNames), so a person who gave the session one
+      // of them back by hand while the wish waited had it typed over. A wish that
+      // knows the name it had counts only that one and the wanted one as the
+      // daemon's; one that does not (a null read with no name before it) keeps
+      // the daemon's own names, as the reconcile does.
       const reg = loadRegistry()[name] || null;
       const step = sessionNames.addressStep({
-        want, from: had, own: reg && reg.claudeNames, live: row ? row.name : null,
+        want, from: had, own: had ? [] : (reg && reg.claudeNames), live: row ? row.name : null,
         liveSource: row ? row.nameSource : null, retryMs: 0,
       });
       if (step === 'yielded') {
@@ -1303,7 +1311,10 @@ async function queueAddressRename(name, { record = true, wish = null } = {}) {
   const onSettle = (v) => {
     if (v && v.dropped === 'unread') addressWishes.set(name, { at: Date.now(), born: bornQueued, from: renameFrom || null });
   };
-  enqueueSend(name, send.text, { ...send.opts, renameFrom, onSettle }).catch(() => { });
+  // Asked again from a wish that knows the name it had: the paste check counts
+  // only that name and the wanted one as the daemon's, as the wish did above.
+  const renameWish = !!(record && wish && wish.from);
+  enqueueSend(name, send.text, { ...send.opts, renameFrom, renameWish, onSettle }).catch(() => { });
   log(`rename: ${name}: ${send.text} queued, so Claude Code's own name follows`);
   return true;
 }
@@ -1443,8 +1454,12 @@ async function queuedRenameOvertaken(name, entry) {
   const reg = loadRegistry()[name] || null;
   const row = sessionNames.liveRowFor(rows, (st && st.sessionId) || (reg && reg.claudeSessionId));
   if (!row) return null;
+  // A /rename asked again from a wish that knows the name it had: that name and
+  // the wanted one are the daemon's, its earlier names give no exception (the
+  // wish path's rule in queueAddressRename; rename-final-check 1).
+  const own = entry.renameWish && entry.renameFrom ? [] : (reg && reg.claudeNames);
   const step = sessionNames.addressStep({
-    want, from: entry.renameFrom, own: reg && reg.claudeNames, live: row.name, liveSource: row.nameSource, retryMs: 0,
+    want, from: entry.renameFrom, own, live: row.name, liveSource: row.nameSource, retryMs: 0,
   });
   if (step === 'done') {
     log(`rename: ${name}: the queued /rename ${want} is not typed: Claude Code is already called that`);
@@ -6548,6 +6563,10 @@ function enqueueSend(name, text, opts = {}) {
     // A queued `/rename`'s name it renames FROM (queueAddressRename): what
     // queuedRenameOvertaken needs to tell a name typed by hand since.
     renameFrom: typeof opts.renameFrom === 'string' && opts.renameFrom ? opts.renameFrom : null,
+    // A queued `/rename` asked again from a wish that knows the name it had
+    // (queueAddressRename): queuedRenameOvertaken then counts only renameFrom and
+    // the wanted name as the daemon's, not the session's earlier names.
+    renameWish: opts.renameWish === true,
     // A ceiling of this entry's own on the wait for a turn boundary, in ms
     // (typing.dropReason); the lane's ten minutes without one. The restart
     // sweep's job carries a minute.
