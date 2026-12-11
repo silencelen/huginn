@@ -3,10 +3,12 @@
 // HOSTILE CHECKS ON THE PUSH RETIRE ORDER (2026-12-11).
 //
 // A dead push token now leaves push.json only after clients.json is on disk
-// without the phone's row: retireClientRows, which deliverPush and the daily
-// sweep await for up to 5 s. These checks run the real functions, lifted out of
-// huginn-appd.js, against an in-memory push.json and a clients.json whose rename
-// the test holds, so the order shows without a daemon and on any box.
+// without the phone's row: retireClientRows, which the daily sweep awaits for up
+// to 5 s. deliverPush does not wait for it: it returns right after its sends and
+// retires each dead token in the background, off its caller's path. These checks
+// run the real functions, lifted out of huginn-appd.js, against an in-memory
+// push.json and a clients.json whose rename the test holds, so the order shows
+// without a daemon and on any box.
 //
 // FINDING: the alert tick pushes its alerts one after another and awaits each
 // deliverPush. With a dead token registered and a clients.json save that does
@@ -98,11 +100,14 @@ test('GUARD: two alerts at once: the dead token leaves push.json only once clien
   const timer = setTimeout(() => open(), 300);
   await Promise.all([w.box.deliverPush({ kind: 'alert', key: 'a' }), w.box.deliverPush({ kind: 'alert', key: 'b' })]);
   // deliverPush returns right after its sends (the FINDING): the retirement runs
-  // off its path, so wait for the retirement itself, with a time limit.
-  for (const end = Date.now() + 4000; (has(w.pushDisk, DEAD_TOK) || has(w.clientsDisk, DEAD)) && Date.now() < end;) {
+  // off its path, so wait for the retirement itself, with a time limit, and fail
+  // when the limit ended the wait: a retirement that throws or never finishes.
+  const retired = () => !has(w.pushDisk, DEAD_TOK) && !has(w.clientsDisk, DEAD);
+  for (const end = Date.now() + 4000; !retired() && Date.now() < end;) {
     await new Promise((r) => setTimeout(r, 10));
   }
   clearTimeout(timer);
+  assert.ok(retired(), 'the wait ended by its 4 s limit, not by the retirement: the token or the row is still on disk');
   const early = w.pushSaves.filter((s) => !s.token && s.row);
   assert.deepEqual(early, [], 'push.json was saved without the token while clients.json still held the row');
   assert.ok(!has(w.pushDisk, DEAD_TOK), 'the dead token is retired');
@@ -121,13 +126,16 @@ test('GUARD: a phone that registers a new token while its row save is out keeps 
     setTimeout(() => open(), 100);
   };
   await w.box.deliverPush({ kind: 'alert', key: 'c' });
-  // The retirement runs off deliverPush's path: wait for it, with a time limit.
-  // The registration already took the old token out of push.json, so its verdict
-  // is the push.json save made once clients.json lacks the row.
-  for (const end = Date.now() + 4000; (has(w.pushDisk, DEAD_TOK) || has(w.clientsDisk, DEAD)
-    || !w.pushSaves.some((s) => !s.row)) && Date.now() < end;) {
+  // The retirement runs off deliverPush's path: wait for it, with a time limit,
+  // and fail when the limit ended the wait (a retirement that throws or never
+  // finishes would pass the checks below: the registration alone keeps the new
+  // token). The registration already took the old token out of push.json, so its
+  // verdict is the push.json save made once clients.json lacks the row.
+  const verdict = () => !has(w.pushDisk, DEAD_TOK) && !has(w.clientsDisk, DEAD) && w.pushSaves.some((s) => !s.row);
+  for (const end = Date.now() + 4000; !verdict() && Date.now() < end;) {
     await new Promise((r) => setTimeout(r, 10));
   }
+  assert.ok(verdict(), 'the wait ended by its 4 s limit, not by the retirement: no push.json save once clients.json lacked the row');
   const mine = pushLib.list(w.pushDisk).find((d) => d.installId === DEAD);
   assert.equal(mine && mine.token, 'fresh-token', 'the new registration survives the verdict on the old token');
   assert.ok(has(w.pushDisk, LIVE_TOK), 'the live phone keeps its token');
