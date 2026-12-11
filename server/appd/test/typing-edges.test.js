@@ -255,10 +255,10 @@ test('FINDING C (decided again before the key): no work at quitClaude\'s look, w
   assert.strictEqual(rec.exitDialogAt, null, 'no prompt');
 });
 
-test('FINDING B (the look before the key): a second /exit typed on a hint that counted nothing is not submitted when the look before its Enter shows work; the /exit it typed is cleared from the box (C-u), nothing else is typed, and the restart holds as background', async () => {
+test('FINDING B (the look before the key): an /exit typed on a hint that counted nothing, the first as the second, is not submitted when the look before its Enter shows work; the /exit it typed is cleared from the box (C-u), nothing else is typed, and the restart holds as background', async () => {
   const { s, quit } = quitWorld({ idleWork: false, typedWork: true, goesOnSecond: true });
   const r = await quit({ exitDialogAt: null });
-  assert.deepStrictEqual(s.keys, ['/exit', 'Enter', '/exit', 'C-u'], `keys sent: ${JSON.stringify(s.keys)}`);
+  assert.deepStrictEqual(s.keys, ['/exit', 'C-u'], `keys sent: ${JSON.stringify(s.keys)}`);
   assert.notStrictEqual(s.screen, s.typed, '/exit is not left in the box');
   assert.equal(r.ok, false);
   assert.equal(r.held, 'background');

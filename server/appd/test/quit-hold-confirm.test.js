@@ -92,23 +92,30 @@ function world({ onKey = () => {}, onLook = () => {} } = {}) {
   return { s, quit: (rec) => fns.quitClaude('tk', { pid: 4243, start: 1 }, rec) };
 }
 
-test('FINDING 1 (the first /exit\'s Enter): no work at either read, work shown under the box once /exit is in it: the look before the Enter shows work, so no Enter, no prompt, the restart held as background', async () => {
+test('FINDING 1 (the first /exit\'s Enter): no work at either read, work shown under the box once /exit is in it: the look before the Enter shows work, so no Enter; the /exit typed is cleared (C-u), no prompt, the restart held as background', async () => {
   const { s, quit } = world({ onKey: (st, key) => { if (key === '/exit' && st.exits === 1) st.work = true; } });
-  const rec = { exitDialogAt: null };
+  const rec = {};
   const r = await quit(rec);
-  assert.ok(!s.keys.includes('Enter'), `an Enter was pressed after a look that showed work under the box; keys sent: ${JSON.stringify(s.keys)}`);
+  assert.deepStrictEqual(s.keys, ['/exit', 'C-u'], `keys sent (no Enter after a look that showed work under the box): ${JSON.stringify(s.keys)}`);
   assert.equal(s.asked, 0, 'no prompt drawn');
   assert.deepStrictEqual(s.onPrompt, []);
   assert.equal(r.ok, false);
   assert.equal(r.held, 'background');
-  assert.strictEqual(rec.exitDialogAt, null, 'no prompt, so none is remembered');
+  assert.strictEqual(rec.exitDialogAt, undefined, 'no prompt, so none is remembered');
 });
 
-test('FINDING 2 (the clear): the first /exit taken, the second typed on a hint counting none, work shown under the box from then on: the second /exit holds, and no key at all follows a look that shows work (the C-u included)', async () => {
-  const { s, quit } = world({ onKey: (st, key) => { if (key === '/exit' && st.exits === 2) st.work = true; } });
+test('GUARD 2 (the clear): the first /exit taken, the second typed on a hint counting none, work shown under the box from then on: the second /exit holds; its C-u is typed only on a look with no prompt and the daemon\'s /exit alone in the box, and no other key follows a look that shows work', async () => {
+  let seen = null;
+  const atClear = [];
+  const { s, quit } = world({
+    onKey: (st, key) => { if (key === '/exit' && st.exits === 2) st.work = true; if (key === 'C-u') atClear.push(seen); },
+    onLook: (st) => { seen = { text: st.text, prompt: st.prompt }; },
+  });
   const r = await quit({ exitDialogAt: null });
-  assert.deepStrictEqual(s.keys.slice(0, 3), ['/exit', 'Enter', '/exit'], `keys sent: ${JSON.stringify(s.keys)}`);
-  assert.deepStrictEqual(s.onWork, [], `keys sent right after a look that showed work under the box: ${JSON.stringify(s.onWork)}; all keys ${JSON.stringify(s.keys)}`);
+  assert.deepStrictEqual(s.keys, ['/exit', 'Enter', '/exit', 'C-u'], `keys sent: ${JSON.stringify(s.keys)}`);
+  assert.deepStrictEqual(atClear, [{ text: '/exit', prompt: false }], 'the C-u only after a look with no prompt and exactly the daemon\'s /exit in the box');
+  assert.deepStrictEqual(s.onWork, ['C-u'], `keys sent right after a look that showed work under the box: ${JSON.stringify(s.onWork)}; all keys ${JSON.stringify(s.keys)}`);
+  assert.equal(s.text, '', 'the daemon\'s /exit is not left in the box');
   assert.equal(s.asked, 0, 'no prompt drawn');
   assert.equal(r.ok, false);
   assert.equal(r.held, 'background');

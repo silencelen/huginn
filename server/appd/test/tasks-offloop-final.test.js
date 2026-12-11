@@ -74,8 +74,9 @@ test('a go read on a count that missed a shell begun during its scan: no key at 
   assert.equal(r.ok, false);
   assert.equal(r.held, 'background');
   assert.strictEqual(rec.exitDialogAt, undefined, 'no prompt, so none is remembered');
-  // The job keeps the quit's word, then re-reads on the same blind count: background, force or not,
-  // from the pane's hint (the gate's read of the pane, counted by backgroundCount), not a prompt.
+  // The quit's word, set HOLD_RECHECK_MS ago, is no longer kept, so the hold is read again: the tasks
+  // directory still finds none, and the pane's hint under the box (the gate's read of the pane, counted
+  // by backgroundCount) counts the shell and the monitor: background, force or not, and no prompt.
   const { fns: seen } = lift(['restartHold', 'backgroundCount'], {
     HOLD_RECHECK_MS: 3000, EXIT_DIALOG_HOLD_MS: 60_000,
     checkGates: async () => ({ ...(await gateSaysIdle()), lines: screen.slice() }),
