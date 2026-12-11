@@ -1,14 +1,15 @@
 'use strict';
 // Confirming check of the chat notes: a dropped queued message is said on the
 // chat's page (a note kept on the meta, with a stable noteId, only on the
-// newest read); a Stop with no run answers 409 and empties nothing.
+// newest read); a Stop with no run answers 409 and empties a queue with a note.
 // FINDING = fails on the commit that brought the chat notes; GUARD = holds there.
 //
 //   1 GUARD    a Stop during a plain chat's run: the queued message is dropped
 //              and said exactly once on the newest page, after what the run had
 //              said, with the same noteId on a second read and none on a since
 //              read; nothing is left queued and no new run takes the message.
-//   2 GUARD    a Stop with no run is a 409 that leaves the queue as it was, no note.
+//   2 GUARD    a Stop with no run is a 409 that empties a queue with one note
+//              quoting it; with nothing queued it is a 409 that changes nothing.
 //   3 FINDING  a plain chat's drop note older than its newest page's first event
 //              is on NO page: the newest page skips it as "history above", and an
 //              `until` page (the history above) never carries a note.
@@ -188,17 +189,28 @@ test('1 GUARD: a Stop during a plain chat run drops the queued message and says 
   assert.strictEqual((m.closingNotes || []).length, 1, JSON.stringify(m.closingNotes));
 });
 
-test('2 GUARD: a Stop with no run is a 409 and leaves the queue as it was', async () => {
+test('2 GUARD: a Stop with no run is a 409 that empties a queue with one note, and changes nothing with no queue', async () => {
   assert.strictEqual((readMeta(IDLE).pending || []).length, 1, 'precondition: one queued message');
   const stop = await api('POST', `/v1/chats/${IDLE}/cancel`);
   assert.strictEqual(stop.status, 409, JSON.stringify(stop));
   const m = readMeta(IDLE);
-  assert.strictEqual((m.pending || []).length, 1, 'the queue is untouched');
-  assert.ok(!(m.closingNotes || []).length, 'no note for a drop that did not happen');
+  assert.strictEqual((m.pending || []).length, 0, 'the queue is emptied');
+  assert.strictEqual((m.closingNotes || []).length, 1, `one note: ${JSON.stringify(m.closingNotes)}`);
   const page = await api('GET', `/v1/chats/${IDLE}/transcript`);
   assert.strictEqual(page.status, 200, JSON.stringify(page));
-  assert.ok((page.body.events || []).some((e) => e.queued && /keep me queued/.test(e.text || '')), JSON.stringify(page.body.events));
-  assert.strictEqual(notesOf(page.body.events).length, 0);
+  const events = page.body.events || [];
+  assert.ok(!events.some((e) => e.queued), `nothing left queued: ${JSON.stringify(events)}`);
+  const notes = notesOf(events);
+  assert.strictEqual(notes.length, 1, JSON.stringify(events));
+  assert.match(notes[0].text, /not delivered/);
+  assert.match(notes[0].text, /keep me queued/);
+  // No run and nothing queued: a 409 that changes nothing and adds no note.
+  const was = readMeta(IDLE);
+  const again = await api('POST', `/v1/chats/${IDLE}/cancel`);
+  assert.strictEqual(again.status, 409, JSON.stringify(again));
+  assert.deepStrictEqual(readMeta(IDLE), was, 'queue and meta unchanged');
+  const reread = await api('GET', `/v1/chats/${IDLE}/transcript`);
+  assert.deepStrictEqual(notesOf(reread.body.events).map((e) => e.noteId), [notes[0].noteId], 'no new note');
 });
 
 test("3 FINDING: a plain chat's drop note older than its newest page is said on some page", async () => {

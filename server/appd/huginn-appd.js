@@ -26382,15 +26382,16 @@ async function handleRequest(req, res) {
         // a byte-capped forward page put it mid-history. Each note goes before the
         // first event newer than it, so a plain chat that went on keeps it where
         // it happened; a sealed chat's notes are its last word, at the end. One
-        // older than everything on a page that does not start at the top belongs
-        // to the history above it. `noteId` is stable across reads.
-        const liveTail = (m, events, newest, top) => {
+        // older than everything on the newest page opens that page, wherever the
+        // page starts: the `until` pages above carry no note, so skipping it as
+        // "history above" left it on no page in a long chat. `noteId` is stable
+        // across reads.
+        const liveTail = (m, events, newest) => {
           let out = events;
           const notes = newest && Array.isArray(m.closingNotes) ? m.closingNotes : [];
           for (const [i, n] of notes.entries()) {
             const ts = Number.isFinite(n.ts) ? n.ts : null;
             const at = ts == null || m.sealed ? -1 : out.findIndex((e) => Number.isFinite(e.ts) && e.ts > ts);
-            if (at === 0 && !top) continue;
             const ev = { seq: 0, kind: 'system', ts, sidechain: false, noteId: String(n.id || `${ts}-${i}`), text: String(n.text || '') };
             out = at === -1 ? out.concat(ev) : out.slice(0, at).concat(ev, out.slice(at));
           }
@@ -26434,7 +26435,7 @@ async function handleRequest(req, res) {
             // rather than a live defect — but `prependTranscriptPage` concatenates
             // without deduping, so it would duplicate mid-conversation bubbles the
             // day chat paging is added, as it already exists for sessions and agents.
-            events: until == null ? liveTail(meta, t.events, offset == null, !t.windowStart) : t.events,
+            events: until == null ? liveTail(meta, t.events, offset == null) : t.events,
             modelDisplay: formatModel(t.model),
             running: meta.running,
             mode: meta.mode,
@@ -26472,7 +26473,7 @@ async function handleRequest(req, res) {
         // closed inside it has already traded its queue for its closing note.
         const now = loadMeta(id) || meta;
         const events = untilNum == null
-          ? liveTail(now, delivered, offsetNum == null, !t.windowStart)
+          ? liveTail(now, delivered, offsetNum == null)
           : delivered;
         return sendJson(res, 200, {
           ...t,
@@ -26522,19 +26523,23 @@ async function handleRequest(req, res) {
       }
       if (req.method === 'POST' && sub === '/cancel') {
         const run_ = activeRuns.get(id);
-        // ⚠ NO RUN, NOTHING TOUCHED. This emptied the queue first and only then
-        // answered 409, so a Stop that found no run threw the person's queued
-        // messages away with no note anywhere.
-        if (!run_) return sendErr(res, 409, 'no active run');
+        // ⚠ A STOP WITH NO RUN STILL STOPS THE QUEUE, then answers 409. During a
+        // usage-limit stall there is no run, and this is how a person stops the
+        // messages queued behind it: kept, the re-run after the reset sent them.
+        // Emptied with one note quoting them (a Round's too: no run, so no
+        // finishRoundRun to say it); an empty queue is not written at all. The
+        // stalled turn itself is the stall's (meta.stall), untouched here.
         // ⚠ A DROP IS SAID WHERE THE CHAT IS READ. The queue was cleared here with
         // no note at all, which also left settleRun's cancel note and a Round's
-        // closing note an empty queue. A Round's queue is left to finishRoundRun
-        // (its closing note, when the cancelled run settles); a plain chat's is
-        // dropped now, with the note settleRun's cancel leaves, kept on the meta.
+        // closing note an empty queue. With a run, a Round's queue is left to
+        // finishRoundRun (its closing note, when the cancelled run settles); a
+        // plain chat's is dropped now, with the note settleRun's cancel leaves,
+        // kept on the meta.
         // Reloaded too: no await precedes this one, but the run's own writes are
         // concurrent with it, and the whole-snapshot write-back has the same
         // clobbering shape.
-        if (!meta.roundId) {
+        const dropNow = run_ ? !meta.roundId : ((loadMeta(id) || {}).pending || []).length > 0;
+        if (dropNow) {
           const ts = Math.floor(Date.now() / 1000);
           let text = null;
           let n = 0;
@@ -26542,15 +26547,16 @@ async function handleRequest(req, res) {
             const dropped = drainPending(fresh);
             if (!dropped.length) return;
             n = dropped.length;
-            text = droppedNote(dropped, 'the run was cancelled');
+            text = droppedNote(dropped, run_ ? 'the run was cancelled' : 'the chat was stopped');
             const kept = Array.isArray(fresh.closingNotes) ? fresh.closingNotes : [];
             fresh.closingNotes = kept.concat({ id: `n${ts}-${kept.length}`, ts, text });
           });
           if (text) {
             appendMsg(id, { type: 'system', text, ts });
-            log(`chat ${id} dropped ${n} queued message(s) on cancel`);
+            log(`chat ${id} dropped ${n} queued message(s) on cancel${run_ ? '' : ' (no run)'}`);
           }
         }
+        if (!run_) return sendErr(res, 409, 'no active run');
         cancelRun(run_);
         return sendJson(res, 200, { ok: true });
       }
