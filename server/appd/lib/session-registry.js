@@ -438,9 +438,12 @@ function mergeLive(registry, live, now, nowMs = null, mono = null) {
       // The names this daemon gave its Claude Code (launch `--name`, queued
       // `/rename`; lib/session-names withOwnName), and the address a queued
       // `/rename` must still reach (`{want, from, at, triedAt}`, the address
-      // reconcile): carried for the same reason, or a restart forgets both.
+      // reconcile): carried for the same reason, or a restart forgets both. And
+      // a rename's wish (`{want, at, born, from}`), kept when no registry read
+      // came back for its /rename: the reconcile takes it back after a restart.
       ...(prev && Array.isArray(prev.claudeNames) ? { claudeNames: prev.claudeNames } : {}),
       ...(prev && prev.address ? { address: prev.address } : {}),
+      ...(prev && prev.addressWish ? { addressWish: prev.addressWish } : {}),
       // The person's own /rename title, the description (D13 fix c), likewise,
       // with the Claude session id of the conversation it names (D13 fix d).
       ...(prev && typeof prev.description === 'string'

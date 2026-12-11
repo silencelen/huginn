@@ -1186,10 +1186,17 @@ async function tmuxNameReadback(requested, printed = '') {
  * (the text would go to a shell), not on a CLI without the peer layer. True
  * when it was queued.
  */
-async function queueAddressRename(name, { record = true } = {}) {
+async function queueAddressRename(name, { record = true, wish = null } = {}) {
   if (projectOfSession(name) || (!nameSupported() && claudeVersionKnown())) return false;
   const send = sessionNames.renameSend(name);
   if (!send) return false;
+  const want = send.text.slice('/rename '.length);
+  // ⚠ THE SESSION IT IS FOR, BY ITS BIRTH TAKEN HERE, before any wait (Train K).
+  // A wish took the birth after the bounded read below, or at the let-go, so a
+  // session made again under the name in that wait got the old session's
+  // /rename. A wish asked again ([wish], the address reconcile) keeps its own.
+  const born = (wish && wish.born) || sessionBorn.get(name) || null;
+  const reborn = () => { const b = sessionBorn.get(name); return !!(born && b && b !== born); };
   // An older `/rename` still waiting in the queue would only name it what it
   // is no longer called: only the latest goes. Let go of BEFORE the registry
   // read below (Train K): when that read answers null nothing new is queued,
@@ -1220,25 +1227,67 @@ async function queueAddressRename(name, { record = true } = {}) {
     // disk that hangs) nothing is recorded and nothing is queued this time. The
     // name is kept in memory instead (addressWishes), and the address reconcile
     // asks here again once a read comes back (rename-offloop-check 3).
+    //
+    // ⚠ AND THE NAME IT HAD GOES WITH THE WISH (Train K, rename-pump-confirm 1, 2).
+    // A wish asked again took Claude Code's live name here for the name it was
+    // renamed FROM, so a name the person typed by hand while the wish waited
+    // passed for the old one and the /rename was typed over it. A wish keeps the
+    // name Claude Code had at the rename: the read made then (a let-go keeps
+    // renameFrom), or, when that read never came back, the memo's, taken before
+    // the read (one read after the wait could hold the name typed by hand in it).
+    const had = wish ? (wish.from || null)
+      : ((sessionNames.liveRowFor(nativeRegistryRows, st && st.sessionId) || {}).name || null);
     const rows = await readNativeRegistry(Date.now(), { force: true, offLoop: true });
-    if (!rows) {
-      addressWishes.set(name, { at: Date.now(), born: sessionBorn.get(name) || null });
-      log(`rename: ${name}: no registry read came back in time; /rename not queued, nothing recorded; asked again once a read comes back`);
+    if (reborn()) {
+      log(`rename: ${name}: the session was made again under its name while the registry was read; its /rename is not queued`);
       return false;
     }
-    addressWishes.delete(name);
+    if (!rows) {
+      // ⚠ KEPT ON ITS REGISTRY ENTRY TOO (D13: a restart must not lose an address).
+      // In memory only, the wish was lost with a restart before any read came back
+      // (rename-pump-confirm 3). Not as an address, which is recorded only from a
+      // read (rename-offloop): the reconcile takes the wish back after a restart.
+      const kept = { at: Date.now(), born, from: had };
+      addressWishes.set(name, kept);
+      registryAddressWish(name, { want, ...kept });
+      log(`rename: ${name}: no registry read came back in time; /rename not queued, nothing recorded; kept as a wish (a restart keeps it too), asked again once a read comes back`);
+      return false;
+    }
     const row = sessionNames.liveRowFor(rows, st && st.sessionId);
-    from = row && row.name ? row.name : null;
-    registryAddress(name, { want: send.text.slice('/rename '.length), from, at: Date.now(), triedAt: 0 });
+    if (wish) {
+      // Asked again: a name typed by hand while it waited stands, by the rule
+      // the reconcile and the pump apply (addressStep): neither the name it had
+      // nor the one it wants nor one of the daemon's own, typed by a person.
+      // Nothing is typed, queued or recorded.
+      const reg = loadRegistry()[name] || null;
+      const step = sessionNames.addressStep({
+        want, from: had, own: reg && reg.claudeNames, live: row ? row.name : null,
+        liveSource: row ? row.nameSource : null, retryMs: 0,
+      });
+      if (step === 'yielded') {
+        addressWishes.delete(name);
+        registryAddressWish(name, null);
+        registryAddress(name, null);
+        log(`rename: ${name}: Claude Code was named "${row.name}" by hand; that name stands`);
+        return false;
+      }
+    }
+    addressWishes.delete(name);
+    registryAddressWish(name, null);
+    from = had && wish ? had : (row && row.name ? row.name : null);
+    registryAddress(name, { want, from, at: Date.now(), triedAt: 0 });
   }
   // Version not known yet: recorded, and the reconcile sends it once it is.
   if (!nameSupported()) return false;
   const seen = {};
   if ((await sessionExists(name, seen)) !== true) return false;
+  if (reborn()) {
+    log(`rename: ${name}: the session was made again under its name before its /rename was queued; it is not queued`);
+    return false;
+  }
   const claude = claudeProcessOf(seen.panePid);
   if (!claude || !runtimeLib.looksLikeClaude(claude.argv)) return false;
   letGoOlder();
-  const want = send.text.slice('/rename '.length);
   registryOwnName(name, want);
   const s = loadRegistry();
   if (s[name] && s[name].address) registryAddress(name, { ...s[name].address, triedAt: Date.now() });
@@ -1248,8 +1297,11 @@ async function queueAddressRename(name, { record = true } = {}) {
   // Let go of unchecked in front of what is queued behind it (pumpQueue, 'unread'):
   // kept as a wish, as a null read above is, and asked again once a read comes back.
   // (onSettle: enqueueSend's own promise answers after one pump pass, not with the outcome.)
+  // The wish keeps this session's birth (enqueueSend stamps the same one on the
+  // entry, below) and the name it is renamed from, not the ones at the let-go.
+  const bornQueued = born || sessionBorn.get(name) || null;
   const onSettle = (v) => {
-    if (v && v.dropped === 'unread') addressWishes.set(name, { at: Date.now(), born: sessionBorn.get(name) || null });
+    if (v && v.dropped === 'unread') addressWishes.set(name, { at: Date.now(), born: bornQueued, from: renameFrom || null });
   };
   enqueueSend(name, send.text, { ...send.opts, renameFrom, onSettle }).catch(() => { });
   log(`rename: ${name}: ${send.text} queued, so Claude Code's own name follows`);
@@ -1272,8 +1324,12 @@ const ADDRESS_RETRY_MS = Math.max(200, Number(process.env.HUGINN_APPD_ADDRESS_RE
  * address reconcile asks queueAddressRename again once a read begun after that
  * null has come back, and the wish is let go of once that call recorded it, or
  * when the session ends or is renamed again (the newer rename's own call speaks).
+ * Each keeps the session's birth and the name Claude Code had at the rename
+ * (`from`), both taken then: asked again, a name typed by hand since stands.
+ * A null's wish is also kept on its registry entry (addressWish), which the
+ * reconcile takes back after a restart; a let-go one has its address recorded.
  */
-const addressWishes = new Map();   // name -> { at, born }
+const addressWishes = new Map();   // name -> { at, born, from }
 
 /**
  * The address reconcile, on the registry reconcile's pass: for each live
@@ -1304,6 +1360,9 @@ async function reconcileAddresses(liveNames) {
       registryAddress(name, null);
       continue;
     }
+    // A wish speaks for its session (below): asked again only on a read begun
+    // after it, by its own name from, and never queued by both on one pass.
+    if (addressWishes.has(name)) continue;
     if (!rows) continue;
     const st = readSessionState(name);
     const row = sessionNames.liveRowFor(rows, (st && st.sessionId) || entry.claudeSessionId);
@@ -1329,18 +1388,27 @@ async function reconcileAddresses(liveNames) {
   // A rename made while no registry read came back left only a wish (above).
   // Asked again on a pass whose read came back and was BEGUN after that null:
   // a read that hung across it says nothing about the disk now. Let go of when
-  // the session ended or another took its name.
+  // the session ended or another took its name. A wish a restart left on its
+  // registry entry (addressWish) is taken back first; one whose session was
+  // renamed again since is let go (the newer rename's own call speaks).
+  for (const [name, entry] of Object.entries(loadRegistry())) {
+    const w = entry && entry.addressWish;
+    if (!w || addressWishes.has(name)) continue;
+    if (w.want !== name) { registryAddressWish(name, null); continue; }
+    addressWishes.set(name, { at: Number(w.at) || 0, born: w.born || null, from: w.from || null });
+  }
   for (const name of [...addressWishes.keys()]) {
     const wish = addressWishes.get(name);
     if (!wish) continue;
     const born = sessionBorn.get(name);
     if (!liveNames.has(name) || projectOfSession(name) || (wish.born && born && born !== wish.born)) {
       addressWishes.delete(name);
+      registryAddressWish(name, null);
       continue;
     }
     if (!rows || nativeRegistryAt <= wish.at) continue;
     log(`rename: ${name}: a registry read came back; asking again for the /rename its rename could not queue`);
-    await queueAddressRename(name);
+    await queueAddressRename(name, { wish });
   }
 }
 
@@ -2649,6 +2717,20 @@ function registryAddress(name, address) {
   const s = loadRegistry();
   if (!s[name]) return;
   if (address) s[name].address = address; else delete s[name].address;
+  saveRegistry(s);
+}
+
+/**
+ * A rename's wish (addressWishes) kept on its registry entry, so a restart
+ * before any registry read came back does not lose it (D13): { want, at, born,
+ * from }, or null to let it go. Never an address: none is recorded without a read.
+ */
+function registryAddressWish(name, wish) {
+  const s = loadRegistry();
+  if (!s[name]) return;
+  if (wish) s[name].addressWish = wish;
+  else if (s[name].addressWish) delete s[name].addressWish;
+  else return;
   saveRegistry(s);
 }
 
@@ -22581,6 +22663,10 @@ async function handleRequest(req, res) {
         //                 pump again: not delivered, not dropped, not reported.
         //                 `GET /typing` under the new name says nothing is queued.
         if (launchingAt.has(from)) { launchingAt.set(actual, launchingAt.get(from)); launchingAt.delete(from); }
+        // Its birth time, which a tmux rename keeps: the /rename queued below,
+        // and a wish it leaves, are for THIS session by its birth at the rename
+        // (queueAddressRename), never for one made under the name later.
+        if (sessionBorn.has(from)) { sessionBorn.set(actual, sessionBorn.get(from)); sessionBorn.delete(from); }
         if (unmarkedHeld.delete(from)) unmarkedHeld.add(actual);
         // And what the typing path remembers about it (forgetSessionMemory): the
         // last paste, which the duplicate rule and the draft guard read, travels
