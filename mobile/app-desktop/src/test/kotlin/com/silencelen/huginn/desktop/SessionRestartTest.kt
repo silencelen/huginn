@@ -130,6 +130,18 @@ class SessionRestartTest {
         assertEquals("Restart already under way", RestartWords.holdTip("running", alreadyQueued = true))
     }
 
+    @Test
+    fun `the hold tip says plainly when background work could not be counted`() {
+        // appd 3.30.4 holds as `background-unread` when the session's background work could not be
+        // counted (the scan did not come back in time, or failed): not the same as `background`.
+        val tip = RestartWords.holdTip("background-unread", false)
+        assertEquals("Restart queued · the daemon can't tell yet whether background work is running", tip)
+        assertTrue(tip != RestartWords.holdTip("background", false), "an unread count is not running work")
+        assertFalse(tip.contains("background-unread"), "the wire word reached the reader: $tip")
+        assertEquals("Restart queued · waiting on background-later", RestartWords.holdTip("background-later", false), "a word that only starts like a known one is still said raw")
+        assertEquals("Restart already under way", RestartWords.holdTip("background-unread", alreadyQueued = true))
+    }
+
     // --------------------------------------------------------------- store
 
     @Test

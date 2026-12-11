@@ -49,7 +49,7 @@ object RestartWords {
     /**
      * The hold's tip: what the daemon is waiting on, in the queued-send words,
      * or that a restart was already under way. The reasons are the route's
-     * (`running` · `dialog` · `draft` · `background` · `attached` · `load`).
+     * (`running` · `dialog` · `draft` · `background` · `background-unread` · `attached` · `load`).
      */
     fun holdTip(blockedBy: String?, alreadyQueued: Boolean): String {
         if (alreadyQueued) return "Restart already under way"
@@ -59,6 +59,7 @@ object RestartWords {
             "dialog" -> "Restart queued · a dialog is open on the screen"
             "draft" -> "Restart queued · unsent text in the live view"
             "background" -> "Restart queued · background work is still running"
+            "background-unread" -> "Restart queued · the daemon can't tell yet whether background work is running"
             "attached" -> "Restart queued · somebody is attached to the session — \"$MENU\" again goes ahead anyway"
             "load" -> "Restart queued · waiting for the host to quieten"
             else -> "Restart queued · waiting on $blockedBy"
