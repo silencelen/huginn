@@ -1892,10 +1892,21 @@ function loadSessionMeta(id) {
 /** loadSessionMeta off the loop (fs.promises): the per-row read of every list of sessions. */
 async function loadSessionMetaAsync(id) {
   if (!id || !/^[0-9a-zA-Z_-]{1,64}$/.test(id)) return null;
-  let text = null;
-  try { text = await fs.promises.readFile(sessionMetaPath(id), 'utf8'); } catch { /* none on disk */ }
-  // Asked after the read: a save queued while it was out is newer than what it read.
-  const queued = stateFileLib.pending(sessionMetaPath(id));
+  const file = sessionMetaPath(id);
+  const readNow = async () => { try { return await fs.promises.readFile(file, 'utf8'); } catch { return null; /* none on disk */ } };
+  // Asked before the read and after it. A save queued while the read was out
+  // is newer than what it read: taken from memory. A save queued before the
+  // read and gone after it landed meanwhile, maybe after the read had opened
+  // the older file, and its route may have answered "saved" already: the file
+  // is read again (nothing is queued as that read begins, so it gets that save
+  // or a newer one).
+  const before = stateFileLib.pending(file);
+  let text = await readNow();
+  let queued = stateFileLib.pending(file);
+  if (!queued && before) {
+    text = await readNow();
+    queued = stateFileLib.pending(file);
+  }
   try { return JSON.parse(queued ? queued.text : text); } catch { return null; }
 }
 
@@ -26887,9 +26898,13 @@ resolveBind().then(async (bind) => {
  * removes. True when everything landed.
  */
 async function flushAtStop(ms) {
+  const ledgerLands = usageState.writer ? usageState.writer.flush(ms).catch(() => false) : true;
   const [files, ledger] = await Promise.all([
-    stateFileLib.flushAll(ms).catch(() => false),
-    usageState.writer ? usageState.writer.flush(ms).catch(() => false) : true,
+    // Answered no sooner than the ledger's wait (within the ceiling): a save
+    // made while that is still out (the daemon's timers and requests run until
+    // the exit) is written too, or named.
+    stateFileLib.flushAll(ms, ledgerLands).catch(() => false),
+    ledgerLands,
   ]);
   if (!ledger) log(`usage: the ledger write in flight did not land within ${ms} ms of the stop; the next start removes its temporary file`);
   return files && ledger;
