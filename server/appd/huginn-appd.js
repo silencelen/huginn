@@ -730,6 +730,8 @@ async function handlePairRedeem(req, res) {
 }
 
 function sendJson(res, code, obj) {
+  // A route that changed the session registry answers once it landed (registryHold).
+  if (res.registryHeld && code >= 200 && code < 300 && registryAnswerHeld(res, code, obj)) return;
   const body = JSON.stringify(obj);
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) });
   res.end(body);
@@ -2537,6 +2539,62 @@ function saveRegistry(sessions) {
     stateFileLib.saveSoon(SESSION_REGISTRY_FILE, JSON.stringify({ version: 1, sessions }, null, 2), { log, label: 'session registry' });
     return true;
   } catch (e) { log(`session registry: save failed: ${e.message}`); return false; }
+}
+
+/**
+ * The routes whose change goes through saveRegistry (Train L). Each answers
+ * only once that save has landed: the host tools and the next start read the
+ * file, not this daemon's memory. Mirrors the routes' own patterns; a route
+ * that starts changing the registry is added here. Not here: the sessions list
+ * (a GET; the description it notes is a reconcile and never holds a list) and
+ * a session's question answers, which hold only for a session request
+ * (registryHold in that route): an answer typed into a pane never waits.
+ *   POST   /v1/sessions, /v1/sessions/restore
+ *   POST   /v1/sessions/<name>/rename, /archive, /restart
+ *   DELETE /v1/sessions/<name>
+ *   POST   /v1/archive/<id>/revive
+ *   POST   /v1/projects, /v1/projects/<id>/members, /reopen, /spawn, /approve-change
+ *   DELETE /v1/projects/<id>
+ *   POST   /v1/chats/<id>/questions/<qid> (a chat's session request)
+ */
+function registryRoute(method, p) {
+  if (method === 'POST') {
+    return p === '/v1/sessions' || p === '/v1/sessions/restore' || p === '/v1/projects'
+      || /^\/v1\/sessions\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,49}\/(rename|archive|restart)$/.test(p)
+      || /^\/v1\/archive\/[0-9a-f-]{36}\/revive$/.test(p)
+      || /^\/v1\/projects\/[0-9a-f-]{36}\/(members|reopen|spawn|approve-change)$/.test(p)
+      || /^\/v1\/chats\/[0-9a-f-]{36}\/questions\/[A-Za-z0-9_.-]{1,80}$/.test(p);
+  }
+  if (method === 'DELETE') {
+    return /^\/v1\/sessions\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,49}$/.test(p) || /^\/v1\/projects\/[0-9a-f-]{36}$/.test(p);
+  }
+  return false;
+}
+
+/** Marks a registry route's request before it changes anything; its 2xx answer then waits (registryAnswerHeld). */
+function registryHold(res) {
+  const q = stateFileLib.pending(SESSION_REGISTRY_FILE);
+  res.registryHeld = { since: q ? q.gen : 0 };
+}
+
+/**
+ * sendJson's, for a marked request's 2xx answer: when a registry save was
+ * queued since the mark and is not on disk yet, the answer waits for it off the
+ * loop (stateFileLib.landed, bounded by the same 5 s as the notes route) and is
+ * a 503 when it does not land in time: the change stays the newest here and is
+ * written as soon as the disk answers. True when the answer is held. Ticks and
+ * reconcile passes never wait; they answer nobody.
+ */
+function registryAnswerHeld(res, code, obj) {
+  const { since } = res.registryHeld;
+  res.registryHeld = null;
+  const q = stateFileLib.pending(SESSION_REGISTRY_FILE);
+  if (!q || q.gen <= since) return false;
+  stateFileLib.landed(SESSION_REGISTRY_FILE).then((ok) => {
+    if (ok) sendJson(res, code, obj);
+    else sendErr(res, 503, 'the change is not on disk yet: the disk is slow; it is kept and saved as soon as it answers');
+  }).catch((e) => log(`session registry: a held answer was not sent: ${e && e.message}`));
+  return true;
 }
 
 /**
@@ -21156,6 +21214,7 @@ async function handleRequest(req, res) {
   try { u = new URL(req.url, 'http://x'); } catch { /* a 400, below */ }
   const p = u ? (u.pathname.replace(/\/+$/, '') || '/')
     : `<unparseable ${JSON.stringify(String(req.url).slice(0, 64))}>`;
+  if (registryRoute(req.method, p)) registryHold(res);
   // ` PLAIN <addr>` marks a plain-HTTP request from off this host: under
   // HUGINN_APPD_PLAINTEXT=any that is a client still sending its token in the
   // clear, and the migration window ends when these stop appearing. (A 426 is
@@ -23688,6 +23747,8 @@ async function handleRequest(req, res) {
             question: questionsLib.publicQuestion(q),
           });
         }
+        // A session request's yes makes a session (registryRoute); a typed answer never waits.
+        if (q.kind === 'session') registryHold(res);
         const r = await answerQuestion(name, q, body);
         return sendJson(res, r.status, r.body);
       });
