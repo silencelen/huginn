@@ -11154,10 +11154,16 @@ function settleRun(run_, { exitCode = null, failureText = null } = {}) {
     if (run_.cancelled) {
       // Cancel means stop. Respawning from the queue would make the stop
       // button start the very thing it was pressed to end.
+      // ⚠ SAID ON THE PAGE, not only in the store: a chat's page never shows a
+      // store `system` record, so the note is also kept on the meta, where the
+      // transcript route puts it in the conversation at its time.
       const dropped = drainPending(fresh);
       if (dropped.length) {
+        const text = droppedNote(dropped, 'the run was cancelled');
+        const kept = Array.isArray(fresh.closingNotes) ? fresh.closingNotes : [];
+        fresh.closingNotes = kept.concat({ id: `n${ts}-${kept.length}`, ts, text });
         saveMeta(fresh);
-        appendMsg(chatId, { type: 'system', text: droppedNote(dropped, 'the run was cancelled'), ts });
+        appendMsg(chatId, { type: 'system', text, ts });
         log(`chat ${chatId} dropped ${dropped.length} queued message(s) on cancel`);
       }
     } else if (stalled) {
@@ -12033,8 +12039,10 @@ function finishRoundRun(meta, failure, { status: statusOverride = null } = {}) {
       // never shows a store note (a local chat's page is Claude's transcript file
       // plus the queue; a remote one leaves `system` records out), so the sender
       // watched the queued bubble vanish with nothing in its place. Kept on the
-      // meta, which both pages read, as the closed chat's last word.
-      meta.closingNotes = (Array.isArray(meta.closingNotes) ? meta.closingNotes : []).concat({ ts, text });
+      // meta, which both pages read, as the closed chat's last word. The id is
+      // kept with it, so a reader that merges pages can tell it has it already.
+      const kept = Array.isArray(meta.closingNotes) ? meta.closingNotes : [];
+      meta.closingNotes = kept.concat({ id: `n${ts}-${kept.length}`, ts, text });
       saveMeta(meta);
       appendMsg(meta.id, { type: 'system', text, ts });
       log(`round run ${meta.id} dropped ${waiting.length} queued message(s): the run is closed`);
@@ -19905,20 +19913,33 @@ function giveUpOnStalledRun(chatId, why) {
   if (!meta) return;
   const ts = Math.floor(Date.now() / 1000);
   log(`chat ${chatId}: giving up on the usage-limit re-run (${why})`);
+  const said = `the usage-limit re-run was abandoned: ${why}`;
   try {
-    appendMsg(chatId, { type: 'system', text: `the usage-limit re-run was abandoned: ${why}`, ts });
+    appendMsg(chatId, { type: 'system', text: said, ts });
   } catch (e) { log(`chat ${chatId}: could not note the give-up: ${e.message}`); }
   // ⚠ AND ANYTHING STILL QUEUED (#39). The stall's queue is left on disk for the
   // re-run; when there is no re-run, nothing else will ever look at it — the
   // sender got a 202 {queued:true} and their message would sit as a permanently
   // 'queued' bubble that is never delivered, never dropped, and never explained.
   // Same drop-or-say-so rule as the cancel and sealed-Round paths.
+  // ⚠ BOTH NOTES ARE KEPT ON THE META as well, where the chat's page reads them
+  // (a page never shows a store `system` record). A Round chat's queue is NOT
+  // drained here: finishRoundRun below drops it with the closing note the sealed
+  // page shows. Draining it here first left that drain nothing, so the message
+  // vanished from the page with only a store note behind it.
   try {
     const fresh = loadMeta(chatId) || meta;
-    const waiting = drainPending(fresh);
-    if (waiting.length) {
-      saveMeta(fresh);
-      appendMsg(chatId, { type: 'system', text: droppedNote(waiting, `the re-run was abandoned: ${why}`), ts });
+    const keep = (text) => {
+      const kept = Array.isArray(fresh.closingNotes) ? fresh.closingNotes : [];
+      fresh.closingNotes = kept.concat({ id: `n${ts}-${kept.length}`, ts, text });
+    };
+    keep(said);
+    const waiting = meta.roundId ? [] : drainPending(fresh);
+    const text = waiting.length ? droppedNote(waiting, `the re-run was abandoned: ${why}`) : null;
+    if (text) keep(text);
+    saveMeta(fresh);
+    if (text) {
+      appendMsg(chatId, { type: 'system', text, ts });
       log(`chat ${chatId} dropped ${waiting.length} queued message(s) with the abandoned re-run`);
     }
   } catch (e) { log(`chat ${chatId}: could not drain the queue on give-up: ${e.message}`); }
@@ -26353,14 +26374,28 @@ async function handleRequest(req, res) {
       }
       if (req.method === 'GET' && sub === '/transcript') {
         const remote = !!(meta.host && meta.host !== 'local');
-        // The newest page's tail: what a closed Round dropped from its queue
-        // (finishRoundRun's closing note), then what is still queued. Sealed only:
-        // nothing follows a sealed chat's close, so the end of the newest page is
-        // where that note belongs and stays.
-        const liveTail = (m, base) => {
-          const notes = (m.sealed && Array.isArray(m.closingNotes) ? m.closingNotes : [])
-            .map((n, i) => ({ seq: base + i + 1, kind: 'system', ts: n.ts ?? null, sidechain: false, text: String(n.text || '') }));
-          return notes.concat(queuedEvents(m, base + notes.length));
+        // The notes a chat keeps on its meta (`closingNotes`: a queue dropped when
+        // a Round closed, a run was cancelled or a re-run abandoned; the page never
+        // shows a store `system` record), then what is still queued.
+        // ⚠ NOTES ONLY ON THE NEWEST READ (no `offset`, no `until`). A since read
+        // is appended by its reader, so a note on it came back once per read, and
+        // a byte-capped forward page put it mid-history. Each note goes before the
+        // first event newer than it, so a plain chat that went on keeps it where
+        // it happened; a sealed chat's notes are its last word, at the end. One
+        // older than everything on a page that does not start at the top belongs
+        // to the history above it. `noteId` is stable across reads.
+        const liveTail = (m, events, newest, top) => {
+          let out = events;
+          const notes = newest && Array.isArray(m.closingNotes) ? m.closingNotes : [];
+          for (const [i, n] of notes.entries()) {
+            const ts = Number.isFinite(n.ts) ? n.ts : null;
+            const at = ts == null || m.sealed ? -1 : out.findIndex((e) => Number.isFinite(e.ts) && e.ts > ts);
+            if (at === 0 && !top) continue;
+            const ev = { seq: 0, kind: 'system', ts, sidechain: false, noteId: String(n.id || `${ts}-${i}`), text: String(n.text || '') };
+            out = at === -1 ? out.concat(ev) : out.slice(0, at).concat(ev, out.slice(at));
+          }
+          if (out !== events) out = out.map((e, i) => (e.seq === i + 1 ? e : { ...e, seq: i + 1 }));
+          return out.concat(queuedEvents(m, out.length));
         };
         // Checked BEFORE claudeSessionId: a remote chat should show the message
         // you just sent while the device is still picking the job up, and the
@@ -26382,8 +26417,9 @@ async function handleRequest(req, res) {
             return Number.isFinite(n) ? n : null;
           };
           const until = num('until');
+          const offset = num('offset');
           const t = transcriptFromMessages(meta, {
-            offset: num('offset'),
+            offset,
             until,
             limit: Math.max(1, Math.min(800, Number(u.searchParams.get('limit')) || 400)),
           });
@@ -26398,7 +26434,7 @@ async function handleRequest(req, res) {
             // rather than a live defect — but `prependTranscriptPage` concatenates
             // without deduping, so it would duplicate mid-conversation bubbles the
             // day chat paging is added, as it already exists for sessions and agents.
-            events: until == null ? t.events.concat(liveTail(meta, t.events.length)) : t.events,
+            events: until == null ? liveTail(meta, t.events, offset == null, !t.windowStart) : t.events,
             modelDisplay: formatModel(t.model),
             running: meta.running,
             mode: meta.mode,
@@ -26436,7 +26472,7 @@ async function handleRequest(req, res) {
         // closed inside it has already traded its queue for its closing note.
         const now = loadMeta(id) || meta;
         const events = untilNum == null
-          ? delivered.concat(liveTail(now, delivered.length))
+          ? liveTail(now, delivered, offsetNum == null, !t.windowStart)
           : delivered;
         return sendJson(res, 200, {
           ...t,
@@ -26444,7 +26480,8 @@ async function handleRequest(req, res) {
           modelDisplay: formatModel(t.model),
           running: meta.running,
           mode: meta.mode,
-          pending: (meta.pending || []).length,
+          // The same fresh read as the queued bubbles above, so the count agrees.
+          pending: (now.pending || []).length,
         });
       }
 
@@ -26485,11 +26522,35 @@ async function handleRequest(req, res) {
       }
       if (req.method === 'POST' && sub === '/cancel') {
         const run_ = activeRuns.get(id);
+        // ⚠ NO RUN, NOTHING TOUCHED. This emptied the queue first and only then
+        // answered 409, so a Stop that found no run threw the person's queued
+        // messages away with no note anywhere.
+        if (!run_) return sendErr(res, 409, 'no active run');
+        // ⚠ A DROP IS SAID WHERE THE CHAT IS READ. The queue was cleared here with
+        // no note at all, which also left settleRun's cancel note and a Round's
+        // closing note an empty queue. A Round's queue is left to finishRoundRun
+        // (its closing note, when the cancelled run settles); a plain chat's is
+        // dropped now, with the note settleRun's cancel leaves, kept on the meta.
         // Reloaded too: no await precedes this one, but the run's own writes are
         // concurrent with it, and the whole-snapshot write-back has the same
         // clobbering shape.
-        updateMeta(id, (fresh) => { clearPending(fresh); });
-        if (!run_) return sendErr(res, 409, 'no active run');
+        if (!meta.roundId) {
+          const ts = Math.floor(Date.now() / 1000);
+          let text = null;
+          let n = 0;
+          updateMeta(id, (fresh) => {
+            const dropped = drainPending(fresh);
+            if (!dropped.length) return;
+            n = dropped.length;
+            text = droppedNote(dropped, 'the run was cancelled');
+            const kept = Array.isArray(fresh.closingNotes) ? fresh.closingNotes : [];
+            fresh.closingNotes = kept.concat({ id: `n${ts}-${kept.length}`, ts, text });
+          });
+          if (text) {
+            appendMsg(id, { type: 'system', text, ts });
+            log(`chat ${id} dropped ${n} queued message(s) on cancel`);
+          }
+        }
         cancelRun(run_);
         return sendJson(res, 200, { ok: true });
       }
