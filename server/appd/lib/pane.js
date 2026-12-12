@@ -1283,7 +1283,7 @@ module.exports = {
   consentRecommended,
   sameConsent,
   parseModelPicker, modelPickerShown,
-  parseSpinner, parseStatusExtras, spinnerIsCompacting,
+  parseSpinner, parseStatusExtras, spinnerIsCompacting, SPINNER_RE,
   extractLoginUrl, parseStatusLine, fastModeUnavailable, loginPaneState,
   parseBackgroundHint, exitDialog,
 };
