@@ -431,6 +431,7 @@ test('a store the daemon cannot read starts a NEW epoch, not the old one at 0', 
   // dropped" for as long as the install lives.
   const before = await deviceRow(LIVE);
   fs.writeFileSync(dataFile('push.json'), '{"tokens": {"live', { mode: 0o600 });
+  await restartDaemon(); // push.json is now read once at start and kept in memory, so the damage is read at a start
 
   const reg = await api('/v1/push/register', {
     method: 'POST', body: JSON.stringify({ installId: LIVE, token: LIVE_TOKEN, model: 'SM-F966U' }),

@@ -17406,10 +17406,14 @@ const PUSH_STATE = path.join(DATA_DIR, 'push.json');
 const fcm = trySender(FCM_KEY, log);
 
 /**
- * The registry, re-read on every touch.
+ * The registry, in memory (lib/statefile.js): read once here, at start, and saved
+ * off the loop by one coalescing writer, as alerts.json and clients.json are. It
+ * was re-read on every touch and saved with a synchronous write and rename, and
+ * the alert tick did both for every push it sent: on a congested disk the main
+ * thread sat in that open for seconds, with every request queued behind it.
  *
- * ⚠ ANY failure here empties the store, and the next write makes that permanent.
- * That is survivable — a phone re-registers on its next start — but it also
+ * ⚠ A FILE THAT CANNOT BE READ AT START EMPTIES THE STORE, and the next save makes
+ * that permanent. That is survivable — a phone re-registers on its next start — but it also
  * silently resets every install's delivery tally, and the phone compares that
  * tally against its own. A restart at 0 that nobody announces reads to the phone
  * as "the host has sent fewer than I received", i.e. nothing is ever dropped,
@@ -17421,21 +17425,43 @@ const fcm = trySender(FCM_KEY, log);
  * file that may well still exist and still hold counters, so it gets a line —
  * without one, the only evidence is a number quietly starting again from zero.
  */
-function loadPushState() {
-  let raw;
-  try { raw = fs.readFileSync(PUSH_STATE, 'utf8'); }
-  catch (e) {
-    if (e.code !== 'ENOENT') log('push: state unreadable, counters restart under a new epoch', e.code || e.message);
-    return pushLib.emptyState();
-  }
-  try { return JSON.parse(raw); }
-  catch (e) { log('push: state corrupt, counters restart under a new epoch', e.message); return pushLib.emptyState(); }
-}
+const pushStore = stateFileLib.open({
+  file: PUSH_STATE,
+  fallback: () => pushLib.emptyState(),
+  log, label: 'push',
+  // The one read, at start. A store that throws here starts from the fallback;
+  // the lines are said here because open() itself says nothing.
+  readFileSync: (file, enc) => {
+    let raw;
+    try { raw = fs.readFileSync(file, enc); }
+    catch (e) {
+      if (e.code !== 'ENOENT') log('push: state unreadable, counters restart under a new epoch', e.code || e.message);
+      throw e;
+    }
+    let st;
+    try { st = JSON.parse(raw); }
+    catch (e) { log('push: state corrupt, counters restart under a new epoch', e.message); throw e; }
+    if (!st || typeof st !== 'object' || Array.isArray(st)) {
+      log('push: state corrupt, counters restart under a new epoch', 'not an object');
+      throw new Error('push.json does not hold an object');
+    }
+    return raw;
+  },
+});
+/**
+ * A copy of the registry, from memory. A caller changes it freely and only
+ * savePushState commits it, as with the fresh read each call used to get (a
+ * throwaway read in retireClientRows, a register that touches seenAt and saves
+ * nothing).
+ */
+function loadPushState() { return jsonCopy(pushStore.get()); }
+/**
+ * Commits [st] to memory and saves it off the loop. Returns the generation that
+ * carries it, for a caller that answers once it is on disk (pushStore.savedThrough).
+ */
 function savePushState(st) {
-  try {
-    fs.writeFileSync(`${PUSH_STATE}.tmp`, JSON.stringify(st), { mode: 0o600 });
-    fs.renameSync(`${PUSH_STATE}.tmp`, PUSH_STATE);
-  } catch (e) { log('push: could not persist tokens', e.message); }
+  pushStore.set(jsonCopy(st));
+  return pushStore.generation();
 }
 
 /**
@@ -17483,15 +17509,18 @@ function retireDeadInstall(freshPush, installId, token) {
 /**
  * ⚠ THE ROW LANDS BEFORE THE TOKEN LEAVES (2026-12-11).
  *
- * clients.json is saved off the loop (lib/statefile.js) and push.json
- * synchronously, so after the flush above the token left push.json at once and
+ * clients.json is saved off the loop (lib/statefile.js), and push.json was saved
+ * synchronously, so the token left push.json at once and
  * the phone's row left clients.json only when the async write landed: on a
  * congested disk, seconds later (push-retire.test.js caught it on a loaded box).
  * A crash, an OOM kill or a power cut in between kept the row nothing can drop.
  * The other order heals itself: a token still in push.json gets its dead verdict
  * again at the next send, and that retires it. So the rows of the installs that
  * still hold the failed token are dropped and saved here first, and the caller
- * drops the tokens, from a fresh read, only once that save is on disk. When it
+ * drops the tokens, from a fresh read, only once that save is on disk. push.json
+ * is saved off the loop too now (pushStore), and the order holds the same way:
+ * a token leaves the memory only after this resolves true, so every push.json
+ * write that can carry its drop begins after clients.json landed. When it
  * does not land within `ms` (a disk that hangs, a full one) the tokens stay for
  * the next verdict.
  *
@@ -22622,8 +22651,13 @@ async function handleRequest(req, res) {
       // Persisted only on a real change, because the app re-registers on every start
       // and rewriting the file each time buys nothing.
       if (r.changed) {
-        savePushState(st);
+        const saved = savePushState(st);
         log(`push: ${r.rotated ? 'rotated' : 'registered'} token for ${installId}`);
+        // Answered once that save is on disk (bounded, as the notes and registry
+        // routes are), so the app's next step finds its token there. Past the
+        // bound it answers as it did when a save failed: the token is kept in
+        // memory and the store goes on trying.
+        await pushStore.savedThrough(saved, stateFileLib.SAVE_BOUND_MS);
       }
       return sendJson(res, 200, {
         ok: true,
