@@ -315,7 +315,8 @@ test('a session that is already up is not slowed by the settle check', async () 
   // before every Enter would put a second onto every message anyone ever sends,
   // which is a worse bug than the one being fixed.
   const name = startPane('warm');
-  await wait(UP_MS + 400);
+  // Wait for the composer to be drawn (bounded), not for a fixed time.
+  for (let end = Date.now() + 60_000; Date.now() < end && composerOf(name) === null;) await wait(50);
   assert.notEqual(composerOf(name), null, 'precondition: the composer is up');
 
   const t0 = Date.now();

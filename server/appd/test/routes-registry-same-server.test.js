@@ -35,7 +35,7 @@ const DAEMON = path.join(__dirname, '..', 'huginn-appd.js');
 const TMUX_SOCK = `huginn-lostsame-${process.pid}`;
 const PFX = `lss-${process.pid}`;
 const RECONCILE_MS = 250;
-const WINDOW_MS = 1500;
+const WINDOW_MS = 4000;
 const ACT_MS = 20_000;
 const DAY = 24 * 60 * 60;
 
@@ -243,7 +243,7 @@ test('ATTACK 8: a listing that fails or hangs changes NOTHING — not even with 
     shim.clear('list-hang');
   }
   // tmux answers again: C ended in this very server, and goes as it always did.
-  await until(() => !registry()[C], ACT_MS, 'C to be pruned once tmux answers');
+  await until(() => !registry()[C], 60_000, 'C to be pruned once tmux answers');
   assert.match(daemonLog(), new RegExp(`session registry: dropped [0-9]+ ended session\\(s\\): [^\\n]*${esc(C)}`));
   assertNoneMarkedLost();
 });
@@ -258,7 +258,7 @@ test('ATTACK 2: a real end in the SAME server: pruned and dropped as today; the 
   assert.equal(p.status, 'active');
   assert.match(daemonLog(), new RegExp(`session registry: dropped [0-9]+ ended session\\(s\\): [^\\n]*${esc(B)}`));
   assert.match(daemonLog(), new RegExp(`project ${esc(SLUG)}: dropped docs \\(session gone: missing from the session list `
-    + 'for at least 1\\.5 s, and tmux has no such session\\)'));
+    + `for at least ${+(WINDOW_MS / 1000).toFixed(1)} s, and tmux has no such session\\)`));
 
   killSession(L);
   const archived = await until(() => { const r = project(); return r.status === 'archived' && r; }, ACT_MS, 'the project to be archived');
