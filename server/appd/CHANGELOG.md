@@ -9,6 +9,29 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.30.6 — 2026-12-11
+
+### Fixed
+- The usage check no longer reads session transcripts on the main thread. It reads them in the background, at most four
+  at a time, and reads a transcript again only when it has changed. A read that does not come back within 5 seconds
+  decides nothing for that session. A model switch then types no key; its clean-up presses Escape or Ctrl-U only after a
+  fresh look at the screen and never on text a person typed, and a "Switch model?" question it raised is cancelled
+  instead of being left open.
+- Pressing Stop while a chat or a scheduled Round waits for a usage limit to reset now cancels its automatic re-run, and
+  the chat shows a note saying so. Deleting a Round does the same for a run waiting on the reset. Nothing is sent after
+  either, also across a restart. A Stop or a delete that cannot be saved says the re-run may still happen and can be
+  tried again, and a later turn that meets the limit gets its own full set of re-runs.
+- A restart presses Enter on `/exit` only on a screen read taken last, when the input box holds exactly the `/exit` the
+  restart typed and Claude Code is running no turn of its own. Its working row is seen at any height above the box, also
+  when a narrow pane wraps it, and a row waiting on work to finish counts too. An `/exit` typed by hand is never sent or
+  cleared, a read that does not come back presses nothing, a restart types at most two `/exit`, and a diff or a bulleted
+  list on screen no longer holds a restart. When a dropped restart leaves its `/exit` in the box, the journal says so once.
+- The daily push check no longer overlaps a dead-token cleanup already running for the same phone: it leaves that phone
+  to the cleanup and checks again on its next run, so a phone's token is never dropped while its entry is still saved on
+  disk.
+- Tests: six timing-sensitive tests now wait for the event they check or allow more time on a busy machine, and new
+  checks cover the paths above.
+
 ## 3.30.5 — 2026-12-11
 
 ### Fixed
