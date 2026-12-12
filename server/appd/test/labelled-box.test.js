@@ -459,7 +459,10 @@ async function drive(t, prefix, rowsOf, send) {
   for (const [i, s] of DAEMON_SHAPES.entries()) {
     const tag = `${prefix}-${s.cols}-${i}`;
     const { name, out } = await boxSession(tag, rowsOf(s));
-    const r = await send(name);
+    // A starved daemon may not have read the session's state file yet. That refusal types nothing
+    // (the bytes are checked below all the same): send again until the daemon has the state.
+    const noState = (a) => a.status === 409 && /no Claude state recorded/.test(String(a.body && a.body.error));
+    const r = await until(`the daemon to read the state of ${name}`, async () => { const a = await send(name); return noState(a) ? null : a; });
     const typed = await typedBefore(name, out);
     seen.push({ tag, s, name, out, status: r.status, body: r.body, typed });
   }
