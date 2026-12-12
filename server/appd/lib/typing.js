@@ -1084,10 +1084,36 @@ function composerShellMode(lines) {
   return shellModeBox(plain, last);
 }
 
+// A RULE ROW WITH OR WITHOUT WORDS IN IT: a run of the rule's characters anywhere
+// in the row. A named session's top rule carries the session's name
+// (`───── dev ─`), which RULE_RE, and so composerBox, does not take for a rule.
+const RULE_RUN_RE = /[─━—–_=-]{3,}/;
+
+/**
+ * Is the last caret row composerText's fallback found the caret row of a pane
+ * that draws NO box (`boxless`, applyLadder's keysLook, Train M)? Not when a rule
+ * row sits under it: a box is drawn that composerBox did not recognize (a named
+ * session's, or one taller than the lookback), and the row is a line of the
+ * draft in it. Nor when the lookback did not reach the top of the box it opens:
+ * the nearest rule row above it lies above the lookback, or is not the row right
+ * over it (a `❯` quoted inside a taller draft). A pane with no rule row at all
+ * reads as before.
+ */
+function boxlessCaret(plain, caret, last, from) {
+  for (let i = caret + 1; i <= last; i++) { if (RULE_RUN_RE.test(plain[i])) return false; }
+  let r = caret - 1;
+  while (r >= 0 && !RULE_RUN_RE.test(plain[r])) r--;
+  return r < 0 || (r === caret - 1 && r >= from);
+}
+
 // `drawnOnly`: the text of a DRAWN box (composerBox) or null, never the fallback
 // to the last caret row below, which reads a dialog's or the `/model` picker's
 // cursored row as a box (applyLadder's clean-up decides on the box first).
-function composerText(lines, { dropGhost = false, drawnOnly = false } = {}) {
+// `boxless`: the fallback only where no box is drawn around its caret row
+// (boxlessCaret), else null: a person's draft in a box composerBox does not
+// recognize, whose last row quotes `❯` or `❯ s`, is not read as the daemon's
+// own text. composerBox and every other caller read as before.
+function composerText(lines, { dropGhost = false, drawnOnly = false, boxless = false } = {}) {
   const arr = Array.isArray(lines) ? lines : String(lines || '').split('\n');
   const plain = arr.map((l) => stripAnsi(dropGhost ? stripGhost(l) : String(l)).replace(/\s+$/, ''));
   let last = -1;
@@ -1101,6 +1127,7 @@ function composerText(lines, { dropGhost = false, drawnOnly = false } = {}) {
   let caret = box ? box.caret : -1;
   if (caret < 0 && !drawnOnly) {
     for (let i = last; i >= from; i--) { if (CARET_ROW_RE.test(plain[i])) { caret = i; break; } }
+    if (caret >= 0 && boxless && !boxlessCaret(plain, caret, last, from)) return null;
   }
   if (caret < 0) return null;
   // The `!` of shell mode is the box's mode, like the `❯`, not text in it.

@@ -19271,11 +19271,20 @@ async function applyLadder(name, to) {
   // interrupts it, and C-u on their draft erases it.)
   // A pane that draws no box rules at all (an older build) is read as before,
   // AFTER the picker and `Switch model?`: by its last caret row.
+  // ⚠ BUT ONLY A PANE THAT DRAWS NO BOX (Train M, typing's `boxless`). A box
+  // composerBox does not recognize fell to that reading too: a named session's
+  // top rule carries its name, and a draft taller than the 20-row lookback hides
+  // the box's top. A person's draft whose last row quotes `❯`, `❯ s` or
+  // `❯ /model` then read as the daemon's own text, and fail() sent C-u into it.
+  // A rule row (with or without words in it) under the caret row, or a lookback
+  // that did not reach the top of the box: no key. (In a named session that also
+  // leaves the daemon's own `/model` in the box when tmux refused its Enter:
+  // typing nothing is the safe side.)
   // ⚠ ONE ESCAPE STILL BLIND, LEFT AS IT WAS FOR A DECISION: `/model` typed and
   // its Enter not gone (escapeFirst). routes-headroom's "a /model that cannot be
   // SUBMITTED" (older than Train M) pins an Escape there on a look that shows
   // neither the picker nor `Switch model?` (its stand-in draws no typed text).
-  // 'ours' | 'person' | 'picker' | null.
+  // 'ours' | 'person' | 'picker' | 'confirm' (`Switch model?`) | null.
   const keysLook = async () => {
     const c = await run('tmux', ['capture-pane', '-p', '-e', '-t', target]).catch(() => null);
     if (!c || c.err) return null;
@@ -19288,14 +19297,15 @@ async function applyLadder(name, to) {
     if (drawn !== null) return whose(drawn);
     if (modelPickerShown(now)) return 'picker';
     const dialog = detectPrompt(now);
-    if (dialog && dialog.question === 'Switch model?') return 'picker';
-    const caretRow = typing.composerText(now, { dropGhost: true });
+    if (dialog && dialog.question === 'Switch model?') return 'confirm';
+    const caretRow = typing.composerText(now, { dropGhost: true, boxless: true });
     return caretRow === null ? null : whose(caretRow);
   };
+  const holdsKeys = (seen) => seen === 'picker' || seen === 'confirm';
   const fail = async (reason, { escapeFirst = false } = {}) => {
-    if (escapeFirst || await keysLook() === 'picker') await esc();
+    if (escapeFirst || holdsKeys(await keysLook())) await esc();
     const seen = await keysLook();
-    if (seen === 'ours' || seen === 'picker') await run('tmux', ['send-keys', '-t', target, 'C-u']).catch(() => { });
+    if (seen === 'ours' || holdsKeys(seen)) await run('tmux', ['send-keys', '-t', target, 'C-u']).catch(() => { });
     const left = await closePicker({ patience: PICKER_CLOSE_MS });
     return {
       ok: false,
@@ -19305,10 +19315,34 @@ async function applyLadder(name, to) {
   };
   // A picker on screen that cannot be used: closed, and the reason says so.
   // [patience]: as closePicker's, for a picker that may be closing on its own.
-  const giveBack = async (what, { patience = 0 } = {}) => {
-    const left = await closePicker({ patience });
+  //
+  // ⚠ [sTyped]: AND THE `Switch model?` OUR OWN `s` RAISED (Train M). With no
+  // transcript (ENOENT) or a switch record that was not read, the check after
+  // `s` answers unknown and the move gives back here; closePicker looks for the
+  // picker only, so the dialog stayed open with Yes highlighted: the person's
+  // next Enter switched the model and their typing went into it. A look that
+  // shows it (a drawn box still decides first: keysLook) gets Escape, the
+  // cancel, since the switch was not confirmed; never Enter. A late redraw gets
+  // PICKER_CLOSE_MS to go before the next look decides, and a picker the Escape
+  // went back to is closePicker's. Before `s` no such dialog is ours to cancel.
+  const giveBack = async (what, { patience = 0, sTyped = false } = {}) => {
+    let left = await closePicker({ patience });
+    let cancels = 0;
+    let confirmOpen = false;
+    while (sTyped && !left.open) {
+      confirmOpen = await keysLook() === 'confirm';
+      if (!confirmOpen || cancels >= PICKER_ESCAPES) break;
+      await esc();
+      cancels += 1;
+      const by = Date.now() + PICKER_CLOSE_MS;
+      while (Date.now() < by && await keysLook() === 'confirm') await sleep(200);
+      const again = await closePicker();
+      left = { open: again.open, escapes: left.escapes + again.escapes };
+    }
     const after = left.open ? 'it is still open after Escape'
-      : left.escapes ? 'it was closed with Escape' : 'it closed before Escape was needed';
+      : confirmOpen ? 'Switch model? is still open after Escape'
+        : cancels ? 'Switch model? was cancelled with Escape'
+          : left.escapes ? 'it was closed with Escape' : 'it closed before Escape was needed';
     return { ok: false, delivery: 'delivery_unconfirmed', reason: `${what}; ${after}` };
   };
 
@@ -19518,7 +19552,7 @@ async function applyLadder(name, to) {
       if (hookSaysMoved()) return moved('hook');
       const why = tAt == null ? 'there is no transcript to find Claude Code\'s record of the switch in'
         : 'Claude Code\'s record of the switch was not read in time';
-      return giveBack(`${why}, so the switch could not be confirmed`, { patience: PICKER_CLOSE_MS });
+      return giveBack(`${why}, so the switch could not be confirmed`, { patience: PICKER_CLOSE_MS, sTyped: true });
     }
     if (!confirmed) {
       // The dialog by its STRUCTURE — a live selector, one caret, nothing of the
