@@ -331,16 +331,19 @@ test('the dashboard route answers at the cap with the fast member\'s numbers, th
   assert.ok(ping.ms < pingBound(),`a request beside the walk is not stalled by it (${ping.ms} ms)`);
 
   // The walk finishes; a later poll has the member, and never re-reads it.
-  const by = Date.now() + 60_000;
+  // The walk's own time stretches with the host too: the minute scales by the slowness measured during the run (at most
+  // 8 minutes, under the test timeout).
+  const started = Date.now();
+  const landBound = () => Math.min(480_000, Math.round(60_000 * slowness));
   let done = null;
-  while (Date.now() < by) {
+  while (Date.now() < started + landBound()) {
     await wait(500);
     const r = await get(`/v1/projects/${id}/dashboard`);
     remeasure();
     assert.ok(r.ms < answerBound(),`every poll answers at the cap (${r.ms} ms)`);
     if (r.body.pending === 0) { done = r.body; break; }
   }
-  assert.ok(done, 'the slow member landed within a minute');
+  assert.ok(done, `the slow member landed within a minute, scaled by this host's slowness (${landBound()} ms)`);
   const slowRow = done.members.find((m) => m.role === 'slow');
   assert.equal(slowRow.pending, false);
   assert.equal(slowRow.turns, 70_000, 'with the whole conversation counted');
