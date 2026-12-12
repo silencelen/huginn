@@ -65,7 +65,10 @@ const STATUS_RE = /^\s*\[[^\]]+\]\s+\S/;                // '[andrev] Opus 5 · m
 // with LIVE_STATUS_RE plus the four clock glyphs ◴◵◶◷; the progress/board/effort
 // glyphs ◯◐◑◒◓◉⧉ are deliberately excluded (captured live 2026-08-10, fixture
 // plan-approval-with-task).
-const SPINNER_RE = /^\s*[✢✦✧✳✴✶✷✸✹✺✻✼✽◴◵◶◷·∙∗*+]\s/;
+// SPINNER_GLYPHS is that one glyph list, as a character class's contents: SPINNER_RE
+// is built from it, and so are lib/typing's working-row patterns.
+const SPINNER_GLYPHS = '✢✦✧✳✴✶✷✸✹✺✻✼✽◴◵◶◷·∙∗*+';
+const SPINNER_RE = new RegExp(`^\\s*[${SPINNER_GLYPHS}]\\s`);
 // A terminal ANSWERING a query, typed into the composer because nothing was
 // reading the tty when the answer arrived. Captured live on 2026-08-26 from
 // /v1/sessions?preview=1, where a session's headline was:
@@ -1283,7 +1286,7 @@ module.exports = {
   consentRecommended,
   sameConsent,
   parseModelPicker, modelPickerShown,
-  parseSpinner, parseStatusExtras, spinnerIsCompacting, SPINNER_RE,
+  parseSpinner, parseStatusExtras, spinnerIsCompacting, SPINNER_RE, SPINNER_GLYPHS,
   extractLoginUrl, parseStatusLine, fastModeUnavailable, loginPaneState,
   parseBackgroundHint, exitDialog,
 };

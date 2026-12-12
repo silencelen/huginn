@@ -10,7 +10,7 @@
 // against Claude Code v2.1.258 on a 200x50 pane.
 
 const { randomBytes } = require('node:crypto');
-const { stripAnsi, detectPrompt, detectTrustDialog, detectUnnumberedSelector, SPINNER_RE } = require('./pane');
+const { stripAnsi, detectPrompt, detectTrustDialog, detectUnnumberedSelector, SPINNER_GLYPHS } = require('./pane');
 const { overlayUp: sideOverlayUp } = require('./sidequestion');
 
 /**
@@ -1066,11 +1066,11 @@ function composerBox(plain, last) {
 }
 
 /**
- * The glyphs Claude Code's working row opens with, as a character class: lib/pane's SPINNER_RE set
- * (one list: the sparkles and asterisks its spinner turns through, `·` among them, and the clock
- * glyphs ◴◵◶◷), and `∴`, the thinking row's (`∴ Thinking…`).
+ * The glyphs Claude Code's working row opens with, as a character class: lib/pane's SPINNER_GLYPHS,
+ * the one list its SPINNER_RE is built from (the sparkles and asterisks its spinner turns through,
+ * `·` among them, and the clock glyphs ◴◵◶◷), and `∴`, the thinking row's (`∴ Thinking…`).
  */
-const WORK_GLYPH = `[${SPINNER_RE.source.match(/\[([^\]]+)\]/)[1]}∴]`;
+const WORK_GLYPH = `[${SPINNER_GLYPHS}∴]`;
 /**
  * Claude Code's working row: a glyph, then a verb that ends in an ellipsis (`✻ Thinking…`, or a
  * task's own words, `✶ Running the quit tests…`), whatever follows on the row, since a narrow pane
@@ -1091,13 +1091,18 @@ const GLYPH_ROW_RE = new RegExp(`^\\s*${WORK_GLYPH}(?:\\s|$)`);
  */
 const FINISHED_ROW_RE = new RegExp(`^\\s*${WORK_GLYPH}\\s+(?:\\p{L}+ed|Thought)\\s+for\\s+\\d+(?:ms|[smhd])(?:\\s+\\d+(?:ms|[smhd]))*(?:\\s|$)`, 'iu');
 /**
- * `·` is also the separator Claude Code puts inside its rows (`✻ Worked for 6s · done 12:59 AM`,
- * `⎿  Monitor started · task … · timeout 600s`), which a narrow pane's wrap can move to a row's
- * start. Such a row under a non-blank row carries that row on, unless its first word ends in "ing"
- * as a working row's verb does (`· Running 2 agents`); under a blank row, or as the screen's first
- * row, it opens a row of its own (Claude Code draws its working row under a blank row).
+ * `*`, `+` and `·` double as text: they open a markdown list's rows (`* item`, `+ item`, `· item`)
+ * and a diff's (`+    return x;`, and `+` alone for an added blank line, in a Bash tool's git
+ * diff), and `·` is also the separator Claude Code puts inside its rows (`⎿  Monitor started · task
+ * … · timeout 600s`), which a narrow pane's wrap can move to a row's start. A row one of them opens
+ * (TEXT_GLYPH_ROW_RE) counts by itself only with an ellipsis (WORKING_ROW_RE), a "Waiting for"
+ * start (WAITING_ROW_RE) or a first word that ends in "ing" (`· Running 2 agents`,
+ * TEXT_GLYPH_COUNTS_RE). Any other, the glyph alone included, counts only when the rows under it
+ * carry it on to an ellipsis, as a finished row's do, so a verb the width split still holds. Every
+ * other glyph row counts unless it is a finished row.
  */
-const DOT_RUN_ON_RE = /^\s*·\s+(?!\p{L}*ing(?:\s|$))\S/iu;
+const TEXT_GLYPH_ROW_RE = /^\s*[*+·](?:\s|$)/;
+const TEXT_GLYPH_COUNTS_RE = /^\s*[*+·]\s+\S*ing(?:\s|$)/i;
 /**
  * A row that cannot carry on the row above it cut by the width: a blank row, another glyph row, `⎿`
  * (a tool's result or a tip under a row) in any column, Claude Code's own screen at column 0 (the
@@ -1122,9 +1127,9 @@ const WAITING_ROW_RE = new RegExp(`^\\s*${WORK_GLYPH}\\s+Waiting for\\b`, 'i');
  * Any row WORKING_ROW_RE or WAITING_ROW_RE matches counts, at any height: a task list under the
  * row put it 13 rows up, past the 12 rows this once read, and a 44-column pane wrapped the real
  * row after "9.1k", which a pattern for the whole row refused. So does any other glyph row
- * (GLYPH_ROW_RE) but a finished one (FINISHED_ROW_RE) or a `·` run-on (DOT_RUN_ON_RE); those two
- * count when the rows under them, down to a row that cannot carry them on (NOT_VERB_TAIL_RE),
- * bring a verb the width cut on to its ellipsis. A row counted wrongly only holds the restart; a
+ * (GLYPH_ROW_RE) but a finished one (FINISHED_ROW_RE) or one `*`, `+` or `·` opens without an
+ * "-ing" first word (TEXT_GLYPH_COUNTS_RE); those count when the rows under them, down to a row
+ * that cannot carry them on (NOT_VERB_TAIL_RE), bring a verb the width cut on to its ellipsis. A row counted wrongly only holds the restart; a
  * row missed lets an Enter go while Claude Code runs a turn. No lines, or no box drawn: true,
  * since no read says that no turn runs.
  */
@@ -1142,9 +1147,8 @@ function workingRowShows(lines) {
     const row = plain[i];
     if (WORKING_ROW_RE.test(row) || WAITING_ROW_RE.test(row)) return true;
     if (!GLYPH_ROW_RE.test(row)) continue;
-    const runOn = i > 0 && plain[i - 1] !== '' && DOT_RUN_ON_RE.test(row);
-    if (!runOn && !FINISHED_ROW_RE.test(row)) return true;
-    // A finished row, or a `·` run-on: the width may still have cut a verb before its ellipsis.
+    if (TEXT_GLYPH_ROW_RE.test(row) ? TEXT_GLYPH_COUNTS_RE.test(row) : !FINISHED_ROW_RE.test(row)) return true;
+    // A finished row, or a `*`, `+` or `·` row with no -ing verb: the width may have cut a verb before its ellipsis.
     for (let j = i + 1; j < box.top && !NOT_VERB_TAIL_RE.test(plain[j]); j++) {
       if (plain[j].includes('…')) return true;
     }
