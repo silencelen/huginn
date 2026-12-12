@@ -221,4 +221,10 @@ function stallHooks() {
       return real.call(fsx, p, ...a);
     };
   }
+  // The headroom reader reads the transcript off the main thread (Train M): its open counts too.
+  const open = fsx.promises.open;
+  fsx.promises.open = function seenOpen(p, ...a) {
+    if (String(p) === transcript && on('armed') && / at (?:async )?readHeadroomTail /.test(String(new Error().stack))) note('tail');
+    return open.call(fsx.promises, p, ...a);
+  };
 }
