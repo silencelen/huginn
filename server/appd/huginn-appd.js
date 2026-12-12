@@ -5464,6 +5464,14 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
     if (!typed && (typing.composerText(now, { dropGhost: true }) || '') !== '') {
       return { ok: false, code: 409, message: 'the prompt already holds text — clear it from the Screen tab, then send the command again' };
     }
+    // ⚠ A `!` BOX NO READING FINDS (typing.unreadShellBox, Train N). Under a top composerBox cannot
+    // read, an empty caret row in the lookback above (a cut box in the history) lends composerDrawn
+    // a prompt and composerText an empty box, and the box's own `!` row makes composerShellMode
+    // true: no `!` went first and the command was pasted into a box nobody can read, a person's
+    // `! ls` included, with only the look before its Enter left to refuse. Nothing is typed there.
+    if (!typed && typing.unreadShellBox(now)) {
+      return { ok: false, code: 409, message: 'the prompt cannot be read, so the command was not typed — clear it from the Screen tab, then send the command again' };
+    }
     if (!typing.composerShellMode(now)) {
       if (typed) {
         // Held after its paste, and the box left shell mode meanwhile: the

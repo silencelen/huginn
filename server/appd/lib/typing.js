@@ -10,7 +10,7 @@
 // against Claude Code v2.1.258 on a 200x50 pane.
 
 const { randomBytes } = require('node:crypto');
-const { stripAnsi, detectPrompt, detectTrustDialog, detectUnnumberedSelector, SPINNER_GLYPHS } = require('./pane');
+const { stripAnsi, detectPrompt, detectTrustDialog, detectUnnumberedSelector, SPINNER_GLYPHS, boxTopRule } = require('./pane');
 const { overlayUp: sideOverlayUp } = require('./sidequestion');
 
 /**
@@ -1051,16 +1051,25 @@ const SHELL_CARET_ROW_RE = /^!(?:\s|$)/;
  * lookback: no draft to hold for, no shell refusal, a paste that "landed" in
  * the bottom rows — and an Enter that ran the message as a root shell command.
  * The `!` row counts only with the box's closing rule under it as well.
+ *
+ * ⚠ AND THE TOP RULE MAY CARRY LABELS (Train N, lib/pane boxTopRule). Claude Code 2.1.322 writes
+ * fast mode, the effort, "ultracode" or "History n/m" into it (`────── ◉ xhigh · /effort ─`), and
+ * cuts them at a narrow width into a row that starts with a space. Read as no rule, the box was
+ * not seen at all: a `!` box under such a top was no shell mode, and the pump typed a message and
+ * its Enter into it, the slash queue `/context`. A labelled top counts only over the box's plain
+ * closing rule; a top read neither way is no box, as before (`labelled` says which it was).
  */
 function composerBox(plain, last) {
   const from = Math.max(1, last - DIALOG_LOOKBACK);
   for (let i = last; i >= from; i--) {
     const shellMode = SHELL_CARET_ROW_RE.test(plain[i]);
-    if (!(shellMode || CARET_ROW_RE.test(plain[i])) || !RULE_RE.test(plain[i - 1])) continue;
+    if (!(shellMode || CARET_ROW_RE.test(plain[i]))) continue;
     let bottom = -1;
     for (let j = i + 1; j <= last; j++) { if (RULE_RE.test(plain[j])) { bottom = j; break; } }
+    const top = boxTopRule(plain[i - 1], bottom >= 0 ? plain[bottom] : undefined);
+    if (!top) continue;
     if (shellMode && bottom < 0) continue;
-    return { top: i - 1, caret: i, bottom, shellMode };
+    return { top: i - 1, caret: i, bottom, shellMode, labelled: top === 'labelled' };
   }
   return null;
 }
@@ -1163,28 +1172,70 @@ function shellModeBox(plain, last) {
 }
 
 /**
+ * ⚠ A `!` BOX NO READING FINDS (Train N). composerBox reads a top rule only in the shapes lib/pane
+ * boxTopRule knows. Under a top in any other shape (a label five columns in, a wide character in a
+ * label, two rule characters after it, a cut row too narrow) a box in shell mode was no box at all,
+ * so no shell mode: the pump typed a message and its Enter into it, the slash queue `/context`, and
+ * shell mode RUNS what its Enter submits. So when composerBox finds no box, a `!` row at column 0
+ * over a plain rule that no caret row follows (the closing rule of the box it could not read, with
+ * only the `!` row's own lines between them) is shell mode to every send gate (composerShellMode,
+ * enterRefusal). It never lends composerDrawn a box, but an empty caret row in the lookback above
+ * (a cut box in the history) does, through composerDrawn's caret-row fallback, and composerText
+ * then reads that row's empty box: so sendTextToPane's shell-command path asks this itself, and
+ * answers 409 before anything is typed, rather than pasting the command into a box no reading
+ * knows. A `!` echoed in the history above a box composerBox does find is never asked.
+ *
+ * Called with a capture alone (the export), it reads that capture as composerShellMode does.
+ */
+function unreadShellBox(plain, last) {
+  if (last === undefined) {
+    const arr = Array.isArray(plain) ? plain : String(plain || '').split('\n');
+    const rows = arr.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+    let end = -1;
+    for (let i = rows.length - 1; i >= 0; i--) { if (rows[i].trim()) { end = i; break; } }
+    return unreadShellBox(rows, end);
+  }
+  if (last < 0 || composerBox(plain, last)) return false;
+  const from = Math.max(0, last - DIALOG_LOOKBACK);
+  for (let j = last; j >= from; j--) {
+    if (SHELL_CARET_ROW_RE.test(plain[j]) || CARET_ROW_RE.test(plain[j])) return false;
+    if (!RULE_RE.test(plain[j])) continue;
+    // The lowest plain rule, with no caret row under it: the box it closes is the `!` row's when the
+    // nearest caret row above it, with no rule between them, is a `!` row.
+    for (let i = j - 1; i >= Math.max(0, j - DIALOG_LOOKBACK); i--) {
+      if (RULE_RE.test(plain[i]) || CARET_ROW_RE.test(plain[i])) return false;
+      if (SHELL_CARET_ROW_RE.test(plain[i])) return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+/**
  * Is the session's composer in SHELL MODE, where Enter runs what is in the box
- * as a shell command? (See composerBox.) Nothing may be submitted into it: the
- * message would run as a command in the session's directory.
+ * as a shell command? (See composerBox, and unreadShellBox for a `!` box under
+ * a top no reading knows.) Nothing may be submitted into it: the message would
+ * run as a command in the session's directory.
  */
 function composerShellMode(lines) {
   const arr = Array.isArray(lines) ? lines : String(lines || '').split('\n');
   const plain = arr.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
   let last = -1;
   for (let i = plain.length - 1; i >= 0; i--) { if (plain[i].trim()) { last = i; break; } }
-  return shellModeBox(plain, last);
+  return shellModeBox(plain, last) || unreadShellBox(plain, last);
 }
 
 // A RULE ROW WITH OR WITHOUT WORDS IN IT: a run of the rule's characters anywhere
-// in the row. A named session's top rule carries the session's name
-// (`───── dev ─`), which RULE_RE, and so composerBox, does not take for a rule.
+// in the row (`───── ◐ medium · /effort ─`). composerBox takes a labelled top
+// rule only in the shapes lib/pane boxTopRule knows; any other such row is a
+// box this reading does not recognize.
 const RULE_RUN_RE = /[─━—–_=-]{3,}/;
 
 /**
  * Is the last caret row composerText's fallback found the caret row of a pane
  * that draws NO box (`boxless`, applyLadder's keysLook, Train M)? Not when a rule
- * row sits under it: a box is drawn that composerBox did not recognize (a named
- * session's, or one taller than the lookback), and the row is a line of the
+ * row sits under it: a box is drawn that composerBox did not recognize (a top
+ * rule in a shape it does not know, or a box taller than the lookback), and the row is a line of the
  * draft in it. Nor when the lookback did not reach the top of the box it opens:
  * the nearest rule row above it lies above the lookback, or is not the row right
  * over it (a `❯` quoted inside a taller draft). A pane with no rule row at all
@@ -1214,7 +1265,12 @@ function composerText(lines, { dropGhost = false, drawnOnly = false, boxless = f
   // the typed `❯ /btw …` above it is history, not somebody's draft (dialogWhy).
   if (sideOverlayUp(plain)) return null;
   const from = Math.max(0, last - DIALOG_LOOKBACK);
-  const box = composerBox(plain, last);
+  // The box is found on the rows as drawn, the way every other reader finds it: `dropGhost` drops
+  // dim text, and Claude Code draws the labels in a top rule dim (the effort, "History n/m").
+  const drawn = dropGhost ? arr.map((l) => stripAnsi(String(l)).replace(/\s+$/, '')) : plain;
+  let drawnLast = -1;
+  for (let i = drawn.length - 1; i >= 0; i--) { if (drawn[i].trim()) { drawnLast = i; break; } }
+  const box = composerBox(drawn, drawnLast);
   let caret = box ? box.caret : -1;
   if (caret < 0 && !drawnOnly) {
     for (let i = last; i >= from; i--) { if (CARET_ROW_RE.test(plain[i])) { caret = i; break; } }
@@ -1223,7 +1279,8 @@ function composerText(lines, { dropGhost = false, drawnOnly = false, boxless = f
   if (caret < 0) return null;
   // The `!` of shell mode is the box's mode, like the `❯`, not text in it.
   const out = [plain[caret].replace(box && box.shellMode ? /^!\s?/ : /^\s*❯\s?/, '')];
-  for (let i = caret + 1; i <= last; i++) {
+  const end = box && box.bottom >= 0 ? Math.min(last, box.bottom - 1) : last;
+  for (let i = caret + 1; i <= end; i++) {
     if (RULE_RE.test(plain[i])) break;   // column 0 only — see RULE_RE
     out.push(plain[i]);
   }
@@ -1689,7 +1746,9 @@ function enterRefusal(lines, text, { hadComposer = false, shell = false } = {}) 
   // LEFT shell mode between the paste and the Enter would send the command to
   // Claude as a prompt.
   const inShellMode = shellModeBox(plain, last);
-  if (inShellMode && !shell) {
+  // And a `!` box no reading finds (unreadShellBox) is shell mode for a message all the same; a shell
+  // command's Enter there stays refused below, as a box that left shell mode.
+  if ((inShellMode || unreadShellBox(plain, last)) && !shell) {
     return { blockedBy: 'shell', shellMode: true, why: 'the prompt is in shell mode (!), where Enter runs it as a command' };
   }
   const leftShellMode = shell && !inShellMode
@@ -2452,7 +2511,7 @@ module.exports = {
   humanAttentionHold, ATTENTION_HOLD_MAX_MS, submitRefusal, stateStampMs,
   hasHumanUserRecord, kindOf, scanForHuman, scanForTurnStart, DELIVERY_SHOW_MAX_MS, promptSpelling,
   HUMAN_SCAN_MAX_BYTES,
-  paneReadyForInput, paneBlocks, composerDrawn, composerShellMode, workingRowShows, shellPrompt, shellPromptRow, startsClaude,
+  paneReadyForInput, paneBlocks, composerDrawn, composerShellMode, unreadShellBox, workingRowShows, shellPrompt, shellPromptRow, startsClaude,
   startingUp, startingUnmarked, bufferName,
   releaseDecision, dropReason, dropMessage, dropLogLine, typingSnapshot, intoDraftView,
 };

@@ -184,13 +184,13 @@ test('1. the caret-row reading (boxless) reads only a pane that draws no box; co
     const screen = new Pane({ top });
     screen.composer = draft;
     const rows = screen.screen();
-    assert.equal(typing.composerText(rows, { dropGhost: true, drawnOnly: true }), null, `${what}: composerBox does not see this box`);
-    assert.equal(typing.composerText(rows, { dropGhost: true, boxless: true }), null, `${what}: and the caret-row reading gives nothing`);
+    assert.equal(typing.composerText(rows, { dropGhost: true, drawnOnly: true }), top === NAMED_TOP ? draft.replace(/\n/g, '\n  ') : null, `${what}: the box's text (none for a box taller than the lookback)`);
+    assert.equal(typing.composerText(rows, { dropGhost: true, boxless: true }), top === NAMED_TOP ? draft.replace(/\n/g, '\n  ') : null, `${what}: the box's text again, never the caret row's`);
   }
   // Without the option every caller reads as before (the quoted prompt is what the old reading took).
   const named = new Pane({ top: NAMED_TOP });
   named.composer = 'my terminal shows\n❯ s';
-  assert.equal(typing.composerText(named.screen(), { dropGhost: true }), 's');
+  assert.equal(typing.composerText(named.screen(), { dropGhost: true }), 'my terminal shows\n  ❯ s');
   // A pane that draws no rule row at all (an older build) still reads by its last caret row.
   assert.equal(typing.composerText(['● done', '', '❯ /model'], { dropGhost: true, boxless: true }), '/model');
   assert.equal(typing.composerText(['● done', '', '❯ '], { dropGhost: true, boxless: true }), '');
