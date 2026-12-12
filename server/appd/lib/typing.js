@@ -1084,7 +1084,10 @@ function composerShellMode(lines) {
   return shellModeBox(plain, last);
 }
 
-function composerText(lines, { dropGhost = false } = {}) {
+// `drawnOnly`: the text of a DRAWN box (composerBox) or null, never the fallback
+// to the last caret row below, which reads a dialog's or the `/model` picker's
+// cursored row as a box (applyLadder's clean-up decides on the box first).
+function composerText(lines, { dropGhost = false, drawnOnly = false } = {}) {
   const arr = Array.isArray(lines) ? lines : String(lines || '').split('\n');
   const plain = arr.map((l) => stripAnsi(dropGhost ? stripGhost(l) : String(l)).replace(/\s+$/, ''));
   let last = -1;
@@ -1096,7 +1099,7 @@ function composerText(lines, { dropGhost = false } = {}) {
   const from = Math.max(0, last - DIALOG_LOOKBACK);
   const box = composerBox(plain, last);
   let caret = box ? box.caret : -1;
-  if (caret < 0) {
+  if (caret < 0 && !drawnOnly) {
     for (let i = last; i >= from; i--) { if (CARET_ROW_RE.test(plain[i])) { caret = i; break; } }
   }
   if (caret < 0) return null;

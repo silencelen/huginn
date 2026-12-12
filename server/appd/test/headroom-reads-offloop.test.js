@@ -85,9 +85,9 @@ const PIECES = ['headroomRead', 'headroomSessionTail', 'transcriptSliceAsync', '
 /**
  * The pieces over a fresh context: `setAside` is BG_SCAN_STUCK_MS there; readTranscriptTailAsync
  * never answers for a file in `never`, waits `delay(file)` first, and reports each start and end
- * to `seen(file, +1 | -1)`.
+ * to `seen(file, +1 | -1)`. `syncFs` is the fs the lifted pieces see (test 1's tripwires).
  */
-function daemon({ setAside = 5000, never = new Set(), delay = null, seen = null } = {}) {
+function daemon({ setAside = 5000, never = new Set(), delay = null, seen = null, syncFs = fs } = {}) {
   const out = { logs: [], typed: [], queued: [], pushes: [], states: {}, stallUndecided: new WeakSet() };
   const tailAsync = async (file, st, opts) => {
     if (seen) seen(file, +1);
@@ -98,7 +98,7 @@ function daemon({ setAside = 5000, never = new Set(), delay = null, seen = null 
     } finally { if (seen) seen(file, -1); }
   };
   const { fns } = lift(PIECES.filter(defined), {
-    fs, path,
+    fs: syncFs, path,
     readTranscript: transcript.readTranscript, readTranscriptTailAsync: tailAsync,
     headroomLib, paneLib, resumeLib, stateFileLib: { RETRY_AFTER_MS: setAside },
     readSessionState: (n) => out.states[n] || null,
@@ -174,9 +174,31 @@ test('1. the loop stays free: a tick over several sessions on a slow disk, and n
   for (const [name, src] of [['headroomTickInner', tick], ['resumeTick', poll]]) {
     assert.doesNotMatch(src, /noteStall\(rec, s, settings, activeWindows, now\)/, `${name} hands noteStall the tail it read`);
   }
-  for (const name of ['resumeSession', 'ladderUnlessStalled']) {
-    assert.doesNotMatch(piece(name), /tailRecords\(transcriptPath\(/, `${name} reads no tail on the loop`);
+
+  // resumeSession and ladderUnlessStalled read no tail on the loop: by what they do, not by a grep
+  // of their source that a renamed variable dodges. The daemon declares the reader at the top level,
+  // so their branch for a lift without it never runs there; lifted with it, and with tripwires on
+  // the synchronous fs calls, neither reads a transcript synchronously.
+  assert.ok(SRC.includes('\nasync function headroomRead('), 'headroomRead is a top-level declaration');
+  const sync = [];
+  const tripFs = { ...fs };
+  for (const call of ['openSync', 'readFileSync', 'statSync']) {
+    tripFs[call] = (p, ...a) => {
+      if (/\.jsonl$/.test(String(p))) sync.push(`${call} ${path.basename(String(p))}`);
+      return fs[call](p, ...a);
+    };
   }
+  const T = daemon({ setAside: 30_000, syncFs: tripFs });
+  T.session('mover', write('one-stalled', [user('go'), reply(FABLE), limit429()]));
+  assert.match((await T.ladderUnlessStalled('mover', 'opus')).reason || '', /stalled on a usage limit/, 'the stall decides it');
+  T.session('mover', write('one-calm', [user('go'), reply(FABLE)]));
+  assert.equal((await T.ladderUnlessStalled('mover', 'opus')).ok, true, 'a calm session goes on to the move');
+  assert.deepEqual(T.typed, ['mover:opus']);
+  const sa = T.session('answered', write('one-answered', [user('go'), reply(FABLE), limit429(), user('carry on, please')]));
+  const arec = { name: 'answered', stall: { at: Date.now() - 60_000, window: 'session', resetsAt: Date.now() - 1000 } };
+  await T.resumeSession(arec, sa, headroomLib.defaults(), { now: Date.now(), activeWindows: {}, resetWindows: [] });
+  assert.equal(arec.stall.how, 'human', 'resumeSession sees the person who answered');
+  assert.deepEqual(sync, [], 'no synchronous transcript read in resumeSession or ladderUnlessStalled');
 });
 
 // ---- 2 -------------------------------------------------------------------------------------

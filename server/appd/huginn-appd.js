@@ -19257,28 +19257,45 @@ async function applyLadder(name, to) {
   // `/modelYour usage limit has reset. Continue the task…`. Then the look: a
   // picker that is still drawn gets the clean-up's own Escapes.
   //
-  // ⚠ C-u ONLY ON A FRESH LOOK (Train M). The picker can close under the ladder
-  // (the person's own Escape) and a message be begun before this runs: C-u is
-  // pressed only when a look taken after the Escape shows the box holding
-  // nothing but the daemon's own text (`/model`, an `s` that missed the picker,
-  // or nothing), or shows the picker or `Switch model?` our `/model` opened,
-  // which holds the keys with the box hidden behind it. Any other text in the
-  // box, a screen with neither, or a look that did not come back: no C-u.
-  const ownTextOnly = async () => {
+  // ⚠ EACH KEY ON A FRESH LOOK, AND THE BOX DECIDES FIRST (Train M). The picker
+  // can close under the ladder (the person's own Escape, or the switch landing)
+  // and a message be begun, or a turn started, before this runs. So Escape and
+  // C-u each go only on a look taken just before them. A DRAWN box (a rule with
+  // the caret row right under it, typing.composerText's drawnOnly) holding
+  // anything but the daemon's own text (`/model`, an `s` that missed the
+  // picker, or nothing) is a person's: neither key, whatever else is on screen,
+  // a pasted capture of the picker or of `Switch model?` included. With no box
+  // drawn, the picker or `Switch model?` our `/model` opened holds the keys:
+  // Escape closes it and C-u lands in it. A screen with neither, or a look that
+  // did not come back: no key. (An Escape on a turn the person started
+  // interrupts it, and C-u on their draft erases it.)
+  // A pane that draws no box rules at all (an older build) is read as before,
+  // AFTER the picker and `Switch model?`: by its last caret row.
+  // ⚠ ONE ESCAPE STILL BLIND, LEFT AS IT WAS FOR A DECISION: `/model` typed and
+  // its Enter not gone (escapeFirst). routes-headroom's "a /model that cannot be
+  // SUBMITTED" (older than Train M) pins an Escape there on a look that shows
+  // neither the picker nor `Switch model?` (its stand-in draws no typed text).
+  // 'ours' | 'person' | 'picker' | null.
+  const keysLook = async () => {
     const c = await run('tmux', ['capture-pane', '-p', '-e', '-t', target]).catch(() => null);
-    if (!c || c.err) return false;
+    if (!c || c.err) return null;
     const now = String(c.stdout || '').replace(/\n$/, '').split('\n');
-    if (modelPickerShown(now)) return true;
+    const whose = (box) => {
+      const held = box.replace(/\s+/g, ' ').trim();
+      return held === '' || held === '/model' || held === 's' ? 'ours' : 'person';
+    };
+    const drawn = typing.composerText(now, { dropGhost: true, drawnOnly: true });
+    if (drawn !== null) return whose(drawn);
+    if (modelPickerShown(now)) return 'picker';
     const dialog = detectPrompt(now);
-    if (dialog && dialog.question === 'Switch model?') return true;
-    const box = typing.composerText(now, { dropGhost: true });
-    if (box === null) return false;
-    const held = box.replace(/\s+/g, ' ').trim();
-    return held === '' || held === '/model' || held === 's';
+    if (dialog && dialog.question === 'Switch model?') return 'picker';
+    const caretRow = typing.composerText(now, { dropGhost: true });
+    return caretRow === null ? null : whose(caretRow);
   };
-  const fail = async (reason) => {
-    await esc();
-    if (await ownTextOnly()) await run('tmux', ['send-keys', '-t', target, 'C-u']).catch(() => { });
+  const fail = async (reason, { escapeFirst = false } = {}) => {
+    if (escapeFirst || await keysLook() === 'picker') await esc();
+    const seen = await keysLook();
+    if (seen === 'ours' || seen === 'picker') await run('tmux', ['send-keys', '-t', target, 'C-u']).catch(() => { });
     const left = await closePicker({ patience: PICKER_CLOSE_MS });
     return {
       ok: false,
@@ -19303,7 +19320,13 @@ async function applyLadder(name, to) {
   const tFile = transcriptPath(name);
   let tAt = null;
   if (tFile) {
-    const sized = await headroomRead(`size\n${tFile}`, () => fs.promises.stat(tFile).then((st) => st.size, () => null), name);
+    // ENOENT is an answer: no transcript, so no size and no record to confirm a switch by
+    // (ladderSwitchRecorded answers unknown, and the move ends in giveBack). Any other
+    // rejection (EIO, EACCES) is no answer: headroomRead's catch, unknown, nothing typed.
+    const sized = await headroomRead(`size\n${tFile}`, () => fs.promises.stat(tFile).then((st) => st.size, (e) => {
+      if (e && e.code === 'ENOENT') return null;
+      throw e;
+    }), name);
     if (!sized) return { ok: false, delivery: 'delivery_unconfirmed', reason: 'the transcript was not read in time; /model was not typed' };
     tAt = sized.value;
   }
@@ -19340,7 +19363,7 @@ async function applyLadder(name, to) {
   // was the one early exit that skipped the Escape after typing text, so the
   // pump released the next entry into a composer holding `/model` and the
   // session received `/modelYour usage limit has reset. Continue the task…`.
-  if (look.failed) return fail('could not submit /model');
+  if (look.failed) return fail('could not submit /model', { escapeFirst: true });
 
   let lines = null;
   let rows = null;
@@ -19493,7 +19516,9 @@ async function applyLadder(name, to) {
     // presses Escape only while the picker is drawn, never C-u; unconfirmed.
     if (recorded === null) {
       if (hookSaysMoved()) return moved('hook');
-      return giveBack('Claude Code\'s record of the switch was not read in time, so the switch could not be confirmed', { patience: PICKER_CLOSE_MS });
+      const why = tAt == null ? 'there is no transcript to find Claude Code\'s record of the switch in'
+        : 'Claude Code\'s record of the switch was not read in time';
+      return giveBack(`${why}, so the switch could not be confirmed`, { patience: PICKER_CLOSE_MS });
     }
     if (!confirmed) {
       // The dialog by its STRUCTURE — a live selector, one caret, nothing of the
@@ -19546,9 +19571,11 @@ function localCommandOutput(rec) {
  *
  * Read off the loop (headroomRead, Train M): true, false, or null when the read
  * did not come back in time: UNKNOWN, never "no record" (applyLadder gives back).
+ * No transcript, or no size before `/model` (ENOENT), is unknown too: there is
+ * nothing a record could be read from.
  */
 async function ladderSwitchRecorded(file, from, to) {
-  if (!file || from == null) return false;
+  if (!file || from == null) return null;
   const got = await headroomRead(`switch\n${file}\n${from}`, () => transcriptSliceAsync(file, from, 512 * 1024), path.basename(file));
   if (!got) return null;
   const slice = got.value;
@@ -20267,8 +20294,7 @@ async function ladderUnlessStalled(name, to) {
     if (!read) return { ok: false, delivery: 'delivery_unconfirmed', reason: 'the transcript was not read in time; nothing was typed' };
     records = read.records;
   } else {
-    const liftedFile = transcriptPath(name);
-    records = tailRecords(liftedFile);
+    records = tailRecords(transcriptPath(name));
   }
   if (records.length && resumeLib.stallOf(records, {})) {
     return { ok: false, delivery: 'delivery_unconfirmed', reason: 'the session stalled on a usage limit first; nothing was typed' };
