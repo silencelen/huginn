@@ -10,7 +10,7 @@
 // against Claude Code v2.1.258 on a 200x50 pane.
 
 const { randomBytes } = require('node:crypto');
-const { stripAnsi, detectPrompt, detectTrustDialog, detectUnnumberedSelector, parseSpinner } = require('./pane');
+const { stripAnsi, detectPrompt, detectTrustDialog, detectUnnumberedSelector } = require('./pane');
 const { overlayUp: sideOverlayUp } = require('./sidequestion');
 
 /**
@@ -1065,16 +1065,35 @@ function composerBox(plain, last) {
   return null;
 }
 
-/** How many rows above the composer box workingRowShows reads for Claude Code's working row. */
-const WORKING_ROW_LOOKBACK = 12;
+/**
+ * Claude Code's working row (the glyphs lib/pane's LIVE_STATUS_RE knows): a spinner glyph, then a
+ * verb that ends in an ellipsis (`✻ Thinking…`, or a task's own words, `✶ Running the quit
+ * tests…`), whatever follows on the row, since a narrow pane wraps the parenthesis (`(3m 52s · ↓
+ * 9.1k tokens)`) anywhere. A finished turn's row (`✻ Worked for 6s · 1 shell still running`) has
+ * no ellipsis.
+ */
+const WORKING_ROW_RE = /^\s*[✢✦✧✳✽✻✶✸✹✺·∙∗*+]\s+\S[^…]*…/;
+/** That row cut by the pane's width before its ellipsis: the glyph, alone or with part of the verb. */
+const WORKING_HEAD_RE = /^\s*[✢✦✧✳✽✻✶✸✹✺·∙∗*+](?:\s+[^\s…][^…]*)?$/;
+/**
+ * A row that cannot carry on a verb the width cut: a blank row, another glyph row, or the TUI's own
+ * furniture (`⎿` under a row, the `❯` caret, the `●` message bullet, the `⏵` mode hint, a rule or a
+ * box edge). Anything else may be the verb's next part, code and punctuation included.
+ */
+const NOT_VERB_TAIL_RE = /^\s*(?:$|[✢✦✧✳✽✻✶✸✹✺·∙∗*+](?:\s|$)|[⎿❯●⏵─-╿])/;
 
 /**
- * Does Claude Code's working row show just above the composer box (`✻ Thinking… (4s · esc to
- * interrupt)`, as lib/pane parseSpinner reads it), within WORKING_ROW_LOOKBACK rows of the box's
- * top rule? The restart's quit asks it of the read that goes with an /exit's Enter (Train M, M3):
- * a turn Claude Code starts on its own (a task's notification fires no prompt hook, so the
- * session's state word stays idle) shows there before any transcript says so. No lines, or no
- * box drawn: true, since no read says that no turn runs.
+ * Does Claude Code's working row show anywhere above the composer box, from the box's top rule up
+ * to the top of the screen? The restart's quit asks it of the read that goes with an /exit's Enter
+ * (Train M, M3): a turn Claude Code starts on its own (a task's notification fires no prompt hook,
+ * so the session's state word stays idle) shows there before any transcript says so.
+ *
+ * Any row WORKING_ROW_RE matches counts, at any height: a task list under the row put it 13 rows
+ * up, past the 12 rows this once read, and a 44-column pane wrapped the real row after "9.1k",
+ * which a pattern for the whole row refused. So does a row the width cut inside its verb
+ * (WORKING_HEAD_RE) when the rows under it carry the verb on to its ellipsis. A row counted wrongly
+ * only holds the restart; a row missed lets an Enter go while Claude Code runs a turn. No lines,
+ * or no box drawn: true, since no read says that no turn runs.
  */
 function workingRowShows(lines) {
   if (!lines) return true;
@@ -1084,10 +1103,14 @@ function workingRowShows(lines) {
   for (let i = plain.length - 1; i >= 0; i--) { if (plain[i].trim()) { last = i; break; } }
   const box = last >= 0 ? composerBox(plain, last) : null;
   if (!box) return true;
-  // Only the live form, a verb ending in an ellipsis: a finished turn's row ("✻ Baked for 1m · 1
-  // background task still running") names its tasks too, and is no turn of Claude Code's own.
-  const rows = plain.slice(Math.max(0, box.top - WORKING_ROW_LOOKBACK), box.top).filter((r) => r.includes('…'));
-  return rows.length > 0 && parseSpinner(rows) !== null;
+  for (let i = 0; i < box.top; i++) {
+    if (WORKING_ROW_RE.test(plain[i])) return true;
+    if (!WORKING_HEAD_RE.test(plain[i])) continue;
+    for (let j = i + 1; j < box.top && !NOT_VERB_TAIL_RE.test(plain[j]); j++) {
+      if (plain[j].includes('…')) return true;
+    }
+  }
+  return false;
 }
 
 /** Is the composer box drawn, and in shell mode? (`plain` rows, `last` non-blank.) */
