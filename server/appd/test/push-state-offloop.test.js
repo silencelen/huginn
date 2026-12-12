@@ -28,7 +28,7 @@
 // claude runs, the binary named does not exist) whose meta.json is given the
 // shape of a finished run (as routes-alert-hold.test.js).
 //
-// PORT: the block 26340-26359 (port-blocks.test.js), a free port of it for each
+// PORT: the block 26600-26619 (port-blocks.test.js), a free port of it for each
 // start (daemon-port.js). SAFETY: scratch data, state and Claude dirs, a private
 // tmux socket that after() kills, no claude binary, the caller's HUGINN_* dropped.
 require('./no-owner-contact');
@@ -45,7 +45,7 @@ const { freePortInBlock, ownDaemon } = require('./daemon-port');
 const { stopDaemon } = require('./stop-daemon');
 const { cpuMeter, holdsWithCpu, CPU_CEILING_MS } = require('./mainthread-cpu');
 
-const PORT = 26340 + (process.pid % 20);
+const PORT = 26600 + (process.pid % 20);
 const PRELOAD = path.join(__dirname, 'state-offloop-slowdisk.js');
 const TMUX_SOCK = `huginn-test-pushsave-${process.pid}`;
 const SESS = `ps-${process.pid}`;
@@ -114,7 +114,7 @@ function makeRoot(tag) {
  */
 async function startDaemon(root, { slowRoot = path.join(root, 'data'), only = '' } = {}) {
   for (const c of daemons) if (c.exitCode === null && c.signalCode === null) await stopDaemon(c);
-  const port = await freePortInBlock(26340, PORT);
+  const port = await freePortInBlock(26600, PORT);
   const run = { root, port, out: '', token: fs.readFileSync(path.join(root, 'token'), 'utf8') };
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(HUGINN_|TMUX|SLOWDISK_)/.test(k)));
   run.child = spawn(process.execPath, ['--require', PRELOAD, '--require', shimFile, path.join(__dirname, '..', 'huginn-appd.js')], {

@@ -83,6 +83,7 @@ globalThis.fetch = async (input, init) => {
 const note = (what) => { try { fs.appendFileSync(process.env.L8_TIMES, Date.now() + ' ' + what + '\\n'); } catch {} };
 const rename = fs.promises.rename;
 fs.promises.rename = async function (from, to) {
+  if (String(to).endsWith('push.json')) { const r = await rename.call(this, from, to); note('push.json on disk'); return r; }
   if (!String(to).endsWith('clients.json')) return rename.call(this, from, to);
   let ms = 0;
   try { ms = Number(fs.readFileSync(process.env.L8_DELAY, 'utf8')) || 0; } catch {}
