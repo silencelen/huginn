@@ -10,7 +10,7 @@
 // against Claude Code v2.1.258 on a 200x50 pane.
 
 const { randomBytes } = require('node:crypto');
-const { stripAnsi, detectPrompt, detectTrustDialog, detectUnnumberedSelector } = require('./pane');
+const { stripAnsi, detectPrompt, detectTrustDialog, detectUnnumberedSelector, SPINNER_GLYPHS } = require('./pane');
 const { overlayUp: sideOverlayUp } = require('./sidequestion');
 
 /**
@@ -1063,6 +1063,97 @@ function composerBox(plain, last) {
     return { top: i - 1, caret: i, bottom, shellMode };
   }
   return null;
+}
+
+/**
+ * The glyphs Claude Code's working row opens with, as a character class: lib/pane's SPINNER_GLYPHS,
+ * the one list its SPINNER_RE is built from (the sparkles and asterisks its spinner turns through,
+ * `·` among them, and the clock glyphs ◴◵◶◷), and `∴`, the thinking row's (`∴ Thinking…`).
+ */
+const WORK_GLYPH = `[${SPINNER_GLYPHS}∴]`;
+/**
+ * Claude Code's working row: a glyph, then a verb that ends in an ellipsis (`✻ Thinking…`, or a
+ * task's own words, `✶ Running the quit tests…`), whatever follows on the row, since a narrow pane
+ * wraps the parenthesis (`(3m 52s · ↓ 9.1k tokens)`) anywhere.
+ */
+const WORKING_ROW_RE = new RegExp(`^\\s*${WORK_GLYPH}\\s+\\S[^…]*…`);
+/**
+ * Any row that opens with a glyph, alone or with a space after it. It is Claude Code's working row
+ * with no ellipsis too (`✧ Running 2 agents`, `✧ Spawning 3 agents`, a verb the pane's width cut
+ * before its ellipsis), unless it is a finished row (FINISHED_ROW_RE).
+ */
+const GLYPH_ROW_RE = new RegExp(`^\\s*${WORK_GLYPH}(?:\\s|$)`);
+/**
+ * A finished row: a past-tense word, "for" and a duration, whatever follows (`✻ Worked for 6s · 1
+ * shell still running`, `✻ Baked for 1m 3s`, `✻ Waited for 6s`, `∴ Thought for 3s (ctrl+o to show
+ * thinking)`), the one finished shape the captured screens show. Past tense is a word that ends in
+ * "ed", or "Thought"; any other word is no finished row, and the restart holds.
+ */
+const FINISHED_ROW_RE = new RegExp(`^\\s*${WORK_GLYPH}\\s+(?:\\p{L}+ed|Thought)\\s+for\\s+\\d+(?:ms|[smhd])(?:\\s+\\d+(?:ms|[smhd]))*(?:\\s|$)`, 'iu');
+/**
+ * `*`, `+` and `·` double as text: they open a markdown list's rows (`* item`, `+ item`, `· item`)
+ * and a diff's (`+    return x;`, and `+` alone for an added blank line, in a Bash tool's git
+ * diff), and `·` is also the separator Claude Code puts inside its rows (`⎿  Monitor started · task
+ * … · timeout 600s`), which a narrow pane's wrap can move to a row's start. A row one of them opens
+ * (TEXT_GLYPH_ROW_RE) counts by itself only with an ellipsis (WORKING_ROW_RE), a "Waiting for"
+ * start (WAITING_ROW_RE) or a first word that ends in "ing" (`· Running 2 agents`,
+ * TEXT_GLYPH_COUNTS_RE). Any other, the glyph alone included, counts only when the rows under it
+ * carry it on to an ellipsis, as a finished row's do, so a verb the width split still holds. Every
+ * other glyph row counts unless it is a finished row.
+ */
+const TEXT_GLYPH_ROW_RE = /^\s*[*+·](?:\s|$)/;
+const TEXT_GLYPH_COUNTS_RE = /^\s*[*+·]\s+\S*ing(?:\s|$)/i;
+/**
+ * A row that cannot carry on the row above it cut by the width: a blank row, another glyph row, `⎿`
+ * (a tool's result or a tip under a row) in any column, Claude Code's own screen at column 0 (the
+ * `❯` caret, the `●` message bullet, the `⏵` mode hint, a box edge), or a row that is a rule and
+ * nothing else. The same characters further in may be the verb's next part, indented under it, as
+ * code and punctuation may.
+ */
+const NOT_VERB_TAIL_RE = new RegExp(`^(?:\\s*$|\\s*${WORK_GLYPH}(?:\\s|$)|\\s*⎿|[❯●⏵─-╿]|\\s*[─-╿]+$)`);
+/**
+ * A glyph row that waits on work to finish (`✧ Waiting for 1 dynamic workflow to finish`, captured
+ * live), with or without an ellipsis: a turn still runs. Only the row's start is read, since a
+ * narrow pane wraps the rest away; when in doubt, the restart holds.
+ */
+const WAITING_ROW_RE = new RegExp(`^\\s*${WORK_GLYPH}\\s+Waiting for\\b`, 'i');
+
+/**
+ * Does Claude Code's working row show anywhere above the composer box, from the box's top rule up
+ * to the top of the screen? The restart's quit asks it of the read that goes with an /exit's Enter
+ * (Train M, M3): a turn Claude Code starts on its own (a task's notification fires no prompt hook,
+ * so the session's state word stays idle) shows there before any transcript says so.
+ *
+ * Any row WORKING_ROW_RE or WAITING_ROW_RE matches counts, at any height: a task list under the
+ * row put it 13 rows up, past the 12 rows this once read, and a 44-column pane wrapped the real
+ * row after "9.1k", which a pattern for the whole row refused. So does any other glyph row
+ * (GLYPH_ROW_RE) but a finished one (FINISHED_ROW_RE) or one `*`, `+` or `·` opens without an
+ * "-ing" first word (TEXT_GLYPH_COUNTS_RE); those count when the rows under them, down to a row
+ * that cannot carry them on (NOT_VERB_TAIL_RE), bring a verb the width cut on to its ellipsis. A row counted wrongly only holds the restart; a
+ * row missed lets an Enter go while Claude Code runs a turn. No lines, or no box drawn: true,
+ * since no read says that no turn runs.
+ */
+function workingRowShows(lines) {
+  if (!lines) return true;
+  const arr = Array.isArray(lines) ? lines : String(lines).split('\n');
+  // Rows as the `-e` capture gives them carry colour escapes around the glyph, and may carry them
+  // inside the verb: they are stripped here, before any pattern reads a row.
+  const plain = arr.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+  let last = -1;
+  for (let i = plain.length - 1; i >= 0; i--) { if (plain[i].trim()) { last = i; break; } }
+  const box = last >= 0 ? composerBox(plain, last) : null;
+  if (!box) return true;
+  for (let i = 0; i < box.top; i++) {
+    const row = plain[i];
+    if (WORKING_ROW_RE.test(row) || WAITING_ROW_RE.test(row)) return true;
+    if (!GLYPH_ROW_RE.test(row)) continue;
+    if (TEXT_GLYPH_ROW_RE.test(row) ? TEXT_GLYPH_COUNTS_RE.test(row) : !FINISHED_ROW_RE.test(row)) return true;
+    // A finished row, or a `*`, `+` or `·` row with no -ing verb: the width may have cut a verb before its ellipsis.
+    for (let j = i + 1; j < box.top && !NOT_VERB_TAIL_RE.test(plain[j]); j++) {
+      if (plain[j].includes('…')) return true;
+    }
+  }
+  return false;
 }
 
 /** Is the composer box drawn, and in shell mode? (`plain` rows, `last` non-blank.) */
@@ -2331,7 +2422,7 @@ module.exports = {
   humanAttentionHold, ATTENTION_HOLD_MAX_MS, submitRefusal, stateStampMs,
   hasHumanUserRecord, kindOf, scanForHuman, scanForTurnStart, DELIVERY_SHOW_MAX_MS, promptSpelling,
   HUMAN_SCAN_MAX_BYTES,
-  paneReadyForInput, paneBlocks, composerDrawn, composerShellMode, shellPrompt, shellPromptRow, startsClaude,
+  paneReadyForInput, paneBlocks, composerDrawn, composerShellMode, workingRowShows, shellPrompt, shellPromptRow, startsClaude,
   startingUp, startingUnmarked, bufferName,
   releaseDecision, dropReason, dropMessage, dropLogLine, typingSnapshot, intoDraftView,
 };
