@@ -108,8 +108,12 @@ test('FINDING: a check-in while an earlier clients.json write is out rides the a
     w.renames[0].release();
     assert.ok(await w.until(() => w.renames.length === 2, 2000), 'the retirement\'s row save is out');
     assert.ok(has(JSON.parse(w.renames[1].text), 'phone-one'), 'taken after the check-in, it carries the row');
-    sweep = w.box.pushReconcileTick();
-    assert.ok(await w.until(() => !has(w.state, 'phone-one'), 2000), 'the sweep dropped the row in memory; its save waits');
+    let swept = false;
+    sweep = w.box.pushReconcileTick().then((x) => { swept = true; return x; });
+    // Before the fix the sweep dropped the row in memory and its save waited;
+    // since then it leaves an install with a retirement out to that retirement.
+    assert.ok(await w.until(() => swept || !has(w.state, 'phone-one'), 2000),
+      'the sweep dropped the row in memory (its save waits) or left the install to the retirement out');
     w.renames[1].release();
     assert.ok(await w.until(() => inFlight(w) === 0, 4000), 'the alert\'s retirement reached its verdict');
   } finally { w.releaseAll(); }

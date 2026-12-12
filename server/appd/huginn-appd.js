@@ -17488,20 +17488,43 @@ async function pushReconcileTick() {
   const r = await pushLib.reconcile(st, (token) => fcm.validate(token));
   if (!r.dead.length) return { checked: r.checked, dead: 0 };
 
-  // Applied against a FRESH read: the sweep held the network for one round trip
-  // per phone, and POST /v1/push/register writes this same file.
-  // The rows first, on disk (retireClientRows); a save that does not land
-  // leaves every token for the next verdict.
-  if (!(await retireClientRows(r.dead))) return { checked: r.checked, dead: 0 };
-  const fresh = loadPushState();
-  let dropped = 0;
-  for (const d of r.dead) {
-    if (!retireDeadInstall(fresh, d.installId, d.token)) continue;
-    dropped += 1;
-    log(`push: install ${d.installId} gone (uninstalled?) — token + client row dropped`);
+  // ⚠ ONE RETIREMENT AT A TIME PER INSTALL (2026-12-11). retireDeadInstall reads
+  // "the row is not in memory" as "no clients.json write carried a check-in to
+  // disk since the drop", which holds only while nothing else drops that row
+  // meanwhile. The sweep ignored an alert's retirement out on the same install
+  // (deliverPush.retiring): it dropped a row the app had put back by checking
+  // in, after that retirement's row save had taken the row to disk, so the
+  // retirement found no row, dropped the token and saved push.json while
+  // clients.json on disk held the row until the sweep's own save landed (a stop,
+  // or saves that kept failing, in between kept a row with no token). So an
+  // install with a retirement out is left to that retirement this pass (it drops
+  // the token or keeps it for the next verdict; the next sweep looks again), and
+  // the sweep holds deliverPush's keys for its own installs while it waits, so a
+  // verdict meanwhile adds nothing. Checked and taken with no await between them.
+  const retiring = deliverPush.retiring || (deliverPush.retiring = new Set());
+  const out = new Set([...retiring].map((k) => JSON.parse(k)[0]));
+  const dead = r.dead.filter((d) => !out.has(d.installId));
+  if (!dead.length) return { checked: r.checked, dead: 0 };
+  const keys = dead.map((d) => JSON.stringify([d.installId, d.token]));
+  for (const k of keys) retiring.add(k);
+  try {
+    // Applied against a FRESH read: the sweep held the network for one round trip
+    // per phone, and POST /v1/push/register writes this same file.
+    // The rows first, on disk (retireClientRows); a save that does not land
+    // leaves every token for the next verdict.
+    if (!(await retireClientRows(dead))) return { checked: r.checked, dead: 0 };
+    const fresh = loadPushState();
+    let dropped = 0;
+    for (const d of dead) {
+      if (!retireDeadInstall(fresh, d.installId, d.token)) continue;
+      dropped += 1;
+      log(`push: install ${d.installId} gone (uninstalled?) — token + client row dropped`);
+    }
+    if (dropped) savePushState(fresh);
+    return { checked: r.checked, dead: dropped };
+  } finally {
+    for (const k of keys) retiring.delete(k);
   }
-  if (dropped) savePushState(fresh);
-  return { checked: r.checked, dead: dropped };
 }
 
 if (fcm) {
