@@ -10960,8 +10960,17 @@ function chatDir(id) { return path.join(CHATS_DIR, id); }
 function metaPath(id) { return path.join(chatDir(id), 'meta.json'); }
 function msgsPath(id) { return path.join(chatDir(id), 'messages.jsonl'); }
 
-function loadMeta(id) {
-  try { return JSON.parse(fs.readFileSync(metaPath(id), 'utf8')); } catch { return null; }
+/**
+ * The chat's meta, or null. `strict`: null only when there is no meta at all; a
+ * meta that exists but cannot be read throws (a cancel must not take an
+ * unreadable meta for "nothing waiting"). An object, so `.map(loadMeta)`'s index
+ * can never turn it on.
+ */
+function loadMeta(id, { strict = false } = {}) {
+  try { return JSON.parse(fs.readFileSync(metaPath(id), 'utf8')); } catch (e) {
+    if (strict && !(e && e.code === 'ENOENT')) throw e;
+    return null;
+  }
 }
 async function loadMetaAsync(id) {
   try { return JSON.parse(await fs.promises.readFile(metaPath(id), 'utf8')); } catch { return null; }
@@ -10997,8 +11006,8 @@ function saveMeta(meta) {
  * persisted the snapshot it started with, which had no queue in it. Anything
  * changing meta during a run must go through here.
  */
-function updateMeta(id, mutate) {
-  const m = loadMeta(id);
+function updateMeta(id, mutate, { strict = false } = {}) {
+  const m = loadMeta(id, { strict });
   if (!m) return null;
   mutate(m);
   saveMeta(m);
@@ -20705,6 +20714,12 @@ function stopStalledRerun(chatId, text = 'Stopped while waiting for the usage li
   const at = Date.now();
   const ts = Math.floor(at / 1000);
   let cancelled = false;
+  // ⚠ STRICT: A META THAT EXISTS BUT CANNOT BE READ IS A CANCEL THAT FAILED, not
+  // "nothing waiting" (decided 2026-12-11). Read as null, the Round delete went
+  // ahead and the held turn stayed on disk for the reset pass once the file read
+  // again. Only a meta that does not exist at all is nothing waiting; any other
+  // read failure throws here, and the caller answers that the re-run may still
+  // happen. This is the Stop route's second read of the chat too.
   updateMeta(chatId, (fresh) => {
     if (!waitingForReset(fresh)) return;
     cancelled = true;
@@ -20713,7 +20728,7 @@ function stopStalledRerun(chatId, text = 'Stopped while waiting for the usage li
     fresh.stall.why = 'stopped: the re-run was cancelled';
     const kept = Array.isArray(fresh.closingNotes) ? fresh.closingNotes : [];
     fresh.closingNotes = kept.concat({ id: `n${ts}-${kept.length}`, ts, text });
-  });
+  }, { strict: true });
   if (!cancelled) return false;
   try { appendMsg(chatId, { type: 'system', text, ts }); }
   catch (e) { log(`chat ${chatId}: could not note the cancelled re-run: ${e.message}`); }
