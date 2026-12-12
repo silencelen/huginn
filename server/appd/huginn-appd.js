@@ -5342,19 +5342,29 @@ async function recoverLostPaste(name, text, settle, before) {
  * prompt, a hook's question — would take the Enter on its highlighted row, which
  * on a permission prompt is Yes. The capture is the last thing before the key.
  *
- * `refuse(lines)`: the caller's own refusal on that same read, `{blockedBy, why}`
+ * `refuse(lines, seen)`: the caller's own refusal on that same read, `{blockedBy, why}`
  * or null (quitClaude's second /exit: work on the pane, typing-edges B).
+ *
+ * `look()` (Train M, M3; the restart's quit): the caller's gate read (checkGates). Its own `-e`
+ * capture is then the Enter's look in place of the plain one, and `refuse` gets the read as
+ * `seen`: null, and no lines, when it threw or did not come back.
  *
  * @returns {{held?: object, failed?: object}} `held` when no Enter was pressed
  *          and why; `failed` is a result to hand straight back (tmux refused)
  */
-async function enterAfterLook(name, text, { hadComposer = false, shell = false, refuse = null } = {}) {
+async function enterAfterLook(name, text, { hadComposer = false, shell = false, refuse = null, look = null } = {}) {
   // A shell entry's look keeps the escapes: in shell mode Claude Code draws the
   // rest of an earlier command dim after ours, and only an `-e` capture tells
   // that ghost from text somebody put in the box (typing.enterRefusal). Every
   // other send keeps the plain capture it has always had.
-  const lines = await capturePaneLines(name, { escapes: shell });
-  const held = typing.enterRefusal(lines, text, { hadComposer, shell }) || (refuse ? refuse(lines) : null);
+  // ⚠ OR THE CALLER'S GATE READ IS THE LOOK (`look`, Train M, M3): the quit decides each Enter's
+  // turn on checkGates' idle test and its box on that same read's capture, so both come from one
+  // read with nothing awaited between its return and the key. No read is no look: enterRefusal
+  // lets null lines through (the blind rule), so a `refuse` given a `look` must hold on them.
+  let seen = null;
+  if (look) { try { seen = await look(); } catch { seen = null; } }
+  const lines = look ? ((seen && seen.lines) || null) : await capturePaneLines(name, { escapes: shell });
+  const held = typing.enterRefusal(lines, text, { hadComposer, shell }) || (refuse ? refuse(lines, seen) : null);
   if (held) {
     log(typing.enterHeldLogLine(name, held, lines));
     return { held };
@@ -9048,8 +9058,10 @@ const RUNTIME_FILE = path.join(DATA_DIR, 'runtime.json');
 let runtimeNow = null;
 /**
  * Restarts queued or running, by tmux name: `{phase: 'queued'|'cycling', since, force, by, blockedBy, oldGen, lastHold,
- * exitDialogAt, lookHold, onDone}`. `lookHold` (quitClaude, Train L): `{at, looks}`, when the last look that showed
- * work once /exit was typed held (ms), and how many such looks this request has had.
+ * exitDialogAt, lookHold, exitLeft, onDone}`. `lookHold` (quitClaude, Train L): `{at, looks}`, when the last look that
+ * showed work once /exit was typed held (ms), and how many such looks this request has had. `exitLeft` (quitClaude,
+ * Train M): an /exit this request typed was in the box at the last read that saw the box; only that /exit ever gets a
+ * later Enter, and finishRestart says so once when the request ends with it there.
  */
 const restarts = new Map();
 /** Two relaunch failures: waits for a manual restart or a new generation. */
@@ -9319,7 +9331,12 @@ async function restartHold(name, { force = false, panePid = null, rec = null } =
   const lines = gate.lines;
   const dialog = !!lines && typing.paneBlocks(gate.paneWhy);
   const holds = gate.composerHolds;
-  // `/exit` in the box is this restart's own, left by an attempt a dialog held.
+  // ⚠ THE DAEMON'S OWN /exit IS FORGOTTEN ONCE A READ SHOWS THE BOX WITHOUT IT (Train M, M3): an
+  // /exit somebody types into that box afterwards is theirs, and the quit gives it no key at all.
+  if (rec && rec.exitLeft && lines && !dialog && typing.composerDrawn(lines) && holds != null
+    && String(holds).trim() !== '/exit') rec.exitLeft = false;
+  // `/exit` in the box is no draft here: this restart's own, left by an attempt a dialog or a look
+  // held, gets its Enter from submitExit; one somebody typed is held there, with no key.
   const draft = typing.jobHold({ composerHolds: holds }) && String(holds).trim() !== '/exit';
   // A count read after this ask, never one out already; `stale` (no scan back within its bound) is
   // no count at all, and holds as work running does: /exit is never typed on it (Train K, K3a).
@@ -9669,7 +9686,7 @@ function seedStateFile(name, rec) {
  * `held` ('draft' | 'dialog' | 'background') sends the job back to waiting;
  * `/exit` already in the box is submitted next time, never typed twice.
  */
-async function quitClaude(name, claude, rec = null) {
+async function quitClaude(name, claude, rec = null, gate = null) {
   const first = await capturePaneLines(name, { escapes: true });
   // ⚠ A DIALOG ON SCREEN IS A CLAUDE THAT IS THERE, caret or not (2026-12-02):
   // the side question's overlay (`/btw`) in the fullscreen TUI draws no caret
@@ -9689,14 +9706,21 @@ async function quitClaude(name, claude, rec = null) {
     return signalClaude(claude);
   }
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const sent = await submitExit(name, { again: attempt > 1 });
+    // ⚠ ONLY THE DAEMON'S OWN /exit GETS AN ENTER (Train M, M3): one this attempt types, or one an
+    // earlier attempt of this request left in the box (`rec.exitLeft`, as submitExit last read it);
+    // an /exit nobody remembers typing is somebody's own. `gate` (checkGates, which cycleSession
+    // hands in) is read again at each Enter's own look for the turn, never remembered.
+    const sent = await submitExit(name, { again: attempt > 1, gate, left: !!(rec && rec.exitLeft) });
+    if (rec && typeof sent.left === 'boolean') rec.exitLeft = sent.left;
     // ⚠ A LOOK THAT HELD ON WORK IS REMEMBERED, TWICE AT MOST (Train L, L4f/L4g): restartHold holds
     // the restart 30 s from it and then until a read with the box empty shows no work, and a second
     // such look holds it for good, so a held restart types at most two /exit and C-u pairs in all.
+    // A turn that holds the Enter of an /exit left in the box (`recount` false) is no new look: it
+    // typed nothing and cleared nothing; the restart still holds 30 s from it, as for work.
     if (sent.lookHold && rec) {
-      const looks = (rec.lookHold ? rec.lookHold.looks : 0) + 1;
+      const looks = (rec.lookHold ? rec.lookHold.looks : 0) + (sent.recount === false ? 0 : 1);
       rec.lookHold = { at: Date.now(), looks };
-      if (looks === 2) log(`restart: ${name}: /exit showed background work under the box a second time; holding as background until the queue drops this restart`);
+      if (looks === 2 && sent.recount !== false) log(`restart: ${name}: /exit showed background work under the box a second time; holding as background until the queue drops this restart`);
     }
     // A second /exit held by work on the pane (submitExit `again`) types nothing
     // more: the first one's prompt may still come, so one more wait reads for it
@@ -9731,13 +9755,21 @@ async function quitClaude(name, claude, rec = null) {
  * `/exit` into the box and Enter after a look: `{}` when it went, `{held,
  * reason}` for a draft or a dialog (nothing typed over either), `{failed,
  * reason}` when tmux would not, or the pane is not a Claude's any more.
+ * `left` (Train M, M3): whether the daemon's own /exit is in the box after this call, as far as
+ * a read showed (absent: as it was); quitClaude keeps it on `rec.exitLeft` and hands it back in.
  */
-async function submitExit(name, { again = false } = {}) {
+async function submitExit(name, { again = false, gate = null, left = false } = {}) {
   const target = `=${name}:`;
   const lines = await capturePaneLines(name, { escapes: true });
   if (!lines) return { failed: true, reason: 'could not read the pane' };
   if (typing.paneBlocks(typing.paneReadyForInput(lines).why)) return { held: 'dialog', reason: 'a dialog is on screen' };
   if (!typing.composerDrawn(lines)) return { failed: true, reason: 'the composer is gone' };
+  // ⚠ ONLY THE DAEMON'S OWN /exit IS EVER SUBMITTED (Train M, M3). A box holding exactly /exit
+  // is `mine` only when this request left that /exit there (`left`); one nobody remembers typing
+  // is somebody's own, and gets no key at all (below). A box without it forgets it (`left` false).
+  const holds = typing.composerText(lines, { dropGhost: true });
+  const exact = holds !== null && String(holds).trim() === '/exit';
+  const mine = exact && left;
   // ⚠ A SECOND /exit (`again`) ONLY ON A PANE THAT SAYS NO WORK RUNS (Train L,
   // typing-edges B). The first one was taken, and Claude Code draws its
   // "Background work is running" prompt only while work runs, sometimes more than
@@ -9756,32 +9788,51 @@ async function submitExit(name, { again = false } = {}) {
   };
   if (again) {
     const no = unsafe(lines);
-    if (no) return no.blind ? { failed: true, reason: `${no.why}; /exit not typed again` } : { held: 'background', reason: `${no.why}; /exit not typed again` };
+    if (no) return no.blind ? { failed: true, left: mine, reason: `${no.why}; /exit not typed again` } : { held: 'background', left: mine, reason: `${no.why}; /exit not typed again` };
   } else {
     // The first /exit: work on the pane holds before any key (typing-edges C), decided
     // again on this read, since quitClaude's look came an await before it.
     const hint = parseBackgroundHint(lines);
-    if (hint && hint.total > 0) return { held: 'background', reason: `the pane shows background work (${hint.total}); /exit not typed` };
+    if (hint && hint.total > 0) return { held: 'background', left: mine, reason: `the pane shows background work (${hint.total}); /exit not typed` };
   }
-  const holds = typing.composerText(lines, { dropGhost: true });
-  const mine = holds !== null && String(holds).trim() === '/exit';
+  // Somebody's own /exit: no Enter and no clear, on every poll until the box changes or the queue
+  // drops the restart. It holds as `background`, the word a hold the quit cannot see past takes.
+  if (exact && !mine) {
+    return { held: 'background', left: false, reason: 'the box holds an /exit this restart did not type; no Enter, and the box is left as it is' };
+  }
   if (!mine && typing.jobHold({ composerHolds: holds })) {
-    return { held: 'draft', reason: 'there is unsent text in the composer; /exit was not typed' };
+    return { held: 'draft', left: false, reason: 'there is unsent text in the composer; /exit was not typed' };
   }
   if (!mine) {
     const typed = await run('tmux', ['send-keys', '-t', target, '-l', '--', '/exit']);
-    if (typed.err) return { failed: true, reason: 'could not type /exit' };
+    if (typed.err) return { failed: true, left: false, reason: 'could not type /exit' };
     await sleep(SUBMIT_BEAT_MS);
   }
+  // Claude Code's own turn, by the test restartHold puts to checkGates' read (a running state
+  // word, not idle, or no turn yet), on the read at the Enter's own look; no read is a turn.
+  const turning = (g) => !g || g.idle !== true || !!g.noTurnYet || !!(g.sessionState && g.sessionState.state === 'running');
   // ⚠ NO ENTER AFTER A LOOK THAT SHOWS WORK, FIRST /exit OR SECOND (Train L, typing-edges E).
   // Work can show under the box only once /exit is in it, and an Enter then draws the prompt
   // whose Enter row stops the work. So the look before the Enter (the same read as the key)
   // decides on its own: work under the box holds as `background` on either attempt, and the
   // second also holds on no hint (`unsafe`). The first goes on with no hint: the slash menu
   // drawn on the typed /exit takes the hint's row, and no read there says work runs.
+  //
+  // ⚠ AND EVERY QUIT ENTER DECIDES AT ITS OWN LOOK (Train M, M3; both races are older than Train L).
+  // The look is the gate's own read (enterAfterLook `look`), nothing awaited between it and the key.
+  // (longer) The box holds exactly the daemon's /exit: anything more or other is the person's, no
+  // Enter and no clear (`draft`). (turn) Claude Code runs no turn of its own, read again here, not
+  // remembered: a turn holds as work does, and only an /exit THIS attempt typed is cleared (below).
+  // A look that did not come back, or shows no box to read, holds with no Enter and no clear.
   const look = await enterAfterLook(name, '/exit', {
     hadComposer: true,
-    refuse: (l) => {
+    look: gate ? () => gate(name) : null,
+    refuse: (l, seen) => {
+      if (!l) return { blockedBy: 'unread', why: 'the read that goes with the Enter did not come back' };
+      const box = typing.composerText(l, { dropGhost: true });
+      if (box === null) return { blockedBy: 'unread', why: 'the read that goes with the Enter shows no box to read' };
+      if (String(box).trim() !== '/exit') return { blockedBy: 'draft', why: 'the box holds more than the /exit this restart typed, or other text' };
+      if (gate && turning(seen)) return { blockedBy: 'turn', why: 'Claude Code is running a turn of its own (or its turn could not be read)' };
       if (again) { const no = unsafe(l); return no ? { blockedBy: 'background', why: no.why } : null; }
       const hint = parseBackgroundHint(l);
       return hint && hint.total > 0
@@ -9791,7 +9842,10 @@ async function submitExit(name, { again = false } = {}) {
   });
   if (look.held) {
     if (look.held.blockedBy === 'shell') return { failed: true, reason: look.held.why };
-    if (look.held.blockedBy === 'background') {
+    if (look.held.blockedBy === 'draft') return { held: 'draft', left: false, reason: `${look.held.why}; /exit not submitted, the box left as it is` };
+    // No look: the daemon's /exit (this attempt's or the one left) may be in the box; nothing is cleared.
+    if (look.held.blockedBy === 'unread') return { held: 'background', left: true, reason: `${look.held.why}; /exit not submitted, nothing cleared` };
+    if (look.held.blockedBy === 'background' || look.held.blockedBy === 'turn') {
       // ⚠ NOT LEFT IN THE PERSON'S BOX (Train L, typing-edges B and E). A held /exit, first
       // or second, would quit on the person's next Enter and glue their next words to it. The
       // /exit this attempt typed is cleared (C-u, as /model's clean-up does) after one more
@@ -9799,28 +9853,38 @@ async function submitExit(name, { again = false } = {}) {
       // read, a prompt drawn or anything else in the box, and nothing is sent. This C-u is
       // the only key the quit types after a look that shows work, and it takes only its own
       // text; the quit then holds as `background` with no prompt drawn.
+      // ⚠ A TURN CLEARS THE SAME WAY, AND AN /exit LEFT IN THE BOX NEVER (Train M, M3): only the /exit
+      // this attempt typed is cleared; the one an earlier attempt left (`mine`) gets no key while the
+      // pane shows work or a turn ("No keys on a busy pane"). It waits for a later look that passes,
+      // or the queue's drop, where finishRestart says it is still there (`left`).
+      const turn = look.held.blockedBy === 'turn';
       let cleared = false;
+      let stays = mine;
       if (!mine) {
         const now = await capturePaneLines(name, { escapes: true });
         const box = now && !typing.paneBlocks(typing.paneReadyForInput(now).why) && typing.composerDrawn(now)
           ? typing.composerText(now, { dropGhost: true }) : null;
-        if (box !== null && String(box).trim() === '/exit') {
+        const still = box !== null && String(box).trim() === '/exit';
+        if (still) {
           cleared = !(await run('tmux', ['send-keys', '-t', target, 'C-u'])).err;
         }
+        // No read, a prompt drawn or no box: it may be there yet; anything else there is somebody's.
+        stays = !cleared && (box === null || still);
       }
       // ⚠ THE HOLD IS REMEMBERED (Train L, L4f/L4g): `lookHold` goes back with it (kept by
       // quitClaude). Work that shows only while /exit is in the box is gone again once it is
       // cleared, and every re-read typed /exit and its clear once more; restartHold now holds 30 s
-      // from this look, then until a read with the box empty shows no work.
+      // from this look, then until a read with the box empty shows no work. A turn on the /exit
+      // left in the box typed nothing: no new look (`recount` false).
       return {
-        held: 'background', lookHold: true,
+        held: 'background', lookHold: true, recount: !(turn && mine), left: stays,
         reason: `${look.held.why}; /exit not submitted, ${cleared ? 'and cleared from the box' : 'left in the box'}`,
       };
     }
-    return { held: 'dialog', reason: `a dialog opened before /exit was submitted (${look.held.why})` };
+    return { held: 'dialog', left: true, reason: `a dialog opened before /exit was submitted (${look.held.why})` };
   }
-  if (look.failed) return { failed: true, reason: 'could not submit /exit' };
-  return {};
+  if (look.failed) return { failed: true, left: true, reason: 'could not submit /exit' };
+  return { left: false };
 }
 
 /**
@@ -9987,7 +10051,7 @@ async function cycleSession(name, rec) {
   cycleBusy = name;
   log(`restart: ${name}: cycling (${rec.by}${rec.force ? ', forced' : ''}): claude pid ${claude.pid}, relaunch by ${how}`);
   try {
-    const quit = await quitClaude(name, claude, rec);
+    const quit = await quitClaude(name, claude, rec, checkGates);
     if (!quit.ok) {
       if (quit.held) {
         // The sweep yields here too (above); a person's restart waits, and
@@ -10061,6 +10125,13 @@ function finishRestart(name, rec, v) {
     } else {
       log(`restart: ${name}: not restarted (${why}); it stays marked stale`);
     }
+  }
+  // ⚠ ONE LINE WHEN THE REQUEST ENDS WITH ITS OWN /exit IN THE BOX (Train M, M3): no key reaches a
+  // busy pane, so an /exit a look left there stays until a later look passes or the queue drops
+  // the restart; as the last read that saw the box had it, said once (the memory goes with it).
+  if (!ok && rec.exitLeft) {
+    rec.exitLeft = false;
+    log(`restart: ${name}: an /exit the restart typed is still in the box; nothing was pressed`);
   }
   if (typeof rec.onDone === 'function') { try { rec.onDone(ok); } catch { /* the sweep's own */ } }
 }
