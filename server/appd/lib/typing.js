@@ -10,7 +10,7 @@
 // against Claude Code v2.1.258 on a 200x50 pane.
 
 const { randomBytes } = require('node:crypto');
-const { stripAnsi, detectPrompt, detectTrustDialog, detectUnnumberedSelector, SPINNER_GLYPHS } = require('./pane');
+const { stripAnsi, detectPrompt, detectTrustDialog, detectUnnumberedSelector, SPINNER_GLYPHS, boxTopRule } = require('./pane');
 const { overlayUp: sideOverlayUp } = require('./sidequestion');
 
 /**
@@ -1051,16 +1051,25 @@ const SHELL_CARET_ROW_RE = /^!(?:\s|$)/;
  * lookback: no draft to hold for, no shell refusal, a paste that "landed" in
  * the bottom rows — and an Enter that ran the message as a root shell command.
  * The `!` row counts only with the box's closing rule under it as well.
+ *
+ * ⚠ AND THE TOP RULE MAY CARRY LABELS (Train N, lib/pane boxTopRule). Claude Code 2.1.322 writes
+ * fast mode, the effort, "ultracode" or "History n/m" into it (`────── ◉ xhigh · /effort ─`), and
+ * cuts them at a narrow width into a row that starts with a space. Read as no rule, the box was
+ * not seen at all: a `!` box under such a top was no shell mode, and the pump typed a message and
+ * its Enter into it, the slash queue `/context`. A labelled top counts only over the box's plain
+ * closing rule; a top read neither way is no box, as before (`labelled` says which it was).
  */
 function composerBox(plain, last) {
   const from = Math.max(1, last - DIALOG_LOOKBACK);
   for (let i = last; i >= from; i--) {
     const shellMode = SHELL_CARET_ROW_RE.test(plain[i]);
-    if (!(shellMode || CARET_ROW_RE.test(plain[i])) || !RULE_RE.test(plain[i - 1])) continue;
+    if (!(shellMode || CARET_ROW_RE.test(plain[i]))) continue;
     let bottom = -1;
     for (let j = i + 1; j <= last; j++) { if (RULE_RE.test(plain[j])) { bottom = j; break; } }
+    const top = boxTopRule(plain[i - 1], bottom >= 0 ? plain[bottom] : undefined);
+    if (!top) continue;
     if (shellMode && bottom < 0) continue;
-    return { top: i - 1, caret: i, bottom, shellMode };
+    return { top: i - 1, caret: i, bottom, shellMode, labelled: top === 'labelled' };
   }
   return null;
 }
@@ -1176,15 +1185,16 @@ function composerShellMode(lines) {
 }
 
 // A RULE ROW WITH OR WITHOUT WORDS IN IT: a run of the rule's characters anywhere
-// in the row. A named session's top rule carries the session's name
-// (`───── dev ─`), which RULE_RE, and so composerBox, does not take for a rule.
+// in the row (`───── ◐ medium · /effort ─`). composerBox takes a labelled top
+// rule only in the shapes lib/pane boxTopRule knows; any other such row is a
+// box this reading does not recognize.
 const RULE_RUN_RE = /[─━—–_=-]{3,}/;
 
 /**
  * Is the last caret row composerText's fallback found the caret row of a pane
  * that draws NO box (`boxless`, applyLadder's keysLook, Train M)? Not when a rule
- * row sits under it: a box is drawn that composerBox did not recognize (a named
- * session's, or one taller than the lookback), and the row is a line of the
+ * row sits under it: a box is drawn that composerBox did not recognize (a top
+ * rule in a shape it does not know, or a box taller than the lookback), and the row is a line of the
  * draft in it. Nor when the lookback did not reach the top of the box it opens:
  * the nearest rule row above it lies above the lookback, or is not the row right
  * over it (a `❯` quoted inside a taller draft). A pane with no rule row at all
@@ -1214,7 +1224,12 @@ function composerText(lines, { dropGhost = false, drawnOnly = false, boxless = f
   // the typed `❯ /btw …` above it is history, not somebody's draft (dialogWhy).
   if (sideOverlayUp(plain)) return null;
   const from = Math.max(0, last - DIALOG_LOOKBACK);
-  const box = composerBox(plain, last);
+  // The box is found on the rows as drawn, the way every other reader finds it: `dropGhost` drops
+  // dim text, and Claude Code draws the labels in a top rule dim (the effort, "History n/m").
+  const drawn = dropGhost ? arr.map((l) => stripAnsi(String(l)).replace(/\s+$/, '')) : plain;
+  let drawnLast = -1;
+  for (let i = drawn.length - 1; i >= 0; i--) { if (drawn[i].trim()) { drawnLast = i; break; } }
+  const box = composerBox(drawn, drawnLast);
   let caret = box ? box.caret : -1;
   if (caret < 0 && !drawnOnly) {
     for (let i = last; i >= from; i--) { if (CARET_ROW_RE.test(plain[i])) { caret = i; break; } }
@@ -1223,7 +1238,8 @@ function composerText(lines, { dropGhost = false, drawnOnly = false, boxless = f
   if (caret < 0) return null;
   // The `!` of shell mode is the box's mode, like the `❯`, not text in it.
   const out = [plain[caret].replace(box && box.shellMode ? /^!\s?/ : /^\s*❯\s?/, '')];
-  for (let i = caret + 1; i <= last; i++) {
+  const end = box && box.bottom >= 0 ? Math.min(last, box.bottom - 1) : last;
+  for (let i = caret + 1; i <= end; i++) {
     if (RULE_RE.test(plain[i])) break;   // column 0 only — see RULE_RE
     out.push(plain[i]);
   }

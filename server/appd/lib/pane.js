@@ -1173,17 +1173,49 @@ function loginPaneState(lines) {
 // from the hint row only: the turn summary above the box (`… · 1 shell, 1
 // monitor still running`) is history and does not change when the work ends.
 const BG_COUNT_RE = /(\d+)\s+(shell|monitor|agent|subagent|task)s?\b/gi;
-// The composer box as lib/typing composerBox finds it: a rule from column 0 with the
-// input row (`❯`, or `!` in shell mode) directly under it, closed by the next rule.
+// The composer box as lib/typing composerBox finds it: a top rule from column 0 (boxTopRule) with
+// the input row (`❯`, or `!` in shell mode) directly under it, closed by the next plain rule.
 const BOX_RULE_RE = /^[─━—–_=-]{3,}$/;
 const BOX_INPUT_RE = /^(?:\s*❯|!(?:\s|$))/;
+// ⚠ A LABELLED TOP RULE (Train N). Claude Code 2.1.322 writes LABELS into the box's top rule, never
+// the session's name: at its END the labels joined by two spaces ("ultracode", the fast-mode icon
+// `↯` or `↯ /fast` or "fast mode" / "fast mode (cooling down)", the effort `● high · /effort` while
+// it differs from the model's default), or at its START, two columns in, "History" / "History n/m"
+// while history is browsed (never both). Its border placement, for text ` <labels> ` g wide on a
+// rule v wide: g < v-2 draws (v-g-1 >= 2) rule characters, the text and exactly ONE rule character
+// at the end, or 3 (2 when g = v-3), the text and the rest of the rule at the start, the row always
+// v wide; g >= v-2 draws the text cut to v columns and rule characters up to v, so the row starts
+// with a SPACE (a capture drops at most the two spaces a cut can end on). The closing rule never
+// carries text. A labelled top counts only over the box's plain closing rule, as wide as itself.
+const BOX_TOP_END_RE = /^[─━—–_=-]{2,} [^\s\p{Cc}](?:[^\p{Cc}]*[^\s\p{Cc}])? [─━—–_=-]$/u;
+const BOX_TOP_HISTORY_RE = /^[─━—–_=-]{2,3} History(?: [1-9]\d*\/[1-9]\d*)? [─━—–_=-]+$/;
+const BOX_TOP_CUT_RE = /^ [^\s\p{Cc}][^\p{Cc}]*$/u;
+
+/**
+ * What kind of top rule of the composer box `top` is, over `closing`, the plain rule that closes
+ * the box (undefined when none does): 'plain', 'labelled', or null for neither. The one reading of
+ * the box's top that lib/typing composerBox and boxBottomRow share. A plain rule counts as before;
+ * a labelled one only over a closing rule exactly as wide (the cut row: 0 to 2 columns narrower).
+ */
+function boxTopRule(top, closing) {
+  const row = String(top === undefined || top === null ? '' : top);
+  if (BOX_RULE_RE.test(row)) return 'plain';
+  if (typeof closing !== 'string' || !BOX_RULE_RE.test(closing)) return null;
+  const width = closing.length;
+  if (BOX_TOP_END_RE.test(row) || BOX_TOP_HISTORY_RE.test(row)) return row.length === width ? 'labelled' : null;
+  if (BOX_TOP_CUT_RE.test(row) && row.length <= width && row.length >= width - 2) return 'labelled';
+  return null;
+}
 
 /** The row of the live box's closing rule in `plain` rows, or -1 when no box is closed. */
 function boxBottomRow(plain) {
   for (let i = plain.length - 1; i >= 1; i--) {
-    if (!BOX_INPUT_RE.test(plain[i]) || !BOX_RULE_RE.test(plain[i - 1])) continue;
-    for (let j = i + 1; j < plain.length; j++) { if (BOX_RULE_RE.test(plain[j])) return j; }
-    return -1;
+    if (!BOX_INPUT_RE.test(plain[i])) continue;
+    let bottom = -1;
+    for (let j = i + 1; j < plain.length; j++) { if (BOX_RULE_RE.test(plain[j])) { bottom = j; break; } }
+    const top = boxTopRule(plain[i - 1], bottom >= 0 ? plain[bottom] : undefined);
+    if (!top) continue;
+    return bottom;
   }
   return -1;
 }
@@ -1288,6 +1320,7 @@ function exitDialog(lines) {
 }
 
 module.exports = {
+  boxTopRule,
   screenHash, stripAnsi, previewLines, detectPrompt, promptFingerprint, multiToggleDigits,
   detectTrustDialog, detectUnnumberedSelector, dialogBodyRows, drawsAskRows,
   consentRecommended,
