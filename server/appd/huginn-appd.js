@@ -20579,7 +20579,7 @@ async function resumeStalledChats(settings, ctx) {
         });
         meta.stall.resetsAt = v.resetsAt;
       } else if (v.action === 'give_up') {
-        updateMeta(id, (m) => { if (m.stall) { m.stall.gaveUpAt = now; m.stall.why = v.why; } });
+        updateMeta(id, (m) => { if (m.stall && !m.stall.cancelledAt) { m.stall.gaveUpAt = now; m.stall.why = v.why; } });
         pending = false;
         giveUpOnStalledRun(id, v.why);
         continue;
@@ -20623,6 +20623,9 @@ async function resumeStalledChats(settings, ctx) {
 function giveUpOnStalledRun(chatId, why) {
   const meta = loadMeta(chatId);
   if (!meta) return;
+  // A Stop during the wait already said so and filed the Round (stopStalledRerun);
+  // a pass that read the chat before that Stop must not say it a second time.
+  if (meta.stall && meta.stall.cancelledAt) return;
   const ts = Math.floor(Date.now() / 1000);
   log(`chat ${chatId}: giving up on the usage-limit re-run (${why})`);
   const said = `the usage-limit re-run was abandoned: ${why}`;
@@ -20661,6 +20664,61 @@ function giveUpOnStalledRun(chatId, why) {
 }
 
 /**
+ * A Stop while the chat waits for a usage-limit reset: the turn the limit cut off
+ * is not re-run, and the chat says so once. Called by the chat's Stop route.
+ *
+ * Decided 2026-12-11: a Stop during the wait also cancels that turn's automatic
+ * re-run, and nothing is sent after the Stop. Before, a Stop with no run emptied
+ * the queue and answered 409, but the stall stayed pending and the reset re-ran
+ * the turn anyway.
+ *
+ * ⚠ MARKED ON THE META, so a restart between the Stop and the reset keeps it
+ * cancelled. `gaveUpAt` is what every "still waiting" test reads (waitingForReset,
+ * resumeStalledChats, noteRunStall), so a cancelled stall is pending nowhere;
+ * `cancelledAt` says why, and rerunStalledRun and giveUpOnStalledRun read it
+ * FRESH, because a reset pass that read this chat before the Stop acts on its
+ * older copy after it. A turn sent after the Stop is a new run: if it meets the
+ * limit, it gets a stall, and a re-run, of its own.
+ *
+ * ⚠ ONE NOTE, kept on the meta where the page reads it (stable id, the newest
+ * page only), and only by the Stop that cancelled: a second Stop finds nothing
+ * waiting and writes nothing. A re-run that already started is not a wait; the
+ * Stop cancels it as a run, and nothing here adds a note to that.
+ *
+ * A Round run held open for the reset is filed now, as a Stop files a running
+ * one ('cancelled'): left alone, the Round would wait for a re-run that is never
+ * coming and never report. Not while a run of the chat's own is in flight: that
+ * run files the Round when it settles.
+ *
+ * @returns true when this call cancelled a pending re-run.
+ */
+function stopStalledRerun(chatId) {
+  const at = Date.now();
+  const ts = Math.floor(at / 1000);
+  const text = 'Stopped while waiting for the usage limit to reset. The automatic re-run was cancelled, so nothing will be sent.';
+  let cancelled = false;
+  updateMeta(chatId, (fresh) => {
+    if (!waitingForReset(fresh)) return;
+    cancelled = true;
+    fresh.stall.gaveUpAt = at;
+    fresh.stall.cancelledAt = at;
+    fresh.stall.why = 'stopped: the re-run was cancelled';
+    const kept = Array.isArray(fresh.closingNotes) ? fresh.closingNotes : [];
+    fresh.closingNotes = kept.concat({ id: `n${ts}-${kept.length}`, ts, text });
+  });
+  if (!cancelled) return false;
+  try { appendMsg(chatId, { type: 'system', text, ts }); }
+  catch (e) { log(`chat ${chatId}: could not note the cancelled re-run: ${e.message}`); }
+  log(`chat ${chatId}: stopped during the usage-limit wait; the re-run is cancelled`);
+  const meta = loadMeta(chatId);
+  if (meta && meta.roundId && !activeRuns.has(chatId)) {
+    try { finishRoundRun(meta, 'cancelled'); }
+    catch (e) { log(`round run ${chatId} could not be recorded: ${e.message}`); }
+  }
+  return true;
+}
+
+/**
  * Re-run the turn a usage limit killed, on the same conversation.
  *
  * `startRun` already does everything this needs — it appends `--resume
@@ -20677,6 +20735,9 @@ function rerunStalledRun(chatId) {
   const stall = meta.stall;
   if (!stall || !stall.at) return { ok: false, error: 'that run did not stall on a limit' };
   if (stall.resumedAt) return { ok: false, error: 'already re-run' };
+  // ⚠ READ HERE, FRESH: a Stop can land while the reset pass awaits this chat's
+  // meta (stopStalledRerun), and the pass then acts on its older copy.
+  if (stall.cancelledAt) return { ok: false, error: 'the re-run was cancelled by a Stop' };
   const text = stall.userText;
   if (!text) return { ok: false, error: 'the stalled turn left no text to re-send' };
   const ts = Math.floor(Date.now() / 1000);
@@ -27264,7 +27325,7 @@ async function handleRequest(req, res) {
         // messages queued behind it: kept, the re-run after the reset sent them.
         // Emptied with one note quoting them (a Round's too: no run, so no
         // finishRoundRun to say it); an empty queue is not written at all. The
-        // stalled turn itself is the stall's (meta.stall), untouched here.
+        // stalled turn itself is cancelled below (stopStalledRerun).
         // ⚠ A DROP IS SAID WHERE THE CHAT IS READ. The queue was cleared here with
         // no note at all, which also left settleRun's cancel note and a Round's
         // closing note an empty queue. With a run, a Round's queue is left to
@@ -27292,6 +27353,13 @@ async function handleRequest(req, res) {
             log(`chat ${id} dropped ${n} queued message(s) on cancel${run_ ? '' : ' (no run)'}`);
           }
         }
+        // ⚠ AND THE RE-RUN THE RESET WOULD START (decided 2026-12-11): a Stop
+        // during a usage-limit wait also cancels that turn's automatic re-run,
+        // with one note, so nothing is sent after a Stop. Still 409 with no run:
+        // the apps show any refusal's text and read nothing else from it. No
+        // await from the activeRuns read above to the answer, so a re-run either
+        // started before this Stop (and is cancelled below as a run) or never.
+        stopStalledRerun(id);
         if (!run_) return sendErr(res, 409, 'no active run');
         cancelRun(run_);
         return sendJson(res, 200, { ok: true });
