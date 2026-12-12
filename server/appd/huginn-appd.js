@@ -10961,14 +10961,20 @@ function metaPath(id) { return path.join(chatDir(id), 'meta.json'); }
 function msgsPath(id) { return path.join(chatDir(id), 'messages.jsonl'); }
 
 /**
- * The chat's meta, or null. `strict`: null only when there is no meta at all; a
- * meta that exists but cannot be read throws (a cancel must not take an
- * unreadable meta for "nothing waiting"). An object, so `.map(loadMeta)`'s index
- * can never turn it on.
+ * The chat's meta, or null. `strict` (the cancel's read): a read error other than
+ * "no such file" throws, since a cancel must not take a meta it could not read for
+ * "nothing waiting"; a meta that reads but cannot be parsed stays null, since
+ * nothing can be re-run from it either, and `unparsable(err)` is told. An object,
+ * so `.map(loadMeta)`'s index can never turn it on.
  */
-function loadMeta(id, { strict = false } = {}) {
-  try { return JSON.parse(fs.readFileSync(metaPath(id), 'utf8')); } catch (e) {
+function loadMeta(id, { strict = false, unparsable = null } = {}) {
+  let raw;
+  try { raw = fs.readFileSync(metaPath(id), 'utf8'); } catch (e) {
     if (strict && !(e && e.code === 'ENOENT')) throw e;
+    return null;
+  }
+  try { return JSON.parse(raw); } catch (e) {
+    if (unparsable) unparsable(e);
     return null;
   }
 }
@@ -11006,8 +11012,8 @@ function saveMeta(meta) {
  * persisted the snapshot it started with, which had no queue in it. Anything
  * changing meta during a run must go through here.
  */
-function updateMeta(id, mutate, { strict = false } = {}) {
-  const m = loadMeta(id, { strict });
+function updateMeta(id, mutate, opts = {}) {
+  const m = loadMeta(id, opts);
   if (!m) return null;
   mutate(m);
   saveMeta(m);
@@ -20714,12 +20720,15 @@ function stopStalledRerun(chatId, text = 'Stopped while waiting for the usage li
   const at = Date.now();
   const ts = Math.floor(at / 1000);
   let cancelled = false;
-  // ⚠ STRICT: A META THAT EXISTS BUT CANNOT BE READ IS A CANCEL THAT FAILED, not
-  // "nothing waiting" (decided 2026-12-11). Read as null, the Round delete went
-  // ahead and the held turn stayed on disk for the reset pass once the file read
-  // again. Only a meta that does not exist at all is nothing waiting; any other
-  // read failure throws here, and the caller answers that the re-run may still
-  // happen. This is the Stop route's second read of the chat too.
+  // ⚠ STRICT: A META THAT CANNOT BE READ IS A CANCEL THAT FAILED, not "nothing
+  // waiting" (decided 2026-12-11). Read as null, the Round delete went ahead and
+  // the held turn stayed on disk for the reset pass once the file read again. A
+  // read error other than "no such file" (EIO, EMFILE, EISDIR...) throws here, and
+  // the caller answers that the re-run may still happen: try again. A meta that
+  // reads but cannot be parsed is nothing waiting, with one journal line: the
+  // reset pass cannot parse it either, so nothing can be re-run from it, and it
+  // must not block every Stop and Round delete for good. This is the Stop route's
+  // second read of the chat too.
   updateMeta(chatId, (fresh) => {
     if (!waitingForReset(fresh)) return;
     cancelled = true;
@@ -20728,7 +20737,10 @@ function stopStalledRerun(chatId, text = 'Stopped while waiting for the usage li
     fresh.stall.why = 'stopped: the re-run was cancelled';
     const kept = Array.isArray(fresh.closingNotes) ? fresh.closingNotes : [];
     fresh.closingNotes = kept.concat({ id: `n${ts}-${kept.length}`, ts, text });
-  }, { strict: true });
+  }, {
+    strict: true,
+    unparsable: (e) => log(`chat ${chatId}: its meta cannot be parsed (${e.message}); the Stop or Round delete goes ahead, since nothing can be re-run from a meta that cannot be read`),
+  });
   if (!cancelled) return false;
   try { appendMsg(chatId, { type: 'system', text, ts }); }
   catch (e) { log(`chat ${chatId}: could not note the cancelled re-run: ${e.message}`); }

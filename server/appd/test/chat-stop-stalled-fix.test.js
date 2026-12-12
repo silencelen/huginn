@@ -262,3 +262,33 @@ test('a reset pass holding a copy read before the Stop leaves the cancelled stal
   assert.strictEqual(disk.C.stall.resetsAt, null, 'no clock adopted onto a cancelled stall');
   assert.strictEqual(disk.D.stall.why, 'the window has not reset yet', 'a stall still waiting is written as before');
 });
+
+test('deleting a Round whose held run\'s meta reads but cannot be parsed: the delete goes through with a journal line, and nothing is sent at the reset', async () => {
+  const PARSE = crypto.randomUUID();
+  const CONTROL3 = crypto.randomUUID();
+  const ROUND2 = crypto.randomUUID();
+  const data = path.join(tmp, 'data');
+  const at = Date.now(); // newer than every reset written so far: only the next one makes these due
+  const ts = Math.floor(at / 1000) - 60;
+  writeChat(data, { id: PARSE, title: 'unparsable', roundId: ROUND2, roundStartedAt: ts, pending: [], stall: stallOf('held turn (unparsable)', at) }, turn('held turn (unparsable)', ts));
+  fs.writeFileSync(path.join(data, 'chats', PARSE, 'meta.json'), `{"id":"${PARSE}","roundId":"${ROUND2}","stall":{"at":${at}`);
+  writeChat(data, { id: CONTROL3, title: 'control three', pending: [], stall: stallOf('stalled turn (control three)', at) }, turn('stalled turn (control three)', ts));
+  const roundFile = path.join(data, 'rounds', `${ROUND2}.json`);
+  fs.writeFileSync(roundFile, JSON.stringify({
+    id: ROUND2, title: 'unparsable held run', enabled: false, notifyWhen: 'never', timeoutSec: 900,
+    runs: [], currentChatId: PARSE, createdAt: 1,
+  }));
+  const del = await api('DELETE', `/v1/rounds/${ROUND2}`);
+  assert.strictEqual(del.status, 200, `nothing can be re-run from that meta, so the delete goes through: ${JSON.stringify(del)}`);
+  assert.ok(!fs.existsSync(roundFile), 'the Round is gone');
+  await until(() => daemonOut.includes(`chat ${PARSE}: its meta cannot be parsed`), 10_000, 'the journal line naming the chat');
+  await stopDaemon(daemon);
+  daemon = null;
+  await wait(20);
+  fs.writeFileSync(path.join(data, 'headroom.json'), JSON.stringify({ resets: [{ window: 'session', at: Date.now() }] }));
+  await startDaemon();
+  await until(async () => { await tick(); return ran(/stalled turn \(control three\)/).length === 1; }, 45_000, 'the control re-run at the next reset');
+  await tick();
+  await wait(1000);
+  assert.strictEqual(ran(/held turn \(unparsable\)/).length, 0, 'nothing is sent for the deleted Round');
+});
