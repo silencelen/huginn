@@ -9,6 +9,21 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.30.7 — 2026-12-12
+
+### Fixed
+- When Claude Code shows a label in the top line of its input box (fast mode, the effort level, ultracode, or the
+  history position while browsing history), the daemon now reads that box as the input box. A message, a queued
+  command or a `/context` refresh is no longer typed into it while it is in shell mode (`!`), where Enter would run the
+  text as a shell command; a draft in it is held; and a model switch clears only its own `/model` from it. A shell-mode
+  box whose top line the daemon cannot read at all gets no message either, and a shell command sent to one is refused
+  before anything is typed.
+- The push registry (push.json) is kept in memory and saved off the event loop, so sending a push or answering a phone
+  no longer waits on a slow disk. A phone's registration is answered once it is saved.
+- Tests: new checks for the labelled input box, for a shell-mode box the daemon cannot read and for push.json in
+  memory; two push tests now follow the file into memory (one restarts its daemon to read a damaged file, one also
+  records background saves).
+
 ## 3.30.6 — 2026-12-11
 
 ### Fixed
