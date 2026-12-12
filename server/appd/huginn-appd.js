@@ -20571,11 +20571,15 @@ async function resumeStalledChats(settings, ctx) {
     // The same backstop the sessions get. It matters MORE here: `noteRunStall`
     // returning true is what holds a Round's report open, so a stall that can
     // never become due is a scheduled job that never reports at all.
+    //
+    // ⚠ EVERY WRITE BELOW READS THE STALL FRESH and leaves a cancelled one alone:
+    // a Stop can land while this pass awaits the chat's meta, and `meta` is then
+    // the older copy (its `why` would overwrite the Stop's).
     if (meta.stall.resetsAt == null) {
       const v = resumeLib.unclockedVerdict({ stall: meta.stall, activeWindows, now });
       if (v.action === 'adopt') {
         updateMeta(id, (m) => {
-          if (m.stall) { m.stall.resetsAt = v.resetsAt; m.stall.resetsAtSource = 'windows'; }
+          if (m.stall && !m.stall.cancelledAt) { m.stall.resetsAt = v.resetsAt; m.stall.resetsAtSource = 'windows'; }
         });
         meta.stall.resetsAt = v.resetsAt;
       } else if (v.action === 'give_up') {
@@ -20584,7 +20588,7 @@ async function resumeStalledChats(settings, ctx) {
         giveUpOnStalledRun(id, v.why);
         continue;
       } else if (meta.stall.why !== v.why) {
-        updateMeta(id, (m) => { if (m.stall) m.stall.why = v.why; });
+        updateMeta(id, (m) => { if (m.stall && !m.stall.cancelledAt) m.stall.why = v.why; });
       }
     }
     const w = meta.stall.window;
@@ -20595,7 +20599,7 @@ async function resumeStalledChats(settings, ctx) {
       resetSeen: resetSeenFor(resetWindows, meta.stall), percent, now,
     });
     if (!verdict.ok) {
-      if (meta.stall.why !== verdict.why) updateMeta(id, (m) => { if (m.stall) m.stall.why = verdict.why; });
+      if (meta.stall.why !== verdict.why) updateMeta(id, (m) => { if (m.stall && !m.stall.cancelledAt) m.stall.why = verdict.why; });
       continue;
     }
     const r = rerunStalledRun(id);
@@ -20690,12 +20694,16 @@ function giveUpOnStalledRun(chatId, why) {
  * coming and never report. Not while a run of the chat's own is in flight: that
  * run files the Round when it settles.
  *
+ * ⚠ A MARK THAT CANNOT BE SAVED THROWS, and nothing is noted: the note is part of
+ * the same save. The caller answers that the re-run may still happen and keeps
+ * whatever it was about to remove, so a later Stop can try again.
+ *
+ * @param text  the note; deleting a Round passes its own words
  * @returns true when this call cancelled a pending re-run.
  */
-function stopStalledRerun(chatId) {
+function stopStalledRerun(chatId, text = 'Stopped while waiting for the usage limit to reset. The automatic re-run was cancelled, so nothing will be sent.') {
   const at = Date.now();
   const ts = Math.floor(at / 1000);
-  const text = 'Stopped while waiting for the usage limit to reset. The automatic re-run was cancelled, so nothing will be sent.';
   let cancelled = false;
   updateMeta(chatId, (fresh) => {
     if (!waitingForReset(fresh)) return;
@@ -20814,7 +20822,9 @@ function noteRunStall(chatId, failureText) {
     log(`chat ${chatId} is already waiting for a reset; keeping the turn that stalled first`);
     return true;
   }
-  const attempts = (prior && prior.stall && Number(prior.stall.attempts)) || 0;
+  // ⚠ NOT A STALL A STOP CANCELLED: its count was the cancelled turn's re-runs,
+  // and a turn sent after the Stop is a new turn with a count of its own.
+  const attempts = (prior && prior.stall && !prior.stall.cancelledAt && Number(prior.stall.attempts)) || 0;
   if (attempts >= resumeLib.MAX_ATTEMPTS) return false;
   updateMeta(chatId, (m) => {
     m.stall = { ...blankStall(), ...parsed, attempts, userText };
@@ -25142,6 +25152,20 @@ async function handleRequest(req, res) {
         // /v1/chats, nothing in either client to press, holding a slot in the
         // pool until the 2-hour hard cap. For an act Round, "delete the schedule"
         // has to stop what it is doing right now.
+        //
+        // ⚠ AND A RUN HELD OPEN FOR A USAGE-LIMIT RESET (decided 2026-12-11): its
+        // re-run is cancelled the way a Stop cancels it, BEFORE the Round goes,
+        // with the mark on disk, so nothing is sent at the reset, also across a
+        // restart. A mark that cannot be saved keeps the Round and says so:
+        // deleting it anyway would leave a re-run with nothing left to stop it.
+        if (round.currentChatId) {
+          try {
+            stopStalledRerun(round.currentChatId, 'The Round was deleted while this run waited for the usage limit to reset. The automatic re-run was cancelled, so nothing will be sent.');
+          } catch (e) {
+            log(`round ${roundId}: the cancel of its held re-run could not be saved (${e.message}); the Round is kept`);
+            return sendErr(res, 500, 'The Round was not deleted: the cancel of its run waiting for the usage limit to reset could not be saved, so that run may still be re-run at the reset. Try again.');
+          }
+        }
         const live = round.currentChatId && activeRuns.get(round.currentChatId);
         if (live) {
           log(`round ${roundId} deleted while running — cancelling chat ${round.currentChatId}`);
@@ -27359,7 +27383,17 @@ async function handleRequest(req, res) {
         // the apps show any refusal's text and read nothing else from it. No
         // await from the activeRuns read above to the answer, so a re-run either
         // started before this Stop (and is cancelled below as a run) or never.
-        stopStalledRerun(id);
+        // ⚠ A CANCEL MARK THAT CANNOT BE SAVED is said as it is (not the generic
+        // 400): the re-run may still happen at the reset, no note was written, and
+        // a later Stop tries again. A run in flight is still stopped; stopping
+        // types nothing.
+        try { stopStalledRerun(id); } catch (e) {
+          log(`chat ${id}: the Stop of the usage-limit re-run could not be saved: ${e.message}`);
+          if (run_) cancelRun(run_);
+          return sendErr(res, 500, run_
+            ? 'The run was stopped, but the Stop could not be saved: the automatic re-run may still happen at the reset. Press Stop again to try again.'
+            : 'The Stop could not be saved: the automatic re-run may still happen at the reset. Press Stop again to try again.');
+        }
         if (!run_) return sendErr(res, 409, 'no active run');
         cancelRun(run_);
         return sendJson(res, 200, { ok: true });
