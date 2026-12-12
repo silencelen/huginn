@@ -1179,11 +1179,22 @@ function shellModeBox(plain, last) {
  * shell mode RUNS what its Enter submits. So when composerBox finds no box, a `!` row at column 0
  * over a plain rule that no caret row follows (the closing rule of the box it could not read, with
  * only the `!` row's own lines between them) is shell mode to every send gate (composerShellMode,
- * enterRefusal). It never lends composerDrawn a box, so the shell-command path still finds no
- * prompt there and types nothing. A `!` echoed in the history above a box composerBox does find is
- * never asked.
+ * enterRefusal). It never lends composerDrawn a box, but an empty caret row in the lookback above
+ * (a cut box in the history) does, through composerDrawn's caret-row fallback, and composerText
+ * then reads that row's empty box: so sendTextToPane's shell-command path asks this itself, and
+ * answers 409 before anything is typed, rather than pasting the command into a box no reading
+ * knows. A `!` echoed in the history above a box composerBox does find is never asked.
+ *
+ * Called with a capture alone (the export), it reads that capture as composerShellMode does.
  */
 function unreadShellBox(plain, last) {
+  if (last === undefined) {
+    const arr = Array.isArray(plain) ? plain : String(plain || '').split('\n');
+    const rows = arr.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+    let end = -1;
+    for (let i = rows.length - 1; i >= 0; i--) { if (rows[i].trim()) { end = i; break; } }
+    return unreadShellBox(rows, end);
+  }
   if (last < 0 || composerBox(plain, last)) return false;
   const from = Math.max(0, last - DIALOG_LOOKBACK);
   for (let j = last; j >= from; j--) {
@@ -2500,7 +2511,7 @@ module.exports = {
   humanAttentionHold, ATTENTION_HOLD_MAX_MS, submitRefusal, stateStampMs,
   hasHumanUserRecord, kindOf, scanForHuman, scanForTurnStart, DELIVERY_SHOW_MAX_MS, promptSpelling,
   HUMAN_SCAN_MAX_BYTES,
-  paneReadyForInput, paneBlocks, composerDrawn, composerShellMode, workingRowShows, shellPrompt, shellPromptRow, startsClaude,
+  paneReadyForInput, paneBlocks, composerDrawn, composerShellMode, unreadShellBox, workingRowShows, shellPrompt, shellPromptRow, startsClaude,
   startingUp, startingUnmarked, bufferName,
   releaseDecision, dropReason, dropMessage, dropLogLine, typingSnapshot, intoDraftView,
 };

@@ -280,3 +280,59 @@ test('GUARD: a `!` echo in the history above a box the readers find does not ref
     }
   }
 });
+
+// ---- AN EMPTY `❯` ROW IN THE LOOKBACK ABOVE a `!` box under an unknown top ------------------------
+// Here an empty `❯` row over a plain rule, its top gone (a cut box in the history). composerDrawn's
+// caret-row fallback finds that row, so the shell-command path finds a prompt there and composerText an
+// empty box; the box's own `!` row is shell mode (unreadShellBox), so no `!` went first and the command
+// was pasted into the box no reading finds (a person's `! ls` included), with only the look before its
+// Enter left to refuse. Now that path answers 409 and types nothing.
+
+const ESC = String.fromCharCode(27);
+const CARET_SCREENS = SCREENS.map((s) => ({
+  ...s, key: `${s.key}c`, what: `${s.what}, an empty \`❯\` row in the history above`,
+  rows: [
+    '● Here is what changed in the deploy:',
+    ...Array.from({ length: 4 }, (_, i) => `  - item ${i + 1}: adjusted service ${i + 1}`),
+    '❯ ', R.repeat(s.cols),
+    ...Array.from({ length: 8 }, (_, i) => `  - item ${i + 5}: adjusted service ${i + 5}`),
+    '', s.top, s.row, R.repeat(s.cols), '  ! for shell mode',
+  ],
+}));
+
+test('the readers: an empty `❯` row above a `!` box under an unknown top lends a prompt and an empty box; unreadShellBox reads a capture', () => {
+  assert.equal(CARET_SCREENS.length, 16);
+  for (const s of CARET_SCREENS) {
+    assert.equal(typing.composerDrawn(s.rows), true, `${s.what}: the caret row above lends a prompt`);
+    assert.equal(typing.composerText(s.rows, { dropGhost: true }), '', `${s.what}: and an empty box`);
+    assert.equal(typing.composerShellMode(s.rows), true, s.what);
+    assert.equal(typing.unreadShellBox(s.rows), true, s.what);
+    assert.equal(typing.unreadShellBox(s.rows.join('\n')), true, `${s.what}, as one string`);
+    assert.equal(typing.unreadShellBox(s.rows.map((l) => `${ESC}[39m${l}${ESC}[0m`)), true, `${s.what}, painted`);
+  }
+  for (const s of SCREENS) assert.equal(typing.unreadShellBox(screen(s)), true, s.what);
+  // Never where composerBox reads the box: a `!` box under a plain top, a `!` echo above a found box.
+  for (const cols of [80, 44]) {
+    const found = ['', R.repeat(cols), '! ', R.repeat(cols), '  ! for shell mode'];
+    assert.equal(typing.composerShellMode(found), true, `a found \`!\` box at ${cols}`);
+    assert.equal(typing.unreadShellBox(found), false, `a found \`!\` box at ${cols}`);
+  }
+  for (const s of GUARD_SCREENS) assert.equal(typing.unreadShellBox(s.rows), false, s.what);
+  assert.equal(typing.unreadShellBox([]), false, 'an empty pane');
+});
+
+test('a shell command (shell: true) with an empty `❯` row above a `!` box under an unknown top: 409, and nothing is typed', async (t) => {
+  const seen = await drive(t, 'gap', (name) => api(`/v1/sessions/${name}/keys`, {
+    method: 'POST', body: JSON.stringify({ text: 'ls -la', shell: true, keys: ['Enter'] }),
+  }), CARET_SCREENS);
+  nothingTyped(seen);
+  for (const x of seen) {
+    assert.equal(x.status, 409, why(x));
+    assert.match(JSON.stringify(x.body), /the prompt cannot be read, so the command was not typed/, why(x));
+    // The pane as the daemon captures it: the top over the `!` row is in no shape boxTopRule knows.
+    const rows = capture(x.name).split('\n').map((l) => l.replace(/\s+$/, ''));
+    const at = rows.findIndex((l) => l === x.s.row.trim());
+    assert.ok(at > 0, `the \`!\` row in ${x.name}: ${JSON.stringify(rows)}`);
+    assert.equal(pane.boxTopRule(rows[at - 1], rows[at + 1]), null, `${x.s.what}: the captured top ${JSON.stringify(rows[at - 1])} is no box's top`);
+  }
+});
