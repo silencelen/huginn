@@ -10,7 +10,7 @@
 // against Claude Code v2.1.258 on a 200x50 pane.
 
 const { randomBytes } = require('node:crypto');
-const { stripAnsi, detectPrompt, detectTrustDialog, detectUnnumberedSelector } = require('./pane');
+const { stripAnsi, detectPrompt, detectTrustDialog, detectUnnumberedSelector, parseSpinner } = require('./pane');
 const { overlayUp: sideOverlayUp } = require('./sidequestion');
 
 /**
@@ -1063,6 +1063,31 @@ function composerBox(plain, last) {
     return { top: i - 1, caret: i, bottom, shellMode };
   }
   return null;
+}
+
+/** How many rows above the composer box workingRowShows reads for Claude Code's working row. */
+const WORKING_ROW_LOOKBACK = 12;
+
+/**
+ * Does Claude Code's working row show just above the composer box (`✻ Thinking… (4s · esc to
+ * interrupt)`, as lib/pane parseSpinner reads it), within WORKING_ROW_LOOKBACK rows of the box's
+ * top rule? The restart's quit asks it of the read that goes with an /exit's Enter (Train M, M3):
+ * a turn Claude Code starts on its own (a task's notification fires no prompt hook, so the
+ * session's state word stays idle) shows there before any transcript says so. No lines, or no
+ * box drawn: true, since no read says that no turn runs.
+ */
+function workingRowShows(lines) {
+  if (!lines) return true;
+  const arr = Array.isArray(lines) ? lines : String(lines).split('\n');
+  const plain = arr.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+  let last = -1;
+  for (let i = plain.length - 1; i >= 0; i--) { if (plain[i].trim()) { last = i; break; } }
+  const box = last >= 0 ? composerBox(plain, last) : null;
+  if (!box) return true;
+  // Only the live form, a verb ending in an ellipsis: a finished turn's row ("✻ Baked for 1m · 1
+  // background task still running") names its tasks too, and is no turn of Claude Code's own.
+  const rows = plain.slice(Math.max(0, box.top - WORKING_ROW_LOOKBACK), box.top).filter((r) => r.includes('…'));
+  return rows.length > 0 && parseSpinner(rows) !== null;
 }
 
 /** Is the composer box drawn, and in shell mode? (`plain` rows, `last` non-blank.) */
@@ -2331,7 +2356,7 @@ module.exports = {
   humanAttentionHold, ATTENTION_HOLD_MAX_MS, submitRefusal, stateStampMs,
   hasHumanUserRecord, kindOf, scanForHuman, scanForTurnStart, DELIVERY_SHOW_MAX_MS, promptSpelling,
   HUMAN_SCAN_MAX_BYTES,
-  paneReadyForInput, paneBlocks, composerDrawn, composerShellMode, shellPrompt, shellPromptRow, startsClaude,
+  paneReadyForInput, paneBlocks, composerDrawn, composerShellMode, workingRowShows, shellPrompt, shellPromptRow, startsClaude,
   startingUp, startingUnmarked, bufferName,
   releaseDecision, dropReason, dropMessage, dropLogLine, typingSnapshot, intoDraftView,
 };
