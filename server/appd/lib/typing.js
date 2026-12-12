@@ -1081,6 +1081,12 @@ const WORKING_HEAD_RE = /^\s*[✢✦✧✳✽✻✶✸✹✺·∙∗*+](?:\s+[^\
  * box edge). Anything else may be the verb's next part, code and punctuation included.
  */
 const NOT_VERB_TAIL_RE = /^\s*(?:$|[✢✦✧✳✽✻✶✸✹✺·∙∗*+](?:\s|$)|[⎿❯●⏵─-╿])/;
+/**
+ * A glyph row that waits on work to finish (`✧ Waiting for 1 dynamic workflow to finish`, captured
+ * live), with or without an ellipsis: a turn still runs. Only the row's start is read, since a
+ * narrow pane wraps the rest away; when in doubt, the restart holds.
+ */
+const WAITING_ROW_RE = /^\s*[✢✦✧✳✽✻✶✸✹✺·∙∗*+]\s+Waiting for\b/i;
 
 /**
  * Does Claude Code's working row show anywhere above the composer box, from the box's top rule up
@@ -1088,23 +1094,25 @@ const NOT_VERB_TAIL_RE = /^\s*(?:$|[✢✦✧✳✽✻✶✸✹✺·∙∗*+](?:
  * (Train M, M3): a turn Claude Code starts on its own (a task's notification fires no prompt hook,
  * so the session's state word stays idle) shows there before any transcript says so.
  *
- * Any row WORKING_ROW_RE matches counts, at any height: a task list under the row put it 13 rows
- * up, past the 12 rows this once read, and a 44-column pane wrapped the real row after "9.1k",
- * which a pattern for the whole row refused. So does a row the width cut inside its verb
- * (WORKING_HEAD_RE) when the rows under it carry the verb on to its ellipsis. A row counted wrongly
- * only holds the restart; a row missed lets an Enter go while Claude Code runs a turn. No lines,
- * or no box drawn: true, since no read says that no turn runs.
+ * Any row WORKING_ROW_RE or WAITING_ROW_RE matches counts, at any height: a task list under the
+ * row put it 13 rows up, past the 12 rows this once read, and a 44-column pane wrapped the real
+ * row after "9.1k", which a pattern for the whole row refused. So does a row the width cut inside
+ * its verb (WORKING_HEAD_RE) when the rows under it carry the verb on to its ellipsis. A row
+ * counted wrongly only holds the restart; a row missed lets an Enter go while Claude Code runs a
+ * turn. No lines, or no box drawn: true, since no read says that no turn runs.
  */
 function workingRowShows(lines) {
   if (!lines) return true;
   const arr = Array.isArray(lines) ? lines : String(lines).split('\n');
+  // Rows as the `-e` capture gives them carry colour escapes around the glyph, and may carry them
+  // inside the verb: they are stripped here, before any pattern reads a row.
   const plain = arr.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
   let last = -1;
   for (let i = plain.length - 1; i >= 0; i--) { if (plain[i].trim()) { last = i; break; } }
   const box = last >= 0 ? composerBox(plain, last) : null;
   if (!box) return true;
   for (let i = 0; i < box.top; i++) {
-    if (WORKING_ROW_RE.test(plain[i])) return true;
+    if (WORKING_ROW_RE.test(plain[i]) || WAITING_ROW_RE.test(plain[i])) return true;
     if (!WORKING_HEAD_RE.test(plain[i])) continue;
     for (let j = i + 1; j < box.top && !NOT_VERB_TAIL_RE.test(plain[j]); j++) {
       if (plain[j].includes('…')) return true;

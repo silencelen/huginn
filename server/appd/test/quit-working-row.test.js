@@ -12,7 +12,14 @@
 //      first row, and a verb whose next part is code;
 //   3  a finished turn's row (no ellipsis) never counts, at every width, wrap and height, with a
 //      task list, a tip that ends in an ellipsis or the transcript under it;
-//   4  no lines, or no box: true, as before.
+//   4  no lines, or no box: true, as before;
+//   5  a glyph row waiting on work to finish (`✧ Waiting for 1 dynamic workflow to finish`), with
+//      or without an ellipsis, counts at any height and wrapped at every width, three ways;
+//   6  the rows as the `-e` capture gives them, colour escapes around the glyph and inside the verb
+//      (the real row from fixtures/prompts/autoupdate-banner-tip-110, and that row with a colour
+//      change inside its verb), read the same: at any height, cut at every width with the escapes
+//      carried onto the next row, a verb cut inside it, a waiting row; the escaped fixture alone,
+//      its finished rows in colour, does not count.
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -22,17 +29,22 @@ require('./tmux-cleanup');
 const pane = require('../lib/pane');
 const typing = require('../lib/typing');
 
-const BASE = fs.readFileSync(path.join(__dirname, 'fixtures', 'prompts', 'statusline-background-80.txt'), 'utf8').split('\n');
+const DIR = path.join(__dirname, 'fixtures', 'prompts');
+const BASE = fs.readFileSync(path.join(DIR, 'statusline-background-80.txt'), 'utf8').split('\n');
+const ESC = String.fromCharCode(27);
 // The live working row as Claude Code 2.1.258 draws it (fixtures/prompts/autoupdate-banner-tip-110).
 const LIVE = '✽ Photosynthesizing… (3m 52s · ↓ 9.1k tokens)';
+const REAL = fs.readFileSync(path.join(DIR, 'autoupdate-banner-tip-110.txt'), 'utf8').split('\n').find((l) => l.includes('Photosynthesizing'));
 const TASK = '✶ Running the full appd test suite in batches of ten files with node --test… (12m 4s · ↑ 31.2k tokens · esc to interrupt)';
 const WORD = '✻ Supercalifragilisticexpialidociously… (2s · esc to interrupt)';
 const CODE = '✢ Running `node --test --test-concurrency=2 test/quit-working-row.test.js`… (40s · ↓ 1.2k tokens)';
 const VERBS = [LIVE, TASK, WORD, CODE];
+const WAITS = ['✧ Waiting for 1 dynamic workflow to finish', '✧ Waiting for 1 dynamic workflow to finish…',
+  '✢ Waiting for 2 dynamic workflows and 3 background agents to finish'];
 const GLYPHS = ['✢', '✦', '✧', '✳', '✽', '✻', '✶', '✸', '✹', '✺', '·', '∙', '∗', '*', '+'];
 const FINISHED = [
   '✻ Worked for 6s', '✻ Baked for 6s', 'Worked for 6s', '✻ Baked for 1m · 1 background task still running',
-  '✻ Churned for 5s · done', '✻ Worked for 6s · done 12:59 AM · 1 shell, 1 monitor still running',
+  '✻ Churned for 5s · done', '✻ Worked for 6s · done 12:59 AM · 1 shell, 1 monitor still running', '✻ Waited for 6s',
 ];
 const TIP = '  ⎿  Tip: Run /statusline to set up a status line that shows the model and the branch…';
 const taskRows = (n) => Array.from({ length: n }, (_, i) => `${i === 0 ? '  ⎿  ' : '     '}${i < 2 ? '☒' : '☐'} Step ${i + 1} of the plan, run the tests…`);
@@ -71,6 +83,29 @@ function hardCut(rows, w) {
   return out;
 }
 const WRAPS = { word: (r, w) => wordWrap(r, w), indented: (r, w) => wordWrap(r, w, '  '), cut: hardCut };
+/** The terminal's cut of a row with its escapes kept: each next row opens with the escapes in force. */
+function cutEscaped(raw, w) {
+  const rows = [];
+  let cur = '';
+  let open = '';
+  let col = 0;
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === ESC) {
+      const end = raw.indexOf('m', i);
+      cur += raw.slice(i, end + 1);
+      open += raw.slice(i, end + 1);
+      i = end;
+      continue;
+    }
+    if (col === w) { rows.push(cur); cur = open; col = 0; }
+    cur += raw[i];
+    col += 1;
+  }
+  rows.push(cur);
+  return rows;
+}
+/** A working row in the colours the real one wears (fixtures/prompts/autoupdate-banner-tip-110). */
+const paint = (glyph, verb, tail) => `${ESC}[38;5;174m${glyph}${ESC}[39m ${ESC}[38;5;180m${verb}${ESC}[38;5;174m ${ESC}[38;5;246m${tail}${ESC}[39m`;
 
 /** The fixture's screen, its box empty, with `above` just over the box's top rule; `w` wraps it at that width. */
 function screen(above, { w = null, wrap = 'word', baseAt80 = false } = {}) {
@@ -82,6 +117,15 @@ function screen(above, { w = null, wrap = 'word', baseAt80 = false } = {}) {
   const out = base.slice();
   out[caret] = '❯ ';
   out.splice(caret - 1, 0, ...(w ? fn(above, w) : above));
+  return out;
+}
+/** The fixture's screen as the `-e` capture gives it, escapes kept, with `above` just over the box's top rule. */
+function rawScreen(above) {
+  let caret = -1;
+  BASE.forEach((l, i) => { if (pane.stripAnsi(l).startsWith('❯')) caret = i; });
+  assert.ok(caret >= 2 && RULE.test(pane.stripAnsi(BASE[caret - 1]).trim()) && BASE[caret - 1].includes(ESC), 'the escaped box');
+  const out = BASE.slice();
+  out.splice(caret - 1, 0, ...above);
   return out;
 }
 const near = (s) => JSON.stringify(s.slice(-30));
@@ -158,4 +202,46 @@ test('4: no lines, or no box drawn: true, since no read says that no turn runs',
   assert.strictEqual(typing.workingRowShows(''), true);
   assert.strictEqual(typing.workingRowShows(['$ ']), true);
   assert.strictEqual(typing.workingRowShows([LIVE, 'no box under it']), true);
+});
+
+test('5: a glyph row waiting on work to finish counts, with or without an ellipsis, at any height and wrapped', () => {
+  const narrow = wordWrap([WAITS[0]], 30);
+  assert.ok(narrow.length > 1 && !narrow[0].includes('finish'), `a narrow pane wraps "to finish" off the glyph row: ${JSON.stringify(narrow)}`);
+  for (const row of WAITS) {
+    for (const h of [1, 13, 40]) {
+      assert.strictEqual(typing.workingRowShows(screen([row, ...filler(h - 1)])), true, `${row} ${h} rows up`);
+    }
+    for (const g of GLYPHS) assert.strictEqual(typing.workingRowShows(screen([g + row.slice(1)])), true, `${g}${row.slice(1)}`);
+    for (const w of WIDTHS) {
+      for (const wrap of Object.keys(WRAPS)) {
+        for (const baseAt80 of [false, true]) {
+          const s = screen([row, ...filler(12)], { w, wrap, baseAt80 });
+          assert.strictEqual(typing.workingRowShows(s), true, `${row}, ${wrap} at ${w}: ${near(s)}`);
+        }
+      }
+    }
+  }
+});
+
+test('6: rows as the -e capture gives them, colour escapes around the glyph and inside the verb, read the same', () => {
+  assert.ok(REAL && REAL.startsWith(`${ESC}[`) && pane.stripAnsi(REAL).trimEnd() === LIVE, `the real escaped row is the LIVE row: ${JSON.stringify(REAL)}`);
+  const shimmer = REAL.replace('Photosynthesizing', `Photo${ESC}[38;5;216msynth${ESC}[38;5;180mesizing`);
+  const task = paint('✶', `Running the full ${ESC}[38;5;216mappd test${ESC}[38;5;180m suite in batches of ten files with node --test…`,
+    '(12m 4s · ↑ 31.2k tokens · esc to interrupt)');
+  const wait = `${ESC}[38;5;174m✧${ESC}[39m ${ESC}[38;5;246mWaiting for 1 dynamic workflow to finish${ESC}[39m`;
+  assert.strictEqual(pane.stripAnsi(shimmer).trimEnd(), LIVE);
+  assert.strictEqual(pane.stripAnsi(task), TASK);
+  assert.strictEqual(typing.workingRowShows(rawScreen([])), false, 'the escaped fixture alone, its finished rows in colour');
+  let split = 0;
+  for (const row of [REAL, shimmer, task, wait]) {
+    for (const h of [1, 13, 40]) {
+      assert.strictEqual(typing.workingRowShows(rawScreen([row, ...filler(h - 1)])), true, `${JSON.stringify(row)} ${h} rows up`);
+    }
+    for (const w of WIDTHS) {
+      const rows = cutEscaped(row, w);
+      if (row !== wait && !pane.stripAnsi(rows[0]).includes('…')) split += 1;
+      assert.strictEqual(typing.workingRowShows(rawScreen([...rows, ...filler(12)])), true, `cut at ${w}: ${JSON.stringify(rows)}`);
+    }
+  }
+  assert.ok(split > 40, `escaped rows cut inside the verb (${split})`);
 });
