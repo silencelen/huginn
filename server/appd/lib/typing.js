@@ -1172,16 +1172,46 @@ function shellModeBox(plain, last) {
 }
 
 /**
+ * ⚠ A `!` BOX NO READING FINDS (Train N). composerBox reads a top rule only in the shapes lib/pane
+ * boxTopRule knows. Under a top in any other shape (a label five columns in, a wide character in a
+ * label, two rule characters after it, a cut row too narrow) a box in shell mode was no box at all,
+ * so no shell mode: the pump typed a message and its Enter into it, the slash queue `/context`, and
+ * shell mode RUNS what its Enter submits. So when composerBox finds no box, a `!` row at column 0
+ * over a plain rule that no caret row follows (the closing rule of the box it could not read, with
+ * only the `!` row's own lines between them) is shell mode to every send gate (composerShellMode,
+ * enterRefusal). It never lends composerDrawn a box, so the shell-command path still finds no
+ * prompt there and types nothing. A `!` echoed in the history above a box composerBox does find is
+ * never asked.
+ */
+function unreadShellBox(plain, last) {
+  if (last < 0 || composerBox(plain, last)) return false;
+  const from = Math.max(0, last - DIALOG_LOOKBACK);
+  for (let j = last; j >= from; j--) {
+    if (SHELL_CARET_ROW_RE.test(plain[j]) || CARET_ROW_RE.test(plain[j])) return false;
+    if (!RULE_RE.test(plain[j])) continue;
+    // The lowest plain rule, with no caret row under it: the box it closes is the `!` row's when the
+    // nearest caret row above it, with no rule between them, is a `!` row.
+    for (let i = j - 1; i >= Math.max(0, j - DIALOG_LOOKBACK); i--) {
+      if (RULE_RE.test(plain[i]) || CARET_ROW_RE.test(plain[i])) return false;
+      if (SHELL_CARET_ROW_RE.test(plain[i])) return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+/**
  * Is the session's composer in SHELL MODE, where Enter runs what is in the box
- * as a shell command? (See composerBox.) Nothing may be submitted into it: the
- * message would run as a command in the session's directory.
+ * as a shell command? (See composerBox, and unreadShellBox for a `!` box under
+ * a top no reading knows.) Nothing may be submitted into it: the message would
+ * run as a command in the session's directory.
  */
 function composerShellMode(lines) {
   const arr = Array.isArray(lines) ? lines : String(lines || '').split('\n');
   const plain = arr.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
   let last = -1;
   for (let i = plain.length - 1; i >= 0; i--) { if (plain[i].trim()) { last = i; break; } }
-  return shellModeBox(plain, last);
+  return shellModeBox(plain, last) || unreadShellBox(plain, last);
 }
 
 // A RULE ROW WITH OR WITHOUT WORDS IN IT: a run of the rule's characters anywhere
@@ -1705,7 +1735,9 @@ function enterRefusal(lines, text, { hadComposer = false, shell = false } = {}) 
   // LEFT shell mode between the paste and the Enter would send the command to
   // Claude as a prompt.
   const inShellMode = shellModeBox(plain, last);
-  if (inShellMode && !shell) {
+  // And a `!` box no reading finds (unreadShellBox) is shell mode for a message all the same; a shell
+  // command's Enter there stays refused below, as a box that left shell mode.
+  if ((inShellMode || unreadShellBox(plain, last)) && !shell) {
     return { blockedBy: 'shell', shellMode: true, why: 'the prompt is in shell mode (!), where Enter runs it as a command' };
   }
   const leftShellMode = shell && !inShellMode
