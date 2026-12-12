@@ -18237,9 +18237,12 @@ const stallUndecided = new WeakSet();
  * (`isApiErrorMessage`, `apiErrorStatus`, `isMeta`) that rendering deliberately
  * drops. Unparseable lines are skipped, which also disposes of the partial first
  * line every tail read starts with.
+ *
+ * [tail]: the tail already read (`{ text }`, or null for none), as headroomSessionTail hands it
+ * over from its read off the loop; left out, the tail is read here, on the loop.
  */
-function tailRecords(file, bytes = 64 * 1024) {
-  const tail = file ? transcriptTail(file, null, bytes) : null;
+function tailRecords(file, bytes = 64 * 1024, tail = undefined) {
+  if (tail === undefined) tail = file ? transcriptTail(file, null, bytes) : null;
   if (!tail || !tail.text) return [];
   const out = [];
   for (const line of tail.text.split('\n')) {
@@ -18248,6 +18251,118 @@ function tailRecords(file, bytes = 64 * 1024) {
     try { const rec = JSON.parse(t); if (rec && typeof rec === 'object') out.push(rec); } catch { /* partial */ }
   }
   return out;
+}
+
+/**
+ * One of the headroom feature's transcript reads, made OFF the loop (Train M): `read()` (async,
+ * never throwing: a file that cannot be read is its own answer, as the synchronous read's) run on
+ * libuv's pool. Answers `{ value }` from a read BEGUN AFTER this ask, or null: UNKNOWN, never
+ * "nothing there", and the caller decides nothing on it.
+ *
+ * ⚠ WHY. The tick read every live session's transcript on the main thread (readSessionModel: 24
+ * events, a 256 KB and a 32 KB tail; noteStall: 64 KB), and on this host an open can wait in the
+ * kernel: appd 3.30.4/3.30.5's loop holds of 1.1 to 6 s were back-to-back opens, in the tick.
+ *
+ * The rules, as scanOffLoop's and the walks' (lib/walks.js):
+ * - ONE READ PER KEY: a read out for `key` (a session's transcript, by its claude session id and
+ *   path) is joined, never doubled, so a tick that starts while the last tick's read is still out
+ *   starts no second read; a read an EARLIER ask began answers nothing for this one (its bytes
+ *   predate the ask): when it comes back in time, the key is read again for this ask.
+ * - THE BOUND: at most `atOnce` (4) reads out over every key: the pool's sixteen threads also serve
+ *   the saves and the walks. A read waiting for its place is not begun yet, so it counts as fresh.
+ * - THE SET-ASIDE: an ask with no answer by BG_SCAN_STUCK_MS (Train J's 5 s) answers null, said
+ *   once in the journal per key until a read of it comes back; the read keeps its place until it
+ *   returns. libuv runs expired timers before finished reads in one loop turn, so under a held
+ *   loop a read that finished can still be set aside: the safe side, nothing is decided on it.
+ * The state hangs off this function (no module-level name: tests lift the callers).
+ */
+async function headroomRead(key, read, label) {
+  const q = headroomRead.q || (headroomRead.q = { atOnce: 4, out: 0, waiting: [], reads: new Map(), said: new Set(), seq: 0 });
+  const asked = ++q.seq;
+  const until = Date.now() + BG_SCAN_STUCK_MS;
+  for (;;) {
+    let r = q.reads.get(key);
+    if (!r) {
+      const run = { began: Infinity, promise: null };
+      run.promise = (async () => {
+        if (q.out < q.atOnce) q.out++;
+        else await new Promise((ok) => q.waiting.push(ok));
+        run.began = ++q.seq;
+        try {
+          const value = await read();
+          q.said.delete(key);
+          return { value };
+        } catch { return null; } finally {
+          const next = q.waiting.shift();
+          if (next) next(); else q.out--;
+          if (q.reads.get(key) === run) q.reads.delete(key);
+        }
+      })();
+      q.reads.set(key, run);
+      r = run;
+    }
+    let timer;
+    const got = await Promise.race([r.promise, new Promise((ok) => { timer = setTimeout(ok, Math.max(0, until - Date.now()), undefined); })]);
+    clearTimeout(timer);
+    if (got && r.began > asked) return got;
+    if (got === undefined || got === null || Date.now() >= until) {
+      if (!q.said.has(key)) {
+        q.said.add(key);
+        log(`headroom: ${label || path.basename(String(key))}'s transcript was not read in ${Math.round(BG_SCAN_STUCK_MS / 1000)} s; nothing is decided on it until a read comes back`);
+      }
+      return null;
+    }
+  }
+}
+
+/**
+ * The tail of live session `s`'s transcript as the headroom feature reads it, off the loop
+ * (headroomRead), or null when it is unknown: the read did not come back in time, or the
+ * session is no longer the one asked about (renamed, ended, or restarted onto another claude
+ * session or transcript while the read was out). Every reading the tick, the poll and the moves
+ * take of a session comes from ONE read: readTranscript's 24 events (readTranscriptTailAsync,
+ * the same answer) and the last 256 KB as of the same size, whose last 256, 32 and 64 KB are
+ * byte for byte the tails readSessionModel and tailRecords read on the loop.
+ *
+ * ⚠ AN UNCHANGED TRANSCRIPT IS NOT READ AGAIN (Train M). Each read cost 1.25 MiB (the 1 MiB
+ * read-ahead and the 256 KiB tail), for every live session on every tick and every resume poll,
+ * and most of them sit idle between turns. The stat is still made every time, inside the read
+ * (the same bound and set-aside); a transcript of the same size, mtime and inode as the last
+ * read that COMPLETED for the same claude session id and path answers that read's bytes again.
+ * Anything else is read as before: an append changes the size, so a new stall or a model
+ * switch is seen on the next tick. Failed reads are not kept, and so are at most 48 answers.
+ */
+async function headroomSessionTail(s) {
+  const file = transcriptPath(s.name);
+  const id = s.claudeSessionId || null;
+  if (!file) return { file: null, id, t: null, tail256: null, tail32: null, records: [] };
+  const key = `${id}\n${file}`;
+  const kept = headroomSessionTail.kept || (headroomSessionTail.kept = new Map());
+  const got = await headroomRead(key, async function readHeadroomTail() {
+    const st = await fs.promises.stat(file).catch(() => null);
+    if (!st || !st.isFile()) { kept.delete(key); return { t: null, buf: null }; }
+    const last = kept.get(key);
+    kept.delete(key);
+    if (last && last.size === st.size && last.mtimeMs === st.mtimeMs && last.ino === st.ino && last.dev === st.dev) {
+      kept.set(key, last);
+      return last.value;
+    }
+    const t = await readTranscriptTailAsync(file, st, { limit: 24 }).catch(() => null);
+    const slice = await transcriptSliceAsync(file, Math.max(0, st.size - 256 * 1024), 256 * 1024);
+    const value = { t, buf: slice ? slice.buf : null };
+    if (t && slice) {
+      kept.set(key, { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, dev: st.dev, value });
+      while (kept.size > 48) kept.delete(kept.keys().next().value);
+    }
+    return value;
+  }, s.name);
+  if (!got) return null;
+  // Asked again after the read: a read of the session that was gives nothing to the one that is.
+  const now = readSessionState(s.name);
+  if (!now || now.transcript !== file || (id && now.sessionId && now.sessionId !== id)) return null;
+  const { t, buf } = got.value;
+  const tail = (n) => (buf ? { text: buf.subarray(Math.max(0, buf.length - n)).toString('utf8') } : null);
+  return { file, id, t, tail256: tail(256 * 1024), tail32: tail(32 * 1024), records: tailRecords(file, 64 * 1024, tail(64 * 1024)) };
 }
 
 // ---- settings --------------------------------------------------------------
@@ -18455,14 +18570,19 @@ function saveHeadroomState(st) {
  * subtypes. ⚠ UNVERIFIED AGAINST A REAL CAPTURE — the shape comes from the
  * binary's strings (spike native-rl §7), so it is written defensively: an
  * absent record simply means nothing is detected, which is today's behaviour.
+ *
+ * [read]: the same readings taken off the loop (headroomSessionTail), which the tick passes: the
+ * same answers for the same bytes. Left out, they are read here, on the loop. A read of another
+ * transcript than the session's now gives nothing.
  */
-function readSessionModel(name) {
+function readSessionModel(name, read = null) {
   const st = readSessionState(name);
   const out = { model: null, humanSetModelAt: null, consent: null, transcript: null, sessionId: st ? st.sessionId : null };
   if (!st || !st.transcript) return out;
+  if (read && read.file !== st.transcript) return out;
   out.transcript = st.transcript;
   try {
-    const t = readTranscript(st.transcript, { limit: 24 });
+    const t = read ? read.t : readTranscript(st.transcript, { limit: 24 });
     if (t && t.model) out.model = t.model;
     for (const ev of (t && t.events) || []) {
       if (ev.kind === 'command' && /^\/model\b/.test(String(ev.text || ''))) {
@@ -18472,12 +18592,12 @@ function readSessionModel(name) {
   } catch { /* unreadable transcript is not fatal for a tick */ }
   // The same window readTranscript starts from, so a switch it could have seen
   // is never one this misses.
-  const last = lastModelRecord(transcriptTail(st.transcript, null, 256 * 1024));
+  const last = lastModelRecord(read ? read.tail256 : transcriptTail(st.transcript, null, 256 * 1024));
   if (last && last.switched) out.model = last.model;
   // When the record that names the model now was written, or null: what tells a
   // session that is back on Fable from a read that is merely stale.
   out.modelAt = last ? last.at : null;
-  const tail = transcriptTail(st.transcript, null, 32 * 1024);
+  const tail = read ? read.tail32 : transcriptTail(st.transcript, null, 32 * 1024);
   if (tail && tail.text.includes('model_consent_fallback')) {
     for (const line of tail.text.split('\n')) {
       if (!line.includes('model_consent_fallback')) continue;
@@ -19309,9 +19429,56 @@ async function applyLadder(name, to) {
   // the next entry into it and the session received
   // `/modelYour usage limit has reset. Continue the task…`. Then the look: a
   // picker that is still drawn gets the clean-up's own Escapes.
-  const fail = async (reason) => {
-    await esc();
-    await run('tmux', ['send-keys', '-t', target, 'C-u']).catch(() => { });
+  //
+  // ⚠ EACH KEY ON A FRESH LOOK, AND THE BOX DECIDES FIRST (Train M). The picker
+  // can close under the ladder (the person's own Escape, or the switch landing)
+  // and a message be begun, or a turn started, before this runs. So Escape and
+  // C-u each go only on a look taken just before them. A DRAWN box (a rule with
+  // the caret row right under it, typing.composerText's drawnOnly) holding
+  // anything but the daemon's own text (`/model`, an `s` that missed the
+  // picker, or nothing) is a person's: neither key, whatever else is on screen,
+  // a pasted capture of the picker or of `Switch model?` included. With no box
+  // drawn, the picker or `Switch model?` our `/model` opened holds the keys:
+  // Escape closes it and C-u lands in it. A screen with neither, or a look that
+  // did not come back: no key. (An Escape on a turn the person started
+  // interrupts it, and C-u on their draft erases it.)
+  // A pane that draws no box rules at all (an older build) is read as before,
+  // AFTER the picker and `Switch model?`: by its last caret row.
+  // ⚠ BUT ONLY A PANE THAT DRAWS NO BOX (Train M, typing's `boxless`). A box
+  // composerBox does not recognize fell to that reading too: a named session's
+  // top rule carries its name, and a draft taller than the 20-row lookback hides
+  // the box's top. A person's draft whose last row quotes `❯`, `❯ s` or
+  // `❯ /model` then read as the daemon's own text, and fail() sent C-u into it.
+  // A rule row (with or without words in it) under the caret row, or a lookback
+  // that did not reach the top of the box: no key. (In a named session that also
+  // leaves the daemon's own `/model` in the box when tmux refused its Enter:
+  // typing nothing is the safe side.)
+  // ⚠ ONE ESCAPE STILL BLIND, LEFT AS IT WAS FOR A DECISION: `/model` typed and
+  // its Enter not gone (escapeFirst). routes-headroom's "a /model that cannot be
+  // SUBMITTED" (older than Train M) pins an Escape there on a look that shows
+  // neither the picker nor `Switch model?` (its stand-in draws no typed text).
+  // 'ours' | 'person' | 'picker' | 'confirm' (`Switch model?`) | null.
+  const keysLook = async () => {
+    const c = await run('tmux', ['capture-pane', '-p', '-e', '-t', target]).catch(() => null);
+    if (!c || c.err) return null;
+    const now = String(c.stdout || '').replace(/\n$/, '').split('\n');
+    const whose = (box) => {
+      const held = box.replace(/\s+/g, ' ').trim();
+      return held === '' || held === '/model' || held === 's' ? 'ours' : 'person';
+    };
+    const drawn = typing.composerText(now, { dropGhost: true, drawnOnly: true });
+    if (drawn !== null) return whose(drawn);
+    if (modelPickerShown(now)) return 'picker';
+    const dialog = detectPrompt(now);
+    if (dialog && dialog.question === 'Switch model?') return 'confirm';
+    const caretRow = typing.composerText(now, { dropGhost: true, boxless: true });
+    return caretRow === null ? null : whose(caretRow);
+  };
+  const holdsKeys = (seen) => seen === 'picker' || seen === 'confirm';
+  const fail = async (reason, { escapeFirst = false } = {}) => {
+    if (escapeFirst || holdsKeys(await keysLook())) await esc();
+    const seen = await keysLook();
+    if (seen === 'ours' || holdsKeys(seen)) await run('tmux', ['send-keys', '-t', target, 'C-u']).catch(() => { });
     const left = await closePicker({ patience: PICKER_CLOSE_MS });
     return {
       ok: false,
@@ -19320,12 +19487,56 @@ async function applyLadder(name, to) {
     };
   };
   // A picker on screen that cannot be used: closed, and the reason says so.
-  const giveBack = async (what) => {
-    const left = await closePicker();
+  // [patience]: as closePicker's, for a picker that may be closing on its own.
+  //
+  // ⚠ [sTyped]: AND THE `Switch model?` OUR OWN `s` RAISED (Train M). With no
+  // transcript (ENOENT) or a switch record that was not read, the check after
+  // `s` answers unknown and the move gives back here; closePicker looks for the
+  // picker only, so the dialog stayed open with Yes highlighted: the person's
+  // next Enter switched the model and their typing went into it. A look that
+  // shows it (a drawn box still decides first: keysLook) gets Escape, the
+  // cancel, since the switch was not confirmed; never Enter. A late redraw gets
+  // PICKER_CLOSE_MS to go before the next look decides, and a picker the Escape
+  // went back to is closePicker's. Before `s` no such dialog is ours to cancel.
+  const giveBack = async (what, { patience = 0, sTyped = false } = {}) => {
+    let left = await closePicker({ patience });
+    let cancels = 0;
+    let confirmOpen = false;
+    while (sTyped && !left.open) {
+      confirmOpen = await keysLook() === 'confirm';
+      if (!confirmOpen || cancels >= PICKER_ESCAPES) break;
+      await esc();
+      cancels += 1;
+      const by = Date.now() + PICKER_CLOSE_MS;
+      while (Date.now() < by && await keysLook() === 'confirm') await sleep(200);
+      const again = await closePicker();
+      left = { open: again.open, escapes: left.escapes + again.escapes };
+    }
     const after = left.open ? 'it is still open after Escape'
-      : left.escapes ? 'it was closed with Escape' : 'it closed before Escape was needed';
+      : confirmOpen ? 'Switch model? is still open after Escape'
+        : cancels ? 'Switch model? was cancelled with Escape'
+          : left.escapes ? 'it was closed with Escape' : 'it closed before Escape was needed';
     return { ok: false, delivery: 'delivery_unconfirmed', reason: `${what}; ${after}` };
   };
+
+  // Where the transcript ENDS before `/model`: Claude Code's own record of the
+  // switch is looked for after this point and nowhere else (ladderSwitchRecorded).
+  // ⚠ READ BEFORE ANY KEY (Train M): off the loop, and a size not read in time
+  // types nothing at all, not even fail()'s clean-up; the ladder tries again on a
+  // later tick. Read here, the looks below are the fresh ones every key is typed on.
+  const tFile = transcriptPath(name);
+  let tAt = null;
+  if (tFile) {
+    // ENOENT is an answer: no transcript, so no size and no record to confirm a switch by
+    // (ladderSwitchRecorded answers unknown, and the move ends in giveBack). Any other
+    // rejection (EIO, EACCES) is no answer: headroomRead's catch, unknown, nothing typed.
+    const sized = await headroomRead(`size\n${tFile}`, () => fs.promises.stat(tFile).then((st) => st.size, (e) => {
+      if (e && e.code === 'ENOENT') return null;
+      throw e;
+    }), name);
+    if (!sized) return { ok: false, delivery: 'delivery_unconfirmed', reason: 'the transcript was not read in time; /model was not typed' };
+    tAt = sized.value;
+  }
 
   // Whether a composer is drawn BEFORE `/model` goes in: what lets the look below
   // tell "something with no caret replaced the box" from "this pane has no box".
@@ -19359,7 +19570,7 @@ async function applyLadder(name, to) {
   // was the one early exit that skipped the Escape after typing text, so the
   // pump released the next entry into a composer holding `/model` and the
   // session received `/modelYour usage limit has reset. Continue the task…`.
-  if (look.failed) return fail('could not submit /model');
+  if (look.failed) return fail('could not submit /model', { escapeFirst: true });
 
   let lines = null;
   let rows = null;
@@ -19467,10 +19678,6 @@ async function applyLadder(name, to) {
   }
   const sAt = Date.now();
   const sid = (readSessionState(name) || {}).sessionId || null;
-  // Where the transcript ENDS before `s`: Claude Code's own record of the switch
-  // is looked for after this point and nowhere else (ladderSwitchRecorded).
-  const tFile = transcriptPath(name);
-  const tAt = tFile ? transcriptSize(tFile) : null;
   const set = await run('tmux', ['send-keys', '-t', target, '-l', '--', 's']);
   if (set.err) return fail('tmux refused the s key');
   // ⚠ THE CACHE-COST CONFIRMATION. Since Claude Code ~2.1.29x, `s` on a session
@@ -19497,17 +19704,28 @@ async function applyLadder(name, to) {
     await closePicker({ patience: PICKER_CLOSE_MS });
     return { ok: true, delivery: 'confirmed', to, via };
   };
+  // Structured proof (hooks/huginn-modelswitch-hook, PostModelSwitch): a switch
+  // to the target family recorded AFTER `s`, by this claude.
+  const hookSaysMoved = () => {
+    const sw = modelswitch.readSwitch(STATE_DIR, name);
+    return !!(sw && sw.ts >= sAt && (!sid || !sw.sessionId || sw.sessionId === sid)
+      && headroomLib.familyOf(sw.to) === to);
+  };
   const by = Date.now() + LADDER_FEEDBACK_MS;
   for (;;) {
-    // Structured proof (hooks/huginn-modelswitch-hook, PostModelSwitch): a switch
-    // to the target family recorded AFTER `s`, by this claude.
-    const sw = modelswitch.readSwitch(STATE_DIR, name);
-    if (sw && sw.ts >= sAt && (!sid || !sw.sessionId || sw.sessionId === sid)
-      && headroomLib.familyOf(sw.to) === to) {
-      return moved('hook');
-    }
-    if (ladderSwitchRecorded(tFile, tAt, to)) {
-      return moved('transcript');
+    if (hookSaysMoved()) return moved('hook');
+    const recorded = await ladderSwitchRecorded(tFile, tAt, to);
+    if (recorded) return moved('transcript');
+    // ⚠ UNREAD IS NOT "NO RECORD" (Train M). The record read did not come back:
+    // the switch may well have landed and the person be typing in the box it left.
+    // fail()'s Escape and C-u are not for this. The hook is asked again (the read
+    // took time), and otherwise the move gives back: closePicker looks first and
+    // presses Escape only while the picker is drawn, never C-u; unconfirmed.
+    if (recorded === null) {
+      if (hookSaysMoved()) return moved('hook');
+      const why = tAt == null ? 'there is no transcript to find Claude Code\'s record of the switch in'
+        : 'Claude Code\'s record of the switch was not read in time';
+      return giveBack(`${why}, so the switch could not be confirmed`, { patience: PICKER_CLOSE_MS, sTyped: true });
     }
     if (!confirmed) {
       // The dialog by its STRUCTURE — a live selector, one caret, nothing of the
@@ -19555,12 +19773,19 @@ function localCommandOutput(rec) {
 
 /**
  * Did Claude Code record a session-only switch to `to` in this transcript after
- * byte `from` (where it ended just before `s`)? A bounded read: the window is
- * the few seconds after one keypress.
+ * byte `from` (where it ended just before `/model`)? A bounded read: the window
+ * is the few seconds of one picker walk.
+ *
+ * Read off the loop (headroomRead, Train M): true, false, or null when the read
+ * did not come back in time: UNKNOWN, never "no record" (applyLadder gives back).
+ * No transcript, or no size before `/model` (ENOENT), is unknown too: there is
+ * nothing a record could be read from.
  */
-function ladderSwitchRecorded(file, from, to) {
-  if (!file || from == null) return false;
-  const slice = transcriptSlice(file, from, 512 * 1024);
+async function ladderSwitchRecorded(file, from, to) {
+  if (!file || from == null) return null;
+  const got = await headroomRead(`switch\n${file}\n${from}`, () => transcriptSliceAsync(file, from, 512 * 1024), path.basename(file));
+  if (!got) return null;
+  const slice = got.value;
   if (!slice || !slice.buf.length) return false;
   for (const line of slice.buf.toString('utf8').split('\n')) {
     if (!line.includes('local-command')) continue;
@@ -19879,15 +20104,26 @@ async function headroomTickInner() {
   const live = listed || [];
   const liveIds = new Set();
   const model = [];
+  // Every live session's transcript, read OFF the loop (headroomSessionTail, Train M) and asked
+  // for all at once: one slow transcript holds the others' decisions no longer than its own
+  // set-aside, and the main thread opens none of them.
+  const tails = new Map();
+  for (const s of live) {
+    if (s.claudeSessionId && !tails.has(s.claudeSessionId)) tails.set(s.claudeSessionId, headroomSessionTail(s).catch(() => null));
+  }
   for (const s of live) {
     if (!s.claudeSessionId) continue;
     liveIds.add(s.claudeSessionId);
     const rec = sessionRecord(state, s.claudeSessionId, s.name);
-    noteSessionModel(rec, readSessionModel(s.name), now, settings);
+    const read = await tails.get(s.claudeSessionId);
+    // UNKNOWN (not read in time, or no longer this session): nothing is decided for it this tick.
+    // No model or stall is noted (noteStall marks it undecided: applyResumes passes it by), and it
+    // is no row of the arbiter's: no heads-up, no ladder move, no resume.
+    if (!read) { await noteStall(rec, s, settings, activeWindows, now, null).catch(() => null); continue; }
+    noteSessionModel(rec, readSessionModel(s.name, read), now, settings);
 
-    // Stall detection on EVERY tick (design §4). Cheap: one tail read per live
-    // session, the same read the ladder's model probe already pays for.
-    try { await noteStall(rec, s, settings, activeWindows, now); }
+    // Stall detection on EVERY tick (design §4), on the tail that same read brought.
+    try { await noteStall(rec, s, settings, activeWindows, now, read.records); }
     catch (e) { log(`headroom: reading ${s.name}'s tail failed: ${e.message}`); }
 
     model.push({
@@ -20255,7 +20491,18 @@ async function applyHeadroomAction(action, ctx) {
  * never continued. Nothing is typed; the move is tried again once it is resumed.
  */
 async function ladderUnlessStalled(name, to) {
-  const records = tailRecords(transcriptPath(name));
+  // The tail off the loop (headroomSessionTail, Train M). A read not back in time, one of another
+  // session than the one asked about, or one that throws: nothing is typed. The daemon always
+  // has the reader; only a test that lifts this without it reads the tail on the loop, as before.
+  let records;
+  if (typeof headroomRead === 'function') {
+    let read = null;
+    try { read = await headroomSessionTail({ name, claudeSessionId: (readSessionState(name) || {}).sessionId || null }); } catch { read = null; }
+    if (!read) return { ok: false, delivery: 'delivery_unconfirmed', reason: 'the transcript was not read in time; nothing was typed' };
+    records = read.records;
+  } else {
+    records = tailRecords(transcriptPath(name));
+  }
   if (records.length && resumeLib.stallOf(records, {})) {
     return { ok: false, delivery: 'delivery_unconfirmed', reason: 'the session stalled on a usage limit first; nothing was typed' };
   }
@@ -20443,10 +20690,13 @@ function clockOf(ms) {
  *
  * @returns the transcript tail it read, so the caller does not read it twice.
  */
-async function noteStall(rec, s, settings, activeWindows, now) {
+async function noteStall(rec, s, settings, activeWindows, now, records = undefined) {
   stallUndecided.delete(rec);
-  const file = transcriptPath(s.name);
-  const records = tailRecords(file);
+  // [records]: the tail its caller read off the loop (headroomSessionTail). null: that read is
+  // UNKNOWN, and nothing is noted, pushed, typed or given up for the session this turn
+  // (applyResumes passes it by). Left out, the tail is read here, on the loop.
+  if (records === null) { stallUndecided.add(rec); return null; }
+  if (records === undefined) records = tailRecords(transcriptPath(s.name));
   if (!records.length) return records;
   const found = resumeLib.stallOf(records, activeWindows, { now });
   if (!found) {
@@ -20529,8 +20779,14 @@ async function noteStall(rec, s, settings, activeWindows, now) {
  */
 async function resumeSession(rec, s, settings, ctx) {
   const { now, activeWindows, resetWindows } = ctx;
+  // The tail off the loop (headroomSessionTail, Train M). Unknown (not read in time, or no longer
+  // this session): nothing is decided, typed or recorded this pass. Everything below is read
+  // AFTER that wait: the other clock may have noted, resumed or given up the stall meanwhile.
+  const read = await headroomSessionTail(s);
+  if (!read) return null;
   const stall = rec.stall;
-  const records = tailRecords(transcriptPath(s.name));
+  if (!stall || !stall.at || stall.resumedAt || stall.gaveUpAt || stallUndecided.has(rec)) return null;
+  const records = read.records;
   const after = resumeLib.recordsAfterStall(records);
 
   // Did it come back WITHOUT us? Checked before eligibility, because anything
@@ -21224,10 +21480,17 @@ async function resumeTick() {
     const activeWindows = activeWindowsNow();
     const resetWindows = recentResetWindows(state, now);
     const watched = [];
+    // The tails off the loop, asked for all at once (headroomSessionTail, Train M); an unknown one
+    // is noted undecided and applyResumes passes that session by this turn.
+    const tails = new Map();
+    for (const s of sessions) {
+      if (s.claudeSessionId && !tails.has(s.claudeSessionId)) tails.set(s.claudeSessionId, headroomSessionTail(s).catch(() => null));
+    }
     for (const s of sessions) {
       if (!s.claudeSessionId) continue;
       const rec = sessionRecord(state, s.claudeSessionId, s.name);
-      const records = await noteStall(rec, s, settings, activeWindows, now);
+      const read = await tails.get(s.claudeSessionId);
+      const records = await noteStall(rec, s, settings, activeWindows, now, read ? read.records : null);
       watched.push({ s, rec, records });
     }
     await applyResumes({

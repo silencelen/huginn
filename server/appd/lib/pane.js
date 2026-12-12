@@ -703,6 +703,8 @@ const PICKER_MORE_RE = /^\s*…\s*\+(\d+) models?$/;
 const PICKER_FOOT_RE = /(?:^|\s)Esc to cancel$/;
 /** A composer's or a dialog's own rule. Every box Claude Code draws opens with one. */
 const PICKER_RULE_RE = /[─━]{8,}/;
+/** The composer's own rule: the whole row, from column 0. A status line's bar inside its text is not one. */
+const PICKER_BOX_RULE_RE = /^[─━]{8,}$/;
 const CHECK_RE = /[✔✓]/;
 
 /**
@@ -731,6 +733,11 @@ function modelPickerShown(lines) {
     if (PICKER_FOOT_RE.test(plain[i]) || PICKER_FOOT_RE.test(two)) { foot = i; break; }
   }
   if (foot < 0) return false;
+  // ⚠ NO BOX RULE UNDER THE FOOTER (Train M). The picker is the bottom of the
+  // pane. A composer's closing rule (a whole row of rule, from column 0) under
+  // the footer means these words are IN a box: a person's draft holding a
+  // pasted capture of the picker, where Escape and C-u land on their text.
+  for (let i = foot + 1; i < plain.length; i++) if (PICKER_BOX_RULE_RE.test(plain[i])) return false;
   for (let i = foot - 1; i >= 0; i--) {
     if (PICKER_HEAD_RE.test(plain[i])) return true;
     if (PICKER_RULE_RE.test(plain[i])) return false;
