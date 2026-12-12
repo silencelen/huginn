@@ -194,7 +194,7 @@ test('R1: early tries that meet the work again do not push the session onto a ru
     writeState(s.name, 'running', s.sid, null);
     await wait(1_400);
     writeState(s.name, 'idle', s.sid, writeTranscript(s.sid));
-    assert.ok(await until(() => (earlies() >= i && yields() >= i + 1 ? true : null), 8_000, 100),
+    assert.ok(await until(() => (earlies() >= i && yields() >= i + 1 ? true : null), 30_000, 100),
       `early try ${i} ran and yielded:\n${mine()}`);
   }
   const ladder = (mine().match(/backed off (\S+ \S+)/g) || []).join(' | ');

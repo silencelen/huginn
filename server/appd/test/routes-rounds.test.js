@@ -635,8 +635,10 @@ async function fireOverCap(round) {
   const fired = await api(`/v1/rounds/${round.id}/run`, { method: 'POST' });
   assert.equal(fired.status, 202, JSON.stringify(fired.body));
   const chatId = fired.body.chatId;
-  await wait(400); // the stub has announced its session and is hanging
+  // The stub has announced its session and is hanging: wait until the session id is written.
   const metaPath = path.join(tmp, 'data', 'chats', chatId, 'meta.json');
+  const readMeta = () => { try { return JSON.parse(fs.readFileSync(metaPath, 'utf8')); } catch { return null; } };
+  for (let end = Date.now() + 20_000; Date.now() < end && !(readMeta() || {}).claudeSessionId;) await wait(50);
   const m = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
   assert.ok(m.claudeSessionId, 'the stub announced a session to resume');
   m.roundStartedAt -= 120; // a 60 s cap, passed a minute ago
