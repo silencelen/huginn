@@ -415,7 +415,11 @@ after(async () => {
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
-/** An idle session with a finished turn on record, so no busy hold hides what the gates decide. */
+/**
+ * An idle session with a finished turn on record, so no busy hold hides what the gates decide.
+ * Written only once its tmux session exists, as the hook writes it: a stamp older than the
+ * session's birth is a previous session's state, which the daemon drops. Returns the session id.
+ */
 function writeIdle(name) {
   const sid = crypto.randomUUID();
   const dir = path.join(tmp, 'claude', 'projects', 'labelled');
@@ -427,19 +431,28 @@ function writeIdle(name) {
     + rec({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }], stop_reason: 'end_turn' }, sessionId: sid, cwd: tmp, timestamp: ts })
     + rec({ type: 'system', subtype: 'turn_duration', durationMs: 900, sessionId: sid, timestamp: ts }));
   fs.writeFileSync(path.join(stateDir, name), JSON.stringify({ state: 'idle', sessionId: sid, transcript, cwd: tmp, ts: Date.now() }));
+  return sid;
 }
 
-/** The pane for one screen, every byte typed at it kept raw in `out`. */
+/**
+ * The pane for one screen, every byte typed at it kept raw in `out`. Ready once the screen is drawn
+ * and the daemon's session list carries this session's state, so a send reaches the gate it tests.
+ */
 async function boxSession(tag, rows) {
   const name = `${PFX}-${tag}`;
   const scr = path.join(tmp, `${tag}.screen`);
   const out = path.join(tmp, `${tag}.keys`);
   fs.writeFileSync(scr, `${rows.join('\n')}\n`);
-  writeIdle(name);
   const cols = Math.max(...rows.map((r) => r.length));
   sh('tmux', ['new-session', '-d', '-s', name, '-c', tmp, '-x', String(cols), '-y', '30',
     `sh -c 'cat ${scr}; stty raw -echo; cat > ${out}'`]);
+  const sid = writeIdle(name);
   await until(`the box in ${name}`, () => /for (shortcuts|shell mode)/.test(capture(name)) && fs.existsSync(out));
+  await until(`the daemon to read the state of ${name}`, async () => {
+    const { body } = await api('/v1/sessions');
+    const listed = Array.isArray(body) ? body : (body && body.sessions) || [];
+    return listed.some((r) => r.name === name && r.claudeSessionId === sid);
+  });
   return { name, out };
 }
 
@@ -459,10 +472,7 @@ async function drive(t, prefix, rowsOf, send) {
   for (const [i, s] of DAEMON_SHAPES.entries()) {
     const tag = `${prefix}-${s.cols}-${i}`;
     const { name, out } = await boxSession(tag, rowsOf(s));
-    // A starved daemon may not have read the session's state file yet. That refusal types nothing
-    // (the bytes are checked below all the same): send again until the daemon has the state.
-    const noState = (a) => a.status === 409 && /no Claude state recorded/.test(String(a.body && a.body.error));
-    const r = await until(`the daemon to read the state of ${name}`, async () => { const a = await send(name); return noState(a) ? null : a; });
+    const r = await send(name);
     const typed = await typedBefore(name, out);
     seen.push({ tag, s, name, out, status: r.status, body: r.body, typed });
   }

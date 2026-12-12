@@ -139,7 +139,11 @@ for (const cols of [80, 44]) {
 }
 const tagOf = (p, s) => `${p}-${s.named ? 'n' : 'p'}${s.cols}-${s.rk}`;
 
-/** An idle session with a finished turn on record, so no busy hold hides what the gates decide. */
+/**
+ * An idle session with a finished turn on record, so no busy hold hides what the gates decide.
+ * Written only once its tmux session exists, as the hook writes it: a stamp older than the
+ * session's birth is a previous session's state, which the daemon drops. Returns the session id.
+ */
 function writeIdle(name) {
   const sid = crypto.randomUUID();
   const dir = path.join(tmp, 'claude', 'projects', 'probe');
@@ -151,18 +155,27 @@ function writeIdle(name) {
     + rec({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }], stop_reason: 'end_turn' }, sessionId: sid, cwd: tmp, timestamp: ts })
     + rec({ type: 'system', subtype: 'turn_duration', durationMs: 900, sessionId: sid, timestamp: ts }));
   fs.writeFileSync(path.join(stateDir, name), JSON.stringify({ state: 'idle', sessionId: sid, transcript, cwd: tmp, ts: Date.now() }));
+  return sid;
 }
 
-/** The pane for one screen, every byte typed at it kept raw in `out`. */
+/**
+ * The pane for one screen, every byte typed at it kept raw in `out`. Ready once the screen is drawn
+ * and the daemon's session list carries this session's state, so a send reaches the gate it tests.
+ */
 async function boxSession(tag, s) {
   const name = `${PFX}-${tag}`;
   const scr = path.join(tmp, `${tag}.screen`);
   const out = path.join(tmp, `${tag}.keys`);
   fs.writeFileSync(scr, `${screen(s.cols, s.named, s.row).join('\n')}\n`);
-  writeIdle(name);
   sh('tmux', ['new-session', '-d', '-s', name, '-c', tmp, '-x', String(s.cols), '-y', '30',
     `sh -c 'cat ${scr}; stty raw -echo; cat > ${out}'`]);
+  const sid = writeIdle(name);
   await until(`the box in ${name}`, () => /for shell mode/.test(capture(name)) && fs.existsSync(out));
+  await until(`the daemon to read the state of ${name}`, async () => {
+    const { body } = await api('/v1/sessions');
+    const rows = Array.isArray(body) ? body : (body && body.sessions) || [];
+    return rows.some((r) => r.name === name && r.claudeSessionId === sid);
+  });
   return { name, out };
 }
 
