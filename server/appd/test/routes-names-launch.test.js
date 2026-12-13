@@ -28,8 +28,9 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 // PORT ALLOCATION: 13360 + pid%20 -> 13360-13379 (free in port-blocks).
-const PORT = 13360 + (process.pid % 20);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 13360 + (process.pid % 20);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 const { budget } = require('./load-budget');
 const TMUX_SOCK = `huginn-test-${process.pid}`;
@@ -148,6 +149,8 @@ before(async () => {
   // that held "-dash" past every bound, and the 55 s absence rule then wrote the project members off before the
   // create/revive tests ran. This file is about names, so the memory it sees is plenty and the spacing is short.
   fs.writeFileSync(path.join(tmp, 'meminfo'), 'MemTotal:       50331648 kB\nMemAvailable:   40265318 kB\n');
+  PORT = await freePortInBlock(13360, PORT);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   const env = {
     ...process.env,
     HUGINN_APPD_MEMINFO: path.join(tmp, 'meminfo'),
@@ -171,12 +174,14 @@ before(async () => {
   };
   delete env.TMUX; delete env.TMUX_PANE;
   const logFd = fs.openSync(path.join(tmp, 'daemon.log'), 'a');
+  const saidFrom = fs.fstatSync(logFd).size;   // this daemon's lines start here in its log
   daemon = spawn(process.execPath, [DAEMON], { env, stdio: ['ignore', logFd, logFd] });
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < 300; i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => fs.readFileSync(path.join(tmp, 'daemon.log')).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
   const own = await api('/v1/sessions');
   if (own.status === 401) throw new Error(`port ${PORT} is held by another huginn-appd (ss -ltnp | grep ${PORT})`);
 });

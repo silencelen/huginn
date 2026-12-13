@@ -34,8 +34,9 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const PORT = 13450 + (process.pid % 50);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 13450 + (process.pid % 50);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 const TMUX_SOCK = `huginn-test-kids-${process.pid}`;
 const APPD = path.join(__dirname, '..', 'huginn-appd.js');
@@ -190,6 +191,8 @@ function envFor(t, extra) {
 async function startDaemon(t, extra = {}) {
   fs.mkdirSync(t.data, { recursive: true });
   let logs = '';
+  PORT = await freePortInBlock(13450, PORT, 50);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   const proc = spawn(process.execPath, [APPD], { env: envFor(t, extra), stdio: ['ignore', 'pipe', 'pipe'] });
   proc.stdout.on('data', (b) => { logs += b; });
   proc.stderr.on('data', (b) => { logs += b; });
@@ -202,6 +205,7 @@ async function startDaemon(t, extra = {}) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(proc, () => logs, PORT);   // what answered is this daemon, or the error says what it printed
   const own = await api('/v1/scratchpads');
   if (own.status === 401) {
     throw new Error(`port ${PORT} is held by another huginn-appd — find it with: ss -ltnp | grep ${PORT}`);

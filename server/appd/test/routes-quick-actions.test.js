@@ -55,8 +55,9 @@ const crypto = require('node:crypto');
 // 18790-18799.
 //
 // Adding a file? Take the next free block and extend this table, in every file.
-const PORT = 10600 + (process.pid % 50);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 10600 + (process.pid % 50);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 // Private tmux socket shared with the daemon under test (HUGINN_APPD_TMUX_SOCKET),
 // so the session listing behind /v1/status answers from an empty server rather
@@ -83,6 +84,8 @@ const patch = (obj, init = {}) =>
 const quickActions = async () => (await api('/v1/status')).body.quickActions;
 
 async function startDaemon() {
+  PORT = await freePortInBlock(10600, PORT, 50);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -95,13 +98,17 @@ async function startDaemon() {
       HUGINN_APPD_STATE_DIR: stateDir,
       HUGINN_APPD_TMUX_SOCKET: TMUX_SOCK,
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+  daemon.stdout.on('data', (b) => { saidByDaemon += b; });
+  daemon.stderr.on('data', (b) => { saidByDaemon += b; });
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < 300; i++) { // 30s cap: parallel gradle load on this host has pushed daemon start past 10s
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => saidByDaemon, PORT);   // what answered is this daemon, or the error says what it printed
 }
 
 async function stopDaemon() {

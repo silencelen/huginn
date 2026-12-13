@@ -32,8 +32,9 @@ const P = require('../lib/projects');
 const reportsLib = require('../lib/projectreports');
 
 // This file's port block: 17460 + pid%12 -> 17460-17471 (port-blocks.test.js).
-const PORT = 17460 + (process.pid % 12);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 17460 + (process.pid % 12);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 const TMUX_SOCK = `huginn-phlb-${process.pid}`;
 const SLUG = `hlb${process.pid % 100000}`;
 const nameOf = (role) => `${SLUG}-${role}`;
@@ -316,6 +317,9 @@ function filesHolding(dir, text) {
 
 async function startDaemon() {
   const logFd = fs.openSync(path.join(tmp, 'daemon.log'), 'a');
+  PORT = await freePortInBlock(17460, PORT, 12);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
+  const saidFrom = fs.fstatSync(logFd).size;   // this daemon's lines start here in its log
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -338,6 +342,7 @@ async function startDaemon() {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => fs.readFileSync(path.join(tmp, 'daemon.log')).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
   const own = await api('/v1/projects');
   if (own.status === 401) {
     throw new Error(`port ${PORT} is held by another huginn-appd, probably one leaked by an earlier `

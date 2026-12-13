@@ -64,8 +64,9 @@ const h = require('../lib/headroom');
 // 18790-18799.
 //
 // Adding a file? Take the next free block and extend this table, in every file.
-const PORT = 10350 + (process.pid % 50);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 10350 + (process.pid % 50);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 const { budget } = require('./load-budget');
 const { stopDaemon } = require('./stop-daemon');
@@ -403,6 +404,8 @@ globalThis.fetch = async (input, init) => {
   // The keep-awake guard's whole claim is that it survives a restart, and a
   // second daemon started from a hand-copied env would be proving something
   // else.
+  PORT = await freePortInBlock(10350, PORT, 50);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   daemonOpts = {
     env: {
       ...process.env,
@@ -441,14 +444,18 @@ globalThis.fetch = async (input, init) => {
       // A downgrade sends a notification; nothing may leave this host.
       HUGINN_APPD_TELEGRAM_SCRIPT: '',
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   };
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], daemonOpts);
+  let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+  daemon.stdout.on('data', (b) => { saidByDaemon += b; });
+  daemon.stderr.on('data', (b) => { saidByDaemon += b; });
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < 300; i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => saidByDaemon, PORT);   // what answered is this daemon, or the error says what it printed
   // ⚠ IS THE DAEMON ON THIS PORT ACTUALLY OURS? The port formula gives few
   // slots, and one leaked by an earlier run — a test process killed before
   // after() could fire — sits on one and refuses OUR token. /v1/ping is
@@ -1570,12 +1577,19 @@ test('THE GUARD SURVIVES A RESTART — lastAt is on disk, not in memory', async 
 
   daemon.kill('SIGTERM');
   await wait(600);
+  PORT = await freePortInBlock(10350, PORT, 50);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
+  daemonOpts.env.HUGINN_APPD_PORT = String(PORT);   // the env is built once: each start takes the port picked for it
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], daemonOpts);
+  let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+  daemon.stdout.on('data', (b) => { saidByDaemon += b; });
+  daemon.stderr.on('data', (b) => { saidByDaemon += b; });
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < 300; i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => saidByDaemon, PORT);   // what answered is this daemon, or the error says what it printed
   for (let i = 0; i < 4; i++) {
     await api('/v1/headroom/settings', { method: 'PATCH', body: '{}' });
     await wait(300);
@@ -1604,12 +1618,19 @@ test('a nearly-spent WEEKLY pool stops the ping, with no session window running'
   fs.writeFileSync(path.join(dataDir, 'headroom.json'), JSON.stringify(state, null, 2));
   daemon.kill('SIGTERM');
   await wait(600);
+  PORT = await freePortInBlock(10350, PORT, 50);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
+  daemonOpts.env.HUGINN_APPD_PORT = String(PORT);   // the env is built once: each start takes the port picked for it
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], daemonOpts);
+  let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+  daemon.stdout.on('data', (b) => { saidByDaemon += b; });
+  daemon.stderr.on('data', (b) => { saidByDaemon += b; });
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < 300; i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => saidByDaemon, PORT);   // what answered is this daemon, or the error says what it printed
 
   setUsage({ session: 0, weekly_all: 10, weekly_fable: 96, sessionRunning: false });
   await tick();
@@ -1737,12 +1758,19 @@ test('the login a hold was armed for survives a restart, and so does the rule', 
   setUsage({ session: 5, weekly_all: 54, weekly_fable: 20 });
   daemon.kill('SIGTERM');
   await wait(600);
+  PORT = await freePortInBlock(10350, PORT, 50);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
+  daemonOpts.env.HUGINN_APPD_PORT = String(PORT);   // the env is built once: each start takes the port picked for it
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], daemonOpts);
+  let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+  daemon.stdout.on('data', (b) => { saidByDaemon += b; });
+  daemon.stderr.on('data', (b) => { saidByDaemon += b; });
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < 300; i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => saidByDaemon, PORT);   // what answered is this daemon, or the error says what it printed
   // The same login inside the band, after the restart: still held. A record
   // that came back naming no login would have been decided again and released.
   const held = await decidedOn(c, 54);

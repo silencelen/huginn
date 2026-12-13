@@ -23,8 +23,9 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const PORT = 16440 + (process.pid % 20);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 16440 + (process.pid % 20);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 const PFX = `cd2-${process.pid}`;
 const TMUX_SOCK = `huginn-test-${process.pid}`;
@@ -131,6 +132,8 @@ before(async () => {
     + `export HG_FAKE_CLAUDE_EXIT_ASKS_FILE="${tmp}/$name.exit-asks"\n`
     + `exec ${process.execPath} ${fake} "$@"\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'package.json'), JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.1.316' }));
+  PORT = await freePortInBlock(16440, PORT);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   const env = {
     ...process.env,
     PATH: `${bin}:${process.env.PATH}`,
@@ -160,11 +163,13 @@ before(async () => {
   execFileSync('tmux', ['-L', TMUX_SOCK, 'start-server', ';', 'set-option', '-g', 'exit-empty', 'off'], { env });
   logFile = path.join(tmp, 'daemon.log');
   const logFd = fs.openSync(logFile, 'a');
+  const saidFrom = fs.fstatSync(logFd).size;   // this daemon's lines start here in its log
   daemon = spawn(process.execPath, [DAEMON], { env, stdio: ['ignore', logFd, logFd] });
   for (let i = 0; i < 300; i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => fs.readFileSync(logFile).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
   const own = await api('/v1/rounds');
   if (own.status === 401) throw new Error(`port ${PORT} is held by another huginn-appd`);
 });

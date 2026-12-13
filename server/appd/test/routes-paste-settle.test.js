@@ -41,8 +41,9 @@ const crypto = require('node:crypto');
 
 // PORT ALLOCATION — see the table in routes-lifecycle.test.js; this file owns
 // 10950 + pid%50 -> 10950-10999.
-const PORT = 10950 + (process.pid % 50);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 10950 + (process.pid % 50);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 const PFX = `settle-${process.pid}`;
 // `-L`, not TMUX_TMPDIR: an inherited $TMUX from the launching pane overrides
@@ -135,6 +136,9 @@ before(async () => {
 
   daemonLog = path.join(tmp, 'daemon.log');
   const logFd = fs.openSync(daemonLog, 'a');
+  PORT = await freePortInBlock(10950, PORT, 50);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
+  const saidFrom = fs.fstatSync(logFd).size;   // this daemon's lines start here in its log
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -169,6 +173,7 @@ before(async () => {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => fs.readFileSync(daemonLog).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
   // ⚠ IS THE DAEMON ON THIS PORT ACTUALLY OURS? The port formula gives few
   // slots, and one leaked by an earlier run — a test process killed before
   // after() could fire — sits on one and refuses OUR token. /v1/ping is

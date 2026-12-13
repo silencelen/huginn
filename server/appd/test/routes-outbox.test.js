@@ -18,8 +18,9 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const outbox = require('../lib/outbox');
 
-const PORT = 11800 + (process.pid % 50);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 11800 + (process.pid % 50);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 const TMUX_SOCK = `huginn-test-${process.pid}`;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -43,6 +44,8 @@ before(async () => {
   token = crypto.randomBytes(32).toString('hex');
   const tokenFile = path.join(tmp, 'token');
   fs.writeFileSync(tokenFile, token, { mode: 0o600 });
+  PORT = await freePortInBlock(11800, PORT, 50);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -50,12 +53,16 @@ before(async () => {
       HUGINN_APPD_TOKEN_FILE: tokenFile, HUGINN_APPD_STATE_DIR: path.join(tmp, 'state'),
       HUGINN_APPD_TMUX_SOCKET: TMUX_SOCK, HUGINN_APPD_CLAUDE_SCRATCH: path.join(tmp, 'scratch'),
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+  daemon.stdout.on('data', (b) => { saidByDaemon += b; });
+  daemon.stderr.on('data', (b) => { saidByDaemon += b; });
   for (let i = 0; i < 300; i++) {
     try { if ((await fetch(`${BASE}/v1/ping`, { headers: { authorization: `Bearer ${token}` } })).status === 200) break; } catch { }
     await wait(100);
   }
+  await ownDaemon(daemon, () => saidByDaemon, PORT);   // what answered is this daemon, or the error says what it printed
 });
 
 after(async () => {

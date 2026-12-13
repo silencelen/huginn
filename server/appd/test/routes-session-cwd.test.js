@@ -18,8 +18,9 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { paneDirectory } = require('./pane-directory');
 
-const PORT = 11900 + (process.pid % 50);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 11900 + (process.pid % 50);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 const TMUX_SOCK = `huginn-test-${process.pid}`;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -46,6 +47,8 @@ before(async () => {
   const arch = path.join(tmp, 'data', 'archive', '11111111-1111-4111-8111-111111111111');
   fs.mkdirSync(arch, { recursive: true });
   fs.writeFileSync(path.join(arch, 'record.json'), JSON.stringify({ id: '11111111-1111-4111-8111-111111111111', tmuxName: 'old', cwd: fs.realpathSync(path.join(tmp, 'archive-dir')), archivedAt: '1790000000' }));
+  PORT = await freePortInBlock(11900, PORT, 50);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env, PATH: `${path.join(tmp, 'bin')}:${process.env.PATH}`,
@@ -53,9 +56,13 @@ before(async () => {
       HUGINN_APPD_TOKEN_FILE: path.join(tmp, 'token'), HUGINN_APPD_STATE_DIR: path.join(tmp, 'state'),
       HUGINN_APPD_TMUX_SOCKET: TMUX_SOCK, HUGINN_APPD_WORKDIR: tmp,
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+  daemon.stdout.on('data', (b) => { saidByDaemon += b; });
+  daemon.stderr.on('data', (b) => { saidByDaemon += b; });
   for (let i = 0; i < 300; i++) { try { if ((await api('/v1/ping')).status === 200) break; } catch { } await wait(100); }
+  await ownDaemon(daemon, () => saidByDaemon, PORT);   // what answered is this daemon, or the error says what it printed
 });
 
 after(async () => {

@@ -17,7 +17,8 @@ const { performance } = require('node:perf_hooks');
 const { writeTranscript } = require('./synthetic-transcript');
 const { startDaemon, wait } = require('./transcript-pool-checks-harness');
 
-const PORT = 14500 + (process.pid % 40);
+let PORT = 14500 + (process.pid % 40);
+const { freePortInBlock } = require('./daemon-port');   // each start moves PORT to a free port of its block
 
 async function sigterm(d) {
   const t0 = performance.now();
@@ -28,11 +29,13 @@ async function sigterm(d) {
 }
 
 test('attack 2: SIGTERM with two pages reading and sixteen queued: the daemon exits as fast as an idle one, and no request hangs', async (t) => {
+  PORT = await freePortInBlock(14500, PORT, 40);   // another run of this file may hold the block's pick
   const idle = await startDaemon({ port: PORT, tag: 's0' });
   let idleStop;
   try { idleStop = await sigterm(idle); } finally { await idle.stop(); }
   assert.ok(idleStop.how, 'an idle daemon stops');
 
+  PORT = await freePortInBlock(14500, PORT, 40);   // another run of this file may hold the block's pick
   const d = await startDaemon({ port: PORT, tag: 's1' });
   try {
     const file = path.join(d.tmp, 'projects', 'big.jsonl');

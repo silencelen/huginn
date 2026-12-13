@@ -36,8 +36,9 @@ const typing = require('../lib/typing');
 
 // PORT ALLOCATION — see the table in routes-lifecycle.test.js; this file owns
 // 13100 + pid%50 -> 13100-13149 (routes-questions holds 12800-13099).
-const PORT = 13100 + (process.pid % 50);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 13100 + (process.pid % 50);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 const { budget } = require('./load-budget');
 const PFX = `rst-${process.pid}`;
@@ -253,6 +254,8 @@ before(async () => {
   shim = lyingTmux(path.join(tmp, 'shim'), { sock: TMUX_SOCK });
   fs.rmSync(path.join(tmp, 'shim', 'claude'));
 
+  PORT = await freePortInBlock(13100, PORT, 50);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   const env = daemonEnv = {
     ...process.env,
     ...shim.env,
@@ -288,12 +291,14 @@ before(async () => {
 
   logFile = path.join(tmp, 'daemon.log');
   const logFd = fs.openSync(logFile, 'a');
+  const saidFrom = fs.fstatSync(logFd).size;   // this daemon's lines start here in its log
   daemon = spawn(process.execPath, [DAEMON], { env, stdio: ['ignore', logFd, logFd] });
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < 300; i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => fs.readFileSync(logFile).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
   const own = await api('/v1/rounds');
   if (own.status === 401) {
     throw new Error(`port ${PORT} is held by another huginn-appd, probably one leaked by an earlier `

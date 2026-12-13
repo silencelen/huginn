@@ -325,8 +325,9 @@ test('attack 1 (guard): the watch\'s dry run of watchStep changes nothing it is 
 
 // ------------------------------------------------------------------ attacks 5 and 6: a real daemon
 
-const PORT = 17140 + (process.pid % 20);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 17140 + (process.pid % 20);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 const SESS = `offchk_${process.pid}`;
 const CLAUDE_ID = `offchk-${process.pid}-0000`;
 const TMUX_SOCK = `huginn-test-${process.pid}`;
@@ -362,6 +363,8 @@ async function startDaemon() {
   daemonRun.slowLog = path.join(tmp, 'slow.log');
   daemonRun.gate = path.join(tmp, 'async.gate');
   fs.writeFileSync(daemonRun.slowLog, '');
+  PORT = await freePortInBlock(17140, PORT);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -390,6 +393,7 @@ async function startDaemon() {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(child, () => daemonRun.stdout + daemonRun.stderr, PORT);   // what answered is this daemon, or the error says what it printed
   const own = await api('/v1/scratchpads');
   if (own.status === 401) throw new Error(`port ${PORT} is held by another huginn-appd (ss -ltnp | grep ${PORT})`);
 }

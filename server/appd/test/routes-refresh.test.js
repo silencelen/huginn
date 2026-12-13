@@ -66,8 +66,9 @@ const crypto = require('node:crypto');
 // 18790-18799.
 //
 // Adding a file? Take the next free block and extend this table, in every file.
-const PORT = 10460 + (process.pid % 40);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 10460 + (process.pid % 40);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 const TMUX_SOCK = `huginn-test-${process.pid}`;
 
@@ -299,6 +300,8 @@ before(async () => {
   await new Promise((r) => stub.listen(0, '127.0.0.1', r));
   stubUrl = `http://127.0.0.1:${stub.address().port}`;
 
+  PORT = await freePortInBlock(10460, PORT, 40);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -321,14 +324,18 @@ before(async () => {
       HUGINN_APPD_OAUTH_LOCK_PROBE_MS: '60',
       HUGINN_APPD_OAUTH_LOCK_ATTEMPTS: '2',
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+  daemon.stdout.on('data', (b) => { saidByDaemon += b; });
+  daemon.stderr.on('data', (b) => { saidByDaemon += b; });
   daemon.on('error', (e) => { throw e; });
   fs.mkdirSync(path.join(tmp, 'state'), { recursive: true });
   for (let i = 0; i < 300; i++) {   // 30s cap: a loaded host has pushed start past 10s
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => saidByDaemon, PORT);   // what answered is this daemon, or the error says what it printed
   // ⚠ IS THE DAEMON ON THIS PORT ACTUALLY OURS? The port formula gives few
   // slots, and one leaked by an earlier run — a test process killed before
   // after() could fire — sits on one and refuses OUR token. /v1/ping is

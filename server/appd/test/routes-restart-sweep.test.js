@@ -23,8 +23,10 @@ const typing = require('../lib/typing');
 
 // PORT ALLOCATION — see the table in routes-lifecycle.test.js; this file owns
 // 13150 + pid%50 -> 13150-13199.
-const PORT = 13150 + (process.pid % 50);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 13150 + (process.pid % 50);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
+let saidFrom = 0;   // where the last-started daemon's lines start in its log
 require('./retry-fetch');
 const { budget } = require('./load-budget');
 const PFX = `swp-${process.pid}`;
@@ -115,6 +117,7 @@ async function bumpGeneration() {
 
 function startDaemon(extraEnv = {}) {
   const logFd = fs.openSync(logFile, 'a');
+  saidFrom = fs.fstatSync(logFd).size;   // this daemon's lines start here in its log
   const child = spawn(process.execPath, [DAEMON], { env: { ...baseEnv, ...extraEnv }, stdio: ['ignore', logFd, logFd] });
   child.on('error', (e) => { throw e; });
   return child;
@@ -172,6 +175,8 @@ before(async () => {
   // The install beside the binary, which is where the daemon reads the Claude Code
   // version from (it never runs `claude --version` for it).
   fs.writeFileSync(path.join(bin, 'package.json'), JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.1.316' }));
+  PORT = await freePortInBlock(13150, PORT, 50);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   baseEnv = {
     ...process.env,
     PATH: `${bin}:${process.env.PATH}`,
@@ -204,6 +209,7 @@ before(async () => {
   logFile = path.join(tmp, 'daemon.log');
   daemon = startDaemon();   // cycleOnDeploy at its default: on
   await daemonUp();
+  await ownDaemon(daemon, () => fs.readFileSync(logFile).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
   const own = await api('/v1/rounds');
   if (own.status === 401) {
     throw new Error(`port ${PORT} is held by another huginn-appd, probably one leaked by an earlier `
@@ -387,9 +393,13 @@ test('a session held by background work the count cannot see is tried again earl
 test('cycleOnDeploy=false cycles nothing; a relaunch that fails is retried once, then the session is left stale', async () => {
   // The same host, the same sessions, a daemon told not to sweep.
   await reap(daemon);
+  PORT = await freePortInBlock(13150, PORT, 50);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
+  baseEnv.HUGINN_APPD_PORT = String(PORT);   // the env is built once: each start takes the port picked for it
   const logBefore = daemonLog().length;
   daemon = startDaemon({ HUGINN_APPD_CYCLE_ON_DEPLOY: '0' });
   await daemonUp();
+  await ownDaemon(daemon, () => fs.readFileSync(logFile).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
   assert.equal((await status()).cycleOnDeploy, false);
   const quiet = await readySession('quiet');
   const dies = await readySession('dies');

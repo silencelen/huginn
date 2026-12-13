@@ -22,7 +22,8 @@ const { spawnSync } = require('node:child_process');
 const { startDaemon, wait, rssOf } = require('./transcript-pool-checks-harness');
 const { genTranscript } = require('./transcript-pool-checks-gen');
 
-const PORT = 14400 + (process.pid % 40);
+let PORT = 14400 + (process.pid % 40);
+const { freePortInBlock } = require('./daemon-port');   // each start moves PORT to a free port of its block
 const MiB = 1024 * 1024;
 const dirs = [];
 after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
@@ -71,6 +72,7 @@ test('attack 3a (pool, in a child process): a page whose parse needs more than t
 // protected nothing: it turned a page the inline reader answered into a crash). So this page is ANSWERED, as it was
 // inline before the reader moved to threads, or, on a host with less memory, refused cleanly; never a dead daemon.
 test('attack 3b (daemon): that page is answered (or refused with a clean 5xx), the daemon and the next request survive, RSS comes back near baseline', async (t) => {
+  PORT = await freePortInBlock(14400, PORT, 40);   // another run of this file may hold the block's pick
   const d = await startDaemon({ port: PORT, tag: 'h' });
   try {
     const projects = path.join(d.tmp, 'projects');

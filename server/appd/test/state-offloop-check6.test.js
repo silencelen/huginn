@@ -485,8 +485,9 @@ test('GUARD B5 (lifted): the projects folder itself a link to a folder on anothe
 
 // --- C. A real daemon -------------------------------------------------------------
 
-const PORT = 11180 + (process.pid % 20);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 11180 + (process.pid % 20);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 
 test('GUARD C (daemon): the headroom settings file\'s reads held by a slow disk under the data dir: 5 PATCHes at once are each answered (503 or 200) within about 3 s, GET /v1/sessions answers meanwhile, once the disk answers the next PATCH lands, and the daemon logs no "loop: held"', async (t) => {
   const root = scratch('sofc6-c-');
@@ -498,6 +499,8 @@ test('GUARD C (daemon): the headroom settings file\'s reads held by a slow disk 
   const data = path.join(root, 'data');
   const gate = path.join(root, 'slow.gate');
   const settingsFile = path.join(data, 'headroom-settings.json');
+  PORT = await freePortInBlock(11180, PORT);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -534,6 +537,7 @@ test('GUARD C (daemon): the headroom settings file\'s reads held by a slow disk 
   const patch = (cooldownMs) => api('/v1/headroom/settings', { method: 'PATCH', body: JSON.stringify({ cooldownMs }) });
   try {
     await until(async () => (await api('/v1/ping')).status === 200, 30_000, `the daemon answering (${out.slice(-400)})`);
+    await ownDaemon(child, () => out, PORT);   // what answered is this daemon, or the error says what it printed
     if ((await api('/v1/scratchpads')).status === 401) throw new Error(`port ${PORT} is held by another huginn-appd`);
     const first = await patch(1000); // the file is made, the disk still quick
     await wait(1200);

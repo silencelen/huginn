@@ -36,8 +36,9 @@ const crypto = require('node:crypto');
 
 // PORT ALLOCATION — see the table in routes-lifecycle.test.js; this file owns
 // 11636 + pid%12 -> 11636-11647.
-const PORT = 11636 + (process.pid % 12);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 11636 + (process.pid % 12);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 const PFX = `intodraft-${process.pid}`;
 const TMUX_SOCK = `huginn-intodraft-${process.pid}`;
@@ -107,6 +108,9 @@ before(async () => {
 
   daemonLog = path.join(tmp, 'daemon.log');
   const logFd = fs.openSync(daemonLog, 'a');
+  PORT = await freePortInBlock(11636, PORT, 12);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
+  const saidFrom = fs.fstatSync(logFd).size;   // this daemon's lines start here in its log
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -129,6 +133,7 @@ before(async () => {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => fs.readFileSync(daemonLog).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
   const own = await api('/v1/rounds');
   if (own.status === 401) {
     throw new Error(`port ${PORT} is held by another huginn-appd, probably one leaked by an earlier `

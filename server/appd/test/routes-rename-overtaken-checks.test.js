@@ -26,8 +26,10 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 // PORT ALLOCATION: 15730 + pid%20 -> 15730-15749.
-const PORT = 15730 + (process.pid % 20);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 15730 + (process.pid % 20);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
+let saidFrom = 0;   // where the last-started daemon's lines start in its log
 require('./retry-fetch');
 const { budget } = require('./load-budget');
 const PFX = `e19c-${process.pid}`;
@@ -133,6 +135,7 @@ async function readySession(suffix, { typed = null } = {}) {
 
 function startDaemon() {
   const logFd = fs.openSync(logFile, 'a');
+  saidFrom = fs.fstatSync(logFd).size;   // this daemon's lines start here in its log
   daemon = spawn(process.execPath, [DAEMON], { env: daemonEnv, stdio: ['ignore', logFd, logFd] });
   daemon.on('error', (e) => { throw e; });
 }
@@ -141,6 +144,7 @@ async function daemonUp() {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => fs.readFileSync(logFile).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
   const own = await api('/v1/sessions');
   if (own.status === 401) throw new Error(`port ${PORT} is held by another huginn-appd (ss -ltnp | grep ${PORT})`);
 }
@@ -213,6 +217,8 @@ before(async () => {
     + `  *" load-buffer "*) if [ -f '${flipJson}' ]; then mv -f '${flipJson}' "$(cat '${flipTo}')"; fi ;;\n`
     + 'esac\n'
     + `exec '${realTmux}' "$@"\n`, { mode: 0o755 });
+  PORT = await freePortInBlock(15730, PORT);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   const env = daemonEnv = {
     ...process.env,
     PATH: `${binDir}:${process.env.PATH}`,

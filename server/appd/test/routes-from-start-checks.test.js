@@ -18,8 +18,9 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const PORT = 16900 + (process.pid % 10);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 16900 + (process.pid % 10);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 const PFX = `ce7-${process.pid}`;
 const TMUX_SOCK = `huginn-ce7-${process.pid}`;
@@ -111,6 +112,8 @@ before(async () => {
   fs.writeFileSync(path.join(binDir, 'claude'), '#!/bin/sh\n'
     + 'case "$1" in --version) echo "2.1.322 (Claude Code)"; exit 0;; esac\n'
     + `exec ${process.execPath} ${FAKE} "$@"\n`, { mode: 0o755 });
+  PORT = await freePortInBlock(16900, PORT, 10);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   env = {
     ...process.env,
     PATH: `${binDir}:${process.env.PATH}`,
@@ -129,11 +132,13 @@ before(async () => {
   };
   tmux(['start-server', ';', 'set-option', '-g', 'exit-empty', 'off']);
   const logFd = fs.openSync(path.join(tmp, 'daemon.log'), 'a');
+  const saidFrom = fs.fstatSync(logFd).size;   // this daemon's lines start here in its log
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], { env, stdio: ['ignore', logFd, logFd] });
   for (let i = 0; i < 300; i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => fs.readFileSync(path.join(tmp, 'daemon.log')).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
   if ((await api('/v1/projects')).status === 401) throw new Error(`port ${PORT} is held by another huginn-appd`);
 });
 

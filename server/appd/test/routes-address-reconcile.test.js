@@ -24,8 +24,10 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 // PORT ALLOCATION: 13380 + pid%20 -> 13380-13399.
-const PORT = 13380 + (process.pid % 20);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 13380 + (process.pid % 20);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
+let saidFrom = 0;   // where the last-started daemon's lines start in its log
 require('./retry-fetch');
 const { budget } = require('./load-budget');
 const PFX = `d13r-${process.pid}`;
@@ -123,6 +125,7 @@ async function watchRenames(launched, to, ms) {
 
 function startDaemon() {
   const logFd = fs.openSync(logFile, 'a');
+  saidFrom = fs.fstatSync(logFd).size;   // this daemon's lines start here in its log
   daemon = spawn(process.execPath, [DAEMON], { env: daemonEnv, stdio: ['ignore', logFd, logFd] });
   daemon.on('error', (e) => { throw e; });
 }
@@ -131,6 +134,7 @@ async function daemonUp() {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => fs.readFileSync(logFile).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
   const own = await api('/v1/sessions');
   if (own.status === 401) throw new Error(`port ${PORT} is held by another huginn-appd (ss -ltnp | grep ${PORT})`);
 }
@@ -157,6 +161,8 @@ before(async () => {
     + `export HG_FAKE_CLAUDE_ARGV_OUT="${tmp}/$name.argv"\n`
     + `exec ${process.execPath} ${path.join(tmp, 'claude', 'cli.js')} "$@"\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(binDir, 'package.json'), JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.1.316' }));
+  PORT = await freePortInBlock(13380, PORT);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   const env = daemonEnv = {
     ...process.env,
     PATH: `${binDir}:${process.env.PATH}`,
@@ -329,6 +335,9 @@ test('the wanted address survives a daemon restart: sent again after it', async 
   await wait(1000);
   assert.equal(renamesOf(a, b), 0, 'held by the draft');
   await reap(daemon);
+  PORT = await freePortInBlock(13380, PORT);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
+  daemonEnv.HUGINN_APPD_PORT = String(PORT);   // the env is built once: each start takes the port picked for it
   startDaemon();
   await daemonUp();
   tmux(['send-keys', '-t', `=${b}:`, 'C-u']);
@@ -355,6 +364,9 @@ test('a restart whose Claude Code version is not known yet keeps the wanted addr
   const rt = JSON.parse(readOr(rtFile, '{}'));
   rt.claude = null;
   fs.writeFileSync(rtFile, JSON.stringify(rt));
+  PORT = await freePortInBlock(13380, PORT);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
+  daemonEnv.HUGINN_APPD_PORT = String(PORT);   // the env is built once: each start takes the port picked for it
   startDaemon();
   await daemonUp();
   await wait(2500); // a few reconcile passes before any client asks for status

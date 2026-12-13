@@ -15,8 +15,10 @@ const crypto = require('node:crypto');
 const { budget } = require('./load-budget');
 
 // PORT ALLOCATION: this file owns 12240 + pid%20 -> 12240-12259.
-const PORT = 12240 + (process.pid % 20);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 12240 + (process.pid % 20);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
+let saidFrom = 0;   // where the last-started daemon's lines start in its log
 require('./retry-fetch');
 require('./tmux-cleanup');
 const TMUX_SOCK = `huginn-shares-test-${process.pid}`;
@@ -61,6 +63,7 @@ async function ask(session, kind, args, from = session) {
 
 function startDaemon() {
   const logFd = fs.openSync(path.join(tmp, 'daemon.log'), 'a');
+  saidFrom = fs.fstatSync(logFd).size;   // this daemon's lines start here in its log
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -105,8 +108,11 @@ before(async () => {
   token = crypto.randomBytes(32).toString('hex');
   fs.writeFileSync(path.join(tmp, 'token'), token, { mode: 0o600 });
   for (const n of ['alpha', 'beta']) sh(['new-session', '-d', '-s', n, '-c', tmp, 'sleep 600']);
+  PORT = await freePortInBlock(12240, PORT);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   startDaemon();
   await up();
+  await ownDaemon(daemon, () => fs.readFileSync(path.join(tmp, 'daemon.log')).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
   if ((await api('/v1/shares')).status === 401) throw new Error(`port ${PORT} is held by another huginn-appd`);
 });
 
@@ -158,9 +164,12 @@ test('D5: a daemon restart ends the open share as "daemon"; its folder stays for
   const before = (await api('/v1/shares')).body.shares.find((s) => s.state === 'live');
   assert.ok(before, 'the share of the test above is live');
   await reap(daemon);
+  PORT = await freePortInBlock(12240, PORT);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   const restartedAt = Date.now();
   startDaemon();
   await up();
+  await ownDaemon(daemon, () => fs.readFileSync(path.join(tmp, 'daemon.log')).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
   const after = (await api('/v1/shares')).body.shares.find((s) => s.id === before.id);
   assert.deepEqual([after.state, after.endedBy], ['ended', 'daemon']);
   assert.ok(after.endedAt >= restartedAt, 'the clock runs from the restart');

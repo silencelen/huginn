@@ -28,7 +28,8 @@ const { writeTranscript } = require('./synthetic-transcript');
 const { genTranscript } = require('./transcript-pool-checks-gen');
 const { startDaemon, wait, threadsOf, rssOf } = require('./transcript-pool-checks-harness');
 
-const PORT = 14450 + (process.pid % 40);
+let PORT = 14450 + (process.pid % 40);
+const { freePortInBlock } = require('./daemon-port');   // each start moves PORT to a free port of its block
 const MiB = 1024 * 1024;
 const BIG = `rbig_${process.pid}`;
 const SESS = `rses_${process.pid}`;
@@ -42,6 +43,7 @@ let d;
 const L = {};
 
 before(async () => {
+  PORT = await freePortInBlock(14450, PORT, 40);   // another run of this file may hold the block's pick
   d = await startDaemon({ port: PORT, tag: 'r' });
   const projects = path.join(d.tmp, 'projects');
   L.big = { file: path.join(projects, 'big.jsonl') };
