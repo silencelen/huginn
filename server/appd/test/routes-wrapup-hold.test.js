@@ -31,8 +31,9 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 // PORT ALLOCATION — blocks are checked for overlaps by port-blocks.test.js.
-const PORT = 12450 + (process.pid % 10);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 12450 + (process.pid % 10);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 const PFX = `wrap-${process.pid}`;
 const TMUX_SOCK = `huginn-wrap-${process.pid}`;
 
@@ -140,6 +141,9 @@ before(async () => {
 
   daemonLog = path.join(tmp, 'daemon.log');
   const logFd = fs.openSync(daemonLog, 'a');
+  PORT = await freePortInBlock(12450, PORT, 10);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
+  const saidFrom = fs.fstatSync(logFd).size;   // this daemon's lines start here in its log
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -165,6 +169,7 @@ before(async () => {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => fs.readFileSync(daemonLog).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
   const own = await api('/v1/sessions');
   if (own.status === 401) {
     throw new Error(`port ${PORT} is held by another huginn-appd, probably one leaked by an earlier `

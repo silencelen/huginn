@@ -37,8 +37,9 @@ const archiveLib = require('../lib/archive');
 
 // PORT ALLOCATION — see the table in routes-lifecycle.test.js; this file owns
 // 11250 + pid%50 -> 11250-11299. (11000-11249 are held by sibling work.)
-const PORT = 11250 + (process.pid % 50);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 11250 + (process.pid % 50);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 
 const PFX = `arch${process.pid}`;
@@ -218,6 +219,8 @@ before(async () => {
   // pane it will ever open.
   process.env.PATH = `${bin}:${process.env.PATH}`;
 
+  PORT = await freePortInBlock(11250, PORT, 50);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -239,13 +242,17 @@ before(async () => {
       // tail-and-boundary, which does not care how big the number is.
       HUGINN_APPD_ARCHIVE_CAP: String(CAP),
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+  daemon.stdout.on('data', (b) => { saidByDaemon += b; });
+  daemon.stderr.on('data', (b) => { saidByDaemon += b; });
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < 300; i++) {  // 30s cap: a loaded host has pushed start past 10s
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => saidByDaemon, PORT);   // what answered is this daemon, or the error says what it printed
   // ⚠ IS THE DAEMON ON THIS PORT ACTUALLY OURS? The port formula gives few
   // slots, and one leaked by an earlier run — a test process killed before
   // after() could fire — sits on one and refuses OUR token. /v1/ping is

@@ -25,9 +25,10 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const PORT = 8788 + (process.pid % 900);          // avoid the live daemon's 8787
+let PORT = 8788 + (process.pid % 900);          // avoid the live daemon's 8787
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 const SESSION = `audit-fp-${process.pid}`;
-const BASE = `http://127.0.0.1:${PORT}`;
+let BASE = `http://127.0.0.1:${PORT}`;
 require('./retry-fetch');
 const { stopDaemon } = require('./stop-daemon');
 // Private tmux socket shared with the daemon under test (HUGINN_APPD_TMUX_SOCKET),
@@ -71,6 +72,8 @@ before(async () => {
   fs.writeFileSync(path.join(tmp, 'token'), token, { mode: 0o600 });
   fs.mkdirSync(path.join(tmp, 'data'));
 
+  PORT = await freePortInBlock(8788, PORT, 900);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -82,8 +85,11 @@ before(async () => {
       HUGINN_APPD_TOKEN_FILE: path.join(tmp, 'token'),
       HUGINN_APPD_TMUX_SOCKET: TMUX_SOCK,
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+  daemon.stdout.on('data', (b) => { saidByDaemon += b; });
+  daemon.stderr.on('data', (b) => { saidByDaemon += b; });
   // An unresolvable binary or a bad env would otherwise hang the whole suite on
   // the readiness loop instead of saying what went wrong.
   daemon.on('error', (e) => { throw e; });
@@ -95,6 +101,7 @@ before(async () => {
     } catch { /* not listening yet */ }
     await new Promise((r) => setTimeout(r, 100));
   }
+  await ownDaemon(daemon, () => saidByDaemon, PORT);   // what answered is this daemon, or the error says what it printed
   // ⚠ IS THE DAEMON ON THIS PORT ACTUALLY OURS? The formula above gives few
   // slots, and a daemon leaked by an earlier run — a test process killed before
   // after() could fire — sits on one, answers /v1/ping happily because ping
