@@ -9,6 +9,20 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.30.8 — 2026-12-12
+
+### Fixed
+- After tmux refuses the Enter of its own `/model`, the model switch presses Escape only when a fresh look shows the
+  box holding exactly that `/model` (or the picker or confirmation it opened); on a box it cannot read it types nothing.
+  Its clean-up clears a lone `s` only when a look showed its own `s` in the box, and never clears a `/model` the person
+  typed after the picker opened.
+- A restart no longer presses Enter on its `/exit` while Claude Code is compacting the conversation or running agents
+  and draws those rows without a spinner glyph.
+- When the daemon cannot read the input box's top line, it no longer takes an older box drawn higher up the screen for
+  the current one: a box above counts only when it is in shell mode, where nothing is sent. A shell command is typed
+  only into a box the daemon can read, and is refused before anything is typed otherwise.
+- Tests: new checks for the paths above; the tests' stand-in model picker now draws what is typed into it.
+
 ## 3.30.7 — 2026-12-12
 
 ### Fixed
