@@ -271,7 +271,10 @@ test('2 GUARD: a rename kept as a wish on its registry entry, the daemon stops, 
   // While the daemon is down the session ends, and one is made again under its name by hand.
   tmux(['kill-session', '-t', `=${b}`]);
   await wait(1_200); // tmux births are whole seconds
-  tmux(['new-session', '-d', '-s', b, '-c', tmp, 'claude']);
+  // The tests' stand-in by its path: the shell tmux starts this command in does not keep the
+  // stand-in's directory first on PATH, so a bare `claude` ran whatever claude was installed (on a
+  // machine with none, the session ended at once), and only the stand-in records what is typed.
+  tmux(['new-session', '-d', '-s', b, '-c', tmp, path.join(binDir, 'claude')]);
   assert.ok(await until(() => /❯/.test(tmux(['capture-pane', '-p', '-t', `=${b}:`])), 8_000, 100), 'the new session never drew its composer');
   await startDaemon();
   assert.ok(await until(() => { const e = regEntry(b); return !e || !e.addressWish; }, 15_000),

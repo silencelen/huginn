@@ -96,6 +96,8 @@ function masks(src) {
   return { code: code.join(''), mask: mask.join('') };
 }
 
+/** `s` for a RegExp source, every special character escaped (a name here only ever holds `$` of them). */
+const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const OPEN = { '(': ')', '[': ']', '{': '}' };
 /** Index of the bracket that closes the one at `at`, or -1. */
 function closeOf(mask, at) {
@@ -198,7 +200,7 @@ function blockOf(m, at) {
  */
 function meaning(m, name, at) {
   scopes(m);
-  const esc = name.replace(/\$/g, '\\$');
+  const esc = escRe(name);
   const cands = [];
   const decl = new RegExp(`\\b(?:const|let|var)\\s+${esc}\\s*=(?!=)|\\bfunction\\s*\\*?\\s*${esc}\\s*\\(`, 'g');
   let x;
@@ -254,7 +256,7 @@ function resolved(m, a, b, seen = new Set(), depth = 0) {
 function valuesOf(m, name, at) {
   const held = meaning(m, name, at);
   if (!held || held.param) return held;
-  const esc = name.replace(/\$/g, '\\$');
+  const esc = escRe(name);
   const lead = new RegExp(`^(?:(?:const|let|var)\\s+)?${esc}\\s*=`);
   const spans = [];
   for (const [p, q] of held.spans) {
@@ -278,7 +280,7 @@ function valuesOf(m, name, at) {
 
 /** What is done to NAME's object inside [a, b): `delete NAME.K` (del) and `NAME.K = v` (a value span). */
 function mutations(m, name, [a, b]) {
-  const esc = name.replace(/\$/g, '\\$');
+  const esc = escRe(name);
   const re = new RegExp(`(\\bdelete\\s+)?(?<![\\w$.])${esc}\\s*(?:\\.\\s*([A-Za-z_$][\\w$]*)|\\[\\s*(['"])_*\\3\\s*\\])(\\s*=(?![=>]))?`, 'g');
   const out = [];
   let x;
@@ -366,13 +368,13 @@ function callerKeys(m, name, at, depth) {
   const f = m.fns.filter((g) => g.bodyAt <= at && at <= g.bodyEnd && g.names.includes(name))
     .sort((x, y) => (x.bodyEnd - x.at) - (y.bodyEnd - y.at))[0];
   if (!f || depth > 6) return out;
-  const esc = name.replace(/\$/g, '\\$');
+  const esc = escRe(name);
   const pc = m.mask[f.at] === '(' ? closeOf(m.mask, f.at) : -1;
   const idx = pc < 0 ? 0 : parts(m.mask, f.at + 1, pc).findIndex(([p, q]) => new RegExp(`(?<![\\w$])${esc}(?![\\w$])`).test(m.mask.slice(p, q)));
   const nm = /(?:\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)|\b([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?|\b([A-Za-z_$][\w$]*))\s*$/.exec(m.mask.slice(Math.max(0, f.at - 60), f.at));
   const fname = nm && (nm[1] || nm[2] || nm[3]);
   if (idx < 0 || !fname || /^(?:async|function|if|for|while|switch|catch|return)$/.test(fname)) return out;
-  const call = new RegExp(`(?<![\\w$.])${fname.replace(/\$/g, '\\$')}\\s*\\(`, 'g');
+  const call = new RegExp(`(?<![\\w$.])${escRe(fname)}\\s*\\(`, 'g');
   let x;
   while ((x = call.exec(m.mask))) {
     const open = x.index + x[0].length - 1;
