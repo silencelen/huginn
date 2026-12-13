@@ -293,7 +293,7 @@ function ladderFor(fake, during = null) {
 
 test('2. the daemon\'s own /model left by a refused Enter gets C-u on a fresh look of exactly it; a person\'s text never', async () => {
   for (const s of SHAPES) {
-    // The Escape before the look is fail()'s escapeFirst, blind as before (pinned elsewhere); the C-u is the look's.
+    // The Escape is fail()'s escapeFirst, sent on a look of the box holding exactly /model; the C-u on its own look.
     const refused = new LadderPane({ top: s.top, cols: s.cols });
     const r = await ladderFor(refused).applyLadder('dev', 'opus');
     const why = `${s.what}: ${r.reason} keys=${JSON.stringify(refused.log)}`;
@@ -316,12 +316,13 @@ test('2. the daemon\'s own /model left by a refused Enter gets C-u on a fresh lo
     const r3 = await ladderFor(before).applyLadder('dev', 'opus');
     assert.deepEqual(before.keys, [], `${s.what}: ${r3.reason} keys=${JSON.stringify(before.log)}`);
   }
-  // A top in a shape the readers do not know: no C-u after the refused Enter (type nothing, as before).
+  // A top in a shape the readers do not know: no Escape and no C-u after the refused Enter, since no look can read
+  // the box holding exactly /model there (type nothing).
   for (const cols of [80, 44]) {
     for (const [what, top] of unknownTops(cols)) {
       const fake = new LadderPane({ top, cols });
       const r = await ladderFor(fake).applyLadder('dev', 'opus');
-      assert.deepEqual(fake.keys, ['/model', 'Escape'], `${what} at ${cols}: ${r.reason} keys=${JSON.stringify(fake.log)}`);
+      assert.deepEqual(fake.keys, ['/model'], `${what} at ${cols}: ${r.reason} keys=${JSON.stringify(fake.log)}`);
     }
   }
 });

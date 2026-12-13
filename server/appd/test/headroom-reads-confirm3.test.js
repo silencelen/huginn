@@ -4,8 +4,8 @@
 // 1. GUARD: every real `/model` picker capture still reads as the picker, and the real
 //    `Switch model?` capture as that dialog; no drawn box is read in any of them, so the
 //    clean-up's look reaches the picker or the dialog and not a box.
-// 2. GUARD: each Escape and C-u (and every other key) goes on its own look, except ONE Escape:
-//    right after the daemon's own `/model` was typed and tmux refused its Enter (escapeFirst).
+// 2. GUARD: each Escape and C-u (and every other key) goes on its own look, the Escape right after the
+//    daemon's own `/model` was typed and tmux refused its Enter (escapeFirst) included.
 // 3. FINDING: a box Claude Code draws that composerBox does not recognize (a named session's top
 //    rule carries the name; a draft taller than the 20-row lookback) falls to the last-caret-row
 //    reading, and a person's draft whose last row quotes an empty prompt reads as the daemon's
@@ -179,7 +179,7 @@ test('1. GUARD: every real picker capture reads as the picker, the real confirm 
   assert.equal(typing.composerText(confirm, { dropGhost: true, drawnOnly: true }), null, 'and no drawn box decides first');
 });
 
-test('2. GUARD: every key goes on its own look, except one Escape right after tmux refused the Enter of the daemon\'s own `/model`', async () => {
+test('2. GUARD: every key goes on its own look, the Escape right after tmux refused the Enter of the daemon\'s own `/model` included', async () => {
   const unlooked = [];
   const runs = {};
   const go = async (what, fake, opts = {}) => {
