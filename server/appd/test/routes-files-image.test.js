@@ -33,8 +33,9 @@ const crypto = require('node:crypto');
 //
 // ⚠ 11000-11199 is spoken for OUTSIDE the suite — the edge-hunt workflow runs
 // scratch daemons there. Do not take the next block downward from here.
-const PORT = 11300 + (process.pid % 50);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 11300 + (process.pid % 50);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 // `-L`, not TMUX_TMPDIR: an inherited $TMUX from the launching pane overrides
 // the latter but never the former.
@@ -75,6 +76,8 @@ async function get(query, init = {}) {
 }
 
 async function startDaemon() {
+  PORT = await freePortInBlock(11300, PORT, 50);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -89,8 +92,11 @@ async function startDaemon() {
       HUGINN_APPD_CLAUDE_SCRATCH: scratch,
       HUGINN_APPD_IMAGE_SERVE_MAX: String(SERVE_MAX),
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+  daemon.stdout.on('data', (b) => { saidByDaemon += b; });
+  daemon.stderr.on('data', (b) => { saidByDaemon += b; });
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < 300; i++) {   // 30s cap: gradle load on this host has pushed start past 10s
     try {
@@ -99,6 +105,7 @@ async function startDaemon() {
     } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => saidByDaemon, PORT);   // what answered is this daemon, or the error says what it printed
 }
 
 before(async () => {

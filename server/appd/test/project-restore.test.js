@@ -27,8 +27,9 @@ const crypto = require('node:crypto');
 
 // PORT ALLOCATION — see the table in routes-lifecycle.test.js; this file owns
 // 12390 + pid%10 -> 12390-12399.
-const PORT = 12390 + (process.pid % 10);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 12390 + (process.pid % 10);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 const TMUX_SOCK = `huginn-test-${process.pid}`;
 
@@ -134,6 +135,8 @@ before(async () => {
 
   const meminfo = path.join(tmp, 'meminfo');
   fs.writeFileSync(meminfo, 'MemTotal:       67108864 kB\nMemAvailable:   50331648 kB\n');
+  PORT = await freePortInBlock(12390, PORT, 10);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -154,13 +157,17 @@ before(async () => {
       HUGINN_APPD_MEMINFO: meminfo,
       HUGINN_APPD_RESTORE_GAP_MS: '50',
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+  daemon.stdout.on('data', (b) => { saidByDaemon += b; });
+  daemon.stderr.on('data', (b) => { saidByDaemon += b; });
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < 300; i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => saidByDaemon, PORT);   // what answered is this daemon, or the error says what it printed
   // The restore is a paced run in the background now: until every session is back.
   const names = ['rst-lead', 'rst-api', 'rst-web', 'scratch-notes', 'plain-one'];
   for (let i = 0; i < 300 && !names.every((n) => { try { sh('tmux', ['has-session', '-t', `=${n}`]); return true; } catch { return false; } }); i++) await wait(100);

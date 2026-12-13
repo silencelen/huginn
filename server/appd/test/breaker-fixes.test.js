@@ -42,8 +42,9 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const PORT = 9971 + (process.pid % 25);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 9971 + (process.pid % 25);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 // Pin this test daemon's tmux to a private `-L` socket even though this file
 // never creates a session itself — so no code path can ever leak one onto the
@@ -92,6 +93,8 @@ before(async () => {
   token = crypto.randomBytes(32).toString('hex');
   fs.writeFileSync(path.join(tmp, 'token'), token, { mode: 0o600 });
   fs.mkdirSync(path.join(tmp, 'data')); fs.mkdirSync(path.join(tmp, 'state'));
+  PORT = await freePortInBlock(9971, PORT, 25);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`,
       HUGINN_APPD_PORT: String(PORT), HUGINN_APPD_BIND: '127.0.0.1',
@@ -100,13 +103,17 @@ before(async () => {
       HUGINN_APPD_DATA: path.join(tmp, 'data'), HUGINN_APPD_TOKEN_FILE: path.join(tmp, 'token'),
       HUGINN_APPD_STATE_DIR: path.join(tmp, 'state'), HUGINN_APPD_WORKDIR: tmp,
       HUGINN_APPD_TMUX_SOCKET: TMUX_SOCK },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+  daemon.stdout.on('data', (b) => { saidByDaemon += b; });
+  daemon.stderr.on('data', (b) => { saidByDaemon += b; });
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < 120; i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => saidByDaemon, PORT);   // what answered is this daemon, or the error says what it printed
   // ⚠ IS THE DAEMON ON THIS PORT ACTUALLY OURS? The formula above gives few
   // slots, and a daemon leaked by an earlier run — a test process killed before
   // after() could fire — sits on one, answers /v1/ping happily because ping

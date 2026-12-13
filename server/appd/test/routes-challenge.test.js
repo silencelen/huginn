@@ -30,8 +30,9 @@ const crypto = require('node:crypto');
 
 // PORT ALLOCATION — see the table in routes-lifecycle.test.js; this file owns
 // 11650 + pid%25 -> 11650-11674.
-const PORT = 11650 + (process.pid % 25);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 11650 + (process.pid % 25);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 
 let tmp, token, daemon, daemonLog;
@@ -55,6 +56,9 @@ before(async () => {
 
   daemonLog = path.join(tmp, 'daemon.log');
   const logFd = fs.openSync(daemonLog, 'a');
+  PORT = await freePortInBlock(11650, PORT, 25);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
+  const saidFrom = fs.fstatSync(logFd).size;   // this daemon's lines start here in its log
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -78,6 +82,7 @@ before(async () => {
     } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => fs.readFileSync(daemonLog).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
 });
 
 after(async () => {
