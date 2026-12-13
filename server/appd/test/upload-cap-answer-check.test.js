@@ -89,7 +89,7 @@ const head = (name, total) => `POST /v1/uploads?name=${name} HTTP/1.1\r\nHost: 1
 
 /** The daemon's over-cap line for `name` after log offset `from`: [bytes past the cap, how it ended]. */
 async function overCapLine(name, from) {
-  const re = new RegExp(`uploads: ${name.replace(/\./g, '\\.')} over the size cap: (\\d+) bytes past it read and dropped, ([^\\n]*)`);
+  const re = new RegExp(`uploads: ${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} over the size cap: (\\d+) bytes past it read and dropped, ([^\\n]*)`);
   for (let i = 0; i < 100; i++) {
     const m = re.exec(daemonOut.slice(from));
     if (m) return [Number(m[1]), m[2]];
