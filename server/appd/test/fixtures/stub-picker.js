@@ -47,6 +47,13 @@
 // env HG_STUB_LATE_MS=<ms> opens the picker that long after `/model`, the way a
 // session starved of CPU drew it after the ladder had stopped waiting.
 //
+// env HG_STUB_ECHO=1 draws what is typed into the box on its caret row, as
+// Claude Code does: `/model` typed and not yet submitted is on screen, which is
+// what the ladder's clean-up looks for before its Escape. C-u empties the box,
+// Backspace takes its last character, a bare Escape leaves it as it is, and an
+// escape sequence (an arrow, a paste's brackets) is a key, not text. Without it
+// typed text is kept but never drawn, as before.
+//
 // Up and Down WRAP in every layout (Down on the last row is row 1, Up on row 1
 // the last), as the real picker's do.
 //
@@ -68,6 +75,7 @@ const transcript = process.env.HG_STUB_TRANSCRIPT || null;
 const stale = process.env.HG_STUB_STALE || null;
 const visible = Number(process.env.HG_STUB_WINDOW) || 0;
 const lateMs = Number(process.env.HG_STUB_LATE_MS) || 0;
+const echo = process.env.HG_STUB_ECHO === '1';
 
 let cursor = rows.findIndex((r) => r.current);
 if (cursor < 0) cursor = 0;
@@ -79,6 +87,9 @@ function w(s) { process.stdout.write(s); }
 
 const CLEAR = '\u001b[2J\u001b[H';
 function caret() { w('\n❯ \n'); }
+// The caret row again, holding what is typed (HG_STUB_ECHO): caret() leaves the
+// cursor on the row under it, so up one row, clear it, draw it, and back down.
+function redraw() { w(`\u001b[A\r\u001b[2K❯ ${typed}\n`); }
 
 function draw() {
   if (visible) {
@@ -161,14 +172,27 @@ process.stdin.on('data', (buf) => {
     if (s.includes('\u001b')) { open = false; w(`${CLEAR}  cancelled\n`); caret(); return; }
     return;
   }
-  for (const ch of s) {
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
     if (ch === '\r' || ch === '\n') {
       if (typed.trim() === '/model' && mode !== 'nopicker') {
         if (lateMs) { caret(); setTimeout(() => { open = true; draw(); }, lateMs); } else { open = true; draw(); }
       } else caret();
       typed = '';
-    } else {
+    } else if (!echo) {
       typed += ch;
+    } else if (ch === '\u0015') {
+      typed = '';
+      redraw();
+    } else if (ch === '\u007f') {
+      typed = typed.slice(0, -1);
+      redraw();
+    } else if (ch === '\u001b') {
+      // CSI: parameters up to the final byte; SS3: one more byte; a bare Escape: nothing.
+      if (s[i + 1] === '[') { i += 2; while (i < s.length && !/[@-~]/.test(s[i])) i++; } else if (s[i + 1] === 'O') i += 2;
+    } else if (ch >= ' ') {
+      typed += ch;
+      redraw();
     }
   }
 });

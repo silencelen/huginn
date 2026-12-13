@@ -111,13 +111,14 @@ function mkSink(suffix) {
  * The stub records a completed switch where Claude Code would (see the modes in
  * fixtures/stub-picker.js): the PostModelSwitch hook's file under the state dir,
  * or the transcript `writeTranscript` creates for this name. `stale` draws an
- * old feedback line above the `Switch model?` dialog.
+ * old feedback line above the `Switch model?` dialog. It draws what is typed
+ * into its box, as Claude Code does (HG_STUB_ECHO).
  */
 function mkPicker(suffix, rows, mode = 'normal', { stale = null } = {}) {
   const name = `${PFX}-${suffix}`;
   const script = path.join(__dirname, 'fixtures', 'stub-picker.js');
   const arg = JSON.stringify(JSON.stringify(rows));
-  const env = [`HG_STUB_TRANSCRIPT=${JSON.stringify(path.join(tmp, `${name}.jsonl`))}`,
+  const env = [`HG_STUB_TRANSCRIPT=${JSON.stringify(path.join(tmp, `${name}.jsonl`))}`, 'HG_STUB_ECHO=1',
     ...(stale ? [`HG_STUB_STALE=${JSON.stringify(stale)}`] : [])].join(' ');
   sh('tmux', ['new-session', '-d', '-s', name, '-c', tmp, '-x', '120', '-y', '40',
     `env ${env} ${process.execPath} ${script} ${arg} ${mode} ${JSON.stringify(stateDir)} ${name}`]);

@@ -19472,8 +19472,8 @@ async function applyLadder(name, to) {
   // and a message be begun, or a turn started, before this runs. So Escape and
   // C-u each go only on a look taken just before them. A DRAWN box (a rule with
   // the caret row right under it, typing.composerText's drawnOnly) holding
-  // anything but the daemon's own text (`/model`, an `s` that missed the
-  // picker, or nothing) is a person's: neither key, whatever else is on screen,
+  // anything but the daemon's own text (`/model`, an `s` this attempt typed that
+  // missed the picker, or nothing) is a person's: neither key, whatever else is on screen,
   // a pasted capture of the picker or of `Switch model?` included. With no box
   // drawn, the picker or `Switch model?` our `/model` opened holds the keys:
   // Escape closes it and C-u lands in it. A screen with neither, or a look that
@@ -19490,18 +19490,27 @@ async function applyLadder(name, to) {
   // that did not reach the top of the box: no key. (In a named session that also
   // leaves the daemon's own `/model` in the box when tmux refused its Enter:
   // typing nothing is the safe side.)
-  // ⚠ ONE ESCAPE STILL BLIND, LEFT AS IT WAS FOR A DECISION: `/model` typed and
-  // its Enter not gone (escapeFirst). routes-headroom's "a /model that cannot be
-  // SUBMITTED" (older than Train M) pins an Escape there on a look that shows
-  // neither the picker nor `Switch model?` (its stand-in draws no typed text).
-  // 'ours' | 'person' | 'picker' | 'confirm' (`Switch model?`) | null.
+  // ⚠ AND THE LAST BLIND ESCAPE LOOKS FIRST TOO (Train N): `/model` typed and
+  // its Enter refused by tmux (fail()'s escapeFirst). That Escape is for what
+  // `/model` opened while it sits in the box, so it goes only on a look, the last
+  // await before it, that shows the box holding exactly `/model` (or the picker,
+  // or `Switch model?`, should the Enter have gone after all). A person's words
+  // in the box, a look that did not come back, or anything else: no Escape, and
+  // never Enter.
+  // ⚠ A LONE `s` IS OURS ONLY WHEN THIS ATTEMPT TYPED IT (Train N, `ownS`, set
+  // once tmux took the ladder's `s`). Before that, or when tmux refused it, a box
+  // holding a lone `s` is a person's, and C-u would erase it.
+  // 'ours' (an empty box, or our own lone `s`) | 'model' (the box holds exactly
+  // `/model`) | 'person' | 'picker' | 'confirm' (`Switch model?`) | null.
+  let ownS = false;
   const keysLook = async () => {
     const c = await run('tmux', ['capture-pane', '-p', '-e', '-t', target]).catch(() => null);
     if (!c || c.err) return null;
     const now = String(c.stdout || '').replace(/\n$/, '').split('\n');
     const whose = (box) => {
       const held = box.replace(/\s+/g, ' ').trim();
-      return held === '' || held === '/model' || held === 's' ? 'ours' : 'person';
+      if (held === '/model') return 'model';
+      return held === '' || (held === 's' && ownS) ? 'ours' : 'person';
     };
     const drawn = typing.composerText(now, { dropGhost: true, drawnOnly: true });
     if (drawn !== null) return whose(drawn);
@@ -19513,9 +19522,10 @@ async function applyLadder(name, to) {
   };
   const holdsKeys = (seen) => seen === 'picker' || seen === 'confirm';
   const fail = async (reason, { escapeFirst = false } = {}) => {
-    if (escapeFirst || holdsKeys(await keysLook())) await esc();
+    const first = await keysLook();
+    if (holdsKeys(first) || (escapeFirst && first === 'model')) await esc();
     const seen = await keysLook();
-    if (seen === 'ours' || holdsKeys(seen)) await run('tmux', ['send-keys', '-t', target, 'C-u']).catch(() => { });
+    if (seen === 'ours' || seen === 'model' || holdsKeys(seen)) await run('tmux', ['send-keys', '-t', target, 'C-u']).catch(() => { });
     const left = await closePicker({ patience: PICKER_CLOSE_MS });
     return {
       ok: false,
@@ -19717,6 +19727,7 @@ async function applyLadder(name, to) {
   const sid = (readSessionState(name) || {}).sessionId || null;
   const set = await run('tmux', ['send-keys', '-t', target, '-l', '--', 's']);
   if (set.err) return fail('tmux refused the s key');
+  ownS = true;
   // ⚠ THE CACHE-COST CONFIRMATION. Since Claude Code ~2.1.29x, `s` on a session
   // whose prompt cache is warm — every live session the ladder ever moves — opens
   // `Switch model?` with `❯ 1. Yes, switch to <label>` / `2. No, go back` BEFORE

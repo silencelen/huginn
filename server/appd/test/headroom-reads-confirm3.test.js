@@ -211,7 +211,7 @@ test('2. GUARD: every key goes on its own look, except one Escape right after tm
   assert.match(r4.reason, /names Sonnet 5\.5, not Opus 5\.5/, r4.reason);
   assert.deepEqual(other.keys.slice(-3), ['s', 'Escape', 'C-u'], JSON.stringify(other.log));
   assert.equal(other.confirm, null, 'the dialog is closed');
-  assert.deepEqual(unlooked, ['Enter refused: Escape'], 'escapeFirst is the only key without its own look');
+  assert.deepEqual(unlooked, [], 'every key goes on its own look, the Escape after the refused Enter included');
 });
 
 test('3. FINDING: a drawn box composerBox does not recognize falls to the last caret row, and a person\'s draft ending in a quoted empty prompt gets C-u', async () => {
