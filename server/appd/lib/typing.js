@@ -1077,9 +1077,12 @@ function composerBox(plain, last) {
 /**
  * The glyphs Claude Code's working row opens with, as a character class: lib/pane's SPINNER_GLYPHS,
  * the one list its SPINNER_RE is built from (the sparkles and asterisks its spinner turns through,
- * `·` among them, and the clock glyphs ◴◵◶◷), and `∴`, the thinking row's (`∴ Thinking…`).
+ * `·` among them, and the clock glyphs ◴◵◶◷), and its live notice row's (Train N, N4): `∴`, the
+ * thinking row's (`∴ Thinking…`), and `∷` and `∵`, the frames that row turns through with it
+ * (∴ ∷ ∵ ∷, `∷` alone when motion is reduced), as the compacting row drawn in place of the spinner
+ * does (`∵ Compacting conversation…`, read in Claude Code 2.1.322).
  */
-const WORK_GLYPH = `[${SPINNER_GLYPHS}∴]`;
+const WORK_GLYPH = `[${SPINNER_GLYPHS}∴∷∵]`;
 /**
  * Claude Code's working row: a glyph, then a verb that ends in an ellipsis (`✻ Thinking…`, or a
  * task's own words, `✶ Running the quit tests…`), whatever follows on the row, since a narrow pane
@@ -1110,8 +1113,18 @@ const FINISHED_ROW_RE = new RegExp(`^\\s*${WORK_GLYPH}\\s+(?:\\p{L}+ed|Thought)\
  * carry it on to an ellipsis, as a finished row's do, so a verb the width split still holds. Every
  * other glyph row counts unless it is a finished row.
  */
-const TEXT_GLYPH_ROW_RE = /^\s*[*+·](?:\s|$)/;
-const TEXT_GLYPH_COUNTS_RE = /^\s*[*+·]\s+\S*ing(?:\s|$)/i;
+const TEXT_GLYPH_ROW_RE = /^\s*[*+·∷](?:\s|$)/;
+const TEXT_GLYPH_COUNTS_RE = /^\s*[*+·∷]\s+\S*ing(?:\s|$)/i;
+// `∷` keeps the text glyphs' rule (Train N, N4): it is also the glyph of a notice that is no longer
+// live, which may stay above an idle box, so it counts only as they do.
+/**
+ * Progress rows Claude Code draws with no working glyph (Train N, N4, read in Claude Code 2.1.322):
+ * the compacting row with its notice glyph hidden (`  Compacting conversation…`, in place of the
+ * spinner), and the agents row, whose tool bullet blinks to a space while they run (`● Running 2
+ * agents…`, `  Running 3 Explore agents…`). Only the row's start is read: the words and their
+ * ellipsis, or the row's end where a narrow pane cut it.
+ */
+const NO_GLYPH_WORK_RE = /^\s*(?:[●⏺]\s+)?(?:Compacting conversation|Running \d+ (?:\S+ )?agents)(?:…|$)/;
 /**
  * A row that cannot carry on the row above it cut by the width: a blank row, another glyph row, `⎿`
  * (a tool's result or a tip under a row) in any column, Claude Code's own screen at column 0 (the
@@ -1154,7 +1167,7 @@ function workingRowShows(lines) {
   if (!box) return true;
   for (let i = 0; i < box.top; i++) {
     const row = plain[i];
-    if (WORKING_ROW_RE.test(row) || WAITING_ROW_RE.test(row)) return true;
+    if (WORKING_ROW_RE.test(row) || WAITING_ROW_RE.test(row) || NO_GLYPH_WORK_RE.test(row)) return true;
     if (!GLYPH_ROW_RE.test(row)) continue;
     if (TEXT_GLYPH_ROW_RE.test(row) ? TEXT_GLYPH_COUNTS_RE.test(row) : !FINISHED_ROW_RE.test(row)) return true;
     // A finished row, or a `*`, `+` or `·` row with no -ing verb: the width may have cut a verb before its ellipsis.
