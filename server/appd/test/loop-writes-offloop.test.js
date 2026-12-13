@@ -307,8 +307,9 @@ test('row 7 (unit): the usage ledger is written off the loop, and only when it c
 
 // ---- daemon ------------------------------------------------------------------
 
-const PORT = 17700 + (process.pid % 20);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 17700 + (process.pid % 20);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 const SESS = `lw_${process.pid}`;
 const TMUX_SOCK = `huginn-test-${process.pid}`;
 const PRELOAD = path.join(__dirname, 'state-offloop-slowdisk.js');
@@ -334,6 +335,8 @@ async function startDaemon(root, extra = {}) {
   for (const c of daemons) if (c.exitCode === null && c.signalCode === null) await stopDaemon(c);
   const run = { root, child: null, out: '', err: '', token: fs.readFileSync(path.join(root, 'token'), 'utf8') };
   const data = path.join(root, 'data');
+  PORT = await freePortInBlock(17700, PORT);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   run.child = spawn(process.execPath, ['--require', PRELOAD, path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -371,6 +374,7 @@ async function startDaemon(root, extra = {}) {
     return { status: r.status, body };
   };
   await until(async () => (await run.api('/v1/ping')).status === 200, 30_000, `the daemon answering (${run.err.slice(-400)})`);
+  await ownDaemon(run.child, () => run.out + run.err, PORT);   // what answered is this daemon, or the error says what it printed
   if ((await run.api('/v1/scratchpads')).status === 401) throw new Error(`port ${PORT} is held by another huginn-appd`);
   return run;
 }

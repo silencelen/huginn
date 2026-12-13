@@ -27,8 +27,10 @@ const { sessionOverview, resetCache } = require('../lib/sessiongraph');
 const { budget, holdFor } = require('./load-budget');
 
 // PORT ALLOCATION — this file owns 13340 + pid%20 -> 13340-13359.
-const PORT = 13340 + (process.pid % 20);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 13340 + (process.pid % 20);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
+let saidFrom = 0;   // where the last-started daemon's lines start in its log
 const TMUX_SOCK = `huginn-bud-test-${process.pid}`;
 
 let tmp, stateDir, dataDir, claudeDir, cwd, bin, token, daemon, fcmKey, fetchShim, pushLog;
@@ -128,6 +130,7 @@ function seed() {
 
 function startDaemon() {
   const logFd = fs.openSync(path.join(tmp, 'daemon.log'), 'a');
+  saidFrom = fs.fstatSync(logFd).size;   // this daemon's lines start here in its log
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -163,6 +166,7 @@ async function up() {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => fs.readFileSync(path.join(tmp, 'daemon.log')).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
   const own = await api('/v1/projects');
   if (own.status === 401) {
     throw new Error(`port ${PORT} is held by another huginn-appd, probably one leaked by an earlier `
@@ -252,6 +256,8 @@ globalThis.fetch = async (input, init) => {
   writeState('bud-docs', 'idle', { sessionId: DOCS_SID, transcript: path.join(tmp, 'docs.jsonl') });
   await wait(600);   // the fake composers paint
 
+  PORT = await freePortInBlock(13340, PORT);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   daemon = startDaemon();
   await up();
   const reg = await api('/v1/push/register', { method: 'POST', body: JSON.stringify({ installId: 'budget-test', token: `tok-${crypto.randomUUID()}` }) });
@@ -407,6 +413,8 @@ test('C3: a restart says no threshold again and loses no spend', async () => {
   const said = JSON.parse(fs.readFileSync(ledgerFile(P), 'utf8')).said;
   assert.deepEqual(said, [50, 80]);
   await reap(daemon);
+  PORT = await freePortInBlock(13340, PORT);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   daemon = startDaemon();
   await up();
   await wait(budget(2000));   // several looks of the new daemon

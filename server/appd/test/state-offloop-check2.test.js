@@ -432,8 +432,9 @@ test('FINDING C1 (lifted, wrong state; new in the fix): an app saves a new defau
 
 // ---- D. a real daemon on a slow disk ---------------------------------------------------
 
-const PORT = 12180 + (process.pid % 20);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 12180 + (process.pid % 20);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 const SESS = `soc2_${process.pid}`;
 const TMUX_SOCK = `huginn-test-${process.pid}`;
 const daemons = [];
@@ -455,6 +456,8 @@ async function startDaemon(root, only = '^alerts\\.json(\\.tmp)?$') {
   for (const c of daemons) if (c.exitCode === null && c.signalCode === null) await stopDaemon(c);
   const run = { root, child: null, out: '', err: '', token: fs.readFileSync(path.join(root, 'token'), 'utf8') };
   const data = path.join(root, 'data');
+  PORT = await freePortInBlock(12180, PORT);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   run.child = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -489,6 +492,7 @@ async function startDaemon(root, only = '^alerts\\.json(\\.tmp)?$') {
     return { status: r.status, body };
   };
   await until(async () => (await run.api('/v1/ping')).status === 200, 30_000, `the daemon answering (${run.err.slice(-400)})`);
+  await ownDaemon(run.child, () => run.out + run.err, PORT);   // what answered is this daemon, or the error says what it printed
   if ((await run.api('/v1/scratchpads')).status === 401) throw new Error(`port ${PORT} is held by another huginn-appd`);
   return run;
 }

@@ -27,8 +27,10 @@ const crypto = require('node:crypto');
 
 // PORT ALLOCATION — see the table in routes-lifecycle.test.js; this file owns
 // 13200 + pid%50 -> 13200-13249.
-const PORT = 13200 + (process.pid % 50);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 13200 + (process.pid % 50);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
+let saidFrom = 0;   // where the last-started daemon's lines start in its log
 require('./retry-fetch');
 const PFX = `sds-${process.pid}`;
 const TMUX_SOCK = `huginn-test-${process.pid}`;
@@ -107,6 +109,7 @@ async function bumpGeneration() {
 
 function startDaemon() {
   const logFd = fs.openSync(logFile, 'a');
+  saidFrom = fs.fstatSync(logFd).size;   // this daemon's lines start here in its log
   const child = spawn(process.execPath, [DAEMON], { env: baseEnv, stdio: ['ignore', logFd, logFd] });
   child.on('error', (e) => { throw e; });
   return child;
@@ -191,6 +194,8 @@ before(async () => {
     manifest: null, endedReason: null, endedAt: null, createdAt: now - 600, updatedAt: now - 500, rev: 2,
   }, null, 2));
 
+  PORT = await freePortInBlock(13200, PORT, 50);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   baseEnv = {
     ...process.env,
     PATH: `${bin}:${process.env.PATH}`,
@@ -224,6 +229,7 @@ before(async () => {
   logFile = path.join(tmp, 'daemon.log');
   daemon = startDaemon();
   await daemonUp();
+  await ownDaemon(daemon, () => fs.readFileSync(logFile).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
   const own = await api('/v1/rounds');
   if (own.status === 401) {
     throw new Error(`port ${PORT} is held by another huginn-appd, probably one leaked by an earlier `
