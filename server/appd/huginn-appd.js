@@ -3224,7 +3224,8 @@ async function backgroundWorkBounded(name, panePid, known = undefined, { fresh =
  */
 async function backgroundCount(name, panePid, { lines = null, st = undefined, fresh = false } = {}) {
   const found = await backgroundWorkBounded(name, panePid, st, { fresh });
-  // The hint read as before (`anywhere`): a count here only ever adds a hold, never a key.
+  // The hint under a closed box, or in the last ten rows when none is drawn (`anywhere`, lib/pane):
+  // a count here only ever adds a hold, never a key.
   const hint = lines ? parseBackgroundHint(lines, { anywhere: true }) : null;
   const counts = {
     shells: Math.max(found.shells.length, hint ? hint.shells : 0),
