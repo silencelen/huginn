@@ -25,8 +25,9 @@ const crypto = require('node:crypto');
 const cleanupLib = require('../lib/cleanup');
 
 // PORT ALLOCATION: this file owns 13650-13749 (two daemons, 50 each).
-const PORT = 13650 + (process.pid % 50);
-const PORT_OFF = 13700 + (process.pid % 50);
+let PORT = 13650 + (process.pid % 50);
+let PORT_OFF = 13700 + (process.pid % 50);
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 
 const TMUX_SOCK = `huginn-test-cl-${process.pid}`;
@@ -84,6 +85,7 @@ async function startDaemon(port, extraEnv, key) {
     try { if ((await api(port, '/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(d, () => logs[key], port);   // what answered is this daemon, or the error says what it printed
   const own = await api(port, '/v1/sessions');
   if (own.status === 401) throw new Error(`port ${port} is held by another huginn-appd (ss -ltnp | grep ${port})`);
 }
@@ -151,6 +153,7 @@ process.exit(r.status === null ? 1 : r.status);
   sh(['new-session', '-d', '-s', LIVE_NAME, '-c', tmp, 'cat >/dev/null']);
   const liveTr = mkfile(path.join(claudeDir, 'projects', '-live', `${LIVE_ID}.jsonl`), 2000, 40);
   fs.writeFileSync(path.join(stateDir, LIVE_NAME), JSON.stringify({ state: 'idle', sessionId: LIVE_ID, transcript: liveTr, cwd: tmp, ts: Date.now() }));
+  PORT = await freePortInBlock(13650, PORT, 50);   // another run of this file may hold the block's pick
   await startDaemon(PORT, { env: {} }, 'main');
 });
 
@@ -282,6 +285,7 @@ test('PATCH settings: booleans only, kept across reads', async () => {
 test('HUGINN_CLEANUP=off: autoEnabled reported false, and PATCH cannot turn it on (and says why)', async () => {
   const offData = path.join(tmp, 'data-off');
   fs.mkdirSync(offData);
+  PORT_OFF = await freePortInBlock(13700, PORT_OFF, 50);   // another run of this file may hold the block's pick
   await startDaemon(PORT_OFF, { dataDir: offData, env: { HUGINN_CLEANUP: 'off' } }, 'off');
   const g = await api(PORT_OFF, '/v1/cleanup');
   assert.equal(g.body.settings.autoEnabled, false);

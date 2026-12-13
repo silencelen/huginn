@@ -51,8 +51,9 @@ const crypto = require('node:crypto');
 //
 // Adding a file? Take the next free block and extend this table, in every file.
 const { budget } = require('./load-budget');
-const PORT = 10050 + (process.pid % 50);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 10050 + (process.pid % 50);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 const { stopDaemon } = require('./stop-daemon');
 // Pin this test daemon's tmux to a private `-L` socket even though this file
@@ -94,6 +95,8 @@ before(async () => {
   fs.mkdirSync(path.join(tmp, 'data'));
   fs.mkdirSync(path.join(tmp, 'state'));
 
+  PORT = await freePortInBlock(10050, PORT, 50);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -130,6 +133,7 @@ before(async () => {
     if (Date.now() > upBy) throw new Error(`the daemon never answered on ${PORT}: ${daemonOut}`);
     await wait(100);
   }
+  await ownDaemon(daemon, () => daemonOut, PORT);   // what answered is this daemon, or the error says what it printed
   // ⚠ IS THE DAEMON ON THIS PORT ACTUALLY OURS? Ask an authenticated question
   // before trusting the port — a leaked daemon answers ping without a token.
   const own = await api('/v1/rounds');

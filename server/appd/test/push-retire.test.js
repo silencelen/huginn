@@ -66,8 +66,9 @@ const crypto = require('node:crypto');
 // 18790-18799.
 //
 // Adding a file? Take the next free block and extend this table, in every file.
-const PORT = 10250 + (process.pid % 50);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 10250 + (process.pid % 50);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 const { stopDaemon } = require('./stop-daemon');
 // Pin this test daemon's tmux to a private `-L` socket even though this file
@@ -157,13 +158,20 @@ function readState(name) {
  * the same data directory.
  */
 async function startDaemon() {
+  PORT = await freePortInBlock(10250, PORT, 50);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
+  daemonEnv.HUGINN_APPD_PORT = String(PORT);   // the env is built once: each start takes the port picked for it
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')],
-    { env: daemonEnv, stdio: 'ignore' });
+    { env: daemonEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+  let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+  daemon.stdout.on('data', (b) => { saidByDaemon += b; });
+  daemon.stderr.on('data', (b) => { saidByDaemon += b; });
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < 300; i++) { // 30s cap: parallel gradle load has pushed daemon start past 10s
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => saidByDaemon, PORT);   // what answered is this daemon, or the error says what it printed
 }
 
 /** Stops it, waits for the socket to be released, starts it again. */

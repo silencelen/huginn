@@ -23,7 +23,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const L = require('../lib/usageledger');
 
-const PORT = 13500 + (process.pid % 50);
+let PORT = 13500 + (process.pid % 50);
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 const TMUX_SOCK = `huginn-test-chk-kids-${process.pid}`;
 const APPD = path.join(__dirname, '..', 'huginn-appd.js');
 const HOUR = 3_600_000;
@@ -81,6 +82,7 @@ after(async () => {
 });
 
 test('a failed try that starts before 22:00 and ends after it: the log must not say "no more tries this Sunday" while the rule still has one due that Sunday', { skip: SKIP }, async () => {
+  PORT = await freePortInBlock(13500, PORT, 50);   // another run of this file may hold the block's pick
   // This week's Sunday 21:59:45 on the job's clock when the daemon starts; the
   // try begins within a few seconds and the stub fails 20 s later, after 22:00.
   const now = new Date();
@@ -117,6 +119,7 @@ test('a failed try that starts before 22:00 and ends after it: the log must not 
     if (m) line = m[0];
     else await wait(200);
   }
+  await ownDaemon(daemon, () => logs, PORT);   // what answered is this daemon, or the error says what it printed
   assert.ok(line, `no failure line within 60 s; log tail:\n${logs.slice(-2000)}`);
   const attempts = JSON.parse(fs.readFileSync(path.join(tmp, 'data', 'usage', 'correlation-attempts.json'), 'utf8')).attempts;
   assert.equal(attempts.length, 1, JSON.stringify(attempts));

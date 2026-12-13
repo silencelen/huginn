@@ -12,6 +12,7 @@ const crypto = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
 require('./retry-fetch');
 const { stopDaemon } = require('./stop-daemon');
+const { ownDaemon } = require('./daemon-port');   // the daemon answering is the one this start spawned
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -47,8 +48,9 @@ async function startDaemon({ port, tag }) {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let errText = '';
-  child.stdout.on('data', () => { });
-  child.stderr.on('data', (b) => { errText = (errText + b.toString()).slice(-20000); });
+  let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+  child.stdout.on('data', (b) => { saidByDaemon += b; });
+  child.stderr.on('data', (b) => { errText = (errText + b.toString()).slice(-20000); saidByDaemon += b; });
   const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
   const api = async (pathname, { signal } = {}) => {
     const res = await fetch(base + pathname, { headers: { authorization: `Bearer ${token}` }, signal });
@@ -62,6 +64,7 @@ async function startDaemon({ port, tag }) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(child, () => saidByDaemon, port);   // what answered is this daemon, or the error says what it printed
   if ((await api('/v1/scratchpads')).status === 401) throw new Error(`port ${port} is held by another huginn-appd`);
   const sessions = [];
   return {

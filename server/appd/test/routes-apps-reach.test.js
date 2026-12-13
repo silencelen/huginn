@@ -43,9 +43,10 @@ const appsLib = require('../lib/apps');
 // The two-address fixture cannot take an ephemeral port: it binds the SAME port
 // twice, once per loopback address, so the number has to be chosen rather than
 // handed out. The one-address fixture below binds port 0 like everything else.
-const PORT = 11525 + (process.pid % 12);
-const BOTH_PORT = 11537 + (process.pid % 12);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 11525 + (process.pid % 12);
+let BOTH_PORT = 11537 + (process.pid % 12);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 const { stopDaemon } = require('./stop-daemon');
 
@@ -104,6 +105,7 @@ before(async () => {
 
   // The app after the rebind: the same port, answering at both addresses.
   const serve = (req, res) => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('both'); };
+  BOTH_PORT = await freePortInBlock(11537, BOTH_PORT, 12);   // the app's port: another run of this file may hold the block's pick
   bothA = http.createServer(serve);
   bothB = http.createServer(serve);
   await new Promise((resolve, reject) => {
@@ -141,6 +143,8 @@ before(async () => {
     ],
   }, null, 2), { mode: 0o600 });
 
+  PORT = await freePortInBlock(11525, PORT, 12);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -155,13 +159,17 @@ before(async () => {
       HUGINN_APPD_WORKDIR: tmp,
       HUGINN_APPD_TMUX_SOCKET: TMUX_SOCK,
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+  daemon.stdout.on('data', (b) => { saidByDaemon += b; });
+  daemon.stderr.on('data', (b) => { saidByDaemon += b; });
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < 300; i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => saidByDaemon, PORT);   // what answered is this daemon, or the error says what it printed
   // ⚠ 3.9: an ARRIVAL is advisory now (owner decision 2026-10-01). What makes
   // 127.0.0.2 required of every row here — the premise the tests below keep —
   // is a client REPORTING it as a pinned route, which is what a phone does

@@ -31,9 +31,10 @@ const crypto = require('node:crypto');
 //   routes-session-names 11700 + pid%25  -> 11700-11724
 //   routes-tmux-health   11420 + pid%20  -> 11420-11439   (this file)
 //   …plus 11440 + pid%9 -> 11440-11448 for this file's throwaway daemons.
-const PORT = 11420 + (process.pid % 20);
-const SPARE_PORT = 11440 + (process.pid % 9);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 11420 + (process.pid % 20);
+let SPARE_PORT = 11440 + (process.pid % 9);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 const { budget } = require('./load-budget');
 const { stopDaemon } = require('./stop-daemon');
@@ -110,6 +111,8 @@ before(async () => {
   // route runs the literal `claude; exec "$SHELL" -l`.
   fs.writeFileSync(path.join(shimDir, 'claude'), '#!/bin/sh\nexec cat >/dev/null\n', { mode: 0o755 });
 
+  PORT = await freePortInBlock(11420, PORT);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -127,14 +130,18 @@ before(async () => {
       HUGINN_APPD_WORKDIR: tmp,
       HUGINN_APPD_TMUX_SOCKET: TMUX_SOCK,
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+  daemon.stdout.on('data', (b) => { saidByDaemon += b; });
+  daemon.stderr.on('data', (b) => { saidByDaemon += b; });
   endWithThisProcess(daemon);
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < budget(300); i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => saidByDaemon, PORT);   // what answered is this daemon, or the error says what it printed
   const own = await api('/v1/sessions');
   if (own.status === 401) {
     throw new Error(`port ${PORT} is held by another huginn-appd, probably one leaked by an earlier `
@@ -259,6 +266,7 @@ test('a gate bound to a different sentinel directory is called out at startup (#
   const out = path.join(scratch, 'out.log');
 
   const spawnWith = async (env) => {
+    SPARE_PORT = await freePortInBlock(11440, SPARE_PORT, 9);   // another run of this file may hold the block's pick
     fs.writeFileSync(out, '');
     const fd = fs.openSync(out, 'a');
     const child = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
@@ -285,6 +293,7 @@ test('a gate bound to a different sentinel directory is called out at startup (#
       if (/listening on/.test(fs.readFileSync(out, 'utf8'))) break;
       await wait(100);
     }
+    await ownDaemon(child, () => fs.readFileSync(out, 'utf8'), SPARE_PORT);   // what answered is this daemon, or the error says what it printed
     const text = fs.readFileSync(out, 'utf8');
     child.kill('SIGKILL');
     await wait(200);
@@ -444,7 +453,9 @@ test('an unwritable upload store is not reported as "too large" (#42)', async (t
     assert.throws(() => fs.writeFileSync(path.join(store, 'probe'), 'x'),
       /EROFS/, 'precondition: writes into the store really do fail');
 
+    SPARE_PORT = await freePortInBlock(11440, SPARE_PORT, 9);   // another run of this file may hold the block's pick
     const fd = fs.openSync(path.join(tmp, 'ro.log'), 'a');
+    const saidFrom = fs.fstatSync(fd).size;   // this daemon's lines start here in its log
     const child = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
       env: {
         ...process.env,
@@ -471,6 +482,7 @@ test('an unwritable upload store is not reported as "too large" (#42)', async (t
         } catch { /* not up */ }
         await wait(100);
       }
+      await ownDaemon(child, () => fs.readFileSync(path.join(tmp, 'ro.log')).subarray(saidFrom).toString(), SPARE_PORT);   // what answered is this daemon, or the error says what it printed
       const res = await fetch(`${base}/v1/uploads?name=note.txt`, {
         method: 'POST',
         headers: { authorization: `Bearer ${token}`, 'content-type': 'text/plain' },
@@ -533,7 +545,9 @@ test('a claude that cannot be started says so, not "claude exited -13" (#43)', a
     t.skip(`this host cannot mint a test TLS pair (${String(e.code || e.message).slice(0, 60)})`);
     return;
   }
+  SPARE_PORT = await freePortInBlock(11440, SPARE_PORT, 9);   // another run of this file may hold the block's pick
   const fd = fs.openSync(path.join(scratch, 'daemon.log'), 'a');
+  const saidFrom = fs.fstatSync(fd).size;   // this daemon's lines start here in its log
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       PATH: onlyBin,
@@ -573,6 +587,7 @@ test('a claude that cannot be started says so, not "claude exited -13" (#43)', a
       await wait(100);
     }
     if (!up) { t.skip('the daemon would not start with a one-directory PATH'); return; }
+    await ownDaemon(child, () => fs.readFileSync(path.join(scratch, 'daemon.log')).subarray(saidFrom).toString(), SPARE_PORT);   // what answered is this daemon, or the error says what it printed
 
     const made = await call('/v1/chats', { method: 'POST', body: JSON.stringify({ mode: 'ask' }) });
     const chatId = made.body.id;
@@ -632,7 +647,9 @@ test('a restart does not seal a Round chat over its queued messages (#38)', asyn
   fs.writeFileSync(path.join(data, 'chats', chatId, 'messages.jsonl'),
     `${JSON.stringify({ type: 'user', text: 'Check things.', ts })}\n`);
 
+  SPARE_PORT = await freePortInBlock(11440, SPARE_PORT, 9);   // another run of this file may hold the block's pick
   const fd = fs.openSync(path.join(scratch, 'daemon.log'), 'a');
+  const saidFrom = fs.fstatSync(fd).size;   // this daemon's lines start here in its log
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -660,6 +677,7 @@ test('a restart does not seal a Round chat over its queued messages (#38)', asyn
       } catch { /* not up */ }
       await wait(100);
     }
+    await ownDaemon(child, () => fs.readFileSync(path.join(scratch, 'daemon.log')).subarray(saidFrom).toString(), SPARE_PORT);   // what answered is this daemon, or the error says what it printed
     // Give the startup reconcile a moment to land on disk.
     let meta = null;
     const deadline = Date.now() + budget(15_000);

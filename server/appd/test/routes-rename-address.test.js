@@ -22,8 +22,9 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 // PORT ALLOCATION: 13300 + pid%25 -> 13300-13324 (free in port-blocks at a9a3265f).
-const PORT = 13300 + (process.pid % 25);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 13300 + (process.pid % 25);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 const { budget } = require('./load-budget');
 const PFX = `d13c-${process.pid}`;
@@ -130,6 +131,8 @@ before(async () => {
     + `exec ${process.execPath} ${path.join(tmp, 'claude', 'cli.js')} "$@"\n`, { mode: 0o755 });
   // The daemon reads the Claude Code version off the install beside the binary.
   fs.writeFileSync(path.join(binDir, 'package.json'), JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.1.316' }));
+  PORT = await freePortInBlock(13300, PORT, 25);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   const env = daemonEnv = {
     ...process.env,
     PATH: `${binDir}:${process.env.PATH}`,
@@ -154,12 +157,14 @@ before(async () => {
   execFileSync('tmux', ['-L', TMUX_SOCK, 'start-server', ';', 'set-option', '-g', 'exit-empty', 'off'], { env });
   logFile = path.join(tmp, 'daemon.log');
   const logFd = fs.openSync(logFile, 'a');
+  const saidFrom = fs.fstatSync(logFd).size;   // this daemon's lines start here in its log
   daemon = spawn(process.execPath, [DAEMON], { env, stdio: ['ignore', logFd, logFd] });
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < 300; i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => fs.readFileSync(logFile).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
   const own = await api('/v1/sessions');
   if (own.status === 401) throw new Error(`port ${PORT} is held by another huginn-appd (ss -ltnp | grep ${PORT})`);
 });
