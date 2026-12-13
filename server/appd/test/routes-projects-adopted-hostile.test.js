@@ -23,8 +23,9 @@ const crypto = require('node:crypto');
 
 // PORT ALLOCATION — see the table in routes-lifecycle.test.js; this file owns
 // 15600 + pid%25 -> 15600-15624.
-const PORT = 15600 + (process.pid % 25);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 15600 + (process.pid % 25);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 const { stopDaemon } = require('./stop-daemon');
 
@@ -175,6 +176,9 @@ before(async () => {
   process.env.PATH = `${binDir}:${process.env.PATH}`;
 
   const logFd = fs.openSync(path.join(tmp, 'daemon.log'), 'a');
+  PORT = await freePortInBlock(15600, PORT, 25);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
+  const saidFrom = fs.fstatSync(logFd).size;   // this daemon's lines start here in its log
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -202,6 +206,7 @@ before(async () => {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => fs.readFileSync(path.join(tmp, 'daemon.log')).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
   if ((await api('/v1/projects')).status === 401) {
     throw new Error(`port ${PORT} is held by another huginn-appd — it refuses our token. Find it with: ss -ltnp | grep ${PORT}`);
   }
