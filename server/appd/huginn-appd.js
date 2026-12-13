@@ -19472,8 +19472,9 @@ async function applyLadder(name, to) {
   // and a message be begun, or a turn started, before this runs. So Escape and
   // C-u each go only on a look taken just before them. A DRAWN box (a rule with
   // the caret row right under it, typing.composerText's drawnOnly) holding
-  // anything but the daemon's own text (`/model`, an `s` this attempt typed that
-  // missed the picker, or nothing) is a person's: neither key, whatever else is on screen,
+  // anything but the daemon's own text (a `/model` not yet submitted, an `s` a
+  // look showed in the box after tmux took it, or nothing) is a person's:
+  // neither key, whatever else is on screen,
   // a pasted capture of the picker or of `Switch model?` included. With no box
   // drawn, the picker or `Switch model?` our `/model` opened holds the keys:
   // Escape closes it and C-u lands in it. A screen with neither, or a look that
@@ -19497,26 +19498,45 @@ async function applyLadder(name, to) {
   // or `Switch model?`, should the Enter have gone after all). A person's words
   // in the box, a look that did not come back, or anything else: no Escape, and
   // never Enter.
-  // ⚠ A LONE `s` IS OURS ONLY WHEN THIS ATTEMPT TYPED IT (Train N, `ownS`, set
-  // once tmux took the ladder's `s`). Before that, or when tmux refused it, a box
-  // holding a lone `s` is a person's, and C-u would erase it.
+  // ⚠ A LONE `s` IS OURS ONLY WHILE A LOOK SAYS THIS ATTEMPT'S `s` IS IN THE
+  // BOX (Train N, `ownS`). tmux taking the key does not say where it went: the
+  // picker or `Switch model?` may have taken it, and then a lone `s` in the box
+  // is a person's, and C-u would erase it. So ownS is decided once, by the first
+  // look after tmux took the `s` that shows the box (the wait for the switch,
+  // below): true only when that box holds exactly `s`. A look that shows
+  // `Switch model?` (the ladder answers it on that look) clears it for good.
+  // Unsure, or tmux refused the `s`: false, no C-u.
+  // ⚠ AND `/model` IS OURS ONLY WHILE IT WAS NOT SUBMITTED (`submitted`): once a
+  // look showed the picker open, our `/model` has left the box, and a box
+  // holding exactly `/model` is a person's: no key.
   // 'ours' (an empty box, or our own lone `s`) | 'model' (the box holds exactly
-  // `/model`) | 'person' | 'picker' | 'confirm' (`Switch model?`) | null.
+  // our unsubmitted `/model`) | 'person' | 'picker' | 'confirm' (`Switch model?`)
+  // | null.
   let ownS = false;
+  let sSeen = false;
+  let submitted = false;
   const keysLook = async () => {
     const c = await run('tmux', ['capture-pane', '-p', '-e', '-t', target]).catch(() => null);
     if (!c || c.err) return null;
     const now = String(c.stdout || '').replace(/\n$/, '').split('\n');
     const whose = (box) => {
       const held = box.replace(/\s+/g, ' ').trim();
-      if (held === '/model') return 'model';
+      if (held === '/model') return submitted ? 'person' : 'model';
       return held === '' || (held === 's' && ownS) ? 'ours' : 'person';
     };
     const drawn = typing.composerText(now, { dropGhost: true, drawnOnly: true });
     if (drawn !== null) return whose(drawn);
-    if (modelPickerShown(now)) return 'picker';
+    if (modelPickerShown(now)) {
+      submitted = true;
+      return 'picker';
+    }
     const dialog = detectPrompt(now);
-    if (dialog && dialog.question === 'Switch model?') return 'confirm';
+    if (dialog && dialog.question === 'Switch model?') {
+      submitted = true;
+      ownS = false;
+      sSeen = true;
+      return 'confirm';
+    }
     const caretRow = typing.composerText(now, { dropGhost: true, boxless: true });
     return caretRow === null ? null : whose(caretRow);
   };
@@ -19646,6 +19666,9 @@ async function applyLadder(name, to) {
     // whatever IS there — which is the failure this whole path exists to avoid.
     return { ok: false, delivery: 'delivery_unconfirmed', reason: 'the model picker never appeared' };
   }
+  // A look showed the picker open: our `/model` was submitted and has left the
+  // box (keysLook's `submitted`).
+  submitted = true;
 
   let cursor = rows.find((r) => r.cursor) || null;
   if (!cursor) return fail('the picker draws no cursor');
@@ -19727,7 +19750,8 @@ async function applyLadder(name, to) {
   const sid = (readSessionState(name) || {}).sessionId || null;
   const set = await run('tmux', ['send-keys', '-t', target, '-l', '--', 's']);
   if (set.err) return fail('tmux refused the s key');
-  ownS = true;
+  // ownS is not set here: tmux taking the `s` does not say where it went. The
+  // first look below that shows the box decides it (keysLook's note).
   // ⚠ THE CACHE-COST CONFIRMATION. Since Claude Code ~2.1.29x, `s` on a session
   // whose prompt cache is warm — every live session the ladder ever moves — opens
   // `Switch model?` with `❯ 1. Yes, switch to <label>` / `2. No, go back` BEFORE
@@ -19778,8 +19802,12 @@ async function applyLadder(name, to) {
     if (!confirmed) {
       // The dialog by its STRUCTURE — a live selector, one caret, nothing of the
       // composer under it (detectPrompt) — never by its words somewhere on screen.
-      const dialog = detectPrompt((await paneLines(name)) || []);
+      const onScreen = (await paneLines(name)) || [];
+      const dialog = detectPrompt(onScreen);
       if (dialog && dialog.question === 'Switch model?') {
+        // The dialog took our `s`: a lone `s` in the box from here on is a person's.
+        ownS = false;
+        sSeen = true;
         const yes = dialog.options.find((o) => o.number === 1);
         const m = yes && /^Yes, switch to (.+)$/.exec(yes.label);
         if (!m || m[1].trim() !== want.label) {
@@ -19789,6 +19817,15 @@ async function applyLadder(name, to) {
         const ok = await run('tmux', ['send-keys', '-t', target, 'Enter']);
         if (ok.err) return fail('tmux refused Enter on the switch confirmation');
         confirmed = true;
+      } else if (!sSeen) {
+        // ownS, decided once: the first look after the `s` that shows the box, read
+        // as keysLook reads it (a drawn box first; the caret row only with no picker).
+        const box = typing.composerText(onScreen, { dropGhost: true, drawnOnly: true })
+          ?? (modelPickerShown(onScreen) ? null : typing.composerText(onScreen, { dropGhost: true, boxless: true }));
+        if (box !== null) {
+          sSeen = true;
+          ownS = box.replace(/\s+/g, ' ').trim() === 's';
+        }
       }
     }
     if (Date.now() >= by) break;
