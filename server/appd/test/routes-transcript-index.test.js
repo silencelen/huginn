@@ -19,8 +19,9 @@ const { spawn, execFileSync } = require('node:child_process');
 require('./retry-fetch');
 const { stopDaemon } = require('./stop-daemon');
 
-const PORT = 11360 + (process.pid % 50);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 11360 + (process.pid % 50);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 const SESS = `tidx_${process.pid}`;
 const CLAUDE_ID = `tidx-${process.pid}-0000`;
 const TMUX_SOCK = `huginn-test-${process.pid}`;
@@ -55,6 +56,8 @@ before(async () => {
   fs.writeFileSync(path.join(tmp, 'state', SESS), JSON.stringify({
     state: 'idle', sessionId: CLAUDE_ID, transcript, cwd: tmp, ts: Math.floor(Date.now() / 1000),
   }));
+  PORT = await freePortInBlock(11360, PORT, 50);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -68,13 +71,17 @@ before(async () => {
       HUGINN_APPD_WORKDIR: tmp,
       HUGINN_APPD_TMUX_SOCKET: TMUX_SOCK,
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+  daemon.stdout.on('data', (b) => { saidByDaemon += b; });
+  daemon.stderr.on('data', (b) => { saidByDaemon += b; });
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < 300; i++) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => saidByDaemon, PORT);   // what answered is this daemon, or the error says what it printed
   if ((await api('/v1/scratchpads')).status === 401) throw new Error(`port ${PORT} is held by another huginn-appd`);
 });
 

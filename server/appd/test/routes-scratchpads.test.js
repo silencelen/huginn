@@ -55,8 +55,9 @@ const { stopDaemon } = require('./stop-daemon');
 // 18790-18799.
 //
 // Adding a file? Take the next free block and extend this table, in every file.
-const PORT = 10150 + (process.pid % 50);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 10150 + (process.pid % 50);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 
 // One real tmux session, for the half of this feature that does NOT travel as
@@ -190,6 +191,8 @@ before(async () => {
   // never interprets any of it.
   sh('tmux', ['new-session', '-d', '-s', SESS, '-c', tmp, '-x', '200', '-y', '50', 'cat >/dev/null']);
 
+  PORT = await freePortInBlock(10150, PORT, 50);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -204,13 +207,17 @@ before(async () => {
       HUGINN_APPD_WORKDIR: tmp,
       HUGINN_APPD_TMUX_SOCKET: TMUX_SOCK,
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+  daemon.stdout.on('data', (b) => { saidByDaemon += b; });
+  daemon.stderr.on('data', (b) => { saidByDaemon += b; });
   daemon.on('error', (e) => { throw e; });
   for (let i = 0; i < 300; i++) { // 30s cap: parallel gradle load on this host has pushed daemon start past 10s
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => saidByDaemon, PORT);   // what answered is this daemon, or the error says what it printed
   // ⚠ IS THE DAEMON ON THIS PORT ACTUALLY OURS? The port formula gives few
   // slots, and one leaked by an earlier run — a test process killed before
   // after() could fire — sits on one and refuses OUR token. /v1/ping is

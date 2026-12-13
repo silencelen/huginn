@@ -67,8 +67,9 @@ const crypto = require('node:crypto');
 //
 // Also spoken for, outside this directory: scripts/test-llm-shim.js holds
 // 18790-18799.
-const PORT = 10450 + (process.pid % 10);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 10450 + (process.pid % 10);
+let BASE = `http://127.0.0.1:${PORT}`;
+const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 require('./retry-fetch');
 const { budget } = require('./load-budget');
 const PFX = `rs-${process.pid}`;
@@ -499,6 +500,9 @@ before(async () => {
 
   daemonLog = path.join(tmp, 'daemon.log');
   const daemonOut = fs.openSync(daemonLog, 'a');
+  PORT = await freePortInBlock(10450, PORT, 10);   // another run of this file may hold the block's pick
+  BASE = `http://127.0.0.1:${PORT}`;
+  const saidFrom = fs.fstatSync(daemonOut).size;   // this daemon's lines start here in its log
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...process.env,
@@ -528,6 +532,7 @@ before(async () => {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
+  await ownDaemon(daemon, () => fs.readFileSync(daemonLog).subarray(saidFrom).toString(), PORT);   // what answered is this daemon, or the error says what it printed
   // ⚠ IS THE DAEMON ON THIS PORT ACTUALLY OURS? The port formula gives few
   // slots, and one leaked by an earlier run — a test process killed before
   // after() could fire — sits on one and refuses OUR token. /v1/ping is
