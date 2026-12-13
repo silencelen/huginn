@@ -1242,12 +1242,19 @@ function boxBottomRow(plain) {
  * nothing on a pane with no hint row, and the quit typed its second /exit and
  * the Enter on that word. `anywhere` keeps that older read, for a caller whose
  * count only ever adds a hold (backgroundCount), never a key.
+ *
+ * ⚠ AND `anywhere` ONLY WHEN NO CLOSED BOX IS DRAWN (Train O, O3): a dialog has
+ * replaced the box, and the hint (a monitor's count among it) may still show in
+ * the last ten rows. With a closed box drawn the hint is read under it, as by
+ * default: a reply row above the box that began with a mode glyph and named
+ * `1 shell` held the restart on prose, for as long as it stayed on the screen.
  */
 function parseBackgroundHint(lines, { anywhere = false } = {}) {
   const arr = Array.isArray(lines) ? lines : String(lines || '').split('\n');
   const plain = arr.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
   let hint = null;
-  if (anywhere) {
+  const bottom = boxBottomRow(plain);
+  if (anywhere && bottom < 0) {
     for (let i = plain.length - 1, seen = 0; i >= 0 && seen < 10; i--) {
       const t = plain[i];
       if (!t.trim()) continue;
@@ -1255,7 +1262,6 @@ function parseBackgroundHint(lines, { anywhere = false } = {}) {
       if (MODE_HINT_RE.test(t)) { hint = t; break; }
     }
   } else {
-    const bottom = boxBottomRow(plain);
     for (let i = plain.length - 1; bottom >= 0 && i > bottom; i--) {
       if (MODE_HINT_RE.test(plain[i])) { hint = plain[i]; break; }
     }

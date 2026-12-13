@@ -1158,9 +1158,20 @@ const TEXT_GLYPH_COUNTS_RE = /^\s*[*+·∷]\s+\S*ing(?:\s|$)/i;
  * the compacting row with its notice glyph hidden (`  Compacting conversation…`, in place of the
  * spinner), and the agents row, whose tool bullet blinks to a space while they run (`● Running 2
  * agents…`, `  Running 3 Explore agents…`). Only the row's start is read: the words and their
- * ellipsis, or the row's end where a narrow pane cut it.
+ * ellipsis.
  */
-const NO_GLYPH_WORK_RE = /^\s*(?:[●⏺]\s+)?(?:Compacting conversation|Running \d+ (?:\S+ )?agents)(?:…|$)/;
+const NO_GLYPH_WORK_RE = /^\s*(?:[●⏺]\s+)?(?:Compacting conversation|Running \d+ (?:\S+ )?agents)…/;
+/**
+ * The same words with nothing after them (Train O, O3): the row as the terminal cuts it at the
+ * pane's width right before its ellipsis. Claude Code draws the ellipsis glued to the last word
+ * (`agents…`, `conversation…`), so its own word wrap never parts them, and a row of its that ends on
+ * the word is that cut: the ellipsis starts the very next row (NO_GLYPH_TAIL_RE), and only then does
+ * the row count. Read on its own, the row's end matched a reply's prose that wraps right after the
+ * word, or a reply line that ends there, whose next row holds its next word, a blank or nothing, and
+ * the restart held for as long as that text stayed on the screen.
+ */
+const NO_GLYPH_CUT_RE = /^\s*(?:[●⏺]\s+)?(?:Compacting conversation|Running \d+ (?:\S+ )?agents)$/;
+const NO_GLYPH_TAIL_RE = /^\s*…/;
 /**
  * A row that cannot carry on the row above it cut by the width: a blank row, another glyph row, `⎿`
  * (a tool's result or a tip under a row) in any column, Claude Code's own screen at column 0 (the
@@ -1190,6 +1201,10 @@ const WAITING_ROW_RE = new RegExp(`^\\s*${WORK_GLYPH}\\s+Waiting for\\b`, 'i');
  * that cannot carry them on (NOT_VERB_TAIL_RE), bring a verb the width cut on to its ellipsis. A row counted wrongly only holds the restart; a
  * row missed lets an Enter go while Claude Code runs a turn. No lines, or no box drawn: true,
  * since no read says that no turn runs.
+ *
+ * The progress rows drawn with no glyph count by NO_GLYPH_WORK_RE, and such a row cut right before
+ * its ellipsis (NO_GLYPH_CUT_RE) only when the ellipsis starts the row under it (Train O, O3): a
+ * reply row that ends on the same words is no turn.
  */
 function workingRowShows(lines) {
   if (!lines) return true;
@@ -1204,6 +1219,8 @@ function workingRowShows(lines) {
   for (let i = 0; i < box.top; i++) {
     const row = plain[i];
     if (WORKING_ROW_RE.test(row) || WAITING_ROW_RE.test(row) || NO_GLYPH_WORK_RE.test(row)) return true;
+    // A row with no glyph cut right before its ellipsis: the ellipsis starts the next row, still above the box.
+    if (NO_GLYPH_CUT_RE.test(row) && i + 1 < box.top && NO_GLYPH_TAIL_RE.test(plain[i + 1])) return true;
     if (!GLYPH_ROW_RE.test(row)) continue;
     if (TEXT_GLYPH_ROW_RE.test(row) ? TEXT_GLYPH_COUNTS_RE.test(row) : !FINISHED_ROW_RE.test(row)) return true;
     // A finished row, or a `*`, `+` or `·` row with no -ing verb: the width may have cut a verb before its ellipsis.
