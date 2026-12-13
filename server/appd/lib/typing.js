@@ -1058,21 +1058,57 @@ const SHELL_CARET_ROW_RE = /^!(?:\s|$)/;
  * not seen at all: a `!` box under such a top was no shell mode, and the pump typed a message and
  * its Enter into it, the slash queue `/context`. A labelled top counts only over the box's plain
  * closing rule; a top read neither way is no box, as before (`labelled` says which it was).
+ *
+ * ⚠ AND A BOX NO READING KNOWS ENDS THE SEARCH (Train N, unreadTop). Skipped, a box under a top in
+ * any other shape let the scan go on up to an OLDER box, a frame the renderer left higher on the
+ * screen after a resize (top rule, `❯`, closing rule), and that old box was read as THE box: under
+ * a `!` box no reading knows the old `❯` said "no shell mode", the pump typed a message and its
+ * Enter into shell mode, the shell path a stray `!`. So an input row over a plain closing rule, whose
+ * row above looks like a top rule boxTopRule does not take, is a box nothing can read (`unread`).
+ * The scan notes it and goes on up, and past it a box is returned ONLY in shell mode: a `!` box,
+ * where the pump and the slash queue type nothing, read as 3.30.7 read it (a person's `!` box over
+ * rows that only look like a box, a diff or a table row over a menu's `❯ /model`, stays the box and
+ * keeps its shell mode). A `❯` box above it, or none, is no box: never more typing than before.
+ * (lib/pane boxBottomRow keeps its own scan: it only finds where the footer's mode hint is, and a
+ * hint that counts work holds the restart's first /exit, a hold no box would drop.)
  */
 function composerBox(plain, last) {
   const from = Math.max(1, last - DIALOG_LOOKBACK);
+  let unread = false;
   for (let i = last; i >= from; i--) {
     const shellMode = SHELL_CARET_ROW_RE.test(plain[i]);
     if (!(shellMode || CARET_ROW_RE.test(plain[i]))) continue;
     let bottom = -1;
     for (let j = i + 1; j <= last; j++) { if (RULE_RE.test(plain[j])) { bottom = j; break; } }
     const top = boxTopRule(plain[i - 1], bottom >= 0 ? plain[bottom] : undefined);
-    if (!top) continue;
+    if (!top) {
+      if (bottom >= 0 && unreadTop(plain[i - 1], plain[bottom])) unread = true;
+      continue;
+    }
     if (shellMode && bottom < 0) continue;
+    if (unread && !shellMode) return null;
     return { top: i - 1, caret: i, bottom, shellMode, labelled: top === 'labelled' };
   }
   return null;
 }
+
+/**
+ * Does `row`, over an input row, LOOK like the top rule of the box `closing` closes, in a shape
+ * boxTopRule does not take (composerBox asks only then)? A run of rule characters anywhere in it,
+ * or the cut shape: one space, then text, the row about as wide as the closing rule (a wide
+ * character on screen is one character in a capture). Never a row that opens with two spaces (the
+ * draft's own next row: Claude Code indents the box's text under its caret, so a `❯` quoted in a
+ * draft has a row of the draft over it) nor an input row (the draft's first row): such a `❯` lets
+ * the scan go on up to the box's real caret row, as before.
+ */
+function unreadTop(row, closing) {
+  const r = String(row === undefined || row === null ? '' : row);
+  if (!r.trim() || /^\s\s/.test(r) || CARET_ROW_RE.test(r) || SHELL_CARET_ROW_RE.test(r)) return false;
+  if (RULE_RUN_RE.test(r)) return true;
+  return /^ \S/.test(r) && r.length <= closing.length && r.length >= closing.length - UNREAD_TOP_SLACK;
+}
+// How much narrower than the closing rule a cut top may be in a capture and still look like one.
+const UNREAD_TOP_SLACK = 8;
 
 /**
  * The glyphs Claude Code's working row opens with, as a character class: lib/pane's SPINNER_GLYPHS,
@@ -2524,7 +2560,7 @@ module.exports = {
   humanAttentionHold, ATTENTION_HOLD_MAX_MS, submitRefusal, stateStampMs,
   hasHumanUserRecord, kindOf, scanForHuman, scanForTurnStart, DELIVERY_SHOW_MAX_MS, promptSpelling,
   HUMAN_SCAN_MAX_BYTES,
-  paneReadyForInput, paneBlocks, composerDrawn, composerShellMode, unreadShellBox, workingRowShows, shellPrompt, shellPromptRow, startsClaude,
+  paneReadyForInput, paneBlocks, composerDrawn, composerShellMode, unreadShellBox, unreadTop, workingRowShows, shellPrompt, shellPromptRow, startsClaude,
   startingUp, startingUnmarked, bufferName,
   releaseDecision, dropReason, dropMessage, dropLogLine, typingSnapshot, intoDraftView,
 };
