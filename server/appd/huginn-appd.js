@@ -19512,6 +19512,15 @@ async function applyLadder(name, to) {
   // below): true only when that box holds exactly `s`. A look that shows
   // `Switch model?` (the ladder answers it on that look) clears it for good.
   // Unsure, or tmux refused the `s`: false, no C-u.
+  // ⚠ AND A SWITCH RECORDED BY THE CLEAN-UP CLEARS IT TOO (Train O). With no
+  // `Switch model?` (the picker takes the `s` and switches) and Claude Code's
+  // record of the switch coming late, that first look has nothing to tell our
+  // `s` from a person's lone `s`, typed into the redrawn box before it. So
+  // fail() reads the record the wait polls (the transcript's, then the hook's)
+  // again, fresh, before the look that decides C-u: a switch recorded means the
+  // picker took our `s`, and a read that does not come back is no answer; either
+  // way the lone `s` is a person's. Only a read that comes back with no record
+  // leaves it ours. (A record later than that clean-up is beyond any look.)
   // ⚠ AND `/model` IS OURS ONLY WHILE IT WAS NOT SUBMITTED (`submitted`): once a
   // look showed the picker open, our `/model` has left the box, and a box
   // holding exactly `/model` is a person's: no key.
@@ -19550,6 +19559,10 @@ async function applyLadder(name, to) {
   const fail = async (reason, { escapeFirst = false } = {}) => {
     const first = await keysLook();
     if (holdsKeys(first) || (escapeFirst && first === 'model')) await esc();
+    // The record, fresh, before the look that decides C-u (ownS's note). ownS is
+    // only ever true once `s` has gone in, where the hook check and the size
+    // before `/model` this reads are in place.
+    if (ownS && ((await ladderSwitchRecorded(tFile, tAt, to)) !== false || hookSaysMoved())) ownS = false;
     const seen = await keysLook();
     if (seen === 'ours' || seen === 'model' || holdsKeys(seen)) await run('tmux', ['send-keys', '-t', target, 'C-u']).catch(() => { });
     const left = await closePicker({ patience: PICKER_CLOSE_MS });
