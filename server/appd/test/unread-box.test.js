@@ -10,10 +10,15 @@
 //    path: the daemon typed its own `!`, saw shell mode through unreadShellBox once the box
 //    switched, and pasted the command into a box nobody can read (its Enter refused).
 //
-// Now a box nothing can read is no box (composerBox stops there), and the shell-command path types
-// only into a box composerBox finds: 409, no `!`, no paste. GUARDS: a draft that quotes `❯ s` or
-// `❯ /model` in a box the readers know reads as before; a known box with an older box above it is
-// still the box read; a `!` echoed above a known box still lets a message and `/context` go.
+// Now a box nothing can read is no box unless a `!` box is above it (composerBox notes it and scans
+// on, and past it returns only a box in shell mode, where nothing is sent), and the shell-command
+// path types only into a box composerBox finds: 409, no `!`, no paste. Both screens type nothing on
+// the pump, the slash queue and the shell path. GUARDS: a draft that quotes `❯ s` or `❯ /model` in
+// a box the readers know reads as before; a known box with an older box above it is still the box
+// read; a `!` echoed above a known box still lets a message and `/context` go; a `!` box over a box
+// no reading knows keeps its shell mode (no message, no `/context`); a person's draft in a box no
+// reading knows under an older `❯` box is no box, and nothing is typed over it; no prompt fixture
+// holds a box no reading knows where the scan reaches, so every answer read off them is as before.
 //
 // Every byte typed at a pane is kept raw (`stty raw -echo; cat > file`); a marker the test types
 // straight into the pane after the daemon's answer arrives after anything that answer typed, so the
@@ -209,6 +214,34 @@ for (const cols of [80, 44]) {
   }
 }
 
+// GUARD: a `!` box, bare or holding a command, over a box no reading knows (an unknown top over a
+// menu's `❯ /model` and a plain rule): the `!` box is still the box, in shell mode.
+const SHELL_OVER = [];
+for (const cols of [80, 44]) {
+  for (const [key, what, top] of unknownTops(cols)) {
+    for (const [rk, bang] of [['bare', '! '], ['rm', '! rm -rf build']]) {
+      SHELL_OVER.push({
+        cols, key: `${key}s`, rk, row: '❯ /model', top, bang, what: `a \`${bang.trim()}\` box over ${what} at ${cols}`,
+        rows: ['● Here is what changed in the deploy:', ...items(3), '', R.repeat(cols), bang, R.repeat(cols),
+          top, '❯ /model', R.repeat(cols), SHELL_FOOT],
+      });
+    }
+  }
+}
+
+// GUARD: a person's draft in a box no reading knows, an older empty `❯` box above it.
+const DRAFT = 'my half-written question';
+const DRAFT_UNDER = [];
+for (const cols of [80, 44]) {
+  for (const [key, what, top] of unknownTops(cols)) {
+    DRAFT_UNDER.push({
+      cols, key: `${key}d`, rk: 'draft', row: `❯ ${DRAFT}`, top, what: `a draft in a box under ${what} at ${cols}, an older \`❯\` box above`,
+      rows: ['● Here is what changed in the deploy:', ...items(3), ...olderBox(cols), ...items(6, 4), '',
+        top, `❯ ${DRAFT}`, R.repeat(cols), PROMPT_FOOT],
+    });
+  }
+}
+
 // ---- the panes ----------------------------------------------------------------------------------
 
 /**
@@ -366,6 +399,63 @@ test('GUARD, the readers: a draft quoting `❯ s` or `❯ /model` in a known box
   }
 });
 
+test('GUARD, the readers: a `!` box over a box no reading knows is the box, in shell mode; a draft in a box no reading knows under an older `❯` box is no box', () => {
+  assert.equal(SHELL_OVER.length, 16);
+  assert.equal(DRAFT_UNDER.length, 8);
+  for (const s of SHELL_OVER) {
+    const text = s.bang.replace(/^!\s?/, '').trim();
+    assert.equal(typing.composerShellMode(s.rows), true, `${s.what}: shell mode`);
+    assert.equal(typing.composerText(s.rows, { dropGhost: true, drawnOnly: true }), text, `${s.what}: the \`!\` box is the box read`);
+    assert.equal(typing.composerText(s.rows, { dropGhost: true }), text, `${s.what}: the draft read is the \`!\` box's`);
+    assert.equal((typing.enterRefusal(s.rows, MESSAGE) || {}).blockedBy, 'shell', `${s.what}: the look before a message's Enter`);
+  }
+  for (const s of DRAFT_UNDER) {
+    assert.equal(typing.composerText(s.rows, { dropGhost: true, drawnOnly: true }), null, `${s.what}: no drawn box`);
+    assert.equal(typing.composerShellMode(s.rows), false, `${s.what}: no shell mode`);
+    assert.equal(typing.workingRowShows(s.rows), true, `${s.what}: no box says no turn runs`);
+    assert.notEqual(typing.composerText(s.rows, { dropGhost: true }), '', `${s.what}: the draft is never read as an empty box`);
+  }
+});
+
+test('the restart\'s hint (lib/pane boxBottomRow keeps its scan): under a box no reading knows with an older box above, a footer that counts work still holds the first /exit', () => {
+  const work = '  ⏵⏵ auto mode on (shift+tab to cycle) · 1 shell, 1 monitor · ↓ to manage';
+  for (const s of OLDER) {
+    const hint = pane.parseBackgroundHint([...s.rows.slice(0, -1), work]);
+    assert.ok(hint && hint.total === 2, `${s.what}: ${JSON.stringify(hint)}`);
+  }
+});
+
+test('the prompt fixtures: none holds a box no reading knows where composerBox\'s scan reaches, so every answer read off them is as before', () => {
+  const files = [];
+  (function walk(d) {
+    for (const n of fs.readdirSync(d).sort()) {
+      const p = path.join(d, n);
+      if (fs.statSync(p).isDirectory()) walk(p);
+      else if (n.endsWith('.txt')) files.push(p);
+    }
+  })(path.join(__dirname, 'fixtures'));
+  assert.ok(files.length >= 50, `the fixtures: ${files.length}`);
+  const RULE = /^[─━—–_=-]{3,}$/;
+  for (const f of files) {
+    const rows = fs.readFileSync(f, 'utf8').split('\n').map((l) => pane.stripAnsi(l).replace(/\s+$/, ''));
+    let last = rows.length - 1;
+    while (last >= 0 && !rows[last].trim()) last -= 1;
+    // composerBox's own walk, up to the box it returns: an unread box met on the way would change it.
+    for (let i = last; i >= Math.max(1, last - 20); i--) {
+      const shellMode = /^!(?:\s|$)/.test(rows[i]);
+      if (!(shellMode || /^\s*❯/.test(rows[i]))) continue;
+      let bottom = -1;
+      for (let j = i + 1; j <= last; j++) { if (RULE.test(rows[j])) { bottom = j; break; } }
+      if (!pane.boxTopRule(rows[i - 1], bottom >= 0 ? rows[bottom] : undefined)) {
+        assert.ok(!(bottom >= 0 && typing.unreadTop(rows[i - 1], rows[bottom])), `${path.relative(__dirname, f)}: row ${i - 1} ${JSON.stringify(rows[i - 1])} is a top no reading knows`);
+        continue;
+      }
+      if (shellMode && bottom < 0) continue;
+      break;
+    }
+  }
+});
+
 // ---- 1. an older box above a `!` box under an unknown top: the daemon's three paths ------------
 
 test('1, a message with its Enter: the pump types nothing into a `!` box under an unknown top with an older box above', async (t) => {
@@ -408,4 +498,16 @@ test('GUARD: a `!` echo in the history above a known box does not refuse: the pu
       assert.equal(x.typed + x.later, want, why(x));
     }
   }
+});
+
+test('GUARD: a `!` box over a box no reading knows keeps its shell mode: the pump and the slash queue type nothing', async (t) => {
+  nothingTyped(await drive(t, 'smsg', message, SHELL_OVER));
+  nothingTyped(await drive(t, 'sctx', slash, SHELL_OVER));
+});
+
+test('GUARD: a person\'s draft in a box no reading knows under an older `❯` box: the slash queue types nothing over it, the shell path answers 409 and types nothing', async (t) => {
+  nothingTyped(await drive(t, 'dctx', slash, DRAFT_UNDER));
+  const seen = await drive(t, 'dcmd', command, DRAFT_UNDER);
+  nothingTyped(seen);
+  cannotRead(seen);
 });

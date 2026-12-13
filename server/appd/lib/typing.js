@@ -1064,10 +1064,17 @@ const SHELL_CARET_ROW_RE = /^!(?:\s|$)/;
  * screen after a resize (top rule, `❯`, closing rule), and that old box was read as THE box: under
  * a `!` box no reading knows the old `❯` said "no shell mode", the pump typed a message and its
  * Enter into shell mode, the shell path a stray `!`. So an input row over a plain closing rule, whose
- * row above looks like a top rule boxTopRule does not take, is a box nothing can read: no box.
+ * row above looks like a top rule boxTopRule does not take, is a box nothing can read (`unread`).
+ * The scan notes it and goes on up, and past it a box is returned ONLY in shell mode: a `!` box,
+ * where the pump and the slash queue type nothing, read as 3.30.7 read it (a person's `!` box over
+ * rows that only look like a box, a diff or a table row over a menu's `❯ /model`, stays the box and
+ * keeps its shell mode). A `❯` box above it, or none, is no box: never more typing than before.
+ * (lib/pane boxBottomRow keeps its own scan: it only finds where the footer's mode hint is, and a
+ * hint that counts work holds the restart's first /exit, a hold no box would drop.)
  */
 function composerBox(plain, last) {
   const from = Math.max(1, last - DIALOG_LOOKBACK);
+  let unread = false;
   for (let i = last; i >= from; i--) {
     const shellMode = SHELL_CARET_ROW_RE.test(plain[i]);
     if (!(shellMode || CARET_ROW_RE.test(plain[i]))) continue;
@@ -1075,10 +1082,11 @@ function composerBox(plain, last) {
     for (let j = i + 1; j <= last; j++) { if (RULE_RE.test(plain[j])) { bottom = j; break; } }
     const top = boxTopRule(plain[i - 1], bottom >= 0 ? plain[bottom] : undefined);
     if (!top) {
-      if (bottom >= 0 && unreadTop(plain[i - 1], plain[bottom])) return null;
+      if (bottom >= 0 && unreadTop(plain[i - 1], plain[bottom])) unread = true;
       continue;
     }
     if (shellMode && bottom < 0) continue;
+    if (unread && !shellMode) return null;
     return { top: i - 1, caret: i, bottom, shellMode, labelled: top === 'labelled' };
   }
   return null;
@@ -2539,7 +2547,7 @@ module.exports = {
   humanAttentionHold, ATTENTION_HOLD_MAX_MS, submitRefusal, stateStampMs,
   hasHumanUserRecord, kindOf, scanForHuman, scanForTurnStart, DELIVERY_SHOW_MAX_MS, promptSpelling,
   HUMAN_SCAN_MAX_BYTES,
-  paneReadyForInput, paneBlocks, composerDrawn, composerShellMode, unreadShellBox, workingRowShows, shellPrompt, shellPromptRow, startsClaude,
+  paneReadyForInput, paneBlocks, composerDrawn, composerShellMode, unreadShellBox, unreadTop, workingRowShows, shellPrompt, shellPromptRow, startsClaude,
   startingUp, startingUnmarked, bufferName,
   releaseDecision, dropReason, dropMessage, dropLogLine, typingSnapshot, intoDraftView,
 };

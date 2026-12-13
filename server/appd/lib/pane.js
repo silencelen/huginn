@@ -1207,7 +1207,15 @@ function boxTopRule(top, closing) {
   return null;
 }
 
-/** The row of the live box's closing rule in `plain` rows, or -1 when no box is closed. */
+/**
+ * The row of the live box's closing rule in `plain` rows, or -1 when no box is closed.
+ *
+ * ⚠ IT SCANS ON PAST A BOX NO READING KNOWS (Train N, unread box), where lib/typing composerBox
+ * finds no box unless a `!` box is above it. This row only says where the footer starts, for the
+ * mode hint (parseBackgroundHint): past such a box the hint read is still the lowest hint row under
+ * a box above it, the footer's when it has one, so a footer that counts work still holds the
+ * restart's first /exit. -1 there would read no hint, and no hint lets the first /exit go.
+ */
 function boxBottomRow(plain) {
   for (let i = plain.length - 1; i >= 1; i--) {
     if (!BOX_INPUT_RE.test(plain[i])) continue;
