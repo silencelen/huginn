@@ -101,6 +101,8 @@ class FakeCC {
   resume() { this.stalled = false; const ks = this.held; this.held = []; for (const k of ks) this.apply(k); }
   /** The popAll records of what Up already drew land now. */
   release() { for (const t of this.heldPops) this.t.popAll(t); this.heldPops = []; this.flush(); }
+  /** Claude Code starts a new transcript; what it holds stays queued, and its records go there now. */
+  rotate() { this.file = scratchFile(); this.t = kit.tail({ sid: SID, t0: T0 }); this.written = 0; this.t.prompt('go on'); this.flush(); }
   apply(k) {
     if (k === 'Up') {
       const typed = this.queue.filter((t) => !cq.isSystemText(t));
@@ -134,24 +136,26 @@ class FakeCC {
 
 /** The job's io over the fake and a real tracker, as huginn-appd.js editCcQueueFor wires it. */
 function ioFor(cc, tr, { same = async () => true, onCapture = null } = {}) {
+  const file = cc.file;   // as huginn-appd.js: the transcript is the one the edit started on
   let upSent = false;
   let looks = 0;   // captures since Up
   return {
     sameSession: same,
     queue: () => {
-      const w = tr.poll(NAME, st(cc.file));
+      const w = tr.poll(NAME, st(file));
       if (!w) return null;
       return { certain: w.certain, items: (tr.items(NAME) || []).map((i) => ({ id: i.id, system: !!i.system, text: i.text })) };
     },
     departed: (id) => tr.departed(NAME, id),
     capture: async () => { if (upSent && onCapture) onCapture(++looks, cc); return cc.lines(); },
     keys: async (...ks) => { for (const k of ks) { if (k === 'Up') upSent = true; cc.key(k); } return true; },
-    mark: () => fs.statSync(cc.file).size,
+    mark: () => fs.statSync(file).size,
     opsSince: (mark) => {
-      const size = fs.statSync(cc.file).size;
-      return size <= mark ? [] : cq.scanQueueOps(fs, cc.file, mark, size).records;
+      const size = fs.statSync(file).size;
+      return size <= mark ? [] : cq.scanQueueOps(fs, file, mark, size).records;
     },
-    emptied: (mark) => tr.emptied(NAME, mark),
+    // Refused, as huginn-appd.js refuses it, once the session writes another transcript.
+    emptied: (mark) => cc.file === file && tr.emptied(NAME, mark),
     sendText: async (t) => cc.sendText(t),
     sleep: (ms) => new Promise((r) => { setTimeout(r, ms); }),
     log: () => { },
@@ -289,7 +293,7 @@ const LATE = /came back into the prompt.*cleared with it.*send again/;
 // A line in the prompt that equals a message queued before Up decides nothing by itself: a pop
 // whose record is late draws it, and so does Up recalling the newest history entry when that is
 // the very message a stale list still shows. Its popAll record decides, waited for (a read, no
-// key) until LATE_POP_WAIT_MS after Up. What the clear removed is handed back as `unsent`, never
+// key) until popWaitMs + LATE_POP_EXTRA_MS after Up. What the clear removed is handed back as `unsent`, never
 // the target of a delete; an edit's target in its original words, since the edit did not happen.
 
 test('(a) the newest history entry is the stale message itself, and no pop ever comes: gone, nothing unsent', async () => {
@@ -362,6 +366,40 @@ test('(d) the record lands during the clear and only the target was popped: unkn
   assert.deepEqual([out.result, out.unsent], ['unknown', undefined], JSON.stringify(out));
   assert.match(out.error, /was cleared with it: it is no longer queued/);
   assert.deepEqual(cc.typed, []);
+});
+
+test('the session starts a new transcript just before Up: the tracker cannot confirm the queue, so unknown, never gone', async () => {
+  const { cc, tr, target } = listedSession(MSG, { unseen: false });
+  cc.enqueue('and run the linter');
+  cc.hooks.beforeKey = (k, c) => { if (k === 'Up' && !c.rotated) { c.rotated = true; c.rotate(); } };   // the pops go to the new file
+  const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' }, FAST);
+  assert.deepEqual([out.ok, out.result, out.unsent], [false, 'unknown', ['and run the linter']], JSON.stringify(out));
+  assert.match(out.error, /could not be confirmed/);
+  assert.deepEqual(cc.typed, []);
+});
+
+test('late pops, and the clear gives up part-way through a tall message: what it erased is still offered', async () => {
+  const tall = Array.from({ length: 60 }, (_, k) => `step ${k} of the plan`).join('\n');
+  const { cc, tr, target } = listedSession(MSG, { unseen: false });
+  cc.enqueue(tall);
+  cc.holdPops = true;
+  cc.hooks.afterKey = (k, c) => { if (k === 'C-u') c.release(); };
+  const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' }, FAST);
+  assert.deepEqual([out.result, out.unsent], ['unknown', [tall]], JSON.stringify(out));
+  assert.match(out.error, /part may still be in the prompt/);
+  assert.ok(!cc.bare(), 'the clear gave up with part of it still there');
+  assert.deepEqual(cc.typed, []);
+});
+
+test('with the production pop wait, a record 3.5 s after Up is inside the bound (popWaitMs + LATE_POP_EXTRA_MS): unknown, unsent', async () => {
+  const { cc, tr, target } = listedSession(MSG, { unseen: false });
+  cc.enqueue('and run the linter');
+  cc.holdPops = true;
+  cc.hooks.afterKey = (k, c) => { if (k === 'Up') setTimeout(() => c.release(), 3500); };
+  const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' },
+    { ...FAST, popWaitMs: qe.DEFAULTS.popWaitMs });
+  assert.deepEqual([out.result, out.unsent], ['unknown', ['and run the linter']], JSON.stringify(out));
+  assert.match(out.error, LATE);
 });
 
 test('a record that lands just after the clear, within popQuietMs, still stops gone', async () => {

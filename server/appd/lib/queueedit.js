@@ -37,16 +37,18 @@ const DEFAULTS = {
 };
 
 /**
- * How long, counted from Up, an edit waits for the popAll record of a message
- * the prompt shows after Up before it takes that line for a recall of the
- * prompt history (popWaitMs when that is longer). The line alone decides
- * nothing: Claude Code can draw what Up pulled back before it writes the
- * records, and a recall writes none, while the newest history entry is often
- * the very message a stale list still shows (the person's last send). A record
- * later than this is taken as never coming: the edit answers `gone`, and the
- * late record then leaves the queue uncertain (test/queueedit-gone.test.js (c)).
+ * How much longer than the pop wait (popWaitMs, counted from Up) an edit waits
+ * for the popAll record of a message the prompt shows after Up, before it takes
+ * that line for a recall of the prompt history. The line alone decides nothing:
+ * Claude Code can draw what Up pulled back before it writes the records, and a
+ * recall writes none, while the newest history entry is often the very message
+ * a stale list still shows (the person's last send). Transcript writes can lag
+ * by seconds under disk stalls, and a longer wait only slows the rare
+ * stale-item answer. A record later than this is taken as never coming: the
+ * edit answers `gone`, and the late record then leaves the queue uncertain
+ * (test/queueedit-gone.test.js (c)).
  */
-const LATE_POP_WAIT_MS = 3000;
+const LATE_POP_EXTRA_MS = 3000;
 
 const answer = (ok, result, extra = {}) => ({ ok, result, ...extra });
 
@@ -115,6 +117,17 @@ function checkTarget(io, { targetId, action, newText = null } = {}) {
   return { target, typedPre, act, items: pre.items };
 }
 
+/**
+ * The popped messages an edit hands back as `unsent`: never the target of a
+ * delete (the person wanted it gone; one copy, so a twin stays), an edit's
+ * target in its original words (the edit did not happen).
+ */
+function handBack(texts, act, target) {
+  const lost = texts.slice();
+  if (act === 'delete' && lost.includes(target.text)) lost.splice(lost.indexOf(target.text), 1);
+  return lost;
+}
+
 /** The popAll contents written after `mark`, in order. */
 function popsSince(io, mark) {
   return (io.opsSince(mark) || []).filter((r) => r && r.operation === 'popAll' && typeof r.content === 'string')
@@ -124,15 +137,17 @@ function popsSince(io, mark) {
 /**
  * The messages queued before Up that the box shows: Up pulled them back and
  * their records are late. Compared line by line, a typed message exactly, a
- * system one hop-chain-blind (pairText). A box that shows one is no recall.
+ * system one hop-chain-blind (pairText); each line without the spaces around
+ * it, as the box indents the lines after its first. A box that shows one is no
+ * recall.
  */
 function showsQueued(box, items) {
-  const lines = box.split('\n').filter((l) => l.trim());
+  const lines = box.split('\n').map((l) => l.trim()).filter(Boolean);
   const exact = new Set(lines);
   const blind = new Set(lines.map(pairText));
   return (items || []).filter((i) => {
     const text = String(i && i.text != null ? i.text : '');
-    const own = text.split('\n').filter((l) => l.trim());
+    const own = text.split('\n').map((l) => l.trim()).filter(Boolean);
     if (i.system) return pairText(box) === pairText(text) || own.some((l) => blind.has(pairText(l)));
     return box === text || own.some((l) => exact.has(l));
   });
@@ -168,8 +183,8 @@ async function editCcQueue(io, req = {}, options = {}) {
     // it always was: no key added, moved or removed) to succeed, and still no pop
     // popQuietMs later. A line that is one of the messages queued before Up is a
     // pop whose record is late, or a history entry with the same words: its
-    // record decides, waited for (a read) after the clear, until
-    // LATE_POP_WAIT_MS after Up.
+    // record decides, waited for (a read) after the clear, until popWaitMs +
+    // LATE_POP_EXTRA_MS after Up.
     const box = boxText(await io.capture());
     const shown = box === null ? [] : showsQueued(box, items);
     const holdsLine = !popsSince(io, mark).length && box !== null && typing.jobHold({ composerHolds: box });
@@ -178,7 +193,7 @@ async function editCcQueue(io, req = {}, options = {}) {
     const cleared = await clearInput(io, 20, o);
     let late = popsSince(io, mark);
     if (!late.length && shown.length) {
-      const left = upAt + Math.max(o.popWaitMs, LATE_POP_WAIT_MS) - Date.now();
+      const left = upAt + o.popWaitMs + LATE_POP_EXTRA_MS - Date.now();
       late = await waitForPops(io, mark, Infinity, { ...o, popWaitMs: Math.max(0, left) });
     }
     const recalled = holdsLine && !late.length;
@@ -189,10 +204,21 @@ async function editCcQueue(io, req = {}, options = {}) {
         // No key from here on. Nothing typed was queued at Up: the session's
         // tracker lets go of the typed messages it still listed from before the
         // mark, so the answer's queue no longer offers a message that is gone.
-        if (typeof io.emptied === 'function') {
-          try { io.emptied(mark); } catch (e) { log(`the queue tracker could not be corrected: ${e.message}`); }
+        // `gone` only when it did: a tracker that refuses (the session writes
+        // another transcript now) cannot vouch for the queue. An io with no
+        // tracker at all (a unit harness) answers from the pane.
+        let confirmed = typeof io.emptied !== 'function';
+        if (!confirmed) {
+          try { confirmed = io.emptied(mark) === true; } catch (e) { log(`the queue tracker could not be corrected: ${e.message}`); }
         }
-        return answer(false, 'gone', { error: 'This message isn\'t queued any more' });
+        if (confirmed) return answer(false, 'gone', { error: 'This message isn\'t queued any more' });
+        const lost = handBack(shown.filter((i) => !i.system).map((i) => i.text), act, target);
+        log('the queue tracker could not confirm the queue after Up');
+        return answer(false, 'unknown', {
+          error: `the queue could not be confirmed after Up (the session may have started a new transcript), so whether this message is still queued is not known${
+            lost.length ? ': the messages the prompt showed were cleared, and are listed here to send again' : ''}`,
+          ...(lost.length ? { unsent: lost } : {}),
+        });
       }
     }
     // A pop whose record came late: never gone. What the clear removed is handed
@@ -201,13 +227,16 @@ async function editCcQueue(io, req = {}, options = {}) {
     const typedLate = late.filter((t) => !isSystemText(t));
     if (typedLate.length) {
       log(`${typedLate.length} queued message(s) came back into the prompt late`);
+      const lost = handBack(typedLate, act, target);
       if (cleared !== true) {
+        // The clear gave up (or the session changed) part-way: what it erased is offered all the same.
         return answer(false, 'unknown', {
-          error: 'your queued messages came back into the prompt after the edit had stopped waiting for them: they may be there now, unsent',
+          error: lost.length
+            ? 'your queued messages came back into the prompt after the edit had stopped waiting for them, and the prompt would not clear: part may still be in the prompt, so they are listed here to send again'
+            : 'this message came back into the prompt after the edit had stopped waiting for it, and the prompt would not clear: part may still be in the prompt',
+          ...(lost.length ? { unsent: lost } : {}),
         });
       }
-      const lost = typedLate.slice();
-      if (act === 'delete' && lost.includes(target.text)) lost.splice(lost.indexOf(target.text), 1);
       if (!lost.length) {
         return answer(false, 'unknown', {
           error: 'this message came back into the prompt after the edit had stopped waiting for it, and was cleared with it: it is no longer queued',
