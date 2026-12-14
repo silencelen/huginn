@@ -106,6 +106,14 @@ test('both ways round: an enqueue without the hop-chain is paired with a remove 
   assert.deepEqual([w.count, w.certain], [0, true]);
 });
 
+test('an exact remove takes its own item, not an earlier twin that differs only in its hop-chain', () => {
+  const p1 = peerMsg(6, 'aaaa1111aaaa1111');
+  const p2 = peerMsg(6, 'bbbb2222bbbb2222');
+  const { tr, w } = look(tail().prompt('go').toolRound().enqueue(p1).enqueue(p2).toolRound(300).remove(p2, 'absorbed_mid_turn'));
+  assert.deepEqual(tr.items('s').map((i) => i.text), [p1], 'the exact text is matched before the hop-chain-blind one');
+  assert.equal(w.certain, true);
+});
+
 // ---- nothing else gets looser ------------------------------------------------------------
 
 test('a typed message holding hop-chain="…" outside a leading peer tag is neither altered nor matched loosely', () => {

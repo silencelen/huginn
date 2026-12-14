@@ -175,9 +175,13 @@ function apply(state, record, off = null) {
     case 'popAll':
     case 'popOne': {
       if (text === null) return uncertain(s);
-      // Paired by text, a peer message's hop-chain aside (pairText).
-      const key = pairText(text);
-      const at = s.items.findIndex((i) => i.text === text || pairText(i.text) === key);
+      // Paired by text: the exact text first (a twin that differs only in its
+      // hop-chain is another message), then a peer message's hop-chain aside.
+      let at = s.items.findIndex((i) => i.text === text);
+      if (at === -1) {
+        const key = pairText(text);
+        at = s.items.findIndex((i) => pairText(i.text) === key);
+      }
       // A system item that is not here was let go of, taken by an earlier
       // dequeue or queued before the read began: nothing typed is in doubt.
       if (at === -1) {
