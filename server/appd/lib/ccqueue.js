@@ -469,20 +469,24 @@ class QueueTracker {
 
   /**
    * Up pulled nothing back into the input (lib/queueedit.js): Claude Code's
-   * queue was empty when it was pressed, just after the transcript was `mark`
-   * bytes long. Every item enqueued before the mark is gone (still listed only
-   * because a record was not paired); one enqueued at or past it stays, as
-   * replayed. Reads on first, so everything written before the mark is in.
-   * Certain, unless a typed message that stays was already in doubt. False, and
-   * nothing changed, when nothing was read for the name or the run changed.
+   * queue held no typed message when it was pressed, just after the transcript
+   * was `mark` bytes long. Every typed message enqueued before the mark is gone
+   * (still listed only because a record was not paired); one enqueued at or
+   * past it stays, as replayed. System items all stay: Up never pulls them
+   * back, so it proves nothing about them, and one taken out here that was
+   * still queued would let the next dequeue take a typed message in its place.
+   * Reads on first, so everything written before the mark is in. Certain,
+   * unless a typed message that stays was already in doubt (as settled(): a
+   * system item never makes the queue uncertain). False, and nothing changed,
+   * when nothing was read for the name or the run changed.
    */
   emptied(name, mark) {
     const e = this.byName.get(name);
     if (!e || !Number.isSafeInteger(mark) || mark < 0) return false;
     this.poll(name, { transcript: e.transcript, sessionId: e.sessionId });
     if (this.byName.get(name) !== e || e.scannedTo < mark) return false;
-    const items = e.state.items.filter((i) => Number.isFinite(i.off) && i.off >= mark);
-    e.state = { ...e.state, items, evicted: 0, ...(typedIn(items) ? {} : { certain: true, blind: false }) };
+    const items = e.state.items.filter((i) => i.system || (Number.isFinite(i.off) && i.off >= mark));
+    e.state = { ...e.state, items, ...(typedIn(items) ? {} : { certain: true, blind: false }) };
     return true;
   }
 

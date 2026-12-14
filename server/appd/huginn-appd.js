@@ -4748,7 +4748,7 @@ async function editCcQueueFor(name, targetId, action, newText) {
       if (size == null || mark == null || size <= mark) return [];
       return ccqueue.scanQueueOps(fs, file, mark, size).records;
     },
-    // Up pulled nothing back: Claude Code's queue was empty (QueueTracker.emptied).
+    // Up pulled nothing back: nothing typed was queued (QueueTracker.emptied).
     emptied: (mark) => {
       const st = readSessionState(name);
       return !!st && st.transcript === file && ccQueueTracker.emptied(name, mark);

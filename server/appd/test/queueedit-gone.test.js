@@ -65,6 +65,8 @@ class FakeCC {
   enqueue(text) { this.queue.push(text); this.t.enqueue(text); this.flush(); }
   /** The turn takes `text` with no record the replay can pair: the tracker still lists it. */
   takeUnseen(text) { this.queue.splice(this.queue.indexOf(text), 1); }
+  /** The turn ends and Claude Code takes `text` as its next prompt: one dequeue record. */
+  dequeue(text) { this.queue.splice(this.queue.indexOf(text), 1); this.t.dequeue(); this.flush(); }
   bare() { return this.input.length === 1 && this.input[0] === ''; }
   lines() {
     const box = this.queue.length && this.bare() ? ['Press up to edit queued messages'] : this.input;
@@ -189,9 +191,32 @@ test('the recalled line would not clear: gone, saying so; the stale item is let 
   assert.deepEqual(tr.poll(NAME, st(cc.file)).items, []);
 });
 
+test('a peer message queued before the mark stays (Up proves only that nothing typed was queued); the typed one leaves', async () => {
+  const peer = '<cross-session-message from="uds:/tmp/cc-socks/1.sock" hop-chain="3f9a0c1d2e4b5a69" from-name="peer" '
+    + 'from-mode="auto">\nthe build is green\n</cross-session-message>';
+  const cc = new FakeCC(scratchFile());
+  const tr = new cq.QueueTracker();
+  cc.enqueue(peer);                         // still queued: Up never pulls a peer's message back
+  cc.enqueue('also run the linter');
+  const target = ioFor(cc, tr).queue().items.find((i) => i.text === 'also run the linter');
+  cc.takeUnseen('also run the linter');
+  const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' }, FAST);
+  assert.deepEqual(out, { ok: false, result: 'gone', error: GONE });
+  assert.deepEqual(tr.items(NAME).map((i) => i.text), [peer], 'the typed message left, the peer message stays');
+  const w0 = tr.poll(NAME, st(cc.file));
+  assert.deepEqual([w0.count, w0.certain], [0, true], 'a system item alone never makes the queue uncertain');
+  // The turn ends: Claude Code takes the peer's message first; a message queued since stays listed.
+  cc.enqueue('and then the tests');
+  cc.dequeue(peer);
+  const w = tr.poll(NAME, st(cc.file));
+  assert.deepEqual(w.items.map((i) => i.text), ['and then the tests'], 'not shown as delivered a turn early');
+  assert.equal(w.certain, true);
+  assert.deepEqual(cc.typed, []);
+});
+
 // ---- the tracker ---------------------------------------------------------------------
 
-test('QueueTracker.emptied: what was enqueued before the mark is gone, what came at or after it stays', () => {
+test('QueueTracker.emptied: a typed message enqueued before the mark is gone; system items and what came at or after it stay', () => {
   const file = scratchFile();
   const t = kit.tail({ sid: SID, t0: T0 }).prompt('go').enqueue('one').enqueue(kit.note(1)).enqueue('two');
   kit.write(file, t);
@@ -201,7 +226,7 @@ test('QueueTracker.emptied: what was enqueued before the mark is gone, what came
   t.enqueue('three').enqueue(kit.note(2));
   kit.write(file, t);   // not read yet: emptied reads on first
   assert.equal(tr.emptied(NAME, mark), true);
-  assert.deepEqual(tr.items(NAME).map((i) => i.text), ['three', kit.note(2)]);
+  assert.deepEqual(tr.items(NAME).map((i) => i.text), [kit.note(1), 'three', kit.note(2)]);
   const w = tr.poll(NAME, st(file));
   assert.deepEqual(w.items.map((i) => i.text), ['three']);
   assert.equal(w.certain, true);

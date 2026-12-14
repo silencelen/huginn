@@ -121,9 +121,9 @@ async function editCcQueue(io, req = {}, options = {}) {
     // Nothing typed was queued any more: Up recalled the prompt history instead.
     log('the queue had emptied: Up recalled history; clearing it');
     const cleared = await clearInput(io, 20, o);
-    // No key from here on. Claude Code's queue was empty at Up: the session's
-    // tracker lets go of what it still listed from before the mark, so the
-    // answer's queue no longer offers a message that is gone.
+    // No key from here on. Nothing typed was queued at Up: the session's
+    // tracker lets go of the typed messages it still listed from before the
+    // mark, so the answer's queue no longer offers a message that is gone.
     if (typeof io.emptied === 'function') {
       try { io.emptied(mark); } catch (e) { log(`the queue tracker could not be corrected: ${e.message}`); }
     }
