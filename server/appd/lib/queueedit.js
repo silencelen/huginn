@@ -36,6 +36,18 @@ const DEFAULTS = {
   enqueueWaitMs: 1000,  // for the retyped messages' enqueue records
 };
 
+/**
+ * How long, counted from Up, an edit waits for the popAll record of a message
+ * the prompt shows after Up before it takes that line for a recall of the
+ * prompt history (popWaitMs when that is longer). The line alone decides
+ * nothing: Claude Code can draw what Up pulled back before it writes the
+ * records, and a recall writes none, while the newest history entry is often
+ * the very message a stale list still shows (the person's last send). A record
+ * later than this is taken as never coming: the edit answers `gone`, and the
+ * late record then leaves the queue uncertain (test/queueedit-gone.test.js (c)).
+ */
+const LATE_POP_WAIT_MS = 3000;
+
 const answer = (ok, result, extra = {}) => ({ ok, result, ...extra });
 
 /** Is the input bare — a composer drawn, no dialog, nothing in it but the placeholder? */
@@ -146,21 +158,31 @@ async function editCcQueue(io, req = {}, options = {}) {
 
   // ---- Up, and what it popped -------------------------------------------------
   if (!(await io.keys('Up'))) return answer(false, 'unknown', { error: 'the key could not be sent' });
+  const upAt = Date.now();
   const popped = await waitForPops(io, mark, typedPre.length, o);
   if (!popped.length) {
     // No pop. Up recalls the prompt history when nothing typed is queued, but a
     // dialog that took Up, a UI that has not drawn it yet, or a pop whose record
     // is late, is just as quiet. Only the prompt, bare before Up and now holding
-    // a line that is none of the messages queued before Up, with no pop since,
-    // is evidence; and `gone` needs the clear (run as it always was: no key
-    // added, moved or removed) to succeed, and still no pop popQuietMs later.
+    // a line, with no pop since, is evidence; and `gone` needs the clear (run as
+    // it always was: no key added, moved or removed) to succeed, and still no pop
+    // popQuietMs later. A line that is one of the messages queued before Up is a
+    // pop whose record is late, or a history entry with the same words: its
+    // record decides, waited for (a read) after the clear, until
+    // LATE_POP_WAIT_MS after Up.
     const box = boxText(await io.capture());
     const shown = box === null ? [] : showsQueued(box, items);
-    const recalled = !popsSince(io, mark).length && box !== null && !shown.length && typing.jobHold({ composerHolds: box });
-    log(recalled ? 'no pop, and Up recalled a line of history: clearing it' : 'no pop, and Up recalled nothing in the prompt');
+    const holdsLine = !popsSince(io, mark).length && box !== null && typing.jobHold({ composerHolds: box });
+    log(holdsLine ? `no pop, and the prompt holds a line${shown.length ? ' that was queued' : ''}: clearing it`
+      : 'no pop, and Up recalled nothing in the prompt');
     const cleared = await clearInput(io, 20, o);
     let late = popsSince(io, mark);
-    if (recalled && cleared === true && !late.length) {
+    if (!late.length && shown.length) {
+      const left = upAt + Math.max(o.popWaitMs, LATE_POP_WAIT_MS) - Date.now();
+      late = await waitForPops(io, mark, Infinity, { ...o, popWaitMs: Math.max(0, left) });
+    }
+    const recalled = holdsLine && !late.length;
+    if (recalled && cleared === true) {
       if (o.popQuietMs) await io.sleep(o.popQuietMs);   // a record that is only slow has landed by now
       late = popsSince(io, mark);
       if (!late.length) {
@@ -173,24 +195,31 @@ async function editCcQueue(io, req = {}, options = {}) {
         return answer(false, 'gone', { error: 'This message isn\'t queued any more' });
       }
     }
-    // Popped after the wait (its record late, or the message seen in the prompt): never gone, and the
-    // person's messages the clear removed are handed back.
-    const lost = late.filter((t) => !isSystemText(t));
-    for (const i of shown) if (!i.system && !lost.includes(i.text)) lost.push(i.text);
-    if (lost.length) {
-      log(`${lost.length} queued message(s) came back into the prompt late`);
-      if (cleared === true) {
+    // A pop whose record came late: never gone. What the clear removed is handed
+    // back, but not the target of a delete (the person wanted it gone); the
+    // target of an edit in its original words, since the edit did not happen.
+    const typedLate = late.filter((t) => !isSystemText(t));
+    if (typedLate.length) {
+      log(`${typedLate.length} queued message(s) came back into the prompt late`);
+      if (cleared !== true) {
         return answer(false, 'unknown', {
-          error: 'your queued messages came back into the prompt after the edit had stopped waiting for them, and were cleared with it: they are listed here to send again',
-          unsent: lost,
+          error: 'your queued messages came back into the prompt after the edit had stopped waiting for them: they may be there now, unsent',
+        });
+      }
+      const lost = typedLate.slice();
+      if (act === 'delete' && lost.includes(target.text)) lost.splice(lost.indexOf(target.text), 1);
+      if (!lost.length) {
+        return answer(false, 'unknown', {
+          error: 'this message came back into the prompt after the edit had stopped waiting for it, and was cleared with it: it is no longer queued',
         });
       }
       return answer(false, 'unknown', {
-        error: 'your queued messages came back into the prompt after the edit had stopped waiting for them: they may be there now, unsent',
+        error: 'your queued messages came back into the prompt after the edit had stopped waiting for them, and were cleared with it: they are listed here to send again',
+        unsent: lost,
       });
     }
     const notKnown = 'whether this message is still queued is not known';
-    const why = late.length || shown.length ? `after Up the prompt showed a message that was queued, so ${notKnown}`
+    const why = late.length ? `after Up Claude Code pulled back a message of its own, so ${notKnown}`
       : cleared === 'session' ? `the session changed during the edit, so ${notKnown}`
         : box === null ? (cleared === false
           ? `after Up the prompt could not be seen (a dialog, or a prompt too tall to show) and would not clear: an earlier prompt may still be in it, and ${notKnown}`
