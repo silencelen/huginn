@@ -52,7 +52,9 @@ const startsShell = (text) => /^!/.test(typing.sendable(String(text || '')));
 
 /**
  * @param io  {sameSession, queue, departed, alias, remember, capture, keys, mark,
- *             opsSince, sendText, sleep, log} — see test/queueedit.test.js ioFor
+ *             opsSince, emptied, sendText, sleep, log} — see test/queueedit.test.js
+ *             ioFor; `emptied(mark)` (optional) tells the queue tracker Up found
+ *             Claude Code's queue empty (QueueTracker.emptied)
  * @param req {targetId, action: 'delete'|'edit', newText}
  * @returns {{ok: boolean, result: string, error?: string, unsent?: string[]}}
  */
@@ -119,9 +121,15 @@ async function editCcQueue(io, req = {}, options = {}) {
     // Nothing typed was queued any more: Up recalled the prompt history instead.
     log('the queue had emptied: Up recalled history; clearing it');
     const cleared = await clearInput(io, 20, o);
-    return answer(false, 'unknown', {
-      error: cleared === true ? 'the message is no longer in Claude Code\'s queue'
-        : 'the message is no longer queued, and the prompt could not be cleared',
+    // No key from here on. Claude Code's queue was empty at Up: the session's
+    // tracker lets go of what it still listed from before the mark, so the
+    // answer's queue no longer offers a message that is gone.
+    if (typeof io.emptied === 'function') {
+      try { io.emptied(mark); } catch (e) { log(`the queue tracker could not be corrected: ${e.message}`); }
+    }
+    return answer(false, 'gone', {
+      error: cleared === true ? 'This message isn\'t queued any more'
+        : 'This message isn\'t queued any more, and the prompt could not be cleared',
     });
   }
   const typedPopped = popped.filter((t) => !isSystemText(t));

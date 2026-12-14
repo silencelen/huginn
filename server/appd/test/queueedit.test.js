@@ -186,13 +186,13 @@ test('target absorbed between the check and Up: popped list lacks it, the rest r
   assert.ok(!cc.typed.includes('never typed'));
 });
 
-test('the queue empties before Up: Up recalls history, the prompt is cleared, nothing typed, unknown', async () => {
+test('the queue empties before Up: Up recalls history, the prompt is cleared, nothing typed, gone', async () => {
   const cc = new FakeCC({ queued: ['one'], history: ['a prompt from an hour ago'] });
   const target = idOf(cc, 'one');
   cc.hooks.beforeKey = (k, c) => { if (k === 'Up' && c.queue.length) c.drain(); };
   const out = await qe.editCcQueue(ioFor(cc), { targetId: target, action: 'delete' }, FAST);
   assert.equal(out.ok, false);
-  assert.equal(out.result, 'unknown');
+  assert.equal(out.result, 'gone');
   assert.deepEqual(cc.typed, []);
   assert.ok(cc.bare(), 'the recalled history line is cleared out of the prompt');
 });
