@@ -11,7 +11,7 @@
 // `nextOffset` from the previous response and get only what is new.
 
 const fs = require('node:fs');
-const { QUEUE_DISCARD_REASONS } = require('./ccqueue');
+const { QUEUE_DISCARD_REASONS, pairText } = require('./ccqueue');
 const outboxLib = require('./outbox');
 
 // A cold open reads at most this much from the END of the file. A long session's
@@ -776,7 +776,7 @@ function peerNote(d, text, peerIds) {
     const body = peerBody(origin.body || element);
     const pid = Number(origin.verifiedPeerPid) || null;
     return {
-      key: element || null,
+      key: element ? pairText(element) : null,   // as peerNoteFromQueue keys it: hop-chain-blind
       text: body ? `Message from ${name}: ${clip(body, 300)}` : `Message from ${name}`,
       // The whole message, for a client that folds it into a card (2026-10-17:
       // the note clipped at 300 characters was the only way to read a report).
@@ -806,7 +806,10 @@ function peerNoteFromQueue(content, peerIds) {
     const body = peerBody(block.text);
     const who = (name && name[1]) || 'another session';
     return {
-      key: block.text,
+      // Hop-chain-blind (lib/ccqueue.js pairText): Claude Code writes the
+      // attribute on a peer message's enqueue and not on its remove, and the
+      // two must find one note. peerNote keys the `user` record the same way.
+      key: pairText(block.text),
       text: body ? `Message from ${who}: ${clip(body, 300)}` : `Message from ${who}`,
       body: body ? clip(body, FOLD_MAX) : null,
       peer: {

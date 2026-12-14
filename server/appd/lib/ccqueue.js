@@ -697,7 +697,7 @@ function planRetype(poppedTexts, { targetId = null, targetText = null, action, n
 }
 
 module.exports = {
-  QUEUE_DISCARD_REASONS, empty, apply, isSystemText, wire, wireHash, countOnly, drainedByIdle, capText, planRetype,
+  QUEUE_DISCARD_REASONS, empty, apply, isSystemText, pairText, wire, wireHash, countOnly, drainedByIdle, capText, planRetype,
   scanQueueOps, coldStart, QueueTracker,
   WIRE_TEXT_MAX, IDLE_STALE_MS, COLD_LOOKBACK, DEPARTED_MAX, SYSTEM_KEEP_MAX,
 };
