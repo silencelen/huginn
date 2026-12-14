@@ -99,6 +99,20 @@ function isSystemText(text) {
   return /[-_]/.test(m[1]) || /^<[^>]*>\n/.test(t);
 }
 
+// Claude Code writes a peer's message with a ` hop-chain="…"` attribute in its
+// opening tag on the `enqueue`, and WITHOUT it on the `remove` that takes the
+// same message (absorbed_mid_turn): unpaired, the message stayed as a phantom
+// and the next dequeue was paired with it instead of the typed message that left.
+// Only that attribute, only in a `<cross-session-message …>` tag that opens the
+// text: no other attribute, no tag anywhere else, no trimming.
+const PEER_HOP_CHAIN_RE = /^(<cross-session-message(?:\s+[^\s=>"]+="[^"]*")*?) hop-chain="[^"]*"(?=(?:\s+[^\s=>"]+="[^"]*")*\s*>)/;
+/**
+ * The text an `enqueue` is paired with a `remove`/`popAll`/`popOne` by: the same
+ * text, a leading peer tag's hop-chain left out. Every text this changes is a
+ * system one (it opens with that tag); a typed message is compared as it is.
+ */
+function pairText(text) { return text.replace(PEER_HOP_CHAIN_RE, '$1'); }
+
 function itemId(sessionId, timestamp, text, n) {
   return crypto.createHash('sha256')
     .update(`${sessionId || ''}\0${timestamp || ''}\0${text}${n ? `\0${n}` : ''}`)
@@ -157,7 +171,9 @@ function apply(state, record) {
     case 'popAll':
     case 'popOne': {
       if (text === null) return uncertain(s);
-      const at = s.items.findIndex((i) => i.text === text);
+      // Paired by text, a peer message's hop-chain aside (pairText).
+      const key = pairText(text);
+      const at = s.items.findIndex((i) => i.text === text || pairText(i.text) === key);
       // A system item that is not here was let go of, taken by an earlier
       // dequeue or queued before the read began: nothing typed is in doubt.
       if (at === -1) {
