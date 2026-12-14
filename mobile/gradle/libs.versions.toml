@@ -3,7 +3,7 @@ agp = "9.5.3"
 # FCM: the only push transport Google delivers into Doze.
 google-services = "4.5.0"
 firebase-bom = "35.2.0"
-biometric = "1.1.0"
+biometric = "1.4.0"
 # Forced ABOVE the 1.2.5 that biometric drags in: that FragmentActivity rejects
 # the request codes the modern activity-result launcher generates.
 fragment = "1.9.1"
@@ -17,7 +17,7 @@ compose-multiplatform = "1.7.3"
 activity-compose = "1.13.0"
 lifecycle = "2.11.0"
 coroutines = "1.11.0"
-kotlinx-serialization = "1.11.0"
+kotlinx-serialization = "1.13.0"
 # The HTTP layer, and it lives in :core so both clients share one. 3.0.x needs
 # no Kotlin bump (same reasoning as compose-multiplatform above), and its OkHttp
 # engine pins okhttp 4.12.0 — the exact version this app shipped while it talked
@@ -34,7 +34,7 @@ glance = "1.1.1"
 play-services-code-scanner = "16.1.0"
 # The desktop's Windows lock check (WTSQuerySessionInformationW through jna-platform's
 # Wtsapi32). JNA 5 unpacks its own native (jnidispatch) from the jna jar at first use.
-jna = "5.14.0"
+jna = "5.19.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version = "1.19.1" }
