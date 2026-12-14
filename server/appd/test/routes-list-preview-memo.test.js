@@ -34,8 +34,9 @@ const FIXED_MTIME = 1_790_000_000;   // whole seconds, so a replacement can carr
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const L = (o) => `${JSON.stringify(o)}\n`;
 // The list's own frames: a sync read of a transcript made for the list is slowed and must not
-// happen. (Other ticks that read a moved transcript, the headroom and stall reads, are not this
-// piece's; they are neither slowed nor counted.)
+// happen. (Other ticks that read a moved transcript, the headroom and stall reads and the usage
+// sweep, are not this piece's; they are neither slowed nor counted: reads() leaves them out by a
+// frame of their own.)
 const LIST_FRAMES = /listSessions|transcriptHead|lastWorkAt|ccQueueFor|knownBackgroundIds|backgroundWork|backgroundCount|pollAsync/;
 const PIECES = ['title', 'preview', 'permissionMode', 'liveModel', 'liveMode', 'contextPercent', 'compacting', 'fast',
   'bgShells', 'bgAgents', 'bgMonitors', 'bgTask', 'activityAt', 'hasTranscript', 'state', 'ccQueue'];
@@ -159,13 +160,26 @@ function captured(d) {
  * daemon's two other ticks that open transcripts are left out, as the header says: the headroom
  * tick's (the session model and the stall check, every few seconds) and the usage sweep's (20 s
  * after the daemon starts, on GET /v1/usage, on its correlation timer). Neither is the list's, and
- * on a starved CPU both landed inside measured list calls (CPUQuota=10%: ...<headroomTickInner<
- * headroomTick, scanFile<Object.sweep<sweepUsage).
+ * on a starved CPU both land inside measured list calls. Each is told by a frame that is in the
+ * site of every open it makes and in none of the list's (LIST_FRAMES). The site of an async open
+ * is its chain of awaits, which stops at a promise that nothing awaits yet, or that two await:
+ * - readHeadroomTail: since appd 3.30.6 the headroom feature reads a transcript OFF the loop, every
+ *   open inside the one read headroomSessionTail hands headroomRead (in readHeadroomTail or in what
+ *   it awaits). The frames past it come and go: the tick asks for every session's tail at once and
+ *   awaits them one by one, so most of its opens end at headroomSessionTail, with no headroomTick
+ *   (CPUQuota=10%: tailBytesAsync<readTranscriptTailAsync<readHeadroomTail<...<headroomRead<
+ *   headroomSessionTail, and transcriptSliceAsync<readHeadroomTail<...), and a read that two asks
+ *   share, or one set aside after its ask answered, loses headroomRead too.
+ * - headroomTick: kept; it is in the site of the opens of the tail the tick awaits at that moment
+ *   (with readHeadroomTail) and of the reads of its own listSessions call, which reads a moved
+ *   transcript as the list does (...<listSessions<headroomTickInner<headroomTick).
+ * - sweepUsage: the sweep opens a transcript only in scanFile (lib/usageledger.js), which sweep
+ *   awaits, which sweepUsage awaits, so its frame is in every site (scanFile<Object.sweep<sweepUsage).
  */
 function reads(d) {
   const text = fs.existsSync(d.spyLog) ? fs.readFileSync(d.spyLog, 'utf8') : '';
   return text.split('\n').filter(Boolean).map((l) => { const [how, file, site] = l.split(' '); return { how, file, site }; })
-    .filter((r) => !/(^|<)(sweepUsage|headroomTick)(<|$)/.test(r.site));
+    .filter((r) => !/(^|<)(sweepUsage|headroomTick|readHeadroomTail)(<|$)/.test(r.site));
 }
 const nameOf = (file) => names.find((n) => path.basename(files[n]) === file) || file;
 const bySite = (rs) => {
