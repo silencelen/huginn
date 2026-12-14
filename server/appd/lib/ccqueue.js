@@ -99,6 +99,20 @@ function isSystemText(text) {
   return /[-_]/.test(m[1]) || /^<[^>]*>\n/.test(t);
 }
 
+// Claude Code writes a peer's message with a ` hop-chain="…"` attribute in its
+// opening tag on the `enqueue`, and WITHOUT it on the `remove` that takes the
+// same message (absorbed_mid_turn): unpaired, the message stayed as a phantom
+// and the next dequeue was paired with it instead of the typed message that left.
+// Only that attribute, only in a `<cross-session-message …>` tag that opens the
+// text: no other attribute, no tag anywhere else, no trimming.
+const PEER_HOP_CHAIN_RE = /^(<cross-session-message(?:\s+[^\s=>"]+="[^"]*")*?) hop-chain="[^"]*"(?=(?:\s+[^\s=>"]+="[^"]*")*\s*>)/;
+/**
+ * The text an `enqueue` is paired with a `remove`/`popAll`/`popOne` by: the same
+ * text, a leading peer tag's hop-chain left out. Every text this changes is a
+ * system one (it opens with that tag); a typed message is compared as it is.
+ */
+function pairText(text) { return text.replace(PEER_HOP_CHAIN_RE, '$1'); }
+
 function itemId(sessionId, timestamp, text, n) {
   return crypto.createHash('sha256')
     .update(`${sessionId || ''}\0${timestamp || ''}\0${text}${n ? `\0${n}` : ''}`)
@@ -116,8 +130,10 @@ const without = (items, at) => [...items.slice(0, at), ...items.slice(at + 1)];
 /**
  * The queue after one transcript record. Records that are not queue operations
  * leave `state` as it is (the same object). Never throws, never mutates.
+ * `off`: where the record's line begins in the transcript, kept on the item an
+ * enqueue adds (QueueTracker.emptied compares an edit's mark with it).
  */
-function apply(state, record) {
+function apply(state, record, off = null) {
   if (!record || typeof record !== 'object' || record.type !== 'queue-operation') return state;
   const s = state && Array.isArray(state.items) ? state : empty();
   const text = typeof record.content === 'string' ? record.content : null;
@@ -131,7 +147,9 @@ function apply(state, record) {
       while (s.items.some((i) => i.id === id)) id = itemId(record.sessionId, record.timestamp, text, ++n);
       const at = typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : NaN;
       const system = record.isMeta === true || isSystemText(text);
-      const items = [...s.items, { id, text, at: Number.isFinite(at) ? at : null, system }];
+      const item = { id, text, at: Number.isFinite(at) ? at : null, system };
+      if (Number.isFinite(off)) item.off = off;
+      const items = [...s.items, item];
       if (!system || items.filter((i) => i.system).length <= SYSTEM_KEEP_MAX) return { ...s, items };
       // Let go of the oldest system item; `evicted` counts those Claude Code may still hold.
       return { ...s, items: without(items, items.findIndex((i) => i.system)), evicted: (s.evicted || 0) + 1 };
@@ -157,7 +175,13 @@ function apply(state, record) {
     case 'popAll':
     case 'popOne': {
       if (text === null) return uncertain(s);
-      const at = s.items.findIndex((i) => i.text === text);
+      // Paired by text: the exact text first (a twin that differs only in its
+      // hop-chain is another message), then a peer message's hop-chain aside.
+      let at = s.items.findIndex((i) => i.text === text);
+      if (at === -1) {
+        const key = pairText(text);
+        at = s.items.findIndex((i) => pairText(i.text) === key);
+      }
       // A system item that is not here was let go of, taken by an earlier
       // dequeue or queued before the read began: nothing typed is in doubt.
       if (at === -1) {
@@ -262,7 +286,8 @@ const SCAN_CHUNK = 1024 * 1024;
 function coldStart(size, lookback = COLD_LOOKBACK) { return size > lookback ? size - lookback : 0; }
 
 /**
- * The queue records whose lines are complete in [from, to), in order, and how
+ * The queue records whose lines are complete in [from, to), in order, where
+ * each one's line begins (`starts`, in step with `records`), and how
  * far the read got (`scannedTo` is always just past a newline). Only lines that
  * carry the mark are decoded; a marked line that does not decode is counted in
  * `broken` (it may have been a queue record). A read that starts mid-file
@@ -274,16 +299,17 @@ function coldStart(size, lookback = COLD_LOOKBACK) { return size > lookback ? si
  */
 function scanQueueOps(fsImpl, file, from, to, { aligned = true } = {}) {
   let fd;
-  try { fd = fsImpl.openSync(file, READ_FLAGS); } catch { return { records: [], scannedTo: from, broken: 0 }; }
+  try { fd = fsImpl.openSync(file, READ_FLAGS); } catch { return { records: [], starts: [], scannedTo: from, broken: 0 }; }
   if (typeof fsImpl.fstatSync === 'function') {
     let regular = false;
     try { regular = fsImpl.fstatSync(fd).isFile(); } catch { /* answered as a failed open */ }
     if (!regular) {
       try { fsImpl.closeSync(fd); } catch { /* closed */ }
-      return { records: [], scannedTo: from, broken: 0 };
+      return { records: [], starts: [], scannedTo: from, broken: 0 };
     }
   }
   const records = [];
+  const starts = [];
   let broken = 0;
   let scannedTo = from;
   try {
@@ -313,14 +339,14 @@ function scanQueueOps(fsImpl, file, from, to, { aligned = true } = {}) {
         if (line.indexOf(QUEUE_MARK) === -1) continue;
         let d;
         try { d = JSON.parse(line.toString('utf8')); } catch { broken++; continue; }
-        if (d && d.type === 'queue-operation') records.push(d);
+        if (d && d.type === 'queue-operation') { records.push(d); starts.push(pos - chunk.length + lineStart); }
       }
       carry = Buffer.from(chunk.subarray(at));
     }
   } finally {
     try { fsImpl.closeSync(fd); } catch { /* closed */ }
   }
-  return { records, scannedTo, broken };
+  return { records, starts, scannedTo, broken };
 }
 
 /**
@@ -443,6 +469,29 @@ class QueueTracker {
   departed(name, id) {
     const e = this.byName.get(name);
     return (e && e.departed.get(id)) || null;
+  }
+
+  /**
+   * Up pulled nothing back into the input (lib/queueedit.js): Claude Code's
+   * queue held no typed message when it was pressed, just after the transcript
+   * was `mark` bytes long. Every typed message enqueued before the mark is gone
+   * (still listed only because a record was not paired); one enqueued at or
+   * past it stays, as replayed. System items all stay: Up never pulls them
+   * back, so it proves nothing about them, and one taken out here that was
+   * still queued would let the next dequeue take a typed message in its place.
+   * Reads on first, so everything written before the mark is in. Certain,
+   * unless a typed message that stays was already in doubt (as settled(): a
+   * system item never makes the queue uncertain). False, and nothing changed,
+   * when nothing was read for the name or the run changed.
+   */
+  emptied(name, mark) {
+    const e = this.byName.get(name);
+    if (!e || !Number.isSafeInteger(mark) || mark < 0) return false;
+    this.poll(name, { transcript: e.transcript, sessionId: e.sessionId });
+    if (this.byName.get(name) !== e || e.scannedTo < mark) return false;
+    const items = e.state.items.filter((i) => i.system || (Number.isFinite(i.off) && i.off >= mark));
+    e.state = { ...e.state, items, ...(typedIn(items) ? {} : { certain: true, blind: false }) };
+    return true;
   }
 
   /**
@@ -602,13 +651,14 @@ class QueueTracker {
     e.scannedTo = r.scannedTo;
     let s = e.state;
     if (r.broken) s = uncertain(s);
-    for (const rec of r.records) {
+    for (let k = 0; k < r.records.length; k++) {
+      const rec = r.records[k];
       // A different session writing into the stream: what the earlier one had
       // queued is not this one's, and this one's ops all follow.
       if (rec.sessionId && e.recordSid && rec.sessionId !== e.recordSid) s = empty(true);
       if (rec.sessionId) e.recordSid = rec.sessionId;
       const before = s.items;
-      s = apply(s, rec);
+      s = apply(s, rec, r.starts[k]);
       if (s.items !== before && s.items.length < before.length) {
         const kind = rec.operation === 'popAll' || rec.operation === 'popOne'
           || (rec.operation === 'remove' && QUEUE_DISCARD_REASONS.has(rec.reason)) ? 'popped' : 'delivered';
@@ -651,7 +701,7 @@ function planRetype(poppedTexts, { targetId = null, targetText = null, action, n
 }
 
 module.exports = {
-  QUEUE_DISCARD_REASONS, empty, apply, isSystemText, wire, wireHash, countOnly, drainedByIdle, capText, planRetype,
+  QUEUE_DISCARD_REASONS, empty, apply, isSystemText, pairText, wire, wireHash, countOnly, drainedByIdle, capText, planRetype,
   scanQueueOps, coldStart, QueueTracker,
   WIRE_TEXT_MAX, IDLE_STALE_MS, COLD_LOOKBACK, DEPARTED_MAX, SYSTEM_KEEP_MAX,
 };

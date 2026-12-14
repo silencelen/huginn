@@ -4748,6 +4748,11 @@ async function editCcQueueFor(name, targetId, action, newText) {
       if (size == null || mark == null || size <= mark) return [];
       return ccqueue.scanQueueOps(fs, file, mark, size).records;
     },
+    // Up pulled nothing back: nothing typed was queued (QueueTracker.emptied).
+    emptied: (mark) => {
+      const st = readSessionState(name);
+      return !!st && st.transcript === file && ccQueueTracker.emptied(name, mark);
+    },
     sendText: (text) => sendTextToPane(name, text, { submit: true }),
     sleep,
     log: (line) => log(`queue-edit: ${name}: ${line}`),
@@ -24544,7 +24549,8 @@ async function handleRequest(req, res) {
      * Delivery timing does not change: a person's message is still typed at once.
      *
      * Answers 200 `{ok, result}` — deleted | edited | already_delivered |
-     * unknown | busy | not_editable, the truth and never a guess — plus the
+     * gone (Up found Claude Code's queue empty) | unknown | busy |
+     * not_editable, the truth and never a guess — plus the
      * fresh `ccQueue` (not part of the /screen change hash, so a client need not
      * wait for the pane to change to see the edit), and `unsent` when typing
      * the queue back stopped part-way. 400/413 for a bad body, as the send route.
