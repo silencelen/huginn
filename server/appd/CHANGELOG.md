@@ -9,6 +9,20 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.30.9 — 2026-12-14
+
+### Fixed
+- After a model switch the daemon could not confirm, its clean-up no longer erases a lone `s` the person typed into
+  the input box. It first reads the switch's record again: when Claude Code has recorded the switch, or the read does
+  not come back, the `s` is the person's and no key is sent. Only a read that comes back with no record still clears
+  the switch's own stray `s`.
+- A restart is no longer held by reply text. A row of the progress words Claude Code draws without a glyph
+  ("Compacting conversation", "Running 3 Explore agents") counts as working only when its ellipsis was cut onto the
+  next row at the pane's width, and the background count reads the mode hint under the input box rather than from
+  reply rows above it (the last rows are still read when a dialog replaced the box).
+- Tests: new checks for both paths; the rename guard's test session runs the tests' stand-in Claude Code by its path,
+  and test patterns built from names escape every special character.
+
 ## 3.30.8 — 2026-12-12
 
 ### Fixed
