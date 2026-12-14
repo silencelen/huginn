@@ -1581,14 +1581,21 @@ function readTranscript(path, { offset = null, limit = 400, until = null, peerId
             // Drawn here only on a cold open whose enqueue scrolled off the top; a
             // resumed tail already has the note from an earlier page.
             const peerR = peerNoteFromQueue(content, peerIds);
-            if (!resuming && !(peerR.key && peerSeen.includes(peerR.key))) {
-              const ev = {
+            // Each pairing is used once (the keys are hop-chain-blind, so two
+            // messages with the same words look alike): the note an enqueue drew
+            // above is this remove's, and its key is taken. A remove leaves no
+            // key behind: it is its message's last record, so nothing later (a
+            // twin's `user` record) may pair with it.
+            const at = peerR.key ? peerSeen.indexOf(peerR.key) : -1;
+            if (at >= 0) {
+              peerSeen.splice(at, 1);
+              if (!peerSeen.includes(peerR.key)) peerEvents.delete(peerR.key);
+            } else if (!resuming) {
+              out.events.push({
                 seq: ++seq, kind: 'system', ts, sidechain, text: peerR.text, peer: peerR.peer,
                 ...(peerR.body ? { body: peerR.body, fold: 'peer' } : {}),
                 ...(peerR.project ? { project: peerR.project } : {}),
-              };
-              out.events.push(ev);
-              if (peerR.key) { peerSeen.push(peerR.key); peerEvents.set(peerR.key, ev); }
+              });
             }
           }
           else if (content.trim() && !machineText(content)) {
