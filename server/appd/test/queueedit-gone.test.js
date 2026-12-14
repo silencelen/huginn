@@ -63,6 +63,9 @@ class FakeCC {
     this.modal = false;   // a dialog is up: it takes the keys
     this.stalled = false; // the UI holds the keys and draws nothing
     this.held = [];
+    this.holdPops = false; // Up draws what it pops at once; its popAll records wait for release()
+    this.heldPops = [];
+    this.history = HISTORY;
     this.t.prompt('start working');
     this.flush();
   }
@@ -96,17 +99,19 @@ class FakeCC {
   }
   /** The UI catches up: the keys it held land now. */
   resume() { this.stalled = false; const ks = this.held; this.held = []; for (const k of ks) this.apply(k); }
+  /** The popAll records of what Up already drew land now. */
+  release() { for (const t of this.heldPops) this.t.popAll(t); this.heldPops = []; this.flush(); }
   apply(k) {
     if (k === 'Up') {
       const typed = this.queue.filter((t) => !cq.isSystemText(t));
       if (typed.length) {
         this.queue = this.queue.filter((t) => cq.isSystemText(t));
-        for (const t of typed) this.t.popAll(t);
+        for (const t of typed) { if (this.holdPops) this.heldPops.push(t); else this.t.popAll(t); }
         this.flush();
         const lines = typed.join('\n').split('\n');
         this.input = this.bare() ? lines : [...this.input, ...lines];
       } else if (this.bare()) {
-        this.input = HISTORY.split('\n');   // nothing typed queued: Up recalls the history
+        this.input = this.history.split('\n');   // nothing typed queued: Up recalls the history
       }
     } else if (k === 'C-u') {
       this.input[this.input.length - 1] = '';
@@ -128,7 +133,9 @@ class FakeCC {
 }
 
 /** The job's io over the fake and a real tracker, as huginn-appd.js editCcQueueFor wires it. */
-function ioFor(cc, tr, { same = async () => true } = {}) {
+function ioFor(cc, tr, { same = async () => true, onCapture = null } = {}) {
+  let upSent = false;
+  let looks = 0;   // captures since Up
   return {
     sameSession: same,
     queue: () => {
@@ -137,8 +144,8 @@ function ioFor(cc, tr, { same = async () => true } = {}) {
       return { certain: w.certain, items: (tr.items(NAME) || []).map((i) => ({ id: i.id, system: !!i.system, text: i.text })) };
     },
     departed: (id) => tr.departed(NAME, id),
-    capture: async () => cc.lines(),
-    keys: async (...ks) => { for (const k of ks) cc.key(k); return true; },
+    capture: async () => { if (upSent && onCapture) onCapture(++looks, cc); return cc.lines(); },
+    keys: async (...ks) => { for (const k of ks) { if (k === 'Up') upSent = true; cc.key(k); } return true; },
     mark: () => fs.statSync(cc.file).size,
     opsSince: (mark) => {
       const size = fs.statSync(cc.file).size;
@@ -272,6 +279,66 @@ test('the session changes during the clear: unknown, and the queue is left as it
   assert.deepEqual([out.ok, out.result], [false, 'unknown']);
   assert.match(out.error, /session changed/);
   assert.deepEqual(textsListed(cc, tr), [target.text]);
+  assert.deepEqual(cc.typed, []);
+});
+
+// ---- late pops: never gone, and what the clear removed comes back as unsent ---------------
+
+const LATE = /came back into the prompt.*cleared with it.*send again/;
+
+test('Up draws the popped message at once, its record comes after the edit: unknown, listed to send again, never gone', async () => {
+  const { cc, tr, target } = listedSession(MSG, { unseen: false });
+  cc.holdPops = true;
+  const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' }, FAST);
+  assert.deepEqual([out.ok, out.result, out.unsent], [false, 'unknown', [MSG]], JSON.stringify(out));
+  assert.match(out.error, LATE);
+  assert.ok(cc.bare(), 'the clear removed it from the prompt: hence unsent');
+  assert.deepEqual(textsListed(cc, tr), [MSG], 'the tracker is left alone');
+  cc.release();
+  const w = tr.poll(NAME, st(cc.file));
+  assert.deepEqual([w.count, w.certain], [0, true], 'the late record pairs with the item it was never dropped from');
+  assert.deepEqual(cc.typed, []);
+});
+
+test('the pops land after the pop wait, before the look at the prompt: both listed to send again, no word of an empty prompt', async () => {
+  const { cc, tr, target } = listedSession(MSG, { unseen: false });
+  cc.enqueue('and run the linter');
+  cc.holdPops = true;
+  const out = await qe.editCcQueue(ioFor(cc, tr, { onCapture: (n, c) => { if (n === 1) c.release(); } }),
+    { targetId: target.id, action: 'delete' }, FAST);
+  assert.deepEqual([out.result, out.unsent], ['unknown', [MSG, 'and run the linter']], JSON.stringify(out));
+  assert.match(out.error, LATE);
+  assert.doesNotMatch(out.error, /check the prompt/);
+  assert.ok(cc.bare());
+  assert.deepEqual(cc.typed, []);
+});
+
+test('the record lands during the clear: unknown, listed to send again', async () => {
+  const { cc, tr, target } = listedSession(MSG, { unseen: false });
+  cc.holdPops = true;
+  cc.hooks.afterKey = (k, c) => { if (k === 'C-u') c.release(); };
+  const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' }, FAST);
+  assert.deepEqual([out.result, out.unsent], ['unknown', [MSG]], JSON.stringify(out));
+  assert.match(out.error, LATE);
+  assert.deepEqual(cc.typed, []);
+});
+
+test('a record that lands just after the clear, within popQuietMs, still stops gone', async () => {
+  const { cc, tr, target } = staleSession();
+  cc.hooks.beforeKey = (k, c) => { if (k === 'Up' && !c.holdPops) { c.enqueue('typed meanwhile'); c.holdPops = true; } };
+  const late = (n, c) => { if (n === 3) setTimeout(() => c.release(), 5); };   // after the clear's last look
+  const out = await qe.editCcQueue(ioFor(cc, tr, { onCapture: late }), { targetId: target.id, action: 'delete' }, FAST);
+  assert.deepEqual([out.result, out.unsent], ['unknown', ['typed meanwhile']], JSON.stringify(out));
+  assert.deepEqual(textsListed(cc, tr), [target.text], 'the tracker is left alone');
+});
+
+test('a 60-line recalled prompt that will not clear: unknown, and it says an earlier prompt may still be in the prompt', async () => {
+  const { cc, tr, target } = staleSession();
+  cc.history = Array.from({ length: 60 }, (_, k) => `line ${k}`).join('\n');
+  const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' }, FAST);
+  assert.deepEqual([out.ok, out.result], [false, 'unknown']);
+  assert.match(out.error, /earlier prompt may still be in it/);
+  assert.deepEqual(textsListed(cc, tr), [target.text], 'the tracker is left alone');
   assert.deepEqual(cc.typed, []);
 });
 

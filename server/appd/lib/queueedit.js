@@ -24,7 +24,7 @@
 // holds (pumpQueue, `midTurn`).
 
 const typing = require('./typing');
-const { isSystemText, planRetype } = require('./ccqueue');
+const { isSystemText, planRetype, pairText } = require('./ccqueue');
 
 const DEFAULTS = {
   popWaitMs: 3000,      // how long Up has to produce its popAll records
@@ -100,7 +100,30 @@ function checkTarget(io, { targetId, action, newText = null } = {}) {
   if (survivorsPre.some(startsShell)) {
     return no('not_editable', { error: 'a message here starts with "!", and typing it back would put the prompt into shell mode' });
   }
-  return { target, typedPre, act };
+  return { target, typedPre, act, items: pre.items };
+}
+
+/** The popAll contents written after `mark`, in order. */
+function popsSince(io, mark) {
+  return (io.opsSince(mark) || []).filter((r) => r && r.operation === 'popAll' && typeof r.content === 'string')
+    .map((r) => r.content);
+}
+
+/**
+ * The messages queued before Up that the box shows: Up pulled them back and
+ * their records are late. Compared line by line, a typed message exactly, a
+ * system one hop-chain-blind (pairText). A box that shows one is no recall.
+ */
+function showsQueued(box, items) {
+  const lines = box.split('\n').filter((l) => l.trim());
+  const exact = new Set(lines);
+  const blind = new Set(lines.map(pairText));
+  return (items || []).filter((i) => {
+    const text = String(i && i.text != null ? i.text : '');
+    const own = text.split('\n').filter((l) => l.trim());
+    if (i.system) return pairText(box) === pairText(text) || own.some((l) => blind.has(pairText(l)));
+    return box === text || own.some((l) => exact.has(l));
+  });
 }
 
 async function editCcQueue(io, req = {}, options = {}) {
@@ -109,7 +132,7 @@ async function editCcQueue(io, req = {}, options = {}) {
   // ---- the check, before anything is pressed --------------------------------
   const c = checkTarget(io, req);
   if (c.answer) return c.answer;
-  const { target, typedPre, act } = c;
+  const { target, typedPre, act, items } = c;
   const newText = act === 'edit' ? req.newText : null;
   if ((await io.sameSession()) !== true) {
     return answer(false, 'unknown', { error: 'the session is not the one this edit was asked for' });
@@ -126,30 +149,55 @@ async function editCcQueue(io, req = {}, options = {}) {
   const popped = await waitForPops(io, mark, typedPre.length, o);
   if (!popped.length) {
     // No pop. Up recalls the prompt history when nothing typed is queued, but a
-    // dialog that took Up, or a UI that has not drawn it yet, is just as quiet.
-    // Only the prompt, bare before Up and now holding a recalled line with no
-    // pop since, is evidence; and `gone` needs the clear (run as it always was:
-    // no key added or moved) to succeed too. Anything less proves nothing.
+    // dialog that took Up, a UI that has not drawn it yet, or a pop whose record
+    // is late, is just as quiet. Only the prompt, bare before Up and now holding
+    // a line that is none of the messages queued before Up, with no pop since,
+    // is evidence; and `gone` needs the clear (run as it always was: no key
+    // added, moved or removed) to succeed, and still no pop popQuietMs later.
     const box = boxText(await io.capture());
-    const popsSince = () => (io.opsSince(mark) || []).some((r) => r && r.operation === 'popAll');
-    const recalled = !popsSince() && box !== null && typing.jobHold({ composerHolds: box });
-    log(recalled ? 'no pop, and Up recalled a line of history: clearing it' : 'no pop, and Up shows nothing in the prompt');
+    const shown = box === null ? [] : showsQueued(box, items);
+    const recalled = !popsSince(io, mark).length && box !== null && !shown.length && typing.jobHold({ composerHolds: box });
+    log(recalled ? 'no pop, and Up recalled a line of history: clearing it' : 'no pop, and Up recalled nothing in the prompt');
     const cleared = await clearInput(io, 20, o);
-    const late = popsSince();
-    if (recalled && cleared === true && !late) {
-      // No key from here on. Nothing typed was queued at Up: the session's
-      // tracker lets go of the typed messages it still listed from before the
-      // mark, so the answer's queue no longer offers a message that is gone.
-      if (typeof io.emptied === 'function') {
-        try { io.emptied(mark); } catch (e) { log(`the queue tracker could not be corrected: ${e.message}`); }
+    let late = popsSince(io, mark);
+    if (recalled && cleared === true && !late.length) {
+      if (o.popQuietMs) await io.sleep(o.popQuietMs);   // a record that is only slow has landed by now
+      late = popsSince(io, mark);
+      if (!late.length) {
+        // No key from here on. Nothing typed was queued at Up: the session's
+        // tracker lets go of the typed messages it still listed from before the
+        // mark, so the answer's queue no longer offers a message that is gone.
+        if (typeof io.emptied === 'function') {
+          try { io.emptied(mark); } catch (e) { log(`the queue tracker could not be corrected: ${e.message}`); }
+        }
+        return answer(false, 'gone', { error: 'This message isn\'t queued any more' });
       }
-      return answer(false, 'gone', { error: 'This message isn\'t queued any more' });
     }
-    const why = late ? 'your queued messages came back into the prompt after the edit had stopped waiting for them: check the prompt, they are no longer queued'
-      : cleared === 'session' ? 'the session changed during the edit, so whether this message is still queued is not known'
-        : box === null ? 'after Up the prompt could not be seen (a dialog, or no screen), so whether this message is still queued is not known'
-          : !recalled ? 'Up showed nothing in the prompt, so whether this message is still queued is not known'
-            : 'Up recalled an earlier prompt, which could not be cleared: it is in the prompt now, and whether this message is still queued is not known';
+    // Popped after the wait (its record late, or the message seen in the prompt): never gone, and the
+    // person's messages the clear removed are handed back.
+    const lost = late.filter((t) => !isSystemText(t));
+    for (const i of shown) if (!i.system && !lost.includes(i.text)) lost.push(i.text);
+    if (lost.length) {
+      log(`${lost.length} queued message(s) came back into the prompt late`);
+      if (cleared === true) {
+        return answer(false, 'unknown', {
+          error: 'your queued messages came back into the prompt after the edit had stopped waiting for them, and were cleared with it: they are listed here to send again',
+          unsent: lost,
+        });
+      }
+      return answer(false, 'unknown', {
+        error: 'your queued messages came back into the prompt after the edit had stopped waiting for them: they may be there now, unsent',
+      });
+    }
+    const notKnown = 'whether this message is still queued is not known';
+    const why = late.length || shown.length ? `after Up the prompt showed a message that was queued, so ${notKnown}`
+      : cleared === 'session' ? `the session changed during the edit, so ${notKnown}`
+        : box === null ? (cleared === false
+          ? `after Up the prompt could not be seen (a dialog, or a prompt too tall to show) and would not clear: an earlier prompt may still be in it, and ${notKnown}`
+          : `after Up the prompt could not be seen (a dialog, or no screen), so ${notKnown}`)
+          : recalled ? `Up recalled an earlier prompt, which could not be cleared: it may still be in the prompt, and ${notKnown}`
+            : cleared === false ? `Up showed nothing in the prompt, and it would not clear: an earlier prompt may still be in it, and ${notKnown}`
+              : `Up showed nothing in the prompt, so ${notKnown}`;
     log(`not shown to be gone: ${why}`);
     return answer(false, 'unknown', { error: why });
   }
