@@ -47,6 +47,13 @@ function inputBare(lines) {
   return !typing.jobHold({ composerHolds: holds });
 }
 
+/** The input box's text, when the box is drawn and no dialog is up; else null (as inputBare reads it). */
+function boxText(lines) {
+  if (!lines) return null;
+  if (typing.paneBlocks(typing.paneReadyForInput(lines).why)) return null;
+  return typing.composerText(lines, { dropGhost: true });
+}
+
 /** Does this text start Claude Code's shell mode when typed into an empty box? */
 const startsShell = (text) => /^!/.test(typing.sendable(String(text || '')));
 
@@ -118,19 +125,33 @@ async function editCcQueue(io, req = {}, options = {}) {
   if (!(await io.keys('Up'))) return answer(false, 'unknown', { error: 'the key could not be sent' });
   const popped = await waitForPops(io, mark, typedPre.length, o);
   if (!popped.length) {
-    // Nothing typed was queued any more: Up recalled the prompt history instead.
-    log('the queue had emptied: Up recalled history; clearing it');
+    // No pop. Up recalls the prompt history when nothing typed is queued, but a
+    // dialog that took Up, or a UI that has not drawn it yet, is just as quiet.
+    // Only the prompt, bare before Up and now holding a recalled line with no
+    // pop since, is evidence; and `gone` needs the clear (run as it always was:
+    // no key added or moved) to succeed too. Anything less proves nothing.
+    const box = boxText(await io.capture());
+    const popsSince = () => (io.opsSince(mark) || []).some((r) => r && r.operation === 'popAll');
+    const recalled = !popsSince() && box !== null && typing.jobHold({ composerHolds: box });
+    log(recalled ? 'no pop, and Up recalled a line of history: clearing it' : 'no pop, and Up shows nothing in the prompt');
     const cleared = await clearInput(io, 20, o);
-    // No key from here on. Nothing typed was queued at Up: the session's
-    // tracker lets go of the typed messages it still listed from before the
-    // mark, so the answer's queue no longer offers a message that is gone.
-    if (typeof io.emptied === 'function') {
-      try { io.emptied(mark); } catch (e) { log(`the queue tracker could not be corrected: ${e.message}`); }
+    const late = popsSince();
+    if (recalled && cleared === true && !late) {
+      // No key from here on. Nothing typed was queued at Up: the session's
+      // tracker lets go of the typed messages it still listed from before the
+      // mark, so the answer's queue no longer offers a message that is gone.
+      if (typeof io.emptied === 'function') {
+        try { io.emptied(mark); } catch (e) { log(`the queue tracker could not be corrected: ${e.message}`); }
+      }
+      return answer(false, 'gone', { error: 'This message isn\'t queued any more' });
     }
-    return answer(false, 'gone', {
-      error: cleared === true ? 'This message isn\'t queued any more'
-        : 'This message isn\'t queued any more, and the prompt could not be cleared',
-    });
+    const why = late ? 'your queued messages came back into the prompt after the edit had stopped waiting for them: check the prompt, they are no longer queued'
+      : cleared === 'session' ? 'the session changed during the edit, so whether this message is still queued is not known'
+        : box === null ? 'after Up the prompt could not be seen (a dialog, or no screen), so whether this message is still queued is not known'
+          : !recalled ? 'Up showed nothing in the prompt, so whether this message is still queued is not known'
+            : 'Up recalled an earlier prompt, which could not be cleared: it is in the prompt now, and whether this message is still queued is not known';
+    log(`not shown to be gone: ${why}`);
+    return answer(false, 'unknown', { error: why });
   }
   const typedPopped = popped.filter((t) => !isSystemText(t));
   if (typedPopped.length !== popped.length) log('Up popped a system item; it is not typed back');

@@ -1,15 +1,17 @@
 'use strict';
-// POST /v1/sessions/<name>/queued/<id>/delete when Claude Code's queue has
-// emptied, through the real daemon: Up pulls nothing back, the recalled line is
-// cleared, the answer is `gone` ("This message isn't queued any more"), and the
-// ccQueue that rides on it no longer lists the stale message
-// (QueueTracker.emptied). The pane script itself is driven in
-// queueedit-gone.test.js; this is the route's answer.
+// POST /v1/sessions/<name>/queued/<id>/delete when the message has left Claude
+// Code's queue, through the real daemon. The answer is `gone` only on what the
+// pane shows: Up recalled a line of history into the empty prompt (Claude Code
+// does that only when nothing typed is queued), no pop arrived, and the prompt
+// was cleared again. Then the ccQueue that rides on the answer no longer lists
+// the stale message (QueueTracker.emptied). When Up shows nothing, nothing is
+// proven: `unknown`, and the queue is left as it was. The pane script itself is
+// driven in queueedit-gone.test.js; this is the route's answer.
 //
-// The pane is a stand-in that draws a bare prompt once and keeps every byte
-// typed at it: nothing is queued in it, so Up writes no `popAll` record. The
-// transcript lists one typed message that Claude Code no longer holds (taken
-// with no record the replay could pair).
+// Two stand-ins: fixtures/fake-cc-history.js recalls a history line on Up;
+// the other draws a bare prompt once and ignores every key. Each keeps every
+// byte typed at it. Each transcript lists one typed message that Claude Code no
+// longer holds (taken with no record the replay could pair).
 //
 // SAFETY: tmux on a private `-L` socket; data, state and Claude dirs scratch;
 // every HUGINN_* variable of the calling shell dropped; no-owner-contact blanks
@@ -30,13 +32,13 @@ const { freePortInBlock, ownDaemon } = require('./daemon-port');
 
 let PORT = 29620 + (process.pid % 20);
 const TMUX_SOCK = `huginn-qgone-${process.pid}`;
-const NAME = `qg-${process.pid}`;
 const SID = '00000000-0000-4000-8000-0000000000ca';
 const RULE = '─'.repeat(60);
-const STALE = 'also run the linter';
+const HISTORY = 'a prompt from an hour ago';
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
-let tmp, token, daemon, base, keysFile;
+let tmp, token, daemon, base;
 let saidByDaemon = '';   // what this daemon prints, for ownDaemon
+const panes = {};
 
 const tmux = (args) => execFileSync('tmux', ['-L', TMUX_SOCK, ...args], { encoding: 'utf8' });
 const readOr = (f) => { try { return fs.readFileSync(f, 'latin1'); } catch { return ''; } };
@@ -60,31 +62,41 @@ async function until(fn, ms, what) {
 }
 const codes = (s) => [...s].map((c) => c.charCodeAt(0));
 
+/** A session `name` whose pane runs `cmd`, and whose transcript lists `stale`, a message Claude Code no longer holds. */
+function session(suffix, cmd, stale) {
+  const name = `qg-${suffix}-${process.pid}`;
+  const keys = path.join(tmp, `${suffix}.keys`);
+  tmux(['new-session', '-d', '-s', name, '-c', tmp, '-x', '100', '-y', '30', cmd(keys)]);
+  untilDrawn(TMUX_SOCK, name, /Fable 5\.2/);
+  const transcript = path.join(tmp, `${suffix}.jsonl`);
+  const at = Date.now() - 5000;
+  fs.writeFileSync(transcript, [
+    JSON.stringify({ type: 'user', message: { content: 'start working' }, timestamp: new Date(at).toISOString(), sessionId: SID }),
+    JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: new Date(at + 1000).toISOString(), sessionId: SID, content: stale }),
+  ].join('\n') + '\n');
+  return { name, keys, transcript, stale };
+}
+
 before(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'appd-qgone-'));
   for (const d of ['state', 'data', 'claude', 'scratch', 'shim']) fs.mkdirSync(path.join(tmp, d));
   const shim = path.join(tmp, 'shim', 'claude');
   fs.writeFileSync(shim, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
 
-  // A bare prompt mid-turn, drawn once; every byte typed at it is kept.
-  keysFile = path.join(tmp, 'pane.keys');
-  const frame = path.join(tmp, 'pane.frame');
+  // Up recalls a line of history; C-u clears it.
+  panes.recall = session('recall', (keys) => `env HG_CCH_KEYS=${q(keys)} HG_CCH_HISTORY=${q(HISTORY)} `
+    + `${q(process.execPath)} ${q(path.join(__dirname, 'fixtures', 'fake-cc-history.js'))}`, 'also run the linter');
+  // A bare prompt drawn once: Up shows nothing.
+  const frame = path.join(tmp, 'silent.frame');
   fs.writeFileSync(frame, `${['● working on it', '', RULE, '❯ ', RULE, '  [x] Fable 5.2 · ctx 5%'].join('\n')}\n`);
-  tmux(['new-session', '-d', '-s', NAME, '-c', tmp, '-x', '100', '-y', '30',
-    `sh -c 'cat ${q(frame)}; stty raw -echo; exec cat > ${q(keysFile)}'`]);
-  untilDrawn(TMUX_SOCK, NAME, /Fable 5\.2/);
-  await wait(1100); // a state stamp must be after the session's creation second
-
-  // The transcript lists a typed message Claude Code no longer holds.
-  const transcript = path.join(tmp, 'cc.jsonl');
-  const at = Date.now() - 5000;
-  fs.writeFileSync(transcript, [
-    JSON.stringify({ type: 'user', message: { content: 'start working' }, timestamp: new Date(at).toISOString(), sessionId: SID }),
-    JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: new Date(at + 1000).toISOString(), sessionId: SID, content: STALE }),
-  ].join('\n') + '\n');
-  fs.writeFileSync(path.join(tmp, 'state', NAME), JSON.stringify({
-    state: 'running', sessionId: SID, transcript, cwd: tmp, ts: Date.now(),
-  }));
+  panes.silent = session('silent', (keys) => `sh -c 'cat ${q(frame)}; stty raw -echo; exec cat > ${q(keys)}'`,
+    'and update the docs');
+  await wait(1100); // a state stamp must be after the sessions' creation second
+  for (const p of Object.values(panes)) {
+    fs.writeFileSync(path.join(tmp, 'state', p.name), JSON.stringify({
+      state: 'running', sessionId: SID, transcript: p.transcript, cwd: tmp, ts: Date.now(),
+    }));
+  }
 
   token = crypto.randomBytes(32).toString('hex');
   fs.writeFileSync(path.join(tmp, 'token'), token, { mode: 0o600 });
@@ -130,28 +142,46 @@ after(async () => {
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
-test('delete on a message Claude Code no longer holds: gone, nothing typed, and the answer\'s ccQueue without it', async () => {
-  const scr = await api(`/v1/sessions/${NAME}/screen`);
+/** The stale message as the session lists it before the edit: certain, offered for editing. */
+async function listedStale(p) {
+  const scr = await api(`/v1/sessions/${p.name}/screen`);
   assert.equal(scr.status, 200);
   assert.ok(scr.body.ccQueue, 'ccQueue present');
-  assert.deepEqual(scr.body.ccQueue.items.map((i) => [i.text, i.editable]), [[STALE, true]], 'listed, and offered for editing');
-  const [stale] = scr.body.ccQueue.items;
+  assert.deepEqual(scr.body.ccQueue.items.map((i) => [i.text, i.editable]), [[p.stale, true]], 'listed, and offered for editing');
+  return scr.body.ccQueue.items[0];
+}
+/** What reached the pane, once the clear's C-u has: one Up, no text, no Enter. */
+async function onlyUpAndClear(p) {
+  await until(() => codes(readOr(p.keys)).includes(0x15), 10_000, 'the clear to reach the pane');
+  const keys = readOr(p.keys);
+  assert.ok(!keys.includes(p.stale), 'the message was never typed');
+  assert.ok(!codes(keys).includes(13) && !codes(keys).includes(10), 'nothing was submitted');
+  assert.match(keys.replace(/[^ -~]/g, ''), /^(\[A|OA)$/, 'one Up, and nothing printable besides');
+}
 
-  const del = await api(`/v1/sessions/${NAME}/queued/${stale.id}/delete`, { method: 'POST', body: '{}' });
+test('Up recalls history, the prompt is cleared: gone, and the answer\'s ccQueue without the stale message', async () => {
+  const p = panes.recall;
+  const stale = await listedStale(p);
+  const del = await api(`/v1/sessions/${p.name}/queued/${stale.id}/delete`, { method: 'POST', body: '{}' });
   assert.equal(del.status, 200);
   assert.deepEqual([del.body.ok, del.body.result, del.body.error], [false, 'gone', 'This message isn\'t queued any more'],
     JSON.stringify(del.body));
   assert.ok(del.body.ccQueue, 'the fresh queue rides on the answer');
   assert.deepEqual(del.body.ccQueue.items, [], 'the stale message is not listed any more');
   assert.deepEqual([del.body.ccQueue.count, del.body.ccQueue.certain], [0, true]);
-
-  // What reached the pane: Up, then the clear's C-u; no text, no Enter.
-  await until(() => codes(readOr(keysFile)).includes(0x15), 10_000, 'the clear to reach the pane');
-  const keys = readOr(keysFile);
-  assert.ok(!keys.includes(STALE), 'the message was never typed');
-  assert.ok(!codes(keys).includes(13) && !codes(keys).includes(10), 'nothing was submitted');
-  assert.match(keys.replace(/[^ -~]/g, ''), /^(\[A|OA)$/, 'one Up, and nothing printable besides');
-
-  const again = await api(`/v1/sessions/${NAME}/screen`);
+  await onlyUpAndClear(p);
+  const again = await api(`/v1/sessions/${p.name}/screen`);
   assert.deepEqual(again.body.ccQueue.items, [], 'the next look agrees');
+});
+
+test('Up shows nothing in the prompt: unknown, and the queue is left as it was', async () => {
+  const p = panes.silent;
+  const stale = await listedStale(p);
+  const del = await api(`/v1/sessions/${p.name}/queued/${stale.id}/delete`, { method: 'POST', body: '{}' });
+  assert.equal(del.status, 200);
+  assert.deepEqual([del.body.ok, del.body.result], [false, 'unknown'], JSON.stringify(del.body));
+  assert.ok(del.body.error && !/isn't queued/.test(del.body.error), `says it is not known: ${del.body.error}`);
+  assert.deepEqual(del.body.ccQueue.items.map((i) => [i.text, i.editable]), [[p.stale, true]], 'still listed, as before');
+  assert.equal(del.body.ccQueue.certain, true);
+  await onlyUpAndClear(p);
 });

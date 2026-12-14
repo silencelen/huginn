@@ -1,14 +1,19 @@
 'use strict';
 // lib/queueedit.js + lib/ccqueue.js: an edit that finds Claude Code's queue
-// empty says so, and leaves no stale item behind.
+// empty says so, and leaves no stale item behind; one that proves nothing says
+// that instead.
 //
-// When Up pulls nothing back, Up recalled the prompt history, which it does
-// only when nothing typed is queued: the message the person picked is gone.
-// The recalled line is cleared (as before); then, with no further key, the
-// session's queue tracker is told (QueueTracker.emptied): everything it listed
-// from before the edit's mark is gone, what was enqueued after it stays. The
-// answer is `gone`, and the queue that rides on it (the route's ccQueue, a poll
-// of the same tracker) no longer offers the stale message.
+// When Up pulls nothing back, there are two very different reasons. Up recalled
+// the prompt history, which it does only when nothing typed is queued: the
+// message the person picked is gone. Or Up never reached the prompt: a dialog
+// took it, or the UI has not drawn it yet, and Claude Code may still hold the
+// message. Only the pane tells them apart: the prompt, bare before Up, now holds
+// a recalled line, no pop has arrived, and the prompt is then cleared (as it
+// always was; no key added or moved). Only then is the answer `gone` and the
+// session's queue tracker told (QueueTracker.emptied): the typed messages it
+// listed from before the edit's mark are gone, what was enqueued after it
+// stays, and so do the system items. Anything less is `unknown`, and the queue
+// is left as it was.
 //
 // Claude Code here is a fake whose queue records go to a REAL transcript file,
 // shaped by ccqueue-tail.js and read by a REAL QueueTracker, with the job's io
@@ -31,6 +36,7 @@ const T0 = Date.parse('2026-12-01T10:00:00.000Z');
 const NAME = 'work';
 const RULE = '─'.repeat(60);
 const HISTORY = 'a prompt from an hour ago';
+const MSG = 'deploy the release';
 const FAST = { popWaitMs: 200, popQuietMs: 20, pollMs: 2, paintWaitMs: 50, keyBeatMs: 0, confirmMs: 0, enqueueWaitMs: 50 };
 const GONE = 'This message isn\'t queued any more';
 
@@ -53,7 +59,10 @@ class FakeCC {
     this.input = [''];
     this.keyLog = [];     // every key and every typed message, in order
     this.typed = [];
-    this.hooks = {};      // afterKey(k, cc)
+    this.hooks = {};      // beforeKey(k, cc), afterKey(k, cc)
+    this.modal = false;   // a dialog is up: it takes the keys
+    this.stalled = false; // the UI holds the keys and draws nothing
+    this.held = [];
     this.t.prompt('start working');
     this.flush();
   }
@@ -69,12 +78,25 @@ class FakeCC {
   dequeue(text) { this.queue.splice(this.queue.indexOf(text), 1); this.t.dequeue(); this.flush(); }
   bare() { return this.input.length === 1 && this.input[0] === ''; }
   lines() {
+    if (this.modal) {
+      return ['Do you want to create probe.txt?', '', '❯ 1. Yes', '  2. Yes, and do not ask again', '  3. No', '',
+        'Enter to select · Esc to cancel'];
+    }
     const box = this.queue.length && this.bare() ? ['Press up to edit queued messages'] : this.input;
     return ['● working on it', '', RULE, ...box.map((l, i) => (i ? `  ${l}` : `❯ ${l}`)), RULE,
       '  [x] Fable 5.2 · ctx 5%', '  ⏵⏵ auto mode on (shift+tab to cycle)'];
   }
   key(k) {
     this.keyLog.push(k);
+    if (this.hooks.beforeKey) this.hooks.beforeKey(k, this);
+    if (this.modal) return;                              // the dialog takes it: nothing pops
+    if (this.stalled) { this.held.push(k); return; }     // held, nothing drawn
+    this.apply(k);
+    if (this.hooks.afterKey) this.hooks.afterKey(k, this);
+  }
+  /** The UI catches up: the keys it held land now. */
+  resume() { this.stalled = false; const ks = this.held; this.held = []; for (const k of ks) this.apply(k); }
+  apply(k) {
     if (k === 'Up') {
       const typed = this.queue.filter((t) => !cq.isSystemText(t));
       if (typed.length) {
@@ -95,7 +117,6 @@ class FakeCC {
     } else {
       throw new Error(`unexpected key ${k}`);
     }
-    if (this.hooks.afterKey) this.hooks.afterKey(k, this);
   }
   sendText(text) {
     this.keyLog.push(`TYPE:${text}`);
@@ -107,9 +128,9 @@ class FakeCC {
 }
 
 /** The job's io over the fake and a real tracker, as huginn-appd.js editCcQueueFor wires it. */
-function ioFor(cc, tr) {
+function ioFor(cc, tr, { same = async () => true } = {}) {
   return {
-    sameSession: async () => true,
+    sameSession: same,
     queue: () => {
       const w = tr.poll(NAME, st(cc.file));
       if (!w) return null;
@@ -130,20 +151,22 @@ function ioFor(cc, tr) {
   };
 }
 
-/** A session whose tracker lists `stale` (certain, editable) although Claude Code no longer holds it. */
-function staleSession(stale = 'also run the linter') {
+/** A session whose tracker lists `text` (certain, editable); `unseen`: Claude Code no longer holds it. */
+function listedSession(text = 'also run the linter', { unseen = true } = {}) {
   const cc = new FakeCC(scratchFile());
   const tr = new cq.QueueTracker();
-  cc.enqueue(stale);
+  cc.enqueue(text);
   const listed = ioFor(cc, tr).queue();
   assert.equal(listed.certain, true);
-  const target = listed.items.find((i) => i.text === stale);
+  const target = listed.items.find((i) => i.text === text);
   assert.ok(target, 'the message is listed');
-  cc.takeUnseen(stale);
+  if (unseen) cc.takeUnseen(text);
   return { cc, tr, target };
 }
+const staleSession = (text) => listedSession(text);
+const textsListed = (cc, tr) => tr.poll(NAME, st(cc.file)).items.map((i) => i.text);
 
-// ---- through the pane script ---------------------------------------------------------
+// ---- Up recalled history, the prompt was cleared: gone ----------------------------------
 
 test('Up finds the queue empty: gone, the error says so, nothing typed, the recalled line cleared, no stale item in the answer\'s queue', async () => {
   const { cc, tr, target } = staleSession();
@@ -180,17 +203,6 @@ test('a message enqueued after the mark survives: listed, certain and editable',
   assert.deepEqual(cc.typed, []);
 });
 
-test('the recalled line would not clear: gone, saying so; the stale item is let go of all the same', async () => {
-  const { cc, tr, target } = staleSession();
-  cc.hooks.afterKey = (k, c) => { if (k === 'C-u') c.input = [HISTORY]; };   // the line comes back
-  const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' }, FAST);
-  assert.deepEqual(out, { ok: false, result: 'gone', error: `${GONE}, and the prompt could not be cleared` });
-  assert.deepEqual(cc.typed, []);
-  assert.ok(cc.keyLog.every((k) => ['Up', 'C-u', 'BSpace'].includes(k)), 'only Up and the clear\'s own keys');
-  assert.equal(cc.keyLog.filter((k) => k === 'Up').length, 1);
-  assert.deepEqual(tr.poll(NAME, st(cc.file)).items, []);
-});
-
 test('a peer message queued before the mark stays (Up proves only that nothing typed was queued); the typed one leaves', async () => {
   const peer = '<cross-session-message from="uds:/tmp/cc-socks/1.sock" hop-chain="3f9a0c1d2e4b5a69" from-name="peer" '
     + 'from-mode="auto">\nthe build is green\n</cross-session-message>';
@@ -211,6 +223,55 @@ test('a peer message queued before the mark stays (Up proves only that nothing t
   const w = tr.poll(NAME, st(cc.file));
   assert.deepEqual(w.items.map((i) => i.text), ['and then the tests'], 'not shown as delivered a turn early');
   assert.equal(w.certain, true);
+  assert.deepEqual(cc.typed, []);
+});
+
+// ---- no evidence, no `gone`: unknown, and the queue left as it was ---------------------------
+
+test('the recalled line would not clear: unknown, saying so, and the queue is left as it was', async () => {
+  const { cc, tr, target } = staleSession();
+  cc.hooks.afterKey = (k, c) => { if (k === 'C-u') c.input = [HISTORY]; };   // the line comes back
+  const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' }, FAST);
+  assert.deepEqual([out.ok, out.result], [false, 'unknown']);
+  assert.match(out.error, /could not be cleared/);
+  assert.deepEqual(cc.typed, []);
+  assert.ok(cc.keyLog.every((k) => ['Up', 'C-u', 'BSpace'].includes(k)), 'only Up and the clear\'s own keys');
+  assert.equal(cc.keyLog.filter((k) => k === 'Up').length, 1);
+  assert.deepEqual(textsListed(cc, tr), [target.text], 'still listed: nothing was proven');
+});
+
+test('a dialog opens between the bare check and Up: Up goes to it, nothing pops; unknown, the message still listed', async () => {
+  const { cc, tr, target } = listedSession(MSG, { unseen: false });
+  cc.hooks.beforeKey = (k, c) => { if (k === 'Up') c.modal = true; };
+  const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' }, FAST);
+  assert.deepEqual(cc.queue, [MSG], 'Claude Code still holds it');
+  assert.deepEqual([out.ok, out.result], [false, 'unknown']);
+  assert.match(out.error, /dialog/);
+  assert.deepEqual(textsListed(cc, tr), [MSG], 'still listed');
+  assert.equal(tr.poll(NAME, st(cc.file)).certain, true);
+  assert.deepEqual(cc.typed, []);
+});
+
+test('the UI holds Up past the pop wait and draws nothing: unknown, and the late pop is replayed as usual', async () => {
+  const { cc, tr, target } = listedSession(MSG, { unseen: false });
+  cc.hooks.beforeKey = (k, c) => { if (k === 'Up') c.stalled = true; };
+  const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' }, FAST);
+  assert.deepEqual([out.ok, out.result], [false, 'unknown']);
+  assert.match(out.error, /showed nothing/);
+  assert.deepEqual(textsListed(cc, tr), [MSG], 'not dropped on a guess');
+  cc.resume();   // the held Up lands now and pops the message
+  const w = tr.poll(NAME, st(cc.file));
+  assert.deepEqual([w.items, w.certain], [[], true], 'the popAll record takes it, as any pop does');
+});
+
+test('the session changes during the clear: unknown, and the queue is left as it was', async () => {
+  const { cc, tr, target } = staleSession();
+  let n = 0;
+  const same = async () => (++n <= 1);   // the check before Up passes; the clear finds another session
+  const out = await qe.editCcQueue(ioFor(cc, tr, { same }), { targetId: target.id, action: 'delete' }, FAST);
+  assert.deepEqual([out.ok, out.result], [false, 'unknown']);
+  assert.match(out.error, /session changed/);
+  assert.deepEqual(textsListed(cc, tr), [target.text]);
   assert.deepEqual(cc.typed, []);
 });
 
