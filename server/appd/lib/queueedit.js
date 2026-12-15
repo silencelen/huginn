@@ -12,9 +12,10 @@
 //                 cleared without Escape (Escape interrupts the running turn),
 //                 every clear key on a fresh look at the pane (clearInput),
 //                 and the survivors are typed back one message at a time, in
-//                 their order, with the new text in the target's place. The
-//                 popAll records are the truth about what was popped — never the
-//                 list read before Up, which the turn may have changed since.
+//                 their order, with the new text in the target's place, each
+//                 into a prompt seen bare just before. The popAll records are
+//                 the truth about what was popped — never the list read before
+//                 Up, which the turn may have changed since.
 //   editHeld      appd's own send queue (an entry held behind a dialog, a
 //                 question or a draft): removed or replaced in place.
 //
@@ -31,8 +32,9 @@ const DEFAULTS = {
   popWaitMs: 3000,      // how long Up has to produce its popAll records
   popQuietMs: 300,      // no further popAll for this long: they are all in
   pollMs: 50,
-  paintWaitMs: 1000,    // for the popped text to show in the input
+  paintWaitMs: 1000,    // for the popped text to show in the input; for a bare prompt before a retype
   keyBeatMs: 60,        // between a key and the look at what it did
+  keyEffectMs: 1000,    // for a clear key to show on screen: none, and the UI is not taking keys
   confirmMs: 150,       // a bare input is read twice, this far apart
   enqueueWaitMs: 1000,  // for the retyped messages' enqueue records
 };
@@ -69,6 +71,9 @@ function boxText(lines) {
   return typing.composerText(lines, { dropGhost: true });
 }
 
+/** Does the box hold text (not bare, not the placeholder)? */
+const holdsText = (box) => box !== null && typing.jobHold({ composerHolds: box });
+
 /**
  * The fewest rows a box shows when Claude Code has scrolled it: a prompt too
  * tall for the box is drawn from the cursor (its end) up, about seven rows, so
@@ -76,22 +81,33 @@ function boxText(lines) {
  */
 const SCROLLED_MIN_ROWS = 4;
 
+/** The shortest piece of a message that tells it apart (lib/typing.js boxExplainedBy, pasteProbe). */
+const SHOWN_PIECE = 32;
+
+/**
+ * A `[Pasted text …]` marker, in the squashed spelling (lib/typing.js
+ * PASTED_MARKER_RE, which it does not export).
+ */
+const PASTED_MARKER_RE = /\[Pastedtext(?:#\d+)?(?:\+\d+\w+)?\]/i;
+
 /**
  * Can the edit account for what the box holds? `text` is what it is clearing:
  * what Up pulled back (the popAll records), or the line Up recalled. The box
  * holds that, or what clearing it from the end leaves, compared in the
  * spelling two copies of a prompt compare in (lib/typing.js promptSpelling: no
  * whitespace, since the box wraps and indents its rows): a front part of it;
- * a piece of it on several rows, the box scrolled to its end; or what
- * typing.boxIsOurs takes for it (a long paste drawn as its `[Pasted text …]`
- * marker). Anything else in the box is somebody's words: never pressed into.
+ * or a piece of it on several rows or SHOWN_PIECE long, the box scrolled to
+ * its end. A `[Pasted text …]` marker (typing.boxIsOurs) only with `markers`:
+ * when the first look after Up showed one, so it is what Up pulled back and
+ * not somebody's paste. Anything else in the box is somebody's words: never
+ * pressed into.
  */
-function accounts(box, text) {
+function accounts(box, text, markers = false) {
   const shown = typing.promptSpelling(box);
   const all = typing.promptSpelling(text);
   if (all.startsWith(shown)) return true;
-  if (box.split('\n').length >= SCROLLED_MIN_ROWS && all.includes(shown)) return true;
-  return typing.boxIsOurs(box, text);
+  if ((box.split('\n').length >= SCROLLED_MIN_ROWS || shown.length >= SHOWN_PIECE) && all.includes(shown)) return true;
+  return markers && typing.boxIsOurs(box, text);
 }
 
 const NOT_KNOWN = 'whether this message is still queued is not known';
@@ -103,7 +119,8 @@ const startsShell = (text) => /^!/.test(typing.sendable(String(text || '')));
  * @param io  {sameSession, queue, departed, alias, remember, capture, keys, mark,
  *             opsSince, emptied, sendText, sleep, log} — see test/queueedit.test.js
  *             ioFor; `emptied(mark)` (optional) tells the queue tracker Up found
- *             Claude Code's queue empty (QueueTracker.emptied)
+ *             Claude Code's queue empty (QueueTracker.emptied); `sendText(text,
+ *             {requireBare})` refuses, untyped, unless the prompt is bare
  * @param req {targetId, action: 'delete'|'edit', newText}
  * @returns {{ok: boolean, result: string, error?: string, unsent?: string[]}}
  */
@@ -162,22 +179,34 @@ function popsSince(io, mark) {
     .map((r) => r.content);
 }
 
+/** Does `shown` (a spelling) hold `msg` (a spelling) whole, or a piece of it SHOWN_PIECE long? */
+function sharesPiece(shown, msg) {
+  if (!msg || !shown) return false;
+  if (msg.length < SHOWN_PIECE) return shown.includes(msg);
+  const pieces = new Set();
+  for (let k = 0; k + SHOWN_PIECE <= shown.length; k++) pieces.add(shown.slice(k, k + SHOWN_PIECE));
+  for (let k = 0; k + SHOWN_PIECE <= msg.length; k++) { if (pieces.has(msg.slice(k, k + SHOWN_PIECE))) return true; }
+  return false;
+}
+
 /**
  * The messages queued before Up that the box shows: Up pulled them back and
- * their records are late. Compared line by line, a typed message exactly, a
- * system one hop-chain-blind (pairText); each line without the spaces around
- * it, as the box indents the lines after its first. A box that shows one is no
- * recall.
+ * their records are late. A typed message in the spelling two copies of a
+ * prompt compare in, the rows joined (the box wraps a long line over several):
+ * all of it, or a piece SHOWN_PIECE long. A system one line by line,
+ * hop-chain-blind (pairText).
  */
 function showsQueued(box, items) {
+  const shown = typing.promptSpelling(box);
   const lines = box.split('\n').map((l) => l.trim()).filter(Boolean);
-  const exact = new Set(lines);
   const blind = new Set(lines.map(pairText));
   return (items || []).filter((i) => {
     const text = String(i && i.text != null ? i.text : '');
-    const own = text.split('\n').map((l) => l.trim()).filter(Boolean);
-    if (i.system) return pairText(box) === pairText(text) || own.some((l) => blind.has(pairText(l)));
-    return box === text || own.some((l) => exact.has(l));
+    if (i.system) {
+      const own = text.split('\n').map((l) => l.trim()).filter(Boolean);
+      return pairText(box) === pairText(text) || own.some((l) => blind.has(pairText(l)));
+    }
+    return sharesPiece(shown, typing.promptSpelling(text));
   });
 }
 
@@ -202,31 +231,34 @@ async function editCcQueue(io, req = {}, options = {}) {
   // ---- Up, and what it popped -------------------------------------------------
   if (!(await io.keys('Up'))) return answer(false, 'unknown', { error: 'the key could not be sent' });
   const upAt = Date.now();
-  let popped = await waitForPops(io, mark, typedPre.length, o);
+  const seen = { first: undefined };   // the first look after Up that shows the box with text in it
+  let popped = await waitForPops(io, mark, typedPre.length, o, seen, upAt);
   if (!popped.length) {
     // No pop record. Up recalls the prompt history when nothing typed is
     // queued, but a dialog that took Up, a UI that has not drawn it yet, or a
-    // pop whose record is late, is just as quiet. Decided on one look, BEFORE
-    // any key: a dialog or a screen that does not read, and a prompt still
-    // bare, press nothing and prove nothing. A line that is one of the messages
-    // queued before Up is a pop whose record is late, or a history entry with
-    // the same words: its record decides, waited for (a read, no key) until
-    // popWaitMs + LATE_POP_EXTRA_MS after Up, and so is a record that came
-    // after the pop wait. A record: Up popped, and the edit goes on as any
-    // popped edit does, so nothing is lost. None: the line is a recall
-    // (clearRecalled).
+    // pop whose record is late, is just as quiet. Decided BEFORE any key: a
+    // dialog or a screen that does not read, and a prompt still bare, press
+    // nothing and prove nothing. A line in the prompt, with typed messages
+    // listed before Up, waits the whole bound (a read, no key: popWaitMs +
+    // LATE_POP_EXTRA_MS after Up) for pop records, and so does a record that
+    // came after the pop wait. A record: Up popped, and the edit goes on as
+    // any popped edit does, so nothing is lost. None: the line is a recall,
+    // and only the one the first look after Up showed (clearRecalled).
     const box = boxText(await io.capture());
-    const shown = box === null ? [] : showsQueued(box, items);
-    const holdsLine = box !== null && typing.jobHold({ composerHolds: box });
-    if (popsSince(io, mark).length || (holdsLine && shown.length)) {
+    const holdsLine = holdsText(box);
+    if (popsSince(io, mark).length || (holdsLine && typedPre.length)) {
       const left = upAt + o.popWaitMs + LATE_POP_EXTRA_MS - Date.now();
       popped = await waitForPops(io, mark, Infinity, { ...o, popWaitMs: Math.max(0, left) });
     }
     if (!popped.length) {
-      if (holdsLine) return clearRecalled(io, { box, shown, mark, act, target, log }, o);
-      const why = box === null
-        ? `after Up the prompt could not be seen (a dialog, or a prompt too tall to show), so nothing was pressed: an earlier prompt may still be in it, and ${NOT_KNOWN}`
-        : `Up showed nothing in the prompt, so ${NOT_KNOWN}`;
+      if (holdsLine && typeof seen.first === 'string') {
+        return clearRecalled(io, { recall: seen.first, shown: showsQueued(seen.first, items), mark, act, target, log }, o);
+      }
+      const why = holdsLine
+        ? `Up showed nothing in the prompt at first, and what it shows now came after (somebody's words, or a late screen), so nothing was pressed: ${NOT_KNOWN}`
+        : box === null
+          ? `after Up the prompt could not be seen (a dialog, or a prompt too tall to show), so nothing was pressed: an earlier prompt may still be in it, and ${NOT_KNOWN}`
+          : `Up showed nothing in the prompt, so ${NOT_KNOWN}`;
       log(`no pop, nothing pressed, not shown to be gone: ${why}`);
       return answer(false, 'unknown', { error: why });
     }
@@ -237,26 +269,11 @@ async function editCcQueue(io, req = {}, options = {}) {
   const plan = planRetype(typedPopped, { targetText: target.text, action: act, newText });
 
   // ---- clear the input, and prove it ---------------------------------------
-  await waitForPaint(io, o);
+  await waitForPaint(io, o, seen);
+  const markers = typeof seen.first === 'string' && PASTED_MARKER_RE.test(typing.promptSpelling(seen.first));
   const lineCount = popped.reduce((n, t) => n + t.split('\n').length, 0);
-  const cleared = await clearInput(io, { text: popped.join('\n'), lines: lineCount, mark, pops: popped.length }, o);
-  if (cleared === 'session') return answer(false, 'unknown', { error: 'the session changed during the edit; nothing was typed' });
-  if (cleared === 'blocked') {
-    // Nothing more pressed: what Up pulled back (and any record since) is handed back.
-    const lost = handBack(popsSince(io, mark).filter((t) => !isSystemText(t)), act, target);
-    log('the prompt showed a dialog, no screen or words the edit did not put there: nothing more pressed, nothing typed back');
-    return answer(false, 'unknown', {
-      error: `the edit stopped before the prompt was clear, because a dialog opened or the prompt showed something the edit had not put there: nothing more was pressed, and your queued messages may still be in the prompt${
-        lost.length ? ', so they are listed here to send again' : ''}`,
-      ...(lost.length ? { unsent: lost } : {}),
-    });
-  }
-  if (cleared !== true) {
-    log('the prompt would not clear; nothing typed back');
-    return answer(false, 'unknown', {
-      error: 'your queued messages were pulled into the prompt and it would not clear: they are there now, unsent',
-    });
-  }
+  const clear = await clearInput(io, { text: popped.join('\n'), lines: lineCount, mark, pops: popped.length, markers }, o);
+  if (!clear.done) return poppedStop(io, clear, { mark, act, target, log });
 
   // ---- type the survivors back, one message each ------------------------------
   const aliases = [];
@@ -270,11 +287,22 @@ async function editCcQueue(io, req = {}, options = {}) {
     let t = plan.retype[k];
     // Raced in after the check: typed as text, never as a shell command.
     if (startsShell(t)) { log('a queued message starting with "!" is typed back behind a space'); t = ` ${t}`; }
-    if ((await io.sameSession()) !== true) {
+    // Each message only into a prompt seen bare just before, with no other wait
+    // between the look and the paste: a dialog, or words somebody typed between
+    // two retyped messages, stop the retype.
+    const ready = await bareForRetype(io, o);
+    if (ready === 'session') {
       return answer(false, 'unknown', { error: 'the session changed during the edit', unsent: plan.retype.slice(k) });
     }
+    if (ready !== true) {
+      log('the prompt was not bare before a retyped message: nothing more typed');
+      return answer(false, 'unknown', {
+        error: 'a dialog opened, or the prompt held words, before your messages were all typed back: the ones not typed back are listed here to send again',
+        unsent: plan.retype.slice(k),
+      });
+    }
     let r;
-    try { r = await io.sendText(t); } catch (e) { r = { ok: false, message: e.message }; }
+    try { r = await io.sendText(t, { requireBare: true }); } catch (e) { r = { ok: false, message: e.message }; }
     if (!r || !r.ok) {
       return answer(false, 'unknown', { error: (r && r.message) || 'a message could not be typed back', unsent: plan.retype.slice(k) });
     }
@@ -291,8 +319,58 @@ async function editCcQueue(io, req = {}, options = {}) {
   return answer(true, act === 'delete' ? 'deleted' : 'edited');
 }
 
-/** The popAll contents written after `mark`, once they have all arrived (bounded). */
-async function waitForPops(io, mark, expected, o) {
+/**
+ * The popped path's answer when the clear stopped. Nothing pressed: what Up
+ * pulled back is in the prompt as it was, said so, and offered nowhere else
+ * (never sent twice). After a key: part may be gone, so everything popped and
+ * not typed back is handed back (handBack).
+ */
+function poppedStop(io, { stop, pressed }, { mark, act, target, log }) {
+  if (!pressed) {
+    const why = {
+      session: 'the session changed during the edit, after Up had pulled your queued messages into the prompt: nothing was cleared or typed',
+      dialog: 'a dialog opened after Up pulled your queued messages into the prompt, so nothing was cleared: they are in the prompt now, unsent',
+      words: 'after Up pulled your queued messages into the prompt, it showed something the edit had not put there, so nothing was cleared: they are in the prompt now, unsent',
+      undrawn: 'Up pulled your queued messages back, but the prompt had not shown them yet, so nothing was cleared: they are in the prompt now, unsent',
+      record: 'more queued messages came back into the prompt than the edit had seen, so nothing was cleared: they are in the prompt now, unsent',
+    }[stop] || `the edit stopped before the prompt was cleared, so nothing was cleared: your queued messages are in the prompt now, unsent`;
+    log(`nothing pressed (${stop}), nothing typed back`);
+    return answer(false, 'unknown', { error: why });
+  }
+  const lost = handBack(popsSince(io, mark).filter((t) => !isSystemText(t)), act, target);
+  const how = {
+    session: 'the session changed while the prompt was being cleared',
+    dialog: 'a dialog opened while the prompt was being cleared',
+    words: 'the prompt showed something the edit had not put there while it was being cleared',
+    record: 'more queued messages came back into the prompt while it was being cleared',
+    stalled: 'the screen stopped answering the keys while the prompt was being cleared',
+    rounds: 'the prompt would not clear',
+  }[stop] || 'the prompt could not be cleared';
+  log(`the clear stopped after ${pressed} key(s) (${stop}): nothing typed back`);
+  return answer(false, 'unknown', {
+    error: `${how}, so the edit stopped: part of your queued messages may still be in the prompt${lost.length ? ', and they are listed here to send again' : ''}`,
+    ...(lost.length ? { unsent: lost } : {}),
+  });
+}
+
+/** Before a retyped message: the same session, and the prompt bare on a fresh look (waited for, read only). */
+async function bareForRetype(io, o) {
+  const start = Date.now();
+  for (;;) {
+    if ((await io.sameSession()) !== true) return 'session';
+    if (inputBare(await io.capture())) return true;
+    if (Date.now() - start >= o.paintWaitMs) return false;
+    await io.sleep(o.pollMs);
+  }
+}
+
+/**
+ * The popAll contents written after `mark`, once they have all arrived
+ * (bounded). With `seen`, each poll also looks at the screen until a look
+ * shows the box with text in it (seen.first), or shows it bare once the key
+ * beat after Up is over (seen.first = null: Up drew nothing).
+ */
+async function waitForPops(io, mark, expected, o, seen = null, upAt = 0) {
   const start = Date.now();
   let count = -1;
   let changedAt = start;
@@ -300,6 +378,11 @@ async function waitForPops(io, mark, expected, o) {
   for (;;) {
     pops = (io.opsSince(mark) || []).filter((r) => r && r.operation === 'popAll' && typeof r.content === 'string')
       .map((r) => r.content);
+    if (seen && seen.first === undefined) {
+      const box = boxText(await io.capture());
+      if (holdsText(box)) seen.first = box;
+      else if (box !== null && Date.now() - upAt >= o.keyBeatMs) seen.first = null;
+    }
     const now = Date.now();
     if (pops.length !== count) { count = pops.length; changedAt = now; }
     if (count > 0 && (count >= expected || now - changedAt >= o.popQuietMs)) return pops;
@@ -308,25 +391,32 @@ async function waitForPops(io, mark, expected, o) {
   }
 }
 
-async function waitForPaint(io, o) {
+async function waitForPaint(io, o, seen) {
   const start = Date.now();
   while (Date.now() - start < o.paintWaitMs) {
-    if (!inputBare(await io.capture())) return;
+    const lines = await io.capture();
+    if (!inputBare(lines)) {
+      const box = boxText(lines);
+      if (seen.first === undefined && holdsText(box)) seen.first = box;
+      return;
+    }
     await io.sleep(o.pollMs);
   }
 }
 
 /**
  * Up recalled a line of history into the empty prompt, which it does only when
- * nothing typed is queued. `gone` needs the clear to succeed (clearInput: every
- * key on a fresh look), still no pop popQuietMs later, and the session's queue
+ * nothing typed is queued. `recall` is the box as the first look after Up drew
+ * it: the clear starts only on a box that is EXACTLY that (anything added since
+ * is somebody's), and goes on only on what clearing it leaves. `gone` needs the
+ * clear to succeed, still no pop popQuietMs later, and the session's queue
  * tracker to let go of the typed messages it listed from before the mark.
  */
-async function clearRecalled(io, { box, shown, mark, act, target, log }, o) {
+async function clearRecalled(io, { recall, shown, mark, act, target, log }, o) {
   log(`no pop, and the prompt holds a line${shown.length ? ' that was queued' : ''}: clearing it`);
-  const cleared = await clearInput(io, { text: box, lines: 20, mark, pops: 0 }, o);
+  const clear = await clearInput(io, { text: recall, lines: 20, mark, pops: 0, first: recall }, o);
   let late = popsSince(io, mark);
-  if (cleared === true && !late.length) {
+  if (clear.done && !late.length) {
     if (o.popQuietMs) await io.sleep(o.popQuietMs);   // a record that is only slow has landed by now
     late = popsSince(io, mark);
     if (!late.length) {
@@ -351,15 +441,20 @@ async function clearRecalled(io, { box, shown, mark, act, target, log }, o) {
     }
   }
   // A pop whose record came later still (past the wait for it, or for a line
-  // that was not on the list read before Up): never gone. What the clear
-  // removed is handed back, but not the target of a delete (the person wanted
-  // it gone); the target of an edit in its original words, since the edit did
-  // not happen.
+  // that was not on the list read before Up): never gone. Nothing pressed: it
+  // is in the prompt as it was. Else what the clear removed is handed back, but
+  // not the target of a delete (the person wanted it gone); the target of an
+  // edit in its original words, since the edit did not happen.
   const typedLate = late.filter((t) => !isSystemText(t));
   if (typedLate.length) {
     log(`${typedLate.length} queued message(s) came back into the prompt late`);
+    if (!clear.pressed) {
+      return answer(false, 'unknown', {
+        error: 'your queued messages came back into the prompt after the edit had stopped waiting for them, and nothing was cleared: they are in the prompt now, unsent',
+      });
+    }
     const lost = handBack(typedLate, act, target);
-    if (cleared !== true) {
+    if (!clear.done) {
       // The clear stopped (or the session changed) part-way: what it erased is offered all the same.
       return answer(false, 'unknown', {
         error: lost.length
@@ -378,11 +473,17 @@ async function clearRecalled(io, { box, shown, mark, act, target, log }, o) {
       unsent: lost,
     });
   }
+  const before = {
+    dialog: 'a dialog opened',
+    words: 'the prompt then showed words the edit had not put there',
+    undrawn: 'the prompt then no longer showed it',
+  }[clear.stop] || 'the prompt changed';
   const why = late.length ? `after Up Claude Code pulled back a message of its own, so ${NOT_KNOWN}`
-    : cleared === 'session' ? `the session changed during the edit, so ${NOT_KNOWN}`
-      : cleared === 'blocked'
-        ? `Up recalled an earlier prompt, and the edit stopped clearing it at a dialog or at words it did not expect: it may still be in the prompt, and ${NOT_KNOWN}`
-        : `Up recalled an earlier prompt, which could not be cleared: it may still be in the prompt, and ${NOT_KNOWN}`;
+    : clear.stop === 'session' ? `the session changed during the edit, so ${NOT_KNOWN}`
+      : !clear.pressed ? `Up recalled an earlier prompt, and ${before}, so nothing was pressed: ${NOT_KNOWN}`
+        : clear.stop === 'dialog'
+          ? `Up recalled an earlier prompt, and the edit stopped clearing it at a dialog: it may still be in the prompt, and ${NOT_KNOWN}`
+          : `Up recalled an earlier prompt, which could not be cleared${clear.stop === 'stalled' ? ' (the screen stopped answering the keys)' : ''}: it may still be in the prompt, and ${NOT_KNOWN}`;
   log(`not shown to be gone: ${why}`);
   return answer(false, 'unknown', { error: why });
 }
@@ -391,36 +492,62 @@ async function clearRecalled(io, { box, shown, mark, act, target, log }, o) {
  * C-u clears the line the cursor is on; BSpace then joins it to the line
  * before; repeat until the pane shows a bare input, read twice. Never Escape.
  *
- * ⚠ EVERY KEY ON A FRESH LOOK. Each key goes only after a read of the pane,
- * with no other wait between the two, that shows the input box itself (no
- * dialog, a screen that reads) holding what this clear can account for
- * (`accounts`: `text`, or what clearing it from the end leaves), and no popAll
- * record past the `pops` it knows of (Up pulled back something it cannot
- * account for). Anything else stops the clear at once: 'blocked', nothing more
- * pressed. A bare box before the first key proves nothing either: it never
- * showed what the clear is for. The keys and their order are as they were.
- * @returns true | 'session' | 'blocked' | false (it would not clear)
+ * ⚠ EVERY KEY ON A FRESH LOOK. The pop records are read first; then the
+ * session and the screen, and nothing but the key follows that look. The key
+ * goes only into the input box itself (no dialog, a screen that reads) and no
+ * popAll record past the `pops` the clear knows of. Before the first key the
+ * box must be EXACTLY `first` when there is one (a recall: anything added is
+ * somebody's), else hold what the clear can account for (`accounts`); after a
+ * key, what clearing `text` from the end leaves.
+ *
+ * ⚠ AND THE SCREEN MUST ANSWER EACH KEY. A key that should change the box and
+ * does not within keyEffectMs (a UI that holds the keys and draws nothing)
+ * stops the clear: more keys would land later, blind, on whatever is there
+ * then. A C-u on an empty last line changes nothing, and is not waited on.
+ *
+ * @returns {{done: true, pressed}|{done: false, stop, pressed}}: stop is
+ *   'session', 'dialog' (or a screen that does not read), 'words' (text it
+ *   cannot account for), 'undrawn' (bare before any key: the box never showed
+ *   what the clear is for), 'record', 'stalled', or 'rounds' (it would not
+ *   clear)
  */
-async function clearInput(io, { text, lines, mark, pops }, o) {
+async function clearInput(io, { text, lines, mark, pops, markers = false, first = null }, o) {
   const rounds = Math.min(2000, Math.max(4, lines * 2 + 8));
   let pressed = 0;
+  const stop = (why) => ({ done: false, stop: why, pressed });
   for (let i = 0; i < rounds; i++) {
     for (const key of ['C-u', 'BSpace']) {
-      if ((await io.sameSession()) !== true) return 'session';
+      const more = popsSince(io, mark).length > pops;
+      if ((await io.sameSession()) !== true) return stop('session');
       const box = boxText(await io.capture());
-      if (box !== null && !typing.jobHold({ composerHolds: box })) {
-        if (!pressed) return 'blocked';
+      if (box !== null && !holdsText(box)) {
+        if (!pressed) return stop('undrawn');
         if (o.confirmMs) await io.sleep(o.confirmMs);
-        if (inputBare(await io.capture())) return true;
+        if (inputBare(await io.capture())) return { done: true, pressed };
         break;   // not bare after all: the round starts again with C-u, on a fresh look
       }
-      if (box === null || !accounts(box, text) || popsSince(io, mark).length > pops) return 'blocked';
+      if (box === null) return stop('dialog');
+      if (more) return stop('record');
+      if (!pressed && first !== null ? box !== first : !accounts(box, text, markers)) return stop('words');
       await io.keys(key);
       pressed++;
-      if (o.keyBeatMs) await io.sleep(o.keyBeatMs);
+      if (key === 'BSpace' || box.split('\n').pop() !== '') {
+        if (!(await answered(io, box, o))) return stop('stalled');
+      } else if (o.keyBeatMs) await io.sleep(o.keyBeatMs);
     }
   }
-  return false;
+  return stop('rounds');
+}
+
+/** Did the screen answer a key: does the box differ from `before`, the look it was pressed on? Read only, bounded. */
+async function answered(io, before, o) {
+  const start = Date.now();
+  if (o.keyBeatMs) await io.sleep(o.keyBeatMs);
+  for (;;) {
+    if (boxText(await io.capture()) !== before) return true;
+    if (Date.now() - start >= o.keyEffectMs) return false;
+    await io.sleep(o.pollMs);
+  }
 }
 
 async function waitForEnqueues(io, mark, n, o) {

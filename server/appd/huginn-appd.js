@@ -4753,7 +4753,7 @@ async function editCcQueueFor(name, targetId, action, newText) {
       const st = readSessionState(name);
       return !!st && st.transcript === file && ccQueueTracker.emptied(name, mark);
     },
-    sendText: (text) => sendTextToPane(name, text, { submit: true }),
+    sendText: (text, { requireBare = false } = {}) => sendTextToPane(name, text, { submit: true, requireBare }),
     sleep,
     log: (line) => log(`queue-edit: ${name}: ${line}`),
   };
@@ -5426,7 +5426,7 @@ function heldResult(name, text, held, fields) {
   return { ok: true, ...fields, submitted: false, held };
 }
 
-async function sendTextToPane(name, text, { submit = true, boxHolds = null, typed = false, shell = false } = {}) {
+async function sendTextToPane(name, text, { submit = true, boxHolds = null, typed = false, shell = false, requireBare = false } = {}) {
   const target = `=${name}:`;
   /**
    * A SHELL-MODE COMMAND, ON PURPOSE (`shell`, the route's `shell: true`).
@@ -5547,6 +5547,19 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
   // pane that already showed this text from one that has just received it, and
   // after the paste there is no telling.
   const before = submit ? await capturePaneLines(name) : null;
+  // ⚠ `requireBare` (only the queued-message edit's retype, lib/queueedit.js): the
+  // last look before the paste, with nothing else awaited in between. A dialog, a
+  // screen that does not read, or any text in the box (a person's words between
+  // two retyped messages): nothing is pasted, and the caller hands the message back.
+  if (requireBare) {
+    const look = await capturePaneLines(name, { escapes: true });
+    const holds = look && !typing.paneBlocks(typing.paneReadyForInput(look).why)
+      ? typing.composerText(look, { dropGhost: true }) : null;
+    if (holds === null || typing.jobHold({ composerHolds: holds })) {
+      log(`typing: ${name}: not typing a retyped queued message: the prompt is not bare, or a dialog is open`);
+      return { ok: false, code: 409, message: 'a dialog opened, or the prompt was not empty, so the message was not typed' };
+    }
+  }
   // `remember` rides the SUBMIT flag: a live-view text op is the person typing,
   // and writing it down as ours is what welded a draft to the next message (H1).
   const first = await pasteOnce(name, text, { remember: submit });

@@ -49,7 +49,7 @@ const HISTORY = 'a prompt from an hour ago';
 const MSG = 'deploy the release';
 const LINTER = 'and run the linter';
 const DOCS = 'then update the docs';
-const FAST = { popWaitMs: 200, popQuietMs: 20, pollMs: 2, paintWaitMs: 50, keyBeatMs: 0, confirmMs: 0, enqueueWaitMs: 50 };
+const FAST = { popWaitMs: 200, popQuietMs: 20, pollMs: 2, paintWaitMs: 50, keyBeatMs: 0, confirmMs: 0, enqueueWaitMs: 50, keyEffectMs: 300 };
 const GONE = 'This message isn\'t queued any more';
 const CLEAR_KEYS = ['C-u', 'BSpace'];
 
@@ -70,17 +70,19 @@ const st = (file) => ({ transcript: file, sessionId: SID, state: 'running', stat
  * popAll records wait for release(), which notes RECORDS in the key log.
  */
 class FakeCC {
-  constructor(file) {
+  constructor(file, { wrap = 0 } = {}) {
     this.file = file;
+    this.wrap = wrap;     // draw the input wrapped at this many characters a row (0: never)
     this.t = kit.tail({ sid: SID, t0: T0 });
     this.written = 0;
     this.queue = [];
     this.input = [''];
     this.keyLog = [];
     this.typed = [];
-    this.hooks = {};
+    this.hooks = {};      // beforeKey(k, cc), afterKey(k, cc), afterType(text, cc)
     this.modal = false;
-    this.intoDialog = 0;
+    this.intoDialog = 0;  // keys and messages that went into a dialog
+    this.intoDraft = 0;   // messages typed in behind words already in the prompt
     this.stalled = false;
     this.held = [];
     this.holdPops = false;
@@ -97,12 +99,21 @@ class FakeCC {
   enqueue(text) { this.queue.push(text); this.t.enqueue(text); this.flush(); }
   takeUnseen(text) { this.queue.splice(this.queue.indexOf(text), 1); }
   bare() { return this.input.length === 1 && this.input[0] === ''; }
+  rows() {
+    if (!this.wrap) return this.input;
+    const out = [];
+    for (const l of this.input) {
+      if (!l) { out.push(''); continue; }
+      for (let i = 0; i < l.length; i += this.wrap) out.push(l.slice(i, i + this.wrap));
+    }
+    return out;
+  }
   lines() {
     if (this.modal) {
       return ['Do you want to create probe.txt?', '', '❯ 1. Yes', '  2. Yes, and do not ask again', '  3. No', '',
         'Enter to select · Esc to cancel'];
     }
-    const box = this.queue.length && this.bare() ? ['Press up to edit queued messages'] : this.input;
+    const box = this.queue.length && this.bare() ? ['Press up to edit queued messages'] : this.rows();
     return ['● working on it', '', RULE, ...box.map((l, i) => (i ? `  ${l}` : `❯ ${l}`)), RULE,
       '  [x] Fable 5.2 · ctx 5%', '  ⏵⏵ auto mode on (shift+tab to cycle)'];
   }
@@ -143,17 +154,21 @@ class FakeCC {
       throw new Error(`unexpected key ${k}`);
     }
   }
+  // A paste goes wherever the pane is, as tmux would put it: into a dialog, or in behind words.
   sendText(text) {
-    this.keyLog.push(`TYPE:${text}`);
-    if (!this.bare()) throw new Error('typed into a prompt that holds text');
+    if (this.modal) { this.intoDialog++; this.keyLog.push(`TYPE-INTO-DIALOG:${text}`); return { ok: true, held: true, submitted: false }; }
+    if (!this.bare()) { this.intoDraft++; this.keyLog.push(`TYPE-BEHIND:${this.input.join('|')}:${text}`); }
+    else this.keyLog.push(`TYPE:${text}`);
     this.typed.push(text);
+    this.input = [''];
     this.enqueue(text);
+    if (this.hooks.afterType) this.hooks.afterType(text, this);
     return { ok: true, submitted: true };
   }
 }
 
 /** The job's io over the fake and a real tracker, as huginn-appd.js editCcQueueFor wires it. */
-function ioFor(cc, tr) {
+function ioFor(cc, tr, { onOps = null } = {}) {
   const file = cc.file;
   return {
     sameSession: async () => true,
@@ -167,6 +182,7 @@ function ioFor(cc, tr) {
     keys: async (...ks) => { for (const k of ks) cc.key(k); return true; },
     mark: () => fs.statSync(file).size,
     opsSince: (mark) => {
+      if (onOps) onOps(cc);   // the screen may change while the transcript is scanned
       const size = fs.statSync(file).size;
       return size <= mark ? [] : cq.scanQueueOps(fs, file, mark, size).records;
     },
@@ -178,8 +194,8 @@ function ioFor(cc, tr) {
 }
 
 /** A session whose tracker lists `texts` (certain, editable), and the item for `target`. */
-function listed(texts, target = texts[0]) {
-  const cc = new FakeCC(scratchFile());
+function listed(texts, target = texts[0], opts = {}) {
+  const cc = new FakeCC(scratchFile(), opts);
   const tr = new cq.QueueTracker();
   for (const t of texts) cc.enqueue(t);
   const items = ioFor(cc, tr).queue();
@@ -200,14 +216,15 @@ const clearKeys = (cc) => cc.keyLog.filter((k) => CLEAR_KEYS.includes(k)).length
 
 // ---- a dialog: no key reaches it -----------------------------------------------------------
 
-test('a dialog opens between Up and the clear (Up popped): no key after Up, unknown, the others handed back', async () => {
+test('a dialog opens between Up and the clear (Up popped): no key after Up, unknown, nothing offered twice (probe 6)', async () => {
   const { cc, tr, target } = listed([MSG, LINTER]);
   cc.hooks.afterKey = (k, c) => { if (k === 'Up') c.modal = true; };
   const out = await del(cc, tr, target);
   assert.deepEqual(cc.keyLog, ['Up'], `no key after Up; the log: ${cc.keyLog.join(' ')}`);
   assert.equal(cc.intoDialog, 0, 'not one key into the dialog');
-  assert.deepEqual([out.ok, out.result, out.unsent], [false, 'unknown', [LINTER]], JSON.stringify(out));
+  assert.deepEqual([out.ok, out.result, out.unsent], [false, 'unknown', undefined], JSON.stringify(out));
   assert.match(out.error, /dialog/);
+  assert.match(out.error, /in the prompt now/, 'it says where the messages are');
   assert.deepEqual(cc.input, [MSG, LINTER], 'what Up pulled back is in the prompt, untouched');
   assert.deepEqual(cc.typed, []);
 });
@@ -329,6 +346,113 @@ test('the normal popped path: a delete and an edit, key for key as before', asyn
   assert.equal(clearKeys(b.cc), 3);
 });
 
+// ---- the hostile check's probes (zz-probe-clear 1, 2, 3a, 3b, 4a, 4b, 5, 7; 6 is the first test) ----
+
+const LONG1 = 'please go through every file under the release folder and check the version strings agree with the tag';
+const LONG2 = 'and after that write a short summary of anything that did not agree, with the file name and the line number';
+const PROD = { ...FAST, popWaitMs: qe.DEFAULTS.popWaitMs, popQuietMs: qe.DEFAULTS.popQuietMs };
+
+test('messages too long for one row, their records 3.5 s late: waited for, then a normal delete (probe 1)', async () => {
+  const { cc, tr, target } = listed([LONG1, LONG2], LONG1, { wrap: 60 });
+  cc.hooks.beforeKey = (k, c) => {
+    if (k !== 'Up' || c.holdPops) return;
+    c.holdPops = true;
+    setTimeout(() => c.release(), 3500);   // inside popWaitMs + LATE_POP_EXTRA_MS
+  };
+  const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' }, PROD);
+  assert.deepEqual(cc.keyLog, ['Up', 'RECORDS', 'C-u', 'BSpace', 'C-u', `TYPE:${LONG2}`],
+    `no clear key before the records landed; the log: ${cc.keyLog.join(' ')}`);
+  assert.deepEqual(out, { ok: true, result: 'deleted' }, JSON.stringify(out));
+});
+
+test('the UI stalls after drawing what Up pulled back: one clear key, no change, nothing more; the others handed back (probe 2)', async () => {
+  const { cc, tr, target } = listed([MSG, LINTER, DOCS]);
+  cc.hooks.afterKey = (k, c) => { if (k === 'Up') c.stalled = true; };
+  const out = await del(cc, tr, target);
+  assert.deepEqual(cc.keyLog, ['Up', 'C-u'], `one key, then nothing into a screen that did not answer it; the log: ${cc.keyLog.join(' ')}`);
+  assert.deepEqual([out.ok, out.result, out.unsent], [false, 'unknown', [LINTER, DOCS]], JSON.stringify(out));
+  assert.match(out.error, /may still be in the prompt/);
+  cc.resume();   // the held key lands now
+  for (const t of [LINTER, DOCS]) assert.ok(cc.input.join('\n').includes(t) || out.unsent.includes(t), `${t} lost`);
+});
+
+test('Up recalls a line and somebody types after it during the pop wait: nothing pressed, their words kept (probe 3a)', async () => {
+  const { cc, tr, target } = stale();
+  cc.hooks.afterKey = (k, c) => { if (k === 'Up') setTimeout(() => { c.input[c.input.length - 1] += ' and my own words'; }, 50); };
+  const out = await del(cc, tr, target);
+  assert.deepEqual(cc.keyLog, ['Up'], `no clear key; the log: ${cc.keyLog.join(' ')}`);
+  assert.deepEqual([out.ok, out.result], [false, 'unknown'], JSON.stringify(out));
+  assert.deepEqual(cc.input, [`${HISTORY} and my own words`]);
+  assert.deepEqual(textsListed(cc, tr), [target.text], 'nothing proven: still listed');
+});
+
+test('Up shows nothing and somebody types during the pop wait: nothing pressed, their words kept (probe 3b)', async () => {
+  const { cc, tr, target } = stale();
+  cc.history = '';
+  cc.hooks.afterKey = (k, c) => { if (k === 'Up') setTimeout(() => { c.input = ['my own words']; }, 50); };
+  const out = await del(cc, tr, target);
+  assert.deepEqual(cc.keyLog, ['Up'], `no clear key; the log: ${cc.keyLog.join(' ')}`);
+  assert.deepEqual([out.ok, out.result], [false, 'unknown'], JSON.stringify(out));
+  assert.deepEqual(cc.input, ['my own words']);
+});
+
+test('a dialog opens between two retyped messages: nothing typed into it, the rest handed back (probe 4a)', async () => {
+  const { cc, tr, target } = listed([MSG, LINTER, DOCS]);
+  cc.hooks.afterType = (t, c) => { if (t === LINTER) c.modal = true; };
+  const out = await del(cc, tr, target);
+  assert.equal(cc.intoDialog, 0, `a retyped message went into the dialog; the log: ${cc.keyLog.join(' ')}`);
+  assert.deepEqual(cc.typed, [LINTER]);
+  assert.deepEqual([out.ok, out.result, out.unsent], [false, 'unknown', [DOCS]], JSON.stringify(out));
+  assert.match(out.error, /dialog/);
+});
+
+test('somebody starts typing between two retyped messages: nothing typed in behind their words (probe 4b)', async () => {
+  const { cc, tr, target } = listed([MSG, LINTER, DOCS]);
+  cc.hooks.afterType = (t, c) => { if (t === LINTER) c.input = ['wait, one more']; };
+  const out = await del(cc, tr, target);
+  assert.equal(cc.intoDraft, 0, `a retyped message went in behind their words; the log: ${cc.keyLog.join(' ')}`);
+  assert.deepEqual(cc.input, ['wait, one more']);
+  assert.deepEqual([out.ok, out.result, out.unsent], [false, 'unknown', [DOCS]], JSON.stringify(out));
+});
+
+test('a dialog drawn while the pop records are scanned: the scan comes before the look, no key into it (probe 5)', async () => {
+  const { cc, tr, target } = listed([MSG, LINTER]);
+  let opened = false;
+  const io = ioFor(cc, tr, { onOps: (c) => { if (!opened && c.keyLog.includes('C-u')) { opened = true; c.modal = true; } } });
+  const out = await qe.editCcQueue(io, { targetId: target.id, action: 'delete' }, FAST);
+  assert.equal(cc.intoDialog, 0, `a clear key reached the dialog; the log: ${cc.keyLog.join(' ')}`);
+  assert.deepEqual(cc.keyLog, ['Up', 'C-u']);
+  assert.deepEqual([out.ok, out.result, out.unsent], [false, 'unknown', [LINTER]], JSON.stringify(out));
+});
+
+test('somebody pastes (drawn as a marker) as the clear empties the box: no key into their paste (probe 7)', async () => {
+  const FIVE = 'step one\nstep two\nstep three\nstep four\nstep five';
+  const MARK = '[Pasted text #1 +40 lines]';
+  const { cc, tr, target } = listed([MSG, FIVE]);
+  let pasted = false;
+  let intoPaste = 0;
+  cc.hooks.beforeKey = (k, c) => { if (c.input.length === 1 && c.input[0] === MARK) intoPaste++; };
+  cc.hooks.afterKey = (k, c) => { if (k === 'C-u' && c.bare() && !pasted) { pasted = true; c.input = [MARK]; } };
+  const out = await del(cc, tr, target);
+  assert.equal(intoPaste, 0, `a clear key went into their paste; the log: ${cc.keyLog.join(' ')}`);
+  assert.deepEqual(cc.input, [MARK]);
+  assert.deepEqual([out.ok, out.result, out.unsent], [false, 'unknown', [FIVE]], JSON.stringify(out));
+  assert.equal(clearKeys(cc), 11, 'the six lines took eleven keys, then nothing more');
+});
+
+test('a clear that runs out of rounds after keys: stops, says part may still be in the prompt, the others handed back', async () => {
+  // No spaces: a deleted space at a row's end is not drawn, and would read as a key the screen did not answer.
+  const LONG = 'a-long-line-that-the-clear-only-ever-takes-one-character-off-at-a-time-however-hard-it-presses';
+  const { cc, tr, target } = listed([MSG, LONG]);
+  const apply0 = cc.apply.bind(cc);
+  cc.apply = (k) => apply0(k === 'C-u' ? 'BSpace' : k);   // a C-u that takes one character, like BSpace
+  const out = await del(cc, tr, target);
+  assert.equal(clearKeys(cc), 24, `12 rounds of C-u and BSpace; the log: ${cc.keyLog.join(' ')}`);
+  assert.deepEqual([out.ok, out.result, out.unsent], [false, 'unknown', [LONG]], JSON.stringify(out));
+  assert.match(out.error, /would not clear.*may still be in the prompt/);
+  assert.deepEqual(cc.typed, []);
+});
+
 // ---- the daemon's real path: fixtures/fake-cc-history.js in tmux -------------------------------
 
 let PORT = 29660 + (process.pid % 20);
@@ -336,6 +460,7 @@ const TMUX_SOCK = `huginn-qreads-${process.pid}`;
 const DSID = '00000000-0000-4000-8000-0000000000d5';
 const ESC = String.fromCharCode(27);
 const C_U = String.fromCharCode(21);
+const DEL = String.fromCharCode(127);
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 let tmp, token, daemon, base;
 let saidByDaemon = '';
@@ -473,6 +598,36 @@ test('daemon: a dialog opens at the first clear key: nothing more reached the pa
   assert.deepEqual(body.ccQueue.items.map((i) => i.text), [p.stale], 'still listed');
   const got = await bytesBeforeMarker(p);
   assert.ok(UP.map((u) => u + C_U).includes(got), `one Up and one C-u, nothing else; got ${JSON.stringify(got)}`);
+});
+
+test('daemon, popped path (fixtures/fake-cc-queue.js): each clear key on a real look, the others typed back, keys counted', async () => {
+  const name = `qr-pop-${process.pid}`;
+  const transcript = path.join(tmp, 'pop.jsonl');
+  const submitted = path.join(tmp, 'pop.submitted');
+  const keys = path.join(tmp, 'pop.keys');
+  fs.writeFileSync(transcript, `${JSON.stringify({ type: 'user', message: { content: 'start working' } })}\n`);
+  tmux(['new-session', '-d', '-s', name, '-c', tmp, '-x', '100', '-y', '30',
+    `env HG_CCQ_TRANSCRIPT=${q(transcript)} HG_CCQ_LOG=${q(submitted)} HG_CCQ_KEYS=${q(keys)} `
+    + `HG_CCQ_QUEUED=${q(JSON.stringify([MSG, LINTER, DOCS]))} `
+    + `${q(process.execPath)} ${q(path.join(__dirname, 'fixtures', 'fake-cc-queue.js'))}`]);
+  untilDrawn(TMUX_SOCK, name, /Press up to edit queued messages/);
+  await wait(1100); // a state stamp must be after the session's creation second
+  fs.writeFileSync(path.join(tmp, 'state', name), JSON.stringify({
+    state: 'running', sessionId: '00000000-0000-4000-8000-000000000002', transcript, cwd: tmp, ts: Date.now(),
+  }));
+  const scr = await api(`/v1/sessions/${name}/screen`);
+  assert.deepEqual(scr.body.ccQueue.items.map((i) => i.text), [MSG, LINTER, DOCS]);
+  const target = scr.body.ccQueue.items[1];
+  const res = await api(`/v1/sessions/${name}/queued/${target.id}/delete`, { method: 'POST', body: '{}' });
+  assert.deepEqual([res.status, res.body.ok, res.body.result], [200, true, 'deleted'], JSON.stringify(res.body));
+  assert.deepEqual(res.body.ccQueue.items.map((i) => i.text), [MSG, DOCS]);
+  const sent = readOr(submitted).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.deepEqual(sent, [MSG, DOCS], 'the others typed back, one message each, in order');
+  const got = await bytesBeforeMarker({ name, keys });
+  const up = UP.find((u) => got.startsWith(u));
+  assert.ok(up, `Up first; got ${JSON.stringify(got.slice(0, 20))}`);
+  const clear = /^[\x15\x7f\x08]*/.exec(got.slice(up.length))[0].replace(/\x08/g, DEL);
+  assert.equal(clear, `${C_U}${DEL}${C_U}${DEL}${C_U}`, 'three lines: C-u BSpace C-u BSpace C-u, nothing more');
 });
 
 test('daemon: Up recalls history: one C-u clears it, gone, the stale message no longer listed', async () => {
