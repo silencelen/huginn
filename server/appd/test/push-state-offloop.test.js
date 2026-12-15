@@ -202,14 +202,11 @@ async function pushedBy(run, from) {
     throw new Error(`${e.message}; the daemon said:\n${run.out.slice(from).slice(-2000)}`);
   }
 }
-/** A tick now (a hold begun and ended) and its baseline on disk: a finish after this is news to the watcher. */
-async function firstLook(run) {
+/** A tick now (a hold begun and ended) and a baseline on disk that holds [chat]: a finish after this is news to the watcher. */
+async function firstLook(run, chat) {
   assert.equal((await hold(run)).status, 200);
   assert.equal((await unhold(run)).status, 200);
-  const a = await until('the watcher\'s first look on disk', () => { const s = readJson(dataFile(run.root, 'alerts.json')); return s && s.prev ? s : null; });
-  // A chat's updatedAt counts whole seconds: a finish stamped in the second of the look is not news to it.
-  const sec = Math.floor((a.prevAt || Date.now()) / 1000);
-  await until('a second past the look', () => Math.floor(Date.now() / 1000) > sec, 3_000, 20);
+  await until('the watcher\'s first look at the chat on disk', () => { const s = readJson(dataFile(run.root, 'alerts.json')); return s && s.prev && s.prev.chats && s.prev.chats[chat] ? s : null; });
 }
 /** The first `event: state` frame of the watch stream, as [install] sees it. */
 async function firstStreamFrame(run, install) {
@@ -285,7 +282,7 @@ test('(a) a tick that sends a push makes no synchronous write under the data dir
   const run = await startDaemon(root);
   assert.equal((await register(run, LIVE, LIVE_TOKEN)).status, 200);
   const chat = await makeChat(run);
-  await firstLook(run);
+  await firstLook(run, chat);
   await until('push.json on disk', () => diskTokens(root));
   clearLog(root);
   const from = run.out.length;
@@ -304,7 +301,7 @@ test('push.json on a slow disk: (b) request paths, (a) the alert tick\'s push, (
   assert.equal((await register(run, LIVE, LIVE_TOKEN)).status, 200);
   await until('push.json on disk', () => diskTokens(root) && diskTokens(root)[LIVE]);
   const chat = await makeChat(run);
-  await firstLook(run);
+  await firstLook(run, chat);
 
   await t.test('(b) the request paths that read push.json read no file', async (tt) => {
     clearLog(root);
@@ -404,7 +401,7 @@ test('push.json at start and a dead token: (e) a corrupt file, (d) the row lands
     assert.equal((diskTokens(root)[DEAD] || {}).pushEpoch, row.pushEpoch, 'and push.json on disk holds the new epoch');
     // For (d): a chat the watcher has looked at once; the stop saves it all.
     chat = await makeChat(run);
-    await firstLook(run);
+    await firstLook(run, chat);
     await stopDaemon(run.child);
   });
 
