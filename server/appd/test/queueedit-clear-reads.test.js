@@ -168,7 +168,7 @@ class FakeCC {
 }
 
 /** The job's io over the fake and a real tracker, as huginn-appd.js editCcQueueFor wires it. */
-function ioFor(cc, tr, { onOps = null } = {}) {
+function ioFor(cc, tr, { onOps = null, onCapture = null } = {}) {
   const file = cc.file;
   return {
     sameSession: async () => true,
@@ -178,7 +178,8 @@ function ioFor(cc, tr, { onOps = null } = {}) {
       return { certain: w.certain, items: (tr.items(NAME) || []).map((i) => ({ id: i.id, system: !!i.system, text: i.text })) };
     },
     departed: (id) => tr.departed(NAME, id),
-    capture: async () => cc.lines(),
+    // `onCapture`: the screen changes on a LOOK, not on a clock, so a starved machine cannot reorder it.
+    capture: async () => { if (onCapture) onCapture(cc); return cc.lines(); },
     keys: async (...ks) => { for (const k of ks) cc.key(k); return true; },
     mark: () => fs.statSync(file).size,
     opsSince: (mark) => {
@@ -378,8 +379,13 @@ test('the UI stalls after drawing what Up pulled back: one clear key, no change,
 
 test('Up recalls a line and somebody types after it during the pop wait: nothing pressed, their words kept (probe 3a)', async () => {
   const { cc, tr, target } = stale();
-  cc.hooks.afterKey = (k, c) => { if (k === 'Up') setTimeout(() => { c.input[c.input.length - 1] += ' and my own words'; }, 150); };
-  const out = await del(cc, tr, target);
+  let upAt = 0;
+  cc.hooks.afterKey = (k) => { if (k === 'Up') upAt = Date.now(); };
+  // On the first look 400 ms or more after Up: long after the recall settled, inside the wait.
+  const typeIn = (c) => {
+    if (upAt && !c.typedIn && Date.now() - upAt >= 400) { c.typedIn = true; c.input[c.input.length - 1] += ' and my own words'; }
+  };
+  const out = await qe.editCcQueue(ioFor(cc, tr, { onCapture: typeIn }), { targetId: target.id, action: 'delete' }, FAST);
   assert.deepEqual(cc.keyLog, ['Up'], `no clear key; the log: ${cc.keyLog.join(' ')}`);
   assert.deepEqual([out.ok, out.result], [false, 'unknown'], JSON.stringify(out));
   assert.deepEqual(cc.input, [`${HISTORY} and my own words`]);
@@ -389,9 +395,16 @@ test('Up recalls a line and somebody types after it during the pop wait: nothing
 test('Up shows nothing and somebody types during the pop wait: nothing pressed, their words kept (probe 3b)', async () => {
   const { cc, tr, target } = stale();
   cc.history = '';
-  // After FAST's paint wait (50 ms): a whole line before it counts as what Up drew (S1).
-  cc.hooks.afterKey = (k, c) => { if (k === 'Up') setTimeout(() => { c.input = ['my own words']; }, 150); };
-  const out = await del(cc, tr, target);
+  let upAt = 0;
+  cc.hooks.afterKey = (k) => { if (k === 'Up') upAt = Date.now(); };
+  // A whole line inside the paint wait (50 ms here) counts as what Up drew (S1). The words come
+  // on the first look 500 ms or more after Up: the prompt was seen bare long before, and the
+  // pop wait (1 s here) is still running, so the edit looks at them before it answers.
+  const typeIn = (c) => {
+    if (upAt && !c.typedIn && Date.now() - upAt >= 500) { c.typedIn = true; c.input = ['my own words']; }
+  };
+  const out = await qe.editCcQueue(ioFor(cc, tr, { onCapture: typeIn }), { targetId: target.id, action: 'delete' },
+    { ...FAST, popWaitMs: 1000 });
   assert.deepEqual(cc.keyLog, ['Up'], `no clear key; the log: ${cc.keyLog.join(' ')}`);
   assert.deepEqual([out.ok, out.result], [false, 'unknown'], JSON.stringify(out));
   assert.deepEqual(cc.input, ['my own words']);
@@ -443,26 +456,28 @@ test('somebody pastes (drawn as a marker) as the clear empties the box: no key i
 
 // ---- the re-check's probes (zz-probe-mend S1, S3, A1) ------------------------------------------
 
-test('a recall Claude Code draws 150 ms after Up (a held Up): still cleared, gone (S1)', async () => {
+test('a recall Claude Code draws late, after the pop wait (a held Up): still cleared, gone (S1)', async () => {
   const { cc, tr, target } = stale();
-  cc.hooks.beforeKey = (k, c) => { if (k === 'Up') { c.stalled = true; setTimeout(() => c.resume(), 150); } };
-  const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' },
+  let upAt = 0;
+  cc.hooks.beforeKey = (k, c) => { if (k === 'Up') { upAt = Date.now(); c.stalled = true; } };
+  // The held Up lands on the first look 300 ms or more after it: past FAST's pop wait (200 ms),
+  // inside the production paint wait (1 s), however late a starved machine takes its looks.
+  const draw = (c) => { if (c.stalled && upAt && Date.now() - upAt >= 300) c.resume(); };
+  const out = await qe.editCcQueue(ioFor(cc, tr, { onCapture: draw }), { targetId: target.id, action: 'delete' },
     { ...FAST, keyBeatMs: 60, pollMs: 50, paintWaitMs: qe.DEFAULTS.paintWaitMs });
   assert.deepEqual(out, { ok: false, result: 'gone', error: GONE }, `left in the prompt: ${JSON.stringify(cc.input)}`);
   assert.deepEqual(cc.keyLog, ['Up', 'C-u']);
   assert.ok(cc.bare(), 'nothing left in the prompt');
 });
 
-test('a two-line recall drawn in two frames 30 ms apart: taken once it reads the same twice, gone (S3)', async () => {
+test('a two-line recall drawn in two frames: taken once it reads the same twice, gone (S3)', async () => {
   const { cc, tr, target } = stale();
   cc.history = `${HISTORY}\nand its second line`;
-  cc.hooks.afterKey = (k, c) => {
-    if (k !== 'Up') return;
-    const full = c.input.slice();
-    c.input = [full[0]];
-    setTimeout(() => { c.input = full; }, 30);
-  };
-  const out = await del(cc, tr, target);
+  let full = null;
+  cc.hooks.afterKey = (k, c) => { if (k === 'Up') { full = c.input.slice(); c.input = [full[0]]; } };
+  let looks = 0;
+  const frame = (c) => { if (full && ++looks === 2) c.input = full; };   // the second frame, on the second look
+  const out = await qe.editCcQueue(ioFor(cc, tr, { onCapture: frame }), { targetId: target.id, action: 'delete' }, FAST);
   assert.deepEqual(out, { ok: false, result: 'gone', error: GONE }, `left in the prompt: ${JSON.stringify(cc.input)}`);
   assert.deepEqual(cc.keyLog, ['Up', 'C-u', 'BSpace', 'C-u']);
 });
