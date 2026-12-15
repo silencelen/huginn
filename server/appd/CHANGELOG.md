@@ -9,6 +9,30 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.30.10 — 2026-12-14
+
+### Fixed
+- Queued-message bubbles no longer pile up at the bottom of a chat after the messages were sent. Claude Code records a
+  message from another session with its hop-chain when it is queued but without it when it is taken mid-turn; the
+  queue reader now pairs the two, so it no longer keeps a stand-in that made it lose track of which message Claude took.
+- Deleting or editing a queued message that Claude Code no longer holds now answers "This message isn't queued any
+  more" (result `gone`) and drops the stale bubbles, instead of "Couldn't tell what's queued; nothing was changed". It
+  answers `gone` only when Up visibly recalled an earlier prompt, the prompt was cleared and no message came back;
+  every other case answers `unknown` with the reason.
+- Editing a queued message now reads the screen before every key it uses to clear the prompt and before typing each
+  message back. It presses nothing into a dialog, an unreadable screen or words someone typed, stops when the screen
+  does not answer a key, waits for a message that shows up before its record and then edits it normally instead of
+  erasing it, and types messages back only into an empty prompt. Messages it could not put back are listed to send
+  again; messages still in the prompt are not.
+- A quick chat made in the same second as the alert watcher's last look, and already answered when the watcher first
+  saw it, now announces its finish; its whole-second creation time was compared with the look's millisecond time.
+- A message from another session that was taken mid-turn is drawn once, not twice, when a chat is first opened.
+- Tests: new checks for the paths above; the session-list preview memo test again leaves out the usage check's
+  off-loop transcript reads, and the push test's first look waits until the watcher has seen its chat.
+
+### Changed
+- The API reference lists the queued-message edit and delete route and its results.
+
 ## 3.30.9 — 2026-12-14
 
 ### Fixed
