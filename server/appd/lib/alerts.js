@@ -376,8 +376,16 @@ function decideAlerts(prev, next, sent, now, prevAt = 0) {
     // means it came into existence while we were watching, so its finish is news;
     // older means it predates us, and it is not.
     if (!before) {
-      const createdMs = (Number(cur.createdAt) || 0) * 1000;
-      const bornSincePrev = prevAt > 0 && createdMs > prevAt;
+      // createdAt counts whole seconds and prevAt milliseconds, so the two are
+      // compared in whole seconds, inclusive. A chat absent from the last look and
+      // stamped in or after that look's second was either made after the look or
+      // not seen by it: its finish is news. Comparing createdAt * 1000 with prevAt
+      // read a chat made later in the look's own second (22 s against 22.862 s) as
+      // older than the look, and a quick ask answered before the next tick was
+      // announced on no channel. A chat with no recorded creation time never counts
+      // as new, as before.
+      const createdSec = Number(cur.createdAt) || 0;
+      const bornSincePrev = prevAt > 0 && createdSec > 0 && createdSec >= Math.floor(prevAt / 1000);
       if (!bornSincePrev || !(cur.finishedRuns > 0) || cur.running) continue;
       const key = `chat:${id}:${cur.finishedRuns}`;
       if (fresh(key)) {
