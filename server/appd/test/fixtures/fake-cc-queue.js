@@ -20,10 +20,12 @@
 // Env: HG_CCQ_TRANSCRIPT  the transcript the queue records are appended to
 //      HG_CCQ_QUEUED      JSON array of texts queued at start
 //      HG_CCQ_LOG         file each submitted message is appended to, as JSON
+//      HG_CCQ_KEYS        (optional) file every byte typed at it is appended to
 const fs = require('node:fs');
 
 const TRANSCRIPT = process.env.HG_CCQ_TRANSCRIPT;
 const LOG = process.env.HG_CCQ_LOG;
+const KEYS = process.env.HG_CCQ_KEYS || '';
 const SID = '00000000-0000-4000-8000-000000000002';
 const RULE = '─'.repeat(60);
 const SYSTEM = /^<(task-notification|cross-session-message)[\s>]/;
@@ -76,6 +78,7 @@ function key(k) {
 }
 
 function feed(d) {
+  if (KEYS) fs.appendFileSync(KEYS, d, 'latin1');
   buf += d;
   for (;;) {
     if (!buf) break;
