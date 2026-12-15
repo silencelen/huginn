@@ -254,13 +254,21 @@ async function editCcQueue(io, req = {}, options = {}) {
     // LATE_POP_EXTRA_MS after Up) for pop records, and so does a record that
     // came after the pop wait. A record: Up popped, and the edit goes on as
     // any popped edit does, so nothing is lost. None: the line is a recall,
-    // and only the one the first look after Up showed (clearRecalled).
-    const box = boxText(await io.capture());
-    const holdsLine = holdsText(box);
-    if (popsSince(io, mark).length || (holdsLine && typedPre.length)) {
-      const left = upAt + o.popWaitMs + LATE_POP_EXTRA_MS - Date.now();
-      popped = await waitForPops(io, mark, Infinity, { ...o, popWaitMs: Math.max(0, left) });
+    // and only the one the first look after Up showed (clearRecalled). The
+    // screen, too, gets the whole bound to settle on what Up drew (a starved
+    // UI can draw it late): reads only, and a box that never settles in that
+    // time answers `unknown` with nothing pressed.
+    const bound = upAt + o.popWaitMs + LATE_POP_EXTRA_MS;
+    let box = await lookAfterUp(io, seen, upAt, o);
+    while (box !== null && !popsSince(io, mark).length && Date.now() < bound
+      && (seen.first === undefined || (holdsText(box) && typedPre.length))) {
+      await io.sleep(o.pollMs);
+      box = await lookAfterUp(io, seen, upAt, o);
     }
+    if (popsSince(io, mark).length) {
+      popped = await waitForPops(io, mark, Infinity, { ...o, popWaitMs: Math.max(0, bound - Date.now()) });
+    }
+    const holdsLine = holdsText(box);
     if (!popped.length) {
       if (holdsLine && typeof seen.first === 'string') {
         return clearRecalled(io, { recall: seen.first, shown: showsQueued(seen.first, items), mark, act, target, log }, o);
@@ -393,25 +401,30 @@ async function waitForPops(io, mark, expected, o, seen = null, upAt = 0) {
   for (;;) {
     pops = (io.opsSince(mark) || []).filter((r) => r && r.operation === 'popAll' && typeof r.content === 'string')
       .map((r) => r.content);
-    if (seen && seen.first === undefined) {
-      const at = Date.now();
-      const box = boxText(await io.capture());
-      if (!holdsText(box)) {
-        seen.last = undefined;
-        if (box !== null && at - upAt >= o.paintWaitMs) seen.first = null;
-      } else if (box !== seen.last) {
-        seen.last = box;
-        seen.lastAt = at;
-      } else if (at - seen.lastAt >= STABLE_MS) {
-        seen.first = box;
-      }
-    }
+    if (seen && seen.first === undefined) await lookAfterUp(io, seen, upAt, o);
     const now = Date.now();
     if (pops.length !== count) { count = pops.length; changedAt = now; }
     if (count > 0 && (count >= expected || now - changedAt >= o.popQuietMs)) return pops;
     if (now - start >= o.popWaitMs) return pops;
     await io.sleep(o.pollMs);
   }
+}
+
+/** One look after Up, read as waitForPops reads it, deciding seen.first while it is undecided. Returns the box. */
+async function lookAfterUp(io, seen, upAt, o) {
+  const at = Date.now();
+  const box = boxText(await io.capture());
+  if (seen.first !== undefined) return box;
+  if (!holdsText(box)) {
+    seen.last = undefined;
+    if (box !== null && at - upAt >= o.paintWaitMs) seen.first = null;
+  } else if (box !== seen.last) {
+    seen.last = box;
+    seen.lastAt = at;
+  } else if (at - seen.lastAt >= STABLE_MS) {
+    seen.first = box;
+  }
+  return box;
 }
 
 async function waitForPaint(io, o, seen) {
