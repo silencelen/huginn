@@ -8,8 +8,8 @@
 // message the person picked is gone. Or Up never reached the prompt: a dialog
 // took it, or the UI has not drawn it yet, and Claude Code may still hold the
 // message. Only the pane tells them apart: the prompt, bare before Up, now holds
-// a recalled line, no pop has arrived, and the prompt is then cleared (as it
-// always was; no key added or moved). Only then is the answer `gone` and the
+// a recalled line, no pop has arrived, and the prompt is then cleared (each
+// clear key on a fresh look, queueedit-clear-reads.test.js). Only then is the answer `gone` and the
 // session's queue tracker told (QueueTracker.emptied): the typed messages it
 // listed from before the edit's mark are gone, what was enqueued after it
 // stays, and so do the system items. Anything less is `unknown`, and the queue
@@ -293,8 +293,11 @@ const LATE = /came back into the prompt.*cleared with it.*send again/;
 // A line in the prompt that equals a message queued before Up decides nothing by itself: a pop
 // whose record is late draws it, and so does Up recalling the newest history entry when that is
 // the very message a stale list still shows. Its popAll record decides, waited for (a read, no
-// key) until popWaitMs + LATE_POP_EXTRA_MS after Up. What the clear removed is handed back as `unsent`, never
-// the target of a delete; an edit's target in its original words, since the edit did not happen.
+// key) until popWaitMs + LATE_POP_EXTRA_MS after Up, BEFORE anything is cleared: a record that
+// lands in time makes it a pop, and the edit goes on as any popped edit does (nothing lost). A
+// record later than that, or for a line not on the list, finds the line cleared: what the clear
+// removed is handed back as `unsent`, never the target of a delete; an edit's target in its
+// original words, since the edit did not happen.
 
 test('(a) the newest history entry is the stale message itself, and no pop ever comes: gone, nothing unsent', async () => {
   const { cc, tr, target } = staleSession();
@@ -318,21 +321,20 @@ function poppedLate() {
   return { cc, tr, target };
 }
 
-test('(b, d) a delete: the record lands within the bound, so it was a pop: unknown, unsent without the target', async () => {
+test('(b, d) a delete: the records land within the bound, before any clear key, so it was a pop: the other message typed back', async () => {
   const { cc, tr, target } = poppedLate();
   const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' }, FAST);
-  assert.deepEqual([out.ok, out.result, out.unsent], [false, 'unknown', ['typed meanwhile']], JSON.stringify(out));
-  assert.match(out.error, LATE);
-  assert.deepEqual(cc.typed, []);
-  assert.ok(cc.bare());
+  assert.deepEqual(out, { ok: true, result: 'deleted' }, JSON.stringify(out));
+  assert.deepEqual(cc.keyLog, ['Up', 'C-u', 'BSpace', 'C-u', 'TYPE:typed meanwhile']);
+  assert.deepEqual(textsListed(cc, tr), ['typed meanwhile']);
 });
 
-test('(b) an edit: the same, and its target is listed in its original words', async () => {
+test('(b) an edit: the same, and the new words take the target\'s place', async () => {
   const { cc, tr, target } = poppedLate();
-  const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'edit', newText: 'never typed' }, FAST);
-  assert.deepEqual([out.ok, out.result, out.unsent], [false, 'unknown', [MSG, 'typed meanwhile']], JSON.stringify(out));
-  assert.match(out.error, LATE);
-  assert.deepEqual(cc.typed, [], 'the new text is never typed');
+  const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'edit', newText: 'reworded' }, FAST);
+  assert.deepEqual(out, { ok: true, result: 'edited' }, JSON.stringify(out));
+  assert.deepEqual(cc.typed, ['reworded', 'typed meanwhile']);
+  assert.deepEqual(textsListed(cc, tr), ['reworded', 'typed meanwhile']);
 });
 
 test('(c) the residual: a record that comes only after the bound is taken for a recall: gone, and it then leaves the queue uncertain', async () => {
@@ -345,17 +347,15 @@ test('(c) the residual: a record that comes only after the bound is taken for a 
   assert.deepEqual([w.count, w.certain], [0, false], 'a pop naming a message the tracker let go of: not trusted');
 });
 
-test('(d) the pops land after the pop wait, before the look at the prompt: the other message listed, not the target', async () => {
+test('(d) the pops land after the pop wait, before the look at the prompt: a normal delete, the other message typed back', async () => {
   const { cc, tr, target } = listedSession(MSG, { unseen: false });
   cc.enqueue('and run the linter');
   cc.holdPops = true;
   const out = await qe.editCcQueue(ioFor(cc, tr, { onCapture: (n, c) => { if (n === 1) c.release(); } }),
     { targetId: target.id, action: 'delete' }, FAST);
-  assert.deepEqual([out.result, out.unsent], ['unknown', ['and run the linter']], JSON.stringify(out));
-  assert.match(out.error, LATE);
-  assert.doesNotMatch(out.error, /check the prompt/);
-  assert.ok(cc.bare());
-  assert.deepEqual(cc.typed, []);
+  assert.deepEqual(out, { ok: true, result: 'deleted' }, JSON.stringify(out));
+  assert.deepEqual(cc.keyLog, ['Up', 'C-u', 'BSpace', 'C-u', 'TYPE:and run the linter']);
+  assert.deepEqual(textsListed(cc, tr), ['and run the linter']);
 });
 
 test('(d) the record lands during the clear and only the target was popped: unknown, nothing unsent, and it says so', async () => {
@@ -378,28 +378,41 @@ test('the session starts a new transcript just before Up: the tracker cannot con
   assert.deepEqual(cc.typed, []);
 });
 
-test('late pops, and the clear gives up part-way through a tall message: what it erased is still offered', async () => {
+test('a late pop lands during the clear of a line not on the list: the clear stops at the record, what it erased is still offered', async () => {
+  const three = 'step one of the plan\nstep two of the plan\nstep three of the plan';
+  const { cc, tr, target } = staleSession();
+  cc.hooks.beforeKey = (k, c) => { if (k === 'Up' && !c.holdPops) { c.enqueue(three); c.holdPops = true; } };
+  cc.hooks.afterKey = (k, c) => { if (k === 'C-u') c.release(); };
+  const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' }, FAST);
+  assert.deepEqual([out.result, out.unsent], ['unknown', [three]], JSON.stringify(out));
+  assert.match(out.error, /part may still be in the prompt/);
+  assert.deepEqual(cc.keyLog, ['Up', 'C-u'], 'not one key after the record landed');
+  assert.deepEqual(cc.input, ['step one of the plan', 'step two of the plan', ''], 'the rest is still there');
+  assert.deepEqual(cc.typed, []);
+});
+
+test('a message too tall to read after Up, its records late: nothing pressed, nothing erased, unknown', async () => {
   const tall = Array.from({ length: 60 }, (_, k) => `step ${k} of the plan`).join('\n');
   const { cc, tr, target } = listedSession(MSG, { unseen: false });
   cc.enqueue(tall);
   cc.holdPops = true;
-  cc.hooks.afterKey = (k, c) => { if (k === 'C-u') c.release(); };
   const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' }, FAST);
-  assert.deepEqual([out.result, out.unsent], ['unknown', [tall]], JSON.stringify(out));
-  assert.match(out.error, /part may still be in the prompt/);
-  assert.ok(!cc.bare(), 'the clear gave up with part of it still there');
+  assert.deepEqual([out.ok, out.result, out.unsent], [false, 'unknown', undefined], JSON.stringify(out));
+  assert.match(out.error, /could not be seen/);
+  assert.deepEqual(cc.keyLog, ['Up'], 'no key into a prompt that does not read');
+  assert.equal(cc.input.length, 61, 'everything Up pulled back is still in the prompt');
   assert.deepEqual(cc.typed, []);
 });
 
-test('with the production pop wait, a record 3.5 s after Up is inside the bound (popWaitMs + LATE_POP_EXTRA_MS): unknown, unsent', async () => {
+test('with the production pop wait, a record 3.5 s after Up is inside the bound (popWaitMs + LATE_POP_EXTRA_MS): a normal delete', async () => {
   const { cc, tr, target } = listedSession(MSG, { unseen: false });
   cc.enqueue('and run the linter');
   cc.holdPops = true;
   cc.hooks.afterKey = (k, c) => { if (k === 'Up') setTimeout(() => c.release(), 3500); };
   const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' },
     { ...FAST, popWaitMs: qe.DEFAULTS.popWaitMs });
-  assert.deepEqual([out.result, out.unsent], ['unknown', ['and run the linter']], JSON.stringify(out));
-  assert.match(out.error, LATE);
+  assert.deepEqual(out, { ok: true, result: 'deleted' }, JSON.stringify(out));
+  assert.deepEqual(cc.typed, ['and run the linter']);
 });
 
 test('a record that lands just after the clear, within popQuietMs, still stops gone', async () => {

@@ -158,6 +158,13 @@ async function onlyUpAndClear(p) {
   assert.ok(!codes(keys).includes(13) && !codes(keys).includes(10), 'nothing was submitted');
   assert.match(keys.replace(/[^ -~]/g, ''), /^(\[A|OA)$/, 'one Up, and nothing printable besides');
 }
+/** What reached the pane when Up showed nothing: one Up, no clear key. A marker typed now proves nothing else is on its way. */
+async function onlyUp(p) {
+  tmux(['send-keys', '-t', `=${p.name}:`, '-l', 'Z']);
+  await until(() => readOr(p.keys).includes('Z'), 10_000, 'the marker to reach the pane');
+  const keys = readOr(p.keys);
+  assert.match(keys.slice(0, keys.indexOf('Z')), /^\x1b(\[A|OA)$/, 'one Up, and no key into a prompt that showed nothing');
+}
 
 test('Up recalls history, the prompt is cleared: gone, and the answer\'s ccQueue without the stale message', async () => {
   const p = panes.recall;
@@ -174,7 +181,7 @@ test('Up recalls history, the prompt is cleared: gone, and the answer\'s ccQueue
   assert.deepEqual(again.body.ccQueue.items, [], 'the next look agrees');
 });
 
-test('Up shows nothing in the prompt: unknown, and the queue is left as it was', async () => {
+test('Up shows nothing in the prompt: unknown, no key after Up, and the queue is left as it was', async () => {
   const p = panes.silent;
   const stale = await listedStale(p);
   const del = await api(`/v1/sessions/${p.name}/queued/${stale.id}/delete`, { method: 'POST', body: '{}' });
@@ -183,5 +190,5 @@ test('Up shows nothing in the prompt: unknown, and the queue is left as it was',
   assert.ok(del.body.error && !/isn't queued/.test(del.body.error), `says it is not known: ${del.body.error}`);
   assert.deepEqual(del.body.ccQueue.items.map((i) => [i.text, i.editable]), [[p.stale, true]], 'still listed, as before');
   assert.equal(del.body.ccQueue.certain, true);
-  await onlyUpAndClear(p);
+  await onlyUp(p);
 });
