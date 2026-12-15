@@ -418,8 +418,8 @@ test('with the production pop wait, a record 3.5 s after Up is inside the bound 
 test('a record that lands just after the clear, within popQuietMs, still stops gone', async () => {
   const { cc, tr, target } = staleSession();
   cc.hooks.beforeKey = (k, c) => { if (k === 'Up' && !c.holdPops) { c.enqueue('typed meanwhile'); c.holdPops = true; } };
-  const late = (n, c) => { if (n === 3) setTimeout(() => c.release(), 5); };   // after the clear's last look
-  const out = await qe.editCcQueue(ioFor(cc, tr, { onCapture: late }), { targetId: target.id, action: 'delete' }, FAST);
+  cc.hooks.afterKey = (k, c) => { if (k === 'C-u') setTimeout(() => c.release(), 5); };   // after the clear's last look
+  const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' }, FAST);
   assert.deepEqual([out.result, out.unsent], ['unknown', ['typed meanwhile']], JSON.stringify(out));
   assert.deepEqual(textsListed(cc, tr), [target.text], 'the tracker is left alone');
 });

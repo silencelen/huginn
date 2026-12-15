@@ -34,7 +34,11 @@ const DEFAULTS = {
   pollMs: 50,
   paintWaitMs: 1000,    // for the popped text to show in the input; for a bare prompt before a retype
   keyBeatMs: 60,        // between a key and the look at what it did
-  keyEffectMs: 1000,    // for a clear key to show on screen: none, and the UI is not taking keys
+  // For a clear key to show on screen; none, and the UI is not taking keys. The
+  // allowance for pane lag is the paste path's confirm window at its longest
+  // (huginn-appd.js sendTextToPane: SUBMIT_CONFIRM_MS + the paste's paint lag,
+  // which PASTE_SETTLE_MS bounds).
+  keyEffectMs: typing.SUBMIT_CONFIRM_MS + typing.PASTE_SETTLE_MS,
   confirmMs: 150,       // a bare input is read twice, this far apart
   enqueueWaitMs: 1000,  // for the retyped messages' enqueue records
 };
@@ -80,6 +84,13 @@ const holdsText = (box) => box !== null && typing.jobHold({ composerHolds: box }
  * only a piece of it is on screen (lib/typing.js "THE BOX SCROLLS").
  */
 const SCROLLED_MIN_ROWS = 4;
+
+/**
+ * What Up drew is taken from a look that reads the SAME on two looks at least
+ * this far apart: longer than two frames of Claude Code's renderer, so a recall
+ * drawn in two frames is read whole.
+ */
+const STABLE_MS = 40;
 
 /** The shortest piece of a message that tells it apart (lib/typing.js boxExplainedBy, pasteProbe). */
 const SHOWN_PIECE = 32;
@@ -255,7 +266,9 @@ async function editCcQueue(io, req = {}, options = {}) {
         return clearRecalled(io, { recall: seen.first, shown: showsQueued(seen.first, items), mark, act, target, log }, o);
       }
       const why = holdsLine
-        ? `Up showed nothing in the prompt at first, and what it shows now came after (somebody's words, or a late screen), so nothing was pressed: ${NOT_KNOWN}`
+        ? (seen.first === null
+          ? `Up showed nothing in the prompt at first, and what it shows now came after (somebody's words, or a late screen), so nothing was pressed: ${NOT_KNOWN}`
+          : `the prompt did not settle on what Up drew in it, so nothing was pressed: ${NOT_KNOWN}`)
         : box === null
           ? `after Up the prompt could not be seen (a dialog, or a prompt too tall to show), so nothing was pressed: an earlier prompt may still be in it, and ${NOT_KNOWN}`
           : `Up showed nothing in the prompt, so ${NOT_KNOWN}`;
@@ -366,9 +379,11 @@ async function bareForRetype(io, o) {
 
 /**
  * The popAll contents written after `mark`, once they have all arrived
- * (bounded). With `seen`, each poll also looks at the screen until a look
- * shows the box with text in it (seen.first), or shows it bare once the key
- * beat after Up is over (seen.first = null: Up drew nothing).
+ * (bounded). With `seen`, each poll also looks at the screen until the box
+ * holds text that reads the same on two looks STABLE_MS apart (seen.first,
+ * what Up drew), or is still bare once the paint wait after Up is over
+ * (seen.first = null: Up drew nothing). A screen that is slow to draw is
+ * waited for; only the paint wait, never the key beat, says it drew nothing.
  */
 async function waitForPops(io, mark, expected, o, seen = null, upAt = 0) {
   const start = Date.now();
@@ -379,9 +394,17 @@ async function waitForPops(io, mark, expected, o, seen = null, upAt = 0) {
     pops = (io.opsSince(mark) || []).filter((r) => r && r.operation === 'popAll' && typeof r.content === 'string')
       .map((r) => r.content);
     if (seen && seen.first === undefined) {
+      const at = Date.now();
       const box = boxText(await io.capture());
-      if (holdsText(box)) seen.first = box;
-      else if (box !== null && Date.now() - upAt >= o.keyBeatMs) seen.first = null;
+      if (!holdsText(box)) {
+        seen.last = undefined;
+        if (box !== null && at - upAt >= o.paintWaitMs) seen.first = null;
+      } else if (box !== seen.last) {
+        seen.last = box;
+        seen.lastAt = at;
+      } else if (at - seen.lastAt >= STABLE_MS) {
+        seen.first = box;
+      }
     }
     const now = Date.now();
     if (pops.length !== count) { count = pops.length; changedAt = now; }

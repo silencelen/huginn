@@ -378,7 +378,7 @@ test('the UI stalls after drawing what Up pulled back: one clear key, no change,
 
 test('Up recalls a line and somebody types after it during the pop wait: nothing pressed, their words kept (probe 3a)', async () => {
   const { cc, tr, target } = stale();
-  cc.hooks.afterKey = (k, c) => { if (k === 'Up') setTimeout(() => { c.input[c.input.length - 1] += ' and my own words'; }, 50); };
+  cc.hooks.afterKey = (k, c) => { if (k === 'Up') setTimeout(() => { c.input[c.input.length - 1] += ' and my own words'; }, 150); };
   const out = await del(cc, tr, target);
   assert.deepEqual(cc.keyLog, ['Up'], `no clear key; the log: ${cc.keyLog.join(' ')}`);
   assert.deepEqual([out.ok, out.result], [false, 'unknown'], JSON.stringify(out));
@@ -389,7 +389,8 @@ test('Up recalls a line and somebody types after it during the pop wait: nothing
 test('Up shows nothing and somebody types during the pop wait: nothing pressed, their words kept (probe 3b)', async () => {
   const { cc, tr, target } = stale();
   cc.history = '';
-  cc.hooks.afterKey = (k, c) => { if (k === 'Up') setTimeout(() => { c.input = ['my own words']; }, 50); };
+  // After FAST's paint wait (50 ms): a whole line before it counts as what Up drew (S1).
+  cc.hooks.afterKey = (k, c) => { if (k === 'Up') setTimeout(() => { c.input = ['my own words']; }, 150); };
   const out = await del(cc, tr, target);
   assert.deepEqual(cc.keyLog, ['Up'], `no clear key; the log: ${cc.keyLog.join(' ')}`);
   assert.deepEqual([out.ok, out.result], [false, 'unknown'], JSON.stringify(out));
@@ -438,6 +439,44 @@ test('somebody pastes (drawn as a marker) as the clear empties the box: no key i
   assert.deepEqual(cc.input, [MARK]);
   assert.deepEqual([out.ok, out.result, out.unsent], [false, 'unknown', [FIVE]], JSON.stringify(out));
   assert.equal(clearKeys(cc), 11, 'the six lines took eleven keys, then nothing more');
+});
+
+// ---- the re-check's probes (zz-probe-mend S1, S3, A1) ------------------------------------------
+
+test('a recall Claude Code draws 150 ms after Up (a held Up): still cleared, gone (S1)', async () => {
+  const { cc, tr, target } = stale();
+  cc.hooks.beforeKey = (k, c) => { if (k === 'Up') { c.stalled = true; setTimeout(() => c.resume(), 150); } };
+  const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' },
+    { ...FAST, keyBeatMs: 60, pollMs: 50, paintWaitMs: qe.DEFAULTS.paintWaitMs });
+  assert.deepEqual(out, { ok: false, result: 'gone', error: GONE }, `left in the prompt: ${JSON.stringify(cc.input)}`);
+  assert.deepEqual(cc.keyLog, ['Up', 'C-u']);
+  assert.ok(cc.bare(), 'nothing left in the prompt');
+});
+
+test('a two-line recall drawn in two frames 30 ms apart: taken once it reads the same twice, gone (S3)', async () => {
+  const { cc, tr, target } = stale();
+  cc.history = `${HISTORY}\nand its second line`;
+  cc.hooks.afterKey = (k, c) => {
+    if (k !== 'Up') return;
+    const full = c.input.slice();
+    c.input = [full[0]];
+    setTimeout(() => { c.input = full; }, 30);
+  };
+  const out = await del(cc, tr, target);
+  assert.deepEqual(out, { ok: false, result: 'gone', error: GONE }, `left in the prompt: ${JSON.stringify(cc.input)}`);
+  assert.deepEqual(cc.keyLog, ['Up', 'C-u', 'BSpace', 'C-u']);
+});
+
+test('a slow UI that answers each clear key 1.2 s late is no stall: the edit completes (A1)', async () => {
+  const { cc, tr, target } = listed([MSG, LINTER, DOCS]);
+  cc.hooks.beforeKey = (k, c) => {
+    if ((k === 'C-u' || k === 'BSpace') && !c.stalled) { c.stalled = true; setTimeout(() => c.resume(), 1200); }
+  };
+  const out = await qe.editCcQueue(ioFor(cc, tr), { targetId: target.id, action: 'delete' },
+    { ...FAST, keyEffectMs: qe.DEFAULTS.keyEffectMs });
+  assert.deepEqual(cc.keyLog, ['Up', 'C-u', 'BSpace', 'C-u', 'BSpace', 'C-u', `TYPE:${LINTER}`, `TYPE:${DOCS}`],
+    `the log: ${cc.keyLog.join(' ')}`);
+  assert.deepEqual(out, { ok: true, result: 'deleted' }, JSON.stringify(out));
 });
 
 test('a clear that runs out of rounds after keys: stops, says part may still be in the prompt, the others handed back', async () => {

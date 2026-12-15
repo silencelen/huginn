@@ -5254,7 +5254,7 @@ function lastPastedText(name) {
 /** How long a `!` keystroke is given to switch the composer into shell mode. */
 const SHELL_MODE_WAIT_MS = Number(process.env.HUGINN_APPD_SHELL_MODE_WAIT_MS || 1500);
 
-async function pasteOnce(name, text, { remember = false } = {}) {
+async function pasteOnce(name, text, { remember = false, gate = null } = {}) {
   const target = `=${name}:`;
   // Every paste path — a message, its re-paste, a live-view text op — goes
   // through here, so this is where a marker the text carries is taken out.
@@ -5264,6 +5264,12 @@ async function pasteOnce(name, text, { remember = false } = {}) {
   if (lb.err) {
     await run('tmux', ['delete-buffer', '-b', buf]);     // best effort: a partial load
     return { ok: false, fallback: true, stderr: lb.stderr };
+  }
+  // `gate` (sendTextToPane's requireBare): the last look before the paste, taken
+  // after the load, so only the paste follows it. A no: nothing is pasted.
+  if (gate && !(await gate())) {
+    await run('tmux', ['delete-buffer', '-b', buf]);
+    return { ok: false, refused: true };
   }
   const pb = await run('tmux', ['paste-buffer', '-b', buf, '-p', '-d', '-t', target]);
   if (pb.err) {
@@ -5547,22 +5553,26 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
   // pane that already showed this text from one that has just received it, and
   // after the paste there is no telling.
   const before = submit ? await capturePaneLines(name) : null;
-  // ⚠ `requireBare` (only the queued-message edit's retype, lib/queueedit.js): the
-  // last look before the paste, with nothing else awaited in between. A dialog, a
-  // screen that does not read, or any text in the box (a person's words between
-  // two retyped messages): nothing is pasted, and the caller hands the message back.
-  if (requireBare) {
+  // ⚠ `requireBare` (only the queued-message edit's retype, lib/queueedit.js):
+  // pasteOnce loads the buffer, THEN looks at the pane, and only the paste
+  // follows that look. A dialog, a screen that does not read, or any text in the
+  // box (a person's words between two retyped messages): nothing is pasted, no
+  // send-keys fallback either, and the caller hands the message back.
+  const gate = requireBare ? async () => {
     const look = await capturePaneLines(name, { escapes: true });
     const holds = look && !typing.paneBlocks(typing.paneReadyForInput(look).why)
       ? typing.composerText(look, { dropGhost: true }) : null;
-    if (holds === null || typing.jobHold({ composerHolds: holds })) {
-      log(`typing: ${name}: not typing a retyped queued message: the prompt is not bare, or a dialog is open`);
-      return { ok: false, code: 409, message: 'a dialog opened, or the prompt was not empty, so the message was not typed' };
-    }
-  }
+    return holds !== null && !typing.jobHold({ composerHolds: holds });
+  } : null;
   // `remember` rides the SUBMIT flag: a live-view text op is the person typing,
   // and writing it down as ours is what welded a draft to the next message (H1).
-  const first = await pasteOnce(name, text, { remember: submit });
+  const first = await pasteOnce(name, text, gate ? { remember: submit, gate } : { remember: submit });
+  if (requireBare && !first.ok) {
+    log(`typing: ${name}: a retyped queued message was not typed: ${first.refused ? 'the prompt is not bare, or a dialog is open' : 'the paste buffer could not be loaded'}`);
+    return first.refused
+      ? { ok: false, code: 409, message: 'a dialog opened, or the prompt was not empty, so the message was not typed' }
+      : { ok: false, code: 503, message: 'could not reach the pane buffer', stderr: first.stderr };
+  }
   if (!first.ok && !first.fallback) {
     return { ok: false, code: 503, message: 'could not reach the pane buffer', stderr: first.stderr };
   }
