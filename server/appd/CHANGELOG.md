@@ -9,6 +9,23 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.30.11 — 2026-12-22
+
+### Fixed
+- Claude Code 2.1.355 redrew several screens the daemon reads. This release reads both the new and the old forms:
+  - The `/model` picker is recognised again. Its footer is now lowercase (`esc to cancel`), and a picker that read as
+    no picker left the in-session model switch unable to use it.
+  - The folder-trust dialog now asks "Trust this folder?", and is recognised as the trust question again.
+  - The `← 1 agent` item at the end of the mode line is Claude Code's agent switcher, not background work. Read as
+    work, it held every restart without typing `/exit`.
+  - Side questions (`/btw`) in the inline view are read again: the footer is lowercase, and a rule carrying the
+    session's name now sits under the command's echo. The prompt box coming back under that rule again counts as the
+    side question closed.
+  - Session previews no longer show the prompt box's top rule, which now carries the session's name, or the `/buddy`
+    hint.
+- Tests: captures from Claude Code 2.1.355 of the picker, the model-switch confirmation, the trust dialog, the mode
+  line with and without a background shell, the exit prompt over background work and the inline side question.
+
 ## 3.30.10 — 2026-12-14
 
 ### Fixed
