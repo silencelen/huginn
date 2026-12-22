@@ -100,6 +100,10 @@ function previewLines(lines, max = 3) {
     const t = raw.replace(/\s+$/, '');
     if (!t.trim()) continue;
     if (RULE_RE.test(t)) continue;
+    // Claude Code 2.1.355 writes the session's name into the box's top rule (`──── fixcap ─`,
+    // the labelled shape BOX_TOP_END_RE reads) and, in its season, draws a lone `/buddy` hint
+    // over the box. Neither says what the session is doing; both headlined every idle preview.
+    if (BOX_TOP_END_RE.test(t) || t.trim() === '/buddy') continue;
     if (PROMPT_MARK_RE.test(t) && t.replace(PROMPT_MARK_RE, '').trim() === '') continue;
     if (MODE_HINT_RE.test(t)) continue;
     if (STATUS_RE.test(t)) continue;
@@ -455,14 +459,19 @@ function dialogBodyDigest(plain, firstIdx, optRows) {
 // the `Enter to confirm` footer, one caret — and marks it `unnumbered`: its
 // `number`s are positions, and /answer moves the caret with arrow keys instead
 // of typing a digit (a digit typed here goes nowhere useful).
+//
+// Claude Code 2.1.355 (captured 2026-12-22, fixture trust-dialog-v3-80) keeps the two rows and
+// the pre-selected "No, exit", but asks `Trust this folder?` where it used to ask "Is this a
+// project you created or one you trust?", and lowercases the footer (`enter to confirm · esc to
+// cancel`). Either question is the trust question; the footer is matched case-blind.
 const TRUST_ROW_RE = /^\s*(❯)?\s*(No, exit|Yes, I trust this folder)\s*$/;
-const TRUST_QUESTION_RE = /Is this a project you created or one you trust\?/;
+const TRUST_QUESTION_RE = /Is this a project you created or one you trust\?|^Trust this folder\?$/;
 
 function detectTrustDialog(lines) {
   const plain = (lines || []).map((l) => stripAnsi(l).replace(/\s+$/, ''));
   let i = plain.length - 1;
   while (i >= 0 && !plain[i].trim()) i--;
-  if (i < 0 || !/^\s*Enter to confirm\b/.test(plain[i])) return null;
+  if (i < 0 || !/^\s*enter to confirm\b/i.test(plain[i])) return null;
   i--;
   while (i >= 0 && !plain[i].trim()) i--;
   const rows = [];
@@ -699,8 +708,14 @@ const PICKER_HEAD_RE = /^\s*Select model\s*$/;
 const PICKER_ROW_RE = /^(\s*)([❯>↑↓]?)\s*(\d{1,2})[.)]\s+(\S.*)$/;
 /** `… +11 models`, `… +1 model`: the rows the window hides below it. */
 const PICKER_MORE_RE = /^\s*…\s*\+(\d+) models?$/;
-/** The picker's last line: `Enter to set as default · s to use this session only · Esc to cancel`. */
-const PICKER_FOOT_RE = /(?:^|\s)Esc to cancel$/;
+/**
+ * The picker's last line: `Enter to set as default · s to use this session only · Esc to cancel`
+ * (2.1.322), `↑/↓ to navigate · s to use this session only · enter to save · esc to cancel`
+ * (2.1.355, fixture model-picker-v3-80). ⚠ CASE-BLIND: 2.1.355 lowercased every footer it draws,
+ * and a picker whose footer no longer matched read as no picker at all, so the ladder could not
+ * use it and the Claude Code update was rolled back (2026-12-22).
+ */
+const PICKER_FOOT_RE = /(?:^|\s)esc to cancel$/i;
 /** A composer's or a dialog's own rule. Every box Claude Code draws opens with one. */
 const PICKER_RULE_RE = /[─━]{8,}/;
 /** The composer's own rule: the whole row, from column 0. A status line's bar inside its text is not one. */
@@ -1269,6 +1284,16 @@ function parseBackgroundHint(lines, { anywhere = false } = {}) {
   if (hint === null) return null;
   const out = { shells: 0, monitors: 0, agents: 0, total: 0 };
   let m;
+  // ⚠ `← N agent` IS THE AGENT SWITCHER, NOT WORK (Claude Code 2.1.355, measured 2026-12-22,
+  // fixtures agent-switcher-idle-80 and agent-switcher-shell-80). 2.1.316 drew it as `← for
+  // agents`, which counts nothing; 2.1.355 gives it a number, and every hint row ends in
+  // `← 1 agent` — on a fresh idle session, during a foreground tool, beside a background shell,
+  // and while a background subagent runs (which 2.1.355 shows as `↓ to manage` and an agent
+  // panel under the hint, not as a count). Counted as work, it held every restart as
+  // `background` with /exit never typed. Work keeps its own items (`1 shell`); should a running
+  // subagent go uncounted here, the tasks directory still counts it, and an /exit over it meets
+  // Claude Code's own `Background work is running` prompt, which quitClaude backs out of.
+  hint = hint.replace(/←\s*\d+\s+(?:sub)?agents?\b/gi, '');
   BG_COUNT_RE.lastIndex = 0;
   while ((m = BG_COUNT_RE.exec(hint)) !== null) {
     const n = Number(m[1]);

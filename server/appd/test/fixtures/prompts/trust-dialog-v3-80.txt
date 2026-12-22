@@ -1,0 +1,24 @@
+
+[38;2;255;193;7m────────────────────────────────────────────────────────────────────────────────
+[39m [1m[38;2;255;193;7mTrust this folder?[0m
+
+ [1m/tmp/fixcap355[0m
+
+ Files here can run code without asking. [38;2;168;168;168m]8;id=tq3bj3;https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust\Learn more[39m]8;;\
+
+ [38;2;177;185;249m❯ No, exit[39m
+   Yes, I trust this folder
+
+ [38;2;168;168;168menter to confirm · esc to cancel[39m
+
+
+
+
+
+
+
+
+
+
+
+

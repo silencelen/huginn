@@ -1,0 +1,24 @@
+[38;2;255;255;255m● [39mstarted
+
+[38;2;168;168;168m✻ Cooked for 1s · done 10:37 AM · 1 shell still running[39m
+
+[38;2;168;168;168m[48;2;50;50;50m❯ [38;2;255;255;255m/model[39m
+[38;2;136;136;136m[49m─────────────────────────────────────────────────────────────────────── fixcap ─
+
+[39m────────────────────────────────────────────────────────────────────────────────
+  [1mSelect model[0m
+  [38;2;168;168;168mYour pick is the default for new sessions. For other models, use --model.[39m
+
+    [38;2;168;168;168m1.  [39mDefault (recommended)  [38;2;215;119;87mOpus 5.6 [38;2;168;168;168m· For complex work and everyday tasks[39m
+    [38;2;168;168;168m2.  [38;2;215;119;87mOpus 5.6[39m               [38;2;168;168;168mFor complex work and everyday tasks[39m
+    [38;2;168;168;168m3.  [39mFable 5.2              [38;2;168;168;168mFor your toughest challenges[39m
+    [38;2;168;168;168m4.  [39mSonnet 5.6             [38;2;168;168;168mMost efficient for simpler tasks[39m
+  [38;2;177;185;249m❯ [38;2;168;168;168m5.  [38;2;78;186;101mHaiku 5.5 ✔[39m            [38;2;168;168;168mFastest for quick answers[39m
+    [38;2;168;168;168m▸   [39mMore models
+
+  [38;2;215;119;87m○ [38;2;168;168;168mLow effort ←/→ to adjust[39m
+
+  [38;2;168;168;168mUse [1m/fast [0m[38;2;168;168;168mto turn on fast mode (Opus 5.5).[39m
+
+  [38;2;168;168;168m↑/↓ to navigate · s to use this session only · enter to save · esc to cancel[39m
+

@@ -396,7 +396,7 @@ host's `fastMode` decides. Device runs do not carry it.
 | `claude auth logout` | sign-out from the apps |
 | `claude --version` | reported in `GET /v1/status`, cached for an hour; and the runtime generation's `currentClaude` where no `package.json` sits beside the binary |
 | `/exit` typed at the composer | ends a session's Claude Code for a restart (`POST /v1/sessions/<name>/restart`, the sweep). Measured on 2.1.316 (2026-11-07, and again 2026-11-08 with background work): the slash-command menu opens on the typed text with `/exit` highlighted and Enter runs it. With nothing running in the background the process exits at once, no confirmation, and the pane falls through to what follows `claude` in its command. With background work — a `run_in_background` shell, a `Monitor`, an agent — it draws a numbered selector in place of the composer instead: `Background work is running` / `The following will stop when you exit:` / one row per task (`shell · sleep 900`, `monitor · r5 probe`) / `❯ 1. Exit and stop tasks` / `2. Move to background and exit` / `3. Stay` / `Enter to confirm · Esc to cancel` (fixture `exit-background-work-80.txt`, `lib/pane.js exitDialog`). Enter takes the highlighted row, which kills the work; Esc is `Stay` — the composer comes back empty, the process stays. The transcript records the command (`<local-command-stdout>(no content)</local-command-stdout>`) only when the prompt ends, and Claude Code's own message queue holds behind it. Typed and submitted through the same look-before-Enter path a message takes (`enterAfterLook`); the cycle reads the pane while it waits, backs out of the prompt with Esc and holds as `background`; a pane with no composer gets `SIGTERM` instead. |
-| the mode hint under the composer | `⏵⏵ auto mode on · 1 shell, 1 monitor · ↓ to manage` while background work runs (fixture `statusline-background-80.txt`), `⏵⏵ auto mode on (shift+tab to cycle) · ← for agents` while none does: Claude Code's own count of what `/exit` would refuse to leave (`lib/pane.js parseBackgroundHint`). It is the only place a `Monitor` shows — one leaves nothing under `tasks/` until its first event, and the `<id>.output` it then writes is the claude process's own, never held open by a shell (the fd rule in `lib/tasks.js` cannot see it). Read for the restart safe point and the preview list's `bgMonitors`. |
+| the mode hint under the composer | `⏵⏵ auto mode on · 1 shell, 1 monitor · ↓ to manage` while background work runs (fixture `statusline-background-80.txt`), `⏵⏵ auto mode on (shift+tab to cycle) · ← for agents` while none does (2.1.355 draws that item as `← 1 agent` on every row, the agent switcher, not work: fixture `agent-switcher-idle-80.txt`; parseBackgroundHint drops a count after `←`): Claude Code's own count of what `/exit` would refuse to leave (`lib/pane.js parseBackgroundHint`). It is the only place a `Monitor` shows — one leaves nothing under `tasks/` until its first event, and the `<id>.output` it then writes is the claude process's own, never held open by a shell (the fd rule in `lib/tasks.js` cannot see it). Read for the restart safe point and the preview list's `bgMonitors`. |
 
 ## Files Huginn reads
 
@@ -675,10 +675,16 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
     check an 80x24 pane, not only a tall one. Tests: `pane.test.js`, `pane-fixtures.test.js`
     (`model-picker-80.txt`, `model-picker-v2-80.txt`, `model-picker-window-*.txt`,
     `switch-model-confirm-80.txt`), `ladder-picker-window.test.js`, `routes-ladder-window.test.js`,
-    `routes-headroom.test.js`.
+    `routes-headroom.test.js`. **2.1.355 (2026-12-22):** every footer it draws is lowercase
+    (`… · enter to save · esc to cancel`), the list ends in a `▸ More models` row instead of
+    `… +N models`, and at 80x24 the whole top list shows (no window). The footer test is
+    case-blind since appd 3.30.11; `cc-update-apply.sh` rolled 2.1.355 back on 3.30.10 because
+    of it. Fixtures `model-picker-v3-80.txt`, `switch-model-confirm-v2-80.txt`, test
+    `claude-code-2-1-355.test.js`.
 15. **The trust dialog** (`detectTrustDialog`): its two row labels (`No, exit`,
     `Yes, I trust this folder`), its question text and the `Enter to confirm` footer. Test:
-    `pane-fixtures.test.js` (`trust-dialog-unnumbered-80.txt`).
+    `pane-fixtures.test.js` (`trust-dialog-unnumbered-80.txt`). 2.1.355 asks `Trust this folder?`
+    and lowercases the footer (`trust-dialog-v3-80.txt`); both questions are accepted.
 16. **The usage-credits consent dialog** (`consentRecommended`). Its fixture
     `fable-consent-80.txt` is assembled from the dialog's known wording, not captured from a live
     session; replace it with a real capture the first time you see the dialog. The transcript side
@@ -751,7 +757,22 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
     belongs in `lib/runtime.js`. Tests: `runtime.test.js`, `pane-background-exit.test.js`,
     `routes-restart.test.js`, `routes-restart-sweep.test.js` (a stand-in `claude` that quits on
     `/exit`, or draws the prompt, or ignores the command, and records its argv:
-    `test/fixtures/fake-claude.js`).
+    `test/fixtures/fake-claude.js`). **2.1.355 (measured 2026-12-22):** the hint row always ends
+    in `← 1 agent` (the agent switcher; counted as work it held every restart), a running
+    background subagent shows as `↓ to manage` and an agent panel under the hint, not as a count,
+    and the `/exit` prompt over work is unchanged but for its lowercase footer
+    (`exit-background-work-v2-80.txt`). A resume with no `--model` still comes back on the model
+    of the conversation's last reply, not the settings file's `model`; `--name`, `--effort`,
+    `--autocompact` and `--append-system-prompt-file` are still taken on a resume.
+    **The side question** (`lib/sidequestion.js`) is drawn inline with a lowercase footer
+    (`c to copy · f to fork · esc to close`) and a rule carrying the session's name between the
+    `/btw` echo and the questions (`btw/inline-answered-v3-80x24.txt`); the box's top rule carries
+    the session's name on every named session, which `previewLines` and `overlayGone` now read.
+    **A new dialog:** `Teach auto mode about your environment?` (`1. Yes` / `2. Not now` /
+    `3. Don't show again`) comes up after a turn in auto mode on a session that sees no auto-mode
+    entries (seen with `--setting-sources ''`; not seen with this host's settings). Its Yes starts
+    a setup that offers to scan shell history and other repositories; appd reads it as a question
+    and must never answer it on its own.
 26. **`--autocompact` on project sessions** (`claudeLaunchCommand`, `runtimeLib.takesAutocompact`):
     that the flag still takes a token count from 100k to 1M, still reaches the session's
     subagents, still needs passing again on a `--resume`, that `/compact` typed at an idle

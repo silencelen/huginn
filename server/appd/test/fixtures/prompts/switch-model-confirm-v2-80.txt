@@ -1,0 +1,24 @@
+[38;2;255;255;255m● [39mstarted
+
+[38;2;168;168;168m✻ Cooked for 1s · done 10:37 AM · 1 shell still running[39m
+
+[38;2;168;168;168m[48;2;50;50;50m❯ [38;2;255;255;255m/model[39m
+[38;2;136;136;136m[49m─────────────────────────────────────────────────────────────────────── fixcap ─
+
+[38;2;255;193;7m────────────────────────────────────────────────────────────────────────────────
+  [1mSwitch model?[0m
+  [38;2;168;168;168mYour next response will be slower and use more tokens[39m
+
+  This conversation is cached for the current model. Switching to [1mSonnet 5.6[0m
+  means the full history gets re-read.
+
+  [38;2;177;185;249m❯[39m [38;2;168;168;168m1. [38;2;177;185;249mYes, switch to Sonnet 5.6[39m
+    [38;2;168;168;168m2. [39mNo, go back
+
+  [38;2;168;168;168menter to confirm · esc to cancel[39m
+
+
+
+
+
+

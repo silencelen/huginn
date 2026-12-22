@@ -36,7 +36,9 @@ const { stripAnsi, screenHash } = require('./pane');
 
 const ESC = '\u001B';
 const BORDER = '▔';
-const FOOTER_END_RE = /(?:^|\s)Esc to close$/;
+// ⚠ CASE-BLIND: Claude Code 2.1.355 draws `c to copy · f to fork · esc to close` (fixture
+// btw/inline-answered-v3-80x24); 2.1.322 drew `… Esc to close`.
+const FOOTER_END_RE = /(?:^|\s)esc to close$/i;
 /** One footer item: `↑/↓ to scroll`, `c to copy`, `x to clear history`, `Esc to close`. */
 const FOOTER_ITEM_RE = /^\S+ to [a-z][a-z ]*$/;
 const FOOTER_MAX_ROWS = 8;       // a pane as narrow as 20 columns wraps the 74-character footer onto six rows; the item checks below bound it anyway
@@ -62,6 +64,13 @@ const ANSWER_CHROME_ROWS = 11;
 const FULLSCREEN_ROWS_LOST = 3;
 /** Claude Code's prompt box: a column-0 rule with its caret row right under it. */
 const RULE_RE = /^[─━—–_=-]{3,}$/;
+/**
+ * The prompt box's TOP rule: plain, or with a label at its end, the shape lib/pane
+ * BOX_TOP_END_RE reads (`──────── fixcap ─`). Claude Code 2.1.355 writes the session's
+ * name there, and appd names every session, so a plain-rule test never saw the box come
+ * back (overlayGone) or the rule the inline overlay now draws under its echo.
+ */
+const TOP_RULE_RE = /^[─━—–_=-]{2,}(?: [^\s\p{Cc}](?:[^\p{Cc}]*[^\s\p{Cc}])? [─━—–_=-])?$/u;
 const CARET_ROW_RE = /^[❯!](?:\s|$)/;
 const PROMPT_LOOKBACK = 20;
 
@@ -179,7 +188,7 @@ function overlayGone(lines) {
   let last = plain.length - 1;
   while (last >= 0 && !plain[last]) last--;
   for (let i = last; i >= Math.max(1, last - PROMPT_LOOKBACK); i--) {
-    if (CARET_ROW_RE.test(plain[i]) && RULE_RE.test(plain[i - 1])) return true;
+    if (CARET_ROW_RE.test(plain[i]) && TOP_RULE_RE.test(plain[i - 1])) return true;
   }
   return false;
 }
@@ -229,8 +238,11 @@ function sideQuestion(lines) {
   if (gap < 1 || plain[gap]) return null;
   let top = gap - 1;
   if (!isBorderRow(plain[top])) {
-    let k = top;
-    while (k > 0 && top - k < ECHO_MAX_ROWS && !ECHO_RE.test(plain[k]) && plain[k] && lead(plain[k]) >= 2) k--;
+    // ⚠ Claude Code 2.1.355 (inline, fixture btw/inline-answered-v3-80x24) draws a column-0
+    // rule between the echo and the blank row over the questions; the echo is right above it.
+    const from = TOP_RULE_RE.test(plain[top]) && top > 0 ? top - 1 : top;
+    let k = from;
+    while (k > 0 && from - k < ECHO_MAX_ROWS && !ECHO_RE.test(plain[k]) && plain[k] && lead(plain[k]) >= 2) k--;
     if (!ECHO_RE.test(plain[k])) return null;
     top = k;
   }

@@ -1,0 +1,24 @@
+\x1b[38;2;255;255;255m● \x1b[39mstarted
+
+\x1b[38;2;168;168;168m✻ Cooked for 1s · done 10:37 AM · 1 shell still running\x1b[39m
+
+\x1b[38;2;168;168;168m\x1b[48;2;50;50;50m❯\x1b[39m \x1b[38;2;255;255;255m/model\x1b[39m \x1b[49m
+  \x1b[38;2;168;168;168m⎿  \x1b[39mKept model as \x1b[38;2;177;185;249mHaiku 5.5\x1b[39m
+
+\x1b[38;2;168;168;168m\x1b[48;2;50;50;50m❯ \x1b[38;2;255;255;255m/btw what is two plus two\x1b[39m
+\x1b[38;2;136;136;136m\x1b[49m─────────────────────────────────────────────────────────────────────── fixcap ─
+
+\x1b[39m  \x1b[1m/btw \x1b[0m\x1b[38;2;168;168;168mwhat is two plus two\x1b[39m
+
+    Four.
+
+  \x1b[38;2;168;168;168mc to copy · f to fork · esc to close\x1b[39m
+
+
+
+
+
+
+
+
+
