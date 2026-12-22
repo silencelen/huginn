@@ -5362,10 +5362,22 @@ async function recoverLostPaste(name, text, settle, before) {
  * after the gate returned is the last; `refuse` gets the gate's read as `seen` at both: null, and
  * no lines at the first, when it threw or did not come back.
  *
+ * `menuOf` (the restart's quit: `/exit`): Claude Code's slash-command menu, drawn under the box
+ * by that bare command (the inline renderer, 2.1.322 and 2.1.355), is blanked out of both reads
+ * before anything looks at them (typing.withoutSlashMenu), and only when the box holds exactly
+ * that command and the menu's highlighted row is that command. Read as it is, its highlighted
+ * row is a dialog's, and the Enter that runs the command off it was never pressed. Every other
+ * Enter reads the pane as it always has.
+ *
  * @returns {{held?: object, failed?: object}} `held` when no Enter was pressed
  *          and why; `failed` is a result to hand straight back (tmux refused)
  */
-async function enterAfterLook(name, text, { hadComposer = false, shell = false, refuse = null, look = null } = {}) {
+async function enterAfterLook(name, text, { hadComposer = false, shell = false, refuse = null, look = null, menuOf = null, quiet = null } = {}) {
+  // `quiet`: hold words the caller looks again on (the quit's `late`), not journaled one by one.
+  const say = (held, l) => { if (!(quiet && quiet.includes(held.blockedBy))) log(typing.enterHeldLogLine(name, held, l)); };
+  // `raw`: the screen as read, for the held line's log (with the menu blanked it shows nothing of it).
+  let raw = null;
+  const read = (l) => { raw = l; return menuOf && l ? typing.withoutSlashMenu(l, menuOf) : l; };
   // A shell entry's look keeps the escapes: in shell mode Claude Code draws the
   // rest of an earlier command dim after ours, and only an `-e` capture tells
   // that ghost from text somebody put in the box (typing.enterRefusal). Every
@@ -5384,19 +5396,19 @@ async function enterAfterLook(name, text, { hadComposer = false, shell = false, 
   let lines;
   if (look) {
     try { seen = await look(); } catch { seen = null; }
-    lines = (seen && seen.lines) || null;
+    lines = read((seen && seen.lines) || null);
     const first = typing.enterRefusal(lines, text, { hadComposer, shell }) || (refuse ? refuse(lines, seen) : null);
     if (first) {
-      log(typing.enterHeldLogLine(name, first, lines));
+      say(first, raw);
       return { held: first };
     }
-    lines = await capturePaneLines(name, { escapes: true });
+    lines = read(await capturePaneLines(name, { escapes: true }));
   } else {
-    lines = await capturePaneLines(name, { escapes: shell });
+    lines = read(await capturePaneLines(name, { escapes: shell }));
   }
   const held = typing.enterRefusal(lines, text, { hadComposer, shell }) || (refuse ? refuse(lines, seen) : null);
   if (held) {
-    log(typing.enterHeldLogLine(name, held, lines));
+    say(held, raw);
     return { held };
   }
   const en = await run('tmux', ['send-keys', '-t', `=${name}:`, 'Enter']);
@@ -9838,6 +9850,9 @@ async function quitClaude(name, claude, rec = null, gate = null) {
  */
 async function submitExit(name, { again = false, gate = null, left = false, tally = null } = {}) {
   const target = `=${name}:`;
+  // The slash-command menu the /exit this attempt typed opens is no dialog, on the reads that come
+  // after the typing: the look's two (enterAfterLook `menuOf`) and the clear's (below).
+  const unmenu = (l) => (l ? typing.withoutSlashMenu(l, '/exit') : l);
   const lines = await capturePaneLines(name, { escapes: true });
   if (!lines) return { failed: true, reason: 'could not read the pane' };
   if (typing.paneBlocks(typing.paneReadyForInput(lines).why)) return { held: 'dialog', reason: 'a dialog is on screen' };
@@ -9914,30 +9929,76 @@ async function submitExit(name, { again = false, gate = null, left = false, tall
   // it, and the session's state word, read here synchronously from its state file, not running.
   // `sawIt`: a read showed exactly the daemon's /exit in the box (for `mine`, submitExit's own).
   let sawIt = mine;
-  const look = await enterAfterLook(name, '/exit', {
-    hadComposer: true,
-    look: gate ? () => gate(name) : null,
-    refuse: (l, seen) => {
-      if (!l) return { blockedBy: 'unread', why: 'the read that goes with the Enter did not come back' };
-      const box = typing.composerText(l, { dropGhost: true });
-      if (box === null) return { blockedBy: 'unread', why: 'the read that goes with the Enter shows no box to read' };
-      if (String(box).trim() !== '/exit') return { blockedBy: 'draft', why: 'the box holds more than the /exit this restart typed, or other text' };
-      sawIt = true;
-      if (gate && turning(seen)) return { blockedBy: 'turn', why: 'Claude Code is running a turn of its own (or its turn could not be read)' };
-      if (gate && typing.workingRowShows(l)) return { blockedBy: 'turn', why: 'Claude Code shows its working row above the box' };
-      if (gate) {
-        let st = null;
-        let unread = false;
-        try { st = readSessionState(name); } catch { unread = true; }
-        if (unread || (st && st.state === 'running')) return { blockedBy: 'turn', why: "the session's state word says a turn runs (or could not be read)" };
-      }
-      if (again) { const no = unsafe(l); return no ? { blockedBy: 'background', why: no.why } : null; }
-      const hint = parseBackgroundHint(l);
-      return hint && hint.total > 0
-        ? { blockedBy: 'background', why: `with /exit typed the pane shows background work (${hint.total}), so an Enter would draw the prompt that stops it` }
-        : null;
-    },
-  });
+  // ⚠ THE MENU THE /exit OPENS IS NOT A DIALOG (2026-12-22): on the inline renderer Claude Code
+  // draws its slash-command menu under the box, the mode hint's row among those it takes, and its
+  // highlighted `❯ /exit` row read as a dialog's held every restart with /exit left in the box.
+  // enterAfterLook blanks that menu out of both reads (`menuOf`), only while the box holds exactly
+  // /exit and the highlighted row is /exit: the Enter then runs /exit off the menu. Anything else
+  // under the box still holds.
+  //
+  // ⚠ AN /exit DRAWN LATE IS WAITED FOR, IN THIS ATTEMPT ONLY (2026-12-22): on a loaded host Claude
+  // Code drew the /exit typed here only after the look's capture, so the box read empty. Read as a
+  // draft, the quit forgot it, and it landed a moment later with the menu, there for good: the
+  // queue holds a job while the box holds anything (typing.jobHold), so no later attempt ran. A box
+  // that reads EMPTY (or holds only the start of /exit: a part drawn) right after this attempt
+  // typed it, before any read showed it there (`sawIt`), is looked at again: DRAW_LOOKS more looks
+  // at most, DRAW_POLL_MS apart, each a whole look, and the one that shows the /exit decides as
+  // every look does. Still not there after them: the draft verdict, as before (the /exit
+  // forgotten: a read showed the box without it, Train M, M3). An /exit drawn later still stays,
+  // and so does a part of it drawn with its own menu under it (that reads as a dialog, as before).
+  // The cost: for these looks, a person who erased the daemon's /exit and typed exactly /exit
+  // themselves (at once or a character a look) is taken for the late draw and gets its Enter.
+  // ⚠ AND ONCE A LOOK READ IT ABSENT, ONLY A LOOK THAT SHOWS IT KEEPS IT (`late`, hostile review
+  // 2026-12-22): a later look that does not come back, or a dialog, or a failed Enter, ends with the
+  // /exit forgotten (`left` false) unless a read showed it; kept, a person's own /exit typed before
+  // a later poll was taken for it and got the Enter.
+  const DRAW_LOOKS = 20;
+  const DRAW_POLL_MS = 250;
+  let late = false;
+  let look;
+  for (let k = 0; ; k++) {
+    look = await enterAfterLook(name, '/exit', {
+      hadComposer: true,
+      menuOf: '/exit',
+      quiet: ['late'],
+      look: gate ? () => gate(name) : null,
+      refuse: (l, seen) => {
+        if (!l) return { blockedBy: 'unread', why: 'the read that goes with the Enter did not come back' };
+        const box = typing.composerText(l, { dropGhost: true });
+        if (box === null) return { blockedBy: 'unread', why: 'the read that goes with the Enter shows no box to read' };
+        const t = String(box).trim();
+        if (!mine && !sawIt && t !== '/exit' && '/exit'.startsWith(t)) {
+          late = true;
+          return { blockedBy: 'late', why: 'the box did not show the whole /exit right after it was typed' };
+        }
+        if (t !== '/exit') return { blockedBy: 'draft', why: 'the box holds more than the /exit this restart typed, or other text' };
+        sawIt = true;
+        if (gate && turning(seen)) return { blockedBy: 'turn', why: 'Claude Code is running a turn of its own (or its turn could not be read)' };
+        if (gate && typing.workingRowShows(l)) return { blockedBy: 'turn', why: 'Claude Code shows its working row above the box' };
+        if (gate) {
+          let st = null;
+          let unread = false;
+          try { st = readSessionState(name); } catch { unread = true; }
+          if (unread || (st && st.state === 'running')) return { blockedBy: 'turn', why: "the session's state word says a turn runs (or could not be read)" };
+        }
+        if (again) { const no = unsafe(l); return no ? { blockedBy: 'background', why: no.why } : null; }
+        const hint = parseBackgroundHint(l);
+        return hint && hint.total > 0
+          ? { blockedBy: 'background', why: `with /exit typed the pane shows background work (${hint.total}), so an Enter would draw the prompt that stops it` }
+          : null;
+      },
+    });
+    if (!look.held || look.held.blockedBy !== 'late' || k >= DRAW_LOOKS) break;
+    await sleep(DRAW_POLL_MS);
+  }
+  if (look.held && look.held.blockedBy === 'late') {
+    const why = `the box still did not show the whole /exit ${DRAW_LOOKS + 1} looks after it was typed`;
+    log(`typing: ${name}: not pressing Enter — ${why}; held as the box's own text (draft), the /exit not counted as in it`);
+    look = { held: { blockedBy: 'draft', why } };
+  }
+  // The daemon's /exit is kept as left in the box (`left`) only where it always was, or, once a look
+  // read it absent (`late`), only when a later read showed it there (`sawIt`).
+  const kept = !late || sawIt;
   if (look.held) {
     if (look.held.blockedBy === 'shell') return { failed: true, reason: look.held.why };
     // ⚠ A DRAFT ON THE DAEMON'S /exit IS A LOOK THAT HELD (Train M, M3 fix, FINDING 3): the person
@@ -9946,7 +10007,7 @@ async function submitExit(name, { again = false, gate = null, left = false, tall
     // when this attempt typed the /exit (`recount`), so the request's /exit stay two at most.
     if (look.held.blockedBy === 'draft') return { held: 'draft', left: false, lookHold: true, recount: !mine, reason: `${look.held.why}; /exit not submitted, the box left as it is` };
     // No look: the daemon's /exit (this attempt's or the one left) may be in the box; nothing is cleared.
-    if (look.held.blockedBy === 'unread') return { held: 'background', left: true, seen: sawIt, reason: `${look.held.why}; /exit not submitted, nothing cleared` };
+    if (look.held.blockedBy === 'unread') return { held: 'background', left: kept, seen: sawIt, reason: `${look.held.why}; /exit not submitted, nothing cleared` };
     if (look.held.blockedBy === 'background' || look.held.blockedBy === 'turn') {
       // ⚠ NOT LEFT IN THE PERSON'S BOX (Train L, typing-edges B and E). A held /exit, first
       // or second, would quit on the person's next Enter and glue their next words to it. The
@@ -9963,7 +10024,7 @@ async function submitExit(name, { again = false, gate = null, left = false, tall
       let cleared = false;
       let stays = mine;
       if (!mine) {
-        const now = await capturePaneLines(name, { escapes: true });
+        const now = unmenu(await capturePaneLines(name, { escapes: true }));
         const box = now && !typing.paneBlocks(typing.paneReadyForInput(now).why) && typing.composerDrawn(now)
           ? typing.composerText(now, { dropGhost: true }) : null;
         const still = box !== null && String(box).trim() === '/exit';
@@ -9983,9 +10044,9 @@ async function submitExit(name, { again = false, gate = null, left = false, tall
         reason: `${look.held.why}; /exit not submitted, ${cleared ? 'and cleared from the box' : 'left in the box'}`,
       };
     }
-    return { held: 'dialog', left: true, seen: sawIt, reason: `a dialog opened before /exit was submitted (${look.held.why})` };
+    return { held: 'dialog', left: kept, seen: sawIt, reason: `a dialog opened before /exit was submitted (${look.held.why})` };
   }
-  if (look.failed) return { failed: true, left: true, seen: sawIt, reason: 'could not submit /exit' };
+  if (look.failed) return { failed: true, left: kept, seen: sawIt, reason: 'could not submit /exit' };
   return { left: false };
 }
 
@@ -10001,7 +10062,12 @@ async function awaitQuit(name, claude) {
     if (!pidLive(claude.pid, claude.start)) return { gone: true };
     if (Date.now() >= lookAt) {
       lookAt = Date.now() + QUIT_LOOK_MS;
-      const got = await capturePaneLines(name, { escapes: true });
+      // ⚠ THE MENU STILL DRAWN AFTER THE ENTER IS NO DIALOG (2026-12-22): on a loaded host Claude
+      // Code can take longer than this look to act on the Enter the quit pressed on its slash menu,
+      // and read as it is that menu is "a dialog opened after /exit": the restart held while the
+      // /exit ran and the process went. Blanked as on the quit's other reads (submitExit).
+      const cap = await capturePaneLines(name, { escapes: true });
+      const got = cap ? typing.withoutSlashMenu(cap, '/exit') : cap;
       if (got) {
         lines = got;
         if (typing.paneBlocks(typing.paneReadyForInput(got).why)) return { dialog: true, lines: got };
@@ -10010,7 +10076,10 @@ async function awaitQuit(name, claude) {
     await sleep(150);
   }
   if (!pidLive(claude.pid, claude.start)) return { gone: true };
-  if (!lines) lines = (await capturePaneLines(name, { escapes: true })) || [];
+  if (!lines) {
+    const cap = await capturePaneLines(name, { escapes: true });
+    lines = cap ? typing.withoutSlashMenu(cap, '/exit') : [];
+  }
   return { alive: true, lines };
 }
 

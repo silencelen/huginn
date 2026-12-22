@@ -157,6 +157,13 @@ const ARGV_OUT = process.env.HG_FAKE_CLAUDE_ARGV_OUT || '';
  *                                  (nothing of it is in the tasks directory). The
  *                                  box is redrawn when the file comes or goes.
  */
+/**
+ * HG_FAKE_CLAUDE_SLASH_MENU '1': while a bare command sits in the box (`/exit` typed, no Enter
+ * yet), Claude Code's slash-command menu is drawn UNDER the box in place of the status lines,
+ * the inline renderer's shape (2.1.355, fixture slash-menu/exit-inline-v355-80x24.txt, verbatim
+ * rows): the typed command highlighted, then two more. Enter runs the box as before.
+ */
+const SLASH_MENU = process.env.HG_FAKE_CLAUDE_SLASH_MENU === '1';
 const EXIT_ASKS_FILE = process.env.HG_FAKE_CLAUDE_EXIT_ASKS_FILE || '';
 const EXIT_IGNORED = process.env.HG_FAKE_CLAUDE_EXIT_IGNORED || '';
 const BG_HINT_FILE = process.env.HG_FAKE_CLAUDE_BG_HINT_FILE || '';
@@ -192,6 +199,17 @@ function drawComposer(typed = '') {
     process.stdout.write(`${RULE}\n${dimOn}${caret}${dimOff}${typed}${rest}\n${RULE}\n`
       + '  [fake] Fable 5.1 · ctx 4%\n'
       + '  ! for shell mode\n');
+    return;
+  }
+  if (SLASH_MENU && /^\/[a-z][a-z0-9:_-]*$/.test(typed)) {
+    // `<argv>.menu`: one line per command the menu was drawn for, so a test can tell it was on the pane.
+    if (ARGV_OUT) fs.appendFileSync(`${ARGV_OUT}.menu`, `${typed}\n`);
+    const desc = typed === '/exit' ? 'Exit the CLI' : 'Run this command';
+    process.stdout.write(`${RULE}\n❯ ${typed}\n${RULE}\n`
+      + `  ❯ ${typed.padEnd(32)}${desc}\n`
+      + '    /context                        Show what fills the context\n'
+      + '    /usage-credits                  Configure usage credits or request them\n'
+      + '                                    from your admin when you hit a limit\n');
     return;
   }
   const hint = bgHintNow();

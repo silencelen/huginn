@@ -1869,6 +1869,75 @@ function dialogUnderBox(plain, last) {
     || detectUnnumberedSelector(below);
 }
 
+/** A bare slash command: what slashMenuUnderBox is asked about (`/exit`), never one with arguments. */
+const BARE_COMMAND_RE = /^\/[a-z][a-z0-9:_-]*$/;
+/** A command row of the menu after its highlighted one: four spaces, the command, the gap, its description. */
+const SLASH_MENU_ROW_RE = /^ {4}(\/[a-z][a-z0-9:_-]*)( {2,})(\S.*)$/;
+/** What no row of the menu ever holds: a caret, a numbered option, a dialog's footer or trust row. */
+const notMenuText = (t) => /❯/.test(t) || /^\s*\d{1,2}[.)]\s/.test(t) || DIALOG_FOOTER_RE.test(t) || TRUST_ROW_RE.test(t);
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Claude Code's slash-command menu, drawn UNDER the box by the bare command typed into it.
+ *
+ * ⚠ ONLY THE INLINE RENDERER DRAWS IT THERE (measured 2026-12-22 on 2.1.322 and 2.1.355,
+ * fixtures slash-menu/exit-inline-*): the box sits under the last message and the menu takes the
+ * rows below it, the mode hint's among them. The fullscreen renderer draws it ABOVE the box, where
+ * nothing reads it as a dialog (slash-menu/exit-fullscreen-*). Under the box, its highlighted row
+ * (`  ❯ /exit   Exit the CLI`) is a cursored selector row to dialogUnderBox, so the restart's quit
+ * held every time with its /exit left in the box, and never pressed the Enter that on this menu
+ * runs the highlighted command, which is /exit itself.
+ *
+ * The rows the menu takes, `{from, to}` (indices into `lines`), only when ALL of this holds: `cmd`
+ * is a bare command; the box right above the menu holds exactly `cmd` (`❯ /exit`, nothing else)
+ * between a top rule (plain or labelled) and a plain bottom rule; the row under that rule is the
+ * highlighted `cmd` with a description; every row after it is blank, another command row whose
+ * description starts in the head's description column, or a wrapped line starting in exactly
+ * that column; and no description holds a caret, a numbered option, a dialog's footer or a trust
+ * row. Anything else (a footer, an option row at any indent, a row that is not a command, a box
+ * holding more than `cmd`) is not this menu: null, and the screen is read as before.
+ *
+ * ⚠ THE LOWEST SUCH HEAD, NEVER THE FIRST (hostile review, 2026-12-22): the menu is the bottom of
+ * an inline screen. A head-shaped row higher up (a reply quoting a pane, an older frame left above
+ * after a redraw) is not the live menu, and taking it read the live one as a dialog.
+ */
+function slashMenuUnderBox(lines, cmd) {
+  if (lines == null || typeof cmd !== 'string' || !BARE_COMMAND_RE.test(cmd)) return null;
+  const arr = Array.isArray(lines) ? lines : String(lines).split('\n');
+  const plain = arr.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+  const head = new RegExp(`^ {2}❯ ${escapeRe(cmd)}( {2,})(\\S.*)$`);
+  const caret = new RegExp(`^❯[ \\u00a0]${escapeRe(cmd)}$`);
+  let from = -1;
+  for (let k = plain.length - 1; k >= 0; k--) if (head.test(plain[k])) { from = k; break; }
+  if (from < 3) return null;
+  if (!RULE_RE.test(plain[from - 1]) || !caret.test(plain[from - 2])) return null;
+  if (!boxTopRule(plain[from - 3], plain[from - 1])) return null;
+  const m = head.exec(plain[from]);
+  if (notMenuText(m[2])) return null;
+  // The column every description starts in, the head's; a wrapped line starts in it too.
+  const col = 4 + cmd.length + m[1].length;
+  const wrap = new RegExp(`^ {${col}}(\\S.*)$`);
+  let to = from;
+  for (let k = from + 1; k < plain.length; k++) {
+    const l = plain[k];
+    if (!l) continue;
+    const row = SLASH_MENU_ROW_RE.exec(l);
+    const w = row ? null : wrap.exec(l);
+    const text = row ? (4 + row[1].length + row[2].length === col ? row[3] : null) : (w ? w[1] : null);
+    if (text === null || notMenuText(text)) return null;
+    to = k;
+  }
+  return { from, to };
+}
+
+/** `lines` with slashMenuUnderBox's rows blanked, or `lines` itself when there is no such menu. */
+function withoutSlashMenu(lines, cmd) {
+  const menu = slashMenuUnderBox(lines, cmd);
+  if (!menu) return lines;
+  const arr = Array.isArray(lines) ? lines : String(lines).split('\n');
+  return arr.map((l, k) => (k >= menu.from && k <= menu.to ? '' : l));
+}
+
 function enterHeldLogLine(name, held, lines) {
   return `typing: ${name}: not pressing Enter — ${held.why}; the message is in the box, unsent `
     + `(${held.blockedBy}) | pane: ${paneTail(lines)}`;
@@ -2567,7 +2636,7 @@ module.exports = {
   PASTE_SETTLE_MS, PASTE_SETTLE_POLL_MS, SUBMIT_CONFIRM_MS, SUBMIT_CONFIRM_POLL_MS,
   composerText, pasteProbe, pasteProbes, pasteLanded, pasteIndistinguishable, composerCleared,
   composerEmpty, recoveryDecision, stripGhost, pasteSafe, sendable, boxHoldsExactly, boxIsOurs,
-  enterRefusal, enterHeldLogLine,
+  enterRefusal, enterHeldLogLine, slashMenuUnderBox, withoutSlashMenu,
   composerHoldsDraft, draftHold, jobHold, DRAFT_HOLD_MAX_MS, LIVE_KEYS_WINDOW_MS,
   duplicatePending, DUPLICATE_WINDOW_MS, DUPLICATE_MIN_CHARS, LIVE_KEYS_QUIET_MS,
   paneTail, pasteLostLogLine, submitStalledLogLine, pasteResentLogLine, pasteLeftAloneLogLine,

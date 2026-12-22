@@ -243,6 +243,8 @@ before(async () => {
     + `  *exitasks*) export HG_FAKE_CLAUDE_EXIT_ASKS_FILE="${tmp}/$name.exit-asks" ;;\n`
     + '  *exitonce*) export HG_FAKE_CLAUDE_EXIT_IGNORED=once ;;\n'
     + '  *exitnever*) export HG_FAKE_CLAUDE_EXIT_IGNORED=1 ;;\n'
+    // The inline renderer's slash-command menu under the box while `/exit` sits in it (3.30.12).
+    + '  *slashmenu*) export HG_FAKE_CLAUDE_SLASH_MENU=1 ;;\n'
     + 'esac\n'
     + `export HG_FAKE_CLAUDE_BG_HINT_FILE="${tmp}/$name.bg-hint"\n`
     + `exec ${process.execPath} ${fake} "$@"\n`, { mode: 0o755 });
@@ -552,6 +554,18 @@ test('/exit taken and nothing happening: one more /exit, then the process is lef
   assert.match(rows_[rows_.length - 1], /auto mode on/, `the stand-in still draws its prompt — nothing was signalled:\n${rows_.slice(-4).join('\n')}`);
   assert.ok(!/SIGTERM/.test(daemonLog().split('\n').filter((l) => l.includes(never.name)).join('\n')), 'no signal while a composer is drawn');
   assert.equal((await rowOf(never.name)).runtime.restarting, false);
+});
+
+test('/exit opening Claude Code\'s slash-command menu under the box (the inline renderer): the Enter runs it off the menu and the session is cycled (3.30.11: held as a dialog, /exit left in the box)', async () => {
+  const s = await readySession('slashmenu');
+  const r = await api(`/v1/sessions/${s.name}/restart`, { method: 'POST', body: '{}' });
+  assert.equal(r.status, 202, JSON.stringify(r.body));
+  const starts = await cycled(s.name);
+  assert.ok(starts, daemonLog().split('\n').filter((l) => l.includes(s.name)).join('\n'));
+  assert.deepEqual(starts[1], ['--resume', s.sid, '--name', s.name]);
+  assert.equal(readOr(`${argvFor(s.name)}.exit`), 'exit\n', 'one /exit, run off the menu');
+  assert.match(readOr(`${argvFor(s.name)}.menu`), /^\/exit$/m, 'the stand-in drew the menu under the box for /exit');
+  assert.ok(!new RegExp(`${s.name}: .*a dialog opened before`).test(daemonLog()), 'never held as a dialog');
 });
 
 test('202 blockedBy attached: a terminal on the session holds it; force skips that hold and only that hold', async () => {

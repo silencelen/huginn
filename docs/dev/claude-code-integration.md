@@ -764,6 +764,36 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
     (`exit-background-work-v2-80.txt`). A resume with no `--model` still comes back on the model
     of the conversation's last reply, not the settings file's `model`; `--name`, `--effort`,
     `--autocompact` and `--append-system-prompt-file` are still taken on a resume.
+    **The menu the typed `/exit` opens** (appd 3.30.12; 2.1.322 and 2.1.355 alike): the inline
+    renderer (most long-running sessions, `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` in a throwaway)
+    draws Claude Code's slash-command menu UNDER the box, taking the mode hint's rows, and its
+    highlighted `  ❯ /exit   Exit the CLI` row is a dialog's to `dialogUnderBox`. Until 3.30.12 every
+    restart held there with `/exit` left in the box. The fullscreen renderer (`"tui": "fullscreen"`)
+    draws it above the box, where it never mattered. Enter on the menu runs the highlighted row,
+    `/exit` itself. The quit's reads AFTER it types `/exit` blank exactly that menu
+    (`typing.withoutSlashMenu`: its look's two through `enterAfterLook`'s `menuOf`, the clear's,
+    and awaitQuit's): the lowest head row only, the box exactly `/exit` over it, every later row a
+    command row or wrapped line in the head's description column, no caret, option or footer text.
+    C-u with the menu up clears the box (checked on both versions, `exit-inline-cleared-*`). Every
+    other Enter reads the pane as before, so a bare command a client or appd types (the apps'
+    `/context` refresh, the ladder's `/model`) can still be held by it. ⚠ **An `/exit` left in the
+    box between polls stays there:** the queue holds a job while the box holds anything
+    (`typing.jobHold`, and the menu reads `modal` to its gate), so no later attempt runs; the reads
+    before the typing (restartHold, quitClaude's first, submitExit's first) are as they were.
+    **A late draw:** on a loaded host the typed `/exit` can be drawn after the look's capture; an
+    empty box (or a part of `/exit`) before any read showed it is looked at again in the same
+    attempt (20 more whole looks, 250 ms apart), then held as a draft as before; an `/exit` drawn
+    after that still stays in the box. Once a look read it absent, a later lost read, dialog or
+    failed Enter forgets it (`left` false) unless a read showed it. The window where a person who
+    erased the restart's `/exit` and typed exactly `/exit` themselves (at once or a character a
+    look) gets the Enter widens from the 150 ms beat to those looks (an attached terminal already
+    holds a restart unless forced; the apps' keys queue behind the job). Not handled: a part of
+    `/exit` drawn with its own menu under it (inline) reads as a dialog, as in 3.30.11. Fixtures `slash-menu/`, tests
+    `quit-slash-menu.test.js`, `quit-slash-menu-world.test.js` (the quit path lifted, on the real
+    inline captures) and the restart route's `slashmenu` session (`HG_FAKE_CLAUDE_SLASH_MENU`,
+    `<argv>.menu`). On `resume`, the effort is the model's `modelSettings` entry in
+    the settings file, not a level typed earlier; `/effort max` is session-only, any lower level is
+    saved to that model's entry for every session.
     **The side question** (`lib/sidequestion.js`) is drawn inline with a lowercase footer
     (`c to copy · f to fork · esc to close`) and a rule carrying the session's name between the
     `/btw` echo and the questions (`btw/inline-answered-v3-80x24.txt`); the box's top rule carries
