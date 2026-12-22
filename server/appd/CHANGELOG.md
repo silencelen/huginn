@@ -9,6 +9,29 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.30.12 — 2026-12-22
+
+### Fixed
+- Restarting a session gets past Claude Code's slash-command menu again. In the inline renderer,
+  the `/exit` a restart types opens that menu under the prompt box, and its highlighted row read
+  as a dialog. Every restart then held with `/exit` left typed in the box, so the automatic
+  restart never cycled a session. The menu is now recognised only when the box holds exactly
+  `/exit`, the highlighted row is `/exit` and every other row is a command row in the menu's own
+  columns; the Enter then runs it from the menu. Any other text under or in the box still holds
+  the restart. The restart's other reads after it types `/exit` read the menu the same way: a
+  held `/exit` is cleared again, and the menu still drawn just after the Enter is no longer taken
+  for a dialog.
+- A restart waits for its own `/exit` when Claude Code draws it late. On a busy host the box could
+  still read empty when the restart looked; the restart took that for someone else's text, and
+  the `/exit` that appeared a moment later stayed in the box for good. The restart now looks again
+  in the same attempt for at least five seconds (also when only part of it is drawn) and gives up
+  as before if it never shows; an `/exit` drawn even later still stays in the box.
+- Tests: captures from Claude Code 2.1.322 and 2.1.355 of the menu `/exit` opens in the inline and
+  fullscreen renderers, and of the box after the menu is cleared; the restart's quit path run on
+  the inline captures (the menu, a late draw, a turn at the last look, the menu still up after the
+  Enter, and guards for a person's own `/exit`, their words, a real dialog and an `/exit` that never
+  shows); and the test stand-in draws the inline menu so a restart through it is checked end to end.
+
 ## 3.30.11 — 2026-12-22
 
 ### Fixed
