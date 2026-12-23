@@ -9,6 +9,23 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.30.13 — 2026-12-22
+
+### Fixed
+- A restart in the inline renderer relaunches the session again. After the Enter on the
+  slash-command menu, Claude Code keeps its last frame (the prompt box and the menu) on screen and
+  prints `Resume this session with:` and the resume command under it for about half a second while
+  it exits. 3.30.12 read that screen as a dialog and held the restart while the `/exit` ran, so the
+  session was left at its shell instead of being relaunched. Those two lines, when they are the last
+  thing on the screen, are now read as the exit they are. Any other screen that reads as a dialog
+  after the `/exit` is looked at once more about a second later before the restart holds on it, so
+  an exit drawn some other way that ends within that second is not taken for one either.
+- Tests: captures from Claude Code 2.1.322 and 2.1.355 of the exit frame in both renderers, and of
+  the menu at 100x32; the quit path run on them (the exit lines, only the first of them drawn, an
+  exit that never ends) and on a real dialog after the Enter, held at the second look; and the test
+  stand-in ends `/exit` the same way, so a restart through the menu is checked end to end with the
+  exit frame up.
+
 ## 3.30.12 — 2026-12-22
 
 ### Fixed
