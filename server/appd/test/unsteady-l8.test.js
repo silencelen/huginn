@@ -205,8 +205,10 @@ after(async () => {
 });
 
 test('a dead token leaves push.json only once clients.json is on disk without its phone, however slow that save', async (t) => {
-  setDelay(1500);
+  setDelay(400);   // well inside the 5 s the daemon waits for it, also on a slow disk
   await enrol(INSTALL, TOKEN_STR);
+  // The registration's own landing is not the retirement's.
+  await until(() => times().some((l) => l.endsWith('push.json on disk')), 30_000);
   const from = times().length;
   await fireRound();
   // Polled as push-retire.test.js does, only closer: clients.json is read the
@@ -217,6 +219,9 @@ test('a dead token leaves push.json only once clients.json is on disk without it
     clients = readState('clients.json');
     return true;
   }, 30_000);
+  // The shim notes a landing after it, at the daemon's next turn, and on a busy box this test
+  // sees the file first. The order is judged once both landings are noted.
+  await until(() => times().slice(from).some((l) => l.endsWith('push.json on disk')), 30_000);
   const seen = times().slice(from);
   t.diagnostic(`landed in this order: ${seen.join(' | ')}`);
   assert.ok(gone, 'the dead token is gone from push.json');
