@@ -9,6 +9,25 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.30.14 — 2026-12-25
+
+### Fixed
+- A message can no longer reach the login shell when a question ends Claude Code. "No, exit" on the folder-trust
+  question, "Exit and stop tasks" or "Move to background and exit" when `/exit` asks about background work, and both
+  answers when it asks about a worktree, leave up to a second in which nothing on the screen says that Claude Code is
+  ending. A message that had waited on the question was typed then, and the shell ran it as a command. Such a message
+  now goes in only once Claude Code's prompt box is back and Claude Code is what reads the terminal. Where a shell came
+  back instead, or no box within ten minutes, it is given back with an error.
+- Claude Code 2.1.347 and later asks "This session belongs to another account" when a session goes on under another
+  login than the one it was started with. The daemon did not know it for a question: a message was lost in it, and the
+  Enter behind the message took the highlighted row, "Exit Claude Code". Messages now wait while it is up, and the apps
+  offer it like any other question. Nothing answers it by itself.
+- An answer given with arrow keys waits until the caret has moved before it presses the next key. On a pane that redrew
+  late, the row after the chosen one was taken.
+- Tests: the account and worktree questions from Claude Code 2.1.355, a stand-in that asks them and ends the way Claude
+  Code ends in both renderers, and the message checked against a real shell after each. Three timing tests no longer fail
+  on a busy machine.
+
 ## 3.30.13 — 2026-12-22
 
 ### Fixed
