@@ -32,7 +32,9 @@ const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const jsonCopy = (o) => JSON.parse(JSON.stringify(o));
 const scratchDirs = [];
 const daemons = [];
-const scratch = (prefix) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); scratchDirs.push(d); return d; };
+const scratch = (prefix, dir = os.tmpdir()) => { const d = fs.mkdtempSync(path.join(dir, prefix)); scratchDirs.push(d); return d; };
+/** For a test that times answers: its own writes wait for no disk there (Linux; elsewhere the usual folder). */
+const inMemory = (prefix) => scratch(prefix, fs.existsSync('/dev/shm') ? '/dev/shm' : undefined);
 after(async () => {
   for (const c of daemons) await stopDaemon(c);
   for (const d of scratchDirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
@@ -83,7 +85,7 @@ function heldDisk() {
 // --- A. cached(): one read at a time ----------------------------------------------
 
 test('GUARD A1 (unit): a hand edit made while a given-up read is out is never written over: that read comes back late with the bytes from before the edit and changes nothing in memory (after a note(), after a newer read), its step never runs, and the save that waited for it reads the file on its own once the disk answers', async () => {
-  const file = stateFile(scratch('sofc6-a1-'), { n: 1 });
+  const file = stateFile(inMemory('sofc6-a1-'), { n: 1 });
   const held = [];
   let holdNext = 0;
   // The read takes its bytes now and answers when let go: a disk that answers late with what it read before.
@@ -127,7 +129,7 @@ test('GUARD A1 (unit): a hand edit made while a given-up read is out is never wr
 });
 
 test('GUARD A2 (unit): saves, fresh() and get() looks mixed over a hang and a recovery (the held reads let go newest first): no save runs on bytes read before the save ahead of it wrote, the saves that run keep their order, every caller is answered (late or with its value) and none is left waiting', async () => {
-  const file = stateFile(scratch('sofc6-a2-'), { n: 0 });
+  const file = stateFile(inMemory('sofc6-a2-'), { n: 0 });
   const d = heldDisk();
   const c = sf.cached({ file, parse, fsp: d.fsp, readMs: 400, retryMs: 700, gapMs: 0 });
   const ran = [];
@@ -161,13 +163,13 @@ test('GUARD A2 (unit): saves, fresh() and get() looks mixed over a hang and a re
 
 test('GUARD A3 (unit): a disk that answers each read just under the ceiling, for a long run: 15 saves at once all land in their order; a disk whose stats answer but whose reads hang: saves coming every 100 ms are each answered late about one ceiling after their call, and no more than two reads are ever out', async () => {
   // 1. slow, but answering: each read 300 ms of a 500 ms ceiling
-  const file = stateFile(scratch('sofc6-a3-'), { n: 1 });
+  const file = stateFile(inMemory('sofc6-a3-'), { n: 1 });
   const slow = { ...fs.promises, open: async (...a) => { await wait(300); return fs.promises.open(...a); } };
   const c = sf.cached({ file, parse, fsp: slow, readMs: 500, retryMs: 5000, gapMs: 60_000 });
   const t0 = Date.now();
   const r = await Promise.all(Array.from({ length: 15 }, (_, i) => settle(c.update((v) => { const w = { n: v.n + 1, by: i }; put(file, w); c.note(w); return w.n; }), t0)));
   // 2. stats answer (the looks come back), reads hang
-  const file2 = stateFile(scratch('sofc6-a3b-'), { n: 1 });
+  const file2 = stateFile(inMemory('sofc6-a3b-'), { n: 1 });
   let opens = 0;
   const c2 = sf.cached({ file: file2, parse, fsp: { ...fs.promises, open: () => { opens++; return never(); } }, readMs: 300, retryMs: 600, gapMs: 0 });
   const looks = setInterval(() => c2.get(), 20);
@@ -187,7 +189,7 @@ test('GUARD A3 (unit): a disk that answers each read just under the ceiling, for
 });
 
 test('GUARD A4 (unit): one more read is counted from the START of the read that is out (not from its give-up), never a third while both are out, and when one of the two comes back late the save waiting then reads at once and lands', async () => {
-  const file = stateFile(scratch('sofc6-a4-'), { n: 1 });
+  const file = stateFile(inMemory('sofc6-a4-'), { n: 1 });
   const d = heldDisk();
   const readMs = 400;
   const retryMs = 1000;
@@ -217,7 +219,7 @@ test('GUARD A4 (unit): one more read is counted from the START of the read that 
 test('GUARD A5 (unit): a cut-short text, EACCES, EIO, a FIFO or an oversized file put in the file\'s place while a read hangs: once the disk answers the slot is free (the next save is answered at once, not late), a file that cannot be read is said once however many saves read it, and saves land again', async () => {
   const out = {};
   for (const kind of ['parse', 'EACCES', 'EIO', 'fifo', 'oversized']) {
-    const file = stateFile(scratch(`sofc6-a5-${kind}-`), { n: 1 });
+    const file = stateFile(inMemory(`sofc6-a5-${kind}-`), { n: 1 });
     const d = heldDisk();
     const logs = [];
     const c = sf.cached({ file, parse, fsp: d.fsp, readMs: 300, retryMs: 60_000, gapMs: 60_000, cap: 64, log: (l) => logs.push(String(l)), label: 'a5' });
@@ -249,7 +251,7 @@ test('GUARD A5 (unit): a cut-short text, EACCES, EIO, a FIFO or an oversized fil
 });
 
 test('GUARD A6 (unit): 1000 saves and 10 fresh() nobody waits for, while a read hangs: every save is answered late about one ceiling after the burst, the late line is said once, and afterwards no timer is left (process.getActiveResourcesInfo() as before) and no rejection went unhandled', async () => {
-  const file = stateFile(scratch('sofc6-a6-'), { n: 1 });
+  const file = stateFile(inMemory('sofc6-a6-'), { n: 1 });
   const logs = [];
   const timers = () => process.getActiveResourcesInfo().filter((x) => x === 'Timeout').length;
   const before = timers();
@@ -276,7 +278,7 @@ test('GUARD A7 (unit, fuzz): 12 seeded rounds of saves, fresh() and looks over r
   for (let seed = 1; seed <= 12; seed++) {
     const ops = seeded(seed * 7919);
     const disk = seeded(seed * 104729);
-    const file = stateFile(scratch('sofc6-a7-'), { n: 0 });
+    const file = stateFile(inMemory('sofc6-a7-'), { n: 0 });
     const held = [];
     let ending = false;
     const fsp = {
@@ -490,7 +492,7 @@ let BASE = `http://127.0.0.1:${PORT}`;
 const { freePortInBlock, ownDaemon } = require('./daemon-port');   // the start moves PORT to a free port of its block
 
 test('GUARD C (daemon): the headroom settings file\'s reads held by a slow disk under the data dir: 5 PATCHes at once are each answered (503 or 200) within about 3 s, GET /v1/sessions answers meanwhile, once the disk answers the next PATCH lands, and the daemon logs no "loop: held"', async (t) => {
-  const root = scratch('sofc6-c-');
+  const root = inMemory('sofc6-c-');
   for (const d of ['data', 'state', 'claude']) fs.mkdirSync(path.join(root, d));
   const token = crypto.randomBytes(32).toString('hex');
   fs.writeFileSync(path.join(root, 'token'), token, { mode: 0o600 });
