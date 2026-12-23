@@ -7,14 +7,15 @@
 // Each site runs with the slow-disk preload (state-offloop-slowdisk.js) loaded IN THIS
 // PROCESS and slowing only the `.jsonl` files under a scratch folder: a synchronous fs call on
 // one waits SLOW_MS in Atomics.wait (the loop held, and a `sync` line logged), an fs.promises
-// open or stat waits on a timer (the loop free). A 10 ms ticker's longest gap says which. Each
-// answer is then compared with the synchronous read's over the same file.
+// open or stat waits on a timer (the loop free). The longest time the loop was at work between
+// two turns of a 10 ms ticker says which. Each answer is then compared with the synchronous
+// read's over the same file.
 //
 // The daemon's pieces are lifted from huginn-appd.js (appd-lift.js). A piece the source does
 // not define is left out of the lift, so this file also runs against the code before the
 // change, and goes red there.
 
-const { test, after } = require('node:test');
+const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -32,7 +33,7 @@ fs.mkdirSync(CLAUDE);
 const GATE = path.join(ROOT, 'slow.gate');
 const LOG = path.join(ROOT, 'slow.log');
 const SLOW_MS = 800;
-const HELD_MS = 400;   // a ticker gap this long: the loop was held
+const HELD_MS = 400;   // at work this long without a turn: the loop was held
 Object.assign(process.env, {
   HUGINN_USAGE_CCUSAGE: '0', HUGINN_APPD_CLAUDE_DIR: CLAUDE,
   SLOWDISK_ROOT: DISK, SLOWDISK_GATE: GATE, SLOWDISK_LOG: LOG, SLOWDISK_MS: String(SLOW_MS), SLOWDISK_ONLY: '\\.jsonl$',
@@ -52,6 +53,8 @@ const projectbudget = require('../lib/projectbudget');
 const { createTranscriptPool, pageOptions, INLINE_MAX_BYTES } = require('../lib/transcript-pool');
 const STATUS = require('./fixtures/statusline-2.1.306.json');
 
+// The loop's own figures begin with its first turn, and a first test can start before that.
+before(() => new Promise((ok) => { setImmediate(ok); }));
 after(() => { fs.rmSync(ROOT, { recursive: true, force: true }); });
 
 /** Whether huginn-appd.js defines `name` at the top level (a function, async function or const). */
@@ -61,27 +64,49 @@ const lifted = (names, stubs, constants = []) => lift(names.filter(defined), { f
   { constants: constants.filter(defined) }).fns;
 
 /**
- * fn() with the slow disk armed: its value, the longest gap of a 10 ms ticker meanwhile, and
- * the synchronous calls on a slowed file that the preload logged.
+ * fn() with the slow disk armed: its value, the longest the loop was at work between two turns
+ * of a 10 ms ticker meanwhile, and the synchronous calls on a slowed file that the preload logged.
+ *
+ * ⚠ THE LOOP'S OWN FIGURES, NOT THE CLOCK'S. A wait on the loop's thread counts as work here.
+ * Waiting for a processor does not, on waking or in the middle of a turn: on a busy box this process
+ * alone waited longer than HELD_MS for one, with its loop free, and by the clock that was a red. Nor do
+ * the two calls that arm the slow disk and stop it, which wait for the real one: they are outside.
  */
 async function slowly(fn) {
   const logged = () => { try { return fs.readFileSync(LOG, 'utf8'); } catch { return ''; } };
   const from = logged().length;
-  let last = Date.now();
-  let gap = 0;
-  const tick = setInterval(() => { const t = Date.now(); gap = Math.max(gap, t - last); last = t; }, 10);
+  /** How long the loop's thread has waited for a processor so far, in ms, as Linux counts it (elsewhere 0). */
+  const waitedSoFar = () => { try { return Number(fs.readFileSync('/proc/thread-self/schedstat', 'utf8').split(' ')[1]) / 1e6 || 0; } catch { return 0; } };
+  /** That, and the loop's figures. A wait that falls between the two would be in one of them only: then both again. */
+  const figures = () => {
+    for (;;) {
+      const queued = waitedSoFar();
+      const loop = performance.eventLoopUtilization();
+      if (waitedSoFar() === queued) return { ...loop, queued };
+    }
+  };
   fs.writeFileSync(GATE, String(SLOW_MS));
+  let last = figures();
+  let held = 0;
+  const look = () => {
+    const now = figures();
+    // What fits into the time asleep was a late waking, which `active` never held.
+    const waited = Math.max(0, now.queued - last.queued - (now.idle - last.idle));
+    held = Math.max(held, now.active - last.active - waited);
+    last = now;
+  };
+  const tick = setInterval(look, 10);
   let value;
   try { value = await fn(); } finally {
-    fs.rmSync(GATE, { force: true });
-    gap = Math.max(gap, Date.now() - last);
+    look();
     clearInterval(tick);
+    fs.rmSync(GATE, { force: true });
   }
-  return { value, gap, sync: logged().slice(from).split('\n').filter((l) => l.startsWith('sync ')) };
+  return { value, held, sync: logged().slice(from).split('\n').filter((l) => l.startsWith('sync ')) };
 }
 function offLoop(r, what) {
   assert.deepEqual(r.sync, [], `${what}: a synchronous read of a transcript on the loop`);
-  assert.ok(r.gap < HELD_MS, `${what}: the loop was held ${r.gap} ms`);
+  assert.ok(r.held < HELD_MS, `${what}: the loop was held ${Math.round(r.held)} ms`);
 }
 /** a and b are the same JSON text; a mismatch says where they part (no megabyte diffs). */
 function same(a, b, what) {
@@ -118,6 +143,17 @@ const MD2 = MD.replace('720.8k / 1m (72%)', '800.0k / 1m (80%)');
 const table = (i, md) => ({ type: 'user', isMeta: true, timestamp: ts(i), uuid: `t${i}`, message: { role: 'user', content: md } });
 const jl = (recs) => recs.map((r) => `${JSON.stringify(r)}\n`).join('');
 const onDisk = (name, text) => { const f = path.join(DISK, `${name}.jsonl`); fs.writeFileSync(f, text); return f; };
+
+// ---------------------------------------------------------------- the measure
+test('the measure: a synchronous read and any other wait on the loop are seen, a wait beside it is not', async () => {
+  const file = onDisk('measure', jl([user(1, 'a')]));
+  const read = await slowly(async () => fs.readFileSync(file, 'utf8'));
+  assert.throws(() => offLoop(read, 'a synchronous read'), /a synchronous read of a transcript on the loop/);
+  assert.ok(read.held >= SLOW_MS, `held ${read.held} ms`);
+  const other = await slowly(async () => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, HELD_MS + 100); });
+  assert.throws(() => offLoop(other, 'another wait'), /the loop was held/);
+  offLoop(await slowly(() => fs.promises.stat(file)), 'a read off the loop');
+});
 
 // ---------------------------------------------------------------- the `/context` table
 test('the /context table: a cold look past 4 MB and each look after it read off the loop, with the synchronous answer and memo', async () => {
