@@ -1,0 +1,24 @@
+
+Resume this session with:
+claude --strict-mcp-config --resume 2249e4f5-977f-49a6-abe1-54cbddeb3619
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -10058,6 +10058,7 @@ async function awaitQuit(name, claude) {
   const by = Date.now() + QUIT_WAIT_MS;
   let lines = null;
   let lookAt = Date.now() + 300;
+  let blocked = false;
   while (Date.now() < by) {
     if (!pidLive(claude.pid, claude.start)) return { gone: true };
     if (Date.now() >= lookAt) {
@@ -10070,7 +10071,26 @@ async function awaitQuit(name, claude) {
       const got = cap ? typing.withoutSlashMenu(cap, '/exit') : cap;
       if (got) {
         lines = got;
-        if (typing.paneBlocks(typing.paneReadyForInput(got).why)) return { dialog: true, lines: got };
+        // ⚠ CLAUDE CODE'S OWN EXIT LINES ARE NO DIALOG (2026-12-22, appd 3.30.13): with a
+        // conversation, the inline view keeps its last frame (the /exit menu) and prints `Resume
+        // this session with:` and the `claude …` line under it for about half a second while the
+        // process ends; read as it is, "a dialog opened after /exit". 3.30.12 held there while the
+        // /exit ran: the session was left at its shell, never relaunched (typing.exitLinesShown).
+        // ⚠ AND A DIALOG WAITS FOR THE PROCESS ONCE: the first look that reads one is followed by
+        // up to 2 x QUIT_LOOK_MS with no read, then a fresh look; only a second look that reads
+        // one (or the quit's deadline) makes it a dialog. An exit drawn some other way (a frame
+        // with only part of those lines) that ends by then is an exit; a real dialog keeps the
+        // process alive and is held as before, about a second later.
+        if (typing.paneBlocks(typing.paneReadyForInput(got).why) && !typing.exitLinesShown(got)) {
+          if (blocked) return { dialog: true, lines: got };
+          blocked = true;
+          const until = Math.min(by, Date.now() + 2 * QUIT_LOOK_MS);
+          while (Date.now() < until && pidLive(claude.pid, claude.start)) await sleep(50);
+          if (!pidLive(claude.pid, claude.start)) return { gone: true };
+          if (Date.now() >= by) return { dialog: true, lines: got };
+          lookAt = Date.now();
+          continue;
+        }
       }
     }
     await sleep(150);

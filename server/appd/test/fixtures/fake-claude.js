@@ -164,6 +164,14 @@ const ARGV_OUT = process.env.HG_FAKE_CLAUDE_ARGV_OUT || '';
  * rows): the typed command highlighted, then two more. Enter runs the box as before.
  */
 const SLASH_MENU = process.env.HG_FAKE_CLAUDE_SLASH_MENU === '1';
+/**
+ * HG_FAKE_CLAUDE_EXIT_LINES_MS '<ms>': `/exit` ends as Claude Code 2.1.322 and 2.1.355 end a session
+ * with a conversation in the inline view (fixtures slash-menu/exit-inline-exiting-*): the last
+ * frame stays drawn (with SLASH_MENU, the box and its menu), `Resume this session with:` and the
+ * `claude --resume <id>` line come under it, and the process ends that many ms later, reading no
+ * more input meanwhile.
+ */
+const EXIT_LINES_MS = Number(process.env.HG_FAKE_CLAUDE_EXIT_LINES_MS) || 0;
 const EXIT_ASKS_FILE = process.env.HG_FAKE_CLAUDE_EXIT_ASKS_FILE || '';
 const EXIT_IGNORED = process.env.HG_FAKE_CLAUDE_EXIT_IGNORED || '';
 const BG_HINT_FILE = process.env.HG_FAKE_CLAUDE_BG_HINT_FILE || '';
@@ -334,6 +342,13 @@ process.stdin.on('data', (d) => {
       if (EXIT_IGNORED === '1' || (EXIT_IGNORED === 'once' && exitsSeen === 1)) {
         process.stdout.write('\n❯ /exit\n');
         continue;
+      }
+      if (EXIT_LINES_MS > 0) {
+        process.stdout.write(`\n\nResume this session with:\nclaude --resume ${RESUME_ID || '00000000-0000-4000-8000-0000000000e1'}\n`);
+        accepting = false;
+        buf = '';
+        setTimeout(() => process.exit(0), EXIT_LINES_MS);
+        return;
       }
       process.stdout.write('\nGoodbye!\n');
       process.exit(0);

@@ -1,0 +1,24 @@
+
+[2mResume this session with:[0m
+[2mclaude --strict-mcp-config --resume 64aaf8ea-a7f0-4494-a125-2e47b6a00c82[0m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

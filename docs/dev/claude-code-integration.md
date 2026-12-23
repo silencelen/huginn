@@ -788,7 +788,43 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
     erased the restart's `/exit` and typed exactly `/exit` themselves (at once or a character a
     look) gets the Enter widens from the 150 ms beat to those looks (an attached terminal already
     holds a restart unless forced; the apps' keys queue behind the job). Not handled: a part of
-    `/exit` drawn with its own menu under it (inline) reads as a dialog, as in 3.30.11. Fixtures `slash-menu/`, tests
+    `/exit` drawn with its own menu under it (inline) reads as a dialog, as in 3.30.11.
+    **The exit frame** (appd 3.30.13; measured on both versions at 80x24 and 100x32, with a full
+    settings file and its hooks on): after the Enter, the inline view keeps its last frame (the box and the menu) and
+    Claude Code prints `Resume this session with:` and the `claude … --resume <id>` line under it,
+    from about 0.1 s until the shell's prompt half a second later. The menu is no longer one
+    `withoutSlashMenu` takes (those rows end it), so read as it is the screen is a dialog: 3.30.12's
+    awaitQuit held its restart there while the `/exit` ran, and the session was left at its shell,
+    never relaunched (every inline restart; the stand-in exited at once, so no test saw it).
+    `typing.exitLinesShown` names that screen only when the two lines are the last thing on it: at
+    most five rows that are not blank under `Resume this session with:` (the command over up to
+    four, a shell prompt), the first `claude `, `--resume` in them, no caret, option, footer or
+    trust row. It cannot tell a wrapped command row from plain text, so a one-row command with up
+    to four rows of plain text under it passes too (with one or two such rows the dead frame still
+    reads as a dialog); what keeps a real dialog out is that every dialog Claude Code draws has a
+    caret, numbered option, footer or trust row, all refused, while plain rows under the command
+    come from the exit itself (a shell's prompt). awaitQuit reads no dialog there. Any other
+    screen that reads as a dialog is waited out once (up to 2 x `QUIT_LOOK_MS` with no read, then
+    a fresh look), so an exit drawn some other way that ends within that second is an exit. The
+    binary also carries other resume hints (an environment-variable one, a cloud one), never
+    captured: one whose first row is not `claude …` is refused and is covered only if the process
+    ends within that wait; one printed under a `claude … --resume` row passes as exit lines. A
+    real dialog is held at the second look, about a second later than before, or at the quit's
+    deadline when that comes first. Fullscreen leaves its screen first and shows only the two
+    lines, which never read as a dialog. ⚠ **An exit that prints its lines and then never ends:**
+    with the dead frame's box within `composerDrawn`'s 20-row look-back it is held as a dialog on
+    the second attempt's first read (nothing typed, no signal; the journal says `still running
+    with its prompt back; trying /exit once more`, then `a dialog is on screen`, neither of which
+    describes the screen); when the menu's highlighted row sits more than 20 rows above the
+    screen's last row that is not blank (with the captured content, from 31 rows at 80 columns or
+    35 at 100; a fuller screen keeps it near the bottom at any height) the box is out of reach, so
+    the process gets the SIGTERM any quit whose prompt is gone gets. ⚠ **A held
+    quit whose process ends later still leaves the session at its shell:** the queue's
+    `typing.jobHold` reads the dead frame's box and menu as a draft, so no later attempt runs
+    until the 10-minute drop (unchanged; this release makes that hold rarer). Fixtures
+    `slash-menu/exit-*-exiting-*`; the world's `exiting` stand-in (tests 6, 6b, G8, G9; 5H holds the permission question at the second look) and the
+    restart route's `exitlines` session (`HG_FAKE_CLAUDE_EXIT_LINES_MS`, which passes through
+    either way past the frame). Fixtures `slash-menu/`, tests
     `quit-slash-menu.test.js`, `quit-slash-menu-world.test.js` (the quit path lifted, on the real
     inline captures) and the restart route's `slashmenu` session (`HG_FAKE_CLAUDE_SLASH_MENU`,
     `<argv>.menu`). On `resume`, the effort is the model's `modelSettings` entry in

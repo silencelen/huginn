@@ -71,17 +71,19 @@ const sid = (n) => `00000000-0000-4000-8000-00000000000${n}`;
  * drawn there). `onRead(s, n, now)` runs before every read, `onDisplay(s, n, now)` at
  * startupGate's tmux display-message (after the gate's capture).
  */
-function world({ start = '', person = null, onRead = null, onDisplay = null, slowEnter = false, dialogAfterEnter = false, noMenu = false } = {}) {
+function world({ start = '', person = null, onRead = null, onDisplay = null, slowEnter = false, dialogAfterEnter = false, noMenu = false, exiting = null, quitWaitMs = 400 } = {}) {
   assert.ok(IDLE_CARET > 3 && MENU_CARET > 3, 'the box rows of both captures');
   const clock = { skew: 0 };
   class StandInDate extends Date { static now() { return Date.now() + clock.skew; } }
   const s = {
     text: start, prompt: false, permission: false, gone: false, goneIn: 0, hide: false, keys: [], enters: [], clears: [], logs: [],
     failNext: false, failed: 0, turnAt: null, turnMs: TURN_MS, run: 1, n: 0, poll: -1, glued: 0, did: false,
+    exitFrame: null, exitReads: 0, exitMs: null, goneAt: null, after: {},
   };
   const busy = () => s.turnAt !== null && clock.skew < s.turnAt + s.turnMs;
   const screen = () => {
     if (s.gone) return ['$ '];
+    if (s.exitFrame) return s.exitFrame.slice();
     if (s.prompt) return ASKS.slice();
     if (s.permission) return PERMISSION.slice();
     const t = s.hide ? '' : (s.partial ? s.text.slice(0, 3) : s.text);
@@ -101,8 +103,16 @@ function world({ start = '', person = null, onRead = null, onDisplay = null, slo
     if (onRead) onRead(s, s.n, clock.skew);
     if (s.failNext) { s.failNext = false; s.failed += 1; return null; }
     const now = screen();
+    if (s.exitFrame || s.permission) s.after[s.poll] = (s.after[s.poll] || 0) + 1;
     if (s.goneIn > 0) { s.goneIn -= 1; if (s.goneIn === 0) { s.gone = true; s.text = ''; } }
+    if (s.exitFrame && !s.gone && s.exitReads > 0) { s.exitReads -= 1; if (s.exitReads === 0) s.gone = true; }
+    if (s.exitFrame && s.exitMs !== null && s.goneAt === null) s.goneAt = Date.now() + s.exitMs;
     return now;
+  };
+  /** The process: gone when the stand-in says so, or (`exiting.ms`) that many real ms after the first read of the exit frame. */
+  const live = () => {
+    if (!s.gone && s.goneAt !== null && Date.now() >= s.goneAt) s.gone = true;
+    return !s.gone;
   };
   const run = async (cmd, args) => {
     if (args[0] === 'capture-pane') {
@@ -125,7 +135,14 @@ function world({ start = '', person = null, onRead = null, onDisplay = null, slo
       s.text += '/exit';
     } else if (key === 'Enter' && s.text === '/exit') {
       // The menu's highlighted row is /exit: the Enter runs it.
-      if (dialogAfterEnter) { s.text = ''; s.permission = true; } else if (slowEnter) s.goneIn = 1; else { s.text = ''; s.gone = true; }
+      if (dialogAfterEnter) { s.text = ''; s.permission = true; } else if (slowEnter) s.goneIn = 1; else if (exiting) {
+        // Claude Code's exit: its last frame and its exit lines (`exiting.frame`) while the process
+        // lives, for `exiting.reads` reads, until `exiting.ms` real ms after the first read of it, or for good.
+        s.text = '';
+        s.exitFrame = exiting.frame;
+        s.exitReads = exiting.reads || 0;
+        if (exiting.ms != null) s.exitMs = exiting.ms;
+      } else { s.text = ''; s.gone = true; }
     } else if (key === 'C-u') {
       s.text = '';
     }
@@ -164,10 +181,10 @@ function world({ start = '', person = null, onRead = null, onDisplay = null, slo
     RESTART_RETRY_MS: 10,
     capturePaneLines, run, exitDialog: pane.exitDialog,
     sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 10))),
-    pidLive: () => !s.gone,
+    pidLive: () => live(),
     signalClaude: async () => { s.keys.push('SIGTERM'); return { ok: true }; },
     log: (line) => { s.logs.push(String(line)); },
-    QUIT_WAIT_MS: 400, QUIT_LOOK_MS: 50, SUBMIT_BEAT_MS: 0,
+    QUIT_WAIT_MS: quitWaitMs, QUIT_LOOK_MS: 50, SUBMIT_BEAT_MS: 0,
     restarts, restartGaveUp: new Map(), restartBackoff: new Map(), sweepStats: { cycled: 0, backedOff: 0 },
     SWEEP_QUEUE_WAIT_MS: 60_000, SWEEP_BACKOFF_MS: 600_000, durationWords: (ms) => `${Math.round(ms / 1000)}s`,
   });
@@ -194,7 +211,7 @@ function world({ start = '', person = null, onRead = null, onDisplay = null, slo
     const last = per[per.length - 1];
     if (!last.went) fns.finishRestart('tk', rec, { delivered: false, dropped: 'timeout' });
     return {
-      went: last.went, polls: per.length, box: s.text, keys: s.keys, enters: s.enters, clears: s.clears,
+      went: last.went, polls: per.length, box: s.text, after: s.after, keys: s.keys, enters: s.enters, clears: s.clears,
       typedAt: per.filter((p) => p.keys.length).map((p) => `${p.at}s:${p.keys.join('+')}`),
       held: s.logs.filter((l) => /not pressing Enter|dialog opened/.test(l)).map((l) => l.slice(0, 160)),
     };
@@ -329,4 +346,53 @@ test('G2. the person\'s words after the restart\'s /exit, three polls running: n
   }).request();
   assert.ok(keeps(o), `at most two /exit and two C-u, no other key, every key on the daemon's own text: ${said(o)}`);
   assert.ok(o.enters.length === 0 || o.went, said(o));
+});
+
+// The exit itself (appd 3.30.13): real frames taken about 0.2 s after the Enter on the menu, the
+// process still running, with Claude Code's exit lines under its last frame.
+const EXITING = { v322: load('slash-menu', 'exit-inline-exiting-v322-80x24.txt'), v355: load('slash-menu', 'exit-inline-exiting-v355-80x24.txt') };
+/** The same frame with only `Resume this session with:` drawn, the command row not yet. */
+const firstLineOnly = (L) => {
+  const k = L.findIndex((l) => pane.stripAnsi(l).trimEnd() === 'Resume this session with:');
+  assert.ok(k > 0, 'the exit line');
+  return L.map((l, i) => (i === k + 1 ? '' : l));
+};
+
+test('6. Claude Code\'s exit lines under its last frame after the Enter (real 2.1.322 and 2.1.355 frames, two reads before the process ends, as about half a second after the first look of the quit): no dialog after /exit, the session is relaunched (3.30.12: held as that dialog, the session left at its shell)', async () => {
+  for (const v of ['v322', 'v355']) {
+    const o = await world({ exiting: { frame: EXITING[v], reads: 2 }, quitWaitMs: 2000 }).request();
+    assert.ok(o.went, `${v}: relaunched: ${said(o)}`);
+    assert.deepStrictEqual(o.keys, ['/exit', 'Enter'], `${v}: ${said(o)}`);
+    assert.strictEqual(o.polls, 1, `${v}: at the first poll: ${said(o)}`);
+    assert.ok(!o.held.some((l) => /dialog opened after/.test(l)), `${v}: never "a dialog opened after /exit": ${said(o)}`);
+  }
+});
+
+test('6b. only the first exit line drawn when the quit looks, the process gone 30 ms after that read: the quit waits for the process once and the session is relaunched (3.30.12: held as a dialog)', async () => {
+  const o = await world({ exiting: { frame: firstLineOnly(EXITING.v355), ms: 30 }, quitWaitMs: 2000 }).request();
+  assert.ok(o.went, `relaunched: ${said(o)}`);
+  assert.deepStrictEqual(o.keys, ['/exit', 'Enter'], said(o));
+  assert.ok(!o.held.some((l) => /dialog opened after/.test(l)), said(o));
+});
+
+test('G8. the exit lines up and the process never ending: nothing more is typed on the exit frame, and no relaunch over the live process', async () => {
+  const o = await world({ exiting: { frame: EXITING.v355 } }).request();
+  assert.ok(!o.went, `no relaunch while it runs: ${said(o)}`);
+  assert.deepStrictEqual(o.keys.filter((k) => k !== 'SIGTERM'), ['/exit', 'Enter'], `no second /exit, no clear, no Enter: ${said(o)}`);
+});
+
+test('G9. the first exit line alone and the process never ending (a stuck exit, or a screen like it): held as a dialog at the second look, nothing typed on it', async () => {
+  const o = await world({ exiting: { frame: firstLineOnly(EXITING.v355) }, quitWaitMs: 2000 }).request();
+  assert.ok(!o.went, said(o));
+  assert.deepStrictEqual(o.keys, ['/exit', 'Enter'], said(o));
+  assert.ok(o.held.some((l) => /dialog opened after/.test(l)), `held as the dialog: ${said(o)}`);
+  assert.strictEqual(o.after[0], 2, `read twice after the Enter, one wait for the process between (not held at the deadline): ${said(o)}`);
+});
+
+test('5H. a real dialog drawn after the Enter (a permission question), a quit deadline well past the wait: held at the second look after one wait for the process, and no key lands on it (5G meets the deadline first)', async () => {
+  const o = await world({ dialogAfterEnter: true, quitWaitMs: 2000 }).request();
+  assert.ok(!o.went, `not relaunched while the dialog is up: ${said(o)}`);
+  assert.deepStrictEqual(o.keys, ['/exit', 'Enter'], `the one Enter was the /exit's; nothing pressed on the dialog: ${said(o)}`);
+  assert.ok(o.held.some((l) => /dialog opened after/.test(l)), `held as the dialog: ${said(o)}`);
+  assert.strictEqual(o.after[0], 2, `read twice after the Enter, one wait for the process between: ${said(o)}`);
 });

@@ -1930,6 +1930,45 @@ function slashMenuUnderBox(lines, cmd) {
   return { from, to };
 }
 
+/**
+ * Claude Code's own lines as /exit ends a session that had a conversation: `Resume this session
+ * with:` and, as the next row that is not blank, the `claude …` command that resumes it (2.1.322
+ * and 2.1.355).
+ *
+ * ⚠ ON THE INLINE VIEW THEY COME UNDER ITS LAST FRAME (measured 2026-12-22 at 80x24 and 100x32,
+ * fixtures slash-menu/exit-inline-exiting-*): the /exit menu stays drawn above them from about
+ * 0.1 s after the Enter until the shell's prompt replaces the process half a second later. Read as
+ * it is, that screen is a dialog, and appd 3.30.12's restart held on it while the /exit ran: the
+ * session was left at its shell, never relaunched. The fullscreen view leaves its screen first and
+ * shows only these lines, which read as no dialog.
+ *
+ * ⚠ TRUE ONLY WHEN THEY ARE THE LAST THING ON THE SCREEN: under the lowest `Resume this session
+ * with:` row, at most five rows that are not blank (the command wrapped over up to four, a shell's
+ * prompt), the first beginning `claude `, the first four joined holding `--resume`, and none of
+ * them a caret, option, footer or trust row. That is the rule as coded: it does not tell a wrapped
+ * command row from other text, so up to four rows of plain text under a one-row command pass too,
+ * and with one or two of them the dead frame still reads as a dialog. What keeps a real dialog out
+ * is that every dialog Claude Code draws has a caret, a numbered option, a footer or a trust row,
+ * all refused; plain rows under the command come from the exit itself (a shell's prompt). An older
+ * exit's lines with the box or a dialog drawn below them (a session resumed in the same pane) are
+ * not this. The binary also carries other resume hints (an environment-variable one, a cloud one),
+ * never captured: one whose first row is not `claude ` is refused and is covered only if the
+ * process ends within awaitQuit's one wait; one printed under a `claude … --resume` row passes.
+ */
+function exitLinesShown(lines) {
+  if (lines == null) return false;
+  const arr = Array.isArray(lines) ? lines : String(lines).split('\n');
+  const plain = arr.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+  let k = plain.length - 1;
+  while (k >= 0 && plain[k] !== 'Resume this session with:') k -= 1;
+  if (k < 0) return false;
+  const rest = plain.slice(k + 1).filter((l) => l.trim() !== '');
+  if (!rest.length || rest.length > 5 || !/^claude\s\S/.test(rest[0])) return false;
+  if (rest.some((l) => notMenuText(l))) return false;
+  const command = rest.slice(0, 4).join('');
+  return /--resume/.test(command);
+}
+
 /** `lines` with slashMenuUnderBox's rows blanked, or `lines` itself when there is no such menu. */
 function withoutSlashMenu(lines, cmd) {
   const menu = slashMenuUnderBox(lines, cmd);
@@ -2636,7 +2675,7 @@ module.exports = {
   PASTE_SETTLE_MS, PASTE_SETTLE_POLL_MS, SUBMIT_CONFIRM_MS, SUBMIT_CONFIRM_POLL_MS,
   composerText, pasteProbe, pasteProbes, pasteLanded, pasteIndistinguishable, composerCleared,
   composerEmpty, recoveryDecision, stripGhost, pasteSafe, sendable, boxHoldsExactly, boxIsOurs,
-  enterRefusal, enterHeldLogLine, slashMenuUnderBox, withoutSlashMenu,
+  enterRefusal, enterHeldLogLine, slashMenuUnderBox, withoutSlashMenu, exitLinesShown,
   composerHoldsDraft, draftHold, jobHold, DRAFT_HOLD_MAX_MS, LIVE_KEYS_WINDOW_MS,
   duplicatePending, DUPLICATE_WINDOW_MS, DUPLICATE_MIN_CHARS, LIVE_KEYS_QUIET_MS,
   paneTail, pasteLostLogLine, submitStalledLogLine, pasteResentLogLine, pasteLeftAloneLogLine,

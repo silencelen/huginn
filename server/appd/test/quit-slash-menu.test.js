@@ -12,7 +12,7 @@ const typing = require('../lib/typing');
 const { stripAnsi } = require('../lib/pane');
 
 const fx = (f) => fs.readFileSync(path.join(__dirname, 'fixtures', 'slash-menu', f), 'utf8').replace(/\n$/, '').split('\n');
-const INLINE = ['exit-inline-v322-80x24.txt', 'exit-inline-v355-80x24.txt'];
+const INLINE = ['exit-inline-v322-80x24.txt', 'exit-inline-v355-80x24.txt', 'exit-inline-v355-100x32.txt'];
 const FULLSCREEN = ['exit-fullscreen-v322-80x24.txt', 'exit-fullscreen-v355-80x24.txt'];
 const MODAL = { blockedBy: 'modal', why: 'a dialog opened before the Enter' };
 const at = (L, re) => L.findIndex((l) => re.test(stripAnsi(l)));
@@ -143,4 +143,67 @@ test('C-u with the menu up clears the box on real Claude Code (2.1.322 and 2.1.3
     assert.ok(!typing.paneBlocks(typing.paneReadyForInput(L).why), `${f}: nothing blocks`);
     assert.ok(typing.composerDrawn(L), `${f}: the box is drawn`);
   }
+});
+
+// The frame after the Enter (appd 3.30.13): Claude Code's own exit lines come under the inline
+// view's last frame, which still shows the box and the menu, for about half a second while the
+// process ends; read as it is that screen is a dialog, and 3.30.12's restart held on it.
+const EXITING_INLINE = ['exit-inline-exiting-v322-80x24.txt', 'exit-inline-exiting-v355-80x24.txt',
+  'exit-inline-exiting-v322-100x32.txt', 'exit-inline-exiting-v355-100x32.txt'];
+const EXITING_FULLSCREEN = ['exit-fullscreen-exiting-v322-80x24.txt', 'exit-fullscreen-exiting-v355-80x24.txt'];
+const RESUME_RE = /^Resume this session with:$/;
+const prompts = (f) => fs.readFileSync(path.join(__dirname, 'fixtures', 'prompts', f), 'utf8').replace(/\n$/, '').split('\n');
+
+test('the exit frame on real Claude Code (2.1.322 and 2.1.355, 80x24 and 100x32): inline it reads as a dialog and is no menu any more (3.30.12 held there); exitLinesShown names it in both views', () => {
+  for (const f of EXITING_INLINE) {
+    const L = fx(f);
+    assert.ok(at(L, HEAD_RE) > 0, `${f}: the menu's highlighted row still drawn`);
+    assert.ok(typing.paneBlocks(typing.paneReadyForInput(L).why), `${f}: read as it is, a dialog`);
+    assert.strictEqual(typing.slashMenuUnderBox(L, '/exit'), null, `${f}: the exit lines end the menu's reading`);
+    assert.strictEqual(typing.exitLinesShown(L), true, f);
+  }
+  for (const f of EXITING_FULLSCREEN) {
+    const L = fx(f);
+    assert.ok(!typing.paneBlocks(typing.paneReadyForInput(L).why), `${f}: no dialog`);
+    assert.strictEqual(typing.exitLinesShown(L), true, f);
+  }
+});
+
+test('exitLinesShown only when the exit lines are the last thing on the screen: the menu, the box, a dialog, an option or more rows under them, a missing or other command, all refused', () => {
+  for (const f of [...INLINE, ...FULLSCREEN, 'idle-inline-v355-80x24.txt', 'exit-inline-cleared-v322-80x24.txt', 'exit-inline-cleared-v355-80x24.txt']) {
+    assert.strictEqual(typing.exitLinesShown(fx(f)), false, f);
+  }
+  assert.strictEqual(typing.exitLinesShown(null), false);
+  assert.strictEqual(typing.exitLinesShown([]), false);
+  const L = fx('exit-inline-exiting-v355-80x24.txt');
+  const k = at(L, RESUME_RE);
+  assert.ok(k > 0 && /^claude /.test(stripAnsi(L[k + 1])), 'the capture: the two exit lines');
+  const top = L.slice(0, k + 1);
+  const cmd = 'claude --strict-mcp-config --resume 2249e4f5-977f-49a6-abe1-54cbddeb3619';
+  const yes = (rows) => typing.exitLinesShown([...top, ...rows]);
+  // As drawn, coloured or plain, with blank rows round it, and with a shell's prompt under it.
+  assert.strictEqual(yes([L[k + 1]]), true);
+  assert.strictEqual(yes(['', cmd, '', '']), true);
+  assert.strictEqual(yes([cmd, 'alex@example:~$']), true, 'the shell prompt under it (the process gone)');
+  // Wrapped: at 40 columns, mid-word and at the space before the id.
+  assert.strictEqual(yes(['claude --model claude-opus-5-5 --strict-m', 'cp-config --resume 2249e4f5-977f-49a6-ab', 'e1-54cbddeb3619']), true);
+  assert.strictEqual(yes(['claude --model claude-opus-5-5 --resume', '2249e4f5-977f-49a6-abe1-54cbddeb3619']), true);
+  // Refused: the command not drawn yet, another command, no `--resume`, too many rows.
+  assert.strictEqual(yes([]), false, 'only the first line drawn');
+  assert.strictEqual(yes(['', '  ']), false);
+  assert.strictEqual(yes(['npx claude --resume 2249e4f5-977f-49a6-abe1-54cbddeb3619']), false);
+  assert.strictEqual(yes(['claude --continue']), false);
+  assert.strictEqual(yes([cmd, 'a', 'b', 'c', 'd', 'e']), false, 'more than the command and a prompt under it');
+  // Refused: a caret, an option, a footer or a trust row under the command.
+  for (const row of ['❯ ', '  ❯ 1. Yes', '  2. No', 'Enter to confirm · Esc to cancel', ' Yes, I trust this folder']) {
+    assert.strictEqual(yes([cmd, row]), false, JSON.stringify(row));
+  }
+  // An older exit's lines with the live box under them (a session resumed in the same pane), or a
+  // real dialog under them: refused, as is the lower line alone in a reply.
+  const IDLE = fx('idle-inline-v355-80x24.txt');
+  const box = IDLE.slice(at(IDLE, /^─{8,}/));
+  assert.ok(box.length >= 3, 'the idle box rows');
+  assert.strictEqual(yes([cmd, ...box]), false, 'the box under an older exit');
+  assert.strictEqual(yes([cmd, ...prompts('bash-permission-80.txt')]), false, 'a dialog under an older exit');
+  assert.strictEqual(typing.exitLinesShown([...L.slice(0, k), '  Resume this session with: claude --resume x', '']), false, 'quoted in a row');
 });

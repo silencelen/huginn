@@ -245,6 +245,9 @@ before(async () => {
     + '  *exitnever*) export HG_FAKE_CLAUDE_EXIT_IGNORED=1 ;;\n'
     // The inline renderer's slash-command menu under the box while `/exit` sits in it (3.30.12).
     + '  *slashmenu*) export HG_FAKE_CLAUDE_SLASH_MENU=1 ;;\n'
+    // The same, and the /exit ends as Claude Code's does in that view: the last frame and its
+    // `Resume this session with:` lines for 700 ms before the process goes (3.30.13).
+    + '  *exitlines*) export HG_FAKE_CLAUDE_SLASH_MENU=1 HG_FAKE_CLAUDE_EXIT_LINES_MS=700 ;;\n'
     + 'esac\n'
     + `export HG_FAKE_CLAUDE_BG_HINT_FILE="${tmp}/$name.bg-hint"\n`
     + `exec ${process.execPath} ${fake} "$@"\n`, { mode: 0o755 });
@@ -566,6 +569,23 @@ test('/exit opening Claude Code\'s slash-command menu under the box (the inline 
   assert.equal(readOr(`${argvFor(s.name)}.exit`), 'exit\n', 'one /exit, run off the menu');
   assert.match(readOr(`${argvFor(s.name)}.menu`), /^\/exit$/m, 'the stand-in drew the menu under the box for /exit');
   assert.ok(!new RegExp(`${s.name}: .*a dialog opened before`).test(daemonLog()), 'never held as a dialog');
+});
+
+// The daemon's whole restart over the exit frame. It passes through either of awaitQuit's two ways
+// past that frame (the exit lines read as such, or its one wait for the process, which the
+// stand-in's 700 ms also fits in); quit-slash-menu-world test 6 pins the first on its own.
+test('the /exit run off that menu ending as Claude Code\'s does inline (its last frame and `Resume this session with:` up for 700 ms before the process goes): no dialog after /exit, the session is cycled (3.30.12: held as that dialog, the session left at its shell)', async () => {
+  const s = await readySession('menuexitlines');
+  const r = await api(`/v1/sessions/${s.name}/restart`, { method: 'POST', body: '{}' });
+  assert.equal(r.status, 202, JSON.stringify(r.body));
+  const starts = await cycled(s.name);
+  const mine = () => daemonLog().split('\n').filter((l) => l.includes(s.name)).join('\n');
+  assert.ok(starts, mine());
+  assert.deepEqual(starts[1], ['--resume', s.sid, '--name', s.name]);
+  assert.equal(readOr(`${argvFor(s.name)}.exit`), 'exit\n', 'one /exit, run off the menu');
+  assert.match(readOr(`${argvFor(s.name)}.menu`), /^\/exit$/m, 'the stand-in drew the menu under the box for /exit');
+  assert.ok(!/a dialog opened (?:before|after)/.test(mine()), `never held as a dialog:\n${mine()}`);
+  assert.equal(readOr(`${outFor(s.name)}.lost`), '', 'no key sent to the process while it ended');
 });
 
 test('202 blockedBy attached: a terminal on the session holds it; force skips that hold and only that hold', async () => {
