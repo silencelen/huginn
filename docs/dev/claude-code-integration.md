@@ -508,6 +508,7 @@ What it reads off the screen:
 | Numbered selectors (permission prompts, `AskUserQuestion`, plan approval) | `detectNumberedPrompt` in `lib/pane.js` | The link bar's fallback prompt, notification actions, `/answer`, the registry's keystroke fallback and plan approval |
 | The composer drawn with no dialog over it | `composerDrawn` in `lib/typing.js` with `detectPrompt` | The registry leaves out a pane-backed permission request that was answered at the keyboard |
 | The folder-trust dialog (unnumbered) | `detectTrustDialog` | Answered with arrow keys |
+| The account question (unnumbered, framed by `▔`; "Exit Claude Code" is pre-selected) | `accountDialogUp`, `detectAccountDialog`, `typing.promptBackAfterMs` | Holds a send until the prompt box is back, answered with arrow keys |
 | Any other unnumbered selector (`❯` indented under a column-0 rule, no `N.`) | `detectUnnumberedSelector` | Holds a send as a dialog; not offered as a prompt |
 | The usage-credits consent dialog | `consentRecommended` | A prompt card with a recommended row |
 | The `/model` picker and the `Switch model?` confirmation | `parseModelPicker`, `modelPickerShown`, `LADDER_*_RE` in `huginn-appd.js` | The headroom ladder's session-only switch, and closing a picker it cannot use |
@@ -851,6 +852,36 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
     `lost-restore-adopted-ceiling.test.js`, `routes-restart.test.js`,
     `routes-projects-reopen-ceiling.test.js`, `statusline-effective.test.js`, `statusline.test.js`,
     `statusline-ceiling-stale.test.js`, `runtime.test.js`, `projects.test.js`.
+27. **The account question** (`accountDialogUp`, `detectAccountDialog`): since 2.1.347 a session
+    started with one login asks before it goes on with another, `This session belongs to another
+    account`, under a border of `▔`: four rows (`Exit Claude Code`, `Change login`,
+    `Copy to … and continue`, `Continue, and don't ask again for … → …`), one caret, the footer
+    `enter to confirm · esc to exit`. Enter on the first row and Escape both end the session, so a
+    layout this no longer reads costs a session its next message and its process: a message is held
+    while that footer is the last thing on the pane, and the question is offered only when it is
+    whole. "Change login" opens a sign-in. Not captured yet: the question when it opens a resumed
+    session, in a short pane, with the caret on another row, and its sign-in.
+    **Any question whose title or rows say "exit"** (this one, the folder trust one, `/exit`'s own over
+    background work or in a worktree) can leave about half a second with nothing on the pane to tell by,
+    and then the login shell, which runs what was typed meanwhile. So after one (`exitQuestionUp`), and
+    once Claude Code's exit lines show, a message waits until the prompt box is back (`promptSettling`):
+    it has stood there for 2 s, or for 10 s where it might be an earlier run's
+    (`typing.promptBackAfterMs`), and a Claude Code reads what is typed into the pane (`paneReader`,
+    from `/proc`: known by its name, in front on its terminal, and with one to read from; a script is a
+    shell, whatever it is called). Another program (`ssh`,
+    `docker exec`, a wrapper with a name of its own) may be a shell that nobody listed. It counts only if
+    it is the very one that asked, which is noted while the question is up (`noteAsker`), or once the exit
+    lines were seen, which stay under every box from before them; and then only a box with nothing but
+    indented rows under it does. A pane's login shell is known by the `SHELL` tmux gave it. The apps'
+    looks at the pane count too, so the wait is mostly over before the next message. With no box in ten
+    minutes the message is given back as an error, and only those sent after that, until the next such
+    question, are typed into a prompt box this no longer reads. The
+    sign-in's field is known by its `Paste code here` row. An answer given with arrow keys that gave up
+    waiting for the caret leaves its arrow on the way: the next answer waits for that one first
+    (`arrowOwed`), unless a look at the pane has shown it arrived.
+    A headless `claude -p --resume` does not ask: it stops with `This session was started with …`
+    unless `--allow-account-switch` is passed (2.1.341 and later); the app's chats do not pass it.
+    Tests: `account-dialog.test.js`, `routes-account-dialog.test.js`.
 
 ### Capturing a new fixture
 

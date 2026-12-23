@@ -10,7 +10,7 @@
 // against Claude Code v2.1.258 on a 200x50 pane.
 
 const { randomBytes } = require('node:crypto');
-const { stripAnsi, detectPrompt, detectTrustDialog, detectUnnumberedSelector, SPINNER_GLYPHS, boxTopRule } = require('./pane');
+const { stripAnsi, detectPrompt, detectTrustDialog, detectUnnumberedSelector, accountDialogUp, SPINNER_GLYPHS, boxTopRule } = require('./pane');
 const { overlayUp: sideOverlayUp } = require('./sidequestion');
 
 /**
@@ -719,6 +719,10 @@ function dialogWhy(arr, plain, last) {
   // frame (lib/sidequestion overlayUp), and before the box rule, because the
   // inline TUI leaves the typed `❯ /btw …` above it, and that echo is no box.
   if (sideOverlayUp(plain)) return 'modal';
+  // And the question which account the session goes on with (2.1.347 and later): no composer under
+  // it either, and its highlighted row is "Exit Claude Code", so an Enter behind a pasted message
+  // ends the session. Held whatever its rows say (pane.js accountDialogUp).
+  if (accountDialogUp(plain)) return 'modal';
   const box = composerBox(plain, last);
   const regionFrom = box && box.bottom >= 0 ? box.bottom + 1 : Math.max(0, last - DIALOG_LOOKBACK);
   const region = plain.slice(regionFrom, last + 1);
@@ -2339,6 +2343,54 @@ function shellPrompt(lines) {
 }
 
 /**
+ * ─── AFTER A QUESTION THAT CAN END CLAUDE CODE ─────────────────────────────
+ *
+ * ⚠ GONE FROM THE SCREEN IS NOT ANSWERED "GO ON". "Exit Claude Code" on the account question, "No,
+ * exit" on the folder trust one and "Exit and stop tasks" on `/exit`'s own leave about half a second
+ * with no dialog, no box and no shell prompt on the pane, and then the login shell, which runs what
+ * was typed meanwhile (#15): a message that had waited on the question was run as a command. "Change
+ * login" opens a sign-in, whose field took the message for its code. So a message that waited goes in
+ * only once Claude Code's prompt box is there and stays there.
+ *
+ * @returns how long the box on this pane has to have stood there to be taken for the live one, or
+ *   null when there is none. Nothing is under a live one but Claude Code's own rows, which are
+ *   indented; the picture of an earlier run has what came after it, a command or a prompt, under it.
+ *   A status line can be set to start at the edge too, so that only asks for more time, and so does
+ *   a box under a top rule no reading knows (unreadTop). Claude Code's exit lines under a box are an
+ *   end, however long they stand, and a sign-in or any other panel under one has the keyboard.
+ */
+const PROMPT_BACK_MS = 2_000;
+const PROMPT_BACK_UNSURE_MS = 10_000;
+function promptBackAfterMs(lines) {
+  const plain = (Array.isArray(lines) ? lines : String(lines || '').split('\n')).map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+  let last = plain.length - 1;
+  while (last >= 0 && !plain[last].trim()) last--;
+  if (last < 0) return null;
+  const box = composerBox(plain, last);
+  const bottom = box ? box.bottom : unreadBoxBottom(plain, last);
+  if (bottom < 0) return null;
+  const under = plain.slice(bottom + 1, last + 1);
+  if (under.includes('Resume this session with:') || shellPromptRow(plain[last])) return null;
+  if (codeFieldUp(under) || under.some((l) => /^▔{3}/.test(l))) return null;
+  return !box || under.some((l) => /^\S/.test(l)) ? PROMPT_BACK_UNSURE_MS : PROMPT_BACK_MS;
+}
+
+/** Whether a sign-in waits for its code here. It is no dialog to any reading, and takes a message for the code. */
+function codeFieldUp(lines) {
+  return lines.some((l) => /^\s*Paste code here\b/i.test(stripAnsi(String(l))));
+}
+
+/** The closing rule of a `❯` box whose top rule composerBox does not know, or -1. */
+function unreadBoxBottom(plain, last) {
+  for (let i = last; i >= Math.max(1, last - DIALOG_LOOKBACK); i--) {
+    if (!CARET_ROW_RE.test(plain[i])) continue;
+    const bottom = plain.findIndex((l, j) => j > i && j <= last && RULE_RE.test(l));
+    if (bottom >= 0 && unreadTop(plain[i - 1], plain[bottom])) return bottom;
+  }
+  return -1;
+}
+
+/**
  * Is a session NOBODY marked still coming up?
  *
  * `ageMs` is the age of the tmux session itself (`#{session_created}`), not of a
@@ -2685,6 +2737,7 @@ module.exports = {
   humanAttentionHold, ATTENTION_HOLD_MAX_MS, submitRefusal, stateStampMs,
   hasHumanUserRecord, kindOf, scanForHuman, scanForTurnStart, DELIVERY_SHOW_MAX_MS, promptSpelling,
   HUMAN_SCAN_MAX_BYTES,
+  promptBackAfterMs, PROMPT_BACK_MS, PROMPT_BACK_UNSURE_MS, codeFieldUp,
   paneReadyForInput, paneBlocks, composerDrawn, composerShellMode, unreadShellBox, unreadTop, workingRowShows, shellPrompt, shellPromptRow, startsClaude,
   startingUp, startingUnmarked, bufferName,
   releaseDecision, dropReason, dropMessage, dropLogLine, typingSnapshot, intoDraftView,

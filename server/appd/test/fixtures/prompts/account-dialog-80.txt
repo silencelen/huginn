@@ -1,0 +1,24 @@
+
+
+
+
+
+
+
+
+
+
+[38;5;220m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  [1mThis session belongs to another account[0m
+
+  [38;5;248mStarted as    [39malex.placeho@example.net
+  [38;5;248mLogged in as  [39msam.placeho@example.org
+
+  [38;5;153m❯ Exit Claude Code[39m
+    Change login
+    Copy to sam.placeho@example.org and continue
+    Continue, and don't ask again for alex.placeho@example.net →
+    sam.placeho@example.org
+
+
+  [38;5;248menter to confirm · esc to exit[39m

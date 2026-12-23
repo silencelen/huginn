@@ -38,7 +38,7 @@ const {
   screenHash, previewLines, detectPrompt, promptFingerprint, multiToggleDigits,
   parseSpinner, parseStatusExtras, spinnerIsCompacting,
   extractLoginUrl, parseStatusLine, loginPaneState, parseModelPicker, modelPickerShown, sameConsent,
-  parseBackgroundHint, exitDialog,
+  parseBackgroundHint, exitDialog, accountDialogUp,
 } = require('./lib/pane');
 const { parseAskSidecar, fuseAskPrompt, degradedAskCard, parsePlanSidecar } = require('./lib/ask');
 const {
@@ -5757,6 +5757,222 @@ const EMPTY_BOX_RENAME_GAVE_UP = EMPTY_BOX_GAVE_UP.replace(/so the wrap-up phras
 const unmarkedHeld = new Set();
 
 /**
+ * The sessions that showed a question whose answer can end Claude Code (which account the session
+ * goes on with, whether the folder is trusted, what becomes of a worktree or of the work in the
+ * background), or the lines it prints as it ends, until its prompt box has been seen again
+ * (typing.promptBackAfterMs has the reason): session name -> { question, noted, at, alt, by, ended, since, born, told, open }.
+ *
+ *   question the last one, in exitQuestionUp's words, and `noted` when it was last looked who asks it
+ *   at       when a dialog was last seen up there
+ *   alt      true when it was on the terminal's alternate screen (the fullscreen view). Claude Code
+ *            leaves that screen as it ends, and what comes back is the one from before it, on which an
+ *            earlier run may have left its box.
+ *   by       the program that asked, as paneReader has it, or null when no look has seen it
+ *   ended    true once the lines a Claude Code ends with were seen: a box without them under it is a later one's
+ *   since    when the box that is there now was first seen, or 0
+ *   born     when the session was, if known: another one under the same name was asked nothing
+ *   told     when the first message that waited since that question was given back, or 0. Any other dialog leaves
+ *            that alone: where the box cannot be read, each permission asked for would begin the wait again
+ *   open     whether one sent since may go in: it is under a box no reading knows, not at a sign-in
+ */
+const exitAsked = new Map();
+
+/** How long a message waits for that box, no dialog being up, before it is given back as an error. */
+const PROMPT_BACK_MAX_MS = Number(process.env.HUGINN_APPD_PROMPT_BACK_MS) || typing.QUEUE_MAX_WAIT_MS;
+const PROMPT_GAVE_UP = 'Claude Code has not come back to its prompt since the question it asked last, so the message '
+  + 'was not typed. Look at the session in the Screen tab, then send it again.';
+
+/** Which question is up one of whose answers ends Claude Code, or null: its title or one of its rows says so. */
+function exitQuestionUp(lines) {
+  const { why } = typing.paneReadyForInput(lines);
+  if (!typing.paneBlocks(why)) return null;
+  if (why === 'trust') return why;
+  if (accountDialogUp(lines)) return 'account';
+  const plain = lines.map((l) => paneLib.stripAnsi(l)).filter((l) => l.trim());
+  // The title is the row under the rule a dialog hangs from: "Exiting worktree session" is said nowhere else.
+  const titles = plain.filter((l, i) => i > 0 && /^[─▔]{3}/.test(plain[i - 1]));
+  const asked = detectPrompt(lines);
+  const says = [...titles, ...(asked ? asked.options.map((o) => o.label) : plain.slice(-20))].find((l) => /\bexit(ing)?\b/i.test(l));
+  return says ? says.replace(/^[\s❯]+/, '') : null;            // the same whichever row the caret is on
+}
+
+function noteExitAsked(name, question = null) {
+  const last = exitAsked.get(name);
+  const noted = last && last.question === question ? last.noted : 0;
+  exitAsked.set(name, { alt: false, by: null, ended: false, born: 0, ...last, question, noted, at: Date.now(), since: 0, told: 0, open: false });
+  return exitAsked.get(name);
+}
+
+/**
+ * Notes who asks what is up in session [name], and on which screen.
+ *
+ * ⚠ ONLY A CLAUDE CODE BY ITS NAME IS THE ONE THAT ASKED AT ONCE. What else reads the pane by the time that is
+ * looked at may have come after the picture, the answer having ended Claude Code meanwhile: a shell that nobody
+ * knows for one. It is the one that asked if that is up still, or if it was known to be before.
+ */
+async function noteAsker(name, asked) {
+  const pane = await paneNow(name, { picture: true });
+  if (pane && exitQuestionUp(pane.lines)) {
+    const by = paneReader(pane.pid, procParents());               // not parentsLately's: it may have just been started
+    const sure = by && (by.claude || exitQuestionUp(await capturePaneLines(name) || []));
+    Object.assign(asked, { by: sure ? by : stillReads(asked.by), alt: pane.alt, born: pane.born, ended: false, noted: Date.now() });
+  } else if (!stillReads(asked.by)) Object.assign(asked, { by: null, alt: true, ended: false });
+}
+
+/**
+ * What tmux says of the pane, or null when it says nothing: `alt`, whether it is on the alternate screen; `born`,
+ * when its session was (epoch seconds, as sessionBorn has it); `pid`, what it was started with; `lines`, its
+ * [picture] at that very moment.
+ */
+async function paneNow(name, { picture = false } = {}) {
+  const at = ['-t', `=${name}:`];
+  const { err, stdout } = await run('tmux', ['display-message', '-p', ...at, '#{session_name}\t#{alternate_on}\t#{session_created}\t#{pane_pid}',
+    ...(picture ? [';', 'capture-pane', '-p', '-e', ...at] : [])]);
+  const [facts, ...lines] = (err ? '' : stdout || '').replace(/\n$/, '').split('\n');
+  const [found, alt, born, pid] = facts.split('\t');
+  return found === name && /^[01]$/.test(alt || '') ? { alt: alt === '1', born: Number(born), pid: Number(pid), lines } : null;
+}
+
+/**
+ * The session's mark while nothing that takes a message has followed such a question, or null. Every look at
+ * a pane asks (promptFor), so the mark is mostly gone before the next message comes.
+ * `lines` were read before this is asked, so a program that leaves its screen in between is seen to have left it.
+ */
+async function promptSettling(name, lines) {
+  // tmux gave no picture: what was asked last stands, whatever is up there by now, and nothing goes in under it.
+  if (!lines) { const last = exitAsked.get(name) || null; if (last) last.open = false; return last; }
+  const ending = typing.exitLinesShown(lines);
+  const question = ending ? null : exitQuestionUp(lines);
+  if (question) {
+    const asked = noteExitAsked(name, question);
+    // For each question, and every five seconds while it is up, not at every look at the pane: it may be drawn again
+    // on another screen meanwhile, or be the next one's by now.
+    if (asked.at - asked.noted > 5_000 || !stillReads(asked.by)) await noteAsker(name, asked);
+    return asked;
+  }
+  // The login shell: its prompt is refused a message by name (typing.submitRefusal), so nothing waits for more.
+  const last = lines.map((l) => paneLib.stripAnsi(l).replace(/\s+$/, '')).filter(Boolean).pop();
+  const shell = typing.shellPromptRow(last);
+  if (ending && !shell && !exitAsked.has(name)) noteExitAsked(name);
+  const asked = exitAsked.get(name);
+  if (!asked) return null;
+  if (ending) asked.ended = true;
+  const born = sessionBorn.get(name);
+  if (!shell && !(asked.born && born && asked.born !== born)) {
+    if (!ending && typing.paneBlocks(typing.paneReadyForInput(lines).why)) return Object.assign(asked, { at: Date.now(), since: 0, open: false });
+    const needs = typing.promptBackAfterMs(lines);
+    const pane = needs === null && !asked.told ? null : await paneNow(name);
+    // ⚠ A BOX IS A PICTURE. A shell whose prompt is not known for one (`➜  ~`) leaves an earlier run's standing
+    // over it, as long as one likes, and `❯` is a shell's prompt too. So it is Claude Code's only while that reads
+    // the pane: one known by its name, or the very program that asked. Any other may be a shell that nobody knows
+    // for one, except over a box that has come since the last lines of the one that ended: those stay under an old one.
+    const reader = pane && (stillReads(asked.by) || paneReader(pane.pid, parentsLately()));
+    const itself = !!reader && !!asked.by && reader.id === asked.by.id;
+    // Off the screen it asked on, the one that asked is on its way out, however long that takes it.
+    const left = asked.alt && !!pane && !pane.alt;
+    const may = !!reader && (reader.claude || (needs !== null && (asked.ended || (itself && !left))));
+    asked.open = may && !!asked.told && !ending && typing.composerDrawn(lines) && !typing.codeFieldUp(lines);
+    // Behind such a program (`ssh`) there may be a shell too: something strange under the box may be its prompt.
+    const its = may && (reader.claude ? !(left && itself) : needs === typing.PROMPT_BACK_MS);
+    if (needs === null || !its) { asked.since = 0; return asked; }
+    const now = Date.now();
+    asked.since = asked.since || now;
+    if (now - asked.since < (left ? typing.PROMPT_BACK_UNSURE_MS : needs)) return asked;
+  }
+  if (exitAsked.get(name) === asked) exitAsked.delete(name);
+  return null;
+}
+
+/**
+ * What reads the keys that are typed into a pane now, { claude, id, holds }: a Claude Code, known by its name, or
+ * a program that is none by its name and no shell either (`ssh`, `docker exec`, a wrapper: Claude Code may be
+ * behind it, and so may a shell this host cannot see). Null when a shell does, or nothing. `id` is that very
+ * process's, under the name it has; `holds` are the ones by which it has the pane's terminal, itself the first.
+ *
+ * ⚠ A CLAUDE CODE THAT RUNS NEED NOT BE THE READER. It may be stopped, or in the background, or in another window.
+ * The reader is in front on its own terminal, and so is what holds that one (`script`, sudo) on the next, up to the
+ * pane's. One with no terminal of its own (`setsid -w`, `bwrap --new-session`) reads that of what waits for it.
+ * It has to have a terminal to read from, too: what a script left in the background is as much in front as what
+ * it runs. Of programs of another name, what is furthest from the pane is what the others wait for. And a script
+ * is a shell, whatever it is called: a `claude` of somebody's own goes on after the one it has started.
+ *
+ * @param parents the processes there are (procParents)
+ */
+function paneReader(panePid, parents) {
+  const under = new Map();
+  for (const [pid, { ppid }] of parents) { if (!under.has(ppid)) under.set(ppid, []); under.get(ppid).push(pid); }
+  let other = null;
+  // The pane's own process and all below it, the nearest first, each with its way up.
+  const ways = [[panePid]];
+  for (const way of ways) {
+    if (way.length < 99) for (const pid of under.get(way[0]) || []) ways.push([pid, ...way]);
+    const it = processNow(way[0]);
+    if (!it || it.shell) continue;
+    const up = way.map((p) => (p === it.pid ? it : processNow(p)));
+    // The first one on each terminal, from it outwards.
+    const holds = up.filter((p, i) => p && p.tty && !up.slice(0, i).some((q) => q && q.tty === p.tty));
+    if (!holds.length || !holds.every((p) => p.front) || !readsTerminal(it)) continue;
+    const reader = { claude: it.claude && holds.every((p) => !p.shell), id: it.id, holds: [...new Set([it, ...holds])] };
+    if (reader.claude) return reader;
+    other = reader;
+  }
+  return other;
+}
+
+/** [reader], paneReader's, if it reads that pane still, or null. */
+function stillReads(reader) {
+  const as = (h) => { const p = processNow(h.pid); return !!p && p.id === h.id && (!p.tty || p.front); };
+  return reader && reader.holds.every(as) ? reader : null;
+}
+
+/** Whether a process is the shell that its own environment calls the login shell, as tmux tells every pane: it may be on no list. */
+function isLoginShell(pid, argv, comm) {
+  try {
+    const own = /(?:^|\0)SHELL=([^\0]+)/.exec(fs.readFileSync(`/proc/${pid}/environ`, 'utf8'));
+    return !!own && [comm, path.basename(argv[0]).replace(/^-/, '')].includes(path.basename(own[1]));
+  } catch { return false; }
+}
+
+/**
+ * Whether a process has a terminal to read from: it was given one, or, being Claude Code, was given something else
+ * and has opened one, which that does then. One that this host may not look into is taken to have it.
+ */
+function readsTerminal({ pid, claude }) {
+  const isTerminal = (fd) => {
+    try { return /^\/dev\/(pts\/|tty|console)/.test(fs.readlinkSync(`/proc/${pid}/fd/${fd}`)); } catch (e) { return e.code === 'EACCES'; }
+  };
+  if (isTerminal(0)) return true;
+  // What it writes to, 1 and 2, may be the terminal of anything.
+  try { return claude && fs.readdirSync(`/proc/${pid}/fd`).some((fd) => Number(fd) > 2 && isTerminal(fd)); } catch { return false; }
+}
+
+let parentsRead = { at: 0, parents: new Map() };
+/** procParents, at most a second old. What started since then is found by the next look. */
+function parentsLately() {
+  const age = Date.now() - parentsRead.at;
+  if (age < 0 || age > 1_000) parentsRead = { at: Date.now(), parents: procParents() };
+  return parentsRead.parents;
+}
+
+/**
+ * A process as it is now, or null when it has ended: { pid, id, tty, front, claude, shell }. `id` is its alone, as
+ * long as it runs the same program, and `front` says whether its terminal is given to it; a shell's background is not.
+ */
+function processNow(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const f = stat.slice(stat.lastIndexOf(')') + 2).split(' ');        // from its state on, the third in proc(5)
+    if (f[0] === 'Z') return null;
+    const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+    const comm = stat.slice(stat.indexOf('(') + 1, stat.lastIndexOf(')'));
+    return {
+      pid, id: `${pid}:${f[19]}:${comm}`, tty: Number(f[4]), front: f[2] === f[5],
+      claude: runtimeLib.looksLikeClaude(argv, comm), shell: runtimeLib.isShell(argv, comm) || isLoginShell(pid, argv, comm),
+    };
+  } catch { return null; }
+}
+
+/**
  * When a LIVE-VIEW keypress last reached a session — the Screen tab's own typing.
  *
  * ⚠ THE HALF OF THE DRAFT GUARD A CAPTURE CANNOT SEE. `composerHoldsDraft` reads
@@ -5846,6 +6062,8 @@ function forgetSessionMemory(name) {
   liveKeysAt.delete(name);
   draftHeld.delete(name);
   unmarkedHeld.delete(name);
+  exitAsked.delete(name);
+  arrowOwed.delete(name);
   // A pending auto-end, and the archive that may ride on it, were asked of the
   // previous holder. Kept, the new session's first stable idle ended it.
   softEnds.delete(name);
@@ -6249,7 +6467,9 @@ async function checkGates(name) {
   // plain capture cannot tell it from somebody's half-typed sentence.
   const cap = await run('tmux', ['capture-pane', '-p', '-e', '-t', `=${name}:`]);
   const lines = cap.err ? null : cap.stdout.replace(/\n$/, '').split('\n');
-  const paneWhy = lines ? typing.paneReadyForInput(lines).why : null;
+  // A question's last frame stays on the screen Claude Code left with (the inline view), its exit lines
+  // under it: that asks nothing any more, and what follows is promptSettling's to judge.
+  const paneWhy = lines && !typing.exitLinesShown(lines) ? typing.paneReadyForInput(lines).why : null;
   // The corroborating witness for the hook's `attention`: a composer drawn and
   // holding nothing is proof no selector is up, whatever the state file says.
   // `null` — no composer at all — is NOT that proof (see humanAttentionHold).
@@ -6275,6 +6495,11 @@ async function checkGates(name) {
   // gone, and holding a send on a pane we cannot read would be a wait with no
   // end. Fall through to the old behaviour and let delivery report the failure.
   const starting = lines ? await startupGate(name, lines) : false;
+  // And whether a question that can end Claude Code had the pane last, with nothing after it yet that
+  // takes a message: a dialog to every send, though none is drawn. (One that is drawn holds it by itself;
+  // only a test that lifts this function has no promptSettling, and there nothing more is held.)
+  const asked = typeof promptSettling === 'function' ? await promptSettling(name, lines) : null;
+  const settling = typing.paneBlocks(paneWhy) ? null : asked;
   // The capture itself rides along for the one reader that wants more of the
   // pane than the verdicts above (restartHold: Claude Code's own background
   // count, off the mode hint). Null when the capture failed.
@@ -6299,7 +6524,8 @@ async function checkGates(name) {
       turn = { ...turn, idle: false, lastKind: null, noTurnYet: false };
     }
   }
-  return { idle: turn.idle, lastKind: turn.lastKind, noTurnYet: turn.noTurnYet, paneWhy, paneSide, starting, composerEmpty,
+  return { idle: turn.idle, lastKind: turn.lastKind, noTurnYet: turn.noTurnYet,
+    paneWhy: settling && !settling.open ? 'modal' : paneWhy, paneSide, settling, starting, composerEmpty,
     composerHolds, composer, shell, shellMode, sessionState: now.st, transcript: turn.file, lines };
 }
 
@@ -6855,7 +7081,23 @@ async function pumpQueue(name) {
       // c, f, x — are text with no Enter from the Screen tab, and the person at
       // that tab is answering the overlay with them. They go now, ahead of a
       // message the overlay holds; the arrows and Esc never queue at all.
-      const screenKeys = textEntry && !entry.automated && entry.submit === false;
+      // What follows the account question may be a sign-in, and its code is typed there with them too:
+      // the keys pressed since. One that waited for a dialog to go keeps its place in the queue.
+      const screenKeys = (e) => typeof e.run !== 'function' && !e.automated && e.submit === false;
+      const theirKeys = (e) => screenKeys(e) && (gate.paneSide || (!!gate.settling && e.at >= gate.settling.at));
+      const goesIn = (e) => theirKeys(e) || (!!gate.settling && gate.settling.open && e.at > gate.settling.told);
+      const paneWhy = goesIn(entry) ? null : gate.settling ? 'modal' : gate.paneWhy;
+      if (gate.settling && !goesIn(entry) && now - Math.max(gate.settling.at, entry.at || 0) >= PROMPT_BACK_MAX_MS) {
+        q.entries.shift();
+        draftHeld.delete(name);
+        q.lastError = PROMPT_GAVE_UP;
+        log(`typing: ${name}: ${PROMPT_GAVE_UP}`);
+        entry.settle({ delivered: false, submitted: null, result: { ok: false, code: 409, message: PROMPT_GAVE_UP } });
+        // Its sender is told to look, and what is sent after that may go in all the same (`open`). Never what
+        // waits already: nobody has looked for that, and it would take the error off the screen with it.
+        if (!gate.settling.told) gate.settling.told = now;
+        continue;
+      }
       // Read ONCE and reused three times below — the hold, the journal line that
       // says how the hold ended, and the `intoDraft` notice. They were three
       // separate calls against the same capture, which is three chances to
@@ -6907,6 +7149,7 @@ async function pumpQueue(name) {
       const d = typing.releaseDecision(personLane
         ? {
           ...gate,
+          paneWhy,
           draft: holdForDraft || holdForBox,
           // A person's message never waits for CLAUDE (3.0.3) — but one they
           // QUEUED behind a gate is not an interjection, and flushing it into
@@ -6918,12 +7161,12 @@ async function pumpQueue(name) {
           // delivered at once (3.0.3); Claude Code absorbs it, as it always did.
           idle: true,
           state: holdForQuestion ? 'hold' : null,
-          ...(screenKeys && gate.paneSide ? { paneWhy: null } : {}),
         }
         // The tail's `idle` only once the conversation shows the last delivery
         // (deliveryShownUp): before that it is the boundary that released it.
         : {
           ...gate,
+          paneWhy,
           idle: gate.idle && shownUp,
           state: stateSays,
           draft: holdForDraft || holdForBox,
@@ -6959,12 +7202,13 @@ async function pumpQueue(name) {
         // would have cleared it was the thing stuck behind the job. A person's
         // entry behind a held job goes first (3.0.3: a person's message never
         // waits for Claude); the job keeps its turn at the next boundary.
-        // And a message the side question's overlay holds keeps no Screen-tab
-        // key behind it (screenKeys above).
+        // And a message the side question's overlay holds, or a prompt that is not
+        // back yet, keeps nothing behind it that may go in: a Screen-tab key, or a
+        // message sent since the sender was told to look (goesIn above).
         const ahead = typeof entry.run === 'function'
           ? q.entries.findIndex((e) => !e.automated && typeof e.run !== 'function')
-          : d.blockedBy === 'modal' && gate.paneSide
-            ? q.entries.findIndex((e) => !e.automated && typeof e.run !== 'function' && e.submit === false)
+          : d.blockedBy === 'modal'
+            ? q.entries.findIndex((e) => !e.automated && typeof e.run !== 'function' && goesIn(e))
             : -1;
         if (ahead > 0) {
           const [first] = q.entries.splice(ahead, 1);
@@ -10923,6 +11167,8 @@ const paneLib = require('./lib/pane');
  */
 function promptFor(name, lines) {
   const panePrompt = detectPrompt(lines);
+  promptSettling(name, lines).catch(() => {});
+  noteArrow(name, lines, panePrompt);
   const sidecar = parseAskSidecar(readSidecar('ask', name));
   let prompt = null;
   let ask = null;
@@ -19113,6 +19359,23 @@ async function paneLines(name) {
   return c.stdout.replace(/\n$/, '').split('\n');
 }
 
+/** The arrow an /answer pressed and has not seen move the caret: session name -> { fingerprint, from, key, at }. */
+const arrowOwed = new Map();
+/** A program later than this is taken to have lost it. */
+const ARROW_OWED_MS = 60_000;
+
+/**
+ * What a look at the pane says of that arrow: it is owed no more once the caret stands on another row, or once
+ * something else is up. Not in its first second, when the look may be older than the key.
+ */
+function noteArrow(name, lines, prompt) {
+  const owed = arrowOwed.get(name);
+  if (!owed || Date.now() - owed.at < 1_000) return;
+  const same = !!prompt && promptFingerprint(prompt) === owed.fingerprint;
+  const on = same && prompt.options.find((o) => o.selected);
+  if (same ? on && on.label !== owed.from : prompt || typing.composerDrawn(lines)) arrowOwed.delete(name);
+}
+
 /**
  * Answer an UNNUMBERED dialog (today: the folder-trust dialog, pane.js
  * detectTrustDialog) by moving its caret with arrow keys and pressing Enter —
@@ -19121,6 +19384,13 @@ async function paneLines(name) {
  * (fingerprint) throughout, and one last read before Enter, so a dialog that
  * changed or vanished mid-walk gets nothing but the arrows already sent.
  * Runs inside /answer's lock, after the fingerprint guard.
+ *
+ * ⚠ THE NEXT KEY IS CHOSEN FROM WHERE THIS ONE PUT THE CARET, as in the ladder's walk: read until it
+ * has moved. After a fixed pause the old frame of a pane that redraws late was read, the arrow was
+ * pressed again from a row the caret had already left, and Enter took the row after the chosen one.
+ *
+ * ⚠ AND AN ARROW THIS GAVE UP ON IS STILL ON ITS WAY (arrowOwed). Answered again meanwhile, the walk
+ * took that arrow's move for its own, and its own came in before the Enter: the row after, again.
  */
 async function answerByArrows(name, fingerprint, chosen) {
   const target = `=${name}:`;
@@ -19130,20 +19400,38 @@ async function answerByArrows(name, fingerprint, chosen) {
     const p = detectPrompt(c.stdout.replace(/\n$/, '').split('\n'));
     return p && p.unnumbered && promptFingerprint(p) === fingerprint ? p : null;
   };
-  for (let moves = 0; ; moves++) {
-    const p = await look();
-    if (!p) return { ok: false, reason: 'the dialog changed while the caret was moving' };
-    const cur = p.options.find((o) => o.selected);
-    if (!cur) return { ok: false, reason: 'the dialog draws no caret' };
-    if (cur.label === chosen.label) break;
+  const CHANGED = 'the dialog changed while the caret was moving';
+  const caretOf = (p) => (p && p.options.find((o) => o.selected)) || null;
+  const first = await look();
+  if (!first) return { ok: false, reason: CHANGED };
+  let cur = caretOf(first);
+  if (!cur) return { ok: false, reason: 'the dialog draws no caret' };
+  /** Waits until the caret has left the row it is on: null then, else why not. */
+  const moved = async (key) => {
+    const from = cur.label;
+    for (const by = Date.now() + PICKER_MOVE_MS; ;) {
+      await sleep(50);
+      const p = await look();
+      const on = caretOf(p);
+      if (on && on.label !== from) { cur = on; arrowOwed.delete(name); return null; }
+      if (Date.now() >= by) return { ok: false, reason: p ? `the caret did not move on ${key}` : CHANGED };
+    }
+  };
+  const owed = arrowOwed.get(name);
+  if (owed && owed.fingerprint === fingerprint && owed.from === cur.label && Date.now() - owed.at < ARROW_OWED_MS) {
+    const still = await moved(owed.key);
+    if (still) return still;
+  }
+  for (let moves = 0; cur.label !== chosen.label; moves++) {
     if (moves >= 6) return { ok: false, reason: `the caret never reached ${chosen.label}` };
     const key = cur.number < chosen.number ? 'Down' : 'Up';
+    arrowOwed.set(name, { fingerprint, from: cur.label, key, at: Date.now() });
     const r = await run('tmux', ['send-keys', '-t', target, key]);
     if (r.err) return { ok: false, reason: `tmux refused ${key}` };
-    await sleep(150);
+    const still = await moved(key);
+    if (still) return still;
   }
-  const last = await look();
-  const on = last && last.options.find((o) => o.selected);
+  const on = caretOf(await look());
   if (!on || on.label !== chosen.label) return { ok: false, reason: 'the caret moved before Enter' };
   const e = await run('tmux', ['send-keys', '-t', target, 'Enter']);
   if (e.err) return { ok: false, reason: 'tmux refused Enter' };
@@ -24280,6 +24568,7 @@ async function handleRequest(req, res) {
         // (queueAddressRename), never for one made under the name later.
         if (sessionBorn.has(from)) { sessionBorn.set(actual, sessionBorn.get(from)); sessionBorn.delete(from); }
         if (unmarkedHeld.delete(from)) unmarkedHeld.add(actual);
+        if (exitAsked.has(from)) { exitAsked.set(actual, exitAsked.get(from)); exitAsked.delete(from); }
         // And what the typing path remembers about it (forgetSessionMemory): the
         // last paste, which the duplicate rule and the draft guard read, travels
         // with the session it was typed into. Left on the old name, the next

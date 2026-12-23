@@ -493,9 +493,126 @@ function detectTrustDialog(lines) {
   };
 }
 
-/** The question on this pane: a numbered selector, or the unnumbered trust dialog. */
+// ---- the account question, unnumbered ----------------------------------------
+//
+// Claude Code 2.1.347 and later asks before a conversation goes on under another login than the
+// one it was started with, so a host that is moved to another login (lib/accounts.js) meets it in
+// session after session. Captured on 2.1.355 (fixture account-dialog-80):
+//
+//   ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+//     This session belongs to another account
+//
+//     Started as    alex@example.net
+//     Logged in as  sam@example.org
+//
+//     ❯ Exit Claude Code
+//       Change login
+//       Copy to sam@example.org and continue
+//       Continue, and don't ask again for alex@example.net →
+//       sam@example.org
+//
+//     enter to confirm · esc to exit
+//
+// ⚠ ITS PRE-SELECTED ROW ENDS THE SESSION, AND SO DOES ESCAPE. It is framed by a row of `▔` where
+// every other dialog here has a `─` rule, so nothing in this file knew it for a dialog: a message
+// was pasted into it and lost, and the Enter behind the message chose "Exit Claude Code".
+//
+// Two answers come out of it, and they ask for different things:
+//   accountDialogUp      the question has the keyboard: nothing is typed. Its last line is enough,
+//                        as the last thing on the pane (Claude Code draws its prompt box under
+//                        everything it says, so words quoted in a conversation are never last): a
+//                        pane too short for the question shows little more than that.
+//   detectAccountDialog  the question can be offered: whole, its title first under its border,
+//                        everything between indented, and every row one it knows. `unnumbered`, so
+//                        /answer walks its caret with arrow keys and presses Enter only on the row
+//                        whose label is the chosen one.
+const ACCOUNT_QUESTION = 'This session belongs to another account';
+const ACCOUNT_TOP_RE = /^[▔─]{3,}$/;
+/** Its last line: only a dialog that Escape ENDS CLAUDE CODE from says "exit" there. */
+const ACCOUNT_FOOT_RE = /^enter to confirm · esc to exit$/i;
+const ACCOUNT_ROW_RE = /^(?:Exit Claude Code|Change login|Copy to\b|Continue\b)/;
+const ACCOUNT_ROWS_MAX = 40;      // rows from its footer up to its border; a narrow pane wraps its text
+const ACCOUNT_FOOT_ROWS = 4;      // and its footer
+
+/** Its border, which Claude Code may draw a notice over: the effort, or how much of a limit is used. */
+const isAccountTop = (row) => ACCOUNT_TOP_RE.test(row) || /^[▔ ].*▔$/.test(row);
+
+/** The footer that is the last thing on this pane: its first row, and its words. Or null. */
+function accountFoot(plain) {
+  let last = plain.length - 1;
+  while (last >= 0 && !plain[last].trim()) last--;
+  for (let k = last; k >= 0 && last - k < ACCOUNT_FOOT_ROWS && /^\s+\S/.test(plain[k]); k--) {
+    if (/^\s+enter to confirm\b/i.test(plain[k])) return { row: k, says: plain.slice(k, last + 1).map((l) => l.trim()).join(' ') };
+  }
+  return null;
+}
+
+/** Where the whole account dialog sits on this pane: its border row, the row under its title, its footer. Or null. */
+function accountDialogAt(plain) {
+  const last = accountFoot(plain);
+  if (!last) return null;
+  const foot = last.row;
+  let top = foot - 1;
+  // Its own rows are indented, and so may its border be, under a notice: that is looked for first.
+  while (top >= 0 && foot - top <= ACCOUNT_ROWS_MAX && !isAccountTop(plain[top]) && (!plain[top].trim() || /^\s/.test(plain[top]))) top--;
+  if (top < 0 || !isAccountTop(plain[top])) return null;
+  let k = top + 1;
+  while (k < foot && !plain[k].trim()) k++;
+  const title = [];
+  while (k < foot && plain[k].trim()) title.push(plain[k++].trim());
+  return title.join(' ') === ACCOUNT_QUESTION ? { top, body: k, foot } : null;
+}
+
+const plainRows = (lines) => (lines || []).map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+
+/** Is Claude Code asking which account this session goes on with, or anything else that Escape ends it from? */
+function accountDialogUp(lines) {
+  const plain = plainRows(lines);
+  const foot = accountFoot(plain);
+  return !!foot && (ACCOUNT_FOOT_RE.test(foot.says) || accountDialogAt(plain) !== null);
+}
+
+function detectAccountDialog(lines) {
+  const plain = plainRows(lines);
+  const at = accountDialogAt(plain);
+  if (!at) return null;
+  // A row's text, the column it starts in, and whether the caret is on it.
+  const read = (row) => {
+    const m = /^(\s+)(❯\s+)?(\S.*)$/.exec(row);
+    return m && { text: m[3], col: m[1].length + (m[2] ? m[2].length : 0), caret: !!m[2] };
+  };
+  let first = at.body;
+  while (first < at.foot && !(plain[first].trim() && ACCOUNT_ROW_RE.test(read(plain[first]).text))) first++;
+  if (first >= at.foot) return null;
+  const col = read(plain[first]).col;
+  const options = [];
+  for (let k = first; k < at.foot && plain[k].trim(); k++) {
+    const r = read(plain[k]);
+    if (r.col !== col) return null;
+    if (ACCOUNT_ROW_RE.test(r.text)) {
+      options.push({ number: options.length + 1, label: r.text, selected: r.caret });
+    } else if (r.caret || (/^[A-Z]/.test(r.text) && !r.text.includes('@'))) {
+      return null;                                   // a row this does not know: not offered
+    } else {
+      options[options.length - 1].label += ` ${r.text}`;       // the row above, wrapped
+    }
+  }
+  if (options.length < 2 || options.filter((o) => o.selected).length !== 1) return null;
+  if (new Set(options.map((o) => o.label)).size !== options.length) return null;
+  // The two accounts it names are half of what is asked: an answer binds to them.
+  const body = plain.slice(at.body, first).filter((r) => r.trim());
+  const bodyDigest = body.length ? createHash('sha1').update(body.join('\n')).digest('hex').slice(0, 12) : null;
+  return {
+    question: ACCOUNT_QUESTION, options, multiSelect: false, unnumbered: true,
+    ...(bodyDigest ? { bodyDigest } : {}),
+  };
+}
+
+/** The question on this pane: the account question, a numbered selector, or the unnumbered trust dialog. */
 function detectPrompt(lines) {
-  return detectNumberedPrompt(lines) || detectTrustDialog(lines);
+  // The account question first: it is the last thing on the pane or it is not up at all, while a
+  // numbered list in the conversation above it can look like a selector.
+  return detectAccountDialog(lines) || detectNumberedPrompt(lines) || detectTrustDialog(lines);
 }
 
 // ---- any other unnumbered selector -------------------------------------------
@@ -1361,7 +1478,7 @@ function exitDialog(lines) {
 module.exports = {
   boxTopRule,
   screenHash, stripAnsi, previewLines, detectPrompt, promptFingerprint, multiToggleDigits,
-  detectTrustDialog, detectUnnumberedSelector, dialogBodyRows, drawsAskRows,
+  detectTrustDialog, detectUnnumberedSelector, detectAccountDialog, accountDialogUp, dialogBodyRows, drawsAskRows,
   consentRecommended,
   sameConsent,
   parseModelPicker, modelPickerShown,
