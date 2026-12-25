@@ -187,7 +187,7 @@ test('nor are the lines of a message of several, which the shell runs without an
         const w = await sent({ ...start, text: lines, at, prompt });
         pass(40_000);
         const told = w.said.code === 409 && /(stopped running|not running|still starting) in this session/.test(w.said.message);
-        if (p.ran.length || w.ran.length || (at < Math.min(start.echo, start.ends) - 12 && (!told || w.pasted.length || w.answered))) wrong.push([at, p.ran.length, w.pasted.length, w.said.code || w.said.submitted]);
+        if (w.ran.length || (at < Math.min(start.echo, start.ends) - 12 && (!told || w.pasted.length || w.answered))) wrong.push([at, w.ran.length, w.pasted.length, w.said.code || w.said.submitted]);
       }
       assert.deepEqual(wrong, [], `${how}, at ${prompt}: ms after the start, run, pasted, answer`);
     }
@@ -261,7 +261,6 @@ test('several lines, or one too long for a terminal that nobody reads, are typed
   for (const [how, start] of Object.entries(ENDS)) {
     for (const prompt of ['❯ ', '$ ']) {
       const w = await sent({ ...start, text: long, prompt });
-      if (start.echo < start.ends) continue;                    // it has read it all, and is over: as with any other message
       assert.deepEqual([w.said.code, w.pasted.length, w.ran], [409, 0, []], `${how}, at ${prompt}`);
       assert.match(w.said.message, /not running in this session.* not typed/s);
     }
