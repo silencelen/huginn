@@ -62,10 +62,29 @@ test('any other question goes out with its rows, to be answered from the notific
   }
 });
 
-test('the journal has the number of what was answered, whatever the question', () => {
-  const lines = SRC.match(/log\(`(?:answer|questions): .*`\)/g);
-  assert.ok(lines.length >= 7, `${lines.length} lines`);
-  for (const line of lines) assert.doesNotMatch(line, /label/i, line);
+test('the journal says what was answered word for word, and leaves out only an address', () => {
+  // Every line that says so, run as it stands over the answer to one question or the other.
+  const lines = SRC.match(/log\(`(?:answer|questions): .*`\)/g).filter((l) => /label/i.test(l));
+  assert.equal(lines.length, 7, lines.join('\n'));
+  const said = (line, labels) => {
+    const heard = [];
+    const row = { number: 2, label: labels[0] };
+    new Function('log', 'typing', 'name', 'option', 'chosen', 'row', 'desired', 'labels', 'labelsOf', 'q', line)(
+      (l) => heard.push(l), typing, 'build', 2, row, row, [1, 2], labels, () => labels, { kind: 'permission', toolName: 'Bash' });
+    return heard[0];
+  };
+  const labelsIn = (name) => paneLib.detectPrompt(capture(name)).options.map((o) => o.label);
+  const account = labelsIn('account-dialog-80');
+  for (const line of lines) {
+    const cut = Number(/\.slice\(0, (\d+)\)/.exec(line)[1]);
+    for (const label of [...labelsIn('bash-permission-80'), "Yes, and don't ask again for npx tool@1.2.3", "Yes, and don't ask again for ssh me@box", 'Yes, for npx @scope/tool@latest']) {
+      assert.ok(said(line, [label]).endsWith(` (${label.slice(0, cut)})`), said(line, [label]));
+    }
+    assert.ok(said(line, [account[2]]).endsWith(' (Copy to … and continue)'), said(line, [account[2]]));
+    // One that stands where the line is cut leaves nothing of itself there.
+    const long = account[3].replace('alex.placeho', `alex.placeho${'.of.the.long.name'.repeat(3)}`);
+    for (const label of [account[3], long]) assert.ok(said(line, [label]).endsWith(" (Continue, and don't ask again for … → …)"), said(line, [label]));
+  }
 });
 
 test('nor are the addresses among the rows of the pane that the journal has with a message that was not sent', () => {

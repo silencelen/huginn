@@ -19707,7 +19707,7 @@ async function keysFallback(name, q, decision) {
   }
   const r = await typeDigit(name, prompt.fingerprint, row.number);
   if (!r.ok) return { status: r.status, body: r.body };
-  log(`questions: ${name} <- ${q.kind} ${q.toolName} ${row.number} via keys`);
+  log(`questions: ${name} <- ${q.kind} ${q.toolName} via keys (${typing.withoutAddresses(row.label).slice(0, 60)})`);
   return { status: 200, body: { ok: true, via: 'keys' } };
 }
 
@@ -19821,7 +19821,7 @@ async function answerPlanQuestion(name, q, plan) {
     if (!row) return unbound('the dialog offers no approval row');
     const r = await typeDigit(name, prompt.fingerprint, row.number);
     if (!r.ok) return { status: r.status, body: r.body };
-    log(`questions: ${name} <- plan approved ${row.number} via keys`);
+    log(`questions: ${name} <- plan approved via keys (${typing.withoutAddresses(row.label).slice(0, 60)})`);
     return { status: 200, body: { ok: true, via: 'keys' } };
   }
   const row = questionsLib.planFeedbackRow(prompt);
@@ -25364,7 +25364,7 @@ async function handleRequest(req, res) {
           const viaHook = await tryHookAnswer(name, prompt, screen.lines, { options: desired });
           if (viaHook) {
             await settleAnswer(name, live);
-            log(`answer: ${name} <- multi [${desired.join(',')}] via hook`);
+            log(`answer: ${name} <- multi [${desired.join(',')}] via hook (${typing.withoutAddresses(labelsOf().join(', ')).slice(0, 80)})`);
             return sendJson(res, 200, { ok: true, options: desired, labels: labelsOf(), via: 'hook' });
           }
           // A second look before the first key: the hook attempt above can take
@@ -25385,7 +25385,7 @@ async function handleRequest(req, res) {
           const labels = prompt.options
             .filter((o) => desired.includes(o.number)).map((o) => o.label);
           await settleAnswer(name, live);
-          log(`answer: ${name} <- multi [${desired.join(',')}]`);
+          log(`answer: ${name} <- multi [${desired.join(',')}] (${typing.withoutAddresses(labels.join(', ')).slice(0, 80)})`);
           return sendJson(res, 200, { ok: true, options: desired, labels });
         }
 
@@ -25417,14 +25417,14 @@ async function handleRequest(req, res) {
             return sendJson(res, 409, { ok: false, reason: 'changed', error: r.reason, prompt, fingerprint: live });
           }
           await settleAnswer(name, live);
-          log(`answer: ${name} <- ${option} by arrows`);
+          log(`answer: ${name} <- ${option} by arrows (${typing.withoutAddresses(chosen.label).slice(0, 60)})`);
           return sendJson(res, 200, { ok: true, option, label: chosen.label, via: 'arrows' });
         }
 
         const viaHook = await tryHookAnswer(name, prompt, screen.lines, { option });
         if (viaHook) {
           await settleAnswer(name, live);
-          log(`answer: ${name} <- ${option} via hook`);
+          log(`answer: ${name} <- ${option} via hook (${typing.withoutAddresses(chosen.label).slice(0, 60)})`);
           return sendJson(res, 200, { ok: true, option, label: chosen.label, via: 'hook' });
         }
         // The second look before the digit, the digit, and the Enter only when
@@ -25432,7 +25432,7 @@ async function handleRequest(req, res) {
         // keystroke fallback so the two paths cannot drift.
         const r = await typeDigit(name, live, option);
         if (!r.ok) return sendJson(res, r.status, r.body);
-        log(`answer: ${name} <- ${option}`);
+        log(`answer: ${name} <- ${option} (${typing.withoutAddresses(chosen.label).slice(0, 60)})`);
         return sendJson(res, 200, { ok: true, option, label: chosen.label });
       });
     }

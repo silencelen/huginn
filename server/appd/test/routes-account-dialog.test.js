@@ -725,8 +725,10 @@ test('an arrow that comes after its answer was given up is not taken for the nex
   }));
 });
 
-test('the journal of all that has the number of each answer, and neither of the two addresses', () => {
+test('the journal of all that says what was answered, and neither of the two addresses', () => {
   const journal = readOr(path.join(tmp, 'daemon.log'));
-  for (const n of [1, 2, 3, 4]) assert.ok(journal.includes(` <- ${n} by arrows\n`), `answer ${n}`);
+  for (const row of ['1 by arrows (Exit Claude Code)', '2 by arrows (Change login)', '3 by arrows (Copy to … and continue)', "4 by arrows (Continue, and don't ask again for … → …)"]) {
+    assert.ok(journal.includes(` <- ${row}\n`), row);
+  }
   assert.doesNotMatch(journal, /placeho/);
 });

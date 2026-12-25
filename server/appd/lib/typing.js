@@ -1516,16 +1516,20 @@ function composerCleared(lines, text) {
  * was in the pane instead" and the answer is never in a counter. One grep-able
  * shape, like `dropLogLine` — the rule since the 43 messages that vanished
  * without a trace is that anything short of a delivered message says so on disk.
- *
- * What is written like an e-mail address is left out, also when the pane's edge cuts it: the
- * account question's rows have the person's in them. A shell's `me@host:~$` is none.
  */
-const ADDRESS_RE = /[^\s@]+@(?:[\w-]+(?:\.[\w-]+)+|[\w.-]*$)/g;
 function paneTail(lines, rows = 6) {
   const arr = Array.isArray(lines) ? lines : String(lines || '').split('\n');
-  return arr.map((l) => stripAnsi(String(l)).replace(/\s+$/, '').replace(ADDRESS_RE, '…'))
+  // An address may be cut by the pane's edge.
+  return arr.map((l) => withoutAddresses(stripAnsi(String(l)).replace(/\s+$/, '')).replace(/[^\s@]+@[^\s@:/]*$/, '…'))
     .filter((l) => l.trim()).slice(-rows).join(' | ');
 }
+/**
+ * `text` for the journal, with `…` in the place of each e-mail address: the account question's rows are made of the
+ * person's. `me@host:~$` and `tool@1.2.3` are none. What is cut to a length is cut after this, or a part of an address
+ * is left at the cut.
+ */
+const ADDRESS_RE = /[^\s@]+@(?:[^\s@.:/]+\.)+\p{L}{2,}/gu;
+function withoutAddresses(text) { return String(text || '').replace(ADDRESS_RE, '…'); }
 function pasteLostLogLine(name, waitedMs, lines) {
   return `typing: ${name}: pasted text never appeared in the pane after ${waitedMs}ms; `
     + `pressing Enter anyway | pane: ${paneTail(lines)}`;
@@ -2748,7 +2752,7 @@ module.exports = {
   enterRefusal, enterHeldLogLine, slashMenuUnderBox, withoutSlashMenu, exitLinesShown,
   composerHoldsDraft, draftHold, jobHold, DRAFT_HOLD_MAX_MS, LIVE_KEYS_WINDOW_MS,
   duplicatePending, DUPLICATE_WINDOW_MS, DUPLICATE_MIN_CHARS, LIVE_KEYS_QUIET_MS,
-  paneTail, pasteLostLogLine, submitStalledLogLine, pasteResentLogLine, pasteLeftAloneLogLine,
+  paneTail, withoutAddresses, pasteLostLogLine, submitStalledLogLine, pasteResentLogLine, pasteLeftAloneLogLine,
   draftHeldLogLine, emptyBoxHeldLogLine, draftClearedLogLine, draftOverdueLogLine,
   sendKeysFits, chunks,
   isBoundaryRecord, isConversationalRecord, localCommandPart, boundaryFromTail, stateVerdict,
