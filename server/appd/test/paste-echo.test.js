@@ -51,12 +51,22 @@ function pass(ms) {
 function arrives(text) {
   const enters = (to, done) => { for (const part of text.split(/(\r)/)) if (part === '\r') { if (p[to]) done.push(p[to]); p[to] = ''; } else p[to] += part; };
   if (p.line !== null) enters('line', p.ran);
-  else if (p.typed !== null) enters('typed', p.submitted);
+  else if (p.typed !== null) {
+    enters('typed', p.submitted);
+    // A long paste into its box Claude Code shows as this.
+    const more = text.split('\n').length - 1;
+    p.marker = text.length > 800 || more > 2 ? `[Pasted text #1${more ? ` +${more} lines` : ''}]` : null;
+  }
   else if (p.asks && p.now >= p.box) { if (text === '\r') p.answered += 1; }
-  else { p.early += text; if (p.now < p.echo || p.shows) p.shown += text.replace(/\r/g, '\n'); }
+  else {
+    // Of a line that nobody reads yet a terminal keeps 4094 bytes.
+    p.early += p.now < p.echo ? text.replace(/[^\r\n]+/g, (line) => line.slice(0, 4094)) : text;
+    if (p.now < p.echo || p.shows) p.shown += text.replace(/\r/g, '\n');
+  }
 }
-const picture = () => [...p.above, ...p.shown.split('\n'), ...(p.line !== null ? [p.says, ...`${p.prompt}${p.line}`.split('\n')] : p.now < p.box ? []
-  : p.asks || ['', RULE, ...`❯ ${p.typed}`.split('\n').map((l, i) => (i ? `  ${l}` : l)), RULE, '  ? for shortcuts'])].map((l) => l.trimEnd()).slice(-30);
+const wrapped = (text, width) => text.split('\n').flatMap((l) => l.match(new RegExp(`.{1,${width}}`, 'g')) || ['']);
+const picture = () => [...p.above, ...wrapped(p.shown, 80), ...(p.line !== null ? [p.says, ...wrapped(`${p.prompt}${p.line}`, 80)] : p.now < p.box ? []
+  : p.asks || ['', RULE, ...wrapped(p.marker || p.typed, 76).map((l, i) => `${i ? '  ' : '❯ '}${l}`), RULE, '  ? for shortcuts'])].map((l) => l.trimEnd()).slice(-30);
 const answer = (stdout) => ({ err: null, stdout, stderr: '' });
 async function run(cmd, args, { timeout = 10_000 } = {}) {
   pass(2);
@@ -105,7 +115,7 @@ const { fns } = lift(['sendTextToPane', 'pasteOnce', 'waitForPasteToLand', 'reco
  */
 async function sent({ text = TEXT, at = 0, born = 0, echo, box = Infinity, name = 'claude', keeps = true, shows = false, above = [], stty = 'flags', asks = null, ends = Infinity, says = '', prompt = '$ ' }) {
   p = { now: 0, born, echo, box, name, keeps, shows, above, stty, asks, ends, says, prompt,
-    early: '', shown: '', typed: null, line: null, buffer: '', submitted: [], ran: [], answered: 0, enters: [], pasted: [], journal: [], reads: 0 };
+    early: '', shown: '', typed: null, marker: null, line: null, buffer: '', submitted: [], ran: [], answered: 0, enters: [], pasted: [], journal: [], reads: 0 };
   pass(at);
   const said = await fns.sendTextToPane('s', text);
   const took = p.now - at;
@@ -203,6 +213,32 @@ test('a message of many rows with a caret of its own, a terminal\'s log, goes in
         }
         assert.deepEqual(wrong, [], `${how}, ${shell}: ms after the start, pasted, submitted, answer`);
       }
+    }
+  }
+});
+
+test('a line too long for a terminal that nobody reads is typed once Claude Code reads it, whole', async () => {
+  const long = `${'w '.repeat(2_400)}THE END`;
+  for (const [how, [echo, box]] of Object.entries(STARTS)) {
+    const wrong = [];
+    for (let at = 0; at <= box + 50; at += 29) {
+      const w = await sent({ text: long, at, echo, box });
+      if (w.submitted.join('|') !== long || w.pasted.length !== 1) wrong.push([at, w.pasted.length, w.submitted.map((t) => t.length), w.said.submitted]);
+    }
+    assert.deepEqual(wrong, [], `${how}: ms after the start, pasted, lengths submitted, answer`);
+  }
+  const fits = 'w'.repeat(4_094);
+  assert.deepEqual((await sent({ text: `${fits}\n${fits}`, echo: 133, box: 342 })).pasted.map((at) => at < 60), [true], 'lines that fit do not wait');
+
+  const late = await sent({ text: long, echo: 9_000, box: 9_500 });
+  assert.deepEqual([late.said.ok, late.said.code, late.pasted.length, late.enters.length], [false, 409, 0, 0]);
+  assert.match(late.said.message, /still starting.* not typed/s);
+  for (const [how, start] of Object.entries(ENDS)) {
+    for (const prompt of ['❯ ', '$ ']) {
+      const w = await sent({ ...start, text: long, prompt });
+      if (start.echo < start.ends) continue;                    // it has read it all, and is over: as with any other message
+      assert.deepEqual([w.said.code, w.pasted.length, w.ran], [409, 0, []], `${how}, at ${prompt}`);
+      assert.match(w.said.message, /not running in this session.* not typed/s);
     }
   }
 });

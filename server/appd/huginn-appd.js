@@ -5586,9 +5586,22 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
   // Read BEFORE the load, not after: the only use of this capture is to tell a
   // pane that already showed this text from one that has just received it, and
   // after the paste there is no telling.
-  const before = submit ? await capturePaneLines(name) : null;
+  let before = submit ? await capturePaneLines(name) : null;
   // With nothing but Claude Code's own rows under it the box is the live one, and nothing has to be asked.
-  const echoed = !!before && typing.promptBackAfterMs(before) !== typing.PROMPT_BACK_MS && await echoesForClaude(name, before);
+  let echoed = !!before && typing.promptBackAfterMs(before) !== typing.PROMPT_BACK_MS && await echoesForClaude(name, before);
+  // ⚠ A LINE LONGER THAN SUCH A TERMINAL KEEPS WOULD BE CUT, and sent so. It is typed when the echo is over.
+  if (echoed && typing.outgrowsTerminal(text)) {
+    for (const by = Date.now() + typing.PASTE_SETTLE_MS; echoed && Date.now() < by;) {
+      await sleep(typing.ECHO_POLL_MS);
+      echoed = await echoesForClaude(name, before);
+    }
+    if (echoed || await leftToShell(name)) {
+      const why = echoed ? 'claude is still starting in this session' : 'claude is not running in this session any more';
+      log(`typing: ${name}: ${why}; a message with a line too long for the terminal to keep was not typed`);
+      return { ok: false, code: 409, message: `${why}, so the message was not typed. Send it again${echoed ? ' in a moment' : ' once it runs'}.` };
+    }
+    before = await capturePaneLines(name);
+  }
   // ⚠ `requireBare` (only the queued-message edit's retype, lib/queueedit.js):
   // pasteOnce loads the buffer, THEN looks at the pane, and only the paste
   // follows that look. A dialog, a screen that does not read, or any text in the
