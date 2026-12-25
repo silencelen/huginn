@@ -1513,10 +1513,14 @@ function composerCleared(lines, text) {
  * was in the pane instead" and the answer is never in a counter. One grep-able
  * shape, like `dropLogLine` — the rule since the 43 messages that vanished
  * without a trace is that anything short of a delivered message says so on disk.
+ *
+ * What is written like an e-mail address is left out, also when the pane's edge cuts it: the
+ * account question's rows have the person's in them. A shell's `me@host:~$` is none.
  */
+const ADDRESS_RE = /[^\s@]+@(?:[\w-]+(?:\.[\w-]+)+|[\w.-]*$)/g;
 function paneTail(lines, rows = 6) {
   const arr = Array.isArray(lines) ? lines : String(lines || '').split('\n');
-  return arr.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''))
+  return arr.map((l) => stripAnsi(String(l)).replace(/\s+$/, '').replace(ADDRESS_RE, '…'))
     .filter((l) => l.trim()).slice(-rows).join(' | ');
 }
 function pasteLostLogLine(name, waitedMs, lines) {

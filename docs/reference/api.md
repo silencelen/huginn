@@ -673,6 +673,8 @@ A session waiting on its own `start_session` request reads `attention` while the
 
 A chat has no `attention` state, so a request from a chat is its own push, `chat_attention`: `subject` is the chat id, `title` is `<chat title> needs you` (`A chat needs you` for an untitled chat), `text` the request's line (`a chat asks to start a session in <directory>`), `fingerprint` the request's content token, and `options` empty. It is sent once per request, through the same channels as `chat_finished` (Telegram carries it too when push reaches no device), and nothing is sent when the request is answered or expires. Like the session push it has **no buttons**: it opens the chat, whose card (`GET /v1/chats/<id>/questions`) answers.
 
+A session that asks which account it goes on with (Claude Code's `This session belongs to another account`) gets its `session_attention` push with **no buttons** too: the rows of that question are the person's e-mail addresses, so `options` and `fingerprint` are empty, and `text` says only that it asks (`Claude Code session <name> was started with another account, and asks how to go on.`). The notification opens the session, whose `GET .../screen` has the question with its rows.
+
 ### Push: `storage`
 
 Sent when a new cleanup report shows the disk at or over `notifyPercent`, or at least `notifyReclaimableBytes` that can be freed, at most once every 24 hours (a restart does not send it again). `title` is `Huginn server storage`, `text` e.g. `Disk 92% full. 38 GB can be freed — open Server storage to choose.`; no buttons. It opens Settings, Server storage.

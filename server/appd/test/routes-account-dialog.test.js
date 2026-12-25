@@ -724,3 +724,9 @@ test('an arrow that comes after its answer was given up is not taken for the nex
     assert.deepEqual(takenIn(name), [label]);
   }));
 });
+
+test('the journal of all that has the number of each answer, and neither of the two addresses', () => {
+  const journal = readOr(path.join(tmp, 'daemon.log'));
+  for (const n of [1, 2, 3, 4]) assert.ok(journal.includes(` <- ${n} by arrows\n`), `answer ${n}`);
+  assert.doesNotMatch(journal, /placeho/);
+});

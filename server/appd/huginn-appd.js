@@ -19687,7 +19687,7 @@ async function keysFallback(name, q, decision) {
   }
   const r = await typeDigit(name, prompt.fingerprint, row.number);
   if (!r.ok) return { status: r.status, body: r.body };
-  log(`questions: ${name} <- ${q.kind} ${q.toolName} via keys (${row.label.slice(0, 60)})`);
+  log(`questions: ${name} <- ${q.kind} ${q.toolName} ${row.number} via keys`);
   return { status: 200, body: { ok: true, via: 'keys' } };
 }
 
@@ -19801,7 +19801,7 @@ async function answerPlanQuestion(name, q, plan) {
     if (!row) return unbound('the dialog offers no approval row');
     const r = await typeDigit(name, prompt.fingerprint, row.number);
     if (!r.ok) return { status: r.status, body: r.body };
-    log(`questions: ${name} <- plan approved via keys (${row.label.slice(0, 60)})`);
+    log(`questions: ${name} <- plan approved ${row.number} via keys`);
     return { status: 200, body: { ok: true, via: 'keys' } };
   }
   const row = questionsLib.planFeedbackRow(prompt);
@@ -22493,6 +22493,13 @@ async function alertTickInner(st, hold = null, readChats = null) {
     // fingerprint the /answer route (also fused) rejects as changed.
     const prompt = screen ? promptFor(a.subject, screen.lines).prompt : null;
     if (!prompt) continue;                 // waiting on something unparsed; keep the plain text
+    // The account question's rows are the person's e-mail addresses, and what is sent here goes through other
+    // people's servers: it is announced in words of ours, and answered in the app.
+    if (accountDialogUp(screen.lines)) {
+      a.text = `Claude Code session ${a.subject} was started with another account, and asks how to go on.`;
+      log(`alerts: ${a.subject} asks about its account; its rows are not sent`);
+      continue;
+    }
     a.question = prompt.question || '';
     // A notification button is one tap; a multi-select answer is a SET. Buttons
     // are only offered when one tap can honestly answer, and never for the TUI's
@@ -25337,7 +25344,7 @@ async function handleRequest(req, res) {
           const viaHook = await tryHookAnswer(name, prompt, screen.lines, { options: desired });
           if (viaHook) {
             await settleAnswer(name, live);
-            log(`answer: ${name} <- multi [${desired.join(',')}] via hook (${labelsOf().join(', ').slice(0, 80)})`);
+            log(`answer: ${name} <- multi [${desired.join(',')}] via hook`);
             return sendJson(res, 200, { ok: true, options: desired, labels: labelsOf(), via: 'hook' });
           }
           // A second look before the first key: the hook attempt above can take
@@ -25358,7 +25365,7 @@ async function handleRequest(req, res) {
           const labels = prompt.options
             .filter((o) => desired.includes(o.number)).map((o) => o.label);
           await settleAnswer(name, live);
-          log(`answer: ${name} <- multi [${desired.join(',')}] (${labels.join(', ').slice(0, 80)})`);
+          log(`answer: ${name} <- multi [${desired.join(',')}]`);
           return sendJson(res, 200, { ok: true, options: desired, labels });
         }
 
@@ -25390,14 +25397,14 @@ async function handleRequest(req, res) {
             return sendJson(res, 409, { ok: false, reason: 'changed', error: r.reason, prompt, fingerprint: live });
           }
           await settleAnswer(name, live);
-          log(`answer: ${name} <- ${option} by arrows (${chosen.label.slice(0, 60)})`);
+          log(`answer: ${name} <- ${option} by arrows`);
           return sendJson(res, 200, { ok: true, option, label: chosen.label, via: 'arrows' });
         }
 
         const viaHook = await tryHookAnswer(name, prompt, screen.lines, { option });
         if (viaHook) {
           await settleAnswer(name, live);
-          log(`answer: ${name} <- ${option} via hook (${chosen.label.slice(0, 60)})`);
+          log(`answer: ${name} <- ${option} via hook`);
           return sendJson(res, 200, { ok: true, option, label: chosen.label, via: 'hook' });
         }
         // The second look before the digit, the digit, and the Enter only when
@@ -25405,7 +25412,7 @@ async function handleRequest(req, res) {
         // keystroke fallback so the two paths cannot drift.
         const r = await typeDigit(name, live, option);
         if (!r.ok) return sendJson(res, r.status, r.body);
-        log(`answer: ${name} <- ${option} (${chosen.label.slice(0, 60)})`);
+        log(`answer: ${name} <- ${option}`);
         return sendJson(res, 200, { ok: true, option, label: chosen.label });
       });
     }
