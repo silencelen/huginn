@@ -109,9 +109,13 @@ function matchQuestion(paneOpts, q) {
  * and labels + descriptions for the real options, the pane's caret/checkbox
  * state, and the TUI-added rows flagged `extra`. promptFingerprint() over it is
  * width-stable because the hook labels do not depend on the window.
+ *
+ * ⚠ NEVER ONTO ROWS WITHOUT NUMBERS. The tool's have them. A question without is Claude Code's own (which account the
+ * session goes on with, whether the folder is trusted), and a sidecar left behind by a session that was killed would
+ * put the model's words over it.
  */
 function fuseAskPrompt(panePrompt, sidecar) {
-  if (!panePrompt || !Array.isArray(panePrompt.options) || !panePrompt.options.length) return null;
+  if (!panePrompt || panePrompt.unnumbered || !Array.isArray(panePrompt.options) || !panePrompt.options.length) return null;
   if (!sidecar || !Array.isArray(sidecar.questions) || !sidecar.questions.length) return null;
   const paneOpts = panePrompt.options;
 

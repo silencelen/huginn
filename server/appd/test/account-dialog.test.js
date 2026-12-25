@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { detectPrompt, detectAccountDialog, accountDialogUp, promptFingerprint, stripAnsi } = require('../lib/pane');
 const t = require('../lib/typing');
+const { parseAskSidecar, fuseAskPrompt } = require('../lib/ask');
 
 const REAL = fs.readFileSync(path.join(__dirname, 'fixtures', 'prompts', 'account-dialog-80.txt'), 'utf8')
   .replace(/\n$/, '').split('\n');
@@ -176,6 +177,19 @@ test('a numbered list in the conversation above it does not take its place', () 
   const pane = ['❯ 1. fix the backup job', '  2. then rerun the audit', '', ...FRAME];
   assert.equal(detectPrompt(pane).question, QUESTION);
   assert.equal(why(pane), 'modal');
+});
+
+test('a question of the model\'s, left behind, does not put its words over one of Claude Code\'s own', () => {
+  const asked = (labels) => ({ question: 'Shall I tidy up now?', options: labels.map((label) => ({ label, description: 'no more than that' })) });
+  for (const [name, labels] of [['account-dialog-80', ['Exit', 'Change']], ['trust-dialog-v3-80', ['No, exit', 'Yes, I trust']], ['trust-dialog-unnumbered-80', ['No, exit', 'Yes, I trust']]]) {
+    const own = detectPrompt(read(`prompts/${name}.txt`));
+    assert.equal(own.unnumbered, true, name);
+    for (const questions of [[asked(labels)], [asked(labels), asked(['One', 'Two'])]]) {
+      const left = parseAskSidecar({ v: 1, tool: 'AskUserQuestion', ts: 1, input: { questions } });
+      assert.equal(left.questions.length, questions.length);
+      assert.equal(fuseAskPrompt(own, left), null, name);
+    }
+  }
 });
 
 test('the same words anywhere but at the bottom of the pane are not the question', () => {
