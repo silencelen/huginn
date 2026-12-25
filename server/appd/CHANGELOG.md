@@ -9,6 +9,32 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.30.15 — 2026-12-25
+
+### Security
+- A message that waits while a question may end Claude Code stays out of the login shell when a row on the screen only
+  looks like a shell's prompt: a banner's `#####`, or a last line of the conversation that ends in `85%`. The message
+  is still refused with an error under such a row, but only a prompt with the cursor behind it ends the wait.
+- Such a message also stays out of a shell behind `ssh` or in a tmux inside the pane when an earlier run's prompt box
+  still stands above the question. That box says nothing about what was answered: with anything new under it, it is not
+  taken for the prompt.
+- The e-mail addresses in "This session belongs to another account" are not sent to the push service or to Telegram.
+  Both messages say only that the session asks, without its options, so it is answered in the app. In the journal,
+  addresses are left out of the label of an answer and out of the rows of the pane.
+
+### Fixed
+- A question of the model's that was left behind is not laid over the question about the account.
+- Renaming a session keeps track of an answer given with arrow keys that is still on its way, so the next answer waits
+  for it and takes the row that was chosen.
+- When the daemon itself was held up for a second or more, a message that went is not reported as unsent. It looks at
+  the pane a few more times after the hold before it says so.
+- Saving the headroom settings without a change does not write their file.
+
+### Tests
+- The wait after such a question against rows that look like a prompt and against older prompt boxes, in memory and with
+  a real shell; what a push, a Telegram message and the journal hold of the account question; a rename between two
+  answers; a daemon that is held up while it confirms a message; settings saved unchanged.
+
 ## 3.30.14 — 2026-12-25
 
 ### Fixed
