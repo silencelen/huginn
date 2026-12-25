@@ -905,6 +905,9 @@ const PASTE_SETTLE_POLL_MS = 50;
 /** How long after Enter the composer has to empty before that is worth logging. */
 const SUBMIT_CONFIRM_MS = 1_000;
 const SUBMIT_CONFIRM_POLL_MS = 100;
+/** A look this long after the one before was held up, and its picture may be as old: so many more are needed then. */
+const SUBMIT_CONFIRM_HELD_MS = 500;
+const SUBMIT_CONFIRM_LOOKS = 4;
 
 /**
  * ─── THE GHOST IS NOT A DRAFT ──────────────────────────────────────────────
@@ -2739,7 +2742,7 @@ function typingSnapshot(q, nowMs = Date.now(), intoDraft = null) {
 module.exports = {
   SESSION_TEXT_MAX, SENDKEYS_BUDGET, CHUNK_SIZE, TYPING_POLL_MS,
   QUEUE_MAX_WAIT_MS, STARTUP_GRACE_MS,
-  PASTE_SETTLE_MS, PASTE_SETTLE_POLL_MS, SUBMIT_CONFIRM_MS, SUBMIT_CONFIRM_POLL_MS,
+  PASTE_SETTLE_MS, PASTE_SETTLE_POLL_MS, SUBMIT_CONFIRM_MS, SUBMIT_CONFIRM_POLL_MS, SUBMIT_CONFIRM_HELD_MS, SUBMIT_CONFIRM_LOOKS,
   composerText, pasteProbe, pasteProbes, pasteLanded, pasteIndistinguishable, composerCleared,
   composerEmpty, recoveryDecision, stripGhost, pasteSafe, sendable, boxHoldsExactly, boxIsOurs,
   enterRefusal, enterHeldLogLine, slashMenuUnderBox, withoutSlashMenu, exitLinesShown,

@@ -5160,10 +5160,18 @@ async function waitForPasteToLand(name, text, before) {
  * a composer nobody could see is not news, and saying so on every shell send
  * would bury the line that matters. `null` from `composerCleared` means this
  * pane has no composer to speak about, which is the same non-answer.
+ *
+ * ⚠ A SECOND BY THE CLOCK IS NOT A SECOND OF LOOKING. A daemon that was held up for that long (a disk that stands
+ * still) has one picture, from before the hold. "Not sent" by that one is wrong about a message that went, and whoever
+ * sends it again sends it twice: the duplicate rule lets a copy of an unsent one through. So it takes a few looks
+ * after the hold as well. Not without end: a host may be held up at every look.
  */
 async function confirmSubmitted(name, text, boundMs = typing.SUBMIT_CONFIRM_MS) {
   const started = Date.now();
   let lines = null;
+  let last = started;
+  let looks = 0;                                       // in a row, since the last hold
+  let holds = 0;
   for (;;) {
     const got = await capturePaneLines(name);
     if (got) {
@@ -5171,8 +5179,11 @@ async function confirmSubmitted(name, text, boundMs = typing.SUBMIT_CONFIRM_MS) 
       const cleared = typing.composerCleared(got, text);
       if (cleared !== false) return { ok: true, waitedMs: Date.now() - started, lines: got };
     }
-    if (Date.now() - started >= boundMs) {
-      return { ok: false, waitedMs: Date.now() - started, lines };
+    const now = Date.now();
+    if (now - last < typing.SUBMIT_CONFIRM_HELD_MS) looks += 1; else { looks = 0; holds += 1; }
+    last = now;
+    if (now - started >= boundMs && (!got || Math.max(looks, holds) >= typing.SUBMIT_CONFIRM_LOOKS)) {
+      return { ok: false, waitedMs: now - started, lines };
     }
     await sleep(typing.SUBMIT_CONFIRM_POLL_MS);
   }
