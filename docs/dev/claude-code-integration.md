@@ -641,16 +641,17 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
    the `[name]` bracket.
 7. **The composer and the send queue** (`lib/typing.js`): the empty and typed caret lines
    (`CARET_EMPTY_RE`, `CARET_TYPED_RE`) within the bottom 20 lines, paste-settled detection, and
-   bracketed paste. A Claude Code that has just been started leaves its terminal as the shell had it for
-   a moment (2.1.355: 0.03 to 0.08 s, up to 0.17 s when it comes from the disk) and draws its box 0.36
-   to 0.52 s after its start. What is typed meanwhile is on screen by the terminal's own echo, and nobody
-   has read it: its Enter waits for a drawn box (`echoesForClaude`, which asks `stty`) that was not there
-   before (`boxDrawn`), and is not pressed when the start has ended again (`leftToShell`): the login shell
-   has the message then. Several lines, or over 4094 bytes, are typed only into the drawn box (`needsBox`):
-   the shell runs the lines it finds, and the terminal cuts a long one. Tests: `typing.test.js` (it
-   sweeps every fixture and asserts each still reads as a dialog), `routes-typing.test.js`,
-   `routes-paste-delivery.test.js`, `routes-paste-settle.test.js`, `paste-echo.test.js`,
-   `routes-paste-echo.test.js`, `routes-queue-boundary.test.js`.
+   bracketed paste. Nothing is typed into the pane of a Claude Code that has just been started before
+   its box is drawn (2.1.355: 0.36 to 0.52 s after the start), for eight seconds at most
+   (`boxOfStart`): what it has not read is run by the shell if that start ends again. It counts as
+   starting while the cursor is in sight where the Enter at the shell's prompt left it
+   (`asEnterLeftIt`), or the terminal still echoes (`startingIn`, which asks `stty`; 2.1.355 turns
+   that off after 0.03 to 0.17 s). So on every screen it draws, a new version has to hide the cursor,
+   or, with `CLAUDE_CODE_ACCESSIBILITY`, have it in its box or under an indented last row; messages to
+   any other screen are refused. Tests: `typing.test.js` (it sweeps every fixture and asserts each
+   still reads as a dialog), `routes-typing.test.js`, `routes-paste-delivery.test.js`,
+   `routes-paste-settle.test.js`, `paste-echo.test.js`, `routes-paste-echo.test.js`,
+   `routes-queue-boundary.test.js`.
 8. **Turn-boundary records** (`isBoundaryRecord`): `system`/`turn_duration`,
    `isApiErrorMessage`, `stop_reason: "end_turn"`. A change here holds every queued message until
    it times out. Tests: `typing.test.js`, `routes-queue-boundary.test.js`.

@@ -18,9 +18,10 @@ version number collided. Entries below are reconstructed from the shipping commi
 - Such a message also stays out of a shell behind `ssh` or in a tmux inside the pane when an earlier run's prompt box
   still stands above the question. That box says nothing about what was answered: with anything new under it, it is not
   taken for the prompt.
-- A message typed while `claude` starts is not run by the login shell when that start ends again within three seconds:
-  after `claude --version`, an unknown option, a conversation that is not there, or "No, exit" to the question about the
-  folder. If it is left at the shell's prompt, its Enter is not pressed, and its sender gets an error.
+- A message that comes while `claude` starts is not run by the login shell when that start ends again, or when `claude`
+  only prints something, as with `-p` or `--version`. It is typed once the prompt box is there, and waits for that for
+  eight seconds at most. With no box by then, or as soon as only a shell is left in the pane, its sender gets an error,
+  and nothing has been typed.
 - The e-mail addresses in "This session belongs to another account" are not sent to the push service or to Telegram.
   Both messages say only that the session asks, without its options, so it is answered in the app. In the journal,
   addresses are left out of the label of an answer, of the rows of the pane and of what the prompt box holds.
@@ -32,13 +33,9 @@ version number collided. Entries below are reconstructed from the shipping commi
 - When the daemon itself was held up for a second or more, a message that went is not reported as unsent. It looks at
   the pane a few more times after the hold before it says so.
 - Saving the headroom settings without a change does not write their file, unless that is broken or missing.
-- A message that comes just as `claude` is started by hand in a shell is sent. For up to 0.2 s of a start the terminal
-  itself shows what is typed, and that was taken for Claude Code having it: the Enter came before the prompt box, the
-  message stayed in the box, and the answer said that it was sent. The Enter now waits for the box, for three seconds at
-  most, and without a box the answer does not say so.
-- A message of several lines, or of more than 4094 bytes, that comes at such a moment is typed into the prompt box once
-  that is there. Before that the terminal cuts a long line, and the shell runs the lines when the start ends again. If
-  there is no box within three seconds, nothing is typed and its sender gets an error.
+- A message that comes just as `claude` is started by hand in a shell is sent, and whole. In the first half second its
+  Enter could be lost while the answer said that it was sent, a line of more than 4094 bytes was cut, and several lines
+  could arrive as several messages.
 - A long message with a `❯` at the start of one of its last lines, as in a terminal's log, goes in once and not twice
   when it is sent during a start.
 
@@ -46,8 +43,8 @@ version number collided. Entries below are reconstructed from the shipping commi
 - The wait after such a question against rows that look like a prompt and against older prompt boxes, in memory and with
   a real shell; what a push, a Telegram message and the journal hold of the account question; a rename between two
   answers; a daemon that is held up while it confirms a message; settings saved unchanged, over a broken file too; a
-  message at every moment of a start, also of one that ends again, with the times measured on Claude Code 2.1.355, in
-  memory and on a real terminal.
+  message at every moment of a start, also of one that ends again or never draws its box, with the times measured on
+  Claude Code 2.1.355, in memory and on a real terminal.
 - The tests of a restore's order and of a swept tmux socket wait for the daemon's line before they read it.
 
 ## 3.30.14 — 2026-12-25
