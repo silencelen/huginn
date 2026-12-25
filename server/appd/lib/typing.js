@@ -2201,7 +2201,10 @@ function recoveryDecision(lines, opts = {}) {
   const empty = composerEmpty(lines);
   if (empty === null) return 'blind';
   const was = echoed ? null : composerText(before);
+  // ⚠ THE CARET MAY BE A LINE OF THE MESSAGE: of a terminal's log, in a box too tall to be found. Where there was no box
+  // before the paste, all that is in this one is ours: it lacks its Enter, and pasted again it would be there twice.
   const box = boxDrawn(lines, echoed ? before : null);
+  if (!box && text != null && was === null && squashPane(text).endsWith(`❯${squashPane(composerText(lines))}`)) return 'blind';
   if (echoed && !box) return 'leave';
   // ⚠ AN EMPTY BOX IS PROOF OF LOSS ONLY IF THERE WAS NO BOX TO PASTE INTO
   // (2026-10-02). The lost band is bytes pasted BEFORE the TUI attached, and

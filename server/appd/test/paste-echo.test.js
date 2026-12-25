@@ -189,6 +189,24 @@ test('nor for a message of so many rows that its box is not found: that one is s
   }
 });
 
+test('a message of many rows with a caret of its own, a terminal\'s log, goes in once and is sent, at whatever moment of a start', async () => {
+  // Its box is too tall to be found: what is found is the caret in it.
+  for (const text of [`why does this fail?\n${rows(28)}\n~/x\n❯`, `${rows(30)}\n❯ npm test\nnpm ERR! code 1`]) {
+    for (const [how, [echo, box]] of Object.entries(STARTS)) {
+      for (const [shell, above] of Object.entries(SCREENS)) {
+        const wrong = [];
+        for (let at = 0; at < box - 10; at += 23) {
+          const w = await sent({ text, at, echo, box, above });
+          // With the echo off, a caret from before may have been a box: nothing is sent then that somebody else may have begun.
+          const left = at >= echo - 12 && above.some((l) => l.startsWith('❯')) && w.said.submitted === false && !w.submitted.length;
+          if (w.pasted.length !== 1 || (w.submitted.join('|') !== text && !left)) wrong.push([at, w.pasted.length, w.submitted.length, w.said.submitted]);
+        }
+        assert.deepEqual(wrong, [], `${how}, ${shell}: ms after the start, pasted, submitted, answer`);
+      }
+    }
+  }
+});
+
 test('nothing else waits: not a Claude Code that has turned the echo off, no other program, no sign-in, and none whose terminal cannot be read', async () => {
   const none = { at: 5_000, echo: Infinity, box: Infinity };
   for (const [what, how] of Object.entries({
