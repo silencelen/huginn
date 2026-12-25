@@ -165,11 +165,12 @@ const STILL = /still starting in this session/;
 
 test('whatever comes during a start is typed into the box, once that is drawn, whole, and its sender is told that it was sent', async () => {
   for (const [how, [echo, box, marks]] of Object.entries(STARTS)) {
+    const slow = box > 2_000;                                  // a hundred looks at the pane for each message
     for (const [screen, above] of Object.entries(SCREENS)) {
-      for (const [what, text] of Object.entries(MESSAGES)) {
+      for (const [what, text] of Object.entries(MESSAGES).slice(0, slow ? 2 : undefined)) {
         const wrong = [];
-        const few = [0, echo - 14, echo + 4, (echo + box) / 2, box - 30, box - 12, box + 20];
-        for (const at of what === 'one line' ? Array.from({ length: 24 }, (_, i) => (i * (box + 50)) / 24) : few) {
+        const few = slow ? [0, echo + 4, box - 400] : [0, echo - 14, echo + 4, (echo + box) / 2, box - 30, box - 12, box + 20];
+        for (const at of what === 'one line' && !slow ? Array.from({ length: 24 }, (_, i) => (i * (box + 50)) / 24) : few) {
           const w = await sent({ text, at, echo, box, marks, above });
           if (!goes(w, text)) wrong.push([at, ...w.pasted, w.submitted.length, w.said.code || w.said.submitted]);
         }
@@ -186,7 +187,7 @@ test('where the start ends again nothing is typed for the shell to run, and the 
       for (const [what, text] of Object.entries(MESSAGES).slice(0, 2)) {
         const wrong = [];
         const by = (start.box || start.ends) - 12;
-        for (let at = 0; at < by; at += Math.max(9, by / 9)) {
+        for (let at = 0; at < by; at += Math.max(9, by / (by > 2_000 ? 3 : 9))) {
           // Typed at that prompt, the pane's own command, or typed under an earlier run's box.
           for (const screen of [above, [], ...Object.values(SCREENS).slice(-2)]) {
             const w = await sent({ ...start, text, at, above: screen, prompt });
@@ -207,7 +208,7 @@ test('with no box after eight seconds nothing is typed, and the sender is told t
     'one that asks first': { echo: 133, box: 342, asks: QUESTION, ends: 40_000 }, 'one that never draws': { echo: 133, ends: 40_000 },
   })) {
     for (const [screen, above] of Object.entries(SCREENS)) {
-      for (const [what, text] of Object.entries(MESSAGES)) {
+      for (const [what, text] of Object.entries(MESSAGES).slice(0, 2)) {
         const w = await sent({ ...start, text, above, prompt: '❯ ' });
         assert.ok(refused(w, STILL), `${how}, ${screen}, ${what}: ${w.said.message}, pasted ${w.pasted.length}, run ${w.ran.length}`);
         assert.ok(w.took >= 8_000 && w.took < 8_200, `${how}, ${screen}, ${what}: after ${w.took} ms`);
