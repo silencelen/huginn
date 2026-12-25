@@ -84,10 +84,10 @@ async function asking(suffix, { knobs = {}, first = '', then = '', by = (cmd) =>
 /** A session with a shell in it whose prompt no reading knows for one, and [line] typed there. */
 async function typedIn(suffix, line) {
   const name = `${PFX}-${suffix}`;
-  const env = { HOME: tmp, PS1: "'➜  netplan '", HG_FAKE_ACCOUNT_OUT: path.join(tmp, `${name}.taken`), HG_FAKE_CLAUDE_OUT: path.join(tmp, `${name}.submitted`) };
+  const env = { HOME: tmp, PS1: "'➜  orchard '", HG_FAKE_ACCOUNT_OUT: path.join(tmp, `${name}.taken`), HG_FAKE_CLAUDE_OUT: path.join(tmp, `${name}.submitted`) };
   sh(['new-session', '-d', '-s', name, '-c', tmp, '-x', '80', '-y', '24',
     `exec env ${Object.entries(env).map(([k, v]) => `${k}=${v}`).join(' ')} bash --noprofile --norc`]);
-  await until('that prompt', () => paneOf(name).trimEnd().endsWith('➜  netplan'));
+  await until('that prompt', () => paneOf(name).trimEnd().endsWith('➜  orchard'));
   enter(name, line);
   return name;
 }
@@ -344,7 +344,7 @@ test('where the box cannot be told from a picture at once, the message waits a w
   await withDaemon();
   const program = path.join(__dirname, 'fixtures', 'fake-claude-bp.js');
   // An earlier run's box, over a shell whose prompt nothing knows for one, something of its own in the background.
-  const overOldBox = async (label, knobs, { shell, ps1 = '➜  netplan ', there } = {}) => {
+  const overOldBox = async (label, knobs, { shell, ps1 = '➜  orchard ', there } = {}) => {
     const left = home(label, ps1, shell);
     const full = { HG_FAKE_ACCOUNT_FULLSCREEN: '1', HG_FAKE_ACCOUNT_LINES: '0', ...knobs };
     const name = await asking(label, there ? {
@@ -357,7 +357,7 @@ test('where the box cannot be told from a picture at once, the message waits a w
   };
   // The same in the inline view, where what it asked goes from under that box as it ends; and `claude` is what something else there is called.
   const namesake = async (label, how) => {
-    const left = home(label, '➜  netplan ');
+    const left = home(label, '➜  orchard ');
     const name = await asking(label, { ...how, knobs: { HG_FAKE_ACCOUNT_ABOVE: '1', HG_FAKE_ACCOUNT_GONE: '1', HG_FAKE_ACCOUNT_LINES: '0' }, then: left.shell });
     await message(name, HARM);
     await answer(name, 1);
@@ -372,7 +372,7 @@ test('where the box cannot be told from a picture at once, the message waits a w
     asking('again', { knobs: { HG_FAKE_ACCOUNT_FULLSCREEN: '1' }, then: `; HG_FAKE_CLAUDE_OUT=${path.join(tmp, `${PFX}-again.submitted`)} bash -c 'exec -a claude ${process.execPath} ${program}'` })
       .then(async (name) => { await message(name, 'two'); await answer(name, 1); return name; }),
     overOldBox('gone').then(async (it) => {
-      await until('that shell', () => paneOf(it.name).trimEnd().endsWith('➜  netplan'));
+      await until('that shell', () => paneOf(it.name).trimEnd().endsWith('➜  orchard'));
       assert.ok(paneOf(it.name).includes('❯'), 'the box is still in the picture');
       return it;
     }),
@@ -382,13 +382,13 @@ test('where the box cannot be told from a picture at once, the message waits a w
     namesake('helper', { first: "bash -c 'exec -a claude sleep 600' & " }),
     namesake('script', { by: tidiesUp }),
     // Shells that this host has no name for, or cannot see, whose prompt is as far in as Claude Code's own rows.
-    overOldBox('nosh', {}, { shell: path.join(tmp, 'bin', 'nosh'), ps1: ' root@box  ~/netplan  ' }),
-    overOldBox('there', {}, { there: true, ps1: ' root@box  ~/netplan  ' }),
+    overOldBox('nosh', {}, { shell: path.join(tmp, 'bin', 'nosh'), ps1: ' root@box  ~/orchard  ' }),
+    overOldBox('there', {}, { there: true, ps1: ' root@box  ~/orchard  ' }),
   ]);
   await until('both messages', () => submittedIn(unread).length && submittedIn(again).length, 20_000);
   assert.deepEqual([submittedIn(unread), submittedIn(again)], [['one'], ['two']]);
   await wait(gone.at + 12_000 - Date.now());
-  for (const it of shells) assert.ok(paneOf(it.name).includes('root@box  ~/netplan'), `${it.name}: the shell is there`);
+  for (const it of shells) assert.ok(paneOf(it.name).includes('root@box  ~/orchard'), `${it.name}: the shell is there`);
   for (const it of [gone, going, helper, script, ...shells]) {
     assert.deepEqual([it.left.notes(), paneOf(it.name).includes('please rewrite')], ['a line of mine\n', false], it.name);
     assert.deepEqual([(await typingOf(it.name)).queued, (await typingOf(it.name)).blockedBy], [1, 'modal'], it.name);
@@ -397,7 +397,7 @@ test('where the box cannot be told from a picture at once, the message waits a w
 
 test('whoever has the pane by the time that is looked at is not taken for the one that asked, and one that is known to have asked still is', async () => {
   await withDaemon();
-  const left = home('late-facts', ' root@box  ~/netplan  ', path.join(tmp, 'bin', 'nosh'));
+  const left = home('late-facts', ' root@box  ~/orchard  ', path.join(tmp, 'bin', 'nosh'));
   const [name, known] = await Promise.all([
     asking('late-facts', { knobs: { HG_FAKE_ACCOUNT_LINES: '0' }, then: `; clear; cat ${OLD_BOX}${left.shell}` }),
     asking('late-known', { knobs: { HG_FAKE_ACCOUNT_NAME: 'helper' } }),
@@ -412,7 +412,7 @@ test('whoever has the pane by the time that is looked at is not taken for the on
     const seen = api(`/v1/sessions/${known}/screen`);
     await until('both looks', () => factsAsked(name) && factsAsked(known) > before);
     for (const n of [name, known]) sh(['send-keys', '-t', `=${n}:`, 'Enter']);
-    await until('the shell', () => paneOf(name).includes('root@box  ~/netplan'));
+    await until('the shell', () => paneOf(name).includes('root@box  ~/orchard'));
     assert.equal((await sent).body.blockedBy, 'modal');
     await seen;
     await wait(1_200);                                 // for a look that nobody waits for
@@ -426,7 +426,7 @@ test('whoever has the pane by the time that is looked at is not taken for the on
 
 test('asked again at once and on another screen, it is that question the message waits for', async () => {
   await withDaemon();
-  const left = home('asks-twice', '➜  netplan ');
+  const left = home('asks-twice', '➜  orchard ');
   // Whether the folder is trusted on the terminal's own screen, under an earlier run's box, and which account it is on the other.
   const name = await asking('asks-twice', { knobs: {
     HG_FAKE_ACCOUNT_TRUST: 'first', HG_FAKE_ACCOUNT_ABOVE: '1', HG_FAKE_ACCOUNT_FULLSCREEN: '1', HG_FAKE_ACCOUNT_LINES: '0', HG_FAKE_ACCOUNT_EXIT_MS: '5000',
@@ -435,7 +435,7 @@ test('asked again at once and on another screen, it is that question the message
   assert.match((await answer(name, 2)).body.label, /^Yes, I trust/);
   await until('the next question', () => paneOf(name).includes(QUESTION));
   assert.equal((await answer(name, 1)).body.label, 'Exit Claude Code');
-  await until('that shell', () => paneOf(name).trimEnd().endsWith('➜  netplan'));
+  await until('that shell', () => paneOf(name).trimEnd().endsWith('➜  orchard'));
   await wait(1_500);
   assert.deepEqual([left.notes(), paneOf(name).includes('please rewrite'), (await typingOf(name)).queued], ['a line of mine\n', false, 1]);
 });
@@ -449,14 +449,14 @@ test('after the lines it ends with, a program of any name may take the message u
   // On another machine, where one ended and another is started: the session's own program is the way there.
   const there = start('ended-there', overThere('ended-there', `${lines}; sleep 3; env HG_FAKE_CLAUDE_OUT=${path.join(tmp, `${PFX}-ended-there.submitted`)} ${process.execPath} ${box}`));
   // Here, the login shell has a name that is on no list. While nobody looks, one comes and goes that leaves its box and says nothing.
-  const left = home('ended-here', ' root@box  ~/netplan  ', nosh);
+  const left = home('ended-here', ' root@box  ~/orchard  ', nosh);
   const here = start('ended-here', `${lines}; sleep 3; clear; cat ${OLD_BOX}; export SHELL=${nosh}${left.shell}`);
   await Promise.all([[there, 'one'], [here, HARM]].map(async ([name, text]) => {
     await until('the lines', () => paneOf(name).includes('--resume 0123'));
     assert.equal((await message(name, text)).body.blockedBy, 'modal', name);
   }));
   await until('the message there', () => submittedIn(there).length);
-  await until('the shell here', () => paneOf(here).includes('root@box  ~/netplan'));
+  await until('the shell here', () => paneOf(here).includes('root@box  ~/orchard'));
   await wait(4_000);
   assert.deepEqual([submittedIn(there), left.notes(), paneOf(here).includes('please rewrite'), (await typingOf(here)).queued], [['one'], 'a line of mine\n', false, 1]);
 });
@@ -483,7 +483,7 @@ test('however Claude Code was started, the message goes out once its prompt is b
   // One right after the other, each asked and answered at once: who asks is looked up for that very one.
   const started = [];
   for (const [how, form] of Object.entries(forms)) {
-    const name = await asking(`form-${started.length}`, { ...form, then: home(`form-${started.length}`, '➜  netplan ').shell });
+    const name = await asking(`form-${started.length}`, { ...form, then: home(`form-${started.length}`, '➜  orchard ').shell });
     await message(name, how);
     assert.equal((await answer(name, 4)).status, 200, how);
     started.push([how, name]);
@@ -503,7 +503,7 @@ test('however Claude Code was started, the message goes out once its prompt is b
     // Another one ended there before, and only then is this one started.
     (async () => {
       const name = await typedIn(`way-again-${i}`, "printf '\\nResume this session with:\\nclaude --resume 0123\\n'");
-      await until('the lines of the one before', () => /--resume 0123\n+➜ {2}netplan$/.test(paneOf(name).trimEnd()));
+      await until('the lines of the one before', () => /--resume 0123\n+➜ {2}orchard$/.test(paneOf(name).trimEnd()));
       assert.equal((await message(name, how)).body.blockedBy, 'modal', how);
       enter(name, by(i < 2 ? `bash -c "exec -a claude ${box}"` : box));
       await until(`${how}, again`, () => submittedIn(name).length);
@@ -606,7 +606,7 @@ test('when the prompt does not come back a message is given back as an error, an
     assert.match((await typingOf(name)).lastError, GIVEN_BACK);
   }));
   assert.deepEqual([readOr(code), ...lefts.map((l) => l.notes())], ['', ...lefts.map(() => 'a line of mine\n')]);
-  assert.ok(paneOf(stopped).trimEnd().endsWith('➜  netplan') && !fs.existsSync(path.join(tmp, 'notes.txt')), 'the shell in front of it has run nothing');
+  assert.ok(paneOf(stopped).trimEnd().endsWith('➜  orchard') && !fs.existsSync(path.join(tmp, 'notes.txt')), 'the shell in front of it has run nothing');
   assert.ok(!all.map(([name]) => paneOf(name)).join('').includes('please rewrite'), 'nor is it typed anywhere');
 });
 
@@ -640,7 +640,7 @@ test('one sent after that goes in under a box no reading knows, ahead of what wa
 
 test('nor does it go in there while tmux gives no picture: a shell may be what is left', async () => {
   await withDaemon(SOON);
-  const left = home('blind-box', '➜  netplan ');
+  const left = home('blind-box', '➜  orchard ');
   const name = await asking('blind-box', { knobs: { HG_FAKE_ACCOUNT_LABEL: '備份' }, then: left.shell });
   await message(name, 'one');
   await answer(name, 4);
@@ -649,7 +649,7 @@ test('nor does it go in there while tmux gives no picture: a shell may be what i
   fs.writeFileSync(path.join(tmp, 'blind'), '');
   try {
     process.kill(childOf(name), 'SIGKILL');
-    await until('that shell', () => paneOf(name).trimEnd().endsWith('➜  netplan'));
+    await until('that shell', () => paneOf(name).trimEnd().endsWith('➜  orchard'));
     await message(name, HARM);
     await wait(2_000);
   } finally { fs.unlinkSync(path.join(tmp, 'blind')); }

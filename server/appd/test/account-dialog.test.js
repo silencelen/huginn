@@ -151,7 +151,7 @@ test('after the question only the live prompt box takes a message, at once or on
     'a sign-in under what was asked before it': ['❯ fix the backup job', '', '● Done.', rule, '  Login', '', '  Paste code here if prompted >'],
     'a sign-in under an earlier box': [...BOX, '', ' Paste code here if prompted', ' >', '', ' esc to go back'],
     'any panel under an earlier box': [...BOX, '▔'.repeat(80), '  Login', '', '  Opening the browser…'],
-    'a shell whose prompt is the same arrow': ['~/netplan main', '❯ '],
+    'a shell whose prompt is the same arrow': ['~/orchard main', '❯ '],
   })) assert.equal(back(pane), null, label);
   const command = [...BOX, 'root@host:~# claude --resume 0123', ''];
   assert.equal(back(command), t.PROMPT_BACK_UNSURE_MS, 'a command typed under an earlier box');
