@@ -5458,7 +5458,7 @@ function heldResult(name, text, held, fields) {
   return { ok: true, ...fields, submitted: false, held };
 }
 
-/** So long a message waits for the box of a Claude Code that is starting. All that may follow leaves its answer within the half minute that a client gives it. */
+/** So long a message waits for the box of a Claude Code that is starting: a client gives the answer to it half a minute. */
 const BOX_WAIT_MS = 8_000;
 
 /**
@@ -5610,8 +5610,8 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
   if (starting) {
     const { lines = null, over = false } = await boxOfStart(name, before, starting);
     if (!lines) {
-      const why = over ? 'claude is not running in this session any more' : 'claude is still starting in this session';
-      return { ok: false, code: 409, message: `${why}, so the message was not typed. Send it again ${over ? 'once it runs' : 'in a moment'}.` };
+      const [why, when] = over ? ['is not running in this session any more', 'once it runs'] : ['is still starting in this session', 'in a moment'];
+      return { ok: false, code: 409, noBox: true, message: `claude ${why}, so the message was not typed. Send it again ${when}.` };
     }
     before = lines;
   }
@@ -7490,6 +7490,9 @@ async function pumpQueue(name) {
           ? (r.submitted === undefined ? null : r.submitted) : null,
         result: r,
       });
+      // ⚠ ONE WAIT FOR A BOX IN A PASS (boxOfStart). Its sender's answer comes when the pass is over (enqueueSend), and
+      // each message behind it may have to wait as long: those go in passes of their own.
+      if (r.noBox) return;
     }
     q.blockedBy = null;
   } finally {

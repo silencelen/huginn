@@ -130,15 +130,18 @@ test('where Claude Code ends again the shell under it is given nothing, whatever
   assert.ok(!fs.existsSync(`${tmp}/run-over`), 'no shell has run it');
 });
 
-test('with no box after eight seconds nothing is typed, and the sender is told; nor has the shell anything to run when that program ends', async () => {
+test('with no box after eight seconds nothing is typed, and the sender is told, whoever waits behind; nor has the shell anything to run when that program ends', async () => {
   const starts = { echoes: 'never', quiet: 0 };
   await Promise.all(Object.entries(starts).map(async ([how, raw]) => {
-    const s = await sent(`none-${how}`, { raw, ends: 'told', byHand: true, text: runs(1, 'run-late') });
+    const behind = [];
+    const meanwhile = async (name) => { await waitedFor(name); for (const n of [1, 0]) behind.push(await post(name, runs(n, 'run-late'))); };
+    const s = await sent(`none-${how}`, { raw, ends: 'told', byHand: true, text: `${runs(1, 'run-late')}, first`, meanwhile });
     assert.deepEqual([s.status, /still starting in this session.* not typed/.test(s.error)], [409, true], `${s.name}: ${s.error}`);
     assert.ok(s.took >= 8_000 && s.took < 12_000, `${s.name}: told after ${s.took} ms`);
+    assert.deepEqual(behind.map((b) => [b.status, b.delivered]), [[200, false], [200, false]], s.name);
     fs.writeFileSync(`${s.out}.end`, '');
-    await until(`${s.name}: its prompt`, () => lastRow(s.name) === '$');
-    assert.equal(s.early, '', s.name);
+    await until(`${s.name}: its prompt, and nobody waits`, async () => lastRow(s.name) === '$' && (await api('GET', `${s.name}/typing`)).queued === 0);
+    assert.deepEqual([lastRow(s.name), s.early], ['$', ''], s.name);
   }));
   assert.ok(!fs.existsSync(`${tmp}/run-late`), 'no shell has run it');
 });
