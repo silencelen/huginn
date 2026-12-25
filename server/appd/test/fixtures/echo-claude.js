@@ -2,9 +2,9 @@
 'use strict';
 /**
  * A stand-in for Claude Code in the first moments of its start, when its terminal is still as the shell left it: what is
- * typed is shown by the terminal itself, and kept there. Claude Code 2.1.355 turns that off 0.03 s after it was started,
- * 0.13 s where it comes from the disk (0.17 s at worst), and draws its box about 0.2 s after that (0.42 s at worst; 40
- * starts). What came before the box stands in it then, without its Enter (fake-claude.js has the measurements).
+ * typed is shown by the terminal itself, and kept there. Claude Code 2.1.355 turns that off 0.03 to 0.08 s after it was
+ * started, 0.13 s where it comes from the disk (0.17 s at worst), and draws its box 0.36 to 0.52 s after the start. What
+ * came before the box stands in it then, without its Enter (fake-claude.js has the measurements).
  *
  * The times count from when something is typed, however late that is on a busy machine. Env:
  *   HG_ECHO_OUT     gets each line that is submitted; `<out>.up` is there from when this runs

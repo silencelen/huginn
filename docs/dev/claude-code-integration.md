@@ -642,9 +642,11 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
 7. **The composer and the send queue** (`lib/typing.js`): the empty and typed caret lines
    (`CARET_EMPTY_RE`, `CARET_TYPED_RE`) within the bottom 20 lines, paste-settled detection, and
    bracketed paste. A Claude Code that has just been started leaves its terminal as the shell had it for
-   a moment (2.1.355: 0.03 s, up to 0.17 s when it comes from the disk) and draws its box about 0.2 s
-   after that. What is typed meanwhile is on screen by the terminal's own echo, and nobody has read it:
-   its Enter waits for a drawn box (`echoesForClaude`, which asks `stty`). Tests: `typing.test.js` (it
+   a moment (2.1.355: 0.03 to 0.08 s, up to 0.17 s when it comes from the disk) and draws its box 0.36
+   to 0.52 s after its start. What is typed meanwhile is on screen by the terminal's own echo, and nobody
+   has read it: its Enter waits for a drawn box (`echoesForClaude`, which asks `stty`) that was not there
+   before (`boxDrawn`), and is not pressed when the start has ended again (`leftToShell`): the login shell
+   has the message then. A line of over 4094 bytes is typed after the echo. Tests: `typing.test.js` (it
    sweeps every fixture and asserts each still reads as a dialog), `routes-typing.test.js`,
    `routes-paste-delivery.test.js`, `routes-paste-settle.test.js`, `paste-echo.test.js`,
    `routes-paste-echo.test.js`, `routes-queue-boundary.test.js`.

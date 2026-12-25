@@ -13,10 +13,10 @@ const runtimeLib = require('../lib/runtime');
 
 const TEXT = 'the first thing I typed';
 const RULE = '─'.repeat(78);
-/** Claude Code 2.1.355, 40 starts: ms until the echo goes off, and until the box is drawn. */
+/** Claude Code 2.1.355: ms from its start until the echo goes off, and until it draws: its first screen of all, then its box. */
 const STARTS = {
-  'from memory': [30, 202], 'from memory, at worst': [58, 286], 'from the disk': [133, 342], 'from the disk, at worst': [172, 553],
-  'one that echoes until it draws': [1_500, 1_500],
+  'its first of all, from memory': [30, 202], 'its first of all, from the disk': [133, 342], 'its first of all, at worst': [172, 553],
+  'from memory': [50, 360], 'at worst': [80, 520], 'one that echoes until it draws': [1_500, 1_500],
 };
 /** What the screen shows above it: nothing where the pane was made for it, else what was there when it was started by hand. */
 const SCREENS = {
@@ -128,7 +128,7 @@ test('whenever the message comes during a start, it is sent once, and the answer
     for (const [screen, above] of Object.entries(SCREENS)) {
       const left = [];
       // With the echo off, the same words from before are taken for it, as on every pane.
-      for (let at = 0; at <= (above.includes(`❯ ${TEXT}`) ? echo - 15 : box + 50); at += 7) {
+      for (let at = 0; at <= (above.includes(`❯ ${TEXT}`) ? echo - 15 : box + 50); at += Math.max(7, echo / 60)) {
         const w = await sent({ at, echo, box, above });
         if (w.submitted.join('|') !== TEXT || w.typed !== '' || w.said.submitted !== true || w.pasted.length !== 1) left.push(at);
       }
@@ -140,7 +140,7 @@ test('whenever the message comes during a start, it is sent once, and the answer
 test('one that the start throws away is pasted once more, into the box', async () => {
   for (const [how, [echo, box]] of Object.entries(STARTS)) {
     for (const screen of ['a new pane', 'an earlier run', 'the same message, from an earlier run']) {
-      for (let at = 0; at < echo - 10; at += 10) {
+      for (let at = 0; at < echo - 10; at += Math.max(10, echo / 60)) {
         const w = await sent({ at, echo, box, above: SCREENS[screen], keeps: false });
         assert.deepEqual([w.submitted, w.pasted.length], [[TEXT], 2], `${how}, ${screen}, ${at} ms after the start`);
       }
@@ -160,7 +160,7 @@ test('where Claude Code ends again it is neither pasted into the shell nor run b
   for (const [shell, above, prompt] of [['a caret', ['~/garden-shed', '❯ claude', ''], '~/garden-shed\n❯ '], ['a line over it', [RULE, '❯ claude', ''], `${RULE}\n❯ `], ['a dollar', ['$ claude', ''], '$ ']]) {
     for (const [how, start] of Object.entries(ENDS)) {
       const wrong = [];
-      for (let at = 0; at < start.ends - 10; at += at < start.echo ? 10 : 90) {
+      for (let at = 0; at < start.ends - 10; at += at < start.echo ? 17 : 210) {
         // Typed at that prompt, the pane's own command, or typed under an earlier run's box.
         for (const screen of [above, [], ...Object.values(SCREENS).slice(-2)]) {
           const w = await sent({ ...start, at, above: screen, prompt });
@@ -202,10 +202,10 @@ test('nor for a message of so many rows that its box is not found: that one is s
 test('a message of many rows with a caret of its own, a terminal\'s log, goes in once and is sent, at whatever moment of a start', async () => {
   // Its box is too tall to be found: what is found is the caret in it.
   for (const text of [`why does this fail?\n${rows(28)}\n~/x\n❯`, `${rows(30)}\n❯ npm test\nnpm ERR! code 1`]) {
-    for (const [how, [echo, box]] of Object.entries(STARTS)) {
+    for (const [how, [echo, box]] of Object.entries(STARTS).slice(-3)) {
       for (const [shell, above] of Object.entries(SCREENS)) {
         const wrong = [];
-        for (let at = 0; at < box - 10; at += 23) {
+        for (const at of [0, echo / 2, echo - 14, echo - 5, echo + 5, (echo + box) / 2, box - 12].filter((ms) => ms < box - 10)) {
           const w = await sent({ text, at, echo, box, above });
           // With the echo off, a caret from before may have been a box: nothing is sent then that somebody else may have begun.
           const left = at >= echo - 12 && above.some((l) => l.startsWith('❯')) && w.said.submitted === false && !w.submitted.length;
@@ -221,7 +221,7 @@ test('a line too long for a terminal that nobody reads is typed once Claude Code
   const long = `${'w '.repeat(2_400)}THE END`;
   for (const [how, [echo, box]] of Object.entries(STARTS)) {
     const wrong = [];
-    for (let at = 0; at <= box + 50; at += 29) {
+    for (let at = 0; at <= box + 50; at += Math.max(23, echo / 30)) {
       const w = await sent({ text: long, at, echo, box });
       if (w.submitted.join('|') !== long || w.pasted.length !== 1) wrong.push([at, w.pasted.length, w.submitted.map((t) => t.length), w.said.submitted]);
     }

@@ -6005,8 +6005,8 @@ function readsTerminal({ pid, claude }) {
 
 /**
  * Whether the pane's program is a Claude Code whose terminal still shows by itself what is typed, as the shell left it.
- * 2.1.355 turns that off 0.03 s after its start, 0.17 s at worst when it comes from the disk, and draws its box about
- * 0.2 s after that. Null where it cannot be told. A sign-in draws no box, and reads its code with the echo on or off.
+ * 2.1.355 turns that off 0.03 to 0.08 s after its start, 0.17 s at worst when it comes from the disk, and draws its box
+ * 0.36 to 0.52 s after it. Null where it cannot be told. A sign-in draws no box, and reads its code with the echo on or off.
  */
 async function echoesForClaude(name, lines) {
   if (typing.codeFieldUp(lines)) return false;
