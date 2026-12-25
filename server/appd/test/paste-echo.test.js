@@ -52,7 +52,7 @@ async function run(cmd, args, { timeout = 10_000 } = {}) {
   return answer('');
 }
 // The login shell has the pane, and the program is its child, in front.
-const processes = () => ({ 100: ['bash', 1], 101: [p.name, 100] });
+const processes = () => ({ 100: ['bash', 1], 101: [p.now < p.born ? 'bash' : p.name, 100] });
 const { fns } = lift(['sendTextToPane', 'pasteOnce', 'waitForPasteToLand', 'recoverLostPaste', 'enterAfterLook', 'confirmSubmitted', 'capturePaneLines',
   'echoesForClaude', 'paneNow', 'paneReader', 'readsTerminal', 'processNow', 'isLoginShell'], {
   typing, runtimeLib, path, process, run, sleep: async (ms) => { pass(ms); },
@@ -75,9 +75,10 @@ const { fns } = lift(['sendTextToPane', 'pasteOnce', 'waitForPasteToLand', 'reco
  * [TEXT] sent [at] ms after a program was started in the pane, and all that comes of it. The program's terminal echoes
  * until [echo], and its box is drawn at [box]. What came before the box stands in it then without its Enter, or is lost
  * ([keeps] false). [shows]: it shows what is typed itself, with the echo off. [stty]: 'flags', 'fails' or 'hangs'.
+ * Until [born] it is a script that only then becomes that program.
  */
-async function sent({ at = 0, echo, box, name = 'claude', keeps = true, shows = false, above = [], stty = 'flags' }) {
-  p = { now: 0, echo, box, name, keeps, shows, above, stty, early: '', shown: '', typed: null, buffer: '', submitted: [], enters: [], pasted: [], journal: [], reads: 0 };
+async function sent({ at = 0, born = 0, echo, box, name = 'claude', keeps = true, shows = false, above = [], stty = 'flags' }) {
+  p = { now: 0, born, echo, box, name, keeps, shows, above, stty, early: '', shown: '', typed: null, buffer: '', submitted: [], enters: [], pasted: [], journal: [], reads: 0 };
   pass(at);
   const said = await fns.sendTextToPane('s', TEXT);
   const took = p.now - at;
@@ -107,6 +108,13 @@ test('one that the start throws away is pasted once more, into the box', async (
         assert.deepEqual([w.submitted, w.pasted.length], [[TEXT], 2], `${how}, ${screen}, ${at} ms after the start`);
       }
     }
+  }
+});
+
+test('a script that becomes Claude Code just as the message is pasted is found by the look after the paste', async () => {
+  for (let born = 0; born <= 16; born++) {
+    const w = await sent({ born, echo: 133, box: 342 });
+    assert.deepEqual([w.submitted, w.said.submitted, w.pasted.length], [[TEXT], true, 1], `${born} ms after the message came`);
   }
 });
 
