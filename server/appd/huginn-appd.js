@@ -5821,21 +5821,22 @@ async function noteAsker(name, asked) {
 
 /**
  * What tmux says of the pane, or null when it says nothing: `alt`, whether it is on the alternate screen; `born`,
- * when its session was (epoch seconds, as sessionBorn has it); `pid`, what it was started with; `lines`, its
- * [picture] at that very moment.
+ * when its session was (epoch seconds, as sessionBorn has it); `pid`, what it was started with; `cursor`, where
+ * it stands, { x, y }; `lines`, its [picture] at that very moment.
  */
 async function paneNow(name, { picture = false } = {}) {
   const at = ['-t', `=${name}:`];
-  const { err, stdout } = await run('tmux', ['display-message', '-p', ...at, '#{session_name}\t#{alternate_on}\t#{session_created}\t#{pane_pid}',
+  const { err, stdout } = await run('tmux', ['display-message', '-p', ...at, '#{session_name}\t#{alternate_on}\t#{session_created}\t#{pane_pid}\t#{cursor_x}\t#{cursor_y}',
     ...(picture ? [';', 'capture-pane', '-p', '-e', ...at] : [])]);
   const [facts, ...lines] = (err ? '' : stdout || '').replace(/\n$/, '').split('\n');
-  const [found, alt, born, pid] = facts.split('\t');
-  return found === name && /^[01]$/.test(alt || '') ? { alt: alt === '1', born: Number(born), pid: Number(pid), lines } : null;
+  const [found, alt, born, pid, x, y] = facts.split('\t');
+  return found === name && /^[01]$/.test(alt || '')
+    ? { alt: alt === '1', born: Number(born), pid: Number(pid), cursor: { x: Number(x), y: Number(y) }, lines } : null;
 }
 
 /**
- * The session's mark while nothing that takes a message has followed such a question, or null. Every look at
- * a pane asks (promptFor), so the mark is mostly gone before the next message comes.
+ * The session's mark while nothing that takes a message has followed such a question, or null, and a message is judged
+ * by the pane alone. Every look at a pane asks (promptFor), so the mark is mostly gone before the next message comes.
  * `lines` were read before this is asked, so a program that leaves its screen in between is seen to have left it.
  */
 async function promptSettling(name, lines) {
@@ -5850,7 +5851,6 @@ async function promptSettling(name, lines) {
     if (asked.at - asked.noted > 5_000 || !stillReads(asked.by)) await noteAsker(name, asked);
     return asked;
   }
-  // The login shell: its prompt is refused a message by name (typing.submitRefusal), so nothing waits for more.
   const last = lines.map((l) => paneLib.stripAnsi(l).replace(/\s+$/, '')).filter(Boolean).pop();
   const shell = typing.shellPromptRow(last);
   if (ending && !shell && !exitAsked.has(name)) noteExitAsked(name);
@@ -5858,7 +5858,14 @@ async function promptSettling(name, lines) {
   if (!asked) return null;
   if (ending) asked.ended = true;
   const born = sessionBorn.get(name);
-  if (!shell && !(asked.born && born && asked.born !== born)) {
+  const another = !!(asked.born && born) && asked.born !== born;
+  if (shell && !another) {
+    // ⚠ WHAT ENDS LIKE A SHELL'S PROMPT NEED NOT BE ONE: a row of `#####` that the login shell prints as it starts,
+    // the last words of the conversation (`Coverage is now 85%`). Under any of them the message at hand is refused by
+    // name (typing.submitRefusal), but only the prompt itself ends the wait: what is started there is the person's own.
+    const pane = await paneNow(name, { picture: true });
+    if (!pane || !typing.atShellPrompt(pane.lines, pane.cursor)) { Object.assign(asked, { since: 0, open: false }); return null; }
+  } else if (!another) {
     if (!ending && typing.paneBlocks(typing.paneReadyForInput(lines).why)) return Object.assign(asked, { at: Date.now(), since: 0, open: false });
     const needs = typing.promptBackAfterMs(lines);
     const pane = needs === null && !asked.told ? null : await paneNow(name);

@@ -855,6 +855,17 @@ function shellPromptRow(row) {
 }
 
 /**
+ * Whether the pane's last row is such a prompt and nothing else: the cursor stands on it, behind a blank. After a row
+ * that was printed and only ends like one (a banner's `#####`, a reply's `Coverage is now 85%`) it is on the next one,
+ * and right behind it while a progress bar is drawn. `cursor` is tmux's, from the same moment as `lines`.
+ */
+function atShellPrompt(lines, { x, y }) {
+  const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+  const last = plain.findLastIndex((l) => l !== '');
+  return last >= 0 && y === last && x > [...plain[last]].length && shellPromptRow(plain[last]);
+}
+
+/**
  * ─── PASTE SETTLED ─────────────────────────────────────────────────────────
  *
  * ⚠ THE P1 THIS SECTION EXISTS FOR (reported 2026-09-16, after 3.0.7 shipped
@@ -2738,7 +2749,7 @@ module.exports = {
   hasHumanUserRecord, kindOf, scanForHuman, scanForTurnStart, DELIVERY_SHOW_MAX_MS, promptSpelling,
   HUMAN_SCAN_MAX_BYTES,
   promptBackAfterMs, PROMPT_BACK_MS, PROMPT_BACK_UNSURE_MS, codeFieldUp,
-  paneReadyForInput, paneBlocks, composerDrawn, composerShellMode, unreadShellBox, unreadTop, workingRowShows, shellPrompt, shellPromptRow, startsClaude,
+  paneReadyForInput, paneBlocks, composerDrawn, composerShellMode, unreadShellBox, unreadTop, workingRowShows, shellPrompt, shellPromptRow, atShellPrompt, startsClaude,
   startingUp, startingUnmarked, bufferName,
   releaseDecision, dropReason, dropMessage, dropLogLine, typingSnapshot, intoDraftView,
 };

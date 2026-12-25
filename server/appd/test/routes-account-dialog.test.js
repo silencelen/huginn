@@ -315,6 +315,19 @@ test('nor to the shell a plain "/exit" leaves, when it was typed while the messa
   assert.deepEqual([left.notes(), paneOf(name).includes('please rewrite')], ['a line of mine\n', false]);
 });
 
+test('once that shell is at its prompt, what is started there gets its messages at once, whatever it is called', async () => {
+  await withDaemon();
+  const name = await asking('prompt', { knobs: { HG_FAKE_ACCOUNT_LINES: '0' }, then: home('prompt').shell });
+  await message(name, HARM);
+  await answer(name, 1);
+  assert.match((await over(name)).lastError || '', /claude is not running in this session/);
+  enter(name, overThere('prompt', `env HG_FAKE_CLAUDE_OUT=${path.join(tmp, `${name}.submitted`)} ${process.execPath} ${path.join(__dirname, 'fixtures', 'fake-claude-bp.js')}`));
+  await until('the box there', () => paneOf(name).includes('[fake-bp]'));
+  assert.equal((await message(name, 'one')).body.delivered, true);
+  await until('the message', () => submittedIn(name).length);
+  assert.deepEqual(submittedIn(name), ['one']);
+});
+
 test('a message that waited goes out once the folder is trusted, or once Claude Code is told to stay', async () => {
   await withDaemon();
   await Promise.all([['HG_FAKE_ACCOUNT_TRUST', /^Yes, I trust/], ['HG_FAKE_ACCOUNT_WORK', /^Stay$/]].map(async ([asks, row]) => {
