@@ -29,11 +29,17 @@ version number collided. Entries below are reconstructed from the shipping commi
 - When the daemon itself was held up for a second or more, a message that went is not reported as unsent. It looks at
   the pane a few more times after the hold before it says so.
 - Saving the headroom settings without a change does not write their file.
+- A message that comes just as `claude` is started by hand in a shell is sent. For up to 0.2 s of a start the terminal
+  itself shows what is typed, and that was taken for Claude Code having it: the Enter came before the prompt box, the
+  message stayed in the box, and the answer said that it was sent. The Enter now waits for the box, for three seconds at
+  most, and without a box the answer does not say so.
 
 ### Tests
 - The wait after such a question against rows that look like a prompt and against older prompt boxes, in memory and with
   a real shell; what a push, a Telegram message and the journal hold of the account question; a rename between two
-  answers; a daemon that is held up while it confirms a message; settings saved unchanged.
+  answers; a daemon that is held up while it confirms a message; settings saved unchanged; a message at every moment of
+  a start, with the times measured on Claude Code 2.1.355, in memory and on a real terminal.
+- The tests of a restore's order and of a swept tmux socket wait for the daemon's line before they read it.
 
 ## 3.30.14 — 2026-12-25
 
