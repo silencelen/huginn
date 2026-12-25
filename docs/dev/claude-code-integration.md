@@ -641,9 +641,13 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
    the `[name]` bracket.
 7. **The composer and the send queue** (`lib/typing.js`): the empty and typed caret lines
    (`CARET_EMPTY_RE`, `CARET_TYPED_RE`) within the bottom 20 lines, paste-settled detection, and
-   bracketed paste. Tests: `typing.test.js` (it sweeps every fixture and asserts each still reads
-   as a dialog), `routes-typing.test.js`, `routes-paste-delivery.test.js`,
-   `routes-paste-settle.test.js`, `routes-queue-boundary.test.js`.
+   bracketed paste. A Claude Code that has just been started leaves its terminal as the shell had it for
+   a moment (2.1.355: 0.03 s, up to 0.17 s when it comes from the disk) and draws its box about 0.2 s
+   after that. What is typed meanwhile is on screen by the terminal's own echo, and nobody has read it:
+   its Enter waits for a drawn box (`echoesForClaude`, which asks `stty`). Tests: `typing.test.js` (it
+   sweeps every fixture and asserts each still reads as a dialog), `routes-typing.test.js`,
+   `routes-paste-delivery.test.js`, `routes-paste-settle.test.js`, `paste-echo.test.js`,
+   `routes-paste-echo.test.js`, `routes-queue-boundary.test.js`.
 8. **Turn-boundary records** (`isBoundaryRecord`): `system`/`turn_duration`,
    `isApiErrorMessage`, `stop_reason: "end_turn"`. A change here holds every queued message until
    it times out. Tests: `typing.test.js`, `routes-queue-boundary.test.js`.

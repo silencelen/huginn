@@ -5133,9 +5133,13 @@ async function capturePaneLines(name, { escapes = false } = {}) {
  * after PASTE_SETTLE_MS, because a person's message is delivered or it is an
  * error, never quietly binned. It says so in the journal with the pane's own
  * bottom rows, which is the only place a reader can see what was there instead.
+ *
+ * ⚠ ON SCREEN IS NOT READ, WHERE THE TERMINAL SHOWS IT ITSELF (echoesForClaude). The box comes later, and an Enter
+ * before that is lost as above. What was shown so stays on the screen when the echo is off, and may stand there from an
+ * earlier message: so once the terminal echoed (`echoed`: before the paste; null, that could not be told) only the box counts.
  */
-async function waitForPasteToLand(name, text, before) {
-  if (typing.pasteIndistinguishable(before, text)) {
+async function waitForPasteToLand(name, text, before, echoed = false) {
+  if (!echoed && typing.pasteIndistinguishable(before, text)) {
     return { landed: true, waitedMs: 0, lines: before };
   }
   const started = Date.now();
@@ -5144,10 +5148,14 @@ async function waitForPasteToLand(name, text, before) {
     const got = await capturePaneLines(name);
     if (got) {
       lines = got;
-      if (typing.pasteLanded(got, text)) return { landed: true, waitedMs: Date.now() - started, lines: got };
+      if (typing.pasteLanded(got, text)) {
+        const box = typing.composerText(got, { drawnOnly: true }) !== null;
+        if (!box && echoed === false) echoed = await echoesForClaude(name, got);      // it may have been started since
+        if (box || !echoed) return { landed: true, waitedMs: Date.now() - started, lines: got };
+      }
     }
     if (Date.now() - started >= typing.PASTE_SETTLE_MS) {
-      return { landed: false, waitedMs: Date.now() - started, lines };
+      return { landed: false, waitedMs: Date.now() - started, lines, echoed: !!echoed };
     }
     await sleep(typing.PASTE_SETTLE_POLL_MS);
   }
@@ -5576,6 +5584,7 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
   // pane that already showed this text from one that has just received it, and
   // after the paste there is no telling.
   const before = submit ? await capturePaneLines(name) : null;
+  const echoed = !!before && typing.composerText(before, { drawnOnly: true }) === null && await echoesForClaude(name, before);
   // ⚠ `requireBare` (only the queued-message edit's retype, lib/queueedit.js):
   // pasteOnce loads the buffer, THEN looks at the pane, and only the paste
   // follows that look. A dialog, a screen that does not read, or any text in the
@@ -5601,13 +5610,13 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
   }
   if (first.ok) {
     if (!submit) return { ok: true, how: 'paste' };
-    const settle = await waitForPasteToLand(name, text, before);
+    const settle = await waitForPasteToLand(name, text, before, echoed);
     let landed = settle.landed;
     let recovered = false;
     let press = true;
     let paintMs = settle.waitedMs;
     if (!settle.landed) {
-      const r = await recoverLostPaste(name, text, settle, before);
+      const r = await recoverLostPaste(name, text, settle, settle.echoed ? null : before);     // what looked like its box was none
       landed = r.landed;
       recovered = r.recovered;
       press = r.enter;
@@ -5966,6 +5975,21 @@ function readsTerminal({ pid, claude }) {
   if (isTerminal(0)) return true;
   // What it writes to, 1 and 2, may be the terminal of anything.
   try { return claude && fs.readdirSync(`/proc/${pid}/fd`).some((fd) => Number(fd) > 2 && isTerminal(fd)); } catch { return false; }
+}
+
+/**
+ * Whether the pane's program is a Claude Code whose terminal still shows by itself what is typed, as the shell left it.
+ * 2.1.355 turns that off 0.03 s after its start, 0.17 s at worst when it comes from the disk, and draws its box about
+ * 0.2 s after that. Null where it cannot be told. A sign-in draws no box, and reads its code with the echo on or off.
+ */
+async function echoesForClaude(name, lines) {
+  if (typing.codeFieldUp(lines)) return false;
+  const pane = await paneNow(name);
+  if (!pane) return null;
+  const reader = paneReader(pane.pid, procParents());
+  if (!reader || !reader.claude) return false;
+  const { err, stdout } = await run('stty', ['-a', '-F', `/proc/${parseInt(reader.id, 10)}/fd/0`], { timeout: 1_000 });
+  return err ? null : /(^|\s)echo(\s|;|$)/.test(stdout);
 }
 
 let parentsRead = { at: 0, parents: new Map() };
