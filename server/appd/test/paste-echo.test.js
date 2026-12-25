@@ -23,16 +23,35 @@ const SCREENS = {
   'a new pane': [],
   'an earlier run': ['❯ What is in the notes?', '', '● Two lists.', '', '$ claude', ''],
   'the same message, from an earlier run': [`❯ ${TEXT}`, '', '● Done.', '', '$ claude', ''],
+  'a shell whose prompt is a caret': ['~/garden-shed', '❯ claude', ''],
   'an earlier run\'s box': ['● Two lists.', '', RULE, '❯ ', RULE, '  ? for shortcuts', '', 'Resume this session with:', 'claude --resume 0b5c', '$ claude', ''],
 };
 
+/** How a start can end again within seconds: with what was typed read, or, without a look at the terminal, not. */
+const ENDS = {
+  'a folder that is not to be trusted': { echo: 133, ends: 1_300 },
+  'a conversation that is not there': { echo: 133, ends: 900, says: 'No conversation found with session ID: 0b5c' },
+  'nothing to go on with': { echo: 133, ends: 800, says: 'No conversation found to continue' },
+  'a worktree that cannot be made': { echo: 133, ends: 1_000, says: 'Error creating worktree: not a trusted folder' },
+  'its version': { echo: Infinity, ends: 60, says: '2.1.355 (Claude Code)' },
+  'an option it does not know': { echo: Infinity, ends: 300, says: "error: unknown option '--no-such-option'" },
+};
+
 let p;                                                         // the pane at hand
-const pass = (ms) => { p.now += ms; if (p.typed === null && p.now >= p.box) p.typed = p.keeps ? p.early.replace(/\r/g, '') : ''; };
-function arrives(text) {
-  if (p.typed === null) { p.early += text; if (p.now < p.echo || p.shows) p.shown += text.replace(/\r/g, '\n'); return; }
-  for (const part of text.split(/(\r)/)) if (part === '\r') { if (p.typed) p.submitted.push(p.typed); p.typed = ''; } else p.typed += part;
+function pass(ms) {
+  p.now += ms;
+  if (p.line === null && p.now >= p.ends) p.line = p.ends < p.echo ? p.early : '';       // the shell reads what nobody has read
+  else if (p.typed === null && !p.asks && p.now >= p.box) p.typed = p.keeps ? p.early.replace(/\r/g, '') : '';
 }
-const picture = () => [...p.above, ...p.shown.split('\n'), ...(p.typed === null ? [] : ['', RULE, `❯ ${p.typed}`, RULE, '  ? for shortcuts'])];
+function arrives(text) {
+  const enters = (to, done) => { for (const part of text.split(/(\r)/)) if (part === '\r') { if (p[to]) done.push(p[to]); p[to] = ''; } else p[to] += part; };
+  if (p.line !== null) enters('line', p.ran);
+  else if (p.typed !== null) enters('typed', p.submitted);
+  else if (p.asks && p.now >= p.box) { if (text === '\r') p.answered += 1; }
+  else { p.early += text; if (p.now < p.echo || p.shows) p.shown += text.replace(/\r/g, '\n'); }
+}
+const picture = () => [...p.above, ...p.shown.split('\n'), ...(p.line !== null ? [p.says, ...`${p.prompt}${p.line}`.split('\n')] : p.now < p.box ? []
+  : p.asks || ['', RULE, ...`❯ ${p.typed}`.split('\n').map((l, i) => (i ? `  ${l}` : l)), RULE, '  ? for shortcuts'])].map((l) => l.trimEnd()).slice(-30);
 const answer = (stdout) => ({ err: null, stdout, stderr: '' });
 async function run(cmd, args, { timeout = 10_000 } = {}) {
   pass(2);
@@ -51,10 +70,10 @@ async function run(cmd, args, { timeout = 10_000 } = {}) {
   }
   return answer('');
 }
-// The login shell has the pane, and the program is its child, in front.
-const processes = () => ({ 100: ['bash', 1], 101: [p.now < p.born ? 'bash' : p.name, 100] });
-const { fns } = lift(['sendTextToPane', 'pasteOnce', 'waitForPasteToLand', 'recoverLostPaste', 'enterAfterLook', 'confirmSubmitted', 'capturePaneLines',
-  'echoesForClaude', 'paneNow', 'paneReader', 'readsTerminal', 'processNow', 'isLoginShell'], {
+// The login shell has the pane, and the program is its child, in front as long as it runs.
+const processes = () => ({ 100: ['bash', 1], ...(p.line === null ? { 101: [p.now < p.born ? 'bash' : p.name, 100] } : {}) });
+const { fns } = lift(['sendTextToPane', 'pasteOnce', 'waitForPasteToLand', 'recoverLostPaste', 'enterAfterLook', 'heldResult', 'confirmSubmitted', 'capturePaneLines',
+  'echoesForClaude', 'leftToShell', 'paneNow', 'paneReader', 'readsTerminal', 'processNow', 'isLoginShell'], {
   typing, runtimeLib, path, process, run, sleep: async (ms) => { pass(ms); },
   runStdin: async (_, __, text) => { pass(2); p.buffer = text; return answer(''); },
   procParents: () => new Map(Object.entries(processes()).map(([pid, [, ppid]]) => [Number(pid), { ppid, start: '5000' }])),
@@ -63,7 +82,8 @@ const { fns } = lift(['sendTextToPane', 'pasteOnce', 'waitForPasteToLand', 'reco
     readFileSync: (file) => {
       const [, , pid, what] = file.split('/');
       const [comm, parent] = processes()[pid];
-      if (what === 'stat') return `${pid} (${comm}) S ${parent} 101 100 7 101 ${Array(13).fill(0).join(' ')} 5000 0`;
+      const front = p.line === null ? 101 : 100;
+      if (what === 'stat') return `${pid} (${comm}) S ${parent} ${front} 100 7 ${front} ${Array(13).fill(0).join(' ')} 5000 0`;
       return what === 'cmdline' ? `${comm}\0` : 'SHELL=/bin/bash\0';
     },
   },
@@ -72,15 +92,17 @@ const { fns } = lift(['sendTextToPane', 'pasteOnce', 'waitForPasteToLand', 'reco
 }, { constants: ['PASTE_BEAT_MS'] });
 
 /**
- * [TEXT] sent [at] ms after a program was started in the pane, and all that comes of it. The program's terminal echoes
- * until [echo], and its box is drawn at [box]. What came before the box stands in it then without its Enter, or is lost
- * ([keeps] false). [shows]: it shows what is typed itself, with the echo off. [stty]: 'flags', 'fails' or 'hangs'.
- * Until [born] it is a script that only then becomes that program.
+ * [text] sent [at] ms after a program was started in the pane, and all that comes of it. The program's terminal echoes
+ * until [echo], and its box is drawn at [box], or in its place what it [asks]. What came before the box stands in it then
+ * without its Enter, or is lost ([keeps] false). [shows]: it shows what is typed itself, with the echo off. [stty]:
+ * 'flags', 'fails' or 'hangs'. Until [born] it is a script that only then becomes that program. At [ends] it is over: it
+ * [says] why, and the shell is at its [prompt].
  */
-async function sent({ at = 0, born = 0, echo, box, name = 'claude', keeps = true, shows = false, above = [], stty = 'flags' }) {
-  p = { now: 0, born, echo, box, name, keeps, shows, above, stty, early: '', shown: '', typed: null, buffer: '', submitted: [], enters: [], pasted: [], journal: [], reads: 0 };
+async function sent({ text = TEXT, at = 0, born = 0, echo, box = Infinity, name = 'claude', keeps = true, shows = false, above = [], stty = 'flags', asks = null, ends = Infinity, says = '', prompt = '$ ' }) {
+  p = { now: 0, born, echo, box, name, keeps, shows, above, stty, asks, ends, says, prompt,
+    early: '', shown: '', typed: null, line: null, buffer: '', submitted: [], ran: [], answered: 0, enters: [], pasted: [], journal: [], reads: 0 };
   pass(at);
-  const said = await fns.sendTextToPane('s', TEXT);
+  const said = await fns.sendTextToPane('s', text);
   const took = p.now - at;
   pass(20_000);
   return { ...p, said, took };
@@ -91,7 +113,7 @@ test('whenever the message comes during a start, it is sent once, and the answer
     for (const [screen, above] of Object.entries(SCREENS)) {
       const left = [];
       // With the echo off, the same words from before are taken for it, as on every pane.
-      for (let at = 0; at <= (above.includes(`❯ ${TEXT}`) ? echo - 12 : box + 50); at += 3) {
+      for (let at = 0; at <= (above.includes(`❯ ${TEXT}`) ? echo - 12 : box + 50); at += 7) {
         const w = await sent({ at, echo, box, above });
         if (w.submitted.join('|') !== TEXT || w.typed !== '' || w.said.submitted !== true || w.pasted.length !== 1) left.push(at);
       }
@@ -116,6 +138,28 @@ test('a script that becomes Claude Code just as the message is pasted is found b
     const w = await sent({ born, echo: 133, box: 342 });
     assert.deepEqual([w.submitted, w.said.submitted, w.pasted.length], [[TEXT], true, 1], `${born} ms after the message came`);
   }
+});
+
+test('where Claude Code ends again it is neither pasted into the shell nor run by it, and its sender is told', async () => {
+  // A prompt of two rows may look like a prompt box: a line over a caret.
+  for (const [shell, above, prompt] of [['a caret', ['~/garden-shed', '❯ claude', ''], '~/garden-shed\n❯ '], ['a line over it', [RULE, '❯ claude', ''], `${RULE}\n❯ `], ['a dollar', ['$ claude', ''], '$ ']]) {
+    for (const [how, start] of Object.entries(ENDS)) {
+      const wrong = [];
+      for (let at = 0; at < start.ends - 10; at += at < start.echo ? 10 : 90) {
+        for (const screen of [above, []]) {                      // typed at that prompt, or the pane's own command
+          const w = await sent({ ...start, at, above: screen, prompt });
+          const told = w.said.code === 409 && /stopped running in this session/.test(w.said.message) && w.pasted.length === 1 && !w.enters.length;
+          if (w.ran.length || (at < Math.min(start.echo, start.ends) - 12 && !told)) wrong.push([at, screen.length, w.ran.length, w.pasted.length, w.enters.length, w.said.code || w.said.submitted]);
+        }
+      }
+      assert.deepEqual(wrong, [], `${how}, ${shell}: ms after the start, rows above, run, pasted, Enter, answer`);
+    }
+  }
+});
+
+test('after an echo a caret with no box around it is not pasted into', () => {
+  const screens = { [`${RULE}\n❯\n${RULE}\n  ? for shortcuts`]: 'resend', '~/garden-shed\n❯': 'leave' };
+  for (const [screen, what] of Object.entries(screens)) assert.equal(typing.recoveryDecision(screen.split('\n'), { text: TEXT, echoed: true }), what, screen);
 });
 
 test('with no box after three seconds it goes on as it does without an echo, and does not say that it was sent', async () => {

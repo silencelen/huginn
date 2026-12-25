@@ -5140,7 +5140,7 @@ async function capturePaneLines(name, { escapes = false } = {}) {
  */
 async function waitForPasteToLand(name, text, before, echoed = false) {
   if (!echoed && typing.pasteIndistinguishable(before, text)) {
-    return { landed: true, waitedMs: 0, lines: before };
+    return { landed: true, waitedMs: 0, lines: before, echoed: false };
   }
   const started = Date.now();
   let lines = before;
@@ -5149,9 +5149,9 @@ async function waitForPasteToLand(name, text, before, echoed = false) {
     if (got) {
       lines = got;
       if (typing.pasteLanded(got, text)) {
-        const box = typing.composerText(got, { drawnOnly: true }) !== null;
+        const box = typing.boxDrawn(got);
         if (!box && echoed === false) echoed = await echoesForClaude(name, got);      // it may have been started since
-        if (box || !echoed) return { landed: true, waitedMs: Date.now() - started, lines: got };
+        if (box || !echoed) return { landed: true, waitedMs: Date.now() - started, lines: got, echoed: !!echoed };
       }
     }
     if (Date.now() - started >= typing.PASTE_SETTLE_MS) {
@@ -5316,10 +5316,12 @@ async function pasteOnce(name, text, { remember = false, gate = null } = {}) {
  *
  * ONCE. A second failure is reported, not retried — a loop here is a pane getting
  * the same message three times the moment its first paste was merely slow.
+ *
+ * ⚠ AND NEVER INTO A SHELL (`gone`). One whose prompt is a caret shows an empty box once Claude Code has ended.
  */
 async function recoverLostPaste(name, text, settle, before) {
   const fresh = (await capturePaneLines(name)) || settle.lines;
-  const what = typing.recoveryDecision(fresh, { text, before });
+  const what = typing.recoveryDecision(fresh, { text, before, echoed: settle.echoed });
   if (what === 'blind') {
     log(typing.pasteLostLogLine(name, settle.waitedMs, fresh));
     return { landed: false, enter: true, recovered: false };
@@ -5351,7 +5353,8 @@ async function recoverLostPaste(name, text, settle, before) {
     return { landed: late.landed, enter: true, recovered: false, waitedMs: late.waitedMs };
   }
   log(typing.pasteResentLogLine(name, settle.waitedMs, fresh));
-  const again = await pasteOnce(name, text, { remember: true });
+  const again = await pasteOnce(name, text, { remember: true, gate: async () => !(await leftToShell(name)) });
+  if (again.refused) return { landed: false, enter: false, recovered: false, gone: true };
   if (!again.ok) {
     // The re-paste could not even be loaded. Nothing was typed, so there is
     // nothing to submit and an Enter would only fire at an empty box.
@@ -5584,7 +5587,7 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
   // pane that already showed this text from one that has just received it, and
   // after the paste there is no telling.
   const before = submit ? await capturePaneLines(name) : null;
-  const echoed = !!before && typing.composerText(before, { drawnOnly: true }) === null && await echoesForClaude(name, before);
+  const echoed = !!before && !typing.boxDrawn(before) && await echoesForClaude(name, before);
   // ⚠ `requireBare` (only the queued-message edit's retype, lib/queueedit.js):
   // pasteOnce loads the buffer, THEN looks at the pane, and only the paste
   // follows that look. A dialog, a screen that does not read, or any text in the
@@ -5614,19 +5617,28 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
     let landed = settle.landed;
     let recovered = false;
     let press = true;
+    let gone = false;
     let paintMs = settle.waitedMs;
     if (!settle.landed) {
       const r = await recoverLostPaste(name, text, settle, settle.echoed ? null : before);     // what looked like its box was none
       landed = r.landed;
       recovered = r.recovered;
       press = r.enter;
+      gone = !!r.gone;
       paintMs += r.waitedMs || 0;
+    }
+    if (press) await sleep(PASTE_BEAT_MS);
+    // ⚠ WHAT NOBODY HAS READ IS THE NEXT ONE'S. A Claude Code that has ended since (`--version`, "No, exit") leaves the
+    // message to the shell, at whose prompt it stands, and its Enter would run it.
+    if (gone || (settle.echoed && await leftToShell(name))) {
+      const held = { blockedBy: 'shell', why: 'claude is no longer running in the pane, and a shell reads it' };
+      log(typing.enterHeldLogLine(name, held, settle.lines));
+      return heldResult(name, text, held, { how: 'paste', settled: landed, settleMs: settle.waitedMs, recovered });
     }
     if (!press) {
       notePasteOutcome(name, text, false);
       return { ok: true, how: 'paste', settled: false, settleMs: settle.waitedMs, submitted: false, recovered };
     }
-    await sleep(PASTE_BEAT_MS);
     // `before` showing a composer is what lets the look tell "a dialog with no
     // caret replaced the box" from "this pane never had a box".
     const pressed = await enterAfterLook(name, text, { hadComposer: typing.composerText(before) !== null, shell });
@@ -5990,6 +6002,19 @@ async function echoesForClaude(name, lines) {
   if (!reader || !reader.claude) return false;
   const { err, stdout } = await run('stty', ['-a', '-F', `/proc/${parseInt(reader.id, 10)}/fd/0`], { timeout: 1_000 });
   return err ? null : /(^|\s)echo(\s|;|$)/.test(stdout);
+}
+
+/**
+ * Whether only a shell is left to read the pane, which runs what it is given. Asked twice: for a moment there may be
+ * nobody in front. What is no shell by its name (`ssh`, a wrapper) may have a Claude Code behind it.
+ */
+async function leftToShell(name) {
+  for (const last of [false, true]) {
+    const pane = await paneNow(name);
+    if (!pane || paneReader(pane.pid, procParents())) return false;
+    if (!last) await sleep(PASTE_BEAT_MS);
+  }
+  return true;
 }
 
 let parentsRead = { at: 0, parents: new Map() };

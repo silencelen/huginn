@@ -9,7 +9,8 @@
  * The times count from when something is typed, however late that is on a busy machine. Env:
  *   HG_ECHO_OUT     gets each line that is submitted; `<out>.up` is there from when this runs
  *   HG_ECHO_RAW_MS  so long after that the echo goes off; 0: it is off from the start; 'told': once `<out>.go` is there
- *   HG_ECHO_BOX_MS  so long after that the box is drawn; 'never': there is none, and it shows what is typed itself
+ *   HG_ECHO_BOX_MS  so long after that the box is drawn; 'never': there is none, and it shows what is typed itself;
+ *                   'ends': it ends in place of it. With HG_ECHO_RAW_MS 'never' it has read nothing by then
  */
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -44,8 +45,10 @@ const wait = (ms) => new Promise((ok) => { setTimeout(ok, ms); });
 (async () => {
   if (RAW === '0') { read(); fs.writeFileSync(`${OUT}.up`, ''); return; }
   await typed();
-  if (RAW !== 'told') await wait(Number(RAW)); else while (!fs.existsSync(`${OUT}.go`)) await wait(20);
-  read();
+  if (RAW === 'told') while (!fs.existsSync(`${OUT}.go`)) await wait(20);
+  else if (RAW !== 'never') await wait(Number(RAW));
+  if (RAW !== 'never') read();
+  if (BOX === 'ends') { await wait(200); process.stdout.write('No conversation found\r\n'); process.exit(1); }
   await wait(Number(BOX));
   drawn = true;
   draw();

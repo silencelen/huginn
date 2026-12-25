@@ -836,6 +836,16 @@ function composerDrawn(lines) {
 }
 
 /**
+ * Whether Claude Code's prompt box is drawn here whole. A shell's prompt may be a caret too, with a line over it; there
+ * is none under it.
+ */
+function boxDrawn(lines) {
+  const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+  const box = composerBox(plain, plain.findLastIndex((l) => l !== ''));
+  return !!box && box.bottom >= 0;
+}
+
+/**
  * Is this (last, right-trimmed) row a SHELL's prompt rather than Claude Code's
  * own furniture?
  *
@@ -2173,9 +2183,12 @@ function draftOverdueLogLine(name, waitedMs, holds) {
  * "present, late, on top of a draft", which must never be submitted. When the
  * pane could not be read before the paste the doubt goes to the message: it is
  * on screen and a reader can see it, which is better than stranding it.
+ *
+ * `echoed`: the terminal showed by itself what was typed, before Claude Code read it. A caret with no box around it may
+ * be the shell's prompt then (boxDrawn), from before that start or from after its end: nothing is pasted there.
  */
 function recoveryDecision(lines, opts = {}) {
-  const { text = null, before = null } = opts;
+  const { text = null, before = null, echoed = false } = opts;
   const empty = composerEmpty(lines);
   if (empty === null) return 'blind';
   // ⚠ AN EMPTY BOX IS PROOF OF LOSS ONLY IF THERE WAS NO BOX TO PASTE INTO
@@ -2188,6 +2201,7 @@ function recoveryDecision(lines, opts = {}) {
   // `summarise the overnight backup reportsummarise the overnight backup report`
   // was submitted as one prompt. 'stalled' presses Enter behind the queued
   // bytes and never pastes again.
+  if (empty && echoed && !boxDrawn(lines)) return 'leave';
   if (empty) return composerText(before) !== null ? 'stalled' : 'resend';
   if (text != null && pasteLanded(lines, text)
       && composerHoldsDraft(composerText(before), text) !== true) return 'landed';
@@ -2786,7 +2800,7 @@ module.exports = {
   hasHumanUserRecord, kindOf, scanForHuman, scanForTurnStart, DELIVERY_SHOW_MAX_MS, promptSpelling,
   HUMAN_SCAN_MAX_BYTES,
   promptBackAfterMs, PROMPT_BACK_MS, PROMPT_BACK_UNSURE_MS, oldBoxOver, rowsUnderOldBox, codeFieldUp,
-  paneReadyForInput, paneBlocks, composerDrawn, composerShellMode, unreadShellBox, unreadTop, workingRowShows, shellPrompt, shellPromptRow, atShellPrompt, startsClaude,
+  paneReadyForInput, paneBlocks, composerDrawn, boxDrawn, composerShellMode, unreadShellBox, unreadTop, workingRowShows, shellPrompt, shellPromptRow, atShellPrompt, startsClaude,
   startingUp, startingUnmarked, bufferName,
   releaseDecision, dropReason, dropMessage, dropLogLine, typingSnapshot, intoDraftView,
 };

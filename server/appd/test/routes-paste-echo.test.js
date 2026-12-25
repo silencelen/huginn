@@ -64,24 +64,28 @@ after(async () => {
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
-/** [TEXT] sent to [run], the pane's own command or typed by hand at the bottom of a shell that has been used. */
-async function sent(suffix, { raw = 0, box = 0, byHand = false, run = null }) {
+/**
+ * [text] sent to [run], the pane's own command or typed by hand at the bottom of a shell that has been used. That shell
+ * is there afterwards, too, at its [prompt].
+ */
+async function sent(suffix, { raw = 0, box = 0, byHand = false, run = null, text = TEXT, prompt = '$' }) {
   const name = `${PFX}-${suffix}`;
   const out = path.join(tmp, `${suffix}.out`);
   const cmd = run ? run(out)
     : `env HG_ECHO_OUT=${out} HG_ECHO_RAW_MS=${raw} HG_ECHO_BOX_MS=${box} ${tmp}/bin/claude ${path.join(__dirname, 'fixtures', 'echo-claude.js')}`;
-  sh(['new-session', '-d', '-s', name, '-c', tmp, '-x', '80', '-y', byHand ? '40' : '24', byHand ? "seq 60; exec env PS1='$ ' bash --noprofile --norc" : cmd]);
+  const shell = `exec env PS1='${prompt} ' bash --noprofile --norc`;
+  sh(['new-session', '-d', '-s', name, '-c', tmp, '-x', '80', '-y', byHand ? '40' : '24', byHand ? `seq 60; ${shell}` : `${cmd}; ${shell}`]);
   if (byHand) {
-    await until('a prompt', () => paneOf(name).trimEnd().endsWith('$'));
+    await until('a prompt', () => paneOf(name).trimEnd().endsWith(prompt));
     sh(['send-keys', '-t', `=${name}:`, '-l', cmd]);
     sh(['send-keys', '-t', `=${name}:`, 'Enter']);
   }
   await until(`${suffix}: the program`, () => fs.existsSync(`${out}.up`));
   const res = await fetch(`${BASE}/v1/sessions/${name}/keys`, {
-    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ text: TEXT, keys: ['Enter'] }),
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ text, keys: ['Enter'] }),
   });
-  const { delivered, submitted } = await res.json();
-  return { name, out, delivered, submitted, journal: () => readOr(path.join(tmp, 'daemon.log')).split('\n').filter((l) => l.includes(` ${name}: `)) };
+  const { delivered, submitted, error } = await res.json();
+  return { name, out, status: res.status, error, delivered, submitted, journal: () => readOr(path.join(tmp, 'daemon.log')).split('\n').filter((l) => l.includes(` ${name}: `)) };
 }
 const boxOf = (name) => typing.composerText(paneOf(name).split('\n'), { drawnOnly: true });
 
@@ -92,6 +96,18 @@ test('it is sent, and not left in the box, however Claude Code was started and a
     const s = await sent(`${how}${byHand ? '-hand' : ''}`, { raw, box, byHand });
     assert.deepEqual([s.delivered, s.submitted, readOr(s.out), boxOf(s.name), s.journal()], [true, true, `${TEXT}\n`, '', []], s.name);
   })));
+});
+
+test('where Claude Code ends again the shell under it is given nothing, whatever its prompt, and the sender is told', async () => {
+  const text = `touch ${tmp}/run-by-a-shell`;
+  // One has read the message by then, and one has not: at the prompt it stands, and lacks its Enter.
+  const ends = { read: [133, ''], unread: ['never', text] };
+  await Promise.all(Object.entries(ends).flatMap(([how, [raw, stands]]) => ['❯', '$'].flatMap((prompt) => [false, true].map(async (byHand) => {
+    const s = await sent(`${how}-${prompt === '$' ? 'dollar' : 'caret'}${byHand ? '-hand' : ''}`, { raw, box: 'ends', byHand, text, prompt });
+    assert.deepEqual([s.status, /stopped running in this session/.test(s.error)], [409, true], `${s.name}: ${s.error}`);
+    assert.equal(paneOf(s.name).trimEnd().split('\n').pop().trimEnd(), `${prompt} ${stands}`.trimEnd(), s.name);
+  }))));
+  assert.ok(!fs.existsSync(`${tmp}/run-by-a-shell`), 'no shell has run it');
 });
 
 test('where the box is not there within three seconds the answer does not say that it was sent', async () => {
