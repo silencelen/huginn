@@ -872,13 +872,15 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
     `docker exec`, a wrapper with a name of its own) may be a shell that nobody listed. It counts only if
     it is the very one that asked, which is noted while the question is up (`noteAsker`), or once the exit
     lines were seen, which stay under every box from before them; and then only a box with nothing but
-    indented rows under it does. A pane's login shell is known by the `SHELL` tmux gave it. A shell's
-    prompt ends the wait too, and the message is refused by name there. Other rows end like one, a
-    banner's `#####` as that shell starts or the last words of the conversation, so it takes the cursor
-    behind it (`typing.atShellPrompt`); under any other the message at hand is refused, and the wait goes
-    on. The apps' looks at the pane count too, so it is mostly over before the next message. With no box
-    in ten minutes the message is given back as an error, and only those sent after that, until the next
-    such question, are typed into a prompt box this no longer reads. The
+    indented rows under it does. The question takes the live box's place, so one that stood above it is an
+    earlier run's (`typing.oldBoxOver`) and says nothing there: with anything new under it, that may be a
+    shell's prompt. A pane's login shell is known by the `SHELL` tmux gave it. A shell's prompt ends the
+    wait too, and the message is refused by name there. Other rows end like one, a banner's `#####` as
+    that shell starts or the last words of the conversation, so it takes the cursor behind it
+    (`typing.atShellPrompt`); under any other the message at hand is refused, and the wait goes on. The
+    apps' looks at the pane count too, so it is mostly over before the next message. With no box in ten
+    minutes the message is given back as an error, and only those sent after that, until the next such
+    question, are typed into a prompt box this no longer reads. The
     sign-in's field is known by its `Paste code here` row. An answer given with arrow keys that gave up
     waiting for the caret leaves its arrow on the way: the next answer waits for that one first
     (`arrowOwed`), unless a look at the pane has shown it arrived.

@@ -5771,9 +5771,10 @@ const unmarkedHeld = new Set();
  * The sessions that showed a question whose answer can end Claude Code (which account the session
  * goes on with, whether the folder is trusted, what becomes of a worktree or of the work in the
  * background), or the lines it prints as it ends, until its prompt box has been seen again
- * (typing.promptBackAfterMs has the reason): session name -> { question, noted, at, alt, by, ended, since, born, told, open }.
+ * (typing.promptBackAfterMs has the reason): session name -> { question, over, noted, at, alt, by, ended, since, born, told, open }.
  *
  *   question the last one, in exitQuestionUp's words, and `noted` when it was last looked who asks it
+ *   over     what stood above it with an earlier run's box, or null (typing.oldBoxOver)
  *   at       when a dialog was last seen up there
  *   alt      true when it was on the terminal's alternate screen (the fullscreen view). Claude Code
  *            leaves that screen as it ends, and what comes back is the one from before it, on which an
@@ -5856,7 +5857,7 @@ async function promptSettling(name, lines) {
   const ending = typing.exitLinesShown(lines);
   const question = ending ? null : exitQuestionUp(lines);
   if (question) {
-    const asked = noteExitAsked(name, question);
+    const asked = Object.assign(noteExitAsked(name, question), { over: typing.oldBoxOver(lines) });
     // For each question, and every five seconds while it is up, not at every look at the pane: it may be drawn again
     // on another screen meanwhile, or be the next one's by now.
     if (asked.at - asked.noted > 5_000 || !stillReads(asked.by)) await noteAsker(name, asked);
@@ -5888,14 +5889,17 @@ async function promptSettling(name, lines) {
     const itself = !!reader && !!asked.by && reader.id === asked.by.id;
     // Off the screen it asked on, the one that asked is on its way out, however long that takes it.
     const left = asked.alt && !!pane && !pane.alt;
-    const may = !!reader && (reader.claude || (needs !== null && (asked.ended || (itself && !left))));
+    // Behind such a program (`ssh`) there may be a shell too. The box that stood above the question already says nothing
+    // of what was answered, and what has come under it may be that shell's prompt.
+    const under = reader && !reader.claude ? typing.rowsUnderOldBox(lines, asked.over) : null;
+    const may = !!reader && (reader.claude || (needs !== null && !under && (asked.ended || (itself && !left))));
     asked.open = may && !!asked.told && !ending && typing.composerDrawn(lines) && !typing.codeFieldUp(lines);
-    // Behind such a program (`ssh`) there may be a shell too: something strange under the box may be its prompt.
+    // And so may something strange under a box that has come since.
     const its = may && (reader.claude ? !(left && itself) : needs === typing.PROMPT_BACK_MS);
     if (needs === null || !its) { asked.since = 0; return asked; }
     const now = Date.now();
     asked.since = asked.since || now;
-    if (now - asked.since < (left ? typing.PROMPT_BACK_UNSURE_MS : needs)) return asked;
+    if (now - asked.since < (left || under === 0 ? typing.PROMPT_BACK_UNSURE_MS : needs)) return asked;
   }
   if (exitAsked.get(name) === asked) exitAsked.delete(name);
   return null;

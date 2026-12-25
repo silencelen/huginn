@@ -395,6 +395,26 @@ test('where the box cannot be told from a picture at once, the message waits a w
   }
 });
 
+test('on another machine, an earlier run\'s box above the question says nothing of what was answered', async () => {
+  await withDaemon();
+  const knobs = { HG_FAKE_ACCOUNT_ABOVE: '1', HG_FAKE_ACCOUNT_GONE: '1', HG_FAKE_ACCOUNT_LINES: '0' };
+  const far = async (label, option) => {
+    const left = home(label, ' root@box  ~/orchard  ');
+    const file = path.join(tmp, `${label}.sh`);
+    const name = await asking(label, { knobs, by: (cmd) => { fs.writeFileSync(file, `${cmd}${left.shell}\n`); return overThere(label, `sh ${file}`); } });
+    await message(name, HARM);
+    assert.equal((await answer(name, option)).status, 200);
+    return { name, left };
+  };
+  const [ended, goesOn] = await Promise.all([far('far-ended', 1), far('far-goes-on', 4)]);
+  await until('the shell there', () => paneOf(ended.name).includes('root@box  ~/orchard'));
+  assert.ok(paneOf(ended.name).includes('❯'), 'under that box');
+  await until('the message', () => submittedIn(goesOn.name).length);
+  await wait(3_000);
+  assert.deepEqual([submittedIn(goesOn.name), ended.left.notes(), paneOf(ended.name).includes('please rewrite'), (await typingOf(ended.name)).queued],
+    [[HARM], 'a line of mine\n', false, 1]);
+});
+
 test('whoever has the pane by the time that is looked at is not taken for the one that asked, and one that is known to have asked still is', async () => {
   await withDaemon();
   const left = home('late-facts', ' root@box  ~/orchard  ', path.join(tmp, 'bin', 'nosh'));

@@ -2397,6 +2397,32 @@ function promptBackAfterMs(lines) {
   return !box || under.some((l) => /^\S/.test(l)) ? PROMPT_BACK_UNSURE_MS : PROMPT_BACK_MS;
 }
 
+/**
+ * All that stands above the frame of the question on these lines, if a prompt box is among it, or null. A question
+ * takes the live box's place, so that one is an earlier run's, and it stays there whatever is answered.
+ */
+function oldBoxOver(lines) {
+  const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+  const above = plain.slice(0, Math.max(0, plain.findLastIndex((l) => /^[─▔]{3}/.test(l))));
+  while (above.length && !above.at(-1)) above.pop();
+  const box = above.length ? composerBox(above, above.length - 1) : null;
+  return box && box.bottom >= 0 ? { above, bottom: box.bottom } : null;
+}
+
+/**
+ * How many rows have come under all that ([old], oldBoxOver's) while its box is the lowest on these lines, or null when
+ * it is not: another box is under it, or what stood above the question is no more as it was. It may have scrolled up.
+ */
+function rowsUnderOldBox(lines, old) {
+  if (!old) return null;
+  const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+  const last = plain.findLastIndex((l) => l !== '');
+  const box = last < 0 ? null : composerBox(plain, last);
+  const gone = box ? old.bottom - box.bottom : -1;
+  if (gone < 0 || !old.above.slice(gone).every((l, i) => l === plain[i])) return null;
+  return plain.slice(old.above.length - gone).filter(Boolean).length;
+}
+
 /** Whether a sign-in waits for its code here. It is no dialog to any reading, and takes a message for the code. */
 function codeFieldUp(lines) {
   return lines.some((l) => /^\s*Paste code here\b/i.test(stripAnsi(String(l))));
@@ -2759,7 +2785,7 @@ module.exports = {
   humanAttentionHold, ATTENTION_HOLD_MAX_MS, submitRefusal, stateStampMs,
   hasHumanUserRecord, kindOf, scanForHuman, scanForTurnStart, DELIVERY_SHOW_MAX_MS, promptSpelling,
   HUMAN_SCAN_MAX_BYTES,
-  promptBackAfterMs, PROMPT_BACK_MS, PROMPT_BACK_UNSURE_MS, codeFieldUp,
+  promptBackAfterMs, PROMPT_BACK_MS, PROMPT_BACK_UNSURE_MS, oldBoxOver, rowsUnderOldBox, codeFieldUp,
   paneReadyForInput, paneBlocks, composerDrawn, composerShellMode, unreadShellBox, unreadTop, workingRowShows, shellPrompt, shellPromptRow, atShellPrompt, startsClaude,
   startingUp, startingUnmarked, bufferName,
   releaseDecision, dropReason, dropMessage, dropLogLine, typingSnapshot, intoDraftView,
