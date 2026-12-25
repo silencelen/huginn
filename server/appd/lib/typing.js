@@ -877,6 +877,16 @@ function atShellPrompt(lines, { x, y }) {
   const last = plain.findLastIndex((l) => l !== '');
   return last >= 0 && y === last && x > signsIn(plain[last]) && shellPromptRow(plain[last]);
 }
+/**
+ * Whether the pane is as an Enter at a shell's prompt leaves it: the cursor in sight, at the start of the row under the
+ * last one. A Claude Code that has drawn something has put it out of sight. With CLAUDE_CODE_ACCESSIBILITY it is in the
+ * box, or under a dialog, whose last row is indented.
+ */
+function asEnterLeftIt(lines, { x, y, shown }) {
+  const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+  const last = plain.findLastIndex((l) => l !== '');
+  return shown && x === 0 && y === last + 1 && !/^\s/.test(plain[last] || '');
+}
 const SIGNS = new Intl.Segmenter('en', { granularity: 'grapheme' });
 /** How many signs of a row take up room: an accent that is a character of its own (`e\u0301`) stands on the letter before it. */
 function signsIn(row) { return [...SIGNS.segment(row)].filter(({ segment }) => segment.replace(INVISIBLE_RE, '')).length; }
@@ -2808,7 +2818,7 @@ module.exports = {
   hasHumanUserRecord, kindOf, scanForHuman, scanForTurnStart, DELIVERY_SHOW_MAX_MS, promptSpelling,
   HUMAN_SCAN_MAX_BYTES,
   promptBackAfterMs, PROMPT_BACK_MS, PROMPT_BACK_UNSURE_MS, oldBoxOver, rowsUnderOldBox, codeFieldUp,
-  paneReadyForInput, paneBlocks, composerDrawn, boxDrawn, composerShellMode, unreadShellBox, unreadTop, workingRowShows, shellPrompt, shellPromptRow, atShellPrompt, startsClaude,
+  paneReadyForInput, paneBlocks, composerDrawn, boxDrawn, composerShellMode, unreadShellBox, unreadTop, workingRowShows, shellPrompt, shellPromptRow, atShellPrompt, asEnterLeftIt, startsClaude,
   startingUp, startingUnmarked, bufferName,
   releaseDecision, dropReason, dropMessage, dropLogLine, typingSnapshot, intoDraftView,
 };

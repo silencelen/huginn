@@ -5464,7 +5464,8 @@ const BOX_WAIT_MS = 8_000;
 /**
  * Waits for the prompt box of [reader], startingIn's, another than was there [before]. `{ lines }`: the pane's, with that
  * box. `{ over: true }`: only a shell is left to read the pane, or it has closed. `{}`: neither within BOX_WAIT_MS. What
- * reads it and is no shell by its name may draw a box yet: a launcher makes room for the real one.
+ * reads it and is no shell by its name may draw a box yet: a launcher makes room for the real one. An older box is not
+ * the one that was there before, either, once the pane has another width: so the start has to be over, too.
  */
 async function boxOfStart(name, before, reader) {
   const by = Date.now() + BOX_WAIT_MS;
@@ -5476,7 +5477,7 @@ async function boxOfStart(name, before, reader) {
       reader = pane && paneReader(pane.pid, procParents());
       if (!reader && (!pane || await leftToShell(name))) return { over: true };
     }
-    if (reader && lines && typing.boxDrawn(lines, before)) return { lines };
+    if (reader && lines && typing.boxDrawn(lines, before) && !await startingIn(name)) return { lines };
   } while (Date.now() < by);
   return {};
 }
@@ -5879,16 +5880,16 @@ async function noteAsker(name, asked) {
 /**
  * What tmux says of the pane, or null when it says nothing: `alt`, whether it is on the alternate screen; `born`,
  * when its session was (epoch seconds, as sessionBorn has it); `pid`, what it was started with; `cursor`, where
- * it stands, { x, y }; `lines`, its [picture] at that very moment.
+ * it stands and whether it is in sight, { x, y, shown }; `lines`, its [picture] at that very moment.
  */
 async function paneNow(name, { picture = false } = {}) {
   const at = ['-t', `=${name}:`];
-  const { err, stdout } = await run('tmux', ['display-message', '-p', ...at, '#{session_name}\t#{alternate_on}\t#{session_created}\t#{pane_pid}\t#{cursor_x}\t#{cursor_y}',
+  const { err, stdout } = await run('tmux', ['display-message', '-p', ...at, '#{session_name}\t#{alternate_on}\t#{session_created}\t#{pane_pid}\t#{cursor_x}\t#{cursor_y}\t#{cursor_flag}',
     ...(picture ? [';', 'capture-pane', '-p', '-e', ...at] : [])]);
   const [facts, ...lines] = (err ? '' : stdout || '').replace(/\n$/, '').split('\n');
-  const [found, alt, born, pid, x, y] = facts.split('\t');
+  const [found, alt, born, pid, x, y, shown] = facts.split('\t');
   return found === name && /^[01]$/.test(alt || '')
-    ? { alt: alt === '1', born: Number(born), pid: Number(pid), cursor: { x: Number(x), y: Number(y) }, lines } : null;
+    ? { alt: alt === '1', born: Number(born), pid: Number(pid), cursor: { x: Number(x), y: Number(y), shown: shown === '1' }, lines } : null;
 }
 
 /**
@@ -6014,16 +6015,18 @@ function readsTerminal({ pid, claude }) {
 }
 
 /**
- * The Claude Code in this pane (paneReader's) that has just been started and has no box yet, or null, also where that
- * cannot be told: its terminal still shows by itself what is typed, as the shell left it. 2.1.355 turns that off 0.03 to
- * 0.08 s after its start, 0.17 s at worst when it comes from the disk, and draws its box 0.36 to 0.52 s after it. One
- * that only prints (`-p`) never does either. A sign-in draws no box, and reads its code with the echo on or off.
+ * The Claude Code in this pane (paneReader's) that has just been started and has drawn nothing yet, or null, also where
+ * that cannot be told. The cursor is still where its Enter has left it, or its terminal still shows by itself what is typed,
+ * as the shell had it. 2.1.355 turns that off 0.03 to 0.08 s after its start, 0.17 s at worst when it comes from the disk,
+ * and draws its box 0.36 to 0.52 s after it: of several lines that are typed in between, each is a message of its own. One
+ * that only prints (`-p`) does neither. A sign-in draws no box, and reads its code with the echo on or off.
  */
 async function startingIn(name) {
   const pane = await paneNow(name, { picture: true });
   const reader = pane && !typing.codeFieldUp(pane.lines) ? paneReader(pane.pid, procParents()) : null;
   if (!reader || !reader.claude) return null;
-  const { err, stdout } = await run('stty', ['-a', '-F', `/proc/${parseInt(reader.id, 10)}/fd/0`], { timeout: 1_000 });
+  if (typing.asEnterLeftIt(pane.lines, pane.cursor)) return reader;
+  const { err, stdout } = await run('stty', ['-a', '-F', `/proc/${parseInt(reader.id, 10)}/fd/0`], { timeout: 3_000 });
   return !err && /(^|\s)echo(\s|;|$)/.test(stdout) ? reader : null;
 }
 

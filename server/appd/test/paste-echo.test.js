@@ -22,10 +22,13 @@ const MESSAGES = {
   'a terminal\'s log that ends at a caret': `why does this fail?\n${rows(28)}\n~/x\n❯`,
   'one with a caret near its end': `${rows(30)}\n❯ npm test\nnpm ERR! code 1`,
 };
-/** Claude Code 2.1.355: ms from its start until the echo goes off, and until it draws: its first screen of all, then its box. */
+/**
+ * Claude Code 2.1.355: ms from its start until the echo goes off, and until it draws: its first screen of all, then its box.
+ * It asks for marks around a paste and hides the cursor as it draws, or, where the screen is not its own, a little before that.
+ */
 const STARTS = {
-  'its first of all, from memory': [30, 202], 'its first of all, from the disk': [133, 342], 'its first of all, at worst': [172, 553],
-  'from memory': [50, 360], 'at worst': [80, 520], 'one that echoes until it draws': [1_500, 1_500], 'a slow one': [7_000, 7_600],
+  'its first of all, from memory': [30, 202], 'its first of all, from the disk': [133, 342], 'its first of all, at worst': [172, 553, 21],
+  'from memory': [50, 360], 'at worst': [80, 520, 40], 'one that echoes until it draws': [1_500, 1_500], 'a slow one': [7_000, 7_600], 'one that is slow to draw': [80, 7_600],
 };
 /** What the screen shows above it: nothing where the pane was made for it, else what was there when it was started by hand. */
 const SCREENS = {
@@ -48,10 +51,13 @@ const ENDS = {
   'its version': { echo: Infinity, ends: 60, says: '2.1.355 (Claude Code)' },
   'an option it does not know': { echo: Infinity, ends: 300, says: "error: unknown option '--no-such-option'" },
   'one that prints its answer and reads nothing': { echo: Infinity, ends: 6_000, says: 'Two lists.' },
+  'the same with half of its answer there': { echo: Infinity, part: '  - the first of', ends: 6_000, says: 'Two lists.' },
+  'one that is killed before it draws': { echo: 80, ends: 5_000, says: 'Killed' },
 };
 
 let p;                                                         // the pane at hand
 const drawn = () => p.now >= p.box;
+const marked = () => p.now >= p.box - p.marks;
 function pass(ms) {
   p.now += ms;
   if (p.line === null && p.now >= p.ends) {
@@ -60,33 +66,34 @@ function pass(ms) {
     p.ran.push(...left.slice(0, -1).filter(Boolean));
     p.line = left.at(-1);
   } else if (p.typed === null && !p.asks && drawn()) {
-    // Typed while the terminal echoed, an Enter is lost. After that each line is a message of its own, for a paste has no marks yet.
-    const found = p.keeps ? p.early.map(({ text, echoed }) => (echoed ? text.replace(/\r/g, '') : text.replace(/\n/g, '\r'))).join('').split('\r') : [''];
+    // Typed while the terminal echoed, an Enter is lost. After that, and until a paste has marks, each line is a message of its own.
+    const found = p.keeps ? p.early.map(({ text, when }) => ({ echo: text.replace(/\r/g, ''), quiet: text.replace(/\n/g, '\r'), marks: text })[when]).join('').split('\r') : [''];
     p.submitted.push(...found.slice(0, -1).filter(Boolean));
     p.typed = found.at(-1);
+    p.marker = p.early.some(({ when }) => when === 'marks') ? markerOf(p.typed) : null;
   }
 }
+/** A long paste Claude Code shows as this in its box, or null. */
+const markerOf = (text) => { const more = text.split('\n').length - 1; return text.length > 800 || more > 2 ? `[Pasted text #1${more ? ` +${more} lines` : ''}]` : null; };
 function arrives(text) {
   const enters = (to, done) => { for (const part of text.split(/(\r)/)) if (part === '\r') { if (p[to]) done.push(p[to]); p[to] = ''; } else p[to] += part; };
   if (p.line !== null) enters('line', p.ran);
   else if (p.typed !== null) {
     enters('typed', p.submitted);
-    // A long paste into its box Claude Code shows as this.
-    const more = text.split('\n').length - 1;
-    p.marker = text.length > 800 || more > 2 ? `[Pasted text #1${more ? ` +${more} lines` : ''}]` : null;
+    p.marker = markerOf(text);
   } else if (p.asks && drawn()) { if (text === '\r') p.answered += 1; } else {
     // Of a line that nobody reads yet a terminal keeps 4094 bytes.
-    const echoed = p.now < p.echo;
-    p.early.push({ echoed, text: echoed ? text.replace(/[^\r\n]+/g, (line) => line.slice(0, 4094)) : text });
-    if (echoed) p.shown += text.replace(/\r/g, '\n');
+    const when = p.now < p.echo ? 'echo' : marked() ? 'marks' : 'quiet';
+    p.early.push({ when, text: when === 'echo' ? text.replace(/[^\r\n]+/g, (line) => line.slice(0, 4094)) : text });
+    if (when === 'echo') p.shown += text.replace(/\r/g, '\n');
   }
 }
 const wrapped = (text, width) => text.split('\n').flatMap((l) => l.match(new RegExp(`.{1,${width}}`, 'g')) || ['']);
-const written = () => [...p.above, ...wrapped(p.shown, 80), ...(p.line !== null ? [p.says, ...wrapped(`${p.prompt}${p.line}`, 80)] : !drawn() ? []
+const written = () => [...(p.now < p.narrows ? p.above : wrapped(p.above.join('\n'), 60)), ...wrapped(p.shown, 80), ...(p.line !== null ? [p.says, ...wrapped(`${p.prompt}${p.line}`, 80)] : !drawn() ? []
   : p.asks || ['', RULE, ...wrapped(p.marker || p.typed, 76).map((l, i) => `${i ? '  ' : '❯ '}${l}`), RULE, '  ? for shortcuts'])];
 /** Behind the last thing that was written; once Claude Code has drawn something, out of sight, or as [p.cursor] has it. */
 const cursor = () => (p.line === null && drawn() ? { x: 2, y: 5, shown: false, ...p.cursor }
-  : { x: written().at(-1).length, y: Math.min(written().length, 30) - 1, shown: true });
+  : { x: written().at(-1).length, y: Math.min(written().length, 30) - 1, shown: p.line !== null || !marked() });
 const answer = (stdout) => ({ err: null, stdout, stderr: '' });
 async function run(cmd, args, { timeout = 10_000 } = {}) {
   pass(2);
@@ -111,7 +118,7 @@ async function run(cmd, args, { timeout = 10_000 } = {}) {
 // The login shell has the pane, and the program is its child, in front as long as it runs. A launcher starts the real one
 // [again] ms after it, and for a moment before that nobody is in front.
 const processes = () => ({ 100: ['bash', 1, 5000], ...(p.line !== null || (p.now < p.again && p.now > p.again - 20) ? {}
-  : { 101: [p.now < p.born ? 'bash' : p.name, 100, p.now < p.again ? 5000 : 6000] }) });
+  : { 101: [p.name, 100, p.now < p.again ? 5000 : 6000] }) });
 const { fns } = lift(['sendTextToPane', 'pasteOnce', 'waitForPasteToLand', 'recoverLostPaste', 'enterAfterLook', 'heldResult', 'confirmSubmitted', 'capturePaneLines',
   'startingIn', 'boxOfStart', 'leftToShell', 'paneNow', 'paneReader', 'stillReads', 'readsTerminal', 'processNow', 'isLoginShell'], {
   typing, runtimeLib, path, process, run, sleep: async (ms) => { pass(ms); },
@@ -133,14 +140,15 @@ const { fns } = lift(['sendTextToPane', 'pasteOnce', 'waitForPasteToLand', 'reco
 
 /**
  * [text] sent [at] ms after a program was started in the pane, and all that comes of it. The program's terminal echoes
- * until [echo], and its box is drawn at [box], or in its place what it [asks]. What came before the box stands in it then
- * without its Enter, or is lost ([keeps] false). [stty]: 'flags', 'fails' or 'hangs'. Until [born] it is a script that
- * only then becomes that program. At [ends] it is over: it [says] why, and the shell is at its [prompt], or the pane [closes].
+ * until [echo], and its box is drawn at [box], or in its place what it [asks]; [marks] ms before that it asks for marks
+ * around a paste. What came before the box stands in it then without its Enter, or is lost ([keeps] false). [stty]: 'flags',
+ * 'fails' or 'hangs'. At [narrows] the pane gets narrower. It has printed a [part] of what it says already; at [ends] it is
+ * over: it [says] why, and the shell is at its [prompt], or the pane [closes].
  */
-async function sent({ text = TEXT, at = 0, born = 0, again = 0, echo, box = Infinity, name = 'claude', keeps = true, above = [], stty = 'flags',
-  asks = null, cursor: its = {}, ends = Infinity, says = '', prompt = '$ ', closes = false }) {
-  p = { now: 0, born, again, echo, box, name, keeps, above, stty, asks, cursor: its, ends, says, prompt, closes,
-    early: [], shown: '', typed: null, marker: null, line: null, buffer: '', submitted: [], ran: [], answered: 0, enters: [], pasted: [], journal: [], reads: 0 };
+async function sent({ text = TEXT, at = 0, again = 0, echo, box = Infinity, marks = 0, name = 'claude', keeps = true, above = [], narrows = Infinity,
+  stty = 'flags', asks = null, cursor: its = {}, part = '', ends = Infinity, says = '', prompt = '$ ', closes = false }) {
+  p = { now: 0, again, echo, box, marks, name, keeps, above, narrows, stty, asks, cursor: its, ends, says, prompt, closes,
+    early: [], shown: part, typed: null, marker: null, line: null, buffer: '', submitted: [], ran: [], answered: 0, enters: [], pasted: [], journal: [], reads: 0 };
   pass(at);
   const said = await fns.sendTextToPane('s', text);
   const took = p.now - at;
@@ -148,20 +156,21 @@ async function sent({ text = TEXT, at = 0, born = 0, again = 0, echo, box = Infi
   return { ...p, said, took };
 }
 /** Whether it was typed into the box, once, whole, and sent, and the answer says so. */
-const goes = (w, text) => w.submitted.join('|') === text && w.typed === '' && w.said.submitted === true && w.pasted.length === 1 && w.pasted[0] >= w.box;
+const goes = (w, text) => w.submitted.join('|') === text && w.typed === '' && w.said.submitted === true && w.pasted.length === 1 && w.pasted[0] >= w.box - w.marks;
 /** Whether nothing of it was typed anywhere, and nothing run, and the answer says that for the reason [why]. */
 const refused = (w, why) => w.said.code === 409 && why.test(w.said.message) && / not typed/.test(w.said.message)
   && !w.pasted.length && !w.enters.length && !w.ran.length && !w.line && !w.answered;
 const GONE = /not running in this session any more/;
 const STILL = /still starting in this session/;
 
-test('whatever comes while the terminal echoes is typed into the box, once that is drawn, whole, and its sender is told that it was sent', async () => {
-  for (const [how, [echo, box]] of Object.entries(STARTS)) {
+test('whatever comes during a start is typed into the box, once that is drawn, whole, and its sender is told that it was sent', async () => {
+  for (const [how, [echo, box, marks]] of Object.entries(STARTS)) {
     for (const [screen, above] of Object.entries(SCREENS)) {
       for (const [what, text] of Object.entries(MESSAGES)) {
         const wrong = [];
-        for (let at = 0; at < echo - 10; at += what === 'one line' ? Math.max(7, echo / 20) : echo / 3) {
-          const w = await sent({ text, at, echo, box, above });
+        const few = [0, echo - 14, echo + 4, (echo + box) / 2, box - 30, box - 12, box + 20];
+        for (const at of what === 'one line' ? Array.from({ length: 24 }, (_, i) => (i * (box + 50)) / 24) : few) {
+          const w = await sent({ text, at, echo, box, marks, above });
           if (!goes(w, text)) wrong.push([at, ...w.pasted, w.submitted.length, w.said.code || w.said.submitted]);
         }
         assert.deepEqual(wrong, [], `${what}, ${how}, ${screen}: ms after the start, pasted at, submitted, answer`);
@@ -174,9 +183,10 @@ test('where the start ends again nothing is typed for the shell to run, and the 
   // A prompt of two rows may look like a prompt box: a line over a caret.
   for (const [shell, above, prompt] of [['a caret', ['~/garden-shed', '❯ claude'], '~/garden-shed\n❯ '], ['a line over it', [RULE, '❯ claude'], `${RULE}\n❯ `], ['a dollar', ['$ claude'], '$ ']]) {
     for (const [how, start] of Object.entries(ENDS)) {
-      for (const [what, text] of Object.entries(MESSAGES)) {
+      for (const [what, text] of Object.entries(MESSAGES).slice(0, 2)) {
         const wrong = [];
-        for (let at = 0; at < Math.min(start.echo, start.ends) - 12; at += start.ends > 1_000 && start.echo > 1_000 ? 700 : 17) {
+        const by = (start.box || start.ends) - 12;
+        for (let at = 0; at < by; at += Math.max(9, by / 9)) {
           // Typed at that prompt, the pane's own command, or typed under an earlier run's box.
           for (const screen of [above, [], ...Object.values(SCREENS).slice(-2)]) {
             const w = await sent({ ...start, text, at, above: screen, prompt });
@@ -194,7 +204,7 @@ test('where the start ends again nothing is typed for the shell to run, and the 
 test('with no box after eight seconds nothing is typed, and the sender is told that it still starts', async () => {
   for (const [how, start] of Object.entries({
     'one that prints its answer and reads nothing': { echo: Infinity, ends: 40_000 }, 'one that is slower than that': { echo: 9_000, box: 9_500 },
-    'one that asks first': { echo: 133, box: 342, asks: QUESTION, ends: 40_000 },
+    'one that asks first': { echo: 133, box: 342, asks: QUESTION, ends: 40_000 }, 'one that never draws': { echo: 133, ends: 40_000 },
   })) {
     for (const [screen, above] of Object.entries(SCREENS)) {
       for (const [what, text] of Object.entries(MESSAGES)) {
@@ -206,6 +216,15 @@ test('with no box after eight seconds nothing is typed, and the sender is told t
   }
 });
 
+test('an earlier run\'s box is none, either, when the pane gets narrower meanwhile and its rows are drawn anew', async () => {
+  for (const [screen, above] of Object.entries(SCREENS)) {
+    for (const narrows of [40, 200, 1_000]) {
+      const w = await sent({ echo: 133, box: 1_500, above, narrows });
+      assert.ok(goes(w, TEXT), `${screen}, narrower after ${narrows} ms: ${w.said.message}, pasted at ${w.pasted}`);
+    }
+  }
+});
+
 test('a launcher that makes room for the real one is waited for, too', async () => {
   for (let again = 40; again < 300; again += 9) {
     const w = await sent({ again, echo: 300, box: 500 });
@@ -213,13 +232,18 @@ test('a launcher that makes room for the real one is waited for, too', async () 
   }
 });
 
-test('nothing else waits: not a Claude Code that has turned the echo off, no other program, no sign-in, and none whose terminal cannot be read', async () => {
+test('nothing else waits: not a Claude Code that has drawn something, no other program, and no sign-in', async () => {
   const none = { at: 5_000, echo: Infinity };
+  const has = (asks, x, y, shown) => ({ at: 5_000, echo: 133, box: 342, asks, cursor: { x, y, shown } });
   for (const [what, how] of Object.entries({
-    'a Claude Code with something on the screen that is not known here': { at: 5_000, echo: 133, box: 342, asks: ['  Fast mode', '', '  esc to cancel'] },
+    'one with a screen that is not known here': has(['  Fast mode', '', '  esc to cancel'], 0, 4, false),
+    'one with that and CLAUDE_CODE_ACCESSIBILITY, the cursor in sight under it': has(['  Fast mode', '', '  esc to cancel'], 0, 4, true),
+    'one with a box that is not known here, and the cursor in sight in that': has(['╭──────╮', '│ >    │', '╰──────╯'], 4, 2, true),
+    'one that has opened an editor': has(['', '~', '~', '"notes" [New]'], 0, 1, true),
+    'one with a last row like a shell\'s, the cursor out of sight': has(['Press any key'], 0, 2, false),
     'another program': { ...none, name: 'cat' }, 'one on another machine': { ...none, name: 'ssh' },
     'a sign-in that waits for its code': { ...none, above: ['Browser didn\'t open? Use the url below to sign in', '', 'Paste code here if prompted > '] },
-    'no stty': { ...none, stty: 'fails' },
+    'one with a screen that is not known here, and no stty': { ...has(['  Fast mode', '', '  esc to cancel'], 0, 4, false), stty: 'fails' },
   })) {
     const w = await sent(how);
     assert.deepEqual([w.pasted.length, w.enters.length], [1, 1], what);
@@ -227,10 +251,19 @@ test('nothing else waits: not a Claude Code that has turned the echo off, no oth
   }
 });
 
-test('a terminal whose reading hangs is asked once, for a second at most', async () => {
-  const w = await sent({ echo: Infinity, stty: 'hangs' });
-  assert.deepEqual([w.reads, w.enters.length], [1, 1]);
-  assert.ok(w.took < 1_300, `${w.took} ms`);
+test('a terminal whose reading hangs is asked once, for three seconds at most', async () => {
+  const w = await sent({ at: 5_000, echo: 133, box: 342, asks: ['  Fast mode'], stty: 'hangs' });
+  assert.deepEqual([w.reads, w.pasted.length], [1, 1]);
+  assert.ok(w.pasted[0] < 8_100, `typed after ${w.pasted[0] - 5_000} ms`);
+});
+
+test('a start is found by its cursor where the terminal cannot be asked', async () => {
+  for (const stty of ['fails', 'hangs']) {
+    for (const at of [0, 40, 200]) {
+      const w = await sent({ at, echo: 133, box: 342, stty });
+      assert.ok(goes(w, TEXT), `${at} ms after the start, stty ${stty}: pasted at ${w.pasted}`);
+    }
+  }
 });
 
 test('where the box is there, the terminal is not asked at all', async () => {

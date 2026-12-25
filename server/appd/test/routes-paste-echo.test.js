@@ -64,17 +64,24 @@ after(async () => {
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
-const post = async (name, text) => {
-  const res = await fetch(`${BASE}/v1/sessions/${name}/keys`, {
-    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ text, keys: ['Enter'] }),
+const api = async (method, what, body) => {
+  const res = await fetch(`${BASE}/v1/sessions/${what}`, {
+    method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body),
   });
   return { status: res.status, ...await res.json() };
 };
+const post = (name, text) => api('POST', `${name}/keys`, { text, keys: ['Enter'] });
+/** Once the daemon is at the message, and has looked at the pane for it. */
+const waitedFor = async (name) => {
+  await until(`${name}: its message is being sent`, async () => (await api('GET', `${name}/typing`)).delivering);
+  await wait(1_000);
+};
 /**
  * [text] sent to [run], the pane's own command or typed by hand at the bottom of a shell that has been used. That shell
- * is there afterwards, too, at its [prompt]. Without a [run] it is the stand-in, with its three times.
+ * is there afterwards, too, at its [prompt]. Without a [run] it is the stand-in, with its three times. [meanwhile] is
+ * what the test does while the message is on its way.
  */
-async function sent(suffix, { raw = 0, box = 'never', ends = '', byHand = false, run = null, text = TEXT, prompt = '$' }) {
+async function sent(suffix, { raw = 0, box = 'never', ends = '', byHand = false, run = null, text = TEXT, prompt = '$', meanwhile = async () => { } }) {
   const name = `${PFX}-${suffix}`;
   const out = path.join(tmp, `${suffix}.out`);
   const cmd = run ? run(out)
@@ -90,6 +97,7 @@ async function sent(suffix, { raw = 0, box = 'never', ends = '', byHand = false,
   const begun = Date.now();
   const answer = post(name, text);
   fs.writeFileSync(`${out}.sent`, '');
+  await meanwhile(name, out);
   return { name, out, ...await answer, took: Date.now() - begun, early: readOr(`${out}.early`),
     journal: () => readOr(path.join(tmp, 'daemon.log')).split('\n').filter((l) => l.includes(` ${name}: `)) };
 }
@@ -100,7 +108,7 @@ const runs = (n, file) => (n ? `look at this:\ntouch ${tmp}/${file}\nand that is
 
 test('it is typed into the box, once that is there, and sent, however Claude Code was started', async () => {
   // Each time is long enough to find the terminal so on a busy machine.
-  const starts = { echoes: [1_500, 1_800] };
+  const starts = { echoes: [1_500, 1_800], quiet: [0, 1_500] };
   await Promise.all(Object.entries(starts).flatMap(([how, [raw, box]]) => [false, true].flatMap((byHand) => [0, 1].map(async (lines) => {
     const text = runs(lines, 'run');
     const s = await sent(`${how}${byHand ? '-hand' : ''}${lines ? '-lines' : ''}`, { raw, box, byHand, text });
@@ -109,18 +117,21 @@ test('it is typed into the box, once that is there, and sent, however Claude Cod
 });
 
 test('where Claude Code ends again the shell under it is given nothing, whatever its prompt, and the sender is told at once', async () => {
-  const starts = { echoes: 'never' };
-  await Promise.all(Object.entries(starts).flatMap(([how, raw]) => ['❯', '$'].flatMap((prompt) => [false, true].flatMap((byHand) => [0, 1].map(async (lines) => {
-    const s = await sent(`over-${how}-${prompt === '$' ? 'dollar' : 'caret'}${byHand ? '-hand' : ''}${lines ? '-lines' : ''}`, { raw, ends: 700, byHand, prompt, text: runs(lines, 'run-over') });
+  const starts = { echoes: 'never', quiet: 0 };
+  await Promise.all(Object.entries(starts).flatMap(([how, raw]) => ['❯', '$'].flatMap((prompt) => [false, true].map(async (byHand) => {
+    let ended = 0;
+    const meanwhile = async (name, out) => { await waitedFor(name); fs.writeFileSync(`${out}.end`, ''); ended = Date.now(); };
+    const s = await sent(`over-${how}-${prompt === '$' ? 'dollar' : 'caret'}${byHand ? '-hand' : ''}`,
+      { raw, ends: 'told', byHand, prompt, text: runs(byHand === (prompt === '$'), 'run-over'), meanwhile });
     assert.deepEqual([s.status, /not running in this session any more.* not typed/.test(s.error)], [409, true], `${s.name}: ${s.error}`);
-    assert.ok(s.took < 4_000, `${s.name}: told after ${s.took} ms`);
+    assert.ok(Date.now() - ended < 4_000, `${s.name}: told ${Date.now() - ended} ms after that`);
     assert.deepEqual([lastRow(s.name), s.early], [prompt, ''], s.name);
-  })))));
+  }))));
   assert.ok(!fs.existsSync(`${tmp}/run-over`), 'no shell has run it');
 });
 
 test('with no box after eight seconds nothing is typed, and the sender is told; nor has the shell anything to run when that program ends', async () => {
-  const starts = { echoes: 'never' };
+  const starts = { echoes: 'never', quiet: 0 };
   await Promise.all(Object.entries(starts).map(async ([how, raw]) => {
     const s = await sent(`none-${how}`, { raw, ends: 'told', byHand: true, text: runs(1, 'run-late') });
     assert.deepEqual([s.status, /still starting in this session.* not typed/.test(s.error)], [409, true], `${s.name}: ${s.error}`);
