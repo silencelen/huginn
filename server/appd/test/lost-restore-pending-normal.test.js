@@ -45,11 +45,13 @@ function seedPending(names) {
   }));
 }
 
-function checkBack(names, calls) {
+async function checkBack(names, calls) {
   for (const n of names) {
     assert.ok(h.hasSession(n), `${n} is back`);
     assert.ok(calls.some((c) => c.args === `--resume ${ID[n]}`), `${n} on its own conversation: ${JSON.stringify(calls)}`);
   }
+  // The daemon writes a session's line after it has made it: the last one may still be on its way.
+  await h.until(() => names.every((n) => h.restoreOrder().includes(n)), ACT_MS, 'the journal to name each of them');
   // Smallest transcript first: p2 (1000), p3 (2000), p1 (3000).
   assert.deepEqual(h.restoreOrder().slice(-3), [names[1], names[2], names[0]]);
 }
@@ -71,7 +73,7 @@ test('the same boot, no server — a person\'s pending restore of normal rows is
   assert.equal((await h.settledCalls()).length, 0, 'nothing recreated under the memory floor');
   h.meminfo(12);
   await h.until(() => N.every((n) => h.hasSession(n)), ACT_MS, 'the pending normal rows back after a same-boot no-server start');
-  checkBack(N, await h.settledCalls());
+  await checkBack(N, await h.settledCalls());
   assert.match(h.log(), /the same boot: this daemon restarted after the loss/, 'the same-boot path');
   assert.match(h.log(), /3 session\(s\) somebody asked for were still to be brought back/);
   assert.equal(h.pushes().length, 0, 'a person\'s run pushes nothing');
@@ -86,7 +88,7 @@ test('a server that answers — a person\'s pending restore of normal rows is fi
   const calls0 = (await h.settledCalls()).length;
   d = await h.boot();
   await h.until(() => N.every((n) => h.hasSession(n)), ACT_MS, 'the pending normal rows back beside a server that answers');
-  checkBack(N, (await h.settledCalls()).slice(calls0));
+  await checkBack(N, (await h.settledCalls()).slice(calls0));
   assert.match(h.log(), /3 session\(s\) were still to be brought back when this daemon stopped/, 'the resume path');
 });
 
@@ -99,6 +101,6 @@ test('a reboot — a person\'s pending restore of normal rows is finished', asyn
   const calls0 = (await h.settledCalls()).length;
   d = await h.boot();
   await h.until(() => N.every((n) => h.hasSession(n)), ACT_MS, 'the pending normal rows back after a reboot');
-  checkBack(N, (await h.settledCalls()).slice(calls0));
+  await checkBack(N, (await h.settledCalls()).slice(calls0));
   assert.match(h.log(), /tmux server is gone \(reboot\?\); 3 recorded session\(s\) to bring back/, 'the reboot path');
 });
