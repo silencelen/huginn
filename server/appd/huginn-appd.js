@@ -24583,6 +24583,7 @@ async function handleRequest(req, res) {
         if (sessionBorn.has(from)) { sessionBorn.set(actual, sessionBorn.get(from)); sessionBorn.delete(from); }
         if (unmarkedHeld.delete(from)) unmarkedHeld.add(actual);
         if (exitAsked.has(from)) { exitAsked.set(actual, exitAsked.get(from)); exitAsked.delete(from); }
+        if (arrowOwed.has(from)) { arrowOwed.set(actual, arrowOwed.get(from)); arrowOwed.delete(from); }
         // And what the typing path remembers about it (forgetSessionMemory): the
         // last paste, which the duplicate rule and the draft guard read, travels
         // with the session it was typed into. Left on the old name, the next
