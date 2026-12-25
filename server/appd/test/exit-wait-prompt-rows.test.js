@@ -91,3 +91,12 @@ test('a prompt is the last row with the cursor behind it', () => {
   assert.equal(at(['', ''], 0, 0), false);
   assert.equal(at(rows, NaN, NaN), false, 'tmux did not say where it is');
 });
+
+test('its columns count, not its characters: an accent of its own, or a joined emoji, takes none', () => {
+  // Each with the columns that it takes in tmux, from its first to its last sign.
+  for (const [row, columns] of [['me ~/cafe\u0301 $', 11], ['~/e\u0301te\u0301 %', 7], ['\u2699\ufe0f ~ #', 5], ['\u{1F468}\u200D\u{1F469}\u200D\u{1F467} $', 4], ['~/\u200b\u2060notes >', 9]]) {
+    assert.equal(typing.atShellPrompt([row, ''], { x: columns + 1, y: 0 }), true, row);
+    assert.equal(typing.atShellPrompt([row, ''], { x: 0, y: 1 }), false, `${row}: printed`);
+  }
+  assert.equal(typing.atShellPrompt(['cafe\u0301 45%', ''], { x: 8, y: 0 }), false, 'a progress bar');
+});

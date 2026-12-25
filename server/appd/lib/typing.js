@@ -872,8 +872,11 @@ function shellPromptRow(row) {
 function atShellPrompt(lines, { x, y }) {
   const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
   const last = plain.findLastIndex((l) => l !== '');
-  return last >= 0 && y === last && x > [...plain[last]].length && shellPromptRow(plain[last]);
+  return last >= 0 && y === last && x > signsIn(plain[last]) && shellPromptRow(plain[last]);
 }
+const SIGNS = new Intl.Segmenter('en', { granularity: 'grapheme' });
+/** How many signs of a row take up room: an accent that is a character of its own (`e\u0301`) stands on the letter before it. */
+function signsIn(row) { return [...SIGNS.segment(row)].filter(({ segment }) => segment.replace(INVISIBLE_RE, '')).length; }
 
 /**
  * ─── PASTE SETTLED ─────────────────────────────────────────────────────────
