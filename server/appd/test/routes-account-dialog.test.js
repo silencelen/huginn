@@ -317,7 +317,7 @@ test('nor to the shell a plain "/exit" leaves, when it was typed while the messa
 
 test('once that shell is at its prompt, what is started there gets its messages at once, whatever it is called', async () => {
   await withDaemon();
-  const name = await asking('prompt', { knobs: { HG_FAKE_ACCOUNT_LINES: '0' }, then: home('prompt').shell });
+  const name = await asking('prompt', { knobs: { HG_FAKE_ACCOUNT_GONE: '1', HG_FAKE_ACCOUNT_LINES: '0' }, then: home('prompt').shell });
   await message(name, HARM);
   await answer(name, 1);
   assert.match((await over(name)).lastError || '', /claude is not running in this session/);
