@@ -359,7 +359,7 @@ async function startDaemon(root, extra = {}) {
       SLOWDISK_ASYNC: '1',
       SLOWDISK_MS: '2000',
       // The write path only: the tmp files the row 1, 3 and 4 writers rename into place.
-      SLOWDISK_ONLY: '^(active-sessions\\.json\\.tmp|headroom\\.json\\.tmp|headroom/fable-sessions\\.tmp)$',
+      SLOWDISK_ONLY: '^(active-sessions\\.json\\.tmp|headroom(-settings)?\\.json\\.tmp|headroom/fable-sessions\\.tmp)$',
       ...extra,
     },
     stdio: ['ignore', 'pipe', 'pipe'],

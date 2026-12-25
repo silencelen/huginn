@@ -18788,6 +18788,15 @@ function saveHeadroomSettings(s) {
   headroomSettingsFile().note(parseHeadroomSettings(JSON.stringify(s)));
   return s;
 }
+/**
+ * A route's save: none where the file says the same already (`before`, as a step of freshHeadroomSettings has it).
+ * That write holds the loop, and the apps send their whole form each time. Whether there was one.
+ */
+function saveChangedHeadroomSettings(s, before) {
+  if (JSON.stringify(s) === JSON.stringify(before)) return false;
+  saveHeadroomSettings(s);
+  return true;
+}
 
 /**
  * The settings file in memory, re-checked off the loop (lib/statefile.js
@@ -23232,11 +23241,10 @@ async function handleRequest(req, res) {
           }
           if (w.ok && w.changed) log(`headroom: Claude Code's default model -> ${r.settings.defaultModel} (from the apps)`);
         }
-        saveHeadroomSettings(r.settings);
-        return r;
+        return { ...r, changed: saveChangedHeadroomSettings(r.settings, before) };
       }).catch(settingsLate);
       if (v.error) return sendErr(res, v.code, v.error);
-      log('headroom: settings updated');
+      if (v.changed) log('headroom: settings updated');
       // Act on the new numbers now rather than at the next tick: a threshold
       // lowered past where the account already sits should do something.
       headroomTick().catch(() => { });
@@ -23262,7 +23270,7 @@ async function handleRequest(req, res) {
       // Merged onto the file as it stands now, one save at a time (freshHeadroomSettings).
       const v = await freshHeadroomSettings((before) => {
         const r = headroomLib.validateSettings({ accountSwitch: patch }, before);
-        if (r.ok) saveHeadroomSettings(r.settings);
+        if (r.ok) saveChangedHeadroomSettings(r.settings, before);
         return r;
       }).catch(settingsLate);
       if (!v.ok) return sendErr(res, v.code || 400, v.error);
