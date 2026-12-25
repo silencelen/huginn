@@ -277,6 +277,8 @@ test('ATTACK 9: the swept socket (same pid, same start time after SIGUSR1): noth
   fs.unlinkSync(sockPath);
   try {
     await until(() => fs.existsSync(sockPath), ACT_MS, 'the daemon to have the socket recreated');
+    // The daemon signals first and writes its line after that: the socket may be there before the line.
+    await until(() => /asked it to recreate the socket/.test(daemonLog()), ACT_MS, 'the daemon to say what it did');
     assert.match(daemonLog(), /asked it to recreate the socket \(SIGUSR1\)/);
     assert.deepEqual(serverNow(), X, 'the same server: same pid, same start time');
     await until(() => !registry()[A], ACT_MS, 'A, which ended in this server, to be pruned');
