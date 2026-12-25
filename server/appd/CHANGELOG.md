@@ -36,9 +36,9 @@ version number collided. Entries below are reconstructed from the shipping commi
   itself shows what is typed, and that was taken for Claude Code having it: the Enter came before the prompt box, the
   message stayed in the box, and the answer said that it was sent. The Enter now waits for the box, for three seconds at
   most, and without a box the answer does not say so.
-- A message with a line of more than 4094 bytes is not cut when it is sent during such a start: it is typed once the
-  terminal does not show it by itself any more. If that takes more than three seconds, nothing is typed and its sender
-  gets an error.
+- A message of several lines, or of more than 4094 bytes, that comes at such a moment is typed into the prompt box once
+  that is there. Before that the terminal cuts a long line, and the shell runs the lines when the start ends again. If
+  there is no box within three seconds, nothing is typed and its sender gets an error.
 - A long message with a `❯` at the start of one of its last lines, as in a terminal's log, goes in once and not twice
   when it is sent during a start.
 

@@ -646,7 +646,8 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
    to 0.52 s after its start. What is typed meanwhile is on screen by the terminal's own echo, and nobody
    has read it: its Enter waits for a drawn box (`echoesForClaude`, which asks `stty`) that was not there
    before (`boxDrawn`), and is not pressed when the start has ended again (`leftToShell`): the login shell
-   has the message then. A line of over 4094 bytes is typed after the echo. Tests: `typing.test.js` (it
+   has the message then. Several lines, or over 4094 bytes, are typed only into the drawn box (`needsBox`):
+   the shell runs the lines it finds, and the terminal cuts a long one. Tests: `typing.test.js` (it
    sweeps every fixture and asserts each still reads as a dialog), `routes-typing.test.js`,
    `routes-paste-delivery.test.js`, `routes-paste-settle.test.js`, `paste-echo.test.js`,
    `routes-paste-echo.test.js`, `routes-queue-boundary.test.js`.

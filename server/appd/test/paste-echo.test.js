@@ -45,8 +45,12 @@ const rows = (n) => Array.from({ length: n }, (_, i) => `step ${i} of the build`
 let p;                                                         // the pane at hand
 function pass(ms) {
   p.now += ms;
-  if (p.line === null && p.now >= p.ends) p.line = p.ends < p.echo ? p.early : '';       // the shell reads what nobody has read
-  else if (p.typed === null && !p.asks && p.now >= p.box) p.typed = p.keeps ? p.early.replace(/\r/g, '') : '';
+  if (p.line === null && p.now >= p.ends) {
+    // What nobody has read the shell reads: it runs each whole line at once, and the last one stands at its prompt.
+    const left = p.ends < p.echo ? p.early.split(/[\r\n]/) : [''];
+    p.ran.push(...left.slice(0, -1).filter(Boolean));
+    p.line = left.at(-1);
+  } else if (p.typed === null && !p.asks && p.now >= p.box) p.typed = p.keeps ? p.early.replace(/\r/g, '') : '';
 }
 function arrives(text) {
   const enters = (to, done) => { for (const part of text.split(/(\r)/)) if (part === '\r') { if (p[to]) done.push(p[to]); p[to] = ''; } else p[to] += part; };
@@ -88,7 +92,7 @@ async function run(cmd, args, { timeout = 10_000 } = {}) {
 // The login shell has the pane, and the program is its child, in front as long as it runs.
 const processes = () => ({ 100: ['bash', 1], ...(p.line === null ? { 101: [p.now < p.born ? 'bash' : p.name, 100] } : {}) });
 const { fns } = lift(['sendTextToPane', 'pasteOnce', 'waitForPasteToLand', 'recoverLostPaste', 'enterAfterLook', 'heldResult', 'confirmSubmitted', 'capturePaneLines',
-  'echoesForClaude', 'leftToShell', 'paneNow', 'paneReader', 'readsTerminal', 'processNow', 'isLoginShell'], {
+  'echoesForClaude', 'leftToShell', 'newBoxOn', 'paneNow', 'paneReader', 'readsTerminal', 'processNow', 'isLoginShell'], {
   typing, runtimeLib, path, process, run, sleep: async (ms) => { pass(ms); },
   runStdin: async (_, __, text) => { pass(2); p.buffer = text; return answer(''); },
   procParents: () => new Map(Object.entries(processes()).map(([pid, [, ppid]]) => [Number(pid), { ppid, start: '5000' }])),
@@ -173,6 +177,23 @@ test('where Claude Code ends again it is neither pasted into the shell nor run b
   }
 });
 
+test('nor are the lines of a message of several, which the shell runs without any Enter of ours', async () => {
+  const lines = `${TEXT}\nrm -r garden-shed\nand that is all`;
+  for (const prompt of ['$ ', '❯ ']) {
+    const starts = { ...ENDS, 'one that prints and reads nothing': { echo: Infinity, ends: 40_000 }, 'one that asks first': { echo: 133, box: 342, asks: QUESTION, ends: Infinity } };
+    for (const [how, start] of Object.entries(starts)) {
+      const wrong = [];
+      for (let at = 0; at < Math.min(start.ends, 1_500) - 10; at += at < Math.min(start.echo, 300) ? 17 : 210) {
+        const w = await sent({ ...start, text: lines, at, prompt });
+        pass(40_000);
+        const told = w.said.code === 409 && /(stopped running|not running|still starting) in this session/.test(w.said.message);
+        if (p.ran.length || w.ran.length || (at < Math.min(start.echo, start.ends) - 12 && (!told || w.pasted.length || w.answered))) wrong.push([at, p.ran.length, w.pasted.length, w.said.code || w.said.submitted]);
+      }
+      assert.deepEqual(wrong, [], `${how}, at ${prompt}: ms after the start, run, pasted, answer`);
+    }
+  }
+});
+
 test('after an echo a caret with no box around it is not pasted into', () => {
   const screens = { [`${RULE}\n❯\n${RULE}\n  ? for shortcuts`]: 'resend', '~/garden-shed\n❯': 'leave' };
   for (const [screen, what] of Object.entries(screens)) assert.equal(typing.recoveryDecision(screen.split('\n'), { text: TEXT, echoed: true }), what, screen);
@@ -217,18 +238,22 @@ test('a message of many rows with a caret of its own, a terminal\'s log, goes in
   }
 });
 
-test('a line too long for a terminal that nobody reads is typed once Claude Code reads it, whole', async () => {
+test('several lines, or one too long for a terminal that nobody reads, are typed into the box once it is there, whole', async () => {
   const long = `${'w '.repeat(2_400)}THE END`;
-  for (const [how, [echo, box]] of Object.entries(STARTS)) {
-    const wrong = [];
-    for (let at = 0; at <= box + 50; at += Math.max(23, echo / 30)) {
-      const w = await sent({ text: long, at, echo, box });
-      if (w.submitted.join('|') !== long || w.pasted.length !== 1) wrong.push([at, w.pasted.length, w.submitted.map((t) => t.length), w.said.submitted]);
+  for (const text of [long, `${TEXT}\nand another line`]) {
+    for (const [how, [echo, box]] of Object.entries(STARTS)) {
+      for (const [screen, above] of Object.entries(SCREENS)) {
+        const wrong = [];
+        for (const at of [0, echo / 2, echo - 14, box + 20]) {
+          const w = await sent({ text, at, echo, box, above });
+          if (w.said.submitted !== true || w.submitted.join('|') !== text || w.pasted.length !== 1 || w.pasted[0] < box) wrong.push([at, ...w.pasted, w.submitted.map((t) => t.length).join(), w.said.submitted]);
+        }
+        assert.deepEqual(wrong, [], `${how}, ${screen}: ms after the start, pasted at, lengths submitted, answer`);
+      }
     }
-    assert.deepEqual(wrong, [], `${how}: ms after the start, pasted, lengths submitted, answer`);
   }
   const fits = 'w'.repeat(4_094);
-  assert.deepEqual((await sent({ text: `${fits}\n${fits}`, echo: 133, box: 342 })).pasted.map((at) => at < 60), [true], 'lines that fit do not wait');
+  assert.deepEqual((await sent({ text: fits, echo: 133, box: 342 })).pasted.map((at) => at < 60), [true], 'one line that fits does not wait');
 
   const late = await sent({ text: long, echo: 9_000, box: 9_500 });
   assert.deepEqual([late.said.ok, late.said.code, late.pasted.length, late.enters.length], [false, 409, 0, 0]);

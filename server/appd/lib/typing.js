@@ -918,12 +918,14 @@ function signsIn(row) { return [...SIGNS.segment(row)].filter(({ segment }) => s
 const PASTE_SETTLE_MS = 3_000;
 /** How often the settle check re-reads the pane. One capture-pane each. */
 const PASTE_SETTLE_POLL_MS = 50;
-/** How often a message that waits for the end of the echo asks again. One walk over /proc each. */
-const ECHO_POLL_MS = 200;
 /** Of a line that nobody has read yet a terminal keeps so many bytes, and drops the rest, as long as it echoes. */
 const TERMINAL_LINE_BYTES = 4_094;
-/** Whether a line of [text] is longer than that. */
-function outgrowsTerminal(text) { return String(text).split('\n').some((line) => Buffer.byteLength(line) > TERMINAL_LINE_BYTES); }
+/**
+ * Whether [text] must not stand in a terminal unread. A line may be cut there. Of several lines the shell runs all but the
+ * last, with no Enter of ours, when it is the next to read; and a Claude Code that has read it, but has no box yet, may
+ * take each line for a message.
+ */
+function needsBox(text) { return /[\r\n]/.test(text) || Buffer.byteLength(text) > TERMINAL_LINE_BYTES; }
 /** How long after Enter the composer has to empty before that is worth logging. */
 const SUBMIT_CONFIRM_MS = 1_000;
 const SUBMIT_CONFIRM_POLL_MS = 100;
@@ -2806,7 +2808,7 @@ function typingSnapshot(q, nowMs = Date.now(), intoDraft = null) {
 module.exports = {
   SESSION_TEXT_MAX, SENDKEYS_BUDGET, CHUNK_SIZE, TYPING_POLL_MS,
   QUEUE_MAX_WAIT_MS, STARTUP_GRACE_MS,
-  PASTE_SETTLE_MS, PASTE_SETTLE_POLL_MS, ECHO_POLL_MS, outgrowsTerminal, SUBMIT_CONFIRM_MS, SUBMIT_CONFIRM_POLL_MS, SUBMIT_CONFIRM_HELD_MS, SUBMIT_CONFIRM_LOOKS,
+  PASTE_SETTLE_MS, PASTE_SETTLE_POLL_MS, needsBox, SUBMIT_CONFIRM_MS, SUBMIT_CONFIRM_POLL_MS, SUBMIT_CONFIRM_HELD_MS, SUBMIT_CONFIRM_LOOKS,
   composerText, pasteProbe, pasteProbes, pasteLanded, pasteIndistinguishable, composerCleared,
   composerEmpty, recoveryDecision, stripGhost, pasteSafe, sendable, boxHoldsExactly, boxIsOurs,
   enterRefusal, enterHeldLogLine, slashMenuUnderBox, withoutSlashMenu, exitLinesShown,

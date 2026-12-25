@@ -5466,6 +5466,16 @@ function heldResult(name, text, held, fields) {
   return { ok: true, ...fields, submitted: false, held };
 }
 
+/** The pane's lines once a prompt box is on it that was not there [before], or null: none within the time that a paste has to land. */
+async function newBoxOn(name, before) {
+  for (const by = Date.now() + typing.PASTE_SETTLE_MS; Date.now() < by;) {
+    await sleep(typing.PASTE_SETTLE_POLL_MS);
+    const now = await capturePaneLines(name);
+    if (now && typing.boxDrawn(now, before)) return now;
+  }
+  return null;
+}
+
 async function sendTextToPane(name, text, { submit = true, boxHolds = null, typed = false, shell = false, requireBare = false } = {}) {
   const target = `=${name}:`;
   /**
@@ -5589,18 +5599,17 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
   let before = submit ? await capturePaneLines(name) : null;
   // With nothing but Claude Code's own rows under it the box is the live one, and nothing has to be asked.
   let echoed = !!before && typing.promptBackAfterMs(before) !== typing.PROMPT_BACK_MS && await echoesForClaude(name, before);
-  // ⚠ A LINE LONGER THAN SUCH A TERMINAL KEEPS WOULD BE CUT, and sent so. It is typed when the echo is over.
-  if (echoed && typing.outgrowsTerminal(text)) {
-    for (const by = Date.now() + typing.PASTE_SETTLE_MS; echoed && Date.now() < by;) {
-      await sleep(typing.ECHO_POLL_MS);
-      echoed = await echoesForClaude(name, before);
+  // ⚠ NOBODY READS THAT TERMINAL YET, and not every message may stand there so (typing.needsBox): the shell would run its
+  // lines if that start ends again. Such a one is typed into the box, once that is drawn, or not at all.
+  if (echoed && typing.needsBox(text)) {
+    before = await newBoxOn(name, before);
+    if (!before) {
+      const over = await leftToShell(name);
+      const why = over ? 'claude is not running in this session any more' : 'claude is still starting in this session';
+      log(`typing: ${name}: ${why}; a message of several lines, or a very long one, was not typed`);
+      return { ok: false, code: 409, message: `${why}, so the message was not typed. Send it again ${over ? 'once it runs' : 'in a moment'}.` };
     }
-    if (echoed || await leftToShell(name)) {
-      const why = echoed ? 'claude is still starting in this session' : 'claude is not running in this session any more';
-      log(`typing: ${name}: ${why}; a message with a line too long for the terminal to keep was not typed`);
-      return { ok: false, code: 409, message: `${why}, so the message was not typed. Send it again${echoed ? ' in a moment' : ' once it runs'}.` };
-    }
-    before = await capturePaneLines(name);
+    echoed = false;
   }
   // ⚠ `requireBare` (only the queued-message edit's retype, lib/queueedit.js):
   // pasteOnce loads the buffer, THEN looks at the pane, and only the paste

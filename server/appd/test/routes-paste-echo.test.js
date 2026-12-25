@@ -68,11 +68,11 @@ after(async () => {
  * [text] sent to [run], the pane's own command or typed by hand at the bottom of a shell that has been used. That shell
  * is there afterwards, too, at its [prompt].
  */
-async function sent(suffix, { raw = 0, box = 0, byHand = false, run = null, text = TEXT, prompt = '$' }) {
+async function sent(suffix, { raw = 0, box = 0, waits = '', byHand = false, run = null, text = TEXT, prompt = '$' }) {
   const name = `${PFX}-${suffix}`;
   const out = path.join(tmp, `${suffix}.out`);
   const cmd = run ? run(out)
-    : `env HG_ECHO_OUT=${out} HG_ECHO_RAW_MS=${raw} HG_ECHO_BOX_MS=${box} ${tmp}/bin/claude ${path.join(__dirname, 'fixtures', 'echo-claude.js')}`;
+    : `env HG_ECHO_OUT=${out} HG_ECHO_RAW_MS=${raw} HG_ECHO_BOX_MS=${box} HG_ECHO_WAIT_MS=${waits} ${tmp}/bin/claude ${path.join(__dirname, 'fixtures', 'echo-claude.js')}`;
   const shell = `exec env PS1='${prompt} ' bash --noprofile --norc`;
   sh(['new-session', '-d', '-s', name, '-c', tmp, '-x', '80', '-y', byHand ? '40' : '24', byHand ? `seq 60; ${shell}` : `${cmd}; ${shell}`]);
   if (byHand) {
@@ -108,6 +108,20 @@ test('where Claude Code ends again the shell under it is given nothing, whatever
     assert.equal(paneOf(s.name).trimEnd().split('\n').pop().trimEnd(), `${prompt} ${stands}`.trimEnd(), s.name);
   }))));
   assert.ok(!fs.existsSync(`${tmp}/run-by-a-shell`), 'no shell has run it');
+});
+
+test('a message of several lines is typed into the box, whole, and never where a shell may read it', async () => {
+  const text = `look at this:\ntouch ${tmp}/lines-run-by-a-shell\nand that is all`;
+  await Promise.all(['❯', '$'].flatMap((prompt) => [false, true].map(async (byHand) => {
+    const who = `${prompt === '$' ? 'dollar' : 'caret'}${byHand ? '-hand' : ''}`;
+    const into = await sent(`lines-${who}`, { raw: 133, box: 206, waits: 1_500, byHand, text, prompt });
+    assert.deepEqual([into.delivered, into.submitted, readOr(into.out), boxOf(into.name), into.journal()], [true, true, `${text}\n`, '', []], into.name);
+    // One that ends and has read nothing: a shell runs each whole line that it finds, with no Enter of ours.
+    const over = await sent(`lines-unread-${who}`, { raw: 'never', box: 'ends', waits: 1_500, byHand, text, prompt });
+    assert.deepEqual([over.status, /not running in this session any more.* not typed/.test(over.error)], [409, true], `${over.name}: ${over.error}`);
+    assert.equal(paneOf(over.name).trimEnd().split('\n').pop().trimEnd(), prompt, over.name);
+  })));
+  assert.ok(!fs.existsSync(`${tmp}/lines-run-by-a-shell`), 'no shell has run it');
 });
 
 test('where the box is not there within three seconds the answer does not say that it was sent', async () => {
