@@ -58,6 +58,14 @@
  *                                       rendered into the composer at paint time
  *                                       with every newline stripped, i.e. the
  *                                       message arrives and its Enter does not
+ *              HG_FAKE_CLAUDE_AFTER_INPUT  '1' — the composer is not drawn before something
+ *                                       has arrived, however late that is, but a moment
+ *                                       after it: for a test whose message has to beat
+ *                                       the paint, on a machine that may hold up the
+ *                                       sender for longer than the phases above take.
+ *                                       `<out>.reads` is there from when this reads what
+ *                                       arrives: before that nothing should be sent, or a
+ *                                       late start counts as the phases do
  *              HG_FAKE_CLAUDE_BANNER_TEXT  what the caret-free console phase prints
  *                                       instead of the default warnings. A pane
  *                                       whose pre-composer text happens to END in
@@ -93,6 +101,9 @@ const BANNER_MS = Number(process.env.HG_FAKE_CLAUDE_BANNER_MS || 600);
 const TRUST = process.env.HG_FAKE_CLAUDE_TRUST === '1';
 const PREBUF = process.env.HG_FAKE_CLAUDE_PREBUF === 'stuck' ? 'stuck' : 'lost';
 const TYPED = process.env.HG_FAKE_CLAUDE_TYPED || '';
+const AFTER_INPUT = process.env.HG_FAKE_CLAUDE_AFTER_INPUT === '1';
+/** So long after its first bytes a paste has arrived, and the Enter that rides with it. */
+const AFTER_INPUT_MS = 300;
 /**
  * The dim inline SUGGESTION the real TUI offers in an EMPTY box (P-14) — the
  * last thing typed here, drawn in SGR-2 and taken with →. It is not typed and
@@ -251,6 +262,8 @@ function drawTrust() {
 let accepting = false;
 let buf = '';
 let held = '';   // 'stuck' mode only: bytes that arrived before the paint
+let arrived = 0;      // when the first of those did: AFTER_INPUT goes by that
+let comesUp = null;   // AFTER_INPUT only: what draws the composer, while that waits for them
 
 const clean = (s) => String(s).replace(/\[20[01]~/g, '');
 
@@ -285,6 +298,7 @@ process.stdin.on('data', (d) => {
     // newline. 'lost': nobody is reading, and the real thing discards it.
     if (PREBUF === 'stuck') { held += d; fs.appendFileSync(`${OUT}.held`, d); }
     else fs.appendFileSync(`${OUT}.lost`, d);
+    if (!arrived) { arrived = Date.now(); if (comesUp) setTimeout(comesUp, AFTER_INPUT_MS); }
     return;
   }
   buf += d;
@@ -361,6 +375,7 @@ process.stdin.on('data', (d) => {
   render();
 });
 process.stdin.resume();
+if (AFTER_INPUT) fs.writeFileSync(`${OUT}.reads`, '');
 
 // The hint under the box follows the file: a Monitor that ends redraws it on
 // the real thing too, without a keystroke.
@@ -385,22 +400,28 @@ setTimeout(() => {
   if (RESUME_ID) process.stdout.write(`Resuming ${RESUME_ID}\n`);
   setTimeout(() => {
     if (TRUST) { drawTrust(); return; }   // never accepting: a blind Enter here exits
-    accepting = true;
-    // ⚠ THE HELD BYTES ARRIVE, THE ENTER DOES NOT. Measured on the real
-    // binary: a paste that beat the paint by ~1-2 s is rendered into the
-    // composer at paint time with its newline gone, so the message is on
-    // screen and no turn ever starts. That is the band the owner kept hitting.
-    if (held) { buf = held.replace(/[\r\n]/g, ''); held = ''; }
-    // Somebody was typing while the paste went nowhere. Whatever is in the box
-    // at paint time is THEIRS, and a recovery that pastes over it turns a lost
-    // message into a mangled one.
-    else if (TYPED) {
-      buf = TYPED;
-      // A box whose text begins with `!` IS in shell mode holding the rest —
-      // the same rule the data handler applies to a typed or pasted `!` — so
-      // a test can stand up a pane with a `!`-headed message parked in it.
-      if (buf.startsWith('!')) { shellMode = true; buf = buf.slice(1); }
-    }
-    render();
+    if (!AFTER_INPUT) comeUp();
+    else if (!arrived) comesUp = comeUp;
+    else setTimeout(comeUp, Math.max(0, arrived + AFTER_INPUT_MS - Date.now()));
   }, BANNER_MS);
 }, BOOT_MS);
+
+function comeUp() {
+  accepting = true;
+  // ⚠ THE HELD BYTES ARRIVE, THE ENTER DOES NOT. Measured on the real
+  // binary: a paste that beat the paint by ~1-2 s is rendered into the
+  // composer at paint time with its newline gone, so the message is on
+  // screen and no turn ever starts. That is the band the owner kept hitting.
+  if (held) { buf = held.replace(/[\r\n]/g, ''); held = ''; }
+  // Somebody was typing while the paste went nowhere. Whatever is in the box
+  // at paint time is THEIRS, and a recovery that pastes over it turns a lost
+  // message into a mangled one.
+  else if (TYPED) {
+    buf = TYPED;
+    // A box whose text begins with `!` IS in shell mode holding the rest —
+    // the same rule the data handler applies to a typed or pasted `!` — so
+    // a test can stand up a pane with a `!`-headed message parked in it.
+    if (buf.startsWith('!')) { shellMode = true; buf = buf.slice(1); }
+  }
+  render();
+}

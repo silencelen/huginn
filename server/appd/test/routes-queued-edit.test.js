@@ -33,7 +33,7 @@ const PFX = `qe-${process.pid}`;
 const SID = '00000000-0000-4000-8000-000000000002';
 const RULE = '─'.repeat(60);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-let tmp, token, daemon, base, stateDir;
+let tmp, shimDir, token, daemon, base, stateDir;
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -115,11 +115,14 @@ async function ccIds(name) {
 let MODAL, DRAFT, HELD, CHAT_LONG_CAP;
 
 before(async () => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'appd-qedit-'));
-  for (const d of ['state', 'data', 'claude', 'scratch', 'shim']) fs.mkdirSync(path.join(tmp, d));
+  // In memory (Linux; elsewhere the usual folder): the daemon gives a prompt a second to let go of a message, and the
+  // stand-in writes that down before it does.
+  tmp = fs.mkdtempSync(path.join(fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir(), 'appd-qedit-'));
+  for (const d of ['state', 'data', 'claude', 'scratch']) fs.mkdirSync(path.join(tmp, d));
+  shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'appd-qedit-shim-'));   // on disk: a system may start nothing from memory
   stateDir = path.join(tmp, 'state');
   // A chat run that lasts long enough to queue behind, then ends.
-  const shim = path.join(tmp, 'shim', 'claude');
+  const shim = path.join(shimDir, 'claude');
   fs.writeFileSync(shim, '#!/bin/sh\nsleep 3\n', { mode: 0o755 });
 
   MODAL = staticPane('modal', DIALOG, /Enter to select/);
@@ -136,7 +139,7 @@ before(async () => {
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: {
       ...env,
-      PATH: `${path.join(tmp, 'shim')}:${process.env.PATH}`,
+      PATH: `${shimDir}:${process.env.PATH}`,
       HUGINN_APPD_PORT: String(port),
       HUGINN_APPD_BIND: '127.0.0.1',
       HUGINN_USAGE_CCUSAGE: '0',
@@ -167,7 +170,7 @@ after(async () => {
     daemon.kill('SIGTERM');
     await Promise.race([gone, wait(5_000)]);
   }
-  if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  for (const d of [tmp, shimDir]) if (d) fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 // ---- Claude Code's own queue: what holds the job, and what is refused ------------

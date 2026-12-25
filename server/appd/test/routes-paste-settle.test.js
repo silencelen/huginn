@@ -57,8 +57,10 @@ const BANNER_MS = 500;
 const UP_MS = BOOT_MS + BANNER_MS;
 
 const FAKE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+/** A paste has to be there before the stand-in is up, and the daemon waits for its own files: those are in memory (Linux; elsewhere the usual folder). */
+const SCRATCH = fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir();
 
-let tmp, stateDir, token, daemon, daemonLog;
+let tmp, binDir, stateDir, token, daemon, daemonLog;
 const madeSessions = new Set();
 
 function sh(cmd, args) {
@@ -95,15 +97,22 @@ function send(name, text) {
  * Deliberately NOT through `POST /v1/sessions`: the whole subject of this file
  * is a pane the startup gate has no mark for, and creating it here is the only
  * way to be certain the gate is out of the picture rather than merely quick.
+ *
+ * `beaten`: the composer waits for what is pasted, so that is there first however long a busy
+ * machine holds up the daemon. And the test waits until the stand-in reads, however long that takes to start.
  */
-function startPane(suffix, { prebuf = 'lost', typed = '' } = {}) {
+async function startPane(suffix, { prebuf = 'lost', typed = '', beaten = true } = {}) {
   const name = `${PFX}-${suffix}`;
   madeSessions.add(name);
   sh('tmux', ['new-session', '-d', '-s', name, '-c', tmp, '-x', '100', '-y', '30',
     `env HG_FAKE_CLAUDE_PREBUF=${prebuf} HG_FAKE_CLAUDE_OUT=${outFor(name)} `
-    + `HG_FAKE_CLAUDE_TYPED='${typed}' `
+    + `HG_FAKE_CLAUDE_TYPED='${typed}' HG_FAKE_CLAUDE_AFTER_INPUT=${beaten ? 1 : 0} `
     + `HG_FAKE_CLAUDE_BOOT_MS=${BOOT_MS} HG_FAKE_CLAUDE_BANNER_MS=${BANNER_MS} `
     + `${process.execPath} ${FAKE}`]);
+  if (!beaten) return name;
+  const reads = () => fs.existsSync(`${outFor(name)}.reads`);
+  for (let end = Date.now() + 60_000; Date.now() < end && !reads();) await wait(10);
+  assert.ok(reads(), 'precondition: the stand-in is there and reads');
   return name;
 }
 
@@ -118,7 +127,7 @@ function composerOf(name) {
 }
 
 before(async () => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'appd-settle-'));
+  tmp = fs.mkdtempSync(path.join(SCRATCH, 'appd-settle-'));
   stateDir = path.join(tmp, 'state');
   fs.mkdirSync(stateDir);
   token = crypto.randomBytes(32).toString('hex');
@@ -126,8 +135,7 @@ before(async () => {
   fs.mkdirSync(path.join(tmp, 'data'));
 
   // `claude` is shadowed for the one test that goes through the create route.
-  const binDir = path.join(tmp, 'bin');
-  fs.mkdirSync(binDir);
+  binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'appd-settle-bin-'));   // on disk: a system may start nothing from memory
   fs.writeFileSync(path.join(binDir, 'claude'),
     '#!/bin/sh\n'
     + 'name=$(tmux display-message -p "#S" 2>/dev/null)\n'
@@ -206,7 +214,7 @@ after(async () => {
   }
   try { sh('tmux', ['kill-server']); } catch { /* no server */ }
   if (daemon) await reap(daemon);
-  if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  for (const d of [tmp, binDir]) if (d) fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 // ---------------------------------------------------------------- the harness
@@ -217,7 +225,7 @@ test('precondition: the stand-in really does strand a paste in the composer', as
   // when the TUI appears, and lose the `\r` that rode with them. Driven by hand
   // here, with no daemon involved, so a failure means the FIXTURE stopped
   // modelling the bug rather than the daemon regressing.
-  const name = startPane('precondition', { prebuf: 'stuck' });
+  const name = await startPane('precondition', { prebuf: 'stuck' });
   const text = 'this one is stranded';
   execFileSync('tmux', ['-L', TMUX_SOCK, 'load-buffer', '-b', 'hgstuck', '-'], { input: text });
   sh('tmux', ['paste-buffer', '-b', 'hgstuck', '-p', '-d', '-t', `=${name}:`]);
@@ -238,7 +246,7 @@ test('a message that beats the composer is still SENT, not left in the box', asy
   // fails in the owner's own words — `.submitted` is empty and the composer
   // holds the message. With the settle check the Enter waits for the text to be
   // ON SCREEN, which puts it after the paint, and the message goes.
-  const name = startPane('race', { prebuf: 'stuck' });
+  const name = await startPane('race', { prebuf: 'stuck' });
   const text = 'the first thing I typed';
 
   const { status, body } = await send(name, text);
@@ -263,7 +271,7 @@ test('a paste the pane SWALLOWED is re-pasted once, and lands exactly once', asy
   // recovery the daemon re-pastes into that empty composer and the message goes —
   // ONCE, which is the other half of the assertion and the thing a retry loop
   // would get wrong.
-  const name = startPane('lost');          // default prebuf: the bytes are discarded
+  const name = await startPane('lost');          // default prebuf: the bytes are discarded
   const text = 'this one is swallowed whole';
 
   const t0 = Date.now();
@@ -290,7 +298,7 @@ test('a composer with somebody ELSE\'s words in it is never pasted over', async 
   // was being swallowed; pasting into that box turns a lost message into a
   // mangled one, and a bare second Enter would submit THEIR half-written line.
   // Nothing is typed, nothing is pressed, and the journal carries the pane.
-  const name = startPane('draft', { typed: 'half a thought I was still having' });
+  const name = await startPane('draft', { typed: 'half a thought I was still having' });
   const text = 'the message that was swallowed';
 
   const { body } = await send(name, text);
@@ -319,7 +327,7 @@ test('a session that is already up is not slowed by the settle check', async () 
   // The cost of the check on the normal path is one capture-pane. A fixed wait
   // before every Enter would put a second onto every message anyone ever sends,
   // which is a worse bug than the one being fixed.
-  const name = startPane('warm');
+  const name = await startPane('warm', { beaten: false });
   // Wait for the composer to be drawn (bounded), not for a fixed time.
   for (let end = Date.now() + 60_000; Date.now() < end && composerOf(name) === null;) await wait(50);
   assert.notEqual(composerOf(name), null, 'precondition: the composer is up');

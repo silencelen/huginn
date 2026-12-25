@@ -12,7 +12,7 @@ version number collided. Entries below are reconstructed from the shipping commi
 ## 3.30.14 — 2026-12-25
 
 ### Fixed
-- A message can no longer reach the login shell when a question ends Claude Code. "No, exit" on the folder-trust
+- A message is held back from the login shell when a question ends Claude Code. "No, exit" on the folder-trust
   question, "Exit and stop tasks" or "Move to background and exit" when `/exit` asks about background work, and both
   answers when it asks about a worktree, leave up to a second in which nothing on the screen says that Claude Code is
   ending. A message that had waited on the question was typed then, and the shell ran it as a command. Such a message
@@ -25,7 +25,7 @@ version number collided. Entries below are reconstructed from the shipping commi
 - An answer given with arrow keys waits until the caret has moved before it presses the next key. On a pane that redrew
   late, the row after the chosen one was taken.
 - Tests: the account and worktree questions from Claude Code 2.1.355, a stand-in that asks them and ends the way Claude
-  Code ends in both renderers, and the message checked against a real shell after each. Three timing tests no longer fail
+  Code ends in both renderers, and the message checked against a real shell after each. Several timing tests are steadier
   on a busy machine.
 
 ## 3.30.13 — 2026-12-22

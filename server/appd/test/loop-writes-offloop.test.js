@@ -24,7 +24,7 @@ const { stopDaemon } = require('./stop-daemon');
 
 const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const scratchDirs = [];
-const scratch = (prefix) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); scratchDirs.push(d); return d; };
+const scratch = (prefix, dir = os.tmpdir()) => { const d = fs.mkdtempSync(path.join(dir, prefix)); scratchDirs.push(d); return d; };
 async function until(fn, ms, what) {
   const t0 = Date.now();
   for (;;) {
@@ -317,8 +317,9 @@ const daemons = [];
 
 function tmux(args) { return execFileSync('tmux', ['-L', TMUX_SOCK, ...args], { encoding: 'utf8' }).trim(); }
 
+/** A daemon's folders. In memory (Linux; elsewhere the usual folder): slow is what a test makes slow, and not the disk below that. */
 function makeRoot() {
-  const root = scratch('lw-d-');
+  const root = scratch('lw-d-', fs.existsSync('/dev/shm') ? '/dev/shm' : undefined);
   for (const d of ['data', 'state', 'claude']) fs.mkdirSync(path.join(root, d));
   fs.writeFileSync(path.join(root, 'token'), crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
   fs.writeFileSync(path.join(root, 'relay.sh'), `printf 'sent\\n' >> '${path.join(root, 'relay.log')}'\n`, { mode: 0o700 });

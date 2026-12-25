@@ -41,9 +41,11 @@ const PFX = `bp-${process.pid}`;
 const TMUX_SOCK = `huginn-bp-${process.pid}`;
 
 const FAKE = path.join(__dirname, 'fixtures', 'fake-claude-bp.js');
+/** The daemon and the stand-ins are timed here, and wait for their own files: those are in memory (Linux; elsewhere the usual folder). */
+const SCRATCH = fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir();
 const typing = require('../lib/typing');
 
-let tmp, stateDir, token, daemon, daemonLog, armFile;
+let tmp, shimDir, stateDir, token, daemon, daemonLog, armFile;
 const madeSessions = new Set();
 
 /**
@@ -132,7 +134,7 @@ async function startPane(suffix, { typed = '', lag = 0, rows = 30, dialog = fals
 }
 
 before(async () => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'appd-bp-'));
+  tmp = fs.mkdtempSync(path.join(SCRATCH, 'appd-bp-'));
   stateDir = path.join(tmp, 'state');
   fs.mkdirSync(stateDir);
   token = crypto.randomBytes(32).toString('hex');
@@ -141,8 +143,7 @@ before(async () => {
   daemonLog = path.join(tmp, 'daemon.log');
   const logFd = fs.openSync(daemonLog, 'a');
   const realTmux = execFileSync('/bin/sh', ['-c', 'command -v tmux'], { encoding: 'utf8' }).trim();
-  const shimDir = path.join(tmp, 'shim');
-  fs.mkdirSync(shimDir);
+  shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'appd-bp-shim-'));   // on disk: a system may start nothing from memory
   fs.writeFileSync(path.join(shimDir, 'tmux'), tmuxShim(realTmux), { mode: 0o755 });
   armFile = path.join(tmp, 'arm');
   PORT = await freePortInBlock(11675, PORT, 25);   // another run of this file may hold the block's pick
@@ -197,7 +198,7 @@ after(async () => {
   }
   try { sh('tmux', ['kill-server']); } catch { /* no server */ }
   if (daemon) await reap(daemon);
-  if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  for (const d of [tmp, shimDir]) if (d) fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 test('precondition: the stand-in keeps newlines inside a paste and submits only on a bare Enter', async () => {
@@ -294,8 +295,13 @@ test('4: two identical sends a few ms apart are submitted once', async () => {
     const b = send(name, text);
     const [ra, rb] = await Promise.all([a, b]);
     await wait(500);
-    assert.deepEqual(submitted(name), [text], `gap ${gap} ms: ${JSON.stringify([ra.body, rb.body])}`);
-    assert.equal(rb.body.duplicate, true, `gap ${gap} ms: ${JSON.stringify(rb.body)}`);
+    const both = `gap ${gap} ms: ${JSON.stringify([ra.body, rb.body])}`;
+    assert.deepEqual(submitted(name), [text], both);
+    // Each comes on a connection of its own, and the daemon asks tmux about each before it compares them: on a busy machine
+    // the later one can be first, and that one is delivered then.
+    const [first, second] = ra.body.duplicate === true ? [rb, ra] : [ra, rb];
+    assert.equal(second.body.duplicate, true, both);
+    assert.ok(first.body.delivered === true && !first.body.duplicate, both);
   }
 });
 
