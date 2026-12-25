@@ -8,7 +8,7 @@
  *
  * The times count from when something is typed, however late that is on a busy machine. Env:
  *   HG_ECHO_OUT     gets each line that is submitted; `<out>.up` is there from when this runs
- *   HG_ECHO_RAW_MS  so long after that the echo goes off; 0: it is off from the start
+ *   HG_ECHO_RAW_MS  so long after that the echo goes off; 0: it is off from the start; 'told': once `<out>.go` is there
  *   HG_ECHO_BOX_MS  so long after that the box is drawn; 'never': there is none, and it shows what is typed itself
  */
 const { execFileSync } = require('node:child_process');
@@ -44,7 +44,7 @@ const wait = (ms) => new Promise((ok) => { setTimeout(ok, ms); });
 (async () => {
   if (RAW === '0') { read(); fs.writeFileSync(`${OUT}.up`, ''); return; }
   await typed();
-  await wait(Number(RAW));
+  if (RAW !== 'told') await wait(Number(RAW)); else while (!fs.existsSync(`${OUT}.go`)) await wait(20);
   read();
   await wait(Number(BOX));
   drawn = true;

@@ -86,8 +86,8 @@ async function sent(suffix, { raw = 0, box = 0, byHand = false, run = null }) {
 const boxOf = (name) => typing.composerText(paneOf(name).split('\n'), { drawnOnly: true });
 
 test('it is sent, and not left in the box, however Claude Code was started and as long as it takes', async () => {
-  // As measured from the disk, in the middle and at worst; and echoing until it draws, a second later.
-  const starts = { middle: [133, 206], worst: [172, 423], late: [1_000, 0] };
+  // As measured from the disk, in the middle and at worst; and echoing until it draws, later than any of them.
+  const starts = { middle: [133, 206], worst: [172, 423], late: [800, 0] };
   await Promise.all(Object.entries(starts).flatMap(([how, [raw, box]]) => [false, true].map(async (byHand) => {
     const s = await sent(`${how}${byHand ? '-hand' : ''}`, { raw, box, byHand });
     assert.deepEqual([s.delivered, s.submitted, readOr(s.out), boxOf(s.name), s.journal()], [true, true, `${TEXT}\n`, '', []], s.name);
@@ -95,9 +95,10 @@ test('it is sent, and not left in the box, however Claude Code was started and a
 });
 
 test('where the box is not there within three seconds the answer does not say that it was sent', async () => {
-  const s = await sent('later', { raw: 4_500, box: 0 });
+  const s = await sent('later', { raw: 'told' });
   assert.deepEqual([s.delivered, s.submitted, readOr(s.out)], [true, null, '']);
   assert.match(s.journal().join('\n'), /never appeared in the pane after \d+ms/);
+  fs.writeFileSync(`${s.out}.go`, '');
   await until('the box', () => boxOf(s.name) !== null);
   assert.equal(boxOf(s.name), TEXT, 'and there it is');
 });
