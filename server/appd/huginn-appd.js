@@ -5641,7 +5641,7 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
     }
     // `before` showing a composer is what lets the look tell "a dialog with no
     // caret replaced the box" from "this pane never had a box".
-    const pressed = await enterAfterLook(name, text, { hadComposer: typing.composerText(before) !== null, shell });
+    const pressed = await enterAfterLook(name, text, { hadComposer: !settle.echoed && typing.composerText(before) !== null, shell });
     if (pressed.failed) return pressed.failed;
     if (pressed.held) {
       return heldResult(name, text, pressed.held,

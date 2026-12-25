@@ -2185,12 +2185,14 @@ function draftOverdueLogLine(name, waitedMs, holds) {
  * on screen and a reader can see it, which is better than stranding it.
  *
  * `echoed`: the terminal showed by itself what was typed, before Claude Code read it. A caret with no box around it may
- * be the shell's prompt then (boxDrawn), from before that start or from after its end: nothing is pasted there.
+ * be the shell's prompt then (boxDrawn), from before that start or from after its end: nothing is pasted there, and
+ * what stands there is not in Claude Code's box.
  */
 function recoveryDecision(lines, opts = {}) {
   const { text = null, before = null, echoed = false } = opts;
   const empty = composerEmpty(lines);
   if (empty === null) return 'blind';
+  if (echoed && !boxDrawn(lines)) return 'leave';
   // ⚠ AN EMPTY BOX IS PROOF OF LOSS ONLY IF THERE WAS NO BOX TO PASTE INTO
   // (2026-10-02). The lost band is bytes pasted BEFORE the TUI attached, and
   // `before` shows that: no composer yet. When `before` already showed a drawn
@@ -2201,7 +2203,6 @@ function recoveryDecision(lines, opts = {}) {
   // `summarise the overnight backup reportsummarise the overnight backup report`
   // was submitted as one prompt. 'stalled' presses Enter behind the queued
   // bytes and never pastes again.
-  if (empty && echoed && !boxDrawn(lines)) return 'leave';
   if (empty) return composerText(before) !== null ? 'stalled' : 'resend';
   if (text != null && pasteLanded(lines, text)
       && composerHoldsDraft(composerText(before), text) !== true) return 'landed';

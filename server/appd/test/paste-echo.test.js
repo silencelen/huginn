@@ -37,6 +37,10 @@ const ENDS = {
   'an option it does not know': { echo: Infinity, ends: 300, says: "error: unknown option '--no-such-option'" },
 };
 
+const QUESTION = [RULE, ' Trust this folder?', '', ' │ /srv/garden-shed', '', ' Files here can run code without asking.', '', ' ❯ No, exit', '   Yes, I trust this folder', '',
+  ' enter to confirm · esc to cancel'];
+const rows = (n) => Array.from({ length: n }, (_, i) => `step ${i} of the build`).join('\n');
+
 let p;                                                         // the pane at hand
 function pass(ms) {
   p.now += ms;
@@ -167,6 +171,20 @@ test('with no box after three seconds it goes on as it does without an echo, and
   assert.deepEqual([w.said.ok, w.said.submitted, w.enters.length, w.pasted.length], [true, null, 1, 1]);
   assert.ok(w.took >= typing.PASTE_SETTLE_MS && w.took < typing.PASTE_SETTLE_MS + 300, `after ${w.took} ms`);
   assert.match(w.journal.join('\n'), /never appeared/);
+});
+
+test('the row that Claude Code was started in is not its box, whatever the prompt there: not for a question that comes later than that', async () => {
+  for (const [shell, above] of Object.entries(SCREENS)) {
+    const w = await sent({ echo: 3_300, box: 3_500, asks: QUESTION, above });
+    assert.deepEqual([w.said.ok, w.said.submitted === true, w.pasted.length, w.answered], [true, false, 1, 0], shell);
+  }
+});
+
+test('nor for a message of so many rows that its box is not found: that one is sent all the same', async () => {
+  for (const [shell, above] of Object.entries(SCREENS)) {
+    const w = await sent({ text: rows(40), echo: 133, box: 342, above });
+    assert.deepEqual([w.submitted, w.said.held], [[rows(40)], undefined], shell);
+  }
 });
 
 test('nothing else waits: not a Claude Code that has turned the echo off, no other program, no sign-in, and none whose terminal cannot be read', async () => {
