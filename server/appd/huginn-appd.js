@@ -5149,7 +5149,7 @@ async function waitForPasteToLand(name, text, before, echoed = false) {
     if (got) {
       lines = got;
       if (typing.pasteLanded(got, text)) {
-        const box = typing.boxDrawn(got);
+        const box = typing.boxDrawn(got, before);
         if (!box && echoed === false) echoed = await echoesForClaude(name, got);      // it may have been started since
         if (box || !echoed) return { landed: true, waitedMs: Date.now() - started, lines: got, echoed: !!echoed };
       }
@@ -5587,7 +5587,8 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
   // pane that already showed this text from one that has just received it, and
   // after the paste there is no telling.
   const before = submit ? await capturePaneLines(name) : null;
-  const echoed = !!before && !typing.boxDrawn(before) && await echoesForClaude(name, before);
+  // With nothing but Claude Code's own rows under it the box is the live one, and nothing has to be asked.
+  const echoed = !!before && typing.promptBackAfterMs(before) !== typing.PROMPT_BACK_MS && await echoesForClaude(name, before);
   // ⚠ `requireBare` (only the queued-message edit's retype, lib/queueedit.js):
   // pasteOnce loads the buffer, THEN looks at the pane, and only the paste
   // follows that look. A dialog, a screen that does not read, or any text in the
@@ -5620,7 +5621,7 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
     let gone = false;
     let paintMs = settle.waitedMs;
     if (!settle.landed) {
-      const r = await recoverLostPaste(name, text, settle, settle.echoed ? null : before);     // what looked like its box was none
+      const r = await recoverLostPaste(name, text, settle, before);
       landed = r.landed;
       recovered = r.recovered;
       press = r.enter;

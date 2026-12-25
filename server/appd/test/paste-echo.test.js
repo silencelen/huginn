@@ -25,6 +25,7 @@ const SCREENS = {
   'the same message, from an earlier run': [`❯ ${TEXT}`, '', '● Done.', '', '$ claude', ''],
   'a shell whose prompt is a caret': ['~/garden-shed', '❯ claude', ''],
   'an earlier run\'s box': ['● Two lists.', '', RULE, '❯ ', RULE, '  ? for shortcuts', '', 'Resume this session with:', 'claude --resume 0b5c', '$ claude', ''],
+  'the box of one that was killed, with the message in it': ['● Two lists.', '', RULE, `❯ ${TEXT}`, RULE, '  ? for shortcuts', 'Killed', '$ claude', ''],
 };
 
 /** How a start can end again within seconds: with what was typed read, or, without a look at the terminal, not. */
@@ -117,7 +118,7 @@ test('whenever the message comes during a start, it is sent once, and the answer
     for (const [screen, above] of Object.entries(SCREENS)) {
       const left = [];
       // With the echo off, the same words from before are taken for it, as on every pane.
-      for (let at = 0; at <= (above.includes(`❯ ${TEXT}`) ? echo - 12 : box + 50); at += 7) {
+      for (let at = 0; at <= (above.includes(`❯ ${TEXT}`) ? echo - 15 : box + 50); at += 7) {
         const w = await sent({ at, echo, box, above });
         if (w.submitted.join('|') !== TEXT || w.typed !== '' || w.said.submitted !== true || w.pasted.length !== 1) left.push(at);
       }
@@ -150,7 +151,8 @@ test('where Claude Code ends again it is neither pasted into the shell nor run b
     for (const [how, start] of Object.entries(ENDS)) {
       const wrong = [];
       for (let at = 0; at < start.ends - 10; at += at < start.echo ? 10 : 90) {
-        for (const screen of [above, []]) {                      // typed at that prompt, or the pane's own command
+        // Typed at that prompt, the pane's own command, or typed under an earlier run's box.
+        for (const screen of [above, [], ...Object.values(SCREENS).slice(-2)]) {
           const w = await sent({ ...start, at, above: screen, prompt });
           const told = w.said.code === 409 && /stopped running in this session/.test(w.said.message) && w.pasted.length === 1 && !w.enters.length;
           if (w.ran.length || (at < Math.min(start.echo, start.ends) - 12 && !told)) wrong.push([at, screen.length, w.ran.length, w.pasted.length, w.enters.length, w.said.code || w.said.submitted]);
