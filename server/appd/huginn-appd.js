@@ -18852,11 +18852,11 @@ function saveHeadroomSettings(s) {
   return s;
 }
 /**
- * A route's save: none where the file says the same already (`before`, as a step of freshHeadroomSettings has it).
- * That write holds the loop, and the apps send their whole form each time. Whether there was one.
+ * A route's save: none where the file says the same already (`before` and `inFile`, as a step of freshHeadroomSettings
+ * has them). That write holds the loop, and the apps send their whole form each time. Whether there was one.
  */
-function saveChangedHeadroomSettings(s, before) {
-  if (JSON.stringify(s) === JSON.stringify(before)) return false;
+function saveChangedHeadroomSettings(s, before, inFile) {
+  if (inFile && JSON.stringify(s) === JSON.stringify(before)) return false;
   saveHeadroomSettings(s);
   return true;
 }
@@ -18886,9 +18886,10 @@ function headroomSettingsFile() {
  * onto the copy in memory, up to a second behind a hand edit, or onto a read
  * that overlapped another save, a save wrote the edit over: autoResume turned
  * off by hand came back on.)
+ * `step` is told, too, whether the file itself says so: not where it is broken, says nothing valid or is gone.
  * @returns {Promise<any>} what `step` returns (no step: the settings)
  */
-function freshHeadroomSettings(step = (s) => s) { return headroomSettingsFile().update((v) => step(jsonCopy(v))); }
+function freshHeadroomSettings(step = (s) => s) { return headroomSettingsFile().update((v) => step(jsonCopy(v), !v.notInFile)); }
 /**
  * A route's step whose read of the settings file was given up at its ceiling
  * (a disk that hangs: lib/statefile.js cached, said once there): nothing was
@@ -18910,11 +18911,12 @@ function settingsLate(e) {
  * saying so.
  */
 function loadHeadroomSettings() { return jsonCopy(headroomSettingsFile().get()); }
-/** The file's text (null: no file), judged as the settings always have been. */
+/** The file's text (null: no file), judged as the settings always have been. Defaults that it does not say are `notInFile`. */
 function parseHeadroomSettings(text) {
+  const defaults = () => Object.defineProperty(headroomLib.defaults(), 'notInFile', { value: true });        // no copy has it
   let raw = null;
-  try { raw = JSON.parse(text); } catch { return headroomLib.defaults(); }
-  if (!raw || typeof raw !== 'object') return headroomLib.defaults();
+  try { raw = JSON.parse(text); } catch { return defaults(); }
+  if (!raw || typeof raw !== 'object') return defaults();
   // ⚠ THE FILE IS THE PATCH, NOT THE BASE. validateSettings skips every
   // per-field rule for a key that is not in the PATCH, so passing the stored
   // file as the base ran none of them: a hand-edited or half-written
@@ -18924,7 +18926,7 @@ function parseHeadroomSettings(text) {
   const v = headroomLib.validateSettings(raw, headroomLib.defaults());
   if (v.ok) return v.settings;
   log(`headroom: ${HEADROOM_SETTINGS_FILE} does not validate (${v.error}); using defaults`);
-  return headroomLib.defaults();
+  return defaults();
 }
 
 /**
@@ -23291,7 +23293,7 @@ async function handleRequest(req, res) {
       // Merged onto the file as it stands now, one save at a time
       // (freshHeadroomSettings): a hand edit and another save landing at the
       // same moment are both kept.
-      const v = await freshHeadroomSettings((before) => {
+      const v = await freshHeadroomSettings((before, inFile) => {
         const r = headroomLib.validateSettings(body, before);
         if (!r.ok) return { code: 400, error: r.error };
         // A CHANGED default goes to Claude Code's settings first, which is what
@@ -23304,7 +23306,7 @@ async function handleRequest(req, res) {
           }
           if (w.ok && w.changed) log(`headroom: Claude Code's default model -> ${r.settings.defaultModel} (from the apps)`);
         }
-        return { ...r, changed: saveChangedHeadroomSettings(r.settings, before) };
+        return { ...r, changed: saveChangedHeadroomSettings(r.settings, before, inFile) };
       }).catch(settingsLate);
       if (v.error) return sendErr(res, v.code, v.error);
       if (v.changed) log('headroom: settings updated');
@@ -23331,9 +23333,9 @@ async function handleRequest(req, res) {
         patch.threshold = Math.round(body.threshold);
       }
       // Merged onto the file as it stands now, one save at a time (freshHeadroomSettings).
-      const v = await freshHeadroomSettings((before) => {
+      const v = await freshHeadroomSettings((before, inFile) => {
         const r = headroomLib.validateSettings({ accountSwitch: patch }, before);
-        if (r.ok) saveChangedHeadroomSettings(r.settings, before);
+        if (r.ok) saveChangedHeadroomSettings(r.settings, before, inFile);
         return r;
       }).catch(settingsLate);
       if (!v.ok) return sendErr(res, v.code || 400, v.error);

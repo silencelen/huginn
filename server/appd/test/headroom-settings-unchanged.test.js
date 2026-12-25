@@ -70,3 +70,18 @@ test('a line added to the file by hand is kept, and counts as what it says', asy
   assert.equal((await patch({ autoResume: now.autoResume })).body.autoResume, now.autoResume);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).autoResume, now.autoResume);
 });
+
+test('a file that is broken, says nothing valid or is gone is put right by the next save, one that changes nothing too', async () => {
+  const whole = jsonCopy(headroomLib.defaults());
+  const files = { 'cut off': '{ "defaultModel": "op', empty: '', 'not allowed': JSON.stringify({ ...whole, ladderPct: 1, headsUpPct: 99 }), gone: null };
+  for (const [what, text] of Object.entries(files)) {
+    for (const save of [() => patch(whole), () => patch({}), () => fns.route('POST', '/v1/autoswitch', whole.accountSwitch)]) {
+      if (text === null) fs.rmSync(file, { force: true }); else fs.writeFileSync(file, text);
+      assert.equal((await save()).status, 200);
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), whole, what);
+      const now = written();
+      await save();
+      assert.equal(written(), now, `${what}: and then it is left alone`);
+    }
+  }
+});
