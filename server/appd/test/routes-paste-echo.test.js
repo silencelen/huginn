@@ -1,6 +1,6 @@
 'use strict';
-// A message to a Claude Code that has just been started, in a terminal that still shows by itself what is typed
-// (paste-echo.test.js), against a real daemon, tmux, terminal and `stty`.
+// A message to a Claude Code that has just been started, before its box is drawn (paste-echo.test.js), against a real
+// daemon, tmux, terminal and `stty`.
 //
 // SAFETY: never touches a real session and never starts a real `claude`. The stand-in is fixtures/echo-claude.js, run
 // under the name `claude`, in sessions named `echo-<pid>-*` on a PRIVATE `-L` socket.
@@ -64,15 +64,21 @@ after(async () => {
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
+const post = async (name, text) => {
+  const res = await fetch(`${BASE}/v1/sessions/${name}/keys`, {
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ text, keys: ['Enter'] }),
+  });
+  return { status: res.status, ...await res.json() };
+};
 /**
  * [text] sent to [run], the pane's own command or typed by hand at the bottom of a shell that has been used. That shell
- * is there afterwards, too, at its [prompt].
+ * is there afterwards, too, at its [prompt]. Without a [run] it is the stand-in, with its three times.
  */
-async function sent(suffix, { raw = 0, box = 0, waits = '', byHand = false, run = null, text = TEXT, prompt = '$' }) {
+async function sent(suffix, { raw = 0, box = 'never', ends = '', byHand = false, run = null, text = TEXT, prompt = '$' }) {
   const name = `${PFX}-${suffix}`;
   const out = path.join(tmp, `${suffix}.out`);
   const cmd = run ? run(out)
-    : `env HG_ECHO_OUT=${out} HG_ECHO_RAW_MS=${raw} HG_ECHO_BOX_MS=${box} HG_ECHO_WAIT_MS=${waits} ${tmp}/bin/claude ${path.join(__dirname, 'fixtures', 'echo-claude.js')}`;
+    : `env HG_ECHO_OUT=${out} HG_ECHO_RAW_MS=${raw} HG_ECHO_BOX_MS=${box} HG_ECHO_END_MS=${ends} ${tmp}/bin/claude ${path.join(__dirname, 'fixtures', 'echo-claude.js')}`;
   const shell = `exec env PS1='${prompt} ' bash --noprofile --norc`;
   sh(['new-session', '-d', '-s', name, '-c', tmp, '-x', '80', '-y', byHand ? '40' : '24', byHand ? `seq 60; ${shell}` : `${cmd}; ${shell}`]);
   if (byHand) {
@@ -81,66 +87,59 @@ async function sent(suffix, { raw = 0, box = 0, waits = '', byHand = false, run 
     sh(['send-keys', '-t', `=${name}:`, 'Enter']);
   }
   await until(`${suffix}: the program`, () => fs.existsSync(`${out}.up`));
-  const res = await fetch(`${BASE}/v1/sessions/${name}/keys`, {
-    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ text, keys: ['Enter'] }),
-  });
-  const { delivered, submitted, error } = await res.json();
-  return { name, out, status: res.status, error, delivered, submitted, journal: () => readOr(path.join(tmp, 'daemon.log')).split('\n').filter((l) => l.includes(` ${name}: `)) };
+  const begun = Date.now();
+  const answer = post(name, text);
+  fs.writeFileSync(`${out}.sent`, '');
+  return { name, out, ...await answer, took: Date.now() - begun, early: readOr(`${out}.early`),
+    journal: () => readOr(path.join(tmp, 'daemon.log')).split('\n').filter((l) => l.includes(` ${name}: `)) };
 }
 const boxOf = (name) => typing.composerText(paneOf(name).split('\n'), { drawnOnly: true });
+const lastRow = (name) => paneOf(name).trimEnd().split('\n').pop().trimEnd();
+/** One line, or several: a file is there if a shell has run it. */
+const runs = (n, file) => (n ? `look at this:\ntouch ${tmp}/${file}\nand that is all` : `touch ${tmp}/${file}`);
 
-test('it is sent, and not left in the box, however Claude Code was started and as long as it takes', async () => {
-  // As measured from the disk, in the middle and at worst; and echoing until it draws, later than any of them.
-  const starts = { middle: [133, 206], worst: [172, 423], late: [800, 0] };
-  await Promise.all(Object.entries(starts).flatMap(([how, [raw, box]]) => [false, true].map(async (byHand) => {
-    const s = await sent(`${how}${byHand ? '-hand' : ''}`, { raw, box, byHand });
-    assert.deepEqual([s.delivered, s.submitted, readOr(s.out), boxOf(s.name), s.journal()], [true, true, `${TEXT}\n`, '', []], s.name);
-  })));
-});
-
-test('where Claude Code ends again the shell under it is given nothing, whatever its prompt, and the sender is told', async () => {
-  const text = `touch ${tmp}/run-by-a-shell`;
-  // One has read the message by then, and one has not: at the prompt it stands, and lacks its Enter.
-  const ends = { read: [133, ''], unread: ['never', text] };
-  await Promise.all(Object.entries(ends).flatMap(([how, [raw, stands]]) => ['❯', '$'].flatMap((prompt) => [false, true].map(async (byHand) => {
-    const s = await sent(`${how}-${prompt === '$' ? 'dollar' : 'caret'}${byHand ? '-hand' : ''}`, { raw, box: 'ends', byHand, text, prompt });
-    assert.deepEqual([s.status, /stopped running in this session/.test(s.error)], [409, true], `${s.name}: ${s.error}`);
-    assert.equal(paneOf(s.name).trimEnd().split('\n').pop().trimEnd(), `${prompt} ${stands}`.trimEnd(), s.name);
+test('it is typed into the box, once that is there, and sent, however Claude Code was started', async () => {
+  // Each time is long enough to find the terminal so on a busy machine.
+  const starts = { echoes: [1_500, 1_800] };
+  await Promise.all(Object.entries(starts).flatMap(([how, [raw, box]]) => [false, true].flatMap((byHand) => [0, 1].map(async (lines) => {
+    const text = runs(lines, 'run');
+    const s = await sent(`${how}${byHand ? '-hand' : ''}${lines ? '-lines' : ''}`, { raw, box, byHand, text });
+    assert.deepEqual([s.early, s.delivered, s.submitted, readOr(s.out), boxOf(s.name), s.journal()], ['', true, true, `${text}\n`, '', []], s.name);
   }))));
-  assert.ok(!fs.existsSync(`${tmp}/run-by-a-shell`), 'no shell has run it');
 });
 
-test('a message of several lines is typed into the box, whole, and never where a shell may read it', async () => {
-  const text = `look at this:\ntouch ${tmp}/lines-run-by-a-shell\nand that is all`;
-  await Promise.all(['❯', '$'].flatMap((prompt) => [false, true].map(async (byHand) => {
-    const who = `${prompt === '$' ? 'dollar' : 'caret'}${byHand ? '-hand' : ''}`;
-    const into = await sent(`lines-${who}`, { raw: 133, box: 206, waits: 1_500, byHand, text, prompt });
-    assert.deepEqual([into.delivered, into.submitted, readOr(into.out), boxOf(into.name), into.journal()], [true, true, `${text}\n`, '', []], into.name);
-    // One that ends and has read nothing: a shell runs each whole line that it finds, with no Enter of ours.
-    const over = await sent(`lines-unread-${who}`, { raw: 'never', box: 'ends', waits: 1_500, byHand, text, prompt });
-    assert.deepEqual([over.status, /not running in this session any more.* not typed/.test(over.error)], [409, true], `${over.name}: ${over.error}`);
-    assert.equal(paneOf(over.name).trimEnd().split('\n').pop().trimEnd(), prompt, over.name);
-  })));
-  assert.ok(!fs.existsSync(`${tmp}/lines-run-by-a-shell`), 'no shell has run it');
+test('where Claude Code ends again the shell under it is given nothing, whatever its prompt, and the sender is told at once', async () => {
+  const starts = { echoes: 'never' };
+  await Promise.all(Object.entries(starts).flatMap(([how, raw]) => ['❯', '$'].flatMap((prompt) => [false, true].flatMap((byHand) => [0, 1].map(async (lines) => {
+    const s = await sent(`over-${how}-${prompt === '$' ? 'dollar' : 'caret'}${byHand ? '-hand' : ''}${lines ? '-lines' : ''}`, { raw, ends: 700, byHand, prompt, text: runs(lines, 'run-over') });
+    assert.deepEqual([s.status, /not running in this session any more.* not typed/.test(s.error)], [409, true], `${s.name}: ${s.error}`);
+    assert.ok(s.took < 4_000, `${s.name}: told after ${s.took} ms`);
+    assert.deepEqual([lastRow(s.name), s.early], [prompt, ''], s.name);
+  })))));
+  assert.ok(!fs.existsSync(`${tmp}/run-over`), 'no shell has run it');
 });
 
-test('where the box is not there within three seconds the answer does not say that it was sent', async () => {
-  const s = await sent('later', { raw: 'told' });
-  assert.deepEqual([s.delivered, s.submitted, readOr(s.out)], [true, null, '']);
-  assert.match(s.journal().join('\n'), /never appeared in the pane after \d+ms/);
-  fs.writeFileSync(`${s.out}.go`, '');
-  await until('the box', () => boxOf(s.name) !== null);
-  assert.equal(boxOf(s.name), TEXT, 'and there it is');
+test('with no box after eight seconds nothing is typed, and the sender is told; nor has the shell anything to run when that program ends', async () => {
+  const starts = { echoes: 'never' };
+  await Promise.all(Object.entries(starts).map(async ([how, raw]) => {
+    const s = await sent(`none-${how}`, { raw, ends: 'told', byHand: true, text: runs(1, 'run-late') });
+    assert.deepEqual([s.status, /still starting in this session.* not typed/.test(s.error)], [409, true], `${s.name}: ${s.error}`);
+    assert.ok(s.took >= 8_000 && s.took < 12_000, `${s.name}: told after ${s.took} ms`);
+    fs.writeFileSync(`${s.out}.end`, '');
+    await until(`${s.name}: its prompt`, () => lastRow(s.name) === '$');
+    assert.equal(s.early, '', s.name);
+  }));
+  assert.ok(!fs.existsSync(`${tmp}/run-late`), 'no shell has run it');
 });
 
-test('a Claude Code that has turned the echo off, and another program with the echo on, get it without a box', async () => {
+test('a Claude Code with something else on its screen, and another program with the echo on, get it at once', async () => {
   const got = await Promise.all([
-    sent('off', { raw: 0, box: 'never' }),
+    sent('other', { box: 'other' }),
     sent('cat', { run: (out) => `touch ${out}.up; exec cat > ${out}` }),
   ]);
   for (const s of got) {
     await until(`${s.name}: its line`, () => readOr(s.out).endsWith('\n'));
-    // A wait for a box would have ended after three seconds, with a line about it.
     assert.deepEqual([s.delivered, readOr(s.out), s.journal()], [true, `${TEXT}\n`, []], s.name);
+    assert.ok(s.took < 4_000, `${s.name}: after ${s.took} ms`);
   }
 });

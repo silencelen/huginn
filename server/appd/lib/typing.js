@@ -836,16 +836,16 @@ function composerDrawn(lines) {
 }
 
 /**
- * Whether Claude Code's prompt box is drawn here whole, another than was there on the lines [before]: that one an earlier
- * run left. A shell's prompt may be a caret too, with a line over it; there is none under it.
+ * Whether Claude Code's prompt box is drawn here whole, and not from rows that were on the lines [before] already. An
+ * earlier run may have left its box; and a shell's prompt may be a caret too, with a line over it, under which a question
+ * draws one of its own. What was there is there still, or has scrolled up.
  */
-function boxDrawn(lines, before = null) { return !!boxOn(lines) && rowsUnderOldBox(lines, before && boxOn(before)) === null; }
-
-/** The lowest whole prompt box on these lines, as rowsUnderOldBox knows it again, or null. */
-function boxOn(lines) {
-  const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+function boxDrawn(lines, before = null) {
+  const [plain, was] = [lines, before || []].map((of) => of.map((l) => stripAnsi(String(l)).replace(/\s+$/, '')));
   const box = composerBox(plain, plain.findLastIndex((l) => l !== ''));
-  return box && box.bottom >= 0 ? { above: plain.slice(0, box.bottom + 1), bottom: box.bottom } : null;
+  if (!box || box.bottom < 0) return false;
+  const over = plain.slice(0, box.caret + 1);
+  return !was.some((_, up) => over.every((l, i) => l === was[up + i]));
 }
 
 /**
@@ -918,14 +918,6 @@ function signsIn(row) { return [...SIGNS.segment(row)].filter(({ segment }) => s
 const PASTE_SETTLE_MS = 3_000;
 /** How often the settle check re-reads the pane. One capture-pane each. */
 const PASTE_SETTLE_POLL_MS = 50;
-/** Of a line that nobody has read yet a terminal keeps so many bytes, and drops the rest, as long as it echoes. */
-const TERMINAL_LINE_BYTES = 4_094;
-/**
- * Whether [text] must not stand in a terminal unread. A line may be cut there. Of several lines the shell runs all but the
- * last, with no Enter of ours, when it is the next to read; and a Claude Code that has read it, but has no box yet, may
- * take each line for a message.
- */
-function needsBox(text) { return /[\r\n]/.test(text) || Buffer.byteLength(text) > TERMINAL_LINE_BYTES; }
 /** How long after Enter the composer has to empty before that is worth logging. */
 const SUBMIT_CONFIRM_MS = 1_000;
 const SUBMIT_CONFIRM_POLL_MS = 100;
@@ -2199,21 +2191,15 @@ function draftOverdueLogLine(name, waitedMs, holds) {
  * "present, late, on top of a draft", which must never be submitted. When the
  * pane could not be read before the paste the doubt goes to the message: it is
  * on screen and a reader can see it, which is better than stranding it.
- *
- * `echoed`: the terminal showed by itself what was typed, before Claude Code read it. A caret with no box around it may
- * be the shell's prompt then (boxDrawn), from before that start or from after its end, and a box that was there
- * `before` is an earlier run's: nothing is pasted there, and what stands there is not in Claude Code's box.
  */
 function recoveryDecision(lines, opts = {}) {
-  const { text = null, before = null, echoed = false } = opts;
+  const { text = null, before = null } = opts;
   const empty = composerEmpty(lines);
   if (empty === null) return 'blind';
-  const was = echoed ? null : composerText(before);
+  const was = composerText(before);
   // ⚠ THE CARET MAY BE A LINE OF THE MESSAGE: of a terminal's log, in a box too tall to be found. Where there was no box
   // before the paste, all that is in this one is ours: it lacks its Enter, and pasted again it would be there twice.
-  const box = boxDrawn(lines, echoed ? before : null);
-  if (!box && text != null && was === null && squashPane(text).endsWith(`❯${squashPane(composerText(lines))}`)) return 'blind';
-  if (echoed && !box) return 'leave';
+  if (text != null && was === null && !boxDrawn(lines) && squashPane(text).endsWith(`❯${squashPane(composerText(lines))}`)) return 'blind';
   // ⚠ AN EMPTY BOX IS PROOF OF LOSS ONLY IF THERE WAS NO BOX TO PASTE INTO
   // (2026-10-02). The lost band is bytes pasted BEFORE the TUI attached, and
   // `before` shows that: no composer yet. When `before` already showed a drawn
@@ -2808,7 +2794,7 @@ function typingSnapshot(q, nowMs = Date.now(), intoDraft = null) {
 module.exports = {
   SESSION_TEXT_MAX, SENDKEYS_BUDGET, CHUNK_SIZE, TYPING_POLL_MS,
   QUEUE_MAX_WAIT_MS, STARTUP_GRACE_MS,
-  PASTE_SETTLE_MS, PASTE_SETTLE_POLL_MS, needsBox, SUBMIT_CONFIRM_MS, SUBMIT_CONFIRM_POLL_MS, SUBMIT_CONFIRM_HELD_MS, SUBMIT_CONFIRM_LOOKS,
+  PASTE_SETTLE_MS, PASTE_SETTLE_POLL_MS, SUBMIT_CONFIRM_MS, SUBMIT_CONFIRM_POLL_MS, SUBMIT_CONFIRM_HELD_MS, SUBMIT_CONFIRM_LOOKS,
   composerText, pasteProbe, pasteProbes, pasteLanded, pasteIndistinguishable, composerCleared,
   composerEmpty, recoveryDecision, stripGhost, pasteSafe, sendable, boxHoldsExactly, boxIsOurs,
   enterRefusal, enterHeldLogLine, slashMenuUnderBox, withoutSlashMenu, exitLinesShown,

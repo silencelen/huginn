@@ -5133,14 +5133,10 @@ async function capturePaneLines(name, { escapes = false } = {}) {
  * after PASTE_SETTLE_MS, because a person's message is delivered or it is an
  * error, never quietly binned. It says so in the journal with the pane's own
  * bottom rows, which is the only place a reader can see what was there instead.
- *
- * ⚠ ON SCREEN IS NOT READ, WHERE THE TERMINAL SHOWS IT ITSELF (echoesForClaude). The box comes later, and an Enter
- * before that is lost as above. What was shown so stays on the screen when the echo is off, and may stand there from an
- * earlier message: so once the terminal echoed (`echoed`: before the paste; null, that could not be told) only the box counts.
  */
-async function waitForPasteToLand(name, text, before, echoed = false) {
-  if (!echoed && typing.pasteIndistinguishable(before, text)) {
-    return { landed: true, waitedMs: 0, lines: before, echoed: false };
+async function waitForPasteToLand(name, text, before) {
+  if (typing.pasteIndistinguishable(before, text)) {
+    return { landed: true, waitedMs: 0, lines: before };
   }
   const started = Date.now();
   let lines = before;
@@ -5148,14 +5144,10 @@ async function waitForPasteToLand(name, text, before, echoed = false) {
     const got = await capturePaneLines(name);
     if (got) {
       lines = got;
-      if (typing.pasteLanded(got, text)) {
-        const box = typing.boxDrawn(got, before);
-        if (!box && echoed === false) echoed = await echoesForClaude(name, got);      // it may have been started since
-        if (box || !echoed) return { landed: true, waitedMs: Date.now() - started, lines: got, echoed: !!echoed };
-      }
+      if (typing.pasteLanded(got, text)) return { landed: true, waitedMs: Date.now() - started, lines: got };
     }
     if (Date.now() - started >= typing.PASTE_SETTLE_MS) {
-      return { landed: false, waitedMs: Date.now() - started, lines, echoed: !!echoed };
+      return { landed: false, waitedMs: Date.now() - started, lines };
     }
     await sleep(typing.PASTE_SETTLE_POLL_MS);
   }
@@ -5321,7 +5313,7 @@ async function pasteOnce(name, text, { remember = false, gate = null } = {}) {
  */
 async function recoverLostPaste(name, text, settle, before) {
   const fresh = (await capturePaneLines(name)) || settle.lines;
-  const what = typing.recoveryDecision(fresh, { text, before, echoed: settle.echoed });
+  const what = typing.recoveryDecision(fresh, { text, before });
   if (what === 'blind') {
     log(typing.pasteLostLogLine(name, settle.waitedMs, fresh));
     return { landed: false, enter: true, recovered: false };
@@ -5466,14 +5458,27 @@ function heldResult(name, text, held, fields) {
   return { ok: true, ...fields, submitted: false, held };
 }
 
-/** The pane's lines once a prompt box is on it that was not there [before], or null: none within the time that a paste has to land. */
-async function newBoxOn(name, before) {
-  for (const by = Date.now() + typing.PASTE_SETTLE_MS; Date.now() < by;) {
+/** So long a message waits for the box of a Claude Code that is starting. All that may follow leaves its answer within the half minute that a client gives it. */
+const BOX_WAIT_MS = 8_000;
+
+/**
+ * Waits for the prompt box of [reader], startingIn's, another than was there [before]. `{ lines }`: the pane's, with that
+ * box. `{ over: true }`: only a shell is left to read the pane, or it has closed. `{}`: neither within BOX_WAIT_MS. What
+ * reads it and is no shell by its name may draw a box yet: a launcher makes room for the real one.
+ */
+async function boxOfStart(name, before, reader) {
+  const by = Date.now() + BOX_WAIT_MS;
+  do {
     await sleep(typing.PASTE_SETTLE_POLL_MS);
-    const now = await capturePaneLines(name);
-    if (now && typing.boxDrawn(now, before)) return now;
-  }
-  return null;
+    const lines = await capturePaneLines(name);
+    if (!stillReads(reader)) {
+      const pane = await paneNow(name);
+      reader = pane && paneReader(pane.pid, procParents());
+      if (!reader && (!pane || await leftToShell(name))) return { over: true };
+    }
+    if (reader && lines && typing.boxDrawn(lines, before)) return { lines };
+  } while (Date.now() < by);
+  return {};
 }
 
 async function sendTextToPane(name, text, { submit = true, boxHolds = null, typed = false, shell = false, requireBare = false } = {}) {
@@ -5597,19 +5602,17 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
   // pane that already showed this text from one that has just received it, and
   // after the paste there is no telling.
   let before = submit ? await capturePaneLines(name) : null;
+  // ⚠ WHAT NOBODY HAS READ IS THE NEXT ONE'S. A Claude Code that is starting may end again, and the shell under it runs
+  // each whole line that it finds in the terminal, with no Enter of ours. So nothing is typed before the box is drawn.
   // With nothing but Claude Code's own rows under it the box is the live one, and nothing has to be asked.
-  let echoed = !!before && typing.promptBackAfterMs(before) !== typing.PROMPT_BACK_MS && await echoesForClaude(name, before);
-  // ⚠ NOBODY READS THAT TERMINAL YET, and not every message may stand there so (typing.needsBox): the shell would run its
-  // lines if that start ends again. Such a one is typed into the box, once that is drawn, or not at all.
-  if (echoed && typing.needsBox(text)) {
-    before = await newBoxOn(name, before);
-    if (!before) {
-      const over = await leftToShell(name);
+  const starting = before && typing.promptBackAfterMs(before) !== typing.PROMPT_BACK_MS ? await startingIn(name) : null;
+  if (starting) {
+    const { lines = null, over = false } = await boxOfStart(name, before, starting);
+    if (!lines) {
       const why = over ? 'claude is not running in this session any more' : 'claude is still starting in this session';
-      log(`typing: ${name}: ${why}; a message of several lines, or a very long one, was not typed`);
       return { ok: false, code: 409, message: `${why}, so the message was not typed. Send it again ${over ? 'once it runs' : 'in a moment'}.` };
     }
-    echoed = false;
+    before = lines;
   }
   // ⚠ `requireBare` (only the queued-message edit's retype, lib/queueedit.js):
   // pasteOnce loads the buffer, THEN looks at the pane, and only the paste
@@ -5636,7 +5639,7 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
   }
   if (first.ok) {
     if (!submit) return { ok: true, how: 'paste' };
-    const settle = await waitForPasteToLand(name, text, before, echoed);
+    const settle = await waitForPasteToLand(name, text, before);
     let landed = settle.landed;
     let recovered = false;
     let press = true;
@@ -5651,9 +5654,7 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
       paintMs += r.waitedMs || 0;
     }
     if (press) await sleep(PASTE_BEAT_MS);
-    // ⚠ WHAT NOBODY HAS READ IS THE NEXT ONE'S. A Claude Code that has ended since (`--version`, "No, exit") leaves the
-    // message to the shell, at whose prompt it stands, and its Enter would run it.
-    if (gone || (settle.echoed && await leftToShell(name))) {
+    if (gone) {
       const held = { blockedBy: 'shell', why: 'claude is no longer running in the pane, and a shell reads it' };
       log(typing.enterHeldLogLine(name, held, settle.lines));
       return heldResult(name, text, held, { how: 'paste', settled: landed, settleMs: settle.waitedMs, recovered });
@@ -5664,7 +5665,7 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
     }
     // `before` showing a composer is what lets the look tell "a dialog with no
     // caret replaced the box" from "this pane never had a box".
-    const pressed = await enterAfterLook(name, text, { hadComposer: !settle.echoed && typing.composerText(before) !== null, shell });
+    const pressed = await enterAfterLook(name, text, { hadComposer: typing.composerText(before) !== null, shell });
     if (pressed.failed) return pressed.failed;
     if (pressed.held) {
       return heldResult(name, text, pressed.held,
@@ -6013,18 +6014,17 @@ function readsTerminal({ pid, claude }) {
 }
 
 /**
- * Whether the pane's program is a Claude Code whose terminal still shows by itself what is typed, as the shell left it.
- * 2.1.355 turns that off 0.03 to 0.08 s after its start, 0.17 s at worst when it comes from the disk, and draws its box
- * 0.36 to 0.52 s after it. Null where it cannot be told. A sign-in draws no box, and reads its code with the echo on or off.
+ * The Claude Code in this pane (paneReader's) that has just been started and has no box yet, or null, also where that
+ * cannot be told: its terminal still shows by itself what is typed, as the shell left it. 2.1.355 turns that off 0.03 to
+ * 0.08 s after its start, 0.17 s at worst when it comes from the disk, and draws its box 0.36 to 0.52 s after it. One
+ * that only prints (`-p`) never does either. A sign-in draws no box, and reads its code with the echo on or off.
  */
-async function echoesForClaude(name, lines) {
-  if (typing.codeFieldUp(lines)) return false;
-  const pane = await paneNow(name);
-  if (!pane) return null;
-  const reader = paneReader(pane.pid, procParents());
-  if (!reader || !reader.claude) return false;
+async function startingIn(name) {
+  const pane = await paneNow(name, { picture: true });
+  const reader = pane && !typing.codeFieldUp(pane.lines) ? paneReader(pane.pid, procParents()) : null;
+  if (!reader || !reader.claude) return null;
   const { err, stdout } = await run('stty', ['-a', '-F', `/proc/${parseInt(reader.id, 10)}/fd/0`], { timeout: 1_000 });
-  return err ? null : /(^|\s)echo(\s|;|$)/.test(stdout);
+  return !err && /(^|\s)echo(\s|;|$)/.test(stdout) ? reader : null;
 }
 
 /**
