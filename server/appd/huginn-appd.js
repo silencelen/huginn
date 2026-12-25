@@ -7208,8 +7208,7 @@ async function pumpQueue(name) {
         draftHeld.delete(name);
         const gaveUp = entry.kind === 'rename' ? EMPTY_BOX_RENAME_GAVE_UP : EMPTY_BOX_GAVE_UP;
         q.lastError = gaveUp;
-        log(`typing: ${name}: ${gaveUp} | composer: `
-          + `${String(gate.composerHolds || '').replace(/\s+/g, ' ').trim().slice(0, 120)}`);
+        log(`typing: ${name}: ${gaveUp} | composer: ${typing.holdsForJournal(gate.composerHolds)}`);
         entry.settle({ delivered: false, submitted: null, result: { ok: false, code: 409, message: gaveUp } });
         continue;
       }

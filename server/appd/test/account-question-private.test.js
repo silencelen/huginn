@@ -6,7 +6,7 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const { lift, SRC } = require('./appd-lift');
+const { lift, between, SRC } = require('./appd-lift');
 const alertsLib = require('../lib/alerts');
 const clientsLib = require('../lib/clients');
 const paneLib = require('../lib/pane');
@@ -100,4 +100,19 @@ test('nor are the addresses among the rows of the pane that the journal has with
     }
   }
   assert.match(typing.paneTail(['● done', 'root@box:~# ', '[me@box proj]$ ']), /root@box:~# \| \[me@box proj\]\$$/, 'a shell\'s prompt is no address');
+});
+
+test('nor does a line about what the box holds have one: the question\'s rows are read as a box, too', () => {
+  const holds = typing.composerText(ACCOUNT, { dropGhost: true });
+  assert.match(holds, ADDRESS);
+  const said = [typing.draftHeldLogLine('build', holds), typing.emptyBoxHeldLogLine('build', holds), typing.draftOverdueLogLine('build', 60_000, holds)];
+  // The daemon's own line, run as it stands.
+  new Function('log', 'typing', 'name', 'gaveUp', 'gate', between('log(`typing: ${name}: ${gaveUp}', ');\n'))((l) => said.push(l), typing, 'build', 'gave up', { composerHolds: holds });
+  assert.equal(said.length, 4);
+  for (const line of said) {
+    assert.match(line, /\| composer: Exit Claude Code Change login Copy to … and continue/);
+    assert.doesNotMatch(line, ADDRESS);
+  }
+  // Cut by the pane's edge it is one still, and everything else is there word for word.
+  assert.match(typing.draftHeldLogLine('build', 'write to sam.placeho@exam\n  ple.org about me@host:~$ and tool@1.2.3 today'), /composer: write to … ple\.org about me@host:~\$ and tool@1\.2\.3 today$/);
 });

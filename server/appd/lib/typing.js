@@ -1532,10 +1532,12 @@ function composerCleared(lines, text) {
  */
 function paneTail(lines, rows = 6) {
   const arr = Array.isArray(lines) ? lines : String(lines || '').split('\n');
-  // An address may be cut by the pane's edge.
-  return arr.map((l) => withoutAddresses(stripAnsi(String(l)).replace(/\s+$/, '')).replace(/[^\s@]+@[^\s@:/]*$/, '…'))
-    .filter((l) => l.trim()).slice(-rows).join(' | ');
+  return arr.map(rowForJournal).filter((l) => l.trim()).slice(-rows).join(' | ');
 }
+/** A row of a pane without the addresses in it: one may be cut by the pane's edge. */
+function rowForJournal(row) { return withoutAddresses(stripAnsi(String(row)).replace(/\s+$/, '')).replace(/[^\s@]+@[^\s@:/]*$/, '…'); }
+/** The same of what a box holds (composerText), on one row. A question's rows are read as a box, too. */
+function holdsForJournal(holds) { return String(holds || '').split('\n').map(rowForJournal).join(' ').replace(/\s+/g, ' ').trim().slice(0, 120); }
 /**
  * `text` for the journal, with `…` in the place of each e-mail address: the account question's rows are made of the
  * person's. `me@host:~$` and `tool@1.2.3` are none. What is cut to a length is cut after this, or a part of an address
@@ -2149,13 +2151,13 @@ function jobHold({ composerHolds = null, waitedMs = 0, maxMs = DRAFT_HOLD_MAX_MS
 
 function draftHeldLogLine(name, holds) {
   return `typing: ${name}: holding a send — there is unsent text in the live view `
-    + `| composer: ${String(holds || '').replace(/\s+/g, ' ').trim().slice(0, 120)}`;
+    + `| composer: ${holdsForJournal(holds)}`;
 }
 /** A wrap-up phrase waiting for an empty box — wherever the text in it was typed. */
 function emptyBoxHeldLogLine(name, holds) {
   return `typing: ${name}: holding the wrap-up phrase until the message box is empty — it ends the `
     + `session, and is never submitted with somebody's unsent text `
-    + `| composer: ${String(holds || '').replace(/\s+/g, ' ').trim().slice(0, 120)}`;
+    + `| composer: ${holdsForJournal(holds)}`;
 }
 function draftClearedLogLine(name, waitedMs) {
   return `typing: ${name}: the live view's composer is free again after ${waitedMs}ms; sending`;
@@ -2163,7 +2165,7 @@ function draftClearedLogLine(name, waitedMs) {
 function draftOverdueLogLine(name, waitedMs, holds) {
   return `typing: ${name}: unsent text has been in the live view for ${Math.round(waitedMs / 1000)}s `
     + `and a message cannot wait forever; sending into it anyway `
-    + `| composer: ${String(holds || '').replace(/\s+/g, ' ').trim().slice(0, 120)}`;
+    + `| composer: ${holdsForJournal(holds)}`;
 }
 
 /**
@@ -2797,7 +2799,7 @@ module.exports = {
   composerHoldsDraft, draftHold, jobHold, DRAFT_HOLD_MAX_MS, LIVE_KEYS_WINDOW_MS,
   duplicatePending, DUPLICATE_WINDOW_MS, DUPLICATE_MIN_CHARS, LIVE_KEYS_QUIET_MS,
   paneTail, withoutAddresses, pasteLostLogLine, submitStalledLogLine, pasteResentLogLine, pasteLeftAloneLogLine,
-  draftHeldLogLine, emptyBoxHeldLogLine, draftClearedLogLine, draftOverdueLogLine,
+  draftHeldLogLine, emptyBoxHeldLogLine, draftClearedLogLine, draftOverdueLogLine, holdsForJournal,
   sendKeysFits, chunks,
   isBoundaryRecord, isConversationalRecord, localCommandPart, boundaryFromTail, stateVerdict,
   humanAttentionHold, ATTENTION_HOLD_MAX_MS, submitRefusal, stateStampMs,
