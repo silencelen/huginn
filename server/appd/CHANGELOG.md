@@ -69,7 +69,10 @@ version number collided. Entries below are reconstructed from the shipping commi
   daemon and after a sign-in it was not asked for; and how often a pane is looked at for it.
 - A chat's turn after an account switch, also the one that a usage limit cut off, with a Claude Code that knows the
   option for it, an older one and one of unknown version; a refused message, and what waits behind it.
+- A session that is to end once it has finished: stopped over its account on the way, stopped before, and going on
+  after that.
 - The tests of a restore's order and of a swept tmux socket wait for the daemon's line before they read it.
+- Three tests of the account question hold where tmux takes up to a second to answer.
 
 ## 3.30.14 — 2026-12-25
 
