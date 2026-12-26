@@ -1,11 +1,13 @@
 'use strict';
 // A message to a Claude Code that has just been started, before its box is drawn. Nobody has read what stands in the
-// terminal then, and if that start ends again, the shell under it runs it: so nothing is typed there before the box.
+// terminal then, and if that start ends again, the shell under it runs it: so nothing is typed there before the box. Nor is
+// anything to a shell that is alone in the pane (bare-shell.test.js has how that is told).
 // In memory: the daemon's own send (lifted out of huginn-appd.js) over a stand-in for tmux, /proc and `stty`, with a
 // clock that goes on with each thing the daemon does. routes-paste-echo.test.js has a real terminal.
 
 const { test } = require('node:test');
 const assert = require('node:assert');
+const os = require('node:os');
 const path = require('node:path');
 const { lift } = require('./appd-lift');
 const queueEdit = require('../lib/queueedit');
@@ -138,8 +140,8 @@ async function run(cmd, args, { timeout = 10_000 } = {}) {
 const processes = () => ({ 1: ['node', 0, 1, 5000], 100: ['bash', 1, 100, 4000], ...(p.line !== null || (p.now < p.again && p.now > p.again - 20) ? {}
   : { 101: [p.name, 100, p.own ? 100 : 101, 5000 + (p.now < p.again ? 0 : p.again / 10)] }) });
 const { fns } = lift(['sendTextToPane', 'pasteOnce', 'waitForPasteToLand', 'recoverLostPaste', 'enterAfterLook', 'heldResult', 'confirmSubmitted', 'capturePaneLines',
-  'startingIn', 'boxOfStart', 'leftToShell', 'paneNow', 'paneReader', 'stillReads', 'readsTerminal', 'processNow', 'isLoginShell', 'ageMs'], {
-  typing, runtimeLib, path, process: { pid: 1, uptime: () => p.now / 1_000, env: {} }, run, sleep: async (ms) => { pass(ms); },
+  'startingIn', 'boxOfStart', 'leftToShell', 'onlyShell', 'refusedByShell', 'paneNow', 'paneReader', 'stillReads', 'readsTerminal', 'onTerminal', 'processNow', 'isLoginShell', 'ageMs'], {
+  typing, runtimeLib, os, path, process: { pid: 1, uptime: () => p.now / 1_000, env: {} }, run, sleep: async (ms) => { pass(ms); },
   runStdin: async (_, __, text) => { pass(2); p.buffer = text; return answer(''); },
   procParents: () => new Map(Object.entries(processes()).map(([pid, [, ppid, , start]]) => [Number(pid), { ppid, start: String(start) }])),
   fs: {
@@ -149,12 +151,15 @@ const { fns } = lift(['sendTextToPane', 'pasteOnce', 'waitForPasteToLand', 'reco
       const [comm, parent, group, start] = processes()[pid];
       const front = (processes()[101] || processes()[100])[2];
       if (what === 'stat') return `${pid} (${comm}) S ${parent} ${group} 100 7 ${front} ${Array(13).fill(0).join(' ')} ${start} 0`;
+      // The login shell takes its commands from the pane; what it was made to run is a script's until that is over.
+      if (what === 'status') return `SigIgn:\t${comm === 'bash' && !(p.own && processes()[101]) ? '0000000000384004' : '0000000000300004'}\nSigCgt:\t0000000000010000\n`;
+      if (what === 'comm') return `${comm}\n`;
       return what === 'cmdline' ? `${comm}\0` : 'SHELL=/bin/bash\0';
     },
   },
   Date: class extends Date { static now() { return 1_700_000_000_000 + p.now; } },
   rememberPaste: () => { }, notePasteOutcome: () => { }, log: (l) => p.journal.push(l),
-}, { constants: ['PASTE_BEAT_MS', 'BOX_WAIT_MS', 'SHELL_MODE_WAIT_MS', 'notTyped', 'STILL_STARTING', 'START_OVER'] });
+}, { constants: ['PASTE_BEAT_MS', 'BOX_WAIT_MS', 'SHELL_MODE_WAIT_MS', 'notTyped', 'STILL_STARTING', 'START_OVER', 'SHELL_READS'] });
 
 /**
  * [text], or a [shell] command, sent [at] ms after a program was started in the pane, and all that comes of it. Its terminal echoes
@@ -162,14 +167,14 @@ const { fns } = lift(['sendTextToPane', 'pasteOnce', 'waitForPasteToLand', 'reco
  * around a paste. What came before the box stands in it then without its Enter, or is lost ([keeps] false). [stty]: 'flags',
  * 'fails' or 'hangs'. At [narrows] the pane gets narrower. It has printed a [part] of what it says already; at [ends] it is
  * over: it [says] why, and the shell is at its [prompt], or the pane [closes]. With nothing above it the pane was made for it,
- * and it is the pane's [own]; else it was typed at a prompt.
+ * and it is the pane's [own]; else it was typed at a prompt. Without [submit] it is the Screen tab's typing.
  */
-async function sent({ text = TEXT, shell = false, at = 0, again = 0, echo, box = Infinity, marks = 0, name = 'claude', keeps = true, above = [], own = !above.length, narrows = Infinity,
+async function sent({ text = TEXT, shell = false, submit = true, at = 0, again = 0, echo, box = Infinity, marks = 0, name = 'claude', keeps = true, above = [], own = !above.length, narrows = Infinity,
   stty = 'flags', asks = null, rule = RULE, status = '  ? for shortcuts', cursor: its = {}, part = '', ends = Infinity, says = '', prompt = '$ ', closes = false }) {
   p = { now: 0, again, echo, box, marks, name, keeps, above, own, narrows, stty, asks, rule, status, cursor: its, ends, says, prompt, closes,
     early: [], shown: part, typed: null, marker: null, caret: '❯', line: null, buffer: '', submitted: [], ran: [], answered: 0, bangs: [], enters: [], pasted: [], journal: [], reads: 0 };
   pass(at);
-  const send = () => fns.sendTextToPane('s', text, { shell, boxHolds: typing.composerText(shows(), { dropGhost: true }) });     // as checkGates reads it
+  const send = () => fns.sendTextToPane('s', text, { shell, submit, boxHolds: typing.composerText(shows(), { dropGhost: true }) });     // as checkGates reads it
   let said = await send();
   let held = null;
   if (said.start) {                                            // as the queue has it (pumpQueue, checkGates)
@@ -287,10 +292,12 @@ test('an earlier run\'s box is none, either, when the pane gets narrower meanwhi
   }
 });
 
-test('a launcher that makes room for the real one is waited for, too', async () => {
+test('a launcher that makes room for the real one is waited for, too, also by a message that comes in between', async () => {
   for (let again = 40; again < 300; again += 9) {
-    const w = await sent({ again, echo: 300, box: 500 });
-    assert.ok(goes(w, TEXT), `${again} ms after the start: ${w.said.message}, pasted at ${w.pasted}`);
+    for (const at of [0, again - 18, again - 9]) {
+      const w = await sent({ at, again, echo: 300, box: 500, above: at ? ['$ claude'] : [] });
+      assert.ok(goes(w, TEXT), `${again} ms after the start, message after ${at} ms: ${w.said.message}, pasted at ${w.pasted}`);
+    }
   }
 });
 
@@ -367,6 +374,42 @@ test('a box is its own, wherever the cursor stands, where the pane was made for 
   // But one that only prints keeps the echo on, however long it runs, and an earlier run's box says nothing about it.
   const prints = await sent({ echo: Infinity, ends: 200_000, at: 100_000, above: [...OLD_BOX, ' $ claude -p'] });
   assert.ok(refused(prints, STILL), prints.said.message);
+});
+
+const LEFT = { at: 5_000, echo: 133, box: 342, ends: 4_000 };       // it was over a while ago
+test('to a shell that is alone in the pane nothing is typed, whatever its prompt looks like, and the answer is the one that it has at `$`', async () => {
+  const said = [409, typing.submitRefusal({ shell: true }), ['typing: s: refusing to submit into a shell prompt — claude is not running here']];
+  for (const prompt of ['$ ', '% ', '❯ ', '~ ❯ ', '➜  garden-shed ', `${RULE}\n❯ `, '❯ git sta', '$ git sta', ...Object.values(PROMPTS).map(([its]) => its)]) {
+    for (const above of [[], ['$ claude'], [...OLD_BOX, '$ claude'], [...OLD_BOX, ' $ claude']]) {
+      for (const how of [{}, { text: MESSAGES['several lines'] }, { text: 'touch notes', shell: true }]) {
+        const w = await sent({ ...LEFT, ...how, prompt, above });
+        assert.deepEqual([w.said.code, w.said.message, w.journal, w.pasted, w.bangs, w.enters, w.ran, w.line], [...said, [], [], [], [], ''],
+          `${JSON.stringify(prompt)}, ${above.length} rows above, ${JSON.stringify(how)}: ${w.said.message}`);
+      }
+    }
+  }
+});
+
+test('what the Screen tab types goes to a shell as ever: text with no Enter', async () => {
+  for (const prompt of ['$ ', '❯ ']) {
+    const w = await sent({ ...LEFT, submit: false, prompt });
+    assert.deepEqual([w.said.ok, w.line, w.pasted.length, w.ran], [true, TEXT, 1, []], prompt);
+  }
+});
+
+test('where Claude Code ends while a message is on its way no shell runs that, and no answer says that it was sent', async () => {
+  for (const prompt of ['$ ', '❯ ', '~ ❯ ', ' me@box \ue0b0 ']) {
+    for (const how of [{}, { text: MESSAGES['several lines'] }, { text: 'touch notes', shell: true }]) {
+      const wrong = [];
+      for (let ms = 0; ms < 420; ms += 2) {
+        const w = await sent({ ...how, at: 5_000, echo: 133, box: 342, ends: 5_000 + ms, prompt, above: ['$ claude'] });
+        // In the very call that presses the Enter it may end unseen.
+        const unseen = w.enters.some((at) => w.ends > at - 3 && w.ends <= at);
+        if (!unseen && (w.ran.length || (w.said.submitted === true && !w.submitted.length))) wrong.push([ms, w.ran.length, w.said.code || w.said.submitted]);
+      }
+      assert.deepEqual(wrong, [], `${JSON.stringify(prompt)}, ${JSON.stringify(how)}: ended after ms, run, answer`);
+    }
+  }
 });
 
 /**

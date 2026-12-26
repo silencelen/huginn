@@ -72,7 +72,7 @@ function world() {
 
   const q = { entries: [], pumping: false, timer: null, blockedBy: null, lastError: null, deliveredAt: 0 };
   const { fns } = lift(['pumpQueue', 'failSend', 'failQueued', 'checkGates', 'startupGate', 'promptSettling', 'noteAsker', 'noteExitAsked',
-    'exitQuestionUp', 'paneNow', 'paneReader', 'stillReads', 'isLoginShell', 'readsTerminal', 'parentsLately', 'processNow', 'procParents', 'capturePaneLines'], {
+    'exitQuestionUp', 'paneNow', 'paneReader', 'stillReads', 'isLoginShell', 'readsTerminal', 'onTerminal', 'parentsLately', 'processNow', 'procParents', 'capturePaneLines'], {
     typing, paneLib, runtimeLib, sideLib, path, fs: procFs, run, process, log: () => { },
     Date: class extends Date { static now() { return now; } },
     detectPrompt: paneLib.detectPrompt, accountDialogUp: paneLib.accountDialogUp, parentsRead: { at: 0, parents: new Map() },

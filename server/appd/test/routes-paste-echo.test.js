@@ -1,6 +1,6 @@
 'use strict';
-// A message to a Claude Code that has just been started, before its box is drawn (paste-echo.test.js), against a real
-// daemon, tmux, terminal and `stty`.
+// A message to a Claude Code that has just been started, before its box is drawn, and to a shell that is alone in the pane
+// (paste-echo.test.js), against a real daemon, tmux, terminal, `stty` and shells.
 //
 // SAFETY: never touches a real session and never starts a real `claude`. The stand-in is fixtures/echo-claude.js, run
 // under the name `claude`, in sessions named `echo-<pid>-*` on a PRIVATE `-L` socket.
@@ -84,8 +84,9 @@ const OLD_BOX = `${RULE}\n❯ \n${RULE}\n  ? for shortcuts`;
  * is there afterwards, too, at its [prompt]. Without a [run] it is the stand-in, with its four times, and what its box
  * [holds]. Typed by a [short] name, it leaves nothing at the edge under the [oldBox] of an earlier run. [ps0]: what the shell
  * prints before it runs something. [meanwhile] is what the test does while the message is on its way; [by] is another way to send one.
+ * [within]: what is typed to run the file with that command in it some other way.
  */
-async function sent(suffix, { raw = 0, box = 'never', asks = '', ends = '', holds = '', byHand = false, short = false, oldBox = false, run = null, text = TEXT, prompt = '$', ps0 = '', by = post, meanwhile = async () => { } }) {
+async function sent(suffix, { raw = 0, box = 'never', asks = '', ends = '', holds = '', byHand = false, short = false, within = null, oldBox = false, run = null, text = TEXT, prompt = '$', ps0 = '', by = post, meanwhile = async () => { } }) {
   const name = `${PFX}-${suffix}`;
   const out = path.join(tmp, `${suffix}.out`);
   const cmd = run ? run(out)
@@ -96,7 +97,7 @@ async function sent(suffix, { raw = 0, box = 'never', asks = '', ends = '', hold
   sh(['new-session', '-d', '-s', name, '-c', tmp, '-x', '80', '-y', byHand ? '40' : '24', byHand ? used : `${cmd}; ${shell}`]);
   if (byHand) {
     await until('a prompt', () => lastRow(name) === prompt.split('\\n').pop());
-    sh(['send-keys', '-t', `=${name}:`, '-l', short ? `. ./${suffix}` : cmd]);
+    sh(['send-keys', '-t', `=${name}:`, '-l', within ? within(`./${suffix}`) : short ? `. ./${suffix}` : cmd]);
     sh(['send-keys', '-t', `=${name}:`, 'Enter']);
   }
   await until(`${suffix}: the program`, () => fs.existsSync(`${out}.up`));
@@ -232,4 +233,45 @@ test('a Claude Code with something else on its screen, and another program with 
     assert.deepEqual([s.delivered, readOr(s.out), s.journal()], [true, `${TEXT}\n`, []], s.name);
     assert.ok(s.took < 4_000, `${s.name}: after ${s.took} ms`);
   }
+});
+
+test('to a shell that is alone in the pane nothing is typed, whatever its prompt looks like; what the Screen tab types there still runs', async () => {
+  const installed = (shell) => { try { return !!execFileSync('sh', ['-c', `command -v ${shell}`]); } catch { return false; } };
+  const shells = Object.entries({ bash: '--noprofile --norc', dash: '', zsh: '-f', ksh: '' }).filter(([shell]) => installed(shell));
+  const wrong = await Promise.all(shells.flatMap(([shell, args]) => ['$', '❯', '~ ❯', '➜', ' me@box  notes'].map(async (prompt, i) => {
+    const name = `${PFX}-bare-${shell}-${i}`;
+    sh(['new-session', '-d', '-s', name, '-c', tmp, '-x', '80', '-y', '24', `${i % 2 ? `seq 60; echo '${OLD_BOX}'; ` : ''}exec env PS1='${prompt} ' ${shell} ${args}`]);
+    await until(`${name}: its prompt`, () => lastRow(name) === prompt);
+    const file = `run-bare-${shell}-${i}`;
+    const said = [];
+    for (const how of [{ text: runs(0, file), keys: ['Enter'] }, { text: runs(1, file), keys: ['Enter'] }, { text: `touch ${tmp}/${file} now`, shell: true }]) {
+      const s = await api('POST', `${name}/keys`, how);
+      if (s.status !== 409 || s.error !== typing.submitRefusal({ shell: true }) || lastRow(name) !== prompt) said.push(`${name}: ${s.status} ${s.error}, at the end ${lastRow(name)}`);
+    }
+    const journal = readOr(path.join(tmp, 'daemon.log')).split('\n').filter((l) => l.includes(` ${name}: refusing to submit into a shell prompt`)).length;
+    if (journal !== 3) said.push(`${name}: ${journal} lines in the journal`);
+    await wait(300);
+    if (fs.existsSync(`${tmp}/${file}`)) said.push(`${name}: a shell has run it`);
+    if (said.length) return said;
+    await api('POST', `${name}/keys`, { text: `touch ${tmp}/${file}-screen` });
+    await api('POST', `${name}/keys`, { keys: ['Enter'] });
+    await until(`${name}: what the Screen tab typed`, () => fs.existsSync(`${tmp}/${file}-screen`));
+    return said;
+  })));
+  assert.deepEqual(wrong.flat(), []);
+});
+
+test('a Claude Code that a shell waits for gets its message, starting or not', async () => {
+  const ways = {
+    'a wrapper': (file) => `bash ${file}`,
+    npx: (file) => `node -e "require('child_process').spawnSync('sh', ['${file}'], { stdio: 'inherit' })"`,
+    'a subshell': (file) => `(. ${file}; true)`,
+    'no job control': (file) => `set +m; . ${file}`,
+    ssh: (file) => `(exec -a ssh script -qec 'sh ${file}' /dev/null)`,
+  };
+  const drawn = async (name, text) => { await until(`${name}: its box`, () => boxOf(name) === ''); return post(name, text); };
+  await Promise.all(Object.entries(ways).flatMap(([way, within]) => [true, false].slice(0, way === 'ssh' ? 1 : 2).map(async (up) => {
+    const s = await sent(`${way.replaceAll(' ', '-')}${up ? '' : '-starts'}`, { byHand: true, prompt: '❯', within, ...(up ? { box: 1, by: drawn } : { raw: 1_500, box: 1_800 }) });
+    assert.deepEqual([s.status, s.delivered, s.early, readOr(s.out), s.journal()], [200, true, '', `${TEXT}\n`, []], `${s.name}: ${s.error}`);
+  })));
 });

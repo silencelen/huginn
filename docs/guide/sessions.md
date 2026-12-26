@@ -219,7 +219,7 @@ default, the session then ends by itself once Claude Code settles.
 - If Claude Code exits before it settles, or the session is ended another way, auto-end stands
   down. A new session you start under the same name is never ended by it.
 - `--force` sends the message even when the server has no record of Claude Code running in the
-  session (for example a session that is at its shell prompt).
+  session. Where only a shell is left in the session, it is still refused: the shell would run it.
 
 `huginn end` needs the daemon: there is no fallback. The wrap-up message and auto-end are server
 settings (`HUGINN_APPD_SOFT_END_PHRASE`, `HUGINN_APPD_SOFT_END_AUTO`); see

@@ -5479,6 +5479,8 @@ const BOX_WAIT_MS = 8_000;
 const notTyped = (why, when) => ({ ok: false, code: 409, message: `claude ${why}, so the message was not typed. Send it again ${when}.` });
 const STILL_STARTING = notTyped('is still starting in this session, or waits for an editor to be closed', 'in a moment');
 const START_OVER = notTyped('is not running in this session any more', 'once it runs');
+/** What an Enter is not pressed for: the shell would run what stands at its prompt (heldResult). */
+const SHELL_READS = { blockedBy: 'shell', why: 'claude is no longer running in the pane, and a shell reads it' };
 
 /**
  * Waits for the prompt box of a start (startingIn), another than was there [before]. Null once that is there, or a question,
@@ -5501,19 +5503,37 @@ async function boxOfStart(name, { reader, lines: before, until }) {
     // A question as the gate reads one (checkGates): the last frame of an earlier run asks nothing.
     const up = reader && lines && (typing.boxDrawn(lines, before) || Date.now() > until
       || (!typing.exitLinesShown(lines) && typing.paneBlocks(typing.paneReadyForInput(lines).why)));
-    if (up && !await startingIn(name)) return null;
+    if (up && !await startingIn(await paneNow(name, { picture: true }))) return null;
   } while (Date.now() < by);
   return STILL_STARTING;
 }
 
+/** Not typed, and said so, as the pump does it at a prompt that it knows: the Enter would make the shell run it. */
+function refusedByShell(name) {
+  log(`typing: ${name}: refusing to submit into a shell prompt — claude is not running here`);
+  return { ok: false, code: 409, message: typing.submitRefusal({ shell: true }) };
+}
+
 async function sendTextToPane(name, text, { submit = true, boxHolds = null, typed = false, shell = false, requireBare = false } = {}) {
   const target = `=${name}:`;
-  // ⚠ WHAT NOBODY HAS READ IS THE NEXT ONE'S. A Claude Code that is starting may end again, and the shell under it runs
-  // each whole line that it finds in the terminal, with no Enter of ours. So nothing is typed before the box is drawn, the
-  // `!` of a shell command neither, which would stay in an earlier run's. `start` waits for that box, for whoever has the
-  // message meanwhile, and can come back with it (pumpQueue).
-  const starting = submit ? await startingIn(name) : null;
-  if (starting) return { ...STILL_STARTING, start: () => boxOfStart(name, starting) };
+  let pane = null;
+  for (const last of submit ? [false, true] : []) {
+    pane = await paneNow(name, { picture: true });
+    // ⚠ WHAT NOBODY HAS READ IS THE NEXT ONE'S. A Claude Code that is starting may end again, and the shell under it runs
+    // each whole line that it finds in the terminal, with no Enter of ours. So nothing is typed before the box is drawn, the
+    // `!` of a shell command neither, which would stay in an earlier run's. `start` waits for that box, for whoever has the
+    // message meanwhile, and can come back with it (pumpQueue).
+    const starting = await startingIn(pane);
+    if (starting) return { ...STILL_STARTING, start: () => boxOfStart(name, starting) };
+    // ⚠ AND A SHELL THAT IS ALONE THERE RUNS IT, whatever its prompt looks like: the pump knows only one that ends in `$ # % >`
+    // (typing.submitRefusal). Asked twice, as a program that has just been typed there is not in front yet. What has no
+    // Enter is typed all the same: that is how the Screen tab drives a shell.
+    if (!pane || !onlyShell(pane.pid)) break;
+    if (last) return refusedByShell(name);
+    await sleep(PASTE_BEAT_MS);
+  }
+  const toShell = () => !!pane && onlyShell(pane.pid);
+  const refuse = () => (toShell() ? SHELL_READS : null);
   /**
    * A SHELL-MODE COMMAND, ON PURPOSE (`shell`, the route's `shell: true`).
    *
@@ -5619,7 +5639,7 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
   if (submit && (typed || typing.boxHoldsExactly(boxHolds, text))) {
     log(`typing: ${name}: the message is already sitting in the composer; pressing Enter `
       + 'instead of pasting a second copy');
-    const press = await enterAfterLook(name, text, { hadComposer: true, shell });
+    const press = await enterAfterLook(name, text, { hadComposer: true, shell, refuse });
     if (press.failed) return press.failed;
     if (press.held) {
       return heldResult(name, text, press.held, { how: 'enter', settled: true, settleMs: 0, recovered: false });
@@ -5638,7 +5658,11 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
   // follows that look. A dialog, a screen that does not read, or any text in the
   // box (a person's words between two retyped messages): nothing is pasted, no
   // send-keys fallback either, and the caller hands the message back.
-  const gate = requireBare ? async () => {
+  // And whoever sends: a Claude Code may have ended since the look above.
+  let shellLeft = false;
+  const gate = submit ? async () => {
+    shellLeft = toShell();
+    if (shellLeft || !requireBare) return !shellLeft;
     const look = await capturePaneLines(name, { escapes: true });
     const holds = look && !typing.paneBlocks(typing.paneReadyForInput(look).why)
       ? typing.composerText(look, { dropGhost: true }) : null;
@@ -5647,6 +5671,7 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
   // `remember` rides the SUBMIT flag: a live-view text op is the person typing,
   // and writing it down as ours is what welded a draft to the next message (H1).
   const first = await pasteOnce(name, text, gate ? { remember: submit, gate } : { remember: submit });
+  if (shellLeft) return refusedByShell(name);
   if (requireBare && !first.ok) {
     log(`typing: ${name}: a retyped queued message was not typed: ${first.refused ? 'the prompt is not bare, or a dialog is open' : 'the paste buffer could not be loaded'}`);
     return first.refused
@@ -5674,9 +5699,8 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
     }
     if (press) await sleep(PASTE_BEAT_MS);
     if (gone) {
-      const held = { blockedBy: 'shell', why: 'claude is no longer running in the pane, and a shell reads it' };
-      log(typing.enterHeldLogLine(name, held, settle.lines));
-      return heldResult(name, text, held, { how: 'paste', settled: landed, settleMs: settle.waitedMs, recovered });
+      log(typing.enterHeldLogLine(name, SHELL_READS, settle.lines));
+      return heldResult(name, text, SHELL_READS, { how: 'paste', settled: landed, settleMs: settle.waitedMs, recovered });
     }
     if (!press) {
       notePasteOutcome(name, text, false);
@@ -5684,7 +5708,7 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
     }
     // `before` showing a composer is what lets the look tell "a dialog with no
     // caret replaced the box" from "this pane never had a box".
-    const pressed = await enterAfterLook(name, text, { hadComposer: typing.composerText(before) !== null, shell });
+    const pressed = await enterAfterLook(name, text, { hadComposer: typing.composerText(before) !== null, shell, refuse });
     if (pressed.failed) return pressed.failed;
     if (pressed.held) {
       return heldResult(name, text, pressed.held,
@@ -5713,7 +5737,7 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
     await sleep(SUBMIT_BEAT_MS);
   }
   if (!submit) return { ok: true, how: 'send-keys' };
-  const keyed = await enterAfterLook(name, text, { hadComposer: typing.composerText(before) !== null, shell });
+  const keyed = await enterAfterLook(name, text, { hadComposer: typing.composerText(before) !== null, shell, refuse });
   if (keyed.failed) return keyed.failed;
   if (keyed.held) return heldResult(name, text, keyed.held, { how: 'send-keys' });
   return { ok: true, how: 'send-keys' };
@@ -6024,26 +6048,53 @@ function isLoginShell(pid, argv, comm) {
  * and has opened one, which that does then. One that this host may not look into is taken to have it.
  */
 function readsTerminal({ pid, claude }) {
-  const isTerminal = (fd) => {
-    try { return /^\/dev\/(pts\/|tty|console)/.test(fs.readlinkSync(`/proc/${pid}/fd/${fd}`)); } catch (e) { return e.code === 'EACCES'; }
-  };
-  if (isTerminal(0)) return true;
+  if (onTerminal(pid, 0)) return true;
   // What it writes to, 1 and 2, may be the terminal of anything.
-  try { return claude && fs.readdirSync(`/proc/${pid}/fd`).some((fd) => Number(fd) > 2 && isTerminal(fd)); } catch { return false; }
+  try { return claude && fs.readdirSync(`/proc/${pid}/fd`).some((fd) => Number(fd) > 2 && onTerminal(pid, fd)); } catch { return false; }
+}
+function onTerminal(pid, fd) {
+  try { return /^\/dev\/(pts\/|tty|console)/.test(fs.readlinkSync(`/proc/${pid}/fd/${fd}`)); } catch (e) { return e.code === 'EACCES'; }
 }
 
 /**
- * The Claude Code in this pane that has just been started and has drawn nothing yet, { reader (paneReader's), lines (the
- * pane's), until (when its cursor says no more) }, or null, also where that cannot be told. The cursor is still where
- * its Enter has left it, or its terminal still shows by itself what is typed, as the shell had it. 2.1.355 turns that
- * off 0.03 to 0.08 s after its start, 0.17 s at worst when it comes from the disk, and draws its box 0.36 to 0.52 s
- * after it: of several lines that are typed in between, each is a message of its own. One that only prints (`-p`) does
- * neither. A sign-in draws no box, and reads its code with the echo on or off. While an editor with a window of its own
- * is open (Ctrl+G), Claude Code has given the terminal back, echo and all, and loses an Enter that is typed: that counts
- * as a start, too.
+ * Whether a shell is alone in this pane: what is typed there with an Enter, it runs. The processes tell, as its prompt may
+ * look like any other, also like Claude Code's. False where one of these cannot be told:
+ * - One of runtime's SHELLS is in front, as the first process of the group that has the terminal. While something runs that
+ *   a shell has started, that is itself in front.
+ * - It takes its commands from the terminal: no SIGTERM ends it, or no Ctrl+Z stops it (sh(1)). One that runs a script, a
+ *   subshell, or the pane's own command (`claude; exec "$SHELL" -l`) leaves both signals as they are. Measured on bash, dash,
+ *   zsh, fish, ksh93, mksh and busybox. fish does so only once it has read its settings: so the pane's own shell counts at
+ *   once, if it was given no script and no `-c`.
+ * - Nothing else reads there. Without job control (`set +m`) what it has started is in its own group. So is what helps to
+ *   draw its prompt (`$(git status)`), but that writes to no terminal.
  */
-async function startingIn(name) {
-  const pane = await paneNow(name, { picture: true });
+function onlyShell(panePid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${panePid}/stat`, 'utf8');
+    const front = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[5]);
+    const of = (what) => fs.readFileSync(`/proc/${front}/${what}`, 'utf8');
+    const argv = of('cmdline').split('\0').slice(0, -1);
+    if (!runtimeLib.isShell(argv, of('comm').trim())) return false;
+    const signals = of('status');
+    const has = (set, signal) => (parseInt(new RegExp(`^${set}:.*(.{8})$`, 'm').exec(signals)[1], 16) >> (os.constants.signals[signal] - 1)) & 1;
+    const own = front === panePid && onTerminal(front, 0) && argv.slice(1).every((a) => /^-(-.|[^-c]+$)/.test(a));
+    if (!own && !has('SigIgn', 'SIGTERM') && !has('SigIgn', 'SIGTSTP') && !has('SigCgt', 'SIGTSTP')) return false;
+  } catch { return false; }
+  const reader = paneReader(panePid, procParents());
+  return !reader || (!reader.claude && !onTerminal(parseInt(reader.id, 10), 1));
+}
+
+/**
+ * The Claude Code in [pane], paneNow's with its picture, that has just been started and has drawn nothing yet, { reader
+ * (paneReader's), lines (the pane's), until (when its cursor says no more) }, or null, also where that cannot be told.
+ * The cursor is still where its Enter has left it, or its terminal still shows by itself what is typed, as the shell had
+ * it. 2.1.355 turns that off 0.03 to 0.08 s after its start, 0.17 s at worst when it comes from the disk, and draws its
+ * box 0.36 to 0.52 s after it: of several lines that are typed in between, each is a message of its own. One that only
+ * prints (`-p`) does neither. A sign-in draws no box, and reads its code with the echo on or off. While an editor with a
+ * window of its own is open (Ctrl+G), Claude Code has given the terminal back, echo and all, and loses an Enter that is
+ * typed: that counts as a start, too.
+ */
+async function startingIn(pane) {
   if (!pane) return null;
   // Over what the pane itself was made to run there is no shell's prompt, nor an earlier run's box: the pane's first process
   // is in front, too. What is typed at a prompt has the terminal for itself.
