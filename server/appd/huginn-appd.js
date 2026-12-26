@@ -3469,12 +3469,12 @@ async function listSessions({ preview = false, shared = false, queue = 'items', 
   // appending to: on this host a sync read of it can wait in the kernel for the filesystem
   // journal, and with every client polling this list the daemon waited with it. An unchanged
   // transcript costs one async stat for each; the same caches and the same parses as before.
-  const stops = new Map();   // name -> where Claude Code stopped over the session's account (lib/accountstop.js)
+  const waits = new Map();   // name -> what it waits for over its account (accountWait)
   await Promise.all(transcriptReads.map(async ({ row, st, paneAt }) => {
     const workAt = st.transcript ? await lastWorkAtAsync(st.transcript) : null;
-    // The same look at the transcript's end says this too: no read of its own.
-    const stop = workAt === null ? null : accountStopAt(st.transcript);
-    if (stop && accountStop.stands(stop, st)) stops.set(row.name, stop);
+    // The same look at the transcript's end says whether Claude Code stopped there over the account: no read of its own.
+    const wait = workAt !== null && accountStopAt(st.transcript) ? await accountWait(row.name, st) : null;
+    if (wait) waits.set(row.name, wait);
     row.activityAt = workAt === null ? paneAt
       : st.state === 'running' ? Math.max(workAt, paneAt) : workAt;
     const q = await ccQueueForAsync(row.name, st);
@@ -3548,11 +3548,9 @@ async function listSessions({ preview = false, shared = false, queue = 'items', 
     if (asked != null) { r.state = 'attention'; r.stateSince = Math.floor(asked / 1000); }
     // So does one that Claude Code stopped over its account, and `needs` says why: there is no question on its
     // screen. The send gate does not hold it either; the next message is what goes on from here.
-    const stop = asked == null ? stops.get(r.name) : null;
-    if (stop) {
-      r.state = 'attention'; r.stateSince = Math.floor(stop.at / 1000); r.needs = 'account';
-      listedStops.set(r.name, stop);
-    }
+    const wait = asked == null ? waits.get(r.name) : null;
+    if (wait) { r.state = 'attention'; r.stateSince = Math.floor(wait.since / 1000); }
+    if (wait && wait.stop) { r.needs = 'account'; listedStops.set(r.name, wait.stop); }
     // A background agent waiting on an approval: a mark of its own, never the
     // session's attention (see agentReqTick). Absent when there is none.
     const waiting = agentRequestsOf(r.name).length;
@@ -11137,12 +11135,21 @@ function startRequestSince(name, word) {
 const listedStops = new Map();
 
 /**
- * Whether Claude Code has stopped a session over its account (lib/accountstop.js), for a route about that one alone:
- * what its row in the list says. [st] is readSessionState's, with a transcript in it. The look is off the loop, and
- * one stat for a transcript that has not changed.
+ * What session [name] waits for over its account: { since (ms), stop }, or null. `stop` is lib/accountstop's while
+ * Claude Code has stopped it, and null once the question after its next message is on the screen. For its row in the
+ * list and for a route about it alone. [st] is readSessionState's, with a transcript in it.
+ *
+ * ⚠ THE QUESTION MAY COME WITHOUT A WORD FROM ANY HOOK. The prompt's own hook writes `running` for a message that
+ * starts a turn and for one that brings the question up, and nothing in the transcript tells them apart. So between
+ * such a message and its first answer, and only then, the pane is looked at. All of it off the loop: a stat for a
+ * transcript that has not changed, and that one capture.
  */
-async function stoppedOverAccount(st) {
-  return (await lastWorkAtAsync(st.transcript)) !== null && accountStop.stands(accountStopAt(st.transcript), st);
+async function accountWait(name, st) {
+  const stop = st.state === 'attention' || (await lastWorkAtAsync(st.transcript)) === null ? null : accountStopAt(st.transcript);
+  if (!stop) return null;
+  if (accountStop.stands(stop, st)) return { since: stop.at, stop };
+  const lines = await capturePaneLines(name);
+  return lines && accountDialogUp(lines) ? { since: st.stateSinceMs, stop: null } : null;
 }
 
 /**
@@ -24250,12 +24257,12 @@ async function handleRequest(req, res) {
         limit: Math.max(1, Math.min(800, Number(u.searchParams.get('limit')) || 400)),
       });
       if (!t) return;
-      const stopped = await stoppedOverAccount(st);
+      const wait = await accountWait(name, st);
       return sendJson(res, 200, {
         ...t,
         modelDisplay: formatModel(t.model),
-        state: stopped ? 'attention' : st.state,
-        ...(stopped ? { needs: 'account' } : {}),
+        state: wait ? 'attention' : st.state,
+        ...(wait && wait.stop ? { needs: 'account' } : {}),
         claudeSessionId: st.sessionId,
         // What the tail says is in flight — an unresolved tool, active subagents —
         // so the conversation can show work happening rather than going silent

@@ -1,10 +1,11 @@
 'use strict';
 // A session that Claude Code stopped because the host's account changed, against a real daemon: it reads
 // `attention` with `needs: "account"` in the session list, in the watch digest and on its conversation, until a
-// message to it is answered. A message still goes to it at once: nothing is asked on its screen yet.
+// message to it is answered or has brought up Claude Code's question. A message still goes to it at once: nothing is
+// asked on its screen yet.
 //
-// SAFETY: never touches a real session and never starts a real `claude`. The stand-in is
-// fixtures/fake-claude-bp.js, in sessions named `stopped-<pid>-*` on a PRIVATE `-L` socket.
+// SAFETY: never touches a real session and never starts a real `claude`. The stand-ins are fixtures/fake-claude-bp.js
+// and fixtures/fake-account-dialog.js, in sessions named `stopped-<pid>-*` on a PRIVATE `-L` socket.
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');
@@ -21,6 +22,7 @@ const { stopDaemon } = require('./stop-daemon');
 const PFX = `stopped-${process.pid}`;
 const TMUX_SOCK = `huginn-stopped-${process.pid}`;
 const FAKE = path.join(__dirname, 'fixtures', 'fake-claude-bp.js');
+const ASKS = path.join(__dirname, 'fixtures', 'fake-account-dialog.js');   // the question is on its screen
 const REFUSED = fs.readFileSync(path.join(__dirname, 'fixtures', 'transcripts', 'account-refused.jsonl'), 'utf8');
 const RECORDS = REFUSED.trimEnd().split('\n').map((l) => JSON.parse(l));
 const SINCE = Math.floor(Date.parse(RECORDS.at(-1).timestamp) / 1000);
@@ -55,12 +57,12 @@ const hookSays = (name, state) => fs.writeFileSync(path.join(tmp, 'state', name)
 }));
 const append = (name, ...records) => fs.appendFileSync(transcriptOf(name), records.map((r) => `${JSON.stringify(r)}\n`).join(''));
 
-/** A session with a prompt box whose conversation ends on [transcript], and [word] from the hook. */
-async function session(suffix, { word = 'running', transcript = REFUSED } = {}) {
+/** A session with a prompt box, or with [runs] on its screen, whose conversation ends on [transcript], and [word] from the hook. */
+async function session(suffix, { word = 'running', transcript = REFUSED, runs = FAKE } = {}) {
   const name = `${PFX}-${suffix}`;
   fs.writeFileSync(transcriptOf(name), transcript);
   sh(['new-session', '-d', '-s', name, '-c', tmp, '-x', '80', '-y', '24',
-    `env HG_FAKE_CLAUDE_OUT=${path.join(tmp, `${name}.submitted`)} ${process.execPath} ${FAKE}`]);
+    `env HG_FAKE_CLAUDE_OUT=${path.join(tmp, `${name}.submitted`)} ${process.execPath} ${runs}`]);
   await until('the stand-in\'s box', () => sh(['capture-pane', '-p', '-t', `=${name}:`]).includes('❯'));
   hookSays(name, word);
   return name;
@@ -163,4 +165,17 @@ test('the question it asks after that is a state of its own', async () => {
   const asks = await shown(name);
   assert.deepEqual([asks.list, asks.digest, asks.page], [['attention', undefined], ['attention', undefined], ['attention', undefined]]);
   assert.notEqual(asks.hash, before.hash, 'a parked client hears of it');
+});
+
+test('and it is one where no hook reports that question either', async () => {
+  const message = () => ({ ...RECORDS[1], message: { role: 'user', content: 'go on' }, timestamp: new Date().toISOString() });
+  // What the prompt's own hook has written is `running`, for a message that runs and for one that brought the question up.
+  for (const [suffix, runs, is] of [['unsaid', ASKS, 'attention'], ['runs', FAKE, 'running']]) {
+    const name = await session(suffix, { word: 'idle', runs });
+    assert.deepEqual((await shown(name)).list, ['attention', 'account'], suffix);
+    append(name, message());
+    hookSays(name, 'running');
+    const at = await shown(name);
+    assert.deepEqual([at.list, at.digest, at.page], [[is, undefined], [is, undefined], [is, undefined]], suffix);
+  }
 });

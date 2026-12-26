@@ -9,18 +9,18 @@
 //    "message":{"model":"<synthetic>","content":[{"type":"text","text":"This session belongs to another account,
 //    so nothing was sent. Send a message to choose which account to use."}]}}
 //
-// Nothing is asked on the screen yet, and no hook hears of it: the title hook's word stays `running` until the idle
-// nudge a minute later, and is `idle` from then on. So that record is all there is to tell such a session from one
-// that has finished. The next message to it brings up Claude Code's question (lib/pane accountDialogUp), which is a
-// state of its own.
+// Nothing is asked on the screen yet, and none of Huginn's hooks hears of it: the title hook's word stays `running`
+// until the idle nudge a minute later, and is `idle` from then on. So that record is all there is to tell such a
+// session from one that has finished. The next message to it brings up Claude Code's question (lib/pane
+// accountDialogUp), which is a state of its own.
 //
 // Pure: bytes and records in, a verdict out. lib/transcript reads the file, once for this and for the last work.
 
-/** What the refusal opens with, and the others of its family: a sign-in that is gone, was replaced, or is not to be used here. */
+/** What the refusal opens with, and what the rest of its family do: a sign-in that is gone, or not to be used here. */
 const ANOTHER_ACCOUNT = 'This session belongs to another account';
 const NOTHING_SENT = 'Nothing was sent: ';
 const REFUSED_CODE = 'stored_login_refused';
-/** On every record Claude Code writes in place of an answer, and on no other: without it in the bytes, no record of them is read. */
+/** On every record Claude Code writes in place of an answer, and on no other: bytes without it are not looked through. */
 const API_ERROR_KEY = Buffer.from('"isApiErrorMessage"');
 
 /** The text of a record's message, whole. */
@@ -71,16 +71,17 @@ function stopInBytes(buf) {
     if (rec.type === 'user') message = true;
     if (rec.type !== 'assistant') continue;
     if (!isRefusal(rec)) break;
-    if (!stop) stop = { at: null, refusedAt: timeOf(rec), moved: textOf(rec).trimStart().startsWith(ANOTHER_ACCOUNT), message };
+    stop ??= { at: null, refusedAt: timeOf(rec), moved: textOf(rec).trimStart().startsWith(ANOTHER_ACCOUNT), message };
     stop.at = timeOf(rec) ?? stop.at;
   }
   return stop;
 }
 
 /**
- * Does the stop stand beside what the title hook says, [st] (readSessionState)? Not while a question is up, which
- * the hook reports as `attention`, and not once a message has started a turn: what the hook wrote after the refusal
- * counts only with a message there, because an agent in the background writes `running`, too.
+ * Does the stop stand beside what the title hook says, [st] (readSessionState)? Not while a question is up that the
+ * hook reports as `attention`, and not once a message has gone in: that one runs, or has brought up the question,
+ * which only the pane can tell (the daemon's accountWait). What the hook wrote after the refusal counts only with a
+ * message there, because an agent in the background writes `running`, too.
  */
 function stands(stop, st) {
   if (!stop || (st && st.state === 'attention')) return false;
