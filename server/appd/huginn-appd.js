@@ -43,7 +43,7 @@ const {
 const { parseAskSidecar, fuseAskPrompt, degradedAskCard, parsePlanSidecar } = require('./lib/ask');
 const {
   readTranscript, liveActivity, unwrapPasted, lastWorkAt, lastWorkAtAsync, sentMessageSinceAsync, transcriptHead,
-  transcriptHeadAsync, readTranscriptTailAsync, accountStopAt,
+  transcriptHeadAsync, readTranscriptTailAsync, accountStopAt, lastTurnAt,
 } = require('./lib/transcript');
 const accountStop = require('./lib/accountstop');
 const { PreviewMemo, paneKey } = require('./lib/previewmemo');
@@ -3473,7 +3473,7 @@ async function listSessions({ preview = false, shared = false, queue = 'items', 
   await Promise.all(transcriptReads.map(async ({ row, st, paneAt }) => {
     const workAt = st.transcript ? await lastWorkAtAsync(st.transcript) : null;
     // The same look at the transcript's end says whether Claude Code stopped there over the account: no read of its own.
-    const wait = workAt !== null && accountStopAt(st.transcript) ? await accountWait(row.name, st) : null;
+    const wait = workAt !== null && (accountStopAt(st.transcript) || choiceOf(st)) ? await accountWait(row.name, st, paneAt) : null;
     if (wait) waits.set(row.name, wait);
     row.activityAt = workAt === null ? paneAt
       : st.state === 'running' ? Math.max(workAt, paneAt) : workAt;
@@ -4389,7 +4389,7 @@ async function sessionExists(name, seen = null, { fresh = true } = {}) {
         if (f[0] !== name) continue;
         rememberBorn(name, f[1]);
         rememberPane(name, f[9]);
-        if (seen) seen.panePid = Number(f[9]) || null;
+        if (seen) { seen.panePid = Number(f[9]) || null; seen.paneAt = Number(f[3]) || null; }
         return true;
       }
     }
@@ -11135,21 +11135,78 @@ function startRequestSince(name, word) {
 const listedStops = new Map();
 
 /**
+ * The login this host was signed in to at the last look, and the sessions that were started with another one and have
+ * yet to choose how they go on: { slug, account, at (ms), open: { <conversation>: { from (its account), askedAt } } }.
+ * Written at a switch, of the sessions that run then (lookAtRunning), and kept over a restart of the daemon.
+ */
+const accountChoice = stateFileLib.open({
+  file: path.join(DATA_DIR, 'account-choice.json'), fallback: () => ({}), log, label: 'account choice',
+});
+const choiceOf = (st) => (accountChoice.get().open || {})[st.sessionId] || null;
+
+/** The last look at a pane for that question: name -> { at (ms, when it began), up }. */
+const questionLooks = new Map();
+
+/**
+ * Is Claude Code's question about the account on the pane? Looked at only when something was drawn there since the last
+ * look: [paneAt] is the second of the pane's last output, and a look that began before it was over may have missed some
+ * (lib/previewmemo). A pane that tmux gives no picture of is as it was.
+ */
+async function accountQuestionUp(name, paneAt) {
+  const had = questionLooks.get(name) || { at: 0, up: false };
+  if (paneAt && had.at >= (paneAt + 1) * 1000) return had.up;
+  const at = Date.now();
+  const lines = await capturePaneLines(name);
+  if (!lines) return had.up;
+  const up = accountDialogUp(lines);
+  if (questionLooks.size > 500) questionLooks.clear();
+  questionLooks.set(name, { at, up });
+  return up;
+}
+
+/**
  * What session [name] waits for over its account: { since (ms), stop }, or null. `stop` is lib/accountstop's while
  * Claude Code has stopped it, and null once the question after its next message is on the screen. For its row in the
  * list and for a route about it alone. [st] is readSessionState's, with a transcript in it.
  *
  * ⚠ THE QUESTION MAY COME WITHOUT A WORD FROM ANY HOOK. The prompt's own hook writes `running` for a message that
- * starts a turn and for one that brings the question up, and nothing in the transcript tells them apart. So between
- * such a message and its first answer, and only then, the pane is looked at. All of it off the loop: a stat for a
- * transcript that has not changed, and that one capture.
+ * starts a turn and for one that brings the question up, and nothing in the transcript tells them apart. So the pane is
+ * looked at, but only of a session that has the choice to make: after a stop from the message to its first answer, and
+ * after a switch until the choice is made, though not while Claude is in the middle of a turn, where it would be
+ * stopped and not asked. All of it off the loop: a stat for a transcript that has not changed, and that one capture.
  */
-async function accountWait(name, st) {
-  const stop = st.state === 'attention' || (await lastWorkAtAsync(st.transcript)) === null ? null : accountStopAt(st.transcript);
-  if (!stop) return null;
+async function accountWait(name, st, paneAt = null) {
+  const choice = choiceOf(st);
+  const workAt = st.state === 'attention' && !choice ? null : await lastWorkAtAsync(st.transcript);
+  if (workAt === null) return null;
+  const stop = accountStopAt(st.transcript);
+  const asked = (ms) => { if (choice && !choice.askedAt) { choice.askedAt = ms; accountChoice.changed(); } };
+  if (stop) asked(stop.refusedAt ?? stop.at);
   if (accountStop.stands(stop, st)) return { since: stop.at, stop };
-  const lines = await capturePaneLines(name);
-  return lines && accountDialogUp(lines) ? { since: st.stateSinceMs, stop: null } : null;
+  if (!stop) {
+    if (!choice) return null;
+    const turn = lastTurnAt(st.transcript);
+    if (accountSwitch.choiceMade({ at: accountChoice.get().at, askedAt: choice.askedAt, workAt: workAt * 1000, turn })) {
+      closeChoice(st.sessionId).catch((e) => log(`account choice: ${e.message}`));
+      return null;
+    }
+    if (turn === 'on' && st.state !== 'idle') return null;
+  }
+  if (!(await accountQuestionUp(name, paneAt))) return null;
+  asked(Date.now());
+  // Where a hook has told of the question, the session's state says so by itself.
+  return st.state === 'attention' ? null : { since: choice ? choice.askedAt : st.stateSinceMs, stop: null };
+}
+
+/** Conversation [id] has chosen. "Don't ask again" is the choice of every other that was started with the same account. */
+async function closeChoice(id) {
+  const { account, open } = accountChoice.get();
+  delete open[id];
+  accountChoice.changed();
+  const approved = accountSwitch.approvedMoves(await claudeConfig());
+  if (!approved) return;
+  for (const [other, { from }] of Object.entries(open)) if (approved(from, account)) delete open[other];
+  accountChoice.changed();
 }
 
 /**
@@ -20763,6 +20820,8 @@ async function headroomTickInner() {
   const ident = (planCache.data && planCache.data.account) || null;
   const activeSlug = (activeRec && activeRec.slug) || (ident && ident.slug) || 'active';
   const activeEmail = (activeRec && activeRec.email) || (ident && ident.email) || null;
+  // A sign-in in a terminal is a switch too, and so is one while the daemon was away.
+  if (activeRec && accountChoice.get().slug !== activeRec.slug) accountMoved(activeRec.slug, activeRec.email);
   const activeWindows = headroomLib.windowsOf((planCache.data && planCache.data.limits) || []);
   // WHOSE numbers those are. The plan cache is one slot keyed on nothing, and a
   // sign-in made outside huginn never empties it (performSwitch does), so for up
@@ -21048,20 +21107,30 @@ async function announceSwitch(d, slug, ms = 2 * 60_000) {
   ]);
   clearTimeout(timer);
   seen.over = true;
-  if (seen.fates) log(`headroom: running sessions after the switch: ${[...seen.fates].map(([n, f]) => `${n} ${f}`).join(', ') || 'none'}`);
   const text = `${d.fromEmail || d.from} hit ${d.fromPercent}% (${d.fromLabel}) — `
     + `now on ${d.toEmail || d.to} at ${d.toPercent}%. ${accountSwitch.runningText(seen.fates)}`;
   const push = await deliverPush({ kind: 'account_switch', title: 'Switched Claude account', text, subject: d.to });
   if (!push.sent) await deliverTelegram(`${GLYPH.info} switched Claude account\n${text}`);
 }
 
+/** Claude Code's own file, or null when it cannot be read. */
+function claudeConfig() {
+  return stateFileLib.readSmall(CLAUDE_CONFIG_PATH, { cap: 32 * 1024 * 1024 }).then(({ text }) => JSON.parse(text)).catch(() => null);
+}
+
+/** This host is signed in to [slug] now, and nobody waits for what that does to the sessions that run. */
+function accountMoved(slug, email) {
+  lookAtRunning({ toEmail: email }, slug, {}).catch((e) => log(`headroom: looking at the running sessions failed: ${e.message}`));
+}
+
 /**
  * What the switch does to each session that runs (lib/accountswitch.js), written into [seen] as it is learned: `fates`
  * is null until the list is there, and each session `may` stop until more is known of it. Off the loop, one
- * transcript after the other, and no further once [seen] is `over`.
+ * transcript after the other, and no further once [seen] is `over`. Those that will stop or may have to choose how they
+ * go on (accountWait).
  */
 async function lookAtRunning(d, slug, seen) {
-  const rows = await listSessions({ shared: true });
+  const rows = await listSessions();   // a shared list may miss one that has just been started in a terminal
   if (!rows) return;
   // One that has stopped over its account already was told of then.
   const running = rows.filter((r) => r.claudeSessionId && r.needs !== 'account');
@@ -21069,17 +21138,25 @@ async function lookAtRunning(d, slug, seen) {
   const native = projectsLib.pickNativeRows(await readNativeRegistryAsync());
   const versionOf = (r) => (native.get(r.claudeSessionId) || {}).version;
   for (const r of running) seen.fates.set(r.name, accountSwitch.fateOf({ version: versionOf(r) }));
-  const config = await stateFileLib.readSmall(CLAUDE_CONFIG_PATH, { cap: 32 * 1024 * 1024 })
-    .then(({ text }) => JSON.parse(text)).catch(() => null);
+  const config = await claudeConfig();
   const approved = accountSwitch.approvedMoves(config);
   // An identified login's slug is its account's uuid; any other goes by the block Claude Code keeps, if that is its.
   const account = storedUuid({ accountUuid: slug, email: d.toEmail, oauthAccount: config && config.oauthAccount });
+  // The first look of all, on a host this daemon has never switched: only a session of another account says that
+  // somebody has.
+  const first = !accountChoice.get().slug && !hstate().arbiter.lastSwitchAt;
+  const open = {};
+  accountChoice.set({ slug, account, at: Date.now(), open });
   for (const r of running.filter((x) => seen.fates.get(x.name) !== 'keeps')) {
-    if (seen.over) return;
-    const file = transcriptPath(r.name);
+    const file = seen.over ? null : transcriptPath(r.name);
     const owner = file && await accountSwitch.lastOwner((from, max) => transcriptSliceAsync(file, from, max), { over: () => seen.over });
-    seen.fates.set(r.name, accountSwitch.fateOf({ version: versionOf(r), owner, account, approved }));
+    const fate = accountSwitch.fateOf({ version: versionOf(r), owner, account, approved });
+    seen.fates.set(r.name, fate);
+    if (fate === 'on' || (first && fate === 'may')) continue;
+    open[r.claudeSessionId] = { from: owner ? owner.account : null, askedAt: 0 };
+    accountChoice.changed();
   }
+  log(`headroom: running sessions under the account in use now: ${[...seen.fates].map(([n, f]) => `${n} ${f}`).join(', ') || 'none'}`);
 }
 
 /** One action from the arbiter, with its preconditions re-checked at apply time. */
@@ -23912,6 +23989,7 @@ async function handleRequest(req, res) {
       if (!gate.ok) return sendErr(res, 409, gate.error);
       const r = await performSwitch(slug);
       if (!r.ok) return sendErr(res, r.status ? 409 : 404, r.error);
+      accountMoved(slug, r.after.email);
       return sendJson(res, 200, { ok: true, ...r.after });
     }
 
@@ -24316,7 +24394,7 @@ async function handleRequest(req, res) {
         limit: Math.max(1, Math.min(800, Number(u.searchParams.get('limit')) || 400)),
       });
       if (!t) return;
-      const wait = await accountWait(name, st);
+      const wait = await accountWait(name, st, seen.paneAt);
       return sendJson(res, 200, {
         ...t,
         modelDisplay: formatModel(t.model),

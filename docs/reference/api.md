@@ -295,6 +295,15 @@ account it goes on with. While that is up the session goes on reading `attention
 the question is offered on `GET .../screen` like any other. Nothing answers it by itself. The stop is over with
 that question, when a message has started a turn again, or with the session.
 
+A session that is idle when the account changes is not stopped: its next message brings the same question up, and it
+reads `attention` then, without `needs`. No hook of Claude Code's is known to report that question, so the daemon
+looks at the pane for it. It does so only for the sessions that run when the server comes to be signed in to another
+account (by the daemon itself, by `POST /v1/accounts/<slug>/activate`, or by a sign-in, which it notices within five
+minutes), and not for one whose transcript says that it was started with that account. Such a pane is looked at once,
+and again only when it has drawn something since, but not in the middle of a turn. That is over when Claude has
+answered after the question, when "don't ask again" was chosen for that pair of accounts in any session, when the
+account changes again, or when Claude still answers a day later.
+
 Like any session that needs its person, it is not restarted by the daemon's own sweep. Restarted by hand it still
 reads `attention`, until a message has been answered.
 

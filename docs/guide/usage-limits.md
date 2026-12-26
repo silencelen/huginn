@@ -155,7 +155,9 @@ the model step-down exists. On Claude Code 2.1.339 or later such a session stops
 next steps after the switch, in the middle of its work, and Huginn shows it as needing you and
 notifies you. Send it a message: Claude Code then asks how it goes on, and you answer in the app
 or in the terminal ("Continue, and don't ask again" holds for every session that goes from the
-one account to the other). On an older Claude Code it keeps the old account until it restarts.
+one account to the other). A session that is idle at the switch is not stopped, but it asks the
+same with its next message, and Huginn notifies you of that question. On an older Claude Code a
+session keeps the old account until it restarts.
 
 ## Keep a window rotating
 

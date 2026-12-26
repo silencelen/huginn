@@ -43,6 +43,9 @@ version number collided. Entries below are reconstructed from the shipping commi
   person, with `needs: "account"`, in the session list, in the watch digest and on its conversation. It read as idle.
   A minute later one notice names all that stopped in that minute, once per stop. While the question that its next
   message brings up is on the screen it needs its person as well, also where no hook reports that question.
+- A session that was idle when the account changed is not stopped, but its first message brings up the same question.
+  Such a session needs its person then, too, and the notice says what it asks. It read as idle or as working, and nobody
+  heard of the question.
 - The notice of an automatic account switch names the running sessions that will stop for it, or counts those that may.
   It said that all of them keep the old account until they restart, which holds only for an older Claude Code.
 - A chat goes on by itself after an account switch, and the conversation so far is then sent under the new account.
@@ -60,6 +63,8 @@ version number collided. Entries below are reconstructed from the shipping commi
 - A stopped session wherever its state is shown, until a message is answered; its notice over restarts of the daemon,
   failed deliveries and an alert hold; an automatic switch between two logins in a real daemon, and its notice on
   transcripts of several megabytes and on a stuck disk.
+- The question in sessions that were idle at a switch, with and without a word from the hooks, over a restart of the
+  daemon and after a sign-in it was not asked for; and how often a pane is looked at for it.
 - A chat's turn after an account switch, also the one that a usage limit cut off, with a Claude Code that knows the
   option for it, an older one and one of unknown version; a refused message, and what waits behind it.
 - The tests of a restore's order and of a swept tmux socket wait for the daemon's line before they read it.

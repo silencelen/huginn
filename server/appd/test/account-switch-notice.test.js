@@ -37,7 +37,7 @@ const talk = (bytes) => said('x'.repeat(900)).repeat(Math.ceil(bytes / 1030));
  * [approved]: Claude Code's own list of the pairs that were answered with "don't ask again".
  */
 function daemon(sessions, { approved = {}, config, ...over } = {}) {
-  const world = { pushed: [], relayed: [], logs: [], reads: [], out: 0, atOnce: 0, sent: 1 };
+  const world = { pushed: [], relayed: [], logs: [], reads: [], out: 0, atOnce: 0, sent: 1, choice: { slug: A, open: {} } };
   const names = Object.keys(sessions);
   const file = (name) => path.join(dir, `${name}.jsonl`);
   for (const n of names) if (sessions[n].text !== undefined) fs.writeFileSync(file(n), sessions[n].text);
@@ -54,7 +54,7 @@ function daemon(sessions, { approved = {}, config, ...over } = {}) {
       };
     },
   };
-  const L = lift(['applyHeadroomAction', 'announceSwitch', 'lookAtRunning', 'transcriptSliceAsync'], {
+  const L = lift(['applyHeadroomAction', 'announceSwitch', 'lookAtRunning', 'claudeConfig', 'transcriptSliceAsync'], {
     log: (m) => { world.logs.push(m); }, GLYPH: { info: 'i' }, Date, setTimeout, clearTimeout, Buffer,
     ensureSwitchable: async () => ({ ok: true }), performSwitch: async () => ({ ok: true }),
     deliverPush: async (a) => { world.pushed.push(a); return { sent: world.sent }; },
@@ -64,6 +64,8 @@ function daemon(sessions, { approved = {}, config, ...over } = {}) {
     transcriptPath: (name) => file(name), CLAUDE_CONFIG_PATH: configFile,
     fs: { promises: fsp, constants: fs.constants },
     accountSwitch, projectsLib: require('../lib/projects'), stateFileLib: require('../lib/statefile'), storedUuid: require('../lib/accounts').storedUuid,
+    hstate: () => world.state,
+    accountChoice: { get: () => world.choice, set: (c) => { world.choice = c; }, changed: () => { } },
     ...over,
   });
   world.state = { arbiter: {} };
@@ -176,6 +178,39 @@ test('after two minutes it goes out with what is known by then', async () => {
     await none.announce(action.detail, action.slug, 50);
     assert.equal(await none.notice(), 'Running sessions that were started with another account may stop at one of their next steps, and then ask how to go on.');
   }
+});
+
+test('those that will stop or may have a choice to make, and what each was started with is kept for it', async () => {
+  const w = daemon({
+    build: { version: NOW, text: owner(A) },
+    nothing: { version: NOW, text: talk(5000) },
+    same: { version: NOW, text: owner(B) },
+    old: { version: '2.1.338', text: owner(A) },
+    before: { version: NOW, text: owner(A), row: { state: 'attention', needs: 'account' } },
+  });
+  const both = { 'id-build': { from: A, askedAt: 0 }, 'id-nothing': { from: null, askedAt: 0 } };
+  for (const [before, lastSwitchAt, open] of [
+    [{ slug: A, open: { 'id-gone': { from: C, askedAt: 1 } } }, 0, both],
+    // The first look after an update, where the daemon had switched before, and where it never has.
+    [{}, 1, both],
+    [{}, 0, { 'id-build': { from: A, askedAt: 0 } }],
+  ]) {
+    w.choice = before;
+    w.state.arbiter.lastSwitchAt = lastSwitchAt;
+    await w.announce(action.detail, B);
+    assert.deepEqual([w.choice.slug, w.choice.account], [B, B]);
+    assert.deepEqual({ ...w.choice.open }, open);
+  }
+});
+
+test('it is made with an answer after the question, or with one a day after the switch', () => {
+  const made = (askedAt, workAt, turn) => accountSwitch.choiceMade({ at: 1000, askedAt, workAt, turn });
+  const day = 24 * 3600_000;
+  assert.deepEqual([made(5000, 6000, 'over'), made(5000, 6000, 'on')], [true, true]);
+  // The message itself, an error, or what was said before the question.
+  assert.deepEqual([made(5000, 6000, null), made(5000, 4000, 'over')], [false, false]);
+  // Never seen to ask: it may have answered on the login it held in memory.
+  assert.deepEqual([made(0, 6000, 'over'), made(0, 2000 + day, null), made(0, 2000 + day, 'over')], [false, false, true]);
 });
 
 test('it goes the way it went: a push, or else the relay, with the addresses it had', async () => {

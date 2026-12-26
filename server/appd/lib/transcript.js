@@ -2402,14 +2402,14 @@ function lastWorkAt(file) {
   try { st = fs.statSync(file); } catch { return null; }
   const hit = lastWorkHit(file, st);
   if (hit) return hit.at;
-  let at = null;
+  let last = null;
   let tail = null;
   for (const want of LAST_WORK_TRIES) {
     tail = tailBytesSync(file, st.size, want);
-    at = lastWorkInBytes(tail, st.size);
-    if (at !== null || want >= st.size) break;
+    last = lastWorkInBytes(tail, st.size);
+    if (last || want >= st.size) break;
   }
-  return lastWorkKeep(file, st, at, tail);
+  return lastWorkKeep(file, st, last, tail);
 }
 
 /**
@@ -2428,19 +2428,19 @@ async function lastWorkAtAsync(file) {
   try { st = await fs.promises.stat(file); } catch { return null; }
   const hit = lastWorkHit(file, st);
   if (hit) return hit.at;
-  let at = null;
+  let last = null;
   let tail = null;
   for (const want of LAST_WORK_TRIES) {
     tail = await tailBytesAsync(file, st.size, want);
-    at = lastWorkInBytes(tail, st.size);
-    if (at !== null || want >= st.size) break;
+    last = lastWorkInBytes(tail, st.size);
+    if (last || want >= st.size) break;
   }
   // Not kept over a reading another look stored while this one read, of this
   // version or a later one (the same inode, at least this size, no older):
   // the next look would find the older one and read the unchanged file again.
   const cur = lastWorkCache.get(file);
-  if (cur && cur.ino === st.ino && cur.size >= st.size && cur.mtimeMs >= st.mtimeMs) return at;
-  return lastWorkKeep(file, st, at, tail);
+  if (cur && cur.ino === st.ino && cur.size >= st.size && cur.mtimeMs >= st.mtimeMs) return last ? last.at : null;
+  return lastWorkKeep(file, st, last, tail);
 }
 
 function lastWorkHit(file, st) {
@@ -2449,11 +2449,12 @@ function lastWorkHit(file, st) {
   return hit && hit.ino === st.ino && hit.size === st.size && hit.mtimeMs === st.mtimeMs ? hit : null;
 }
 
-function lastWorkKeep(file, st, at, tail) {
+function lastWorkKeep(file, st, last, tail) {
   if (lastWorkCache.size > 500) lastWorkCache.clear();
+  const { at, turn } = last || { at: null, turn: null };
   const stop = stopInBytes(tail);
   if (stop && at !== null) stop.at ??= at * 1000;
-  lastWorkCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, at, stop });
+  lastWorkCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, at, turn, stop });
   return at;
 }
 
@@ -2464,6 +2465,21 @@ function lastWorkKeep(file, st, at, tail) {
 function accountStopAt(file) {
   const seen = lastWorkCache.get(file);
   return seen ? seen.stop : null;
+}
+
+/** What the last work was for its turn then (turnOf), or null. From the same memory. */
+function lastTurnAt(file) {
+  const seen = lastWorkCache.get(file);
+  return seen ? seen.turn : null;
+}
+
+/** `on`: Claude is in the middle of a turn. `over`: it has answered. Null: a message, an error, or no turn at all. */
+function turnOf(rec) {
+  const said = rec.message || {};
+  if (rec.type === 'user') return Array.isArray(said.content) && said.content.some((b) => b && b.type === 'tool_result') ? 'on' : null;
+  if (rec.type === 'system') return rec.subtype === 'turn_duration' || rec.subtype === 'stop_hook_summary' ? 'over' : null;
+  if (rec.isApiErrorMessage === true) return null;
+  return said.stop_reason === 'end_turn' ? 'over' : 'on';
 }
 
 /** The last min(size, want) bytes of `file` as of `size`; null when it cannot be read. A short read leaves zeros. */
@@ -2492,7 +2508,7 @@ async function tailBytesAsync(file, size, want) {
   return buf;
 }
 
-/** The last work record's time in `buf`, the file's last bytes as of `size`. */
+/** The last work record in `buf`, the file's last bytes as of `size`: { at, turn }, its time and turnOf it; or null. */
 function lastWorkInBytes(buf, size) {
   if (!buf) return null;
   const len = buf.length;
@@ -2512,7 +2528,7 @@ function lastWorkInBytes(buf, size) {
         try { d = JSON.parse(buf.toString('utf8', a, b)); } catch { d = null; }
         if (d && WORK_RECORD_TYPES.has(d.type) && typeof d.timestamp === 'string') {
           const ms = Date.parse(d.timestamp);
-          if (Number.isFinite(ms)) return Math.floor(ms / 1000);
+          if (Number.isFinite(ms)) return { at: Math.floor(ms / 1000), turn: turnOf(d) };
         }
       }
     }
@@ -2652,7 +2668,7 @@ async function readTranscriptTailAsync(file, st, { limit }) {
 
 module.exports = { readTranscript, digestToolInput, workflowName, textOf, liveActivity, machineText, describeMachineText, humanRemainder, parseAsk, startsAtBoundary,
   injectedByTool, typedByHuman, notificationEcho, skillNameFromBody,
-  peerBody, peerNote, peerNoteFromQueue, projectRelayNote, unwrapPasted, lastWorkAt, lastWorkAtAsync, accountStopAt,
+  peerBody, peerNote, peerNoteFromQueue, projectRelayNote, unwrapPasted, lastWorkAt, lastWorkAtAsync, accountStopAt, lastTurnAt,
   sentMessageSince, sentMessageSinceAsync, transcriptHead, transcriptHeadAsync, readTranscriptTailAsync, windowOf,
   WindowShort, DRAIN_LOOKBACK_BYTES, firstElement, CROSS_TAG, AGENT_TAG, contextBreakdownBody,
 };

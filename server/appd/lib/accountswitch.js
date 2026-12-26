@@ -90,6 +90,19 @@ function fateOf({ version, owner, account, approved }) {
   return version && from && account && approved ? 'stops' : 'may';
 }
 
+/** Claude's answer so long after a switch shows that the session goes on, whether or not anybody saw it ask. */
+const CHOICE_OPEN_MS = 24 * 3600_000;
+
+/**
+ * Has a session that ran at the switch, at [at], said how it goes on? An answer of Claude's tells, and only one after
+ * its question was on the screen, or after its stop ([askedAt]; 0: neither yet): before that it may still have come on
+ * the login that the session holds in memory. All in ms; [turn] is lib/transcript's word on the last work, at [workAt].
+ */
+function choiceMade({ at, askedAt, workAt, turn }) {
+  if (turn !== 'on' && turn !== 'over') return false;
+  return workAt > at + CHOICE_OPEN_MS || (askedAt > 0 && workAt > askedAt);
+}
+
 /**
  * What the notice of a switch says about the sessions that run. [fates]: Map(name -> fateOf), null when nobody knows
  * which run. They stop by themselves, in the middle of their work; the question comes up with the next message.
@@ -112,4 +125,4 @@ function runningText(fates) {
   return text;
 }
 
-module.exports = { lastOwner, approvedMoves, fateOf, runningText };
+module.exports = { lastOwner, approvedMoves, fateOf, choiceMade, runningText };
