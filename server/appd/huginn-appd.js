@@ -11289,12 +11289,13 @@ function hostAccount() {
 
 /** [stop] stands in the conversation of [st]. Returned with what can be said of it besides (lib/accountgoon outlook). */
 function standsStopped(st, stop) {
-  // One whose sign-in is gone, or that has a message already, does not go on by an answer in another session.
-  if (!st.sessionId || !stop.moved || stop.message || !stop.at) { standing.delete(st.sessionId); return stop; }
+  // One whose sign-in is gone, or that has a message already, does not go on by an answer in another session. Nor does one
+  // that has no time in its record (`refusedAt`), where `at` is that of the work before it.
+  if (!st.sessionId || !stop.moved || stop.message || stop.refusedAt === null) { standing.delete(st.sessionId); return stop; }
   const had = standing.get(st.sessionId);
   const s = had && had.stop === stop.at ? had : { id: st.sessionId, stop: stop.at, from: undefined, told: undefined };
   standing.set(s.id, Object.assign(s, { file: st.transcript, seen: Date.now() }));
-  return { ...stop, ...accountGoOn.outlook(accountChoice.get(), s, hostAccount()) };
+  return { ...stop, ...accountGoOn.outlook(accountChoice.get(), s, hostAccount(), Date.now()) };
 }
 
 /** Reads from its transcript what [s] of `standing` does not say yet, once. A read that fails is made again. */
@@ -11398,8 +11399,9 @@ async function takeAnswer(first) {
   unreadLooks = 0;
   const kept = accountChoice.get();
   if (String(kept.moves) === String(agreed.pairs)) return true;
-  // What stood in the file before a session stopped is no answer to that.
-  const before = found.stopped.filter((s) => s.stop < agreed.written + GO_ON_SETTLE_MS);
+  // What stood in the file before a session stopped is no answer to that. Which of the two came first nobody can tell of a
+  // stop from the future (the clock was put back since), and then the answer counts.
+  const before = found.stopped.filter((s) => s.stop < agreed.written + GO_ON_SETTLE_MS || s.stop > Date.now());
   const going = accountGoOn.answered(kept, agreed.pairs, before, here, Date.now());
   accountChoice.changed();
   if (going.length) {
@@ -11423,10 +11425,10 @@ async function roomToGoOn() {
 }
 
 /**
- * May [n] of the line be told to go on, in session [name]? `yes`; `gone`, when its stop does not stand any more,
- * somebody has written since, or nothing is to be sent there by itself; or `wait`, while something is asked there, a
- * message would bring its question up after all (the host has been signed in to a third account since), there is no
- * room for its work, or nobody can tell.
+ * May [n] of the line be told to go on, in session [name]? `yes`; `gone`, when its stop does not stand any more or is
+ * too old by now, somebody has written since, or nothing is to be sent there by itself; or `wait`, while something is
+ * asked there, a message would bring its question up after all (the host has been signed in to a third account since),
+ * there is no room for its work, or nobody can tell.
  */
 async function mayGoOn(n, name) {
   const st = readSessionState(name);
@@ -11436,7 +11438,7 @@ async function mayGoOn(n, name) {
   const room = await roomToGoOn();
   if (await lastWorkAtAsync(st.transcript) === null) return 'wait';
   const stop = accountStopAt(st.transcript);
-  if (!stop || stop.at !== n.stop || stop.message) return 'gone';
+  if (!stop || stop.at !== n.stop || stop.message || !accountGoOn.fresh(stop.at, Date.now())) return 'gone';
   const here = hostAccount();
   if (st.state === 'attention' || !here || !accountGoOn.asksNothing(accountChoice.get(), n.from, here)) return 'wait';
   if (!(family === 'fable' ? room.fable : room.any)) return 'wait';

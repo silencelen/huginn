@@ -16,6 +16,8 @@ const [A, B, C, ORG] = [uuid('a1'), uuid('b2'), uuid('c3'), uuid('0f')];
 const pair = (x, y) => `oauth:${x}:${ORG}>oauth:${y}:${ORG}`;
 const T0 = Date.UTC(2026, 11, 25, 12);
 const S = 1000;
+/** In seconds, as is said how long ago a session stopped. */
+const HOUR = 3600;
 const CONFIG = '/claude.json';
 const MESSAGE = 'Go on from where you stopped.';
 const copy = (o) => JSON.parse(JSON.stringify(o));
@@ -284,6 +286,65 @@ test('who is not sent anything', async () => {
   for (const map of ['softEnds', 'archiveIntents', 'restarts']) w.box[map].clear();
   await w.tick(10);
   assert.deepEqual(w.names(), ['a'], 'nor later on');
+});
+
+test('nor one that stopped more than a day ago, by the time in its transcript', async () => {
+  const w = host();
+  w.stopped('yesterday', 25 * HOUR);
+  w.stopped('an-hour-ago', HOUR);
+  w.stopped('five-hours-ago', 5 * HOUR);
+  w.stopped('from-the-future', -HOUR);           // the clock was put back since
+  w.stopped('without-a-time', 2 * HOUR).stop.refusedAt = null;   // `at` is that of the work before it then
+  await w.tick();                                // the daemon sees all of them for the first time
+  await w.answers(pair(A, B));
+  assert.match(w.logs.join('\n'), /: five-hours-ago, an-hour-ago, from-the-future$/, 'the others in the order they stopped');
+  await w.tick(40);
+  assert.deepEqual([w.names(), w.kept().next], [['five-hours-ago', 'an-hour-ago', 'from-the-future'], []]);
+  const left = (await w.look()).filter((r) => ['yesterday', 'without-a-time'].includes(r.name));
+  assert.deepEqual(left.map((r) => r.needs), ['account', 'account'], 'they stay shown as stopped');
+});
+
+test('nor one whose stop turns a day old while it waits for its turn, whatever it waits for', async () => {
+  const inItsQueue = (over) => (w, a) => {
+    const { enqueueSend } = w.box;
+    w.box.enqueueSend = async (name, ...rest) => { if (name === 'a') Object.assign(a, over); return enqueueSend(name, ...rest); };
+  };
+  for (const [what, holds, ends] of [
+    ['a draft', (w, a) => { a.holds = 'half a sentence'; }, (w, a) => { a.holds = ''; }],
+    ['a dialog', (w, a) => { a.dialog = true; }, (w, a) => { a.dialog = false; }],
+    ['usage', (w) => { w.windows = { session: { percent: 95, severity: 'normal' } }; }, (w) => { w.windows = {}; }],
+    ['a draft, with the message in its queue', inItsQueue({ holds: 'just begun' }), (w, a) => { a.holds = ''; }],
+    ['a dialog, with the message in its box', inItsQueue({ takes: true }), (w, a) => { a.dialog = false; }],
+  ]) {
+    const w = host();
+    const a = w.stopped('a', 24 * HOUR - 60);
+    w.stopped('b', HOUR);
+    await w.tick();
+    holds(w, a);
+    await w.answers(pair(A, B));
+    await w.tick();
+    assert.match(w.logs.join('\n'), /: a, b$/, what);
+    assert.deepEqual([a.stop.message, w.names().includes('a')], [false, false], what);
+    await w.tick(5);                             // its day is over
+    ends(w, a);
+    await w.tick(20);
+    assert.deepEqual([w.names(), w.kept().next, a.queue.length, w.logs.length], [['b'], [], 0, 1], what);
+    assert.equal((await w.look())[0].needs, 'account', 'it stays shown as stopped');
+  }
+});
+
+test('an answer from while only such a one stood stopped is known from then on, and none for whoever stops later', async () => {
+  const w = host();
+  w.stopped('yesterday', 25 * HOUR);
+  await w.tick();
+  await w.answers(pair(A, B));
+  assert.deepEqual(w.kept().moves, [`${A}>${B}`]);
+  await w.tick(30);
+  w.stopped('later', 5);
+  await w.tick();
+  w.writes({ numStartups: 2, approvedAccountMoves: { [pair(A, B)]: true } });
+  await w.tick(20);
+  assert.deepEqual([w.typed, w.logs], [[], []]);
 });
 
 test('nor one where something was asked as the answer was given', async () => {
@@ -650,6 +711,19 @@ test('an answer counts for a day', async () => {
   assert.deepEqual([w.typed, w.kept().next], [[], []]);
 });
 
+test('also where the stop does not grow old: its time is from before the clock was put back', async () => {
+  const w = host();
+  w.stopped('a', -48 * HOUR);
+  await w.tick();
+  w.files.add('STOP');
+  await w.answers(pair(A, B));
+  assert.equal(w.kept().next.length, 1);
+  w.ms += 24 * HOUR * S;
+  w.files.clear();
+  await w.tick(5);
+  assert.deepEqual([w.typed, w.kept().next], [[], []]);
+});
+
 test('the session that the answer was given in is not told as well, though its message is not in the transcript yet', async () => {
   const w = await stoppedHost('answered', 'b');
   const s = w.sessions.get('answered');
@@ -741,6 +815,29 @@ test('one that is made while the file is being looked at has a look of its own',
   } };
   await w.tick(3);
   assert.deepEqual(w.kept().moves, [`${A}>${B}`], 'known from now on, so it is no news to one that stops later');
+});
+
+test('a notice says what one answer does only while none that it names is too old for that', async () => {
+  const { carryAccountStops, decideAlerts } = require('../lib/alerts');
+  const w = host();
+  /** The notice of all that stand stopped now, as the daemon's list has them. */
+  const notice = async () => {
+    const rows = await w.look();
+    const stops = new Map(rows.map((r) => [r.name, w.sessions.get(r.name).told]));
+    const seen = { sessions: {}, accountStops: carryAccountStops({}, rows, stops, w.ms) };
+    const said = { sessions: {}, accountStops: carryAccountStops(seen, rows, stops, w.ms + 60 * S) };
+    return decideAlerts(seen, said, {}, w.ms + 60 * S).alerts.map((a) => a.text).join('\n');
+  };
+  w.stopped('a', 24 * HOUR - 60);
+  w.stopped('b', HOUR);
+  await w.tick(2);
+  assert.match(await notice(), /^2 Claude Code sessions stopped: a, b\. .* Answer one of them with .* go on by themselves\.$/);
+  await w.tick(5);                               // a day has passed since `a` stopped
+  assert.match(await notice(), /^2 Claude Code sessions stopped: a, b\. [^"]* how it goes on\.$/);
+  w.sessions.delete('a');
+  w.stopped('c', 5);
+  await w.tick(2);
+  assert.match(await notice(), /^2 Claude Code sessions stopped: b, c\. .* go on by themselves\.$/);
 });
 
 test('what can be said of a stopped session: one answer would set it going, it goes on by itself, or neither', async () => {

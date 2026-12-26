@@ -315,6 +315,9 @@ looks at the file every ten seconds while a session is stopped, and once after i
   turn.
 - Left out are a session whose `autoResume` is off (its own, or the global one), one that is being ended, archived or
   restarted or waits for that, and one whose question is on its screen already.
+- So is one that stopped more than a day ago, by the time of the stop in its transcript, also where that day ends while it
+  waits for its turn: what it was at may have been done or overtaken by others since. It still reads `needs: "account"`,
+  and waits for its person.
 - The message goes through the session's own queue, as an automated one. A draft in the box, a dialog or a running turn
   holds it, and the next session has its turn meanwhile. Right before it is typed the session is looked at once more: if
   somebody has written to it by then, or the stop is over, the message is dropped.

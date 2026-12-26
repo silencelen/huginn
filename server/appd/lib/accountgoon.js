@@ -26,6 +26,15 @@ const MESSAGE = 'Go on from where you stopped.';
 /** An answer counts for a day. Whoever could not go on by then is left to its person. */
 const ANSWER_MS = 24 * 3600_000;
 
+/**
+ * So does a stop, by its own time. What a session was at longer ago may have been done or overtaken by others since, and
+ * nobody has said that it should go on now: it is left to its person, too.
+ */
+const STOP_MS = 24 * 3600_000;
+
+/** Is a [stop] (ms) that young? One from the future is: the clock was put back since. One without a time is not. */
+const fresh = (stop, now) => now - stop < STOP_MS;
+
 /** So many conversations are remembered as told, the newest. */
 const TOLD_MAX = 1000;
 
@@ -40,13 +49,14 @@ function newPairs(kept, pairs) {
 
 /**
  * [pairs] are the ones that are answered for good now. Whoever of [stopped] was started with an account that a new one
- * of them leads from to [here], the host's account, stands in line from now on: those are returned, the one that
- * stopped first in front. [stopped]: the sessions that stand stopped now, each { id, stop, from, told, … }.
+ * of them leads from to [here], the host's account, stands in line from now on, unless it stopped too long ago: those are
+ * returned, the one that stopped first in front. [stopped]: the sessions that stand stopped now, each { id, stop, from,
+ * told, … }.
  */
 function answered(kept, pairs, stopped, here, now) {
   const news = newPairs(kept, pairs);
-  const going = stopped.filter((s) => news.includes(`${s.from}>${here}`) && !wasTold(kept, s) && !inLine(kept).some((n) => same(n, s)))
-    .sort((a, b) => a.stop - b.stop);
+  const going = stopped.filter((s) => news.includes(`${s.from}>${here}`) && fresh(s.stop, now) && !wasTold(kept, s)
+    && !inLine(kept).some((n) => same(n, s))).sort((a, b) => a.stop - b.stop);
   kept.moves = [...pairs];
   kept.next = [...inLine(kept), ...going.map((s) => ({ id: s.id, stop: s.stop, from: s.from, at: now }))];
   return going;
@@ -57,9 +67,9 @@ function leave(kept, n) {
   kept.next = inLine(kept).filter((x) => !same(x, n));
 }
 
-/** Those leave whose answer is too old. True where there was one. */
+/** Those leave whose answer or whose stop is too old by now. True where there was one. */
 function expire(kept, now) {
-  const left = inLine(kept).filter((n) => now - n.at < ANSWER_MS);
+  const left = inLine(kept).filter((n) => now - n.at < ANSWER_MS && fresh(n.stop, now));
   if (left.length === inLine(kept).length) return false;
   kept.next = left;
   return true;
@@ -102,10 +112,11 @@ function maySend(row) {
  *   { from }          one answer to the question, given in another session from that account, would set it going
  *   { }               neither: it needs a message of its own
  */
-function outlook(kept, s, here) {
+function outlook(kept, s, here, now) {
+  if (!fresh(s.stop, now)) return {};
   if (inLine(kept).some((n) => same(n, s))) return { goesOn: true };
   if (!Array.isArray(kept.moves) || !s.from || !here || wasTold(kept, s) || asksNothing(kept, s.from, here)) return {};
   return { from: s.from };
 }
 
-module.exports = { MESSAGE, ANSWER_MS, inLine, newPairs, answered, leave, expire, tell, untell, due, asksNothing, maySend, outlook };
+module.exports = { MESSAGE, ANSWER_MS, fresh, inLine, newPairs, answered, leave, expire, tell, untell, due, asksNothing, maySend, outlook };

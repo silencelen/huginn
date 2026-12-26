@@ -104,3 +104,13 @@ test('nor is it in a notice that was held back until then', async () => {
   await all.run(130, 200);
   assert.deepEqual([all.pushed, all.relayed], [[], []]);
 });
+
+test('held back until one that it names is too old to go on by itself, it does not say that any more', async () => {
+  const w = watcher();
+  await w.run(0, 0);
+  w.stopped({ a: { from: A }, b: { from: A }, c: { from: A } });
+  await w.run(10, 120, { since: T0, until: T0 + 900 * S, by: 'a display' });
+  w.stopped({ a: {}, b: { from: A }, c: { from: A } });
+  await w.run(130, 200);
+  assert.deepEqual(w.texts(), [several(['a', 'b', 'c'])]);
+});

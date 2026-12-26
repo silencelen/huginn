@@ -325,6 +325,21 @@ test('the daemon is killed between two of them, and between the note and the mes
   assert.equal(await needs('k2'), 'account', 'it waits for its person, as any that is stopped');
 });
 
+test('one that stopped more than a day ago waits for its person, though the daemon has only just seen it', async () => {
+  const account = started(14);
+  await Promise.all([session('yesterday', account), session('an-hour-ago', account)]);
+  for (const [name, hours] of [['yesterday', 25], ['an-hour-ago', 1]]) {
+    const { state, sessionId, transcript, cwd } = of.get(name);
+    append(name, { ...REFUSAL, timestamp: new Date(Date.now() - hours * 3600_000).toISOString() });
+    fs.writeFileSync(state, JSON.stringify({ state: 'idle', sessionId, transcript, cwd, ts: Date.now() }));   // and that turn is over
+  }
+  for (const name of ['yesterday', 'an-hour-ago']) await until(`${name}: stopped`, async () => await needs(name) === 'account');
+  agree(account);
+  await goesOn('an-hour-ago');                       // the one that stopped first would have had its turn before
+  assert.deepEqual([saidTo('yesterday'), typedInto('yesterday'), await needs('yesterday')], [[], 0, 'account']);
+  assert.ok(!wentOn().some((l) => l.includes(`${PFX}yesterday`)), 'nor is it said that it goes on');
+});
+
 test('the first start of this version, on what an older one left, wakes nobody', async () => {
   const [old, last] = [12, 13].map(started);
   await stopped(old, 'days-ago');

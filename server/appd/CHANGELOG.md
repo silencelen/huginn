@@ -16,10 +16,10 @@ version number collided. Entries below are reconstructed from the shipping commi
   "Continue, and don't ask again", in an app or in a terminal, every other session that stopped over the same account is
   sent "Go on from where you stopped.": one after the other, twenty seconds apart, and never twice for the same stop, also
   where the daemon ends in between.
-- The daemon answers Claude Code's question for nobody. Left out are a session whose auto-resume is off, one that is being
-  ended, archived or restarted, and one whose question is on its screen. A draft in the box or a dialog holds the message,
-  and a session that was written to by then gets none. Nobody goes on while new work is held or the account's usage is
-  nearly used up. An answer counts for a day.
+- The daemon answers Claude Code's question for nobody. Left out are a session whose auto-resume is off, one that stopped
+  more than a day ago, one that is being ended, archived or restarted, and one whose question is on its screen. A draft in
+  the box or a dialog holds the message, and a session that was written to by then gets none. Nobody goes on while new
+  work is held or the account's usage is nearly used up. An answer counts for a day.
 - The notice about several sessions that stopped says what one answer does, where that is so for each of them.
 
 ### Tests
