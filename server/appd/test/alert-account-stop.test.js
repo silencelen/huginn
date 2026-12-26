@@ -29,7 +29,8 @@ function watcher({ mode = 'always', prev = null, push = true, clientState = clie
   const copy = (o) => JSON.parse(JSON.stringify(o));
   let saved = { enabled: true, mode, sent: {}, prev, prevAt: prev ? T0 - 10 * S : undefined, delivered: 0, lastAt: null };
   // `stops`: what the session list knows of each stop beyond its row. `asking`: whose screen shows the account question.
-  const world = { sessions: [], up: true, pushed: [], relayed: [], logs: [], stops: new Map(), asking: new Set() };
+  // `refuses`: what the push service does not take.
+  const world = { sessions: [], up: true, refuses: () => false, pushed: [], relayed: [], logs: [], stops: new Map(), asking: new Set() };
   /** A daemon started on what the last one left on disk. */
   world.restart = () => {
     const { fns } = lift(['alertTickInner'], {
@@ -40,7 +41,7 @@ function watcher({ mode = 'always', prev = null, push = true, clientState = clie
       captureScreen: async (name) => ({ lines: [name] }), questionsFor: () => [], questionsLib,
       promptFor: (name) => ({ prompt: world.asking.has(name) ? { question: 'This session belongs to another account', options: [{ number: 1, label: 'Copy to someone@example.com and continue' }], fingerprint: 'f' } : null }),
       accountDialogUp: ([name]) => world.asking.has(name),
-      deliverPush: async (a) => { if (!world.up || !push) return { sent: 0 }; world.pushed.push({ ...copy(a), at: (clock.ms - T0) / S }); return { sent: 1 }; },
+      deliverPush: async (a) => { if (!world.up || !push || world.refuses(a)) return { sent: 0 }; world.pushed.push({ ...copy(a), at: (clock.ms - T0) / S }); return { sent: 1 }; },
       clientsLib, clientState,
       deliverTelegram: async (text) => { if (!world.up) return false; world.relayed.push(text); return true; },
       loadAlertState: () => copy(saved), saveAlertState: (st) => { saved = copy(st); }, alertHoldLib,
@@ -305,6 +306,32 @@ test('it goes the way of the others: no relay when a push arrived or when the re
     await w.run(10, 100);
     assert.equal(w.relayed.length, relayed, mode);
   }
+});
+
+test('a push about something else in the same look is not the push of the notice', async () => {
+  const w = watcher({ mode: 'fallback' });
+  w.refuses = (a) => a.kind === 'sessions_stopped';
+  w.sessions = [row('a'), row('b')];
+  await w.tick(0);
+  stop(w, [stopped('a'), row('b')]);
+  await w.run(10, 60);
+  stop(w, [stopped('a'), row('b', 'attention')]);      // it asks something in the very look that says the stop
+  await w.run(70, 300);
+  assert.deepEqual(w.news().map((a) => [a.kind, a.subject, a.at]), [['session_attention', 'b', 70]]);
+  assert.deepEqual(w.relayed.map((t) => t.split('\n')[1]), [ORDERED('a')]);
+});
+
+test('with the relay off a push that failed is sent again', async () => {
+  const w = watcher({ mode: 'off' });
+  w.refuses = () => true;
+  w.sessions = [row('a')];
+  await w.tick(0);
+  stop(w, [stopped('a')]);
+  await w.run(10, 100);
+  w.refuses = () => false;
+  await w.run(110, 1000);
+  assert.deepEqual(w.news().map((a) => a.text), [ORDERED('a')]);
+  assert.deepEqual(w.relayed, []);
 });
 
 test('an app that only looks in says nothing of a stop: what it looks at has the session as at work', async () => {

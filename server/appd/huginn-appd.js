@@ -22943,8 +22943,9 @@ async function alertTickInner(st, hold = null, readChats = null) {
   // With no push configured and no tokens registered, fall back to the older signal:
   // whether a phone has been checking in on its own.
   const appReached = pushedAny || clientsLib.appOnline(clientState, now);
-  // But an app that checks in sees no `attention` for sessions that stopped over
-  // their account (lib/watch): of those only a push has told.
+  // But an app that checks in, or is woken by a push about something else, sees no
+  // `attention` for sessions that stopped over their account (lib/watch): of those
+  // only their own push has told.
   // Resolutions are plumbing for the phone — an instruction to take a stale
   // notification down — never news for a person. Telegram must not carry one:
   // "andrev answered" arriving as a message is noise about something the owner
@@ -22952,12 +22953,15 @@ async function alertTickInner(st, hold = null, readChats = null) {
   const news = alerts.filter((a) => a.kind !== 'session_resolved');
   const [deliver, held] = [[], []];
   for (const a of news) {
-    const r = routeAlerts([a], { mode: st.mode || 'fallback', appOnline: a.stopped ? pushedAny : appReached });
+    const r = routeAlerts([a], { mode: st.mode || 'fallback', appOnline: a.stopped ? pushedKeys.has(a.key) : appReached });
     deliver.push(...r.deliver);
     held.push(...r.held);
   }
 
+  const undelivered = [];
   for (const a of held) {
+    // Telegram is off, no push took this one, and the app cannot see it (above): nobody has heard of it.
+    if (a.stopped && !pushedKeys.has(a.key)) { undelivered.push(a); continue; }
     // Logged rather than dropped quietly: months from now, "why did Telegram stay
     // silent" needs an answer, and "the app had it" is a different answer from
     // "nothing happened".
@@ -22970,7 +22974,6 @@ async function alertTickInner(st, hold = null, readChats = null) {
     // the next tick may try again.
     if (!pushedKeys.has(a.key)) delete sentUpdates[a.key];
   }
-  const undelivered = [];
   for (const a of deliver) {
     const ok = await deliverTelegram(telegramText(a));
     if (ok) {
