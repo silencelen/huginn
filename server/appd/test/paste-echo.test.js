@@ -8,6 +8,7 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
 const { lift } = require('./appd-lift');
+const queueEdit = require('../lib/queueedit');
 const typing = require('../lib/typing');
 const runtimeLib = require('../lib/runtime');
 
@@ -152,7 +153,7 @@ const { fns } = lift(['sendTextToPane', 'pasteOnce', 'waitForPasteToLand', 'reco
   },
   Date: class extends Date { static now() { return 1_700_000_000_000 + p.now; } },
   rememberPaste: () => { }, notePasteOutcome: () => { }, log: (l) => p.journal.push(l),
-}, { constants: ['PASTE_BEAT_MS', 'BOX_WAIT_MS', 'SHELL_MODE_WAIT_MS'] });
+}, { constants: ['PASTE_BEAT_MS', 'BOX_WAIT_MS', 'SHELL_MODE_WAIT_MS', 'notTyped', 'STILL_STARTING', 'START_OVER'] });
 
 /**
  * [text], or a [shell] command, sent [at] ms after a program was started in the pane, and all that comes of it. Its terminal echoes
@@ -169,10 +170,11 @@ async function sent({ text = TEXT, shell = false, at = 0, again = 0, echo, box =
   const send = () => fns.sendTextToPane('s', text, { shell, boxHolds: typing.composerText(shows(), { dropGhost: true }) });     // as checkGates reads it
   let said = await send();
   let held = null;
-  if (said.start === 'box') {                                  // the queue looks at the pane again (pumpQueue, checkGates)
-    pass(5);
-    const why = typing.exitLinesShown(shows()) ? null : typing.paneReadyForInput(shows()).why;
-    if (typing.paneBlocks(why)) held = why; else said = await send();
+  if (said.start) {                                            // as the queue has it (pumpQueue, checkGates)
+    const none = await said.start();
+    if (!none) pass(5);
+    const why = none || typing.exitLinesShown(shows()) ? null : typing.paneReadyForInput(shows()).why;
+    if (typing.paneBlocks(why)) held = why; else said = none || await send();
   }
   const took = p.now - at;
   pass(60_000);
@@ -338,31 +340,60 @@ test('where the box is there it goes in at once, and the terminal is asked only 
 });
 
 /**
- * One pass of the queue over [texts], two by default: how the wait for a box went at each send (null: typed), and what
- * holds the pane at each look. [ended]: during the first wait the session ends, and its queue is let go of.
+ * One pass of the queue over [texts], two by default: how the wait for a box went at each send (null: there was none), and
+ * what holds the pane at each look. [meanwhile] is what happens to the queue during such a wait, or [early], while the
+ * send has its first look.
  */
-async function passOver(waits, { holds = [], texts = ['first', 'second'], ended = false } = {}) {
+async function passOver(waits, { holds = [], texts = ['first', 'second'], meanwhile = () => { }, early = false } = {}) {
   const did = [], settled = [];
   const q = { pumping: false, timer: null, blockedBy: null, lastError: null, deliveredAt: 0,
-    entries: texts.map((text) => ({ text, kind: 'text', at: Date.now(), submit: true, settle: (v) => settled.push([text, v.delivered, v.result.message || null]) })) };
+    entries: texts.map((text) => ({ id: text, text, kind: 'text', at: Date.now(), submit: true, settle: (v) => settled.push([text, v.delivered, v.dropped || (v.result && v.result.message) || null]) })) };
   const sendQueues = new Map([['s', q]]);
-  const { fns: { pumpQueue } } = lift(['pumpQueue'], {
+  const { fns } = lift(['pumpQueue', 'failQueued', 'failSend'], {
     log: () => { }, typing, queueFor: () => q, sendQueues, sessionBorn: new Map(), sessionExists: async () => sendQueues.has('s'), armQueueTimer: () => { if (did.at(-1) !== 'later') did.push('later'); },
     checkGates: async () => { did.push('look'); return { idle: true, composer: true, composerEmpty: true, composerHolds: '', sessionState: { state: 'idle' }, paneWhy: holds.shift() || null }; },
-    sendTextToPane: async (_, text) => { did.push(text); if (ended) sendQueues.clear(); const start = waits.shift(); return start ? { ok: false, code: 409, start, message: `no box: ${start}` } : { ok: true, submitted: true }; },
+    sendTextToPane: async (_, text) => {
+      const wait = waits.shift();
+      if (!wait) { did.push(text); return { ok: true, submitted: true }; }
+      if (early) meanwhile(q, fns);
+      return { ok: false, code: 409, message: 'still starting', start: async () => {
+        did.push(`${text} waits`);
+        if (!early) meanwhile(q, fns);
+        return wait === 'box' ? null : { ok: false, code: 409, message: `no box: ${wait}` };
+      } };
+    },
     draftHeld: new Set(), unmarkedHeld: new Map(), lastPastedText: () => null, liveKeysAgoMs: () => null, LIVE_KEYS_WINDOW_MS: 3_000, EMPTY_BOX_WAIT_MS: 60_000, deliveryShownUp: () => true, transcriptSize: () => null,
     noteTypedSend: () => { }, noteIntoDraft: () => { }, clearIntoDraft: () => { }, unseenDelivery: new Map(),
   });
-  await pumpQueue('s');
-  return { did, settled, left: q.entries.map((e) => e.text), blockedBy: q.blockedBy };
+  await fns.pumpQueue('s');
+  return { did, settled, left: q.entries.map((e) => e.text) };
 }
 test('after that wait the queue looks at the pane again before it types, once; without a box its pass is over', async () => {
-  assert.deepEqual(await passOver(['box']), { did: ['look', 'first', 'look', 'first', 'look', 'second'], settled: [['first', true, null], ['second', true, null]], left: [], blockedBy: null });
-  assert.deepEqual(await passOver(['box'], { holds: [null, 'modal'] }), { did: ['look', 'first', 'look', 'later'], settled: [], left: ['first', 'second'], blockedBy: 'modal' });
-  assert.deepEqual(await passOver(['box', 'box'], { texts: ['first'] }), { did: ['look', 'first', 'look', 'first'], settled: [['first', false, 'no box: box']], left: [], blockedBy: null });
-  assert.deepEqual(await passOver(['box'], { texts: ['first'], ended: true }), { did: ['look', 'first'], settled: [['first', false, 'no box: box']], left: [], blockedBy: null });
+  assert.deepEqual(await passOver(['box']), { did: ['look', 'first waits', 'look', 'first', 'look', 'second'], settled: [['first', true, null], ['second', true, null]], left: [] });
+  assert.deepEqual(await passOver(['box'], { holds: [null, 'modal'] }), { did: ['look', 'first waits', 'look', 'later'], settled: [], left: ['first', 'second'] });
+  assert.deepEqual(await passOver(['box', 'box'], { texts: ['first'] }), { did: ['look', 'first waits', 'look', 'first waits'], settled: [['first', false, 'still starting']], left: [] });
   for (const start of ['none', 'over']) {
-    assert.deepEqual(await passOver([start]), { did: ['look', 'first', 'later'], settled: [['first', false, `no box: ${start}`]], left: ['second'], blockedBy: null }, start);
+    assert.deepEqual(await passOver([start]), { did: ['look', 'first waits', 'later'], settled: [['first', false, `no box: ${start}`]], left: ['second'] }, start);
+  }
+});
+
+test('during that wait a message is in the queue, where it can be deleted and reworded, and goes with it when the session ends', async () => {
+  const seen = [];
+  const change = (action, newText = null) => (q) => {
+    const { queued, delivering, blockedBy } = typing.typingSnapshot(q);
+    const { result } = queueEdit.editHeld(q, 'first', { action, newText }, { delivered: new Set() });
+    seen.push([queued, delivering, blockedBy, result]);
+  };
+  assert.deepEqual(await passOver(['box'], { meanwhile: change('delete') }), { did: ['look', 'first waits', 'look', 'second'], settled: [['first', false, 'deleted'], ['second', true, null]], left: [] });
+  assert.deepEqual(await passOver(['none'], { meanwhile: change('delete') }), { did: ['look', 'first waits', 'later'], settled: [['first', false, 'deleted']], left: ['second'] });
+  assert.deepEqual((await passOver(['box'], { meanwhile: change('edit', 'other words') })).did, ['look', 'first waits', 'look', 'other words', 'look', 'second']);
+  assert.deepEqual(seen, [[2, false, 'starting', 'deleted'], [2, false, 'starting', 'deleted'], [2, false, 'starting', 'edited']]);
+  // Its session ends, or has just been let go of when the wait begins: each sender is told, once, and nothing is typed.
+  const ends = (_, { failQueued }) => failQueued('s', 'it has ended');
+  for (const start of ['box', 'none']) {
+    assert.deepEqual(await passOver([start], { meanwhile: ends }), { did: ['look', 'first waits'], settled: [['first', false, 'it has ended'], ['second', false, 'it has ended']], left: [] }, start);
+    assert.deepEqual(await passOver([start], { meanwhile: ends, early: true }),
+      { did: ['look', 'first waits'], settled: [['second', false, 'it has ended'], ['first', false, start === 'box' ? 'still starting' : 'no box: none']], left: [] }, `${start}, before the wait`);
   }
 });
 

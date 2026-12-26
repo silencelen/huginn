@@ -5475,13 +5475,17 @@ function heldResult(name, text, held, fields) {
 
 /** So long a message waits for the box of a Claude Code that is starting: a client gives the answer to it half a minute. */
 const BOX_WAIT_MS = 8_000;
+/** What its sender is told when it was not typed. */
+const notTyped = (why, when) => ({ ok: false, code: 409, message: `claude ${why}, so the message was not typed. Send it again ${when}.` });
+const STILL_STARTING = notTyped('is still starting in this session, or waits for an editor to be closed', 'in a moment');
+const START_OVER = notTyped('is not running in this session any more', 'once it runs');
 
 /**
- * Waits for the prompt box of a start (startingIn), another than was there [before], and says how that went. 'box': it is
- * there, or a question, which the queue holds a message for. 'over': only a shell is left to read the pane, or it has
- * closed. 'none': neither within BOX_WAIT_MS. What reads it and is no shell by its name may draw a box yet: a launcher makes
- * room for the real one. An older box is not the one that was there before, either, once the pane has another width: so
- * the start has to be over, too.
+ * Waits for the prompt box of a start (startingIn), another than was there [before]. Null once that is there, or a question,
+ * which the queue holds a message for; else what the sender is told: that only a shell is left to read the pane, or it has
+ * closed, or that there was neither within BOX_WAIT_MS. What reads it and is no shell by its name may draw a box yet: a
+ * launcher makes room for the real one. An older box is not the one that was there before, either, once the pane has
+ * another width: so the start has to be over, too.
  */
 async function boxOfStart(name, { reader, lines: before }) {
   const by = Date.now() + BOX_WAIT_MS;
@@ -5491,29 +5495,24 @@ async function boxOfStart(name, { reader, lines: before }) {
     if (!stillReads(reader)) {
       const pane = await paneNow(name);
       reader = pane && paneReader(pane.pid, procParents());
-      if (!reader && (!pane || await leftToShell(name))) return 'over';
+      if (!reader && (!pane || await leftToShell(name))) return START_OVER;
     }
     // A question as the gate reads one (checkGates): the last frame of an earlier run asks nothing.
     const up = reader && lines && (typing.boxDrawn(lines, before)
       || (!typing.exitLinesShown(lines) && typing.paneBlocks(typing.paneReadyForInput(lines).why)));
-    if (up && !await startingIn(name)) return 'box';
+    if (up && !await startingIn(name)) return null;
   } while (Date.now() < by);
-  return 'none';
+  return STILL_STARTING;
 }
 
 async function sendTextToPane(name, text, { submit = true, boxHolds = null, typed = false, shell = false, requireBare = false } = {}) {
   const target = `=${name}:`;
   // ⚠ WHAT NOBODY HAS READ IS THE NEXT ONE'S. A Claude Code that is starting may end again, and the shell under it runs
   // each whole line that it finds in the terminal, with no Enter of ours. So nothing is typed before the box is drawn, the
-  // `!` of a shell command neither, which would stay in an earlier run's; nor then, on what the queue knew before that
-  // wait: it looks at the pane again and comes back (`start`, pumpQueue).
+  // `!` of a shell command neither, which would stay in an earlier run's. `start` waits for that box, for whoever has the
+  // message meanwhile, and can come back with it (pumpQueue).
   const starting = submit ? await startingIn(name) : null;
-  if (starting) {
-    const start = await boxOfStart(name, starting);
-    const [why, when] = start === 'over' ? ['is not running in this session any more', 'once it runs']
-      : ['is still starting in this session, or waits for an editor to be closed', 'in a moment'];
-    return { ok: false, code: 409, start, message: `claude ${why}, so the message was not typed. Send it again ${when}.` };
-  }
+  if (starting) return { ...STILL_STARTING, start: () => boxOfStart(name, starting) };
   /**
    * A SHELL-MODE COMMAND, ON PURPOSE (`shell`, the route's `shell: true`).
    *
@@ -7422,10 +7421,22 @@ async function pumpQueue(name) {
       } catch (e) {
         r = { ok: false, message: (e && e.message) || String(e) };
       } finally { q.delivering = false; q.inFlight = null; }
-      // ⚠ NEVER TYPED ON THE GATE READ BEFORE THAT WAIT, as above (boxOfStart). The new box may hold somebody's text, and a
-      // phrase that ends the session waits for an empty one; or a question may be up by now. Not into a queue that was let
-      // go of meanwhile (failQueued): nobody would come back to it there.
-      if (r && r.start === 'box' && boxed !== entry && sendQueues.get(name) === q) { boxed = entry; q.entries.unshift(entry); continue; }
+      // ⚠ NOTHING OF IT IS TYPED: A CLAUDE CODE IS STARTING THERE (sendTextToPane). So it waits for the box in the queue, at
+      // the head of it, where it can be deleted and reworded like any other. And it is never typed on the gate read before
+      // that wait, as above: the new box may hold somebody's text, and a phrase that ends the session waits for an empty one;
+      // or a question may be up by now. Nor does it stay in a queue that was let go of meanwhile (failQueued): nobody would
+      // come back to it there.
+      const waited = !!(r && r.start);
+      if (waited) {
+        q.entries.unshift(entry);
+        q.blockedBy = 'starting';
+        const none = await r.start();
+        const here = q.entries[0] === entry;
+        if (!none && (!here || (boxed !== entry && sendQueues.get(name) === q))) { boxed = entry; continue; }
+        if (!here) return;
+        q.entries.shift();
+        if (none) r = none;
+      }
       // Handed to the pane: from here an edit of it is `already_delivered`.
       if (r && r.ok && !r.held && textEntry) noteTypedSend(name, entry.id);
       // ⚠ A DIALOG TOOK THE PANE BETWEEN THE PASTE AND ITS ENTER (enterAfterLook).
@@ -7519,9 +7530,9 @@ async function pumpQueue(name) {
           ? (r.submitted === undefined ? null : r.submitted) : null,
         result: r,
       });
-      // ⚠ ONE WAIT WITHOUT A BOX IN A PASS (boxOfStart). Its sender's answer comes when the pass is over (enqueueSend), and
-      // each message behind it may have to wait as long: those go in passes of their own.
-      if (r.start) return;
+      // ⚠ ONE WAIT WITHOUT A BOX IN A PASS. Its sender's answer comes when the pass is over (enqueueSend), and each message
+      // behind it may have to wait as long: those go in passes of their own.
+      if (waited) return;
     }
     q.blockedBy = null;
   } finally {

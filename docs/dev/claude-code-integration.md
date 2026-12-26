@@ -656,9 +656,10 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
    (`CARET_EMPTY_RE`, `CARET_TYPED_RE`) within the bottom 20 lines, paste-settled detection, and
    bracketed paste. Nothing is typed into the pane of a Claude Code that has just been started before
    its box is drawn (2.1.355: 0.36 to 0.52 s after the start), for eight seconds at most
-   (`boxOfStart`): what it has not read is run by the shell if that start ends again. After that wait,
-   which a question ends, too (folder trust, the list of `--resume`), the queue looks at the pane again
-   before it types, and holds the message for the question (`pumpQueue`). It counts as starting while the
+   (`boxOfStart`): what it has not read is run by the shell if that start ends again. It waits for that
+   at the head of the queue (`pumpQueue`, `blockedBy: "starting"`), where it can be deleted or reworded.
+   After that wait, which a question ends, too (folder trust, the list of `--resume`), the queue looks at
+   the pane again before it types, and holds the message for the question. It counts as starting while the
    cursor is in sight at the start of a row under the last one, as the Enter at the shell's prompt left
    it (`asEnterLeftIt`), or the terminal still echoes (`startingIn`, which asks `stty`; 2.1.355 turns
    that off after 0.03 to 0.17 s, and on again while an editor with a window of its own is open). A box

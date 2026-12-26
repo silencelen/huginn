@@ -71,9 +71,9 @@ const api = async (method, what, body) => {
   return { status: res.status, ...await res.json() };
 };
 const post = (name, text) => api('POST', `${name}/keys`, { text, keys: ['Enter'] });
-/** Once the daemon is at the message, and has looked at the pane for it. */
+/** Once the message waits for the box, and for a while. */
 const waitedFor = async (name) => {
-  await until(`${name}: its message is being sent`, async () => (await api('GET', `${name}/typing`)).delivering);
+  await until(`${name}: its message waits`, async () => (await api('GET', `${name}/typing`)).blockedBy === 'starting');
   await wait(1_000);
 };
 const RULE = '─'.repeat(78);
@@ -166,6 +166,23 @@ test('nor where its prompt begins with a space, or a blank line comes before wha
   }))));
   assert.deepEqual(wrong.flat(), []);
   assert.ok(!fs.existsSync(`${tmp}/run-space`), 'no shell has run it');
+});
+
+test('while a message waits for the box it can be deleted or reworded, by the id that a second press of Send is told', async () => {
+  const change = (action, body) => async (name) => {
+    await waitedFor(name);
+    const { duplicate, sendId } = await post(name, TEXT);
+    const { ok, result } = await api('POST', `${name}/queued/${sendId}/${action}`, body);
+    assert.deepEqual([duplicate, ok, result], [true, true, `${action}${action.endsWith('e') ? 'd' : 'ed'}`], name);
+  };
+  const [deleted, reworded] = await Promise.all([
+    sent('change-delete', { raw: 1_000, box: 4_000, meanwhile: change('delete') }),
+    sent('change-edit', { box: 4_000, meanwhile: change('edit', { text: 'the first thing, in other words' }) }),
+  ]);
+  assert.deepEqual([deleted.status, /deleted before it was typed/.test(deleted.error), readOr(deleted.out)], [410, true, ''], deleted.error);
+  assert.deepEqual([reworded.delivered, readOr(reworded.out)], [true, 'the first thing, in other words\n'], reworded.error);
+  assert.equal((await post(deleted.name, 'the next one')).delivered, true);
+  assert.equal(readOr(deleted.out), 'the next one\n');
 });
 
 test('a shell command waits for the box, too, also under an earlier run\'s, and nothing of it is typed before that', async () => {
