@@ -5621,8 +5621,7 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
   // ⚠ WHAT NOBODY HAS READ IS THE NEXT ONE'S. A Claude Code that is starting may end again, and the shell under it runs
   // each whole line that it finds in the terminal, with no Enter of ours. So nothing is typed before the box is drawn; nor
   // then, on what the queue knew before that wait: it looks at the pane again and comes back (`start`, pumpQueue).
-  // With nothing but Claude Code's own rows under it the box is the live one, and nothing has to be asked.
-  const starting = before && typing.promptBackAfterMs(before) !== typing.PROMPT_BACK_MS ? await startingIn(name) : null;
+  const starting = before ? await startingIn(name) : null;
   if (starting) {
     const start = await boxOfStart(name, before, starting);
     const [why, when] = start === 'over' ? ['is not running in this session any more', 'once it runs']
@@ -6039,7 +6038,8 @@ function readsTerminal({ pid, claude }) {
  */
 async function startingIn(name) {
   const pane = await paneNow(name, { picture: true });
-  const reader = pane && !typing.codeFieldUp(pane.lines) ? paneReader(pane.pid, procParents()) : null;
+  if (!pane || typing.liveBox(pane.lines, pane.cursor) || typing.codeFieldUp(pane.lines)) return null;
+  const reader = paneReader(pane.pid, procParents());
   if (!reader || !reader.claude) return null;
   if (typing.asEnterLeftIt(pane.lines, pane.cursor)) return reader;
   const { err, stdout } = await run('stty', ['-a', '-F', `/proc/${parseInt(reader.id, 10)}/fd/0`], { timeout: 3_000 });

@@ -878,14 +878,13 @@ function atShellPrompt(lines, { x, y }) {
   return last >= 0 && y === last && x > signsIn(plain[last]) && shellPromptRow(plain[last]);
 }
 /**
- * Whether the pane is as an Enter at a shell's prompt leaves it: the cursor in sight, at the start of the row under the
- * last one. A Claude Code that has drawn something has put it out of sight. With CLAUDE_CODE_ACCESSIBILITY it is in the
- * box, or under a dialog, whose last row is indented.
+ * Whether the pane is as an Enter at a shell's prompt leaves it: the cursor in sight, at the start of a row under the last
+ * one. That one says nothing: a prompt may be indented, or have two rows. A Claude Code that has drawn something has put
+ * the cursor out of sight. With CLAUDE_CODE_ACCESSIBILITY it is in the box, and as it is here only under a few dialogs
+ * (`/fast`, `/effort`, `/mobile`), which take no message.
  */
 function asEnterLeftIt(lines, { x, y, shown }) {
-  const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
-  const last = plain.findLastIndex((l) => l !== '');
-  return shown && x === 0 && y === last + 1 && !/^\s/.test(plain[last] || '');
+  return shown && x === 0 && y > lines.findLastIndex((l) => stripAnsi(String(l)).trim() !== '');
 }
 const SIGNS = new Intl.Segmenter('en', { granularity: 'grapheme' });
 /** How many signs of a row take up room: an accent that is a character of its own (`e\u0301`) stands on the letter before it. */
@@ -2430,6 +2429,18 @@ function promptBackAfterMs(lines) {
 }
 
 /**
+ * Whether the prompt box on this pane is that of a Claude Code that runs: nothing but indented rows is under it, and the
+ * cursor is out of sight, or in it. Under an earlier run's box a shell's prompt may be such a row as well, but there the
+ * cursor is behind that, or where what was started there has left it.
+ */
+function liveBox(lines, { x, y, shown }) {
+  if (promptBackAfterMs(lines) !== PROMPT_BACK_MS) return false;
+  const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+  const { caret, bottom } = composerBox(plain, plain.findLastIndex((l) => l !== ''));
+  return !shown || (x > 1 && y >= caret && y < bottom);
+}
+
+/**
  * All that stands above the frame of the question on these lines, if a prompt box is among it, or null. A question
  * takes the live box's place, so that one is an earlier run's, and it stays there whatever is answered.
  */
@@ -2817,7 +2828,7 @@ module.exports = {
   humanAttentionHold, ATTENTION_HOLD_MAX_MS, submitRefusal, stateStampMs,
   hasHumanUserRecord, kindOf, scanForHuman, scanForTurnStart, DELIVERY_SHOW_MAX_MS, promptSpelling,
   HUMAN_SCAN_MAX_BYTES,
-  promptBackAfterMs, PROMPT_BACK_MS, PROMPT_BACK_UNSURE_MS, oldBoxOver, rowsUnderOldBox, codeFieldUp,
+  promptBackAfterMs, PROMPT_BACK_MS, PROMPT_BACK_UNSURE_MS, liveBox, oldBoxOver, rowsUnderOldBox, codeFieldUp,
   paneReadyForInput, paneBlocks, composerDrawn, boxDrawn, composerShellMode, unreadShellBox, unreadTop, workingRowShows, shellPrompt, shellPromptRow, atShellPrompt, asEnterLeftIt, startsClaude,
   startingUp, startingUnmarked, bufferName,
   releaseDecision, dropReason, dropMessage, dropLogLine, typingSnapshot, intoDraftView,

@@ -658,12 +658,14 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
    its box is drawn (2.1.355: 0.36 to 0.52 s after the start), for eight seconds at most
    (`boxOfStart`): what it has not read is run by the shell if that start ends again. After that wait
    the queue looks at the pane again before it types (`pumpQueue`). It counts as starting while the
-   cursor is in sight where the Enter at the shell's prompt left it (`asEnterLeftIt`), or the terminal
-   still echoes (`startingIn`, which asks `stty`; 2.1.355 turns that off after 0.03 to 0.17 s, and on
-   again while an editor with a window of its own is open). So on every screen it draws, a new version
-   has to hide the cursor, or, with `CLAUDE_CODE_ACCESSIBILITY`, have it in its box or under an indented
-   last row; messages to any other screen are refused. Tests: `typing.test.js` (it sweeps every fixture
-   and asserts each still reads as a dialog), `routes-typing.test.js`, `routes-paste-delivery.test.js`,
+   cursor is in sight at the start of a row under the last one, as the Enter at the shell's prompt left
+   it (`asEnterLeftIt`), or the terminal still echoes (`startingIn`, which asks `stty`; 2.1.355 turns
+   that off after 0.03 to 0.17 s, and on again while an editor with a window of its own is open). A box
+   is an earlier run's when the cursor is in sight and not in it (`liveBox`). So on every screen that
+   takes a message, a new version has to hide the cursor, or, with `CLAUDE_CODE_ACCESSIBILITY`, have it
+   in its box; with the cursor under everything else a message is refused, as it is under `/fast`,
+   `/effort` and `/mobile` then. Tests: `typing.test.js` (it sweeps every fixture and asserts each still
+   reads as a dialog), `routes-typing.test.js`, `routes-paste-delivery.test.js`,
    `routes-paste-settle.test.js`, `paste-echo.test.js`, `routes-paste-echo.test.js`,
    `routes-queue-boundary.test.js`.
 8. **Turn-boundary records** (`isBoundaryRecord`): `system`/`turn_duration`,

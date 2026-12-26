@@ -76,21 +76,27 @@ const waitedFor = async (name) => {
   await until(`${name}: its message is being sent`, async () => (await api('GET', `${name}/typing`)).delivering);
   await wait(1_000);
 };
+const RULE = '─'.repeat(78);
+/** What an earlier run without a conversation has left on the screen that it shared with the shell. */
+const OLD_BOX = `${RULE}\n❯ \n${RULE}\n  ? for shortcuts`;
 /**
  * [text] sent to [run], the pane's own command or typed by hand at the bottom of a shell that has been used. That shell
  * is there afterwards, too, at its [prompt]. Without a [run] it is the stand-in, with its three times, and what its box
- * [holds]. [meanwhile] is what the test does while the message is on its way; [by] is another way to send one.
+ * [holds]. Typed by a [short] name, it leaves nothing at the edge under the [oldBox] of an earlier run. [ps0]: what the shell
+ * prints before it runs something. [meanwhile] is what the test does while the message is on its way; [by] is another way to send one.
  */
-async function sent(suffix, { raw = 0, box = 'never', ends = '', holds = '', byHand = false, run = null, text = TEXT, prompt = '$', by = post, meanwhile = async () => { } }) {
+async function sent(suffix, { raw = 0, box = 'never', ends = '', holds = '', byHand = false, short = false, oldBox = false, run = null, text = TEXT, prompt = '$', ps0 = '', by = post, meanwhile = async () => { } }) {
   const name = `${PFX}-${suffix}`;
   const out = path.join(tmp, `${suffix}.out`);
   const cmd = run ? run(out)
     : `env HG_ECHO_OUT=${out} HG_ECHO_RAW_MS=${raw} HG_ECHO_BOX_MS=${box} HG_ECHO_END_MS=${ends} HG_ECHO_HOLDS='${holds}' ${tmp}/bin/claude ${path.join(__dirname, 'fixtures', 'echo-claude.js')}`;
-  const shell = `exec env PS1='${prompt} ' bash --noprofile --norc`;
-  sh(['new-session', '-d', '-s', name, '-c', tmp, '-x', '80', '-y', byHand ? '40' : '24', byHand ? `seq 60; ${shell}` : `${cmd}; ${shell}`]);
+  fs.writeFileSync(path.join(tmp, suffix), cmd);
+  const shell = `exec env PS0='${ps0}' PS1='${prompt} ' bash --noprofile --norc`;
+  const used = `seq 60; ${oldBox ? `echo '${OLD_BOX}'; ` : ''}${shell}`;
+  sh(['new-session', '-d', '-s', name, '-c', tmp, '-x', '80', '-y', byHand ? '40' : '24', byHand ? used : `${cmd}; ${shell}`]);
   if (byHand) {
-    await until('a prompt', () => paneOf(name).trimEnd().endsWith(prompt));
-    sh(['send-keys', '-t', `=${name}:`, '-l', cmd]);
+    await until('a prompt', () => lastRow(name) === prompt.split('\\n').pop());
+    sh(['send-keys', '-t', `=${name}:`, '-l', short ? `. ./${suffix}` : cmd]);
     sh(['send-keys', '-t', `=${name}:`, 'Enter']);
   }
   await until(`${suffix}: the program`, () => fs.existsSync(`${out}.up`));
@@ -147,6 +153,19 @@ test('where Claude Code ends again the shell under it is given nothing, whatever
     assert.deepEqual([lastRow(s.name), s.early], [prompt, ''], s.name);
   }))));
   assert.ok(!fs.existsSync(`${tmp}/run-over`), 'no shell has run it');
+});
+
+test('nor where its prompt begins with a space, or a blank line comes before what it runs, also under an earlier run\'s box', async () => {
+  const starts = { echoes: 'never', quiet: 0 };
+  const prompts = { space: { prompt: ' $' }, row: { prompt: 'notes\\n  >' }, bar: { prompt: ' me@box  notes' }, blank: { prompt: ' $', ps0: '\\n' } };
+  const wrong = await Promise.all(Object.entries(starts).flatMap(([how, raw]) => Object.entries(prompts).flatMap(([what, at]) => [true, false].slice(0, what === 'space' ? 2 : 1).map(async (oldBox) => {
+    const s = await sent(`${what}-${how}${oldBox ? '-old' : ''}`, { ...at, raw, ends: 'told', byHand: true, short: true, oldBox, text: runs(0, 'run-space'),
+      meanwhile: async (name, out) => { await waitedFor(name); fs.writeFileSync(`${out}.end`, ''); } });
+    const refused = s.status === 409 && /not running in this session any more.* not typed/.test(s.error);
+    return refused && !s.early && lastRow(s.name) === at.prompt.split('\\n').pop() ? [] : [`${s.name}: ${s.status} ${s.error}, read by it ${s.early}, at the end ${lastRow(s.name)}`];
+  }))));
+  assert.deepEqual(wrong.flat(), []);
+  assert.ok(!fs.existsSync(`${tmp}/run-space`), 'no shell has run it');
 });
 
 test('with no box after eight seconds nothing is typed, and the sender is told, whoever waits behind; nor has the shell anything to run when that program ends', async () => {
