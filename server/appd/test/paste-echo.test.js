@@ -378,12 +378,12 @@ test('a box is its own, wherever the cursor stands, where the pane was made for 
 
 const LEFT = { at: 5_000, echo: 133, box: 342, ends: 4_000 };       // it was over a while ago
 test('to a shell that is alone in the pane nothing is typed, whatever its prompt looks like, and the answer is the one that it has at `$`', async () => {
-  const said = [409, typing.submitRefusal({ shell: true }), ['typing: s: refusing to submit into a shell prompt — claude is not running here']];
+  const said = [409, typing.submitRefusal({ shell: true }), 'shell', undefined, ['typing: s: refusing to submit into a shell prompt — claude is not running here']];
   for (const prompt of ['$ ', '% ', '❯ ', '~ ❯ ', '➜  garden-shed ', `${RULE}\n❯ `, '❯ git sta', '$ git sta', ...Object.values(PROMPTS).map(([its]) => its)]) {
     for (const above of [[], ['$ claude'], [...OLD_BOX, '$ claude'], [...OLD_BOX, ' $ claude']]) {
       for (const how of [{}, { text: MESSAGES['several lines'] }, { text: 'touch notes', shell: true }]) {
         const w = await sent({ ...LEFT, ...how, prompt, above });
-        assert.deepEqual([w.said.code, w.said.message, w.journal, w.pasted, w.bangs, w.enters, w.ran, w.line], [...said, [], [], [], [], ''],
+        assert.deepEqual([w.said.code, w.said.message, w.said.reason, w.said.typed, w.journal, w.pasted, w.bangs, w.enters, w.ran, w.line], [...said, [], [], [], [], ''],
           `${JSON.stringify(prompt)}, ${above.length} rows above, ${JSON.stringify(how)}: ${w.said.message}`);
       }
     }
@@ -401,33 +401,37 @@ test('where Claude Code ends while a message is on its way no shell runs that, a
   for (const prompt of ['$ ', '❯ ', '~ ❯ ', ' me@box \ue0b0 ']) {
     for (const how of [{}, { text: MESSAGES['several lines'] }, { text: 'touch notes', shell: true }]) {
       const wrong = [];
+      const left = new Set();                                  // of the answers that name a shell: whether they say that it was typed, and whether it was
       for (let ms = 0; ms < 420; ms += 2) {
         const w = await sent({ ...how, at: 5_000, echo: 133, box: 342, ends: 5_000 + ms, prompt, above: ['$ claude'] });
         // In the very call that presses the Enter it may end unseen.
         const unseen = w.enters.some((at) => w.ends > at - 3 && w.ends <= at);
         if (!unseen && (w.ran.length || (w.said.submitted === true && !w.submitted.length))) wrong.push([ms, w.ran.length, w.said.code || w.said.submitted]);
+        if (w.said.reason) left.add([w.said.code, w.said.reason, w.said.typed, w.pasted.length > 0].join());
       }
       assert.deepEqual(wrong, [], `${JSON.stringify(prompt)}, ${JSON.stringify(how)}: ended after ms, run, answer`);
+      assert.deepEqual([...left].sort(), ['409,shell,,false', '409,shell,true,true'], `${JSON.stringify(prompt)}, ${JSON.stringify(how)}`);
     }
   }
 });
 
 /**
- * One pass of the queue over [texts], two by default: how the wait for a box went at each send (null: there was none), and
- * what holds the pane at each look. [meanwhile] is what happens to the queue during such a wait, or [early], while the
- * send has its first look.
+ * One pass of the queue over [texts], two by default: how the wait for a box went at each send (null: there was none; 'shell':
+ * a shell was found there), what holds the pane at each look, and what else that has [seen]. [meanwhile] is what happens to
+ * the queue during such a wait, or [early], while the send has its first look.
  */
-async function passOver(waits, { holds = [], texts = ['first', 'second'], meanwhile = () => { }, early = false } = {}) {
+async function passOver(waits, { holds = [], seen = [], texts = ['first', 'second'], meanwhile = () => { }, early = false } = {}) {
   const did = [], settled = [];
   const q = { pumping: false, timer: null, blockedBy: null, lastError: null, deliveredAt: 0,
-    entries: texts.map((text) => ({ id: text, text, kind: 'text', at: Date.now(), submit: true, settle: (v) => settled.push([text, v.delivered, v.dropped || (v.result && v.result.message) || null]) })) };
+    entries: texts.map((text) => ({ id: text, text, kind: 'text', at: Date.now(), submit: true, settle: (v) => settled.push([text, v.delivered, v.dropped || (v.result && v.result.message) || null, ...(v.result && v.result.reason ? [v.result.reason] : [])]) })) };
   const sendQueues = new Map([['s', q]]);
   const { fns } = lift(['pumpQueue', 'failQueued', 'failSend'], {
     log: () => { }, typing, queueFor: () => q, sendQueues, sessionBorn: new Map(), sessionExists: async () => sendQueues.has('s'), armQueueTimer: () => { if (did.at(-1) !== 'later') did.push('later'); },
-    checkGates: async () => { did.push('look'); return { idle: true, composer: true, composerEmpty: true, composerHolds: '', sessionState: { state: 'idle' }, paneWhy: holds.shift() || null }; },
+    checkGates: async () => { did.push('look'); return { idle: true, composer: true, composerEmpty: true, composerHolds: '', sessionState: { state: 'idle' }, paneWhy: holds.shift() || null, ...seen.shift() }; },
     sendTextToPane: async (_, text) => {
       const wait = waits.shift();
       if (!wait) { did.push(text); return { ok: true, submitted: true }; }
+      if (wait === 'shell') return { ok: false, code: 409, message: 'a shell', reason: 'shell' };
       if (early) meanwhile(q, fns);
       return { ok: false, code: 409, message: 'still starting', start: async () => {
         did.push(`${text} waits`);
@@ -437,7 +441,7 @@ async function passOver(waits, { holds = [], texts = ['first', 'second'], meanwh
     },
     draftHeld: new Set(), unmarkedHeld: new Map(), lastPastedText: () => null, liveKeysAgoMs: () => null, LIVE_KEYS_WINDOW_MS: 3_000, EMPTY_BOX_WAIT_MS: 60_000, deliveryShownUp: () => true, transcriptSize: () => null,
     noteTypedSend: () => { }, noteIntoDraft: () => { }, clearIntoDraft: () => { }, unseenDelivery: new Map(),
-  });
+  }, { constants: ['notTyped', 'START_OVER'] });
   await fns.pumpQueue('s');
   return { did, settled, left: q.entries.map((e) => e.text) };
 }
@@ -447,6 +451,22 @@ test('after that wait the queue looks at the pane again before it types, once; w
   assert.deepEqual(await passOver(['box', 'box'], { texts: ['first'] }), { did: ['look', 'first waits', 'look', 'first waits'], settled: [['first', false, 'still starting']], left: [] });
   for (const start of ['none', 'over']) {
     assert.deepEqual(await passOver([start]), { did: ['look', 'first waits', 'later'], settled: [['first', false, `no box: ${start}`]], left: ['second'] }, start);
+  }
+});
+
+test('the queue, too, says in a word that a shell is left, where that is why; but not of a message that has waited for a start', async () => {
+  const shell = { composer: false, shell: true };              // at a prompt that it knows for a shell's
+  const said = async (waits, seen, text = 'first') => (await passOver(waits, { seen, texts: [text] })).settled.map(([, ...answer]) => answer);
+  assert.deepEqual(await said([], [shell]), [[false, typing.submitRefusal({ shell: true }), 'shell']]);
+  assert.deepEqual(await said(['shell'], []), [[false, 'a shell', 'shell']]);
+  // What an app then gives that shell by itself was meant for a Claude Code.
+  for (const [waits, seen] of [[['box'], [{}, shell]], [['box', 'shell'], []]]) {
+    const [[delivered, message, reason]] = await said(waits, seen);
+    assert.ok(!delivered && GONE.test(message) && !reason, `${message} (${reason})`);
+  }
+  for (const [seen, text] of [[{ shellMode: true }, 'first'], [{}, '!first']]) {
+    const [[delivered, message, reason]] = await said([], [seen], text);
+    assert.ok(!delivered && /shell mode/.test(message) && !reason, `${message} (${reason})`);
   }
 });
 
@@ -492,7 +512,7 @@ test('what never came up is pasted once more, into a box, but not into a shell t
   assert.deepEqual([w.pasted.length, w.submitted, w.said.submitted], [2, [TEXT], true]);
   for (const prompt of ['❯ ', `${RULE}\n❯ `]) {
     const over = await sent({ ...lost, ends: 1_500, prompt });
-    assert.deepEqual([over.pasted.length, over.enters.length, over.ran, over.said.code], [1, 0, [], 409], prompt);
+    assert.deepEqual([over.pasted.length, over.enters.length, over.ran, over.said.code, over.said.reason, over.said.typed], [1, 0, [], 409, 'shell', true], prompt);
     assert.match(over.said.message, /stopped running in this session/);
   }
 });

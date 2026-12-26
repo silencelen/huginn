@@ -152,8 +152,8 @@ async function sent(suffix, how) {
 }
 /** Once these, and no others, are the messages that the stand-in has been sent: it writes them down last. */
 const gets = (s, all) => until('', () => readOr(s.out) === all).catch(() => assert.equal(readOr(s.out), all, s.name));
-/** What a sender is told where Claude Code has ended: by the wait for its box, or by the queue, if that finds the shell there first. */
-const NOT_RUNNING = /^claude is not running in this session\b.* not typed/;
+/** What a sender is told whose message has waited for a Claude Code that ends. No `reason` comes with it: an app may give a shell what it finds one for. */
+const OVER = /not running in this session any more.* not typed/;
 /** Lets the stand-in end, a while after its message has begun to wait. */
 const ends = async (name, out) => { await wait(1_000); fs.writeFileSync(`${out}.end`, ''); };
 /** Once the shell in this pane has run a line of ours: by then it has run whatever it was given before, and nothing stood at its prompt. */
@@ -165,6 +165,8 @@ async function shellRuns(name, prompt) {
 }
 const boxOf = (name) => typing.composerText(paneOf(name).split('\n'), { drawnOnly: true });
 const lastRow = (name) => paneOf(name).trimEnd().split('\n').pop().trimEnd();
+/** Sends [text] once the box is there. */
+const drawn = async (name, text) => { await until(`${name}: its box`, () => boxOf(name) === ''); return post(name, text); };
 /** When the echo goes off, and when the box is there, or a question. */
 const STARTS = { echoes: [300, 600], quiet: [0, 600] };
 /** One line, or several: a file is there if a shell has run it. */
@@ -204,7 +206,7 @@ test('where Claude Code ends again the shell under it is given nothing, whatever
   await few(Object.entries(starts).flatMap(([how, raw]) => ['❯', '$'].flatMap((prompt) => [false, true].map((byHand) => async () => {
     const s = await sent(`over-${how}-${prompt === '$' ? 'dollar' : 'caret'}${byHand ? '-hand' : ''}`,
       { raw, ends: 'told', byHand, prompt, text: runs(byHand === (prompt === '$'), 'run-over'), meanwhile: ends });
-    assert.deepEqual([s.status, NOT_RUNNING.test(s.error), s.early], [409, true, ''], `${s.name}: ${s.error}`);
+    assert.deepEqual([s.status, OVER.test(s.error), s.reason, s.early], [409, true, undefined, ''], `${s.name}: ${s.error}`);
     toldAtOnce(s, 'ends');
     await shellRuns(s.name, prompt);
   }))));
@@ -216,8 +218,8 @@ test('nor where its prompt begins with a space, or a blank line comes before wha
   const prompts = { space: { prompt: ' $' }, row: { prompt: 'notes\\n  >' }, bar: { prompt: ' me@box  notes' }, blank: { prompt: ' $', ps0: '\\n' } };
   const wrong = await few(Object.entries(starts).flatMap(([how, raw]) => Object.entries(prompts).flatMap(([what, at]) => [true, false].slice(0, what === 'space' ? 2 : 1).map((oldBox) => async () => {
     const s = await sent(`${what}-${how}${oldBox ? '-old' : ''}`, { ...at, raw, ends: 'told', byHand: true, short: true, oldBox, text: runs(0, 'run-space'), meanwhile: ends });
-    const refused = s.status === 409 && NOT_RUNNING.test(s.error) && looksSince(s, 'ends') > 0;                // and not before it has ended
-    if (!refused || s.early) return [`${s.name}: ${s.status} ${s.error}, read by it ${s.early}, at the end ${lastRow(s.name)}`];
+    const refused = s.status === 409 && OVER.test(s.error) && !s.reason;
+    if (!refused || s.early) return [`${s.name}: ${s.status} ${s.error} (${s.reason}), read by it ${s.early}, at the end ${lastRow(s.name)}`];
     await shellRuns(s.name, at.prompt);
     return [];
   }))));
@@ -256,6 +258,19 @@ test('a shell command waits for the box, too, also under an earlier run\'s, and 
   })));
 });
 
+test('where Claude Code ends while a message is being typed, the answer says that a shell is left, and that the message was typed; what is refused for shell mode says neither', async () => {
+  const s = await sent('as-typed', { box: 0, ends: 'typed', byHand: true, prompt: '❯', text: runs(0, 'run-as-typed'), by: drawn });
+  assert.deepEqual([s.status, /stopped running in this session/.test(s.error), s.reason, s.typed], [409, true, 'shell', true], `${s.name}: ${s.error}`);
+  await shellRuns(s.name, '❯');
+  assert.ok(!fs.existsSync(`${tmp}/run-as-typed`), 'no shell has run it');
+  const mode = await sent('mode', { box: 0, by: drawn });
+  const bang = await post(mode.name, '!touch notes');
+  sh(['send-keys', '-t', `=${mode.name}:`, '-l', '!']);
+  await until(`${mode.name}: shell mode`, () => paneOf(mode.name).includes('! for shell mode'));
+  const inMode = await post(mode.name, `${TEXT} too`);
+  assert.deepEqual([bang, inMode].map((r) => [r.status, /shell mode/.test(r.error), r.reason, r.typed]), [[409, true, undefined, undefined], [409, true, undefined, undefined]], JSON.stringify([bang, inMode]));
+});
+
 test('where a start asks something first, the message is held as soon as that is up, and goes in once it is answered', async () => {
   await few(Object.entries(STARTS).map(([how, [raw, asks]]) => async () => {
     const s = await sent(`asks-${how}`, { raw, asks, byHand: how === 'quiet' });
@@ -272,7 +287,7 @@ test('with no box after eight seconds nothing is typed, and the sender is told, 
   await few(Object.entries(starts).map(([how, raw]) => async () => {
     const meanwhile = async (name) => [await post(name, runs(1, 'run-late')), await post(name, runs(0, 'run-late'))];
     const s = await sentOnce(`none-${how}`, { raw, ends: 'told', byHand: true, text: `${runs(1, 'run-late')}, first`, meanwhile });
-    assert.deepEqual([s.status, /still starting in this session.* not typed/.test(s.error)], [409, true], `${s.name}: ${s.error}`);
+    assert.deepEqual([s.status, /still starting in this session.* not typed/.test(s.error), s.reason], [409, true, undefined], `${s.name}: ${s.error}`);
     // It looks at the pane every 50 ms: more often than this it cannot in eight seconds.
     assert.ok(s.took >= 8_000 && looksSince(s, 'sent') < 165, `${s.name}: told after ${s.took} ms, and ${looksSince(s, 'sent')} looks at the pane`);
     assert.deepEqual(s.did.map((b) => [b.status, b.delivered]), [[200, false], [200, false]], s.name);
@@ -307,7 +322,8 @@ test('to a shell that is alone in the pane nothing is typed, whatever its prompt
     const said = [];
     for (const how of [{ text: runs(0, file), keys: ['Enter'] }, { text: runs(1, file), keys: ['Enter'] }, { text: `touch ${tmp}/${file} now`, shell: true }]) {
       const s = await api('POST', `${name}/keys`, how);
-      if (s.status !== 409 || s.error !== typing.submitRefusal({ shell: true }) || lastRow(name) !== prompt) said.push(`${name}: ${s.status} ${s.error}, at the end ${lastRow(name)}`);
+      const refused = s.status === 409 && s.error === typing.submitRefusal({ shell: true }) && s.reason === 'shell' && !('typed' in s);
+      if (!refused || lastRow(name) !== prompt) said.push(`${name}: ${JSON.stringify(s)}, at the end ${lastRow(name)}`);
     }
     const journal = readOr(path.join(tmp, 'daemon.log')).split('\n').filter((l) => l.includes(` ${name}: refusing to submit into a shell prompt`)).length;
     if (journal !== 3) said.push(`${name}: ${journal} lines in the journal`);
@@ -329,7 +345,6 @@ test('a Claude Code that a shell waits for gets its message, starting or not', a
     'no job control': (file) => `set +m; . ${file}`,
     ssh: (file) => `(exec -a ssh script -qec 'sh ${file}' /dev/null)`,
   };
-  const drawn = async (name, text) => { await until(`${name}: its box`, () => boxOf(name) === ''); return post(name, text); };
   await few(Object.entries(ways).flatMap(([way, within]) => [true, false].slice(0, way === 'ssh' ? 1 : 2).map((up) => async () => {
     const s = await sent(`${way.replaceAll(' ', '-')}${up ? '' : '-starts'}`, { byHand: true, prompt: '❯', within, ...(up ? { box: 0, by: drawn } : { raw: 300, box: 600 }) });
     assert.deepEqual([s.status, s.delivered, s.early, s.journal()], [200, true, '', []], `${s.name}: ${s.error}`);

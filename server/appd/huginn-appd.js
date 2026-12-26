@@ -5451,12 +5451,15 @@ async function enterAfterLook(name, text, { hadComposer = false, shell = false, 
  * A dialog: `ok` with `held` — the text is in the box, nothing was submitted, and
  * the queue holds the entry until the dialog is answered (pumpQueue). A shell:
  * a 409 like the gate's own refusal (#15) — the text sits at the prompt, unrun.
+ * So it has that one's `reason` (refusedByShell), and `typed`: whoever acts on
+ * the reason must not type it a second time.
  */
 function heldResult(name, text, held, fields) {
   notePasteOutcome(name, text, false);
   if (held.blockedBy === 'shell') {
+    const shellLeft = !held.foreign && !held.shellMode && !held.shellExpected;
     return {
-      ok: false, code: 409, held,
+      ok: false, code: 409, held, ...(shellLeft ? { reason: 'shell', typed: true } : {}),
       message: held.foreign
         ? 'the prompt holds text that is not the command, so the Enter was NOT pressed and nothing ran. '
           + 'Clear the prompt from the Screen tab, then send the command again.'
@@ -5508,10 +5511,13 @@ async function boxOfStart(name, { reader, lines: before, until }) {
   return STILL_STARTING;
 }
 
-/** Not typed, and said so, as the pump does it at a prompt that it knows: the Enter would make the shell run it. */
+/**
+ * Not typed, and said so, as the pump does it at a prompt that it knows: the Enter would make the shell run it. `reason` is
+ * for a program to read: whoever wants to give that shell a command types it without the Enter.
+ */
 function refusedByShell(name) {
   log(`typing: ${name}: refusing to submit into a shell prompt — claude is not running here`);
-  return { ok: false, code: 409, message: typing.submitRefusal({ shell: true }) };
+  return { ok: false, code: 409, message: typing.submitRefusal({ shell: true }), reason: 'shell' };
 }
 
 async function sendTextToPane(name, text, { submit = true, boxHolds = null, typed = false, shell = false, requireBare = false } = {}) {
@@ -7478,7 +7484,7 @@ async function pumpQueue(name) {
           // would make bash run the owner's message (#15). 409 rather than 500:
           // the request was fine, the pane is not what the sender thinks it is.
           log(`typing: ${name}: refusing to submit into a shell prompt — claude is not running here`);
-          r = { ok: false, code: 409, message: refusal };
+          r = { ok: false, code: 409, message: refusal, ...(refusal === typing.submitRefusal({ shell: true }) ? { reason: 'shell' } : {}) };
         } else if (typeof entry.run === 'function') r = await entry.run();
         else {
           r = await sendTextToPane(name, entry.text, {
@@ -7504,6 +7510,8 @@ async function pumpQueue(name) {
         q.entries.shift();
         if (none) r = none;
       }
+      // What has waited for a start was meant for that, and not for the shell that is left when it is over: no `reason`.
+      if (r && r.reason === 'shell' && !r.typed && boxed === entry) r = START_OVER;
       // Handed to the pane: from here an edit of it is `already_delivered`.
       if (r && r.ok && !r.held && textEntry) noteTypedSend(name, entry.id);
       // ⚠ A DIALOG TOOK THE PANE BETWEEN THE PASTE AND ITS ENTER (enterAfterLook).
@@ -25451,7 +25459,8 @@ async function handleRequest(req, res) {
           } : {}),
         });
         if (out.result && !out.result.ok) {
-          return sendErr(res, out.result.code || 500, out.result.message);
+          const { code, message: error, reason, typed } = out.result;
+          return sendJson(res, code || 500, { error, reason, typed });
         }
         delivered = out.delivered;
         position = out.position;

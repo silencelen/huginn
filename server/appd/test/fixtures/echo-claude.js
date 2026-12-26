@@ -14,7 +14,8 @@
  *   HG_ECHO_BOX_MS  so long after that the box is drawn; 0: it is there from the start; 'told': once `<out>.box` is there;
  *                   'never'; 'other': from the start there is another screen, which shows what is typed itself
  *   HG_ECHO_ASK_MS  so long after that it asks whether the folder is trusted; the Enter that answers this draws the box
- *   HG_ECHO_END_MS  so long after that it ends; 'told': once `<out>.end` is there; not set: never
+ *   HG_ECHO_END_MS  so long after that it ends; 'told': once `<out>.end` is there; 'typed': as soon as something has been typed
+ *                   into its box; not set: never
  *   HG_ECHO_HOLDS   what stands in the box when that is drawn: somebody has typed it at the terminal, or in an editor
  * In `order`, in the same folder, it notes that it `draws` its box, `asks`, or `ends`, or `reads` before its box, and when.
  */
@@ -56,8 +57,10 @@ function read() {
     if (BOX === 'other') process.stdout.write(d); else if (drawn) draw();
     if (submitted) fs.appendFileSync(OUT, submitted);          // after that: the pane does not wait for the disk
     submitted = '';
+    if (END === 'typed') over();                               // and noted nowhere, for the same reason
   });
 }
+const over = () => { process.stdout.write('No conversation found\r\n'); process.exit(1); };
 const wait = (ms) => new Promise((ok) => { setTimeout(ok, ms); });
 const told = async (what) => { while (!fs.existsSync(`${OUT}.${what}`)) await wait(5); };
 
@@ -70,9 +73,8 @@ const told = async (what) => { while (!fs.existsSync(`${OUT}.${what}`)) await wa
   if (Number(RAW)) setTimeout(read, Number(RAW));
   if (Number(ASK)) setTimeout(ask, Number(ASK));
   if (BOX === 'told') told('box').then(open); else if (Number(BOX)) setTimeout(open, Number(BOX));
-  if (!END) return;
+  if (!END || END === 'typed') return;
   await (END === 'told' ? told('end') : wait(Number(END)));
   note('ends');
-  process.stdout.write('No conversation found\r\n');
-  process.exit(1);
+  over();
 })();

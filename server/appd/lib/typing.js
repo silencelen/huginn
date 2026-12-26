@@ -2618,8 +2618,9 @@ function submitRefusal({ submit = true, composer = false, shell = false, shellMo
       + 'it as a shell command, so it was not typed. Send it as a shell command to run it, or reword it.';
   }
   if (composer || !shell) return null;
-  return 'claude is not running in this session — it dropped to a shell, so the message '
-    + 'was not typed. Start claude in the pane, or use the Screen tab to drive the shell.';
+  // Read in the Screen tab, too: its Send is one of the ways here, and what is typed there with Live on is not.
+  return 'claude is not running in this session, only a shell, which would run this message, so it was not typed. '
+    + 'To give the shell a command, such as claude, turn on Live in the Screen tab and type it there.';
 }
 
 /**
