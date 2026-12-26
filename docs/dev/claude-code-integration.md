@@ -919,12 +919,14 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
     whether the question itself makes a `Notification`, or whether the message that brings it up is
     in the transcript while it stands. So the pane is looked at (`accountWait`): from the message
     after a stop to its first answer, and after a switch in every session that has the choice to make
-    (`accountChoice`, made by `lookAtRunning` from the same three facts), when it has drawn something
+    (`accountChoice`, made by `lookAtRunning` from the same three facts, and by `openedAgain` for a
+    conversation brought back since), when it has drawn something
     and Claude is not in the middle of a turn. An answer after the switch does not end that by
     itself: a session was seen to work on for forty minutes, on the login it held in memory.
     Tests: `account-stop.test.js`, `routes-account-stop.test.js`, `alert-account-stop.test.js`,
     `routes-account-stop-notice.test.js`, `account-switch-notice.test.js`,
-    `routes-account-switch-notice.test.js`, `routes-account-choice.test.js`.
+    `routes-account-switch-notice.test.js`, `routes-account-choice.test.js`,
+    `routes-account-opened-again.test.js`, `routes-account-sweep.test.js`, `resume-account-choice.test.js`.
 29. **The apps' chats after an account switch.** A headless `claude -p --resume` does not ask: since
     2.1.341 it stops before it sends anything, unless `--allow-account-switch` is passed, an option on
     which an older one ends at once. So a chat's turn passes it where it resumes and the version is

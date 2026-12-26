@@ -54,7 +54,7 @@ function daemon(sessions, { approved = {}, config, ...over } = {}) {
       };
     },
   };
-  const L = lift(['applyHeadroomAction', 'announceSwitch', 'lookAtRunning', 'goesOn', 'claudeConfig', 'transcriptSliceAsync'], {
+  const L = lift(['applyHeadroomAction', 'announceSwitch', 'lookAtRunning', 'goesOn', 'openedAgain', 'claudeConfig', 'transcriptSliceAsync'], {
     log: (m) => { world.logs.push(m); }, GLYPH: { info: 'i' }, Date, setTimeout, clearTimeout, Buffer,
     ensureSwitchable: async () => ({ ok: true }), performSwitch: async () => ({ ok: true }),
     deliverPush: async (a) => { world.pushed.push(a); return { sent: world.sent }; },
@@ -66,13 +66,15 @@ function daemon(sessions, { approved = {}, config, ...over } = {}) {
     transcriptPath: (name) => file(name), CLAUDE_CONFIG_PATH: configFile,
     fs: { promises: fsp, constants: fs.constants },
     accountSwitch, projectsLib: require('../lib/projects'), stateFileLib: require('../lib/statefile'), storedUuid: require('../lib/accounts').storedUuid,
-    hstate: () => world.state,
+    hstate: () => world.state, lastLook: Promise.resolve(), currentRuntime: () => ({ claude: world.claude }),
     accountChoice: { get: () => world.choice, set: (c) => { world.choice = c; }, changed: () => { } },
     ...over,
   });
   world.state = { arbiter: {} };
   world.switch = () => L.applyHeadroomAction({ type: 'switch_account', ...action }, { state: world.state, settings: {}, now: 5 });
   world.announce = L.announceSwitch;
+  world.claude = '2.1.355';
+  world.openedAgain = (name) => L.openedAgain(`id-${name}`, file(name));
   world.notice = async () => {
     for (const by = Date.now() + 20_000; !world.pushed.length && Date.now() < by;) await new Promise((r) => { setTimeout(r, 5); });
     assert.equal(world.pushed.length, 1, world.logs.join('\n'));
@@ -234,6 +236,39 @@ test('they have it from the start, however long it takes to read what each was s
   read();
   await done;
   assert.deepEqual([w.choice.slug, 'before' in w.choice, { ...w.choice.open }], [B, false, { 'id-build': asked(3), 'id-other': asked(5) }]);
+});
+
+test('a conversation that is opened again has a choice to make as well, unless it goes on with the account in use', async () => {
+  const w = daemon({
+    before: { text: owner(A) + talk(2000) }, nothing: { text: talk(5000) }, same: { text: owner(B) }, asked: { text: owner(A) }, agreed: { text: owner(C) },
+  }, { approved: { [`oauth:${C}:${ORG}>oauth:${B}:${ORG}`]: true } });
+  const names = ['before', 'nothing', 'same', 'asked', 'agreed'];
+  const asked = { from: A, askedAt: 7 };
+  for (const [claude, open] of [
+    [NOW, { 'id-before': { from: A, askedAt: 0 }, 'id-nothing': { from: null, askedAt: 0 }, 'id-asked': asked }],
+    ['2.1.338', { 'id-asked': asked }],   // it keeps its login, whatever the login file says
+  ]) {
+    w.claude = claude;
+    w.choice = { slug: B, account: B, open: { 'id-asked': { ...asked } } };
+    await Promise.all(names.map(w.openedAgain));
+    assert.deepEqual(w.choice, { slug: B, account: B, open }, claude);
+  }
+  // No account was ever looked at: the first look finds it among those that run.
+  w.choice = {};
+  await w.openedAgain('before');
+  assert.deepEqual(w.choice, {});
+});
+
+test('also one that is opened while the daemon goes through a list that was made without it', async () => {
+  let listed;
+  const list = new Promise((ok) => { listed = ok; });
+  const w = daemon({ before: { text: owner(A) }, same: { text: owner(B) } }, { listSessions: () => list });
+  w.choice = { slug: A, account: A, open: {} };
+  const all = [w.announce(action.detail, B), w.openedAgain('before'), w.openedAgain('same')];
+  await new Promise((ok) => { setTimeout(ok, 200); });
+  listed([]);
+  await Promise.all(all);
+  assert.deepEqual({ ...w.choice.open }, { 'id-before': { from: A, askedAt: 0 } });
 });
 
 test('it is made with an answer after the question, or with one a day after the switch', () => {

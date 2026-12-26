@@ -8295,10 +8295,10 @@ async function restoreEntries(entries, { reason = 'reboot', gate = null } = {}) 
     // A transcript the storage cleanup compressed while the box was down goes
     // back first: resuming with only the .gz opens a blank conversation.
     if (entry.claudeSessionId) await ensureTranscriptFile(entry.claudeSessionId);
-    const hasTranscript = !!(entry.claudeSessionId && findTranscriptFile(entry.claudeSessionId));
+    const transcript = entry.claudeSessionId ? findTranscriptFile(entry.claudeSessionId) : null;
     const hit = membership.get(entry.name);
-    const { canResume, command, ceiling = null } = projectRestoreCommand(hit, entry, hasTranscript)
-      || plainRestoreCommand(hit, entry, hasTranscript);
+    const { canResume, command, ceiling = null } = projectRestoreCommand(hit, entry, !!transcript)
+      || plainRestoreCommand(hit, entry, !!transcript);
     const r = await run('tmux', ['new-session', '-d', '-s', entry.name, '-c', tmuxDir(cwd), command]);
     if (r.err) {
       // Running again already — made by hand, or by somebody's create — is
@@ -8328,8 +8328,10 @@ async function restoreEntries(entries, { reason = 'reboot', gate = null } = {}) 
     // native wait was armed, and sit out its 90-second grace waiting for a
     // continuation that can never come — every time, on every restored session.
     registryAdd(entry.name, { restoredAt: Math.floor(Date.now() / 1000), ...launchGenFields() });
-    if (canResume) log(`${say}: ${entry.name} resumed (${entry.claudeSessionId})`);
-    else { out.fresh.push(entry.name); log(`${say}: ${entry.name} restarted fresh (nothing resumable on disk)`); }
+    if (canResume) {
+      log(`${say}: ${entry.name} resumed (${entry.claudeSessionId})`);
+      openedAgain(entry.claudeSessionId, transcript).catch((e) => log(`account choice: ${e.message}`));
+    } else { out.fresh.push(entry.name); log(`${say}: ${entry.name} restarted fresh (nothing resumable on disk)`); }
   }
   return out;
 }
@@ -11157,9 +11159,10 @@ const listedStops = new Map();
 /**
  * The login this host was signed in to at the last look, and the sessions that were started with another one and have
  * yet to choose how they go on: { slug, account, at (ms), open: { <conversation>: { from (its account), askedAt } } }.
- * Written at a switch, of the sessions that run then (lookAtRunning), and kept over a restart of the daemon. `on` in an
- * entry: it goes on as things are now, and has only the question to answer that is on its screen. While a look goes
- * on, `before` is the login of the one before it, and a daemon that is stopped in the middle of it begins again there.
+ * Written at a switch, of the sessions that run then (lookAtRunning), and for a conversation that is opened again after
+ * it (openedAgain); kept over a restart of the daemon. `on` in an entry: it goes on as things are now, and has only the
+ * question to answer that is on its screen. While a look goes on, `before` is the login of the one before it, and a
+ * daemon that is stopped in the middle of it begins again there.
  */
 const accountChoice = stateFileLib.open({
   file: path.join(DATA_DIR, 'account-choice.json'), fallback: () => ({}), log, label: 'account choice',
@@ -21133,10 +21136,8 @@ async function maybeKeepAwake({ state, settings, activeWindows, worst, verdict, 
 async function announceSwitch(d, slug, ms = 2 * 60_000) {
   const seen = { fates: null, over: false };
   let timer;
-  await Promise.race([
-    lookAtRunning(d, slug, seen).catch((e) => log(`headroom: looking at the running sessions failed: ${e.message}`)),
-    new Promise((ok) => { timer = setTimeout(ok, ms); }),
-  ]);
+  lastLook = lookAtRunning(d, slug, seen).catch((e) => log(`headroom: looking at the running sessions failed: ${e.message}`));
+  await Promise.race([lastLook, new Promise((ok) => { timer = setTimeout(ok, ms); })]);
   clearTimeout(timer);
   seen.over = true;
   const text = `${d.fromEmail || d.from} hit ${d.fromPercent}% (${d.fromLabel}) — `
@@ -21145,6 +21146,9 @@ async function announceSwitch(d, slug, ms = 2 * 60_000) {
   if (!push.sent) await deliverTelegram(`${GLYPH.info} switched Claude account\n${text}`);
 }
 
+/** The last look at the sessions that run (lookAtRunning), over or not. */
+let lastLook = Promise.resolve();
+
 /** Claude Code's own file, or null when it cannot be read. */
 function claudeConfig() {
   return stateFileLib.readSmall(CLAUDE_CONFIG_PATH, { cap: 32 * 1024 * 1024 }).then(({ text }) => JSON.parse(text)).catch(() => null);
@@ -21152,7 +21156,7 @@ function claudeConfig() {
 
 /** This host is signed in to [slug] now, and nobody waits for what that does to the sessions that run. */
 function accountMoved(slug, email) {
-  lookAtRunning({ toEmail: email }, slug, {}).catch((e) => log(`headroom: looking at the running sessions failed: ${e.message}`));
+  lastLook = lookAtRunning({ toEmail: email }, slug, {}).catch((e) => log(`headroom: looking at the running sessions failed: ${e.message}`));
 }
 
 /**
@@ -21200,6 +21204,23 @@ async function lookAtRunning(d, slug, seen) {
   }
   if (accountChoice.get().open === open) { delete accountChoice.get().before; accountChoice.changed(); }
   log(`headroom: running sessions under the account in use now: ${[...seen.fates].map(([n, f]) => `${n} ${f}`).join(', ') || 'none'}`);
+}
+
+/**
+ * Conversation [id] is opened again, with [file] for its transcript, and did not run at the last look. Claude Code opens
+ * one of another account than the one in use with its question, so it has the choice to make like those that ran.
+ */
+async function openedAgain(id, file) {
+  await lastLook;   // the sessions it goes through may have been listed before this one was there
+  const owner = await accountSwitch.lastOwner((from, max) => transcriptSliceAsync(file, from, max));
+  const approved = accountSwitch.approvedMoves(await claudeConfig());
+  const { account, open } = accountChoice.get();
+  if (!open || open[id]) return;
+  const rt = currentRuntime();
+  const version = (rt && rt.claude) || shortClaudeVersion(cachedClaudeVersion);
+  if (['on', 'keeps'].includes(accountSwitch.fateOf({ version, owner, account, approved }))) return;
+  open[id] = { from: owner && owner.account, askedAt: 0 };
+  accountChoice.changed();
 }
 
 /** One action from the arbiter, with its preconditions re-checked at apply time. */
@@ -26891,13 +26912,13 @@ async function handleRequest(req, res) {
       // Code's own file and stays out of it.
       const unpacked = await ensureTranscriptFile(id);
       const restored = restoreArchivedTranscript(id, cwd);
-      const hasTranscript = !!findTranscriptFile(id);
+      const transcript = findTranscriptFile(id);
       // `--name` is the name tmux WILL give it: `want` can still carry a '.' off an
       // older card (below), which tmux rewrites to '_'. A project member's comes
       // back as its card and its relaunches name it (launchHit), quoted
       // whatever it holds (a hand-made name off the card: sessreg.resumeCommand).
       const lands = want.replace(/[.:]/g, '_');
-      const { canResume, command } = sessreg.resumeCommand({ claudeSessionId: id }, hasTranscript,
+      const { canResume, command } = sessreg.resumeCommand({ claudeSessionId: id }, !!transcript,
         { name: launchNameFor(lands, launchHit(lands)) });
 
       // Whatever the last holder of this name left behind goes now, exactly as the
@@ -26932,6 +26953,7 @@ async function handleRequest(req, res) {
       // seconds before anything reads stdin, and a revive is followed immediately
       // by somebody typing into it.
       markLaunching(created);
+      if (canResume) openedAgain(id, transcript).catch((e) => log(`account choice: ${e.message}`));
 
       const saved = updateArchive(id, (rr) => {
         rr.revivedAt = Math.floor(Date.now() / 1000);

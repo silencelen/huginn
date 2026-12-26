@@ -301,10 +301,12 @@ the question is offered on `GET .../screen` like any other. Nothing answers it b
 that question, when a message has started a turn again, or with the session.
 
 A session that is idle when the account changes is not stopped: its next message brings the same question up, and it
-reads `attention` then, without `needs`. No hook of Claude Code's is known to report that question, so the daemon
-looks at the pane for it. It does so only for the sessions that run when the server comes to be signed in to another
-account (by the daemon itself, by `POST /v1/accounts/<slug>/activate`, or by a sign-in, which it notices within five
-minutes), and not for one whose transcript says that it was started with that account. Such a pane is looked at once,
+reads `attention` then, without `needs`. A conversation that the daemon opens again after the change (from the archive,
+after a reboot or a lost tmux server, with its project) opens with the question, and reads the same. No hook of Claude
+Code's is known to report that question, so the daemon looks at the pane for it. It does so only for the sessions that
+run when the server comes to be signed in to another account (by the daemon itself, by
+`POST /v1/accounts/<slug>/activate`, or by a sign-in, which it notices within five minutes) and for those it opens
+again, and not for one whose transcript says that it was started with that account. Such a pane is looked at once,
 and again only when it has drawn something since, but not in the middle of a turn. That is over when Claude has
 answered after the question, when "don't ask again" was chosen for that pair of accounts in any session, when the
 session's own account is in use again, or when Claude still answers a day later. A question that is on the screen by
