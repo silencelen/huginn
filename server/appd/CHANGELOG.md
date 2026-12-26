@@ -75,8 +75,9 @@ version number collided. Entries below are reconstructed from the shipping commi
   answers; a daemon that is held up while it confirms a message; settings saved unchanged, over a broken file too; a
   message at every moment of a start, also of one that ends again, asks something first or never draws its box, under
   prompts with a sign at their end, with a space at their start and with two rows, with the times measured on Claude Code
-  2.1.355, in memory and on a real terminal; a message to a shell that is alone in the pane, at every moment of Claude
-  Code's end, and to a Claude Code that a script, `npx`, a subshell or `ssh` has started.
+  2.1.355, in memory and on a real terminal; a message to a shell that is alone in the pane, also under a question that
+  was left there, at every moment of Claude Code's end, and to a Claude Code that a script, `npx`, a subshell or `ssh`
+  has started.
 - A stopped session wherever its state is shown, until a message is answered; its notice over restarts of the daemon,
   failed deliveries and an alert hold; an automatic switch between two logins in a real daemon, and its notice on
   transcripts of several megabytes and on a stuck disk.

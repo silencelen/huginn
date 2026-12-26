@@ -659,21 +659,27 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
    (`boxOfStart`): what it has not read is run by the shell if that start ends again. It waits for that
    at the head of the queue (`pumpQueue`, `blockedBy: "starting"`), where it can be deleted or reworded.
    After that wait, which a question ends, too (folder trust, the list of `--resume`), the queue looks at
-   the pane again before it types, and holds the message for the question. It counts as starting while the
-   cursor is in sight at the start of a row under the last one, as the Enter at the shell's prompt left
-   it (`asEnterLeftItMs`), or the terminal still echoes (`startingIn`, which asks `stty`; 2.1.355 turns
-   that off after 0.03 to 0.17 s, and on again while an editor with a window of its own is open). Over
-   one that was typed at a shell's prompt, a box is an earlier run's when the cursor is in sight and not
-   in it (`liveBox`); what the pane itself was made to run has none over it. So on every screen that
-   takes a message, a new version has to hide the cursor, or, with `CLAUDE_CODE_ACCESSIBILITY`, have it
-   in its box. With the cursor under everything else a message waits: under a box until 5 s after such
-   a start, or 30 s with a row there that begins at the edge or names `claude`, and with no box, as under
-   `/fast`, `/effort` and `/mobile` then, for as long as that is up. It is refused after eight seconds.
-   Where only a shell is left in the pane it is refused at once, before the first key, before the paste
-   and before the Enter. The processes tell that, and not the prompt, which may look like Claude Code's
-   (`onlyShell`): a shell of `runtime.js`'s list is in front and takes its commands from the terminal,
-   and neither a Claude Code nor another program reads there. What is behind `ssh`, in a container or in a
-   tmux inside the pane cannot be told, and is judged by its prompt alone (`submitRefusal`).
+   the pane again before it types, and holds the message for the question; also for one that has come up
+   between that look and the one before the first key (`dialogAsks`). It counts as starting while the
+   cursor is at the start of a row under the last one, as the Enter at the shell's prompt left it
+   (`asEnterLeftItMs`), or the terminal still echoes (`startingIn`, which asks `stty`; 2.1.355 turns that
+   off after 0.03 to 0.17 s, and on again while an editor with a window of its own is open). For up to
+   0.04 s before it draws anything 2.1.355 has the cursor there out of sight: that counts until 5 s after
+   the start. Over one that was typed at a shell's prompt, a box is an earlier run's when the cursor is
+   there, or in sight and not in it (`liveBox`); what the pane itself was made to run has none over it. So
+   on every screen that takes a message, a new version has to hide the cursor, and somewhere else, or,
+   with `CLAUDE_CODE_ACCESSIBILITY`, have it in its box. With the cursor in sight under everything else a
+   message waits: under a box until 5 s after such a start, or 30 s with a row there that begins at the
+   edge or names `claude`, and with no box, as under `/fast`, `/effort` and `/mobile` then, for as long as
+   that is up (the cursor is in the pane's last row, where one of them fills it). It is refused after eight
+   seconds.
+   Where only a shell is left in the pane it is refused at once: before the queue holds it for a
+   question (`shellAlone`), as the last frame of one that was killed asks nothing any more, before the
+   first key, before the paste and before the Enter. The processes tell that, and not the prompt, which
+   may look like Claude Code's (`onlyShell`): a shell of `runtime.js`'s list is in front and takes its
+   commands from the terminal, and neither a Claude Code nor another program reads there. What is behind
+   `ssh`, in a container or in a tmux inside the pane cannot be told, and is judged by its prompt alone
+   (`submitRefusal`).
    Tests: `typing.test.js` (it sweeps every fixture and asserts each still reads as a dialog),
    `routes-typing.test.js`, `routes-paste-delivery.test.js`, `routes-paste-settle.test.js`,
    `paste-echo.test.js`, `bare-shell.test.js`, `routes-paste-echo.test.js`,
