@@ -5482,7 +5482,7 @@ function heldResult(name, text, held, fields) {
 const BOX_WAIT_MS = 8_000;
 /** What its sender is told when it was not typed. */
 const notTyped = (why, when) => ({ ok: false, code: 409, message: `claude ${why}, so the message was not typed. Send it again ${when}.` });
-const STILL_STARTING = notTyped('is still starting in this session, or waits for an editor to be closed', 'in a moment');
+const STILL_STARTING = notTyped('is still starting in this session, or waits for a dialog or an editor to be closed', 'in a moment');
 const START_OVER = notTyped('is not running in this session any more', 'once it runs');
 const ASKS_FIRST = notTyped('asks something in this session', 'once that is answered');
 /** What an Enter is not pressed for: the shell would run what stands at its prompt (heldResult). */

@@ -891,14 +891,17 @@ function atShellPrompt(lines, { x, y }) {
  * at the edge or names `claude` is most likely the prompt that this was typed at. Any other may be either's: that says
  * something for ten times as long as a box takes to be drawn (2.1.355: 0.52 s at worst), and for less than a message waits
  * for one. So does a cursor that is out of sight or has other rows under it: a shell goes on like that in the last frame of
- * one that was killed; and any start puts it out of sight up to 0.04 s before it draws something.
+ * one that was killed; and any start puts it out of sight up to 0.04 s before it draws something. Out of sight, and with no
+ * box there, it says that for half a minute: on a very busy machine a start takes up to ten seconds.
  */
 function asEnterLeftItMs(lines, { x, y, shown }) {
   if (x !== 0) return 0;
   const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
   const last = plain.findLastIndex((l) => l !== '');
-  if (!shown || y < last || (y === last && y < lines.length - 1)) return 5_000;
-  if (promptBackAfterMs(lines) === null) return Infinity;
+  const none = promptBackAfterMs(lines) === null;
+  if (!shown) return none ? 30_000 : 5_000;
+  if (y < last || (y === last && y < lines.length - 1)) return 5_000;
+  if (none) return Infinity;
   const box = composerBox(plain, last);
   const under = plain.slice((box ? box.bottom : unreadBoxBottom(plain, last)) + 1, last + 1);
   return under.some((l) => /^\S/.test(l) || startsClaude(l)) ? 30_000 : 5_000;

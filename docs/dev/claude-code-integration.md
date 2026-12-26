@@ -664,16 +664,17 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
    cursor is at the start of a row under the last one, as the Enter at the shell's prompt left it
    (`asEnterLeftItMs`), or the terminal still echoes (`startingIn`, which asks `stty`; 2.1.355 turns that
    off after 0.03 to 0.17 s, and on again while an editor with a window of its own is open). At the start
-   of any other row, or out of sight, the cursor counts until 5 s after the start: a shell goes on like
-   that in the last frame of a Claude Code that was killed, and 2.1.355 puts it out of sight up to 0.04 s
-   before it draws anything. Over one that was typed at a shell's prompt, a box is an earlier run's when
-   the cursor is at the start of a row, or in sight and not in it (`liveBox`); what the pane itself was
-   made to run has none over it. So on every screen that takes a message, a new version has to hide the
-   cursor, and somewhere else, or, with `CLAUDE_CODE_ACCESSIBILITY`, have it in its box. With the cursor
-   in sight under everything else a message waits: under a box until 5 s after such a start, or 30 s with
-   a row there that begins at the edge or names `claude`, and with no box, as under `/fast`, `/effort`
-   and `/mobile` then, for as long as that is up (the cursor is in the pane's last row, where one of them
-   fills it). It is refused after eight seconds.
+   of any other row, or out of sight, the cursor counts until 5 s after the start, and until 30 s after
+   it when it is out of sight and no box is there: a shell goes on like that in the last frame of a
+   Claude Code that was killed, and 2.1.355 puts it out of sight up to 0.04 s before it draws anything.
+   Over one that was typed at a shell's prompt, a box is an earlier run's when the cursor is at the start
+   of a row, or in sight and not in it (`liveBox`); what the pane itself was made to run has none over
+   it. So on every screen that takes a message, a new version has to hide the cursor, and somewhere else,
+   or, with `CLAUDE_CODE_ACCESSIBILITY`, have it in its box. With the cursor in sight under everything
+   else a message waits: under a box until 5 s after such a start, or 30 s with a row there that begins
+   at the edge or names `claude`, and with no box, as under `/fast`, `/effort` and `/mobile` then, for as
+   long as that is up (the cursor is in the pane's last row, where one of them fills it). It is refused
+   after eight seconds.
    Where only a shell is left in the pane it is refused at once: before the queue holds it for a
    question (`shellAlone`), as the last frame of one that was killed asks nothing any more, before the
    first key, before the paste and before the Enter. The processes tell that, and not the prompt, which

@@ -34,10 +34,8 @@ const STARTS = {
   'from memory': [50, 360], 'at worst': [80, 520, 40], 'one that echoes until it draws': [1_500, 1_500], 'a slow one': [7_000, 7_600], 'one that is slow to draw': [80, 7_600],
 };
 const KILLED = 'the box of one that was killed, with the message in it';
-/**
- * The shell has gone on in the frame of one that was killed, where its cursor was, and that is still out of sight: the Enter
- * puts it at the start of the frame's next row. That says something for five seconds, and no slower start is told by it.
- */
+const ROWS = 'the frame of one that was killed, with a draft of several rows in its box, which still has both its lines';
+/** The shell has gone on in the frame of one that was killed, where its cursor was, and that is still out of sight: the Enter puts it at the start of the frame's next row. */
 const inFrame = (...frame) => Object.assign(frame, { frame: true });
 /** What the screen shows above it: nothing where the pane was made for it, else what was there when it was started by hand. */
 const SCREENS = {
@@ -50,7 +48,7 @@ const SCREENS = {
   'an earlier run\'s box': ['● Two lists.', '', RULE, '❯ ', RULE, '  ? for shortcuts', '', 'Resume this session with:', 'claude --resume 0b5c', '$ claude'],
   [KILLED]: ['● Two lists.', '', RULE, `❯ ${TEXT}`, RULE, '  ? for shortcuts', 'Killed', '$ claude'],
   'the frame of one that was killed, with the message in its box': inFrame('● Two lists.', '', RULE, `❯ ${TEXT}Killed`, `$ claude${RULE.slice(8)}`, '  ? for shortcuts'),
-  'the same with a draft of several rows in it': inFrame('● Two lists.', '', RULE, '❯ oneKilled', '$ claude', '  three', RULE, '  ? for shortcuts'),
+  [ROWS]: inFrame('● Two lists.', '', RULE, '❯ oneKilled', '$ claude', '  three', RULE, '  ? for shortcuts'),
 };
 /** Other prompts it may be typed at, with nothing over them, or an earlier run's box: how each looks, and as an Enter leaves it. */
 const PROMPTS = {
@@ -122,7 +120,7 @@ const written = () => [...(p.now < p.narrows ? p.above : wrapped(p.above.join('\
  * under a dialog.
  */
 const UNDER = { under: true };
-const cursor = () => (p.line === null && drawn() ? (p.cursor === UNDER ? { x: 0, y: Math.min(written().length, 29), shown: true } : { x: 2, y: 5, shown: false, ...p.cursor })
+const cursor = () => (p.line === null && drawn() ? (p.cursor.under ? { x: 0, y: Math.min(written().length, 29), shown: !p.cursor.hidden } : { x: 2, y: 5, shown: false, ...p.cursor })
   : p.above.frame && p.line === null ? { x: 0, y: p.above.findLastIndex((l) => l.startsWith('$ claude')) + 1, shown: false }
     : { x: written().at(-1).length, y: Math.min(written().length, 30) - 1, shown: p.line !== null || !marked() });
 const shows = () => written().map((l) => l.trimEnd()).slice(-30);
@@ -212,7 +210,7 @@ test('whatever comes during a start is typed into the box, once that is drawn, w
   for (const [how, [echo, box, marks = 0]] of Object.entries(STARTS)) {
     const slow = box > 2_000;                                  // a hundred looks at the pane for each message
     for (const [screen, above] of Object.entries({ ...SCREENS, ...AT_PROMPTS })) {
-      if (above.frame && slow) continue;
+      if (screen === ROWS && slow) continue;                   // with a box there the cursor says it for five seconds only
       for (const [what, text] of Object.entries(MESSAGES).slice(0, screen in AT_PROMPTS ? 1 : slow ? 2 : undefined)) {
         const wrong = [];
         const few = slow ? [0, echo + 4, box - 400].slice(0, screen in AT_PROMPTS ? 1 : 3) : [0, echo - 14, echo + 4, (echo + box) / 2, box - 30, box - 12, box + 20];
@@ -277,7 +275,7 @@ test('a shell command waits for the box, too, and so does the `!` in front of it
       const w = await sent({ text: 'touch notes', shell: true, at, echo: 50, box: 360, above });
       assert.deepEqual([w.submitted, w.caret, w.typed, w.said.submitted, w.bangs.length], [['!touch notes'], '❯', '', true, 1], how);
       assert.ok(w.bangs[0] >= w.box, `${how}: typed ${w.bangs[0]} ms after it`);
-      for (const [end, why] of [[900, GONE], [40_000, STILL]].slice(0, at || above.frame ? 1 : 2)) {
+      for (const [end, why] of [[900, GONE], [40_000, STILL]].slice(0, at || screen === ROWS ? 1 : 2)) {
         const none = await sent({ text: 'touch notes', shell: true, at, echo: 50, ends: end, above });
         assert.ok(refused(none, why), `${how}, over after ${end} ms: ${none.said.message}, typed ${none.bangs}`);
       }
@@ -291,7 +289,7 @@ test('with no box after eight seconds nothing is typed, and the sender is told t
     'one that never draws': { echo: 133, ends: 40_000 },
   })) {
     for (const [screen, above] of Object.entries({ ...SCREENS, ...AT_PROMPTS })) {
-      if (above.frame && start.echo < 5_000) continue;
+      if (screen === ROWS && start.echo < 5_000) continue;
       for (const [what, text] of Object.entries(MESSAGES).slice(0, screen in AT_PROMPTS ? 1 : 2)) {
         const w = await sent({ ...start, text, above, prompt: '❯ ' });
         assert.ok(refused(w, STILL), `${how}, ${screen}, ${what}: ${w.said.message}, pasted ${w.pasted.length}, run ${w.ran.length}`);
@@ -330,13 +328,14 @@ test('nothing else waits: not a Claude Code that has drawn something, no other p
   const none = { at: 5_000, echo: Infinity };
   const has = (asks, x, y, shown) => ({ at: 5_000, echo: 133, box: 342, asks, cursor: { x, y, shown } });
   for (const [what, how] of Object.entries({
-    'one with a screen that is not known here': has(['  Fast mode', '', '  esc to cancel'], 0, 4, false),
+    'one with a screen that is not known here': { ...has(['  Fast mode', '', '  esc to cancel'], 0, 4, false), at: 30_000 },
+    'one with a field to type in': has(['  Add directory', '', '  > ', '  esc to cancel'], 4, 3, false),
     'one with a box that is not known here, and the cursor in sight in that': has(['╭──────╮', '│ >    │', '╰──────╯'], 4, 2, true),
     'one that has opened an editor': has(['', '~', '~', '"notes" [New]'], 0, 1, true),
-    'one with a last row like a shell\'s, the cursor out of sight': has(['Press any key'], 0, 2, false),
+    'one with a last row like a shell\'s, the cursor out of sight': { ...has(['Press any key'], 0, 2, false), at: 30_000 },
     'another program': { ...none, name: 'cat' }, 'one on another machine': { ...none, name: 'ssh' },
     'a sign-in that waits for its code': { ...none, above: ['Browser didn\'t open? Use the url below to sign in', '', 'Paste code here if prompted > '] },
-    'one with a screen that is not known here, and no stty': { ...has(['  Fast mode', '', '  esc to cancel'], 0, 4, false), stty: 'fails' },
+    'one with a screen that is not known here, and no stty': { ...has(['  Fast mode', '', '  esc to cancel'], 0, 4, false), at: 30_000, stty: 'fails' },
   })) {
     const w = await sent(how);
     assert.deepEqual([w.pasted.length, w.enters.length], [1, 1], what);
@@ -344,17 +343,25 @@ test('nothing else waits: not a Claude Code that has drawn something, no other p
   }
 });
 
-test('in the first five seconds a screen that is not known here, the cursor out of sight at the edge under it, may be a start: it gets the message when they are over', async () => {
-  for (const at of [400, 3_000, 4_900]) {
-    const w = await sent({ at, echo: 133, box: 342, asks: ['  Fast mode', '', '  esc to cancel'], cursor: { x: 0, y: 4, shown: false } });
-    assert.deepEqual([w.pasted.length, w.enters.length, w.pasted[0] > 5_000 && w.pasted[0] < 5_200], [1, 1, true], `${at} ms after its start: typed at ${w.pasted}`);
+test('for a while a screen that is not known here, the cursor at the edge, may be a start: it gets no message before that is over', async () => {
+  // Out of sight half a minute, and five seconds in sight and over the last row, or with a box there, as one leaves it that parks its cursor.
+  for (const [what, over, asks, cursor] of [
+    ['a dialog', 30_000, ['  Fast mode', '', '  esc to cancel'], { under: true, hidden: true }],
+    ['an editor', 5_000, ['', '~', '~', '"notes" [New]'], { x: 0, y: 2, shown: true }],
+    ['a box', 5_000, [RULE, '❯ ', RULE, '  ? for shortcuts'], { under: true, hidden: true }],
+  ]) {
+    for (const at of [400, 3_000, over - 7_000, over - 100].filter((ms) => ms > 0)) {
+      const w = await sent({ at, echo: 133, box: 342, asks, cursor, above: ['$ claude'] });
+      const right = over - at > 8_000 ? refused(w, STILL) : w.pasted.length === 1 && w.enters.length === 1 && w.pasted[0] > over && w.pasted[0] < over + 200;
+      assert.ok(right, `${what}, ${at} ms after its start: ${w.said.message}, typed at ${w.pasted}`);
+    }
   }
 });
 
 test('a dialog that takes no message, the cursor in sight under it, is taken for a start: nothing is typed, and the sender is told', async () => {
   // With CLAUDE_CODE_ACCESSIBILITY. Typed there the message is lost, and its Enter answers the dialog.
   for (const [what, blank] of [['inline', 1], ['on a screen of its own, which it fills', 28]]) {
-    const w = await sent({ at: 5_000, echo: 133, box: 342, asks: ['  Fast mode', ...Array(blank).fill(''), '  esc to cancel'], cursor: UNDER });
+    const w = await sent({ at: 50_000, echo: 133, box: 342, asks: ['  Fast mode', ...Array(blank).fill(''), '  esc to cancel'], cursor: UNDER });
     assert.ok(refused(w, STILL) && w.took < 8_200, `${what}: ${w.said.message || w.said.submitted} after ${w.took} ms, typed ${w.pasted.length} times`);
   }
 });
