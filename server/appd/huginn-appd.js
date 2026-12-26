@@ -5485,20 +5485,21 @@ const START_OVER = notTyped('is not running in this session any more', 'once it 
  * which the queue holds a message for; else what the sender is told: that only a shell is left to read the pane, or it has
  * closed, or that there was neither within BOX_WAIT_MS. What reads it and is no shell by its name may draw a box yet: a
  * launcher makes room for the real one. An older box is not the one that was there before, either, once the pane has
- * another width: so the start has to be over, too.
+ * another width: so the start has to be over, too. And [until] then the one that was there may be its own (asEnterLeftItMs).
  */
-async function boxOfStart(name, { reader, lines: before }) {
+async function boxOfStart(name, { reader, lines: before, until }) {
   const by = Date.now() + BOX_WAIT_MS;
   do {
     await sleep(typing.PASTE_SETTLE_POLL_MS);
     const lines = await capturePaneLines(name);
     if (!stillReads(reader)) {
+      until = Infinity;
       const pane = await paneNow(name);
       reader = pane && paneReader(pane.pid, procParents());
       if (!reader && (!pane || await leftToShell(name))) return START_OVER;
     }
     // A question as the gate reads one (checkGates): the last frame of an earlier run asks nothing.
-    const up = reader && lines && (typing.boxDrawn(lines, before)
+    const up = reader && lines && (typing.boxDrawn(lines, before) || Date.now() > until
       || (!typing.exitLinesShown(lines) && typing.paneBlocks(typing.paneReadyForInput(lines).why)));
     if (up && !await startingIn(name)) return null;
   } while (Date.now() < by);
@@ -6033,12 +6034,13 @@ function readsTerminal({ pid, claude }) {
 
 /**
  * The Claude Code in this pane that has just been started and has drawn nothing yet, { reader (paneReader's), lines (the
- * pane's) }, or null, also where that cannot be told. The cursor is still where its Enter has left it, or its terminal
- * still shows by itself what is typed, as the shell had it. 2.1.355 turns that off 0.03 to 0.08 s after its start, 0.17 s
- * at worst when it comes from the disk, and draws its box 0.36 to 0.52 s after it: of several lines that are typed in
- * between, each is a message of its own. One that only prints (`-p`) does neither. A sign-in draws no box, and reads its
- * code with the echo on or off. While an editor with a window of its own is open (Ctrl+G), Claude Code has given the
- * terminal back, echo and all, and loses an Enter that is typed: that counts as a start, too.
+ * pane's), until (when its cursor says no more) }, or null, also where that cannot be told. The cursor is still where
+ * its Enter has left it, or its terminal still shows by itself what is typed, as the shell had it. 2.1.355 turns that
+ * off 0.03 to 0.08 s after its start, 0.17 s at worst when it comes from the disk, and draws its box 0.36 to 0.52 s
+ * after it: of several lines that are typed in between, each is a message of its own. One that only prints (`-p`) does
+ * neither. A sign-in draws no box, and reads its code with the echo on or off. While an editor with a window of its own
+ * is open (Ctrl+G), Claude Code has given the terminal back, echo and all, and loses an Enter that is typed: that counts
+ * as a start, too.
  */
 async function startingIn(name) {
   const pane = await paneNow(name, { picture: true });
@@ -6051,8 +6053,9 @@ async function startingIn(name) {
   const parents = procParents();
   const reader = paneReader(pane.pid, parents);
   if (!reader || !reader.claude) return null;
-  const it = { reader, lines: pane.lines };
-  if (ageMs(parseInt(reader.id, 10), parents) < typing.asEnterLeftItMs(pane.lines, pane.cursor)) return it;
+  const it = { reader, lines: pane.lines, until: Infinity };
+  const left = typing.asEnterLeftItMs(pane.lines, pane.cursor) - ageMs(parseInt(reader.id, 10), parents);
+  if (left > 0) return { ...it, until: Date.now() + left };
   const { err, stdout } = await run('stty', ['-a', '-F', `/proc/${parseInt(reader.id, 10)}/fd/0`], { timeout: 3_000 });
   return !err && /(^|\s)echo(\s|;|$)/.test(stdout) ? it : null;
 }

@@ -666,12 +666,12 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
    one that was typed at a shell's prompt, a box is an earlier run's when the cursor is in sight and not
    in it (`liveBox`); what the pane itself was made to run has none over it. So on every screen that
    takes a message, a new version has to hide the cursor, or, with `CLAUDE_CODE_ACCESSIBILITY`, have it
-   in its box. With the cursor under everything else a message is refused: under a box for 1.5 s after
-   such a start, or 30 s with a row there that begins at the edge or names `claude`, and with no box, as
-   under `/fast`, `/effort` and `/mobile` then, for as long as that is up. Tests: `typing.test.js` (it
-   sweeps every fixture and asserts each still reads as a dialog), `routes-typing.test.js`,
-   `routes-paste-delivery.test.js`, `routes-paste-settle.test.js`, `paste-echo.test.js`,
-   `routes-paste-echo.test.js`, `routes-queue-boundary.test.js`.
+   in its box. With the cursor under everything else a message waits: under a box until 5 s after such
+   a start, or 30 s with a row there that begins at the edge or names `claude`, and with no box, as under
+   `/fast`, `/effort` and `/mobile` then, for as long as that is up. It is refused after eight seconds.
+   Tests: `typing.test.js` (it sweeps every fixture and asserts each still reads as a dialog),
+   `routes-typing.test.js`, `routes-paste-delivery.test.js`, `routes-paste-settle.test.js`,
+   `paste-echo.test.js`, `routes-paste-echo.test.js`, `routes-queue-boundary.test.js`.
 8. **Turn-boundary records** (`isBoundaryRecord`): `system`/`turn_duration`,
    `isApiErrorMessage`, `stop_reason: "end_turn"`. A change here holds every queued message until
    it times out. Tests: `typing.test.js`, `routes-queue-boundary.test.js`.

@@ -294,6 +294,13 @@ test('a launcher that makes room for the real one is waited for, too', async () 
   }
 });
 
+test('on a busy machine, where the box takes its time, a start is found under an earlier run\'s, also where no row names it', async () => {
+  for (const [at, above] of [900, 2_000, 2_900].flatMap((ms) => [' $ cc', ' me@box  cc', '$ cc', ' $ claude'].map((row) => [ms, [...OLD_BOX, row]]))) {
+    const w = await sent({ at, echo: 700, box: 3_000, above });
+    assert.ok(goes(w, TEXT), `${at} ms after it began, under ${above.at(-1)}: ${w.said.message}, pasted at ${w.pasted}`);
+  }
+});
+
 test('nothing else waits: not a Claude Code that has drawn something, no other program, and no sign-in', async () => {
   const none = { at: 5_000, echo: Infinity };
   const has = (asks, x, y, shown) => ({ at: 5_000, echo: 133, box: 342, asks, cursor: { x, y, shown } });

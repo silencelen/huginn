@@ -883,8 +883,8 @@ function atShellPrompt(lines, { x, y }) {
  * One that has drawn something has put the cursor out of sight. With CLAUDE_CODE_ACCESSIBILITY it is in the box, and as it
  * is here only under a few dialogs (`/fast`, `/effort`, `/mobile`), which take no message: so with no box there is no end.
  * A box may be an earlier run's, or its own after all, if it leaves the cursor there. A row under it that begins at the
- * edge or names `claude` is most likely the prompt that this was typed at. Any other may be either's, and says something
- * for no longer than a box takes to be drawn (2.1.355: 0.52 s at worst).
+ * edge or names `claude` is most likely the prompt that this was typed at. Any other may be either's: that says something
+ * for ten times as long as a box takes to be drawn (2.1.355: 0.52 s at worst), and for less than a message waits for one.
  */
 function asEnterLeftItMs(lines, { x, y, shown }) {
   const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
@@ -893,7 +893,7 @@ function asEnterLeftItMs(lines, { x, y, shown }) {
   if (promptBackAfterMs(lines) === null) return Infinity;
   const box = composerBox(plain, last);
   const under = plain.slice((box ? box.bottom : unreadBoxBottom(plain, last)) + 1, last + 1);
-  return under.some((l) => /^\S/.test(l) || startsClaude(l)) ? 30_000 : 1_500;
+  return under.some((l) => /^\S/.test(l) || startsClaude(l)) ? 30_000 : 5_000;
 }
 const SIGNS = new Intl.Segmenter('en', { granularity: 'grapheme' });
 /** How many signs of a row take up room: an accent that is a character of its own (`e\u0301`) stands on the letter before it. */
