@@ -88,4 +88,22 @@ function stands(stop, st) {
   return !(stop.message && st && st.state === 'running' && Number(st.stateSinceMs) > (stop.refusedAt ?? 0));
 }
 
-module.exports = { isRefusal, stopInBytes, stands };
+/** Is this why a `claude -p --resume` did not begin? It names what it would have sent, or the option that allows it. */
+function refusedResume(text) {
+  const why = String(text ?? '');
+  return /--allow-account-switch|would send its history using/.test(why) && !/unknown option/.test(why);
+}
+
+/**
+ * Does this event of a `claude -p` say that the conversation is another account's? In the middle of its work that is the
+ * refusal above, as an event. A run that resumes (2.1.341 and later) is stopped before anything is sent: a result with
+ * no answer, whose `errors` say why. That sentence names the accounts, so no one who asks here gets to hear it.
+ */
+function refusesRun(ev) {
+  if (ev.type === 'assistant') return ev.is_api_error_message === true && textOf(ev).trimStart().startsWith(ANOTHER_ACCOUNT);
+  if (ev.type !== 'result' || ev.is_error !== true) return false;
+  return [ev.result, ...(Array.isArray(ev.errors) ? ev.errors : [])].some((t) => typeof t === 'string'
+    && (t.trimStart().startsWith(ANOTHER_ACCOUNT) || refusedResume(t)));
+}
+
+module.exports = { isRefusal, stopInBytes, stands, refusedResume, refusesRun };

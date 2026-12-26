@@ -45,6 +45,9 @@ version number collided. Entries below are reconstructed from the shipping commi
   message brings up is on the screen it needs its person as well, also where no hook reports that question.
 - The notice of an automatic account switch names the running sessions that will stop for it, or counts those that may.
   It said that all of them keep the old account until they restart, which holds only for an older Claude Code.
+- A chat goes on by itself after an account switch, and the conversation so far is then sent under the new account.
+  Claude Code 2.1.341 and later refused the chat's next message, and the chat did not show that. Where it is refused all
+  the same, the chat says so and quotes the message whole.
 - A long message with a `❯` at the start of one of its last lines, as in a terminal's log, goes in once and not twice
   when it is sent during a start.
 
@@ -57,6 +60,8 @@ version number collided. Entries below are reconstructed from the shipping commi
 - A stopped session wherever its state is shown, until a message is answered; its notice over restarts of the daemon,
   failed deliveries and an alert hold; an automatic switch between two logins in a real daemon, and its notice on
   transcripts of several megabytes and on a stuck disk.
+- A chat's turn after an account switch, also the one that a usage limit cut off, with a Claude Code that knows the
+  option for it, an older one and one of unknown version; a refused message, and what waits behind it.
 - The tests of a restore's order and of a swept tmux socket wait for the daemon's line before they read it.
 
 ## 3.30.14 — 2026-12-25

@@ -687,6 +687,16 @@ const NAME_MIN_CLI = '2.1.258';
 /** Whether a Claude Code of this version takes `--name`; false when the version is unknown. */
 function takesName(version) { return cliAtLeast(version, NAME_MIN_CLI); }
 
+/**
+ * The oldest Claude Code that takes `--allow-account-switch`: 2.1.341, the release that also began to stop a `claude -p
+ * --resume` of a conversation another account started (its release notes). An older CLI ends at once on the unknown
+ * option, so a turn there goes without it; so does one whose version is not known yet.
+ */
+const ACCOUNT_SWITCH_MIN_CLI = '2.1.341';
+
+/** Whether a Claude Code of this version takes `--allow-account-switch`; false when the version is unknown. */
+function takesAccountSwitch(version) { return cliAtLeast(version, ACCOUNT_SWITCH_MIN_CLI); }
+
 module.exports = {
   stableStringify, settingsDigest, mcpDigest, claudeFingerprint, genOf, cliVersion, claudeVersionFromPath,
   assignGen, runtimeFor,
@@ -694,5 +704,6 @@ module.exports = {
   looksLikeClaude, isShell, pickClaudePid, claudeArgs, replayArgs, shellQuote, relaunchCommand,
   sweepCandidates, sweepPick, sweepBackoffMs, sweepBackoffAfter, sweepEarlyDue, autoUpdate, SWEEP_BACKOFF_STEPS,
   AUTOCOMPACT_MIN_CLI, cliAtLeast, takesAutocompact, NAME_MIN_CLI, takesName, withoutName,
+  ACCOUNT_SWITCH_MIN_CLI, takesAccountSwitch,
   cliOptionArity, cliShortArity, cliShortLong,
 };

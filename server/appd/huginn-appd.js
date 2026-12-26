@@ -12027,6 +12027,9 @@ function startRun(meta, userText) {
     // resume opens a blank conversation.
     ensureTranscriptFileSync(meta.claudeSessionId);
     args.push('--resume', meta.claudeSessionId);
+    // The account may have changed since the last turn: the chat goes on under the one in use now, and the conversation
+    // so far is sent with it. Claude Code would stop it there.
+    if (accountSwitchSupported()) args.push('--allow-account-switch');
   }
   const persona = personaFile();
   if (persona) args.push('--append-system-prompt-file', persona);
@@ -12036,6 +12039,10 @@ function startRun(meta, userText) {
   if (denied) args.push('--disallowedTools', denied);
 
   const run_ = new Run(chatId);
+  // For a run that is refused over the account all the same (noteRefused).
+  run_.sent = userText;
+  run_.resumes = !!meta.claudeSessionId;
+  run_.anyAccount = args.includes('--allow-account-switch');
   // What we ASKED for, so the result can say whether that is what answered.
   run_.askedModel = meta.model || downgrade || null;
   activeRuns.set(chatId, run_);
@@ -12189,6 +12196,8 @@ function handleClaudeEvent(meta, run_, ev) {
       break;
     }
     case 'assistant': {
+      // Claude Code's word and not Claude's, and what it advises holds only in a terminal: noteRefused says it instead.
+      if (ev.is_api_error_message === true && accountStop.refusesRun(ev)) { run_.refused = true; break; }
       // WHICH MODEL ANSWERED. In `-p` there is no consent dialog — the CLI
       // swaps to a non-gated model silently (`no_dialog_fallback`, native-rl
       // §7) — so the only evidence that a run did not get the model it asked
@@ -12210,6 +12219,7 @@ function handleClaudeEvent(meta, run_, ev) {
     }
     case 'result': {
       run_.sawResult = true;
+      run_.refused = ev.is_error === true && (!!run_.refused || accountStop.refusesRun(ev));
       const rec = {
         type: 'result',
         ok: !ev.is_error,
@@ -12225,7 +12235,8 @@ function handleClaudeEvent(meta, run_, ev) {
       // arrives as is_error with the reason in `result` and no assistant text at
       // all; without this the Round could only report "no output", which is false
       // and unactionable when the truth was sitting in the event.
-      if (ev.is_error && typeof ev.result === 'string') {
+      if (run_.refused) rec.errorText = refusedWord(run_);
+      else if (ev.is_error && typeof ev.result === 'string') {
         rec.errorText = ev.result.slice(0, 500);
         // Carried to settleRun, which is where a limit stall is recorded: a `-p`
         // run reports the limit HERE, as a result event, and never as the
@@ -12234,7 +12245,7 @@ function handleClaudeEvent(meta, run_, ev) {
       }
       appendMsg(chatId, rec);
       run_.emit('result', rec);
-      const finalText = typeof ev.result === 'string' ? ev.result : run_.assistantText;
+      const finalText = run_.refused ? rec.errorText : typeof ev.result === 'string' ? ev.result : run_.assistantText;
       const ranOn = ranOnLabel(run_.askedModel, run_.sawModel);
       updateMeta(chatId, (m) => {
         m.updatedAt = ts;
@@ -12347,6 +12358,41 @@ function droppedNote(dropped, why) {
   return `${head}\n\n${body}\n\nNothing was sent to Claude. Send it again if you still want it.`;
 }
 
+/** What a run that Claude Code refused over the account is to a list, a notice and a Round. It names no account. */
+function refusedWord(run_) {
+  return run_.sawModel ? 'Stopped: the account changed while Claude was working.'
+    : 'Not sent: this conversation was started with another account.';
+}
+
+/**
+ * Says on a chat's page that Claude Code did not go on with it under the account in use now, and quotes what was not
+ * sent whole: it is in no transcript, and the composer it came from is empty.
+ *
+ * Can the next turn go on? Not on a device, which starts `claude` in its own way, nor with a Claude Code that is not
+ * known to take the option, nor where the option did not help. There what waits in the queue would only be refused as
+ * well, so it is quoted, too, and not sent.
+ */
+function noteRefused(meta, run_, ts) {
+  const answered = !!run_.sawModel;
+  const goesOn = !run_.remote && accountSwitchSupported() && (answered || !run_.anyAccount);
+  const unsent = [...(answered ? [] : [run_.sent]), ...(goesOn ? [] : drainPending(meta).map((p) => p.text))];
+  const what = answered
+    ? `Claude's answer stops here, because the account changed while it was working.${unsent.length ? ' What you sent since was not delivered.' : ''}`
+    : `${unsent.length === 1 ? 'A message you sent was' : `${unsent.length} messages you sent were`} not delivered, because this conversation was started with another account.`;
+  const next = [
+    ...(answered ? [] : ['Nothing was sent to Claude.']),
+    ...(goesOn && !answered ? ['Send it again if you still want it.'] : []),
+    goesOn ? 'The next message goes on under the account in use now, and the conversation so far is sent with it.'
+      : 'To go on under the account in use now, start a new chat. To go on in this one, switch back to the account it was started with.',
+  ].join(' ');
+  const text = unsent.length ? [what, ...unsent.map((t) => `“${humanizeUserText(t)}”`), next].join('\n\n') : `${what} ${next}`;
+  const kept = Array.isArray(meta.closingNotes) ? meta.closingNotes : [];
+  meta.closingNotes = kept.concat({ id: `n${ts}-${kept.length}`, ts, text });
+  saveMeta(meta);
+  appendMsg(meta.id, { type: 'system', text, ts });
+  log(`chat ${meta.id}: refused over the account it was started with; ${unsent.length} message(s) not sent`);
+}
+
 function settleRun(run_, { exitCode = null, failureText = null } = {}) {
   const chatId = run_.chatId;
   const ts = Math.floor(Date.now() / 1000);
@@ -12357,6 +12403,10 @@ function settleRun(run_, { exitCode = null, failureText = null } = {}) {
     log(`chat ${chatId}: a run that already ended was ended again; ignored`);
     return;
   }
+
+  // Refused before it began, with no result to say so: stderr has the reason, and the accounts' names in it.
+  if (!run_.sawResult && run_.resumes && accountStop.refusedResume(failureText)) run_.refused = true;
+  if (run_.refused) failureText = refusedWord(run_);
 
   // ⚠ THE SLOT IS RELEASED WHATEVER HAPPENS. Everything above `run_.finish()`
   // touches the disk, and `appendMsg` on a full or read-only disk throws — which
@@ -12444,6 +12494,7 @@ function settleRun(run_, { exitCode = null, failureText = null } = {}) {
       // {queued:true, position:1} and a retry hits a 409 off the sealed run.
       return;
     }
+    if (run_.refused) noteRefused(fresh, run_, ts);
     if (run_.cancelled) {
       // Cancel means stop. Respawning from the queue would make the stop
       // button start the very thing it was pressed to end.
@@ -12737,6 +12788,8 @@ function startRemoteRun(meta, userText) {
   });
 
   const run_ = new Run(chatId);
+  run_.sent = userText;
+  run_.resumes = !!meta.claudeSessionId;
   activeRuns.set(chatId, run_);
   const workId = crypto.randomUUID();
   run_.remote = { deviceId, workId };
@@ -14853,6 +14906,12 @@ function autocompactSupported() {
 function nameSupported() {
   const rt = currentRuntime();
   return runtimeLib.takesName((rt && rt.claude) || shortClaudeVersion(cachedClaudeVersion));
+}
+
+/** Whether the Claude Code on this host takes `--allow-account-switch`; false while its version is unknown. */
+function accountSwitchSupported() {
+  const rt = currentRuntime();
+  return runtimeLib.takesAccountSwitch((rt && rt.claude) || shortClaudeVersion(cachedClaudeVersion));
 }
 
 /**

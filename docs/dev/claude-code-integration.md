@@ -904,8 +904,6 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
     sign-in's field is known by its `Paste code here` row. An answer given with arrow keys that gave up
     waiting for the caret leaves its arrow on the way: the next answer waits for that one first
     (`arrowOwed`), unless a look at the pane has shown it arrived.
-    A headless `claude -p --resume` does not ask: it stops with `This session was started with …`
-    unless `--allow-account-switch` is passed (2.1.341 and later); the app's chats do not pass it.
     Tests: `account-dialog.test.js`, `routes-account-dialog.test.js`, `exit-wait-*.test.js`.
 28. **The stop before that question** (`lib/accountstop.js`, `lib/accountswitch.js`): in the
     transcript of a session that was refused, the record's `apiError` and the opening of its text
@@ -921,6 +919,18 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
     Tests: `account-stop.test.js`, `routes-account-stop.test.js`, `alert-account-stop.test.js`,
     `routes-account-stop-notice.test.js`, `account-switch-notice.test.js`,
     `routes-account-switch-notice.test.js`.
+29. **The apps' chats after an account switch.** A headless `claude -p --resume` does not ask: since
+    2.1.341 it stops before it sends anything, unless `--allow-account-switch` is passed, an option on
+    which an older one ends at once. So a chat's turn passes it where it resumes and the version is
+    known to take it (`takesAccountSwitch`); the one-shots never resume, and a device builds its own
+    command line without it. The stop is told by what it says: a result event with `is_error` whose
+    `errors` (or, without one, stderr) name that option or say that the run `would send its history
+    using` another sign-in, and in the middle of a run the text of item 28 on an event with
+    `is_api_error_message` (`refusesRun`). Those words name the accounts, and their advice is for a
+    terminal, so the chat says it in its own (`noteRefused`). All this is from the release notes and
+    the program's text, with the shape of the event from another resume that could not begin (2.1.355):
+    the stop itself is still being rolled out, and could not be brought about. Tests:
+    `chat-account-switch.test.js`, `routes-chat-account-switch.test.js`.
 
 ### Capturing a new fixture
 

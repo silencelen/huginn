@@ -55,6 +55,8 @@ The rest of this page is about chats on the server.
   any session there. Set it in the daemon's settings file; see [Configure](#configure).
 - **One conversation.** Each message continues the same Claude Code conversation. The app shows it
   the same way as a session's Conversation tab: text, thinking, tool calls and subagents.
+- **After an account switch.** A chat goes on by itself under the account the server uses now, and
+  the conversation so far is then sent under that account.
 - **In the background.** A run belongs to the server. Closing the app, locking the phone or losing
   the network never cancels it; open the chat again to catch up from where you left. **Stop**
   cancels it.
