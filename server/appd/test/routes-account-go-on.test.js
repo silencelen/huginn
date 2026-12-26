@@ -257,6 +257,8 @@ after(async () => {
   try { sh(['kill-server']); } catch { /* no server */ }
   await stopDaemon(daemon);
   for (const s of servers) s.close();
+  const left = () => fs.readdirSync(inTmp('claude', 'sessions')).filter((f) => readOr(`/proc/${parseInt(f, 10)}/cmdline`).includes(tmp));
+  await until('each stand-in has ended with its terminal', () => !left().length, 20_000);
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
