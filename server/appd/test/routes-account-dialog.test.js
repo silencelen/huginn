@@ -429,8 +429,13 @@ test('whoever has the pane by the time that is looked at is not taken for the on
   fs.writeFileSync(path.join(tmp, 'late'), '');
   try {
     const sent = message(name, HARM);                  // the first look at the question, and at who reads that pane a second later
-    const seen = api(`/v1/sessions/${known}/screen`);
-    await until('both looks', () => factsAsked(name) && factsAsked(known) > before);
+    let seen;
+    let next = 0;                                       // the daemon counts its five seconds from the end of its last look
+    await until('both looks', () => {
+      const looked = factsAsked(known) > before;
+      if (!looked && Date.now() >= next) { next = Infinity; seen = api(`/v1/sessions/${known}/screen`).finally(() => { next = Date.now() + 200; }); }
+      return factsAsked(name) && looked;
+    });
     for (const n of [name, known]) sh(['send-keys', '-t', `=${n}:`, 'Enter']);
     await until('the shell', () => paneOf(name).includes('root@box  ~/orchard'));
     assert.equal((await sent).body.blockedBy, 'modal');
