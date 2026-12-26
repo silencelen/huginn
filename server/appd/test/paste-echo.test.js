@@ -109,8 +109,13 @@ function arrives(text) {
 const wrapped = (text, width) => text.split('\n').flatMap((l) => l.match(new RegExp(`.{1,${width}}`, 'g')) || ['']);
 const written = () => [...(p.now < p.narrows ? p.above : wrapped(p.above.join('\n'), 60)), ...wrapped(p.shown, 80), ...(p.line !== null ? [p.says, ...wrapped(`${p.prompt}${p.line}`, 80)] : !drawn() ? []
   : p.asks || ['', p.rule, ...wrapped(p.marker || p.typed, 76).map((l, i) => `${i ? ' ' : p.caret} ${l}`), RULE, p.caret === '!' ? '  ! for shell mode' : p.status])];
-/** Behind the last thing that was written; once Claude Code has drawn something, out of sight, or as [p.cursor] has it. */
-const cursor = () => (p.line === null && drawn() ? { x: 2, y: 5, shown: false, ...p.cursor }
+/**
+ * Behind the last thing that was written; once Claude Code has drawn something, out of sight, or as [p.cursor] has it: UNDER is
+ * in sight at the edge under all that, or, where that fills the pane, in its last row, as CLAUDE_CODE_ACCESSIBILITY leaves it
+ * under a dialog.
+ */
+const UNDER = { under: true };
+const cursor = () => (p.line === null && drawn() ? (p.cursor === UNDER ? { x: 0, y: Math.min(written().length, 29), shown: true } : { x: 2, y: 5, shown: false, ...p.cursor })
   : { x: written().at(-1).length, y: Math.min(written().length, 30) - 1, shown: p.line !== null || !marked() });
 const shows = () => written().map((l) => l.trimEnd()).slice(-30);
 const answer = (stdout) => ({ err: null, stdout, stderr: '' });
@@ -328,8 +333,10 @@ test('nothing else waits: not a Claude Code that has drawn something, no other p
 
 test('a dialog that takes no message, the cursor in sight under it, is taken for a start: nothing is typed, and the sender is told', async () => {
   // With CLAUDE_CODE_ACCESSIBILITY. Typed there the message is lost, and its Enter answers the dialog.
-  const w = await sent({ at: 5_000, echo: 133, box: 342, asks: ['  Fast mode', '', '  esc to cancel'], cursor: { x: 0, y: 4, shown: true } });
-  assert.ok(refused(w, STILL) && w.took < 8_200, `${w.said.message} after ${w.took} ms`);
+  for (const [what, blank] of [['inline', 1], ['on a screen of its own, which it fills', 28]]) {
+    const w = await sent({ at: 5_000, echo: 133, box: 342, asks: ['  Fast mode', ...Array(blank).fill(''), '  esc to cancel'], cursor: UNDER });
+    assert.ok(refused(w, STILL) && w.took < 8_200, `${what}: ${w.said.message || w.said.submitted} after ${w.took} ms, typed ${w.pasted.length} times`);
+  }
 });
 
 test('a terminal whose reading hangs is asked once, for three seconds at most', async () => {

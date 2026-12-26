@@ -882,6 +882,7 @@ function atShellPrompt(lines, { x, y }) {
  * prompt leaves it: the cursor in sight, at the start of a row under the last one. In ms, and 0 when it is not like that.
  * One that has drawn something has put the cursor out of sight. With CLAUDE_CODE_ACCESSIBILITY it is in the box, and as it
  * is here only under a few dialogs (`/fast`, `/effort`, `/mobile`), which take no message: so with no box there is no end.
+ * Under one that fills the pane it is in the last row.
  * A box may be an earlier run's, or its own after all, if it leaves the cursor there. A row under it that begins at the
  * edge or names `claude` is most likely the prompt that this was typed at. Any other may be either's: that says something
  * for ten times as long as a box takes to be drawn (2.1.355: 0.52 s at worst), and for less than a message waits for one.
@@ -889,7 +890,7 @@ function atShellPrompt(lines, { x, y }) {
 function asEnterLeftItMs(lines, { x, y, shown }) {
   const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
   const last = plain.findLastIndex((l) => l !== '');
-  if (!shown || x !== 0 || y <= last) return 0;
+  if (!shown || x !== 0 || y < last || (y === last && y < lines.length - 1)) return 0;
   if (promptBackAfterMs(lines) === null) return Infinity;
   const box = composerBox(plain, last);
   const under = plain.slice((box ? box.bottom : unreadBoxBottom(plain, last)) + 1, last + 1);
