@@ -58,7 +58,8 @@ const { normalizePlan } = require('./lib/plan');
 // The brand state table (server/lib/state-table.json, generated into lib/): every
 // Telegram message leads with one of its glyphs, never an emoji (BRAND.md s. 8).
 const { GLYPH } = require('./lib/state-table');
-const { AccountStore, fingerprint, sameAccount, normUuid } = require('./lib/accounts');
+const { AccountStore, fingerprint, sameAccount, normUuid, storedUuid } = require('./lib/accounts');
+const accountSwitch = require('./lib/accountswitch');
 const oauthRefresh = require('./lib/oauth-refresh');
 const oauthlock = require('./lib/oauthlock');
 const { formatModel, discoverModels, parseModelId, pendingModels, readUpdateState, modelCommandArg } = require('./lib/models');
@@ -18486,8 +18487,9 @@ function loadAutoswitch() {
 // saved account has left, notices a window RESETTING (which nothing did before),
 // and has three levers instead of one:
 //
-//   switch account   helps NEW runs only — a running `claude` holds its token in
-//                    memory and cannot be moved to another login.
+//   switch account   helps NEW runs only — a running `claude` stays with the login
+//                    it was started with; since 2.1.347 it stops at one of its
+//                    next requests and asks how to go on (lib/accountswitch.js).
 //   the model ladder helps a LIVE session: a framed heads-up at 85% of the Fable
 //                    week so it writes its own handoff note, then a SESSION-ONLY
 //                    move to opus at 92%, typed into the `/model` picker at a
@@ -20964,6 +20966,56 @@ async function maybeKeepAwake({ state, settings, activeWindows, worst, verdict, 
   }
 }
 
+/**
+ * The notice of a switch to [slug] ([d]: the arbiter's detail), with what it does to the sessions that run. It waits
+ * [ms] for that at the most, and says what is known by then.
+ *
+ * A silent identity change would be spooky: the phone or Telegram hears about it, whatever the alert toggle says.
+ * Statement, not question.
+ */
+async function announceSwitch(d, slug, ms = 2 * 60_000) {
+  const seen = { fates: null, over: false };
+  let timer;
+  await Promise.race([
+    lookAtRunning(d, slug, seen).catch((e) => log(`headroom: looking at the running sessions failed: ${e.message}`)),
+    new Promise((ok) => { timer = setTimeout(ok, ms); }),
+  ]);
+  clearTimeout(timer);
+  seen.over = true;
+  if (seen.fates) log(`headroom: running sessions after the switch: ${[...seen.fates].map(([n, f]) => `${n} ${f}`).join(', ') || 'none'}`);
+  const text = `${d.fromEmail || d.from} hit ${d.fromPercent}% (${d.fromLabel}) — `
+    + `now on ${d.toEmail || d.to} at ${d.toPercent}%. ${accountSwitch.runningText(seen.fates)}`;
+  const push = await deliverPush({ kind: 'account_switch', title: 'Switched Claude account', text, subject: d.to });
+  if (!push.sent) await deliverTelegram(`${GLYPH.info} switched Claude account\n${text}`);
+}
+
+/**
+ * What the switch does to each session that runs (lib/accountswitch.js), written into [seen] as it is learned: `fates`
+ * is null until the list is there, and each session `may` stop until more is known of it. Off the loop, one
+ * transcript after the other, and no further once [seen] is `over`.
+ */
+async function lookAtRunning(d, slug, seen) {
+  const rows = await listSessions({ shared: true });
+  if (!rows) return;
+  // One that has stopped over its account already was told of then.
+  const running = rows.filter((r) => r.claudeSessionId && r.needs !== 'account');
+  seen.fates = new Map(running.map((r) => [r.name, 'may']));
+  const native = projectsLib.pickNativeRows(await readNativeRegistryAsync());
+  const versionOf = (r) => (native.get(r.claudeSessionId) || {}).version;
+  for (const r of running) seen.fates.set(r.name, accountSwitch.fateOf({ version: versionOf(r) }));
+  const config = await stateFileLib.readSmall(CLAUDE_CONFIG_PATH, { cap: 32 * 1024 * 1024 })
+    .then(({ text }) => JSON.parse(text)).catch(() => null);
+  const approved = accountSwitch.approvedMoves(config);
+  // An identified login's slug is its account's uuid; any other goes by the block Claude Code keeps, if that is its.
+  const account = storedUuid({ accountUuid: slug, email: d.toEmail, oauthAccount: config && config.oauthAccount });
+  for (const r of running.filter((x) => seen.fates.get(x.name) !== 'keeps')) {
+    if (seen.over) return;
+    const file = transcriptPath(r.name);
+    const owner = file && await accountSwitch.lastOwner((from, max) => transcriptSliceAsync(file, from, max), { over: () => seen.over });
+    seen.fates.set(r.name, accountSwitch.fateOf({ version: versionOf(r), owner, account, approved }));
+  }
+}
+
 /** One action from the arbiter, with its preconditions re-checked at apply time. */
 async function applyHeadroomAction(action, ctx) {
   const { state, settings, now } = ctx;
@@ -20984,14 +21036,9 @@ async function applyHeadroomAction(action, ctx) {
       state.arbiter.lastSwitchAt = now;
       state.arbiter.switches = (state.arbiter.switches || 0) + 1;
       state.arbiter.lastAction = { type: 'switch_account', at: now, ...d };
-      // A silent identity change would be spooky: the phone and Telegram both
-      // hear about it, whatever the alert toggle says. Statement, not question.
-      const text = `${d.fromEmail || d.from} hit ${d.fromPercent}% (${d.fromLabel}) — `
-        + `now on ${d.toEmail || d.to} at ${d.toPercent}%. Running sessions keep the `
-        + `old account until they restart.`;
-      const push = await deliverPush({ kind: 'account_switch', title: 'Switched Claude account', text, subject: d.to });
-      if (!push.sent) await deliverTelegram(`${GLYPH.info} switched Claude account\n${text}`);
       log(`headroom: ${d.fromEmail} (${d.fromPercent}%) -> ${d.toEmail} (${d.toPercent}%)`);
+      // Not awaited: it looks into the transcripts of the sessions that run.
+      announceSwitch(d, action.slug).catch((e) => log(`headroom: the notice of the switch failed: ${e.message}`));
       return;
     }
     case 'heads_up': {

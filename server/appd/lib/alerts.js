@@ -630,6 +630,6 @@ function pruneSent(sent, now) {
 
 module.exports = {
   decideAlerts, routeAlerts, telegramText, pruneSent, humanDuration, carryRunStarts,
-  projectSessions, carryProjectBursts, carryAccountStops, askAlert, stopAlert,
+  projectSessions, carryProjectBursts, carryAccountStops, askAlert, stopAlert, named,
   REPEAT_MS, LONG_RUN_MS, PROJECT_QUIET_MS, STOP_GATHER_MS,
 };
