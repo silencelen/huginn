@@ -257,7 +257,10 @@ after(async () => {
   try { sh(['kill-server']); } catch { /* no server */ }
   await stopDaemon(daemon);
   for (const s of servers) s.close();
-  const left = () => fs.readdirSync(inTmp('claude', 'sessions')).filter((f) => readOr(`/proc/${parseInt(f, 10)}/cmdline`).includes(tmp));
+  const left = () => fs.readdirSync('/proc').filter((pid) => /^\d+$/.test(pid) && readOr(`/proc/${pid}/cmdline`).includes(tmp));
+  // One that has a terminal of its own does not always end with the session's.
+  await wait(500);
+  for (const pid of left()) try { process.kill(Number(pid), 'SIGKILL'); } catch { /* it has ended */ }
   await until('each stand-in has ended with its terminal', () => !left().length, 20_000);
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
@@ -389,6 +392,8 @@ test('while one is sent on it is not said to need its person, however little of 
   await stopDaemon(daemon);
   const st = alertState();
   for (const n of names) st.prev.accountStops[PFX + n].seenAt -= 120_000;
+  // And whatever was said of the ones before them is long ago: the next notice waits ten minutes after the last.
+  for (const s of Object.values(st.prev.accountStops)) if (s.saidAt > 1) s.saidAt -= 3_600_000;
   fs.writeFileSync(ALERTS(), JSON.stringify(st));
   fs.unlinkSync(inTmp('headroom', 'STOP'));
   rightBefore('n1', 'paste', `until [ -e '${tmp}/type' ]; do sleep 0.05; done`);
@@ -419,6 +424,12 @@ const VIEWS = {
 const PROMPTS = { arrow: '➜  ~ ', caret: '❯ ', dollar: '$ ' };
 /** Somebody has begun a command there, and not sent it off. */
 const beginsACommand = (name) => `touch '${tmp}/${name}-was-run'; echo `;
+/** Its person has put it into the background (`←` in the empty box), and gone on to another one there: its row still names the first. */
+const setAside = (name, now = true) => {
+  const file = inTmp('claude', 'sessions', `${pidOf(name)}.json`);
+  const { parkedJobId, ...at } = JSON.parse(readOr(file));
+  fs.writeFileSync(file, JSON.stringify({ ...at, ...(now && { parkedJobId: 'job-1' }) }));
+};
 /** Its Claude Code is stopped, as by Ctrl+Z. */
 const putAside = async (name) => { process.kill(pidOf(name), 'SIGSTOP'); await until(`${name}: its shell`, () => paneOf(name).includes('Stopped')); };
 const windowWith = (name, command) => sh(['new-window', '-t', `=${PFX}${name}:`, '-c', tmp, command]);
@@ -455,6 +466,7 @@ test('it goes only where Claude Code itself has the pane in front, at its empty 
     editor: [{}, async (n) => { fs.writeFileSync(inTmp(`${n}.json.editor`), ''); await until('the editor', () => fs.existsSync(inTmp(`${n}.json.edited`))); }, (n) => { fs.unlinkSync(inTmp(`${n}.json.editor`)); }],
     scrolled: [{}, async (n) => { sh(['copy-mode', '-t', `=${PFX}${n}:`]); }, (n) => { press(n, '-X', 'cancel'); }],
     'a-question': [{}, asks, saysNo],
+    'in-the-background': [{}, async (n) => setAside(n), (n) => setAside(n, false)],
     ...Object.fromEntries(Object.entries(VIEWS).map(([v, view]) => [v, [{}, async (n) => {
       fs.writeFileSync(inTmp(`${n}.json.view`), view);
       await until(`${n}: it on the screen`, () => paneOf(n).includes(view.trimEnd().split('\n').at(-1)));
@@ -489,10 +501,11 @@ test('what changes in a pane after the daemon has looked at it, right before the
   const stops = (n) => `kill -STOP ${pidOf(n)}; ${shows(n, 'Stopped')}; ${begins(n)}`;
   const otherWindow = (n) => `${mux} new-window ${at(n)} "${shell('❯ ')}"; until ! ${mux} capture-pane -p ${at(n)} | grep -q '${RULE}'; do sleep 0.02; done; ${begins(n)}`;
   const question = (n) => `touch '${tmp}/${n}.json.dialog'; ${shows(n, 'Do you want')}`;
+  const parked = (n) => `sed -i 's/^{/{"parkedJobId":"job-1",/' '${tmp}/claude/sessions/${pidOf(n)}.json'`;
   const cleared = (n) => `sed -i 's/${of.get(n).sessionId}/${crypto.randomUUID()}/' '${tmp}/claude/sessions/${pidOf(n)}.json'`;   // `/clear`: the same process
   const cases = {
     'aside-1': ['paste', stops, { byHand: '❯ ' }], 'window-1': ['paste', otherWindow], 'draft-1': ['paste', (n) => `${mux} send-keys ${at(n)} -l 'half a '; ${shows(n, 'half a')}`], 'asks-1': ['paste', question],
-    'cleared-1': ['paste', cleared],
+    'cleared-1': ['paste', cleared], 'parked-1': ['paste', parked],
     'aside-2': ['Enter', stops, { byHand: '❯ ' }], 'window-2': ['Enter', otherWindow], 'asks-2': ['Enter', question],
   };
   const names = Object.keys(cases);
@@ -503,10 +516,10 @@ test('what changes in a pane after the daemon has looked at it, right before the
   for (const n of names) await happened(n);
   await goesOn('end-2', 'window-1', 'window-2');       // it is Claude Code's pane that the message is for, in front or not
   assert.deepEqual(strays(names), []);
-  assert.deepEqual(saidTo('aside-1', 'draft-1', 'asks-1', 'cleared-1', 'aside-2', 'asks-2'), []);
+  assert.deepEqual(saidTo('aside-1', 'draft-1', 'asks-1', 'cleared-1', 'parked-1', 'aside-2', 'asks-2'), []);
   assert.deepEqual(inLine(...names), ['aside-1', 'draft-1', 'asks-1'], 'they wait');
   assert.deepEqual(['aside-1', 'draft-1', 'asks-1'].filter((n) => paneOf(n).includes('Go on')), []);
-  for (const n of ['aside-1', 'draft-1', 'asks-1', 'cleared-1', 'aside-2']) assert.equal(await needs(n), 'account', n);
+  for (const n of ['aside-1', 'draft-1', 'asks-1', 'cleared-1', 'parked-1', 'aside-2']) assert.equal(await needs(n), 'account', n);
 
   backInFront('aside-1');
   press('draft-1', 'C-u');

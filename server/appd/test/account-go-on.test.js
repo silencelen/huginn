@@ -1084,6 +1084,34 @@ test('one that something else holds up is said as well, once the others have gon
   }
 });
 
+test('a try that comes to nothing is no sign that they go on: they are said as well, and tried every twenty seconds at the most', async () => {
+  const says = 'They should go on by themselves, but could not so far. Your next message to each sets it going.';
+  for (const [what, begins, ends] of [
+    ['the disk takes nothing', (w) => { w.saves = false; }, (w) => { w.saves = true; }],
+    ['each pane has changed by the time it is to be typed into', (w) => { w.type = w.box.typeIntoClaude; w.box.typeIntoClaude = async () => ({ untyped: true }); }, (w) => { w.box.typeIntoClaude = w.type; }],
+  ]) {
+    const w = host();
+    const tries = [];
+    const { tell } = w.box.accountGoOn;
+    w.box.accountGoOn = { ...w.box.accountGoOn, tell: (kept, n, now) => { tries.push(now); return tell(kept, n, now); } };
+    await w.watch();
+    ['a', 'b', 'c'].forEach((n, i) => w.stopped(n, 9 - i));
+    begins(w);
+    w.agrees(pair(A, B));
+    await watched(w, 300);
+    assert.deepEqual(w.said, [], `${what}: it may be over in a moment`);
+    await watched(w, 3600);
+    assert.equal(w.said.length, 1, what);
+    assert.match(w.said[0], /^3 Claude Code sessions stopped: /, what);
+    assert.ok(w.said[0].endsWith(says), `${what}: ${w.said[0]}`);
+    const at = [...new Set(tries)];
+    assert.ok(at.length > 100 && at.slice(1).every((t, i) => t - at[i] >= 20 * S), `${what}: ${at.length} times`);
+    ends(w);
+    await watched(w, 300);
+    assert.deepEqual([w.names().sort(), w.said.length], [['a', 'b', 'c'], 1], what);
+  }
+});
+
 test('one that was to go on by itself and is asked all the same is said, though a notice had named it before', async () => {
   const w = host();
   await w.watch();
@@ -1116,7 +1144,7 @@ test('where the next message brings up no question it is not said to: the pair i
   w.stopped('off-2', 5, off);
   w.stopped('other', 5, { account: C });
   await watched(w, 900);
-  assert.deepEqual(w.said.slice(1), [stopped(['off-2', 'other'], 'Your next message to each sets it going, or brings up the question of how it goes on.')]);
+  assert.deepEqual(w.said.slice(1), [stopped(['off-2', 'other', 'off'], 'Your next message to each sets it going, or brings up the question of how it goes on.')]);
 
   const back = host();
   await back.watch();

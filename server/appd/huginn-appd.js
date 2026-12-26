@@ -6204,7 +6204,8 @@ async function claudeAtPrompt(name, of, { text = '', pane = null } = {}) {
   if (text ? !typing.boxHoldsExactly(box, text) : typing.jobHold({ composerHolds: box })) return null;
   const rows = await readNativeRegistryAsync(Date.now(), { force: true });   // null when the disk hangs
   const pids = claudeReads(Number(pid));
-  if (!rows || !pids || !pids.every((p) => rows.some((r) => r.alive && Number(r.pid) === p && r.sessionId === of))) return null;
+  // One that was put into the background there (`←` in its empty box) stays in that list, while its pane is at another one.
+  if (!rows || !pids || !pids.every((p) => rows.some((r) => r.alive && Number(r.pid) === p && r.sessionId === of && !r.parkedJobId))) return null;
   return { id, says: facts.slice(found.length + 1) };
 }
 
@@ -7494,11 +7495,14 @@ async function pumpQueue(name) {
       // ⚠ A QUESTION THAT NOBODY ASKS ANY MORE HOLDS NOTHING BACK. A Claude Code that was killed leaves its last frame on the
       // screen and its hook's `attention` in the state file, and one that has ended may leave a prompt that no reading knows:
       // no answer ever comes there. Who reads the pane tells. Where that is only a shell, a message is refused (below), and
-      // what has no Enter, the Screen tab's own typing, goes in; but not several lines, of which many a shell runs all but
-      // the last. One with a `send` of its own stays held, until whoever queued it takes it back (`still`). Nor is a
-      // draft in the way: what stands behind a `❯` there is a row of the conversation, a box that was left, or its own prompt.
-      const alone = !d.release && textEntry && !entry.send
-        && (typing.paneBlocks(d.blockedBy) || ['attention', 'draft'].includes(d.blockedBy)) && await shellAlone(name);
+      // what has no Enter, the Screen tab's own typing, goes in. One with a `send` of its own stays held, until whoever
+      // queued it takes it back (`still`). Nor is a draft in the way: what stands behind a `❯` there is a row of the
+      // conversation, a box that was left, or its own prompt.
+      // Several lines that have waited were meant for Claude Code, whatever ended their wait: many a shell runs all but the
+      // last of them with no Enter. Who types them at its prompt on purpose has them there at once.
+      const lines = textEntry && /[\r\n]/.test(entry.text);
+      const alone = textEntry && !entry.send && (d.release ? lines && !guarded && now - entry.at >= 1_000
+        : typing.paneBlocks(d.blockedBy) || ['attention', 'draft'].includes(d.blockedBy)) && await shellAlone(name);
       if (q.entries[0] !== entry) continue;   // taken out meanwhile
       // ⚠ LOGGED OFF `d`, NOT OFF THE HOLD. A trust dialog has a caret of its own
       // (`❯ 1. Yes, I trust this folder`), so the draft rule says "true" about a
@@ -7615,7 +7619,7 @@ async function pumpQueue(name) {
             submit: entry.submit, composer: gate.composer, shell: gate.shell, shellMode: gate.shellMode,
             shellEntry: !!entry.shell, text: entry.text,
           });
-        if (alone && (guarded || entry.text.includes('\n'))) r = refusedByShell(name);
+        if (alone && (guarded || lines)) r = refusedByShell(name);
         else if (refusal) {
           // ⚠ NOT DELIVERED, AND SAID SO. The pane is a root shell and the Enter
           // would make bash run the owner's message (#15). 409 rather than 500:
@@ -11753,6 +11757,9 @@ async function readyToGoOn(n, name) {
   return free.release && await claudeAtPrompt(name, n.id) ? 'yes' : 'wait';
 }
 
+/** When a message was last taken back (`back` below): the next try, too, is as long after that as after one that was sent. */
+let goOnTriedAt = 0;
+
 /**
  * Tells the next in line to go on, when it is time and there is room. One that cannot be told now keeps its place, and
  * the turn goes to the one after it.
@@ -11760,7 +11767,8 @@ async function readyToGoOn(n, name) {
 async function nextGoesOn() {
   if (accountGoOn.expire(accountChoice.get(), Date.now())) accountChoice.changed();
   const kept = accountChoice.get();
-  if (!accountGoOn.inLine(kept).length || !accountGoOn.due(kept, Date.now(), GO_ON_GAP_MS - GO_ON_LOOK_MS / 2)) return;
+  const due = (toldAt) => accountGoOn.due({ toldAt }, Date.now(), GO_ON_GAP_MS - GO_ON_LOOK_MS / 2);
+  if (!accountGoOn.inLine(kept).length || !due(kept.toldAt) || !due(goOnTriedAt)) return;
   if (!hostAccount()) return;   // all of them wait for that (mayGoOn), and none is looked at before another
   noRoom = !(await roomToGoOn()).any;
   const rows = noRoom ? null : await listSessions({ shared: true });
@@ -11779,9 +11787,9 @@ async function nextGoesOn() {
  * when it was not typed after all: it is back in line, and the turn is the next one's.
  */
 async function tellToGoOn(n, name) {
-  const back = () => { accountGoOn.untell(accountChoice.get(), n); accountChoice.changed(); };
+  const back = () => { goOnTriedAt = Date.now(); accountGoOn.untell(accountChoice.get(), n, before); accountChoice.changed(); };
   // On disk before it is queued: a daemon that ends in between must not find it in line again.
-  accountGoOn.tell(accountChoice.get(), n, Date.now());
+  const before = accountGoOn.tell(accountChoice.get(), n, Date.now());
   accountChoice.changed();
   if (!(await accountChoice.savedThrough(accountChoice.generation(), 5000)) || !stillThere(n, name)) { back(); return true; }
   const since = Date.now();

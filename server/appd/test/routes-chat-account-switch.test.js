@@ -127,13 +127,15 @@ const idle = (id, turns) => until(`${turns} turns`, async () => { const c = awai
 
 /** `claude` is a Claude Code [version] from now on; the daemon knows that only where [known]. */
 async function install(version, { known = true } = {}) {
+  // Counted before it is there: the daemon looks five times a second.
+  const generations = () => [...readOr(at('daemon.log')).matchAll(/runtime: generation .*claude ([^,]+), appd/g)];
+  const had = generations().length;
   put('version', version);
   if (known) put('bin/package.json', JSON.stringify({ name: '@anthropic-ai/claude-code', version }));
   else fs.rmSync(at('bin', 'package.json'), { force: true });
-  fs.writeFileSync(at('bin', 'claude'), `${CLAUDE}// build ${++builds}${' '.repeat(builds)}\n`, { mode: 0o755 });
+  fs.writeFileSync(at('bin', 'claude.new'), `${CLAUDE}// build ${++builds}${' '.repeat(builds)}\n`, { mode: 0o755 });
+  fs.renameSync(at('bin', 'claude.new'), at('bin', 'claude'));
   if (!daemon) return;
-  const generations = () => [...readOr(at('daemon.log')).matchAll(/runtime: generation .*claude ([^,]+), appd/g)];
-  const had = generations().length;
   await until('the daemon to see it', () => generations().slice(had).some((m) => m[1] === (known ? version : 'version pending')));
 }
 

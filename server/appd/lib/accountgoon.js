@@ -85,17 +85,23 @@ function expire(kept, now) {
   return true;
 }
 
-/** [n] is told: to be on disk before its message is queued. */
+/** [n] is told: to be on disk before its message is queued. Returns when the last one was, for `untell`. */
 function tell(kept, n, now) {
+  const before = kept.toldAt;
   leave(kept, n);
   const told = Object.entries(kept.told || {}).filter(([id]) => id !== n.id);
   kept.told = Object.fromEntries([...told, [n.id, n.stop]].slice(-TOLD_MAX));
   kept.toldAt = now;
+  return before;
 }
 
-/** [n] was not told after all, and nothing was typed: it stands in line again, as the last one. */
-function untell(kept, n) {
+/**
+ * [n] was not told after all, and nothing was typed: it stands in line again, as the last one, and the last one told is the
+ * one [before]. A try that came to nothing is no sign that the line moves (`outlook`).
+ */
+function untell(kept, n, before) {
   if (wasTold(kept, n)) delete kept.told[n.id];
+  kept.toldAt = before;
   leave(kept, n);
   kept.next = [...inLine(kept), n];
 }

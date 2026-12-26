@@ -83,19 +83,37 @@ test('a question that nobody asks any more holds no message back where only a sh
 });
 
 test('nor are several lines that the Screen tab typed without an Enter run there: such a shell takes each but the last for a command', async () => {
-  const several = 'cd /srv/orchard\nrm notes.txt\nls';
-  for (const waits of [true, false]) {
+  const refused = (text) => [[text, typing.submitRefusal({ shell: true })]];
+  for (const several of ['cd /srv/orchard\nrm notes.txt\nls', 'cd /srv/orchard\rls']) {
+    for (const waits of [true, false]) {
+      const w = world();
+      w.runs('sh', 'claude');
+      w.shows(`${TALK}\n${QUESTION}`);
+      if (waits) w.send(several, { submit: false });
+      await w.pump();
+      assert.deepEqual([w.typed, w.waiting()], [[], waits ? [several] : []], 'while it is up');
+      w.later(3_000);
+      w.runs('sh');
+      if (!waits) w.send(several, { submit: false });
+      await w.pump();
+      assert.deepEqual([w.typed, w.waiting(), w.over], [[], [], refused(several)], waits ? 'typed before' : 'typed after');
+    }
+    // Also where the question has made room for the shell's own prompt, and for the second of two that waited.
     const w = world();
     w.runs('sh', 'claude');
     w.shows(`${TALK}\n${QUESTION}`);
-    if (waits) w.send(several, { submit: false });
+    w.send('one line', { submit: false });
+    w.send(several, { submit: false });
     await w.pump();
-    assert.deepEqual([w.typed, w.waiting()], [[], waits ? [several] : []], 'while it is up');
     w.later(3_000);
     w.runs('sh');
-    if (!waits) w.send(several, { submit: false });
+    w.shows(`${TALK}\n$ `);
     await w.pump();
-    assert.deepEqual([w.typed, w.waiting(), w.over], [[], [], [[several, typing.submitRefusal({ shell: true })]]], waits ? 'typed before' : 'typed after');
+    assert.deepEqual([w.typed, w.waiting(), w.over], [['one line -> sh'], [], refused(several)], 'under the shell\'s prompt');
+    // Whoever types it there on purpose, with that prompt in front of them, does as ever.
+    w.send(several, { submit: false });
+    await w.pump();
+    assert.deepEqual([w.typed.at(-1), w.waiting()], [`${several} -> sh`, []], 'on purpose');
   }
 });
 
