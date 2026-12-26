@@ -914,15 +914,18 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
     `~/.claude.json`, `<kind>:<account>:<organization>><kind>:<account>:<organization>`. The file
     names people's addresses: look at the keys only. Without the first the stop goes unseen;
     without the second or third the notice of a switch counts sessions that "may" stop instead of
-    naming those that will; without the last it names some that go on, as it does one for which that
-    was chosen alone: such a choice is written nowhere. Read from 2.1.355. Not known:
+    naming those that will, and without the second the daemon restarts such a session after an update
+    (`hasToChoose`), which then asks; without the last it names some that go on, as it does one for which
+    that was chosen alone: such a choice is written nowhere. Read from 2.1.355. Not known:
     whether the question itself makes a `Notification`, or whether the message that brings it up is
     in the transcript while it stands. So the pane is looked at (`accountWait`): from the message
     after a stop to its first answer, and after a switch in every session that has the choice to make
     (`accountChoice`, made by `lookAtRunning` from the same three facts, and by `openedAgain` for a
     conversation brought back since), when it has drawn something
     and Claude is not in the middle of a turn. An answer after the switch does not end that by
-    itself: a session was seen to work on for forty minutes, on the login it held in memory.
+    itself: a session was seen to work on for forty minutes, on the login it held in memory. A question
+    that is still up when the session's own account is in use again is over once the prompt box is in its
+    place (`typing.promptBackAfterMs`); with a box this no longer reads, once Claude answers.
     Tests: `account-stop.test.js`, `routes-account-stop.test.js`, `alert-account-stop.test.js`,
     `routes-account-stop-notice.test.js`, `account-switch-notice.test.js`,
     `routes-account-switch-notice.test.js`, `routes-account-choice.test.js`,
