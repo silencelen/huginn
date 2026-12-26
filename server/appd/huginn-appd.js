@@ -21842,7 +21842,8 @@ async function applyResumes(ctx) {
     if (!rec || !rec.stall || !rec.stall.at || rec.stall.resumedAt || rec.stall.gaveUpAt || stallUndecided.has(rec)) continue;
     try {
       const line = await resumeSession(rec, s, settings, ctx);
-      if (line) resumed.push(line);
+      // The phrase brings up the question of one that has yet to choose its account, which is told of as a question.
+      if (line && !choiceOf({ sessionId: s.claudeSessionId })) resumed.push(line);
     } catch (e) {
       log(`headroom: resuming ${s.name} failed: ${e.message}`);
     }

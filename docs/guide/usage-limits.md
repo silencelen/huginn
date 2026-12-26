@@ -127,6 +127,10 @@ times per stall. The default resume phrase is:
 Your usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.
 ```
 
+If the server is on another account by then, that message brings up Claude Code's question of how
+the session goes on (see [Saved logins and switching](#saved-logins-and-switching)). Huginn notifies
+you of the question, and the session continues once you have answered it.
+
 Auto-resume is on by default. The global setting is the default for every session, and each
 session's control bar in the apps has its own switch, so one long unattended session can resume
 itself while an attended one waits for you.
