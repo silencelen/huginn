@@ -60,9 +60,9 @@ function host(kept = { slug: B, account: B, at: T0 - 3600 * S, open: {}, moves: 
     const settle = (v) => { s.queue.shift(); entry.opts.onSettle(v); };
     if (!(await entry.opts.still(entry, name))) return settle({ delivered: false, dropped: 'gone' });
     if (s.dialog || (s.holds && !entry.typedInBox)) return undefined;
-    if (s.takes) { Object.assign(s, { takes: false, dialog: true, holds: entry.text }); entry.typedInBox = true; return undefined; }
-    w.typed.push([(w.ms - T0) / S, name, entry.text]);
-    s.stop.message = true;
+    const r = await entry.opts.send(name, entry.text, { typed: !!entry.typedInBox });
+    if (r.untyped) return settle({ delivered: false, dropped: 'gone' });
+    if (r.held) { entry.typedInBox = true; return undefined; }
     return settle({ delivered: true, submitted: true });
   };
   class Clock extends Date { static now() { return w.ms; } }
@@ -92,7 +92,17 @@ function host(kept = { slug: B, account: B, at: T0 - 3600 * S, open: {}, moves: 
     pendingSendCount: (name) => w.sessions.get(name).queue.length + (w.sessions.get(name).others || 0),
     checkGates: async (name) => {
       const s = w.sessions.get(name);
-      return { idle: !s.turn, paneWhy: s.dialog || s.asks ? 'modal' : null, starting: false, composer: !s.shell, shellMode: false, composerHolds: s.holds, sessionState: st(name), lines: s.asks ? ['the question'] : [] };
+      return { idle: !s.turn, paneWhy: s.dialog || s.asks ? 'modal' : null, starting: false, composer: true, shellMode: false, composerHolds: s.holds, sessionState: st(name), lines: s.asks ? ['the question'] : [] };
+    },
+    // Whether Claude Code has the pane for itself (`away`: it does not), whatever that shows.
+    claudeAtPrompt: async (name, id) => { const s = w.sessions.get(name); return !s.away && s.id === id && !s.holds ? {} : null; },
+    typeIntoClaude: async (name, text, id, { typed }) => {
+      const s = w.sessions.get(name);
+      if (!typed && (s.away || s.id !== id)) return { untyped: true };
+      if (s.takes) { Object.assign(s, { takes: false, dialog: true, holds: text }); return { ok: true, submitted: false, held: { blockedBy: 'modal' } }; }
+      w.typed.push([(w.ms - T0) / S, name, text]);
+      s.stop.message = true;
+      return { ok: true, submitted: true };
     },
     enqueueSend: async (name, text, opts) => {
       assert.deepEqual([opts.automated, opts.origin, opts.kind, opts.bareCaret], [true, 'account', 'goOn', true]);
@@ -374,22 +384,38 @@ test('one that has begun to end, or was switched off, or is gone while it waits 
 });
 
 test('what holds a message there holds this one, and the turn goes to the one after it', async () => {
-  const w = await stoppedHost('draft', 'dialog', 'turn', 'queue', 'shell', 'asked', 'free');
-  const [draft, dialog, turn, queue, shell, asked] = ['draft', 'dialog', 'turn', 'queue', 'shell', 'asked'].map((n) => w.sessions.get(n));
+  const w = await stoppedHost('draft', 'dialog', 'turn', 'queue', 'away', 'asked', 'free');
+  const [draft, dialog, turn, queue, away, asked] = ['draft', 'dialog', 'turn', 'queue', 'away', 'asked'].map((n) => w.sessions.get(n));
   Object.assign(draft, { holds: 'half a sentence' });
   Object.assign(dialog, { dialog: true });
   Object.assign(turn, { turn: true });
   Object.assign(queue, { others: 1 });
-  Object.assign(shell, { shell: true });
+  Object.assign(away, { away: true });
   Object.assign(asked, { turn: true });
   await w.answers(pair(A, B));
   await w.tick();
   Object.assign(asked, { turn: false, word: 'attention' });   // a permission prompt, say
   await w.tick(10);
   assert.deepEqual(w.names(), ['free']);
-  draft.holds = ''; dialog.dialog = false; turn.turn = false; queue.others = 0; shell.shell = false; asked.word = 'idle';
+  draft.holds = ''; dialog.dialog = false; turn.turn = false; queue.others = 0; away.away = false; asked.word = 'idle';
   await w.tick(20);
-  assert.deepEqual(w.names(), ['free', 'draft', 'dialog', 'turn', 'queue', 'shell', 'asked']);
+  assert.deepEqual(w.names(), ['free', 'draft', 'dialog', 'turn', 'queue', 'away', 'asked']);
+});
+
+test('one that Claude Code has no longer in front as its message is to be typed comes back into the line, and the turn goes on', async () => {
+  const w = await stoppedHost('a', 'b', 'c');
+  const a = w.sessions.get('a');
+  const { enqueueSend } = w.box;
+  let queued = 0;
+  w.box.enqueueSend = async (name, ...rest) => { if (name === 'a' && ++queued === 1) a.away = true; return enqueueSend(name, ...rest); };
+  await w.answers(pair(A, B));
+  await w.tick();
+  assert.deepEqual([w.names(), w.kept().next.map((n) => n.id), w.kept().told['id-a']], [['b'], ['id-c', 'id-a'], undefined], 'in the same turn');
+  await w.tick(20);
+  assert.deepEqual([w.names(), queued, a.queue.length], [['b', 'c'], 1, 0], 'it is not tried while that is so');
+  a.away = false;
+  await w.tick(3);
+  assert.deepEqual([w.names(), w.logs.length], [['b', 'c', 'a'], 1]);
 });
 
 test('its person has written by then: the message goes without a word', async () => {

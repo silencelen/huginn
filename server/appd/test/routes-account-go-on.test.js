@@ -8,7 +8,7 @@
 //
 // SAFETY: all logins are made up, and usage and identity come from servers of the test's own on this host. Never
 // touches a real session, never starts a real `claude`, never reaches a real relay: the sessions run
-// fixtures/fake-claude-account.js, are named `goon-<pid>-*` and live on a PRIVATE `-L` socket.
+// fixtures/fake-claude-account.js under the name `claude`, are named `goon-<pid>-*` and live on a PRIVATE `-L` socket.
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');
@@ -80,19 +80,43 @@ const append = (name, ...records) => fs.appendFileSync(of.get(name).transcript, 
 const paneOf = (name) => sh(['capture-pane', '-p', '-t', `=${PFX}${name}:`]);
 const press = (name, ...keys) => sh(['send-keys', '-t', `=${PFX}${name}:`, ...keys]);
 
-/** A session at work, started with [account]. */
-async function session(name, account, more = {}) {
+/** A shell of somebody's with this [prompt]. The first word of the message is a command there, which leaves its mark in `ran`. */
+const shell = (prompt) => {
+  const rc = inTmp(`rc-${Buffer.from(prompt).toString('hex')}`);
+  fs.writeFileSync(rc, `PS1='${prompt}'\nGo() { echo "Go $*" >> '${inTmp('ran')}'; }\n`);
+  return `bash --noprofile --rcfile ${rc} -i`;
+};
+/** The stand-in for conversation [name] of `of`, as a command. */
+function claude(name, account, more = {}) {
   const sessionId = crypto.randomUUID();
   const file = inTmp(`${name}.json`);
   of.set(name, { name, sessionId, transcript: inTmp('claude', 'projects', 'p', `${sessionId}.jsonl`), cwd: tmp, account, org: ORG,
-    state: inTmp('state', PFX + name), config: inTmp('claude.json'), said: inTmp('said'), ...more });
+    state: inTmp('state', PFX + name), config: inTmp('claude.json'), said: inTmp('said'), running: inTmp('claude', 'sessions'), ...more });
   fs.writeFileSync(file, JSON.stringify(of.get(name)));
   append(name, { type: 'session-owner', accountUuid: account, via: 'login' }, { type: 'user', message: { role: 'user', content: 'the task' } }, WORKS);
-  sh(['new-session', '-d', '-s', PFX + name, '-c', tmp, '-x', '80', '-y', '24', `env HG_FAKE_SESSION=${file} ${process.execPath} ${CLAUDE}`]);
-  // Not before that: a state from the second before a session's birth is another one's, of the same name.
-  fs.writeFileSync(inTmp('state', PFX + name), JSON.stringify({ state: 'running', sessionId, transcript: of.get(name).transcript, cwd: tmp, ts: Date.now() }));
-  await until(`${name}: its prompt box`, () => paneOf(name).includes('❯'));
+  return `env HG_FAKE_SESSION=${file} ${inTmp('claude-code', 'claude')} ${CLAUDE}`;
 }
+/**
+ * A session at work, started with [account]. A shell with the prompt [behind] is left there once Claude Code has ended, as
+ * `cc` starts a session; or somebody has typed it at a shell's prompt, [byHand].
+ */
+async function session(name, account, { behind = null, byHand = null, ...more } = {}) {
+  const run = claude(name, account, more);
+  const { sessionId, transcript, cwd, state } = of.get(name);
+  sh(['new-session', '-d', '-s', PFX + name, '-c', tmp, '-x', '80', '-y', '24', byHand ? shell(byHand) : behind ? `${run}; exec ${shell(behind)}` : run]);
+  of.get(name).pane = sh(['display-message', '-p', '-t', `=${PFX}${name}:`, '#{pane_id}']).trim();
+  if (byHand) {
+    await until(`${name}: its shell`, () => paneOf(name).includes(byHand.trim()));
+    press(name, '-l', run);
+    press(name, 'Enter');
+  }
+  // Not before that: a state from the second before a session's birth is another one's, of the same name.
+  fs.writeFileSync(state, JSON.stringify({ state: 'running', sessionId, transcript, cwd, ts: Date.now() }));
+  await until(`${name}: its prompt box`, () => paneOf(name).includes('auto mode on'));
+}
+/** The process of the stand-in for conversation [name], by its own word. */
+const pidOf = (name) => (fs.readdirSync(inTmp('claude', 'sessions')).map((f) => JSON.parse(readOr(inTmp('claude', 'sessions', f)) || '{}'))
+  .find((r) => r.sessionId === of.get(name).sessionId) || {}).pid;
 const row = async (name) => (await api('/v1/sessions')).body.sessions.find((s) => s.name === PFX + name);
 const needs = async (name) => (await row(name)).needs;
 /** Claude Code stops them over their account, one after the other, and the daemon has seen it. */
@@ -110,8 +134,17 @@ const said = () => readOr(inTmp('said')).split('\n').filter(Boolean);
 /** The same for these alone. */
 const saidTo = (...names) => said().filter((l) => names.includes(l.split(/[:?]/)[0]));
 const goesOn = (...names) => until(`${names.join(', ')}: the message`, () => names.every((n) => said().includes(`${n}: ${MESSAGE}`)));
-/** What the daemon has typed into the session. */
-const typedInto = (name) => readOr(inTmp('calls')).split('\n').filter((l) => /send-keys|paste-buffer/.test(l) && l.includes(`=${PFX}${name}:`)).length;
+/** As a target of tmux, in a call of the daemon's: by its name, or by its pane. */
+const target = (name) => `-t (=${PFX}${name}:|${of.get(name).pane})( |$)`;
+/** What the daemon has typed into the session, or asked tmux to. */
+const typedInto = (name) => readOr(inTmp('calls')).split('\n').filter((l) => /send-keys|paste-buffer/.test(l) && new RegExp(target(name)).test(l)).length;
+/** Right before the daemon gives session [name] the message (`paste`) or its `Enter`, [happens], once: a script. When it fails, so does that call. */
+function rightBefore(name, what, happens) {
+  const call = what === 'paste' ? `paste-buffer .*${target(name)}` : `send-keys ${target(name).replace('( |$)', '')} Enter`;
+  fs.writeFileSync(inTmp(`before-${name}`), `# ${call}\n${happens}\n`);
+  fs.renameSync(inTmp(`before-${name}`), inTmp('before', name));
+}
+const happened = (name) => until(`${name}: the call that something happens before`, () => fs.existsSync(inTmp('begun', name)));
 
 /** Somebody has answered for good, in sessions that were started with these accounts. */
 function agree(from, to = TWO.uuid) {
@@ -133,6 +166,8 @@ async function answeredForGood(name) {
 
 // ---- the daemon ------------------------------------------------------------------------------------
 const kept = () => ({ moves: [], next: [], told: {}, ...JSON.parse(readOr(inTmp('data', 'account-choice.json')) || '{}') });
+/** Those of [names] that stand in line. */
+const inLine = (...names) => names.filter((n) => kept().next.some((x) => x.id === of.get(n).sessionId));
 const wentOn = () => logged().split('\n').filter((l) => l.includes('go on by themselves'));
 async function start(gapMs = 300) {
   const from = logged().length;   // what the one before it has printed is no word of this one's
@@ -155,19 +190,16 @@ before(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'appd-goon-'));
   token = crypto.randomBytes(32).toString('hex');
   fs.writeFileSync(inTmp('token'), token, { mode: 0o600 });
-  for (const d of ['data/accounts', 'state', 'home', 'bin', 'headroom', 'claude/projects/p', 'claude/sessions']) fs.mkdirSync(inTmp(d), { recursive: true });
-  // tmux as the daemon has it: what it is asked for goes to `calls`, and a paste into the session that `block` names
-  // stays out for as long as that file is there, and is lost then.
+  for (const d of ['data/accounts', 'state', 'home', 'bin', 'before', 'begun', 'claude-code', 'headroom', 'claude/projects/p', 'claude/sessions']) fs.mkdirSync(inTmp(d), { recursive: true });
+  fs.symlinkSync(process.execPath, inTmp('claude-code', 'claude'));   // a program has the name it was started by
+  // tmux as the daemon has it: what it is asked for goes to `calls`, after what is to happen right before it (rightBefore).
   const real = execFileSync('sh', ['-c', 'command -v tmux'], { encoding: 'utf8' }).trim();
   fs.writeFileSync(inTmp('bin', 'tmux'), `#!/bin/sh
+for f in '${tmp}'/before/*; do
+  [ -e "$f" ] && echo "$*" | grep -Eq -- "$(sed -n '1s/^# //p' "$f")" || continue
+  mv "$f" '${tmp}/begun/' && { sh "${tmp}/begun/$(basename "$f")" || exit 1; }
+done
 echo "$*" >> '${tmp}/calls'
-if [ -e '${tmp}/block' ]; then
-  case "$*" in *paste-buffer*"=$(cat '${tmp}/block'):"*)
-    touch '${tmp}/blocked'
-    while [ -e '${tmp}/block' ]; do sleep 0.05; done
-    exit 1;;
-  esac
-fi
 exec '${real}' "$@"
 `, { mode: 0o755 });
   fs.writeFileSync(inTmp('relay.sh'), 'exit 0\n');
@@ -205,7 +237,7 @@ exec '${real}' "$@"
 });
 
 after(async () => {
-  try { fs.unlinkSync(inTmp('block')); } catch { /* not there */ }
+  fs.writeFileSync(inTmp('go'), '');
   try { sh(['kill-server']); } catch { /* no server */ }
   await stopDaemon(daemon);
   for (const s of servers) s.close();
@@ -284,15 +316,14 @@ test('after a second switch in the middle the rest wait until the host is back o
   await stopped(account, 's1', 's2');
   fs.writeFileSync(inTmp('headroom', 'STOP'), '');   // new work is held: nobody goes on
   agree(account);
-  const inLine = () => ['s1', 's2'].filter((n) => kept().next.some((x) => x.id === of.get(n).sessionId));
-  await until('both in line', () => inLine().length === 2);
+  await until('both in line', () => inLine('s1', 's2').length === 2);
   assert.equal((await api(`/v1/accounts/${THREE.uuid}/activate`, { method: 'POST', body: '{}' })).status, 200);
   await until('the switch looked at', () => kept().slug === THREE.uuid);
   fs.unlinkSync(inTmp('headroom', 'STOP'));
   await stopped(last, 'on-three');
   agree(last, THREE.uuid);
   await goesOn('on-three');
-  assert.deepEqual([saidTo('s1', 's2'), inLine()], [[], ['s1', 's2']]);
+  assert.deepEqual([saidTo('s1', 's2'), inLine('s1', 's2')], [[], ['s1', 's2']]);
   assert.equal((await api(`/v1/accounts/${TWO.uuid}/activate`, { method: 'POST', body: '{}' })).status, 200);
   await goesOn('s1', 's2');
 });
@@ -311,11 +342,11 @@ test('the daemon is killed between two of them, and between the note and the mes
   await goesOn('k1');
   await kill();
 
-  fs.writeFileSync(inTmp('block'), `${PFX}k2`);
+  rightBefore('k2', 'paste', `while [ ! -e '${tmp}/go' ]; do sleep 0.05; done; exit 1`);   // it does not come out of there
   await startForOne();
-  await until('the paste into k2', () => fs.existsSync(inTmp('blocked')));
+  await happened('k2');
   await kill();
-  fs.unlinkSync(inTmp('block'));
+  fs.writeFileSync(inTmp('go'), '');
   const { next, told } = kept();
   assert.deepEqual([next.map((n) => n.id), !!told[of.get('k2').sessionId]], [[of.get('k3').sessionId], true]);
 
@@ -323,6 +354,112 @@ test('the daemon is killed between two of them, and between the note and the mes
   await goesOn('k3');
   assert.deepEqual(saidTo('k1', 'k2', 'k3'), [`k1: ${MESSAGE}`, `k3: ${MESSAGE}`]);
   assert.equal(await needs('k2'), 'account', 'it waits for its person, as any that is stopped');
+});
+
+// ---- who has the pane in front --------------------------------------------------------------------
+// The box of a Claude Code stays on the screen when that is not there any more, or not in front: the picture says nothing.
+const RULE = '─'.repeat(70);
+const HINT = '  ⏵⏵ auto mode on (shift+tab to cycle)';
+/** What it shows instead of its empty prompt box. */
+const VIEWS = {
+  'shell-mode': `${RULE}\n! \n${RULE}\n  ! for shell mode\n`,
+  'an-agent': `● Explore(Read the logs)\n\n${RULE}\n❯ \x1b[2mMessage @explore…\x1b[0m\n${RULE}\n${HINT}\n`,
+  'the-transcript': `❯ the task\n\n● Next.\n${RULE}\n  Showing detailed transcript · ctrl+o to toggle\n`,
+};
+const PROMPTS = { arrow: '➜  ~ ', caret: '❯ ', dollar: '$ ' };
+/** Somebody has begun a command there, and not sent it off. */
+const beginsACommand = (name) => `touch '${tmp}/${name}-was-run'; echo `;
+/** Its Claude Code is stopped, as by Ctrl+Z. */
+const putAside = async (name) => { process.kill(pidOf(name), 'SIGSTOP'); await until(`${name}: its shell`, () => paneOf(name).includes('Stopped')); };
+const windowWith = (name, command) => sh(['new-window', '-t', `=${PFX}${name}:`, '-c', tmp, command]);
+const closeWindow = (name) => sh(['kill-window', '-t', `=${PFX}${name}:`]);
+const backInFront = (name) => { press(name, 'C-u'); press(name, '-l', 'fg'); press(name, 'Enter'); };
+/** A permission is asked for, and its person says no. */
+const asks = async (name) => { fs.writeFileSync(inTmp(`${name}.json.dialog`), ''); await until(`${name}: the question`, () => paneOf(name).includes('Do you want to proceed?')); };
+const saysNo = (name) => press(name, 'Escape');
+/** Where the message, or its Enter, has got to that is no Claude Code at its prompt box. */
+const strays = (names) => [readOr(inTmp('ran')), ...names.flatMap((n) => [
+  fs.existsSync(inTmp(`${n}-was-run`)) ? `${n}: a shell has run what its person had begun` : '',
+  readOr(inTmp(`${n}.json.edited`)) && `${n}: the editor got ${readOr(inTmp(`${n}.json.edited`))}`,
+  readOr(inTmp(`${n}.json.answered`)).includes('APPROVED') ? `${n}: that was a yes to what is asked` : '',
+  ...said().filter((l) => l.startsWith(`${n}!`)),
+])].filter(Boolean);
+
+test('it goes only where Claude Code itself has the pane in front, at its empty prompt box; the others wait for that, and stay shown as stopped', async () => {
+  const [account, end] = [15, 16].map(started);
+  /** name -> how its session is made, what happens there once it has stopped, and what brings Claude Code back, if anything does. */
+  const cases = {
+    ...Object.fromEntries(Object.entries(PROMPTS).flatMap(([p, prompt]) => [
+      [`killed-${p}`, [{ behind: prompt }, async (n) => {
+        process.kill(pidOf(n), 'SIGKILL');
+        await until(`${n}: its shell`, () => paneOf(n).includes('Killed'));
+        press(n, '-l', beginsACommand(n));
+      }]],
+      [`aside-${p}`, [{ byHand: prompt }, async (n) => { await putAside(n); press(n, '-l', beginsACommand(n)); }, backInFront]],
+    ])),
+    frozen: [{ behind: '$ ' }, async (n) => { process.kill(pidOf(n), 'SIGSTOP'); }, (n) => { process.kill(pidOf(n), 'SIGCONT'); }],
+    window: [{}, async (n) => { windowWith(n, shell('❯ ')); await until(`${n}: the other window`, () => !paneOf(n).includes(RULE)); press(n, '-l', beginsACommand(n)); }, closeWindow],
+    'another-claude': [{}, async (n) => { windowWith(n, claude('its-neighbour', account)); await until(`${n}: the other window`, () => of.get('its-neighbour') && pidOf('its-neighbour') && paneOf(n).includes(HINT)); }, closeWindow],
+    editor: [{}, async (n) => { fs.writeFileSync(inTmp(`${n}.json.editor`), ''); await until('the editor', () => fs.existsSync(inTmp(`${n}.json.edited`))); }, (n) => { fs.unlinkSync(inTmp(`${n}.json.editor`)); }],
+    scrolled: [{}, async (n) => { sh(['copy-mode', '-t', `=${PFX}${n}:`]); }, (n) => { press(n, '-X', 'cancel'); }],
+    'a-question': [{}, asks, saysNo],
+    ...Object.fromEntries(Object.entries(VIEWS).map(([v, view]) => [v, [{}, async (n) => {
+      fs.writeFileSync(inTmp(`${n}.json.view`), view);
+      await until(`${n}: it on the screen`, () => paneOf(n).includes(view.trimEnd().split('\n').at(-1)));
+    }, (n) => { fs.unlinkSync(inTmp(`${n}.json.view`)); }]])),
+  };
+  const names = Object.keys(cases);
+  await Promise.all([...names.map((n) => session(n, account, cases[n][0])), session('end', end)]);
+  await stop(...names, 'end');
+  for (const [n, [, happens]] of Object.entries(cases)) await happens(n);
+  agree([account, end]);
+  await goesOn('end');                               // it stopped last, so each of the others has had its turn before
+  assert.deepEqual([strays(names), names.filter((n) => saidTo(n).length || paneOf(n).includes('Go on'))], [[], []], 'nothing is typed');
+  assert.deepEqual(names.filter((n) => typedInto(n)), [], 'nor tried');
+  assert.deepEqual(inLine(...names), names, 'each of them waits');
+  const rows = (await api('/v1/sessions')).body.sessions;
+  assert.deepEqual(names.filter((n) => rows.find((r) => r.name === PFX + n).needs !== 'account'), []);
+
+  const back = names.filter((n) => cases[n][2]);
+  for (const n of back) cases[n][2](n);
+  await goesOn(...back);
+  assert.deepEqual([strays(names), said().filter((l) => /neighbour/.test(l))], [[], []]);
+  for (const n of back) assert.deepEqual(saidTo(n), [`${n}: ${MESSAGE}`]);
+  assert.deepEqual(names.filter((n) => typedInto(n)).sort(), back.sort());
+});
+
+test('what changes in a pane after the daemon has looked at it, right before the message is typed or sent off', async () => {
+  const [account, end] = [17, 18].map(started);
+  const mux = `'${execFileSync('sh', ['-c', 'command -v tmux'], { encoding: 'utf8' }).trim()}' -L ${TMUX_SOCK}`;
+  const at = (n) => `-t '=${PFX}${n}:'`;
+  const shows = (n, what) => `until ${mux} capture-pane -p ${at(n)} | grep -q '${what}'; do sleep 0.02; done`;
+  const begins = (n) => `${mux} send-keys ${at(n)} -l "${beginsACommand(n)}"; ${shows(n, 'was-run')}`;
+  const stops = (n) => `kill -STOP ${pidOf(n)}; ${shows(n, 'Stopped')}; ${begins(n)}`;
+  const otherWindow = (n) => `${mux} new-window ${at(n)} "${shell('❯ ')}"; until ! ${mux} capture-pane -p ${at(n)} | grep -q '${RULE}'; do sleep 0.02; done; ${begins(n)}`;
+  const question = (n) => `touch '${tmp}/${n}.json.dialog'; ${shows(n, 'Do you want')}`;
+  const cases = {
+    'aside-1': ['paste', stops, { byHand: '❯ ' }], 'window-1': ['paste', otherWindow], 'draft-1': ['paste', (n) => `${mux} send-keys ${at(n)} -l 'half a '; ${shows(n, 'half a')}`], 'asks-1': ['paste', question],
+    'aside-2': ['Enter', stops, { byHand: '❯ ' }], 'window-2': ['Enter', otherWindow], 'asks-2': ['Enter', question],
+  };
+  const names = Object.keys(cases);
+  await Promise.all([...names.map((n) => session(n, account, cases[n][2])), session('end-2', end)]);
+  await stop(...names, 'end-2');
+  for (const [n, [what, happens]] of Object.entries(cases)) rightBefore(n, what, happens(n));
+  agree([account, end]);
+  for (const n of names) await happened(n);
+  await goesOn('end-2', 'window-1', 'window-2');       // it is Claude Code's pane that the message is for, in front or not
+  assert.deepEqual(strays(names), []);
+  assert.deepEqual(saidTo('aside-1', 'draft-1', 'asks-1', 'aside-2', 'asks-2'), []);
+  assert.deepEqual(inLine(...names), ['aside-1', 'draft-1', 'asks-1'], 'they wait');
+  assert.deepEqual(['aside-1', 'draft-1', 'asks-1'].filter((n) => paneOf(n).includes('Go on')), []);
+  for (const n of ['aside-1', 'draft-1', 'asks-1', 'aside-2']) assert.equal(await needs(n), 'account', n);
+
+  backInFront('aside-1');
+  press('draft-1', 'C-u');
+  saysNo('asks-1');
+  saysNo('asks-2');
+  await goesOn('aside-1', 'draft-1', 'asks-1', 'asks-2');
+  assert.deepEqual([strays(names), names.filter((n) => saidTo(n).length > 1)], [[], []]);
 });
 
 test('one that stopped more than a day ago waits for its person, though the daemon has only just seen it', async () => {

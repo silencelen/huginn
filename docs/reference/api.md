@@ -321,6 +321,11 @@ looks at the file every ten seconds while a session is stopped, and once after i
 - The message goes through the session's own queue, as an automated one. A draft in the box, a dialog or a running turn
   holds it, and the next session has its turn meanwhile. Right before it is typed the session is looked at once more: if
   somebody has written to it by then, or the stop is over, the message is dropped.
+- It is typed only where Claude Code itself is known to read it, by the processes that have the pane's terminal and not by
+  what the screen shows, and that is asked again right before the paste and right before the Enter. So nothing goes to a
+  shell that is left once Claude Code was killed or put aside (Ctrl+Z) or that is in front in another window, to an editor
+  or a pager, or to another conversation; nor, inside Claude Code, into shell mode, the transcript, or the box of a
+  subagent. Such a session stays in line and reads `needs: "account"` until its Claude Code is back at its empty box.
 - Nobody goes on while the active account's usage is at the step-down level or above, or while a hold on new work
   (`STOP`) is armed; for a session on Fable its own window and hold count, too. After another switch the rest wait until
   Claude Code would not ask them: on the account that was answered for, on their own, or on a third one that is answered

@@ -6059,6 +6059,96 @@ async function leftToShell(name) {
   return true;
 }
 
+/**
+ * The processes that read the keys typed into the pane of [panePid], when every one of them is Claude Code; else null. That
+ * takes more than paneReader's word for it: one that is stopped with no shell to take over leaves what is typed to whoever
+ * comes after it, and an editor or a pager that it has opened reads the same terminal in its place.
+ */
+function claudeReads(panePid) {
+  const parents = procParents();
+  const reader = paneReader(panePid, parents);
+  if (!reader || !reader.claude) return null;
+  const [{ pid, tty }] = reader.holds;
+  const under = new Set([pid]);
+  for (const up of under) for (const [p, { ppid }] of parents) if (ppid === up) under.add(p);   // those that are added have their turn, too
+  const all = [...under].map(processNow).filter((p) => p && p.tty === tty && p.front && readsTerminal({ ...p, claude: true }));
+  return all.length && all.every((p) => p.claude && !p.stopped) ? all.map((p) => p.pid) : null;
+}
+
+/**
+ * What tmux says of a pane, in one line: which it is, whether it is on the alternate screen, in a mode (scrolled back) or
+ * has its keys copied to others, where its cursor stands and the first empty `❯` row, and the program in front.
+ */
+const PANE_SAYS = '#{pane_id} #{pane_pid} #{alternate_on} #{pane_in_mode} #{pane_synchronized} #{cursor_x}:#{cursor_y} #{C/r:^❯.?$} #{pane_current_command}';
+
+/**
+ * The pane of session [name], or that very [pane], as { id, says (PANE_SAYS) }, when it is known that whatever is typed
+ * there now goes into the prompt box of conversation [of], and that this holds just [text], or nothing. Null where it is
+ * not so, or nobody can tell.
+ *
+ * ⚠ THE BOX IS A PICTURE. It stays on the screen over a shell once Claude Code was killed or put aside (Ctrl+Z), and a prompt
+ * may look like one (`❯`). So the processes say who reads, and that comes last. Where it is Claude Code, the picture tells
+ * where in it the keys go: not in shell mode (`!`), in the box of a subagent (`Message @name…`), under a question or in the
+ * transcript, which has no box. And its own list of what runs tells one conversation from another, if it knows them.
+ */
+async function claudeAtPrompt(name, of, { text = '', pane = null } = {}) {
+  const at = ['-t', pane || `=${name}:`];
+  const { err, stdout } = await run('tmux', ['display-message', '-p', ...at, `#{session_name} ${PANE_SAYS}`, ';', 'capture-pane', '-p', '-e', ...at]);
+  const [facts, ...lines] = (err ? '' : stdout).replace(/\n$/, '').split('\n');
+  const [found, id, pid, , scrolled, copied] = facts.split(' ');
+  if ((pane ? id !== pane : found !== name) || scrolled !== '0' || copied !== '0') return null;
+  const box = typing.composerText(lines, { dropGhost: true, drawnOnly: true });
+  if (box === null || typing.promptBackAfterMs(lines) !== typing.PROMPT_BACK_MS || typing.composerShellMode(lines)
+    || typing.paneBlocks(typing.paneReadyForInput(lines).why) || /^Message @/.test(typing.composerText(lines, { drawnOnly: true }))) return null;
+  if (text ? !typing.boxHoldsExactly(box, text) : typing.jobHold({ composerHolds: box })) return null;
+  const rows = await readNativeRegistryAsync();
+  const pids = claudeReads(Number(pid));
+  if (!pids || rows.some((r) => r.alive && pids.includes(Number(r.pid)) && r.sessionId !== of)) return null;
+  return { id, says: facts.slice(found.length + 1) };
+}
+
+/**
+ * Has tmux do [what] in a pane, claudeAtPrompt's, if it says the same of it as then: checked and done in one step of tmux,
+ * with nothing in between. True when it did.
+ */
+async function ifUnchanged(name, { id, says }, what) {
+  const same = `#{==:${PANE_SAYS},${says.replace(/[#,}]/g, '#$&')}}`;
+  const { stdout } = await run('tmux', ['if-shell', '-F', '-t', id, same, `${what} ; display-message -p DONE`]);
+  wakePane(name);
+  return stdout.includes('DONE');
+}
+
+/**
+ * Types [text] into the prompt box of conversation [of] in session [name] and sends it off: for a message that goes out by
+ * itself, where nobody sees what becomes of it. sendTextToPane types unless it knows that a shell would run it. This one
+ * types only where Claude Code is known to read it, and asks that again for the Enter: { untyped: true } where it is not.
+ * [typed]: it is in the box already, and a question came up before its Enter.
+ */
+async function typeIntoClaude(name, text, of, { typed = false } = {}) {
+  let pane = null;                                     // from the paste on it is that one, in front in its session or not
+  if (!typed) {
+    const buf = typing.bufferName();
+    const loaded = await runStdin('tmux', ['load-buffer', '-b', buf, '-'], text);
+    const found = loaded.err ? null : await claudeAtPrompt(name, of);
+    if (!found || !(await ifUnchanged(name, found, `paste-buffer -b ${buf} -p -d -t ${found.id}`))) {
+      await run('tmux', ['delete-buffer', '-b', buf]);
+      return { untyped: true };
+    }
+    pane = found.id;
+    rememberPaste(name, text);
+  }
+  let entered = false;
+  for (const by = Date.now() + BOX_WAIT_MS; !entered && Date.now() < by;) {
+    await sleep(PASTE_BEAT_MS);
+    const found = await claudeAtPrompt(name, of, { text, pane });
+    entered = !!found && await ifUnchanged(name, found, `send-keys -t ${found.id} Enter`);
+  }
+  const submitted = entered && (await confirmSubmitted(name, text, BOX_WAIT_MS)).ok;
+  notePasteOutcome(name, text, submitted);
+  const { why } = typing.paneReadyForInput((!submitted && await capturePaneLines(name)) || []);
+  return { ok: true, submitted, ...(typing.paneBlocks(why) ? { held: { blockedBy: why, why: 'a question came up before the Enter' } } : {}) };
+}
+
 let parentsRead = { at: 0, parents: new Map() };
 /** procParents, at most a second old. What started since then is found by the next look. */
 function parentsLately() {
@@ -6068,7 +6158,7 @@ function parentsLately() {
 }
 
 /**
- * A process as it is now, or null when it has ended: { pid, id, tty, front, claude, shell }. `id` is its alone, as
+ * A process as it is now, or null when it has ended: { pid, id, tty, front, stopped, claude, shell }. `id` is its alone, as
  * long as it runs the same program, and `front` says whether its terminal is given to it; a shell's background is not.
  */
 function processNow(pid) {
@@ -6079,7 +6169,7 @@ function processNow(pid) {
     const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
     const comm = stat.slice(stat.indexOf('(') + 1, stat.lastIndexOf(')'));
     return {
-      pid, id: `${pid}:${f[19]}:${comm}`, tty: Number(f[4]), front: f[2] === f[5],
+      pid, id: `${pid}:${f[19]}:${comm}`, tty: Number(f[4]), front: f[2] === f[5], stopped: /[Tt]/.test(f[0]),
       claude: runtimeLib.looksLikeClaude(argv, comm), shell: runtimeLib.isShell(argv, comm) || isLoginShell(pid, argv, comm),
     };
   } catch { return null; }
@@ -7410,7 +7500,7 @@ async function pumpQueue(name) {
         // a modal that swallows the next message whole (spike E1), and a ladder
         // job that finds the family already changed must be binned, not run.
         // One queue, two payload shapes; nothing else differs.
-        const refusal = typeof entry.run === 'function' ? null
+        const refusal = typeof entry.run === 'function' || entry.send ? null
           : typing.submitRefusal({
             submit: entry.submit, composer: gate.composer, shell: gate.shell, shellMode: gate.shellMode,
             shellEntry: !!entry.shell, text: entry.text,
@@ -7423,7 +7513,7 @@ async function pumpQueue(name) {
           r = { ok: false, code: 409, message: refusal };
         } else if (typeof entry.run === 'function') r = await entry.run();
         else {
-          r = await sendTextToPane(name, entry.text, {
+          r = await (entry.send || sendTextToPane)(name, entry.text, {
             submit: entry.submit, boxHolds: gate.composerHolds, typed: !!entry.typedInBox, shell: !!entry.shell,
           });
         }
@@ -7467,6 +7557,8 @@ async function pumpQueue(name) {
         armQueueTimer(name);
         return;
       }
+      // Its own `send` has not typed it, and whoever queued it knows: it leaves without a word, as above.
+      if (r && r.untyped) { entry.settle({ delivered: false, dropped: 'gone' }); continue; }
       // The stamp the NEXT entry's boundary test starts from (see queueFor).
       // Only on success: a paste that never reached the pane started no turn,
       // and moving the window for it would hold the entry behind it for a
@@ -7606,6 +7698,8 @@ function enqueueSend(name, text, opts = {}) {
     // (entry, name) => Promise<boolean>: is it still wanted, in the session as it is called by now? Asked right before
     // each look at the gates (pumpQueue).
     still: typeof opts.still === 'function' ? opts.still : null,
+    // What types it instead of sendTextToPane, given the same. It may leave it untyped: { untyped: true }.
+    send: typeof opts.send === 'function' ? opts.send : null,
     // Whether the paste is followed by Enter. The Screen tab types without
     // submitting (its Enter arrives as its own key op), every other caller
     // means "send this".
@@ -11452,7 +11546,10 @@ async function mayGoOn(n, name) {
  */
 const stillThere = (n, name) => (readSessionState(name) || {}).sessionId === n.id;
 
-/** mayGoOn, and `wait` too as long as the queue would hold a message there (pumpQueue): a draft, a dialog, a turn. */
+/**
+ * mayGoOn, and `wait` too as long as the queue would hold a message there (pumpQueue): a draft, a dialog, a turn. And as
+ * long as Claude Code does not have the pane for itself, at its empty prompt box (claudeAtPrompt).
+ */
 async function readyToGoOn(n, name) {
   if (!stillThere(n, name)) return 'wait';
   const may = await mayGoOn(n, name);
@@ -11463,7 +11560,7 @@ async function readyToGoOn(n, name) {
   const free = typing.releaseDecision({
     ...gate, state: typing.stateVerdict(gate.sessionState, Date.now()), draft: typing.jobHold({ composerHolds: gate.composerHolds }),
   });
-  return gate.composer && !gate.shellMode && free.release ? 'yes' : 'wait';
+  return free.release && await claudeAtPrompt(name, n.id) ? 'yes' : 'wait';
 }
 
 /**
@@ -11481,18 +11578,21 @@ async function nextGoesOn() {
     if (Math.abs(Date.now() - n.at) < GO_ON_SETTLE_MS) continue;
     const row = rows.find((r) => r.claudeSessionId === n.id);
     const ready = row && accountGoOn.maySend(row) ? await readyToGoOn(n, row.name) : 'gone';
-    if (ready === 'yes') { await tellToGoOn(n, row.name); return; }
+    if (ready === 'yes' && await tellToGoOn(n, row.name)) return;
     if (ready === 'gone') { accountGoOn.leave(accountChoice.get(), n); accountChoice.changed(); }
   }
 }
 
-/** Sends [n] of the line its one message, through the queue of its session [name] and what holds a message there. */
+/**
+ * Sends [n] of the line its one message, through the queue of its session [name] and what holds a message there. False
+ * when it was not typed after all: it is back in line, and the turn is the next one's.
+ */
 async function tellToGoOn(n, name) {
   const back = () => { accountGoOn.untell(accountChoice.get(), n); accountChoice.changed(); };
   // On disk before it is queued: a daemon that ends in between must not find it in line again.
   accountGoOn.tell(accountChoice.get(), n, Date.now());
   accountChoice.changed();
-  if (!(await accountChoice.savedThrough(accountChoice.generation(), 5000)) || !stillThere(n, name)) { back(); return; }
+  if (!(await accountChoice.savedThrough(accountChoice.generation(), 5000)) || !stillThere(n, name)) { back(); return true; }
   const since = Date.now();
   let later = false;
   await enqueueSend(name, accountGoOn.MESSAGE, {
@@ -11504,8 +11604,15 @@ async function tellToGoOn(n, name) {
       later = may === 'wait' || (may === 'yes' && (Date.now() - since > GO_ON_HELD_MS || pendingSendCount(now) > 1));
       return may === 'yes' && !later;
     },
+    // Whoever has the pane by then: it is typed for Claude Code alone, or not at all.
+    send: async (now, text, { typed }) => {
+      const r = await typeIntoClaude(now, text, n.id, { typed });
+      later = !!r.untyped;
+      return r;
+    },
     onSettle: () => { if (later) back(); },
   });
+  return !later;
 }
 
 let goOnBusy = false;

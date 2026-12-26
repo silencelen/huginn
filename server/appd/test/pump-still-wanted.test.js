@@ -25,7 +25,7 @@ function session() {
     sessionBorn: { get: () => 1_700_000_000 }, sessionExists: async () => true, transcriptPath: () => null, transcriptSize: () => null,
     checkGates: async () => {
       box.did.push('gate');
-      return { idle: true, lastKind: 'assistant', noTurnYet: false, paneWhy: box.dialog ? 'modal' : null, paneSide: false, starting: false, composer: true, shell: false,
+      return { idle: true, lastKind: 'assistant', noTurnYet: false, paneWhy: box.dialog ? 'modal' : null, paneSide: false, starting: false, composer: !box.shell, shell: !!box.shell,
         shellMode: false, sessionState: { state: 'idle' }, transcript: null, composerHolds: box.holds, composerEmpty: !box.holds, lines: [] };
     },
     armQueueTimer: () => { }, shellAlone: async () => false, unmarkedHeld: new Map(), draftHeld: new Set(), humanSpokeSince: async () => false, familyProbe: null,
@@ -35,7 +35,7 @@ function session() {
     sendTextToPane: async (_, text, { typed }) => { box.did.push(typed ? `${text}: Enter` : text); return box.lands() || { ok: true, submitted: true }; },
   }, { constants: ['SEND_SESSION_ENDED', 'SEND_SESSION_REPLACED'] });
   /** The daemon's own message, for as long as [still] says so. */
-  box.queued = (still) => fns.enqueueSend('s', 'go on', { automated: true, kind: 'goOn', bareCaret: true, still, onSettle: (v) => { box.settled.push(v); } });
+  box.queued = (still, send) => fns.enqueueSend('s', 'go on', { automated: true, kind: 'goOn', bareCaret: true, still, send, onSettle: (v) => { box.settled.push(v); } });
   box.said = (text) => fns.enqueueSend('s', text);
   box.pass = (name = 's') => fns.pumpQueue(name);
   return box;
@@ -123,4 +123,29 @@ test('in the box with somebody\'s words behind it, it waits like any other', asy
   await s.queued(async () => true);
   await s.pass();
   assert.deepEqual([s.did.filter((d) => d !== 'gate'), s.q.entries.length, s.q.blockedBy], [['go on'], 1, 'draft']);
+});
+
+test('one with a `send` of its own is typed by that, and its Enter after a dialog is given by that as well', async () => {
+  const s = session();
+  const lands = [{ ok: true, submitted: false, held: { why: 'a dialog', blockedBy: 'modal' } }, { ok: true, submitted: true }];
+  const send = async (name, text, { typed }) => { s.did.push([name, text, typed]); return lands.shift(); };
+  await s.queued(async () => true, send);
+  assert.deepEqual([s.q.entries.length, s.q.blockedBy], [1, 'modal']);
+  await s.pass('renamed');
+  assert.deepEqual(s.did.filter((d) => d !== 'gate'), [['s', 'go on', false], ['renamed', 'go on', true]]);
+  assert.deepEqual([s.q.entries.length, s.q.lastError, s.settled.map((v) => v.delivered)], [0, null, [true]]);
+});
+
+test('left untyped by that, it leaves without a word, whatever is in front there, and what is behind it goes', async () => {
+  for (const shell of [false, true]) {
+    const s = session();
+    s.holds = 'a draft';
+    await s.queued(async () => true, async () => { s.did.push('its own'); s.shell = false; return { untyped: true }; });
+    await s.said('from its person');
+    Object.assign(s, { holds: '', shell });
+    await s.pass();
+    assert.deepEqual(s.did.filter((d) => d !== 'gate'), ['its own', 'from its person']);
+    assert.deepEqual([s.q.entries.length, s.q.lastError, s.settled.map((v) => [v.delivered, v.dropped])], [0, null, [[false, 'gone']]]);
+    assert.doesNotMatch(s.logs.join('\n'), /failed|refusing|not sent/);
+  }
 });

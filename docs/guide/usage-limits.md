@@ -157,10 +157,11 @@ notifies you. Send it a message: Claude Code then asks how it goes on, and you a
 or in the terminal. "Continue, and don't ask again" holds for every session that goes from the
 one account to the other. Those that have stopped already then go on by themselves: Huginn sends
 each of them "Go on from where you stopped.", one after the other, unless its auto-resume is off
-or it stopped more than a day ago. Each reads its conversation again, on the new account's plan. A
-session that is idle at the switch is not stopped, but it asks the same with its next message, and
-Huginn notifies you of that question. On an older Claude Code a session keeps the old account until
-it restarts.
+or it stopped more than a day ago. It types that only where Claude Code itself is in front in the
+session, at its empty prompt box; any other waits for that. Each reads its conversation again, on
+the new account's plan. A session that is idle at the switch is not stopped, but it asks the same
+with its next message, and Huginn notifies you of that question. On an older Claude Code a session
+keeps the old account until it restarts.
 
 ## Keep a window rotating
 

@@ -19,7 +19,15 @@
  *                  runs, `<name>?` for a question that comes up
  *   typed          what the box holds at first
  *   refusal        a record: it ends every turn instead of an answer
+ *   running        the folder with Claude Code's own list of what runs. It stands in there, too, as <pid>.json
+ *
+ * And for as long as they are there, three files beside that one:
+ *   <file>.dialog  a permission is asked for (HG_FAKE_DIALOG_FILE of the box). What is answered goes to <file>.answered
+ *   <file>.view    it shows what is in there, instead of its box. What is typed then goes to `said`, as `<name>! <JSON>`
+ *   <file>.editor  it has opened an editor in a window of its own: the box stays on the screen, and the editor's program has
+ *                  the terminal, and what is typed. That goes to <file>.edited
  */
+const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -27,7 +35,8 @@ const FILE = process.env.HG_FAKE_SESSION;
 const me = JSON.parse(fs.readFileSync(FILE, 'utf8'));
 const [BOX, QUESTION] = ['fake-claude-bp.js', 'fake-account-dialog.js'].map((f) => path.join(__dirname, f));
 const [SENT, TAKEN] = [`${FILE}.sent`, `${FILE}.taken`];
-Object.assign(process.env, { HG_FAKE_CLAUDE_OUT: SENT, HG_FAKE_ACCOUNT_OUT: TAKEN, HG_FAKE_CLAUDE_TYPED: me.typed || '' });
+Object.assign(process.env, { HG_FAKE_CLAUDE_OUT: SENT, HG_FAKE_ACCOUNT_OUT: TAKEN, HG_FAKE_CLAUDE_TYPED: me.typed || '',
+  HG_FAKE_DIALOG_FILE: `${FILE}.dialog`, HG_FAKE_DIALOG_OUT: `${FILE}.answered` });
 
 const linesOf = (f) => { try { return fs.readFileSync(f, 'utf8').split('\n').slice(0, -1); } catch { return []; } };
 const note = (what) => fs.appendFileSync(me.said, `${me.name}${what}\n`);
@@ -48,6 +57,7 @@ function show(file) {
   require(file);
 }
 
+const there = (what) => fs.existsSync(`${FILE}.${what}`);
 function turn(text) {
   note(`: ${text}`);
   record({ type: 'user', message: { role: 'user', content: text } });
@@ -59,7 +69,23 @@ function turn(text) {
 let sent = linesOf(SENT).length;
 let taken = linesOf(TAKEN).length;
 let waiting = null;   // the message that brought the question up
+let viewing = false;
+let editor = null;
 setInterval(() => {
+  if (there('view') !== viewing) {
+    viewing = !viewing;
+    if (!viewing) show(BOX);
+    else {
+      process.stdin.removeAllListeners('data');
+      process.stdout.write(`\x1b[2J\x1b[H${fs.readFileSync(`${FILE}.view`, 'utf8')}`);
+      process.stdin.on('data', (d) => note(`! ${JSON.stringify(d)}`));
+    }
+  }
+  if (there('editor') !== !!editor) {
+    if (editor) { editor.kill(); process.stdin.resume(); }
+    else process.stdin.pause();
+    editor = editor ? null : spawn('sh', ['-c', `exec cat > '${FILE}.edited'`], { stdio: ['inherit', 'ignore', 'ignore'] });
+  }
   for (const line of linesOf(SENT).slice(sent)) {
     sent++;
     hookSays('running');
@@ -81,5 +107,8 @@ setInterval(() => {
     turn(waiting);
   }
 }, 20);
+if (me.running) fs.writeFileSync(path.join(me.running, `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: me.sessionId, entrypoint: 'cli' }));
+/** Put aside and brought back (`fg`), it takes the terminal and draws its box again. */
+process.on('SIGCONT', () => { process.stdin.setRawMode(false); show(BOX); });
 show(BOX);
 process.env.HG_FAKE_CLAUDE_TYPED = '';

@@ -407,7 +407,7 @@ host's `fastMode` decides. Device runs do not carry it.
 | `~/.claude/settings.json` | `install-hooks.js`, `server/setup.sh`, `uninstall.sh`, `GET/PATCH /v1/settings/claude` | The `hooks` object, `statusLine`, and the keys named under [How the settings file is edited](#how-the-settings-file-is-edited) (`fastMode`, `fastModePerSessionOptIn`, the three feedback keys). Written, nothing else touched. |
 | `/run/huginn-claude-state/.status/<session>` | `lib/statusline.js` | Claude Code's status-line JSON, as `huginn-statusline` recorded it; the keys listed under [The status line](#the-status-line). |
 | `~/.claude.json` | `cwdIsTrusted`, `lookAtRunning` and `lookForAnswer` in `huginn-appd.js`, `lib/accounts.js` | `projects[<dir>].hasTrustDialogAccepted`, read up the directory tree; `approvedAccountMoves` (the pairs of accounts answered with "don't ask again"), where a new one is taken for a person's answer; `oauthAccount`, the one block that is written, on a switch of accounts. |
-| `~/.claude/sessions/<pid>.json` | `readNativeRegistryAsync` in `huginn-appd.js` | Claude Code's own list of what runs: `sessionId`, `pid`, `procStart`, `name`, `status`, `version`. |
+| `~/.claude/sessions/<pid>.json` | `readNativeRegistryAsync` in `huginn-appd.js` | Claude Code's own list of what runs: `sessionId`, `pid`, `procStart`, `name`, `status`, `version`. By `sessionId` and `pid` a message that goes out by itself stays out of a pane where another conversation is open (`claudeAtPrompt`). |
 | `~/.claude/.credentials.json` | `lib/accounts.js` | The active login (`claudeAiOauth`). |
 | `~/.claude/shell-snapshots/` in a process's argv | `lib/tasks.js` | The `source <snapshot> && eval '<command>'` wrapper Claude Code puts around Bash tool calls. |
 | The `claude` executable | `lib/models.js` | Model ids appear as literal strings (`strings -n 6`, `claude-(fable\|opus\|sonnet\|haiku)-…`). |
@@ -922,6 +922,14 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
     as good for its own run only. If anything else came to write one, sessions would go on that nobody
     answered for: look at this when the format moves. The organization counts for Claude Code and not
     here, where a session's own is not known, so one from another organization asks all the same.
+    What sends them on is typed with nobody watching, so it is typed only where Claude Code is known to
+    read it (`claudeAtPrompt`, `typeIntoClaude`). Who reads is told by the processes (`claudeReads`):
+    Claude Code is taken for it by its program (`lib/runtime.js looksLikeClaude`), and nothing else may read
+    the pane's terminal beside it. Where in Claude Code the keys go is told by the picture: the box between
+    its rules with nothing in it but dim words, no `!` in front, no question, and not the dim
+    `Message @<name>…` of a subagent's box, which looks the same otherwise. If those words change, a
+    message could go to a subagent; if the box or the program's path does, nobody is sent on, and the
+    sessions stay shown as stopped.
     Read from 2.1.355. Not known:
     whether the question itself makes a `Notification`, or whether the message that brings it up is
     in the transcript while it stands. So the pane is looked at (`accountWait`): from the message
