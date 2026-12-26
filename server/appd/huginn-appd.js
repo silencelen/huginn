@@ -6994,6 +6994,17 @@ async function pumpQueue(name) {
       // 'unread' is held below the drop rules, typing nothing.
       const humanSaid = entry.automated ? await humanSpokeSince(entry, name) : false;
       if (q.entries[0] !== entry) continue;   // taken out while the transcript was read
+      // What it was queued for may be over by now (`still`): then it leaves without a word, and whoever queued it knows.
+      if (entry.still) {
+        const wanted = await entry.still(entry);
+        if (q.entries[0] !== entry) continue;
+        if (!wanted) {
+          q.entries.shift();
+          draftHeld.delete(name);
+          entry.settle({ delivered: false, dropped: 'gone' });
+          continue;
+        }
+      }
       const heldBefore = q.blockedBy;
       const gate = await checkGates(name);
       if (q.entries[0] !== entry) continue;   // taken out while the gate was read (above)
@@ -7241,7 +7252,10 @@ async function pumpQueue(name) {
       // wrap-up turn, and the session ended behind it. So /soft-end, a graceful
       // archive and a project's graceful delete wait while the box holds anything.
       const needsEmptyBox = !textEntry || entry.bareCaret === true;
-      const boxBusy = needsEmptyBox && typing.jobHold({ composerHolds: gate.composerHolds });
+      // A message that is asked about (`still`) and that a dialog kept from its Enter waits for that, not for an empty
+      // box: what is in there is itself, and nothing else.
+      const inBox = !!entry.still && !!entry.typedInBox && typing.boxIsOurs(gate.composerHolds, entry.text);
+      const boxBusy = needsEmptyBox && !inBox && typing.jobHold({ composerHolds: gate.composerHolds });
       const boxOverdue = boxBusy && now - entry.at >= EMPTY_BOX_WAIT_MS;
       if (boxOverdue && textEntry) {
         // ⚠ THE WAIT RAN OUT AND THE BOX STILL HOLDS SOMEBODY'S TEXT. A wrap-up
@@ -7294,7 +7308,7 @@ async function pumpQueue(name) {
       if (d.blockedBy === 'draft') {
         if (!draftHeld.has(name)) {
           draftHeld.add(name);
-          log(holdForBox && textEntry
+          log(holdForBox && textEntry && !entry.still
             ? typing.emptyBoxHeldLogLine(name, gate.composerHolds)
             : typing.draftHeldLogLine(name, gate.composerHolds));
         }
@@ -7588,6 +7602,8 @@ function enqueueSend(name, text, opts = {}) {
     // (typing.dropReason); the lane's ten minutes without one. The restart
     // sweep's job carries a minute.
     maxWaitMs: Number(opts.maxWaitMs) > 0 ? Number(opts.maxWaitMs) : null,
+    // (entry) => Promise<boolean>: is it still wanted? Asked right before each look at the gates (pumpQueue).
+    still: typeof opts.still === 'function' ? opts.still : null,
     // Whether the paste is followed by Enter. The Screen tab types without
     // submitting (its Enter arrives as its own key op), every other caller
     // means "send this".
