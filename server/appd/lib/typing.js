@@ -883,21 +883,21 @@ function atShellPrompt(lines, { x, y }) {
   return last >= 0 && y === last && x > signsIn(plain[last]) && shellPromptRow(plain[last]);
 }
 /**
- * For how long after its start a Claude Code may have drawn nothing yet, going by a pane that is as an Enter at a shell's
- * prompt leaves it: the cursor at the start of a row under the last one. In ms, and 0 when it is not like that.
- * One that has drawn something has put the cursor out of sight, and somewhere else. With CLAUDE_CODE_ACCESSIBILITY that is
- * in the box, and as it is here only under a few dialogs (`/fast`, `/effort`, `/mobile`), which take no message: so with no
- * box there is no end. Under one that fills the pane it is in the last row.
- * A box may be an earlier run's, or its own after all, if it leaves the cursor there. A row under it that begins at the
- * edge or names `claude` is most likely the prompt that this was typed at. Any other may be either's: that says something
- * for ten times as long as a box takes to be drawn (2.1.355: 0.52 s at worst), and for less than a message waits for one.
- * So does a cursor that is there and out of sight: it is, for up to 0.04 s, before the first thing is drawn.
+ * For how long after its start a Claude Code may have drawn nothing yet, going by the cursor, which the Enter at a shell's
+ * prompt leaves at the start of a row. In ms, and 0 when it is not there: one that has drawn its box has it in that.
+ * Under everything else, in sight, and with no box there, that has no end: with CLAUDE_CODE_ACCESSIBILITY it is there under
+ * a few dialogs, too (`/fast`, `/effort`, `/mobile`), which take no message; in the last row, where one fills the pane.
+ * A box over it may be an earlier run's, or its own after all, if it leaves the cursor there. A row between them that begins
+ * at the edge or names `claude` is most likely the prompt that this was typed at. Any other may be either's: that says
+ * something for ten times as long as a box takes to be drawn (2.1.355: 0.52 s at worst), and for less than a message waits
+ * for one. So does a cursor that is out of sight or has other rows under it: a shell goes on like that in the last frame of
+ * one that was killed; and any start puts it out of sight up to 0.04 s before it draws something.
  */
 function asEnterLeftItMs(lines, { x, y, shown }) {
+  if (x !== 0) return 0;
   const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
   const last = plain.findLastIndex((l) => l !== '');
-  if (x !== 0 || y < last || (y === last && !(shown && y === lines.length - 1))) return 0;
-  if (!shown) return 5_000;
+  if (!shown || y < last || (y === last && y < lines.length - 1)) return 5_000;
   if (promptBackAfterMs(lines) === null) return Infinity;
   const box = composerBox(plain, last);
   const under = plain.slice((box ? box.bottom : unreadBoxBottom(plain, last)) + 1, last + 1);
@@ -2448,16 +2448,15 @@ function promptBackAfterMs(lines) {
 /**
  * Whether the prompt box on this pane is that of a Claude Code that runs: nothing but indented rows is under it, and the
  * [cursor] is out of sight, or in it. Under an earlier run's box a shell's prompt may be such a row as well, but there the
- * cursor is behind that, or where what was started there has found it: at the start of the row under everything, also out of
- * sight, before that draws. Where no shell's prompt can be, [cursor] is null.
+ * cursor is behind that, or where what was started there has found it: at the start of a row, and out of sight where that
+ * box is one's that was killed. Where no shell's prompt can be, [cursor] is null.
  */
 function liveBox(lines, cursor) {
   if (promptBackAfterMs(lines) !== PROMPT_BACK_MS) return false;
   if (!cursor) return true;
+  if (!cursor.shown) return cursor.x > 0;
   const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
-  const last = plain.findLastIndex((l) => l !== '');
-  if (!cursor.shown) return cursor.x > 0 || cursor.y <= last;
-  const { caret, bottom } = composerBox(plain, last);
+  const { caret, bottom } = composerBox(plain, plain.findLastIndex((l) => l !== ''));
   return cursor.x > 1 && cursor.y >= caret && cursor.y < bottom;
 }
 

@@ -34,6 +34,11 @@ const STARTS = {
   'from memory': [50, 360], 'at worst': [80, 520, 40], 'one that echoes until it draws': [1_500, 1_500], 'a slow one': [7_000, 7_600], 'one that is slow to draw': [80, 7_600],
 };
 const KILLED = 'the box of one that was killed, with the message in it';
+/**
+ * The shell has gone on in the frame of one that was killed, where its cursor was, and that is still out of sight: the Enter
+ * puts it at the start of the frame's next row. That says something for five seconds, and no slower start is told by it.
+ */
+const inFrame = (...frame) => Object.assign(frame, { frame: true });
 /** What the screen shows above it: nothing where the pane was made for it, else what was there when it was started by hand. */
 const SCREENS = {
   'a new pane': [],
@@ -44,6 +49,8 @@ const SCREENS = {
   'the last frame of one that ended by /exit': [RULE, '❯ /exit', RULE, '  ❯ /exit       Exit the CLI', '    /context    Visualize current context usage', '', 'Resume this session with:', 'claude --resume 0b5c', '$ claude'],
   'an earlier run\'s box': ['● Two lists.', '', RULE, '❯ ', RULE, '  ? for shortcuts', '', 'Resume this session with:', 'claude --resume 0b5c', '$ claude'],
   [KILLED]: ['● Two lists.', '', RULE, `❯ ${TEXT}`, RULE, '  ? for shortcuts', 'Killed', '$ claude'],
+  'the frame of one that was killed, with the message in its box': inFrame('● Two lists.', '', RULE, `❯ ${TEXT}Killed`, `$ claude${RULE.slice(8)}`, '  ? for shortcuts'),
+  'the same with a draft of several rows in it': inFrame('● Two lists.', '', RULE, '❯ oneKilled', '$ claude', '  three', RULE, '  ? for shortcuts'),
 };
 /** Other prompts it may be typed at, with nothing over them, or an earlier run's box: how each looks, and as an Enter leaves it. */
 const PROMPTS = {
@@ -116,7 +123,8 @@ const written = () => [...(p.now < p.narrows ? p.above : wrapped(p.above.join('\
  */
 const UNDER = { under: true };
 const cursor = () => (p.line === null && drawn() ? (p.cursor === UNDER ? { x: 0, y: Math.min(written().length, 29), shown: true } : { x: 2, y: 5, shown: false, ...p.cursor })
-  : { x: written().at(-1).length, y: Math.min(written().length, 30) - 1, shown: p.line !== null || !marked() });
+  : p.above.frame && p.line === null ? { x: 0, y: p.above.findLastIndex((l) => l.startsWith('$ claude')) + 1, shown: false }
+    : { x: written().at(-1).length, y: Math.min(written().length, 30) - 1, shown: p.line !== null || !marked() });
 const shows = () => written().map((l) => l.trimEnd()).slice(-30);
 const answer = (stdout) => ({ err: null, stdout, stderr: '' });
 async function run(cmd, args, { timeout = 10_000 } = {}) {
@@ -204,6 +212,7 @@ test('whatever comes during a start is typed into the box, once that is drawn, w
   for (const [how, [echo, box, marks = 0]] of Object.entries(STARTS)) {
     const slow = box > 2_000;                                  // a hundred looks at the pane for each message
     for (const [screen, above] of Object.entries({ ...SCREENS, ...AT_PROMPTS })) {
+      if (above.frame && slow) continue;
       for (const [what, text] of Object.entries(MESSAGES).slice(0, screen in AT_PROMPTS ? 1 : slow ? 2 : undefined)) {
         const wrong = [];
         const few = slow ? [0, echo + 4, box - 400].slice(0, screen in AT_PROMPTS ? 1 : 3) : [0, echo - 14, echo + 4, (echo + box) / 2, box - 30, box - 12, box + 20];
@@ -229,7 +238,7 @@ test('where the start ends again nothing is typed for the shell to run, and the 
         const wrong = [];
         const by = start.ends - 12;
         // Typed at that prompt, or there under an earlier run's box; the pane's own command, or typed under the box of one that said more.
-        const screens = [above, [...OLD_BOX, ...above], ...(shell in PROMPTS ? [] : [[], ...Object.values(SCREENS).slice(-2)])];
+        const screens = [above, [...OLD_BOX, ...above], ...(shell in PROMPTS ? [] : [[], ...Object.values(SCREENS).slice(-4)])];
         for (let at = 0; at < by; at += Math.max(9, by / (slow ? 2 : shell in PROMPTS ? 5 : 9))) {
           for (const screen of screens) {
             const w = await sent({ ...start, text, at, above: screen, prompt });
@@ -268,7 +277,7 @@ test('a shell command waits for the box, too, and so does the `!` in front of it
       const w = await sent({ text: 'touch notes', shell: true, at, echo: 50, box: 360, above });
       assert.deepEqual([w.submitted, w.caret, w.typed, w.said.submitted, w.bangs.length], [['!touch notes'], '❯', '', true, 1], how);
       assert.ok(w.bangs[0] >= w.box, `${how}: typed ${w.bangs[0]} ms after it`);
-      for (const [end, why] of [[900, GONE], [40_000, STILL]].slice(0, at ? 1 : 2)) {
+      for (const [end, why] of [[900, GONE], [40_000, STILL]].slice(0, at || above.frame ? 1 : 2)) {
         const none = await sent({ text: 'touch notes', shell: true, at, echo: 50, ends: end, above });
         assert.ok(refused(none, why), `${how}, over after ${end} ms: ${none.said.message}, typed ${none.bangs}`);
       }
@@ -282,6 +291,7 @@ test('with no box after eight seconds nothing is typed, and the sender is told t
     'one that never draws': { echo: 133, ends: 40_000 },
   })) {
     for (const [screen, above] of Object.entries({ ...SCREENS, ...AT_PROMPTS })) {
+      if (above.frame && start.echo < 5_000) continue;
       for (const [what, text] of Object.entries(MESSAGES).slice(0, screen in AT_PROMPTS ? 1 : 2)) {
         const w = await sent({ ...start, text, above, prompt: '❯ ' });
         assert.ok(refused(w, STILL), `${how}, ${screen}, ${what}: ${w.said.message}, pasted ${w.pasted.length}, run ${w.ran.length}`);
