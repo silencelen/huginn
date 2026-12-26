@@ -132,6 +132,8 @@ const looks = (name) => readOr(path.join(tmp, 'calls')).split('\n').filter((l) =
 const looksDuring = async (name, act) => { const had = looks(name); await act(); return looks(name) - had; };
 /** The second of the pane's last output is over, and the daemon has looked since. */
 const settled = async () => { await wait(1_100); await list(1); };
+/** So is the second in which the question was seen: an answer in that one is not told from what was before it. */
+const laterSecond = () => wait(1_100);
 
 /** A switch, by [act], until the daemon has gone through the sessions that run. */
 async function switched(act) {
@@ -250,6 +252,7 @@ test('the pane is looked at when it has drawn something, not in the middle of a 
   }
 
   // Answered: it goes on.
+  await laterSecond();
   await screen(hooked, BOX);
   assert.deepEqual(await shown(hooked), ['running', 'running', 'running']);
   assert.ok(await looksDuring(hooked, async () => { await draws(hooked); await list(1); }) >= 1, 'until its answer comes');
@@ -274,7 +277,7 @@ test('nor after a stop, or a question that a hook has told of', async () => {
   assert.deepEqual(await shown(told), NEEDS_YOU);
   append(stopped, REFUSAL);
   assert.equal((await api('/v1/sessions')).body.sessions.find((s) => s.name === stopped).needs, 'account');
-  await wait(1_100);   // an answer in the second of the question would not be told from what was before it
+  await laterSecond();
   for (const name of [told, stopped]) {
     await screen(name, BOX);
     append(name, message, answer('end_turn'));
@@ -309,6 +312,7 @@ test('"don\'t ask again" in one session is the choice of every other from the sa
   const [name, other] = ['worked', 'told'].map((s) => `${PFX}-${s}`);
   assert.ok(await looksDuring(other, async () => { await draws(other); await list(1); }) >= 1);
   agreed([ONE, TWO]);
+  await laterSecond();
   await screen(name, BOX);
   append(name, message, answer('end_turn'));
   await list(1);
