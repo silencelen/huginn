@@ -285,10 +285,15 @@ Claude Code 2.1.339 and later binds a session to the login it was started with. 
 to another account, one of the session's next requests is refused and its turn ends there, in the middle of
 its work, with nothing on its screen to answer. Such a session reads `state: "attention"` with
 `needs: "account"`, and its `stateSince` is when it stopped. The field is absent on any other session. It is on
-the row of `GET /v1/sessions`, on the project's member (with `needsYou: true`), beside `state` on
-`GET /v1/sessions/<name>/transcript`, and in the watch digest as `needs: {<name>: "account"}` (always there,
-empty when no session is stopped so). Claude Code's other refusals of a login (`Nothing was sent: …`) read the
+the row of `GET /v1/sessions`, on the project's member (with `needsYou: true`), and beside `state` on
+`GET /v1/sessions/<name>/transcript`. Claude Code's other refusals of a login (`Nothing was sent: …`) read the
 same; the last line of the conversation says which it is, and what to do.
+
+The watch digest names it in `needs: {<name>: "account"}` (always there, empty when no session is stopped so), and
+**there `sessions[<name>]` is not `attention`** but the word of the session's own hook, `running` or `idle`. A client
+that rings for every name that turns `attention` in the digest rings for none of these, and the daemon's one notice
+tells of them all ([Push: sessions stopped over their account](#push-sessions-stopped-over-their-account)). A client
+that knows `needs` shows such a session as one that needs its person, and has no notice of its own for it.
 
 A message to such a session is typed at once, as into an idle one, and brings up Claude Code's question of which
 account it goes on with. While that is up the session goes on reading `attention`, as a rule without `needs`, and
@@ -709,13 +714,13 @@ A session that asks which account it goes on with (Claude Code's `This session b
 
 ### Push: sessions stopped over their account
 
-A session that reads `needs: "account"` (see [A session stopped over its account](#a-session-stopped-over-its-account)) is announced once per stop, about a minute after it stopped, together with every other that stopped in that minute. **No buttons**: `options` and `fingerprint` are empty, and no address is in the text.
+A session that reads `needs: "account"` (see [A session stopped over its account](#a-session-stopped-over-its-account)) is announced once per stop, about a minute after it stopped, together with every other that stopped in that minute, in one push of the kind `sessions_stopped`. **No buttons**: `options` and `fingerprint` are empty, and no address is in the text.
 
-- One alone is a `session_attention` with its ordinary `subject` and `title`, and `text` `Claude Code session <name> stopped: it was started with another account. Your next message to it brings up the question of how it goes on.`
-- Several are one push of the kind `sessions_stopped`: no `subject`, `title` `<n> sessions need you`, `text` e.g. `3 Claude Code sessions stopped: a, b, c. They were started with another account. Your next message to each brings up the question of how it goes on.` It names ten at most (`… and 3 more`).
+- Several: no `subject`, `title` `<n> sessions need you`, `text` e.g. `3 Claude Code sessions stopped: a, b, c. They were started with another account. Your next message to each brings up the question of how it goes on.` It names ten at most (`… and 3 more`).
+- One alone has the session as its `subject`, the `title` of any session that needs its person, and `text` `Claude Code session <name> stopped: it was started with another account. Your next message to it brings up the question of how it goes on.`
 - Where a login was refused for another reason, the text says so instead: `Claude Code session <name> stopped: it could not go on with its sign-in. The last line of its conversation says what to do.`, or `They could not go on with the sign-in they were started with. The last line of each conversation says what to do.` for several.
 
-One that goes on within the minute is not announced. One that asks its question before it was announced gets the push of that question. Telegram carries it when push reaches no device, and an alert hold keeps it back like the others. Which stops were announced is kept with the alert state, so a restart of the daemon announces none again. A client that does not know the kind posts it as a plain notification.
+One that goes on within the minute is not announced. One that asks its question before it was announced gets the push of that question. Telegram carries it when push reaches no device, also while an app checks in: that is no sign that anybody was told of these. An alert hold keeps it back like the others. Which stops were announced is kept with the alert state, so a restart of the daemon announces none again. A client that does not know the kind posts it as a plain notification.
 
 ### Push: `account_switch`
 

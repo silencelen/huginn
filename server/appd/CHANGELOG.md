@@ -40,9 +40,10 @@ version number collided. Entries below are reconstructed from the shipping commi
   once that is closed. It was left in the box unsent, while the answer said that it was sent. If the editor stays open for
   longer than eight seconds, nothing is typed, and the sender gets an error.
 - A session that Claude Code 2.1.339 or later stopped because the server's account changed reads as one that needs its
-  person, with `needs: "account"`, in the session list, in the watch digest and on its conversation. It read as idle.
-  A minute later one notice names all that stopped in that minute, once per stop. While the question that its next
-  message brings up is on the screen it needs its person as well, also where no hook reports that question.
+  person, with `needs: "account"`, in the session list and on its conversation, and the watch digest names it under
+  `needs`. It read as idle. A minute later one notice names all that stopped in that minute, once per stop. While the
+  question that its next message brings up is on the screen it needs its person as well, also where no hook reports
+  that question.
 - A session that was idle when the account changed is not stopped, but its first message brings up the same question.
   Such a session needs its person then, too, and the notice says what it asks. It read as idle or as working, and nobody
   heard of the question.

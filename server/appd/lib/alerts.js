@@ -24,7 +24,7 @@ const ALERT_GLYPH = {
   chat_attention: GLYPH.needsYou,
   // A project's sessions finishing, said once for the project.
   project_idle: GLYPH.ok,
-  // Several sessions that Claude Code stopped over their account; a single one is a `session_attention`.
+  // Sessions that Claude Code stopped over their account, one or several.
   sessions_stopped: GLYPH.needsYou,
 };
 
@@ -268,27 +268,25 @@ const named = (names, max = 10) => names.slice(0, max).join(', ') + (names.lengt
  * The one notice about sessions that Claude Code stopped over their account ([names] of carryAccountStops' entries in
  * [obs]). In words of ours alone, and with no options: Claude Code's own rows for the question that follows are the
  * person's e-mail addresses, and what is sent here goes through other people's servers.
+ *
+ * ⚠ OF THE SAME KIND FOR ONE SESSION AS FOR SEVERAL. The watch digest does not have `attention` for these (lib/watch),
+ * and a phone that is pushed a `session_attention` looks there next, and takes it down again.
  */
 function stopAlert(names, obs, now) {
   const moved = names.every((n) => own(obs.accountStops, n).moved);
-  if (names.length === 1) {
-    const [name] = names;
-    return {
-      ...askAlert(name, obs),
-      text: `Claude Code session ${name} stopped: ${moved
-        ? 'it was started with another account. Your next message to it brings up the question of how it goes on.'
-        : 'it could not go on with its sign-in. The last line of its conversation says what to do.'}`,
-      stopped: names,
-    };
-  }
+  const one = names.length === 1 ? names[0] : null;
+  const text = one ? `Claude Code session ${one} stopped: ${moved
+    ? 'it was started with another account. Your next message to it brings up the question of how it goes on.'
+    : 'it could not go on with its sign-in. The last line of its conversation says what to do.'}`
+    : `${names.length} Claude Code sessions stopped: ${named(names)}. ${moved
+      ? 'They were started with another account. Your next message to each brings up the question of how it goes on.'
+      : 'They could not go on with the sign-in they were started with. The last line of each conversation says what to do.'}`;
   return {
     key: `sessions-stopped:${now}`,
     kind: 'sessions_stopped',
-    subject: '',
-    title: `${names.length} sessions need you`,
-    text: `${names.length} Claude Code sessions stopped: ${named(names)}. ${moved
-      ? 'They were started with another account. Your next message to each brings up the question of how it goes on.'
-      : 'They could not go on with the sign-in they were started with. The last line of each conversation says what to do.'}`,
+    subject: one || '',
+    title: one ? needsYou(one, obs) : `${names.length} sessions need you`,
+    text,
     stopped: names,
   };
 }

@@ -22,7 +22,7 @@ const S = 1000;
 const ORDERED = (name) => `Claude Code session ${name} stopped: it was started with another account. `
   + 'Your next message to it brings up the question of how it goes on.';
 
-function watcher({ mode = 'always', prev = null } = {}) {
+function watcher({ mode = 'always', prev = null, push = true, clientState = clientsLib.emptyState() } = {}) {
   const clock = { ms: T0 };
   class FakeDate extends Date { static now() { return clock.ms; } }
   const copy = (o) => JSON.parse(JSON.stringify(o));
@@ -39,8 +39,8 @@ function watcher({ mode = 'always', prev = null } = {}) {
       captureScreen: async (name) => ({ lines: [name] }), questionsFor: () => [], questionsLib,
       promptFor: (name) => ({ prompt: world.asking.has(name) ? { question: 'This session belongs to another account', options: [{ number: 1, label: 'Copy to someone@example.com and continue' }], fingerprint: 'f' } : null }),
       accountDialogUp: ([name]) => world.asking.has(name),
-      deliverPush: async (a) => { if (!world.up) return { sent: 0 }; world.pushed.push(copy(a)); return { sent: 1 }; },
-      clientsLib, clientState: clientsLib.emptyState(),
+      deliverPush: async (a) => { if (!world.up || !push) return { sent: 0 }; world.pushed.push({ ...copy(a), at: (clock.ms - T0) / S }); return { sent: 1 }; },
+      clientsLib, clientState,
       deliverTelegram: async (text) => { if (!world.up) return false; world.relayed.push(text); return true; },
       loadAlertState: () => copy(saved), saveAlertState: (st) => { saved = copy(st); }, alertHoldLib,
     });
@@ -68,7 +68,7 @@ test('a session that stopped is said once, a minute later, in the words of the d
   await w.run(10, 60);
   assert.deepEqual(w.pushed, [], 'others may stop as well');
   await w.run(70, 7200);
-  assert.deepEqual(w.pushed.map((a) => [a.kind, a.subject, a.title, a.text]), [['session_attention', 'build', 'build needs you', ORDERED('build')]]);
+  assert.deepEqual(w.pushed.map((a) => [a.kind, a.subject, a.title, a.text]), [['sessions_stopped', 'build', 'build needs you', ORDERED('build')]]);
   assert.deepEqual(w.relayed.map((t) => t.split('\n')[1]), [ORDERED('build')]);
 });
 
@@ -188,7 +188,7 @@ test('the rest of the family has words that are true of it', async () => {
   stop(w, [stopped('a'), stopped('b', 95)], false);
   w.stops.set('c', { moved: true });
   w.sessions = [stopped('a'), stopped('b', 95), stopped('c', 95)];
-  await w.run(100, 200);
+  await w.run(100, 700);
   assert.deepEqual(w.news().map((a) => a.text), [
     'Claude Code session a stopped: it could not go on with its sign-in. The last line of its conversation says what to do.',
     '2 Claude Code sessions stopped: b, c. They could not go on with the sign-in they were started with. The last line of each conversation says what to do.',
@@ -202,8 +202,14 @@ test('no address and no button leaves the host, not with the question on the scr
   w.asking.add('a');                             // up, and no hook has said so
   stop(w, [stopped('a')]);
   await w.run(10, 100);
+  w.sessions = [row('a', 'attention')];          // seen now, at the look that has its row
+  await w.run(110, 200);
+  w.sessions = [row('a')];
+  await w.tick(210);
+  w.sessions = [row('a', 'attention')];
+  await w.run(220, 300);
   assert.deepEqual(w.news().map((a) => [a.text, a.options || [], a.fingerprint || '']),
-    [['Claude Code session a was started with another account, and asks how to go on.', [], '']]);
+    [ORDERED('a'), 'Claude Code session a was started with another account, and asks how to go on.'].map((text) => [text, [], '']));
   assert.doesNotMatch(JSON.stringify([w.pushed, w.relayed]), /@/);
 });
 
@@ -253,9 +259,10 @@ test('nothing is left to say after a hold in which they all went on', async () =
   await w.tick(0);
   stop(w, [stopped('a'), stopped('b')]);
   await w.run(10, 80, hold);
+  assert.deepEqual(w.held().map((a) => a.text.split('.')[0]), ['2 Claude Code sessions stopped: a, b']);
   w.sessions = [row('a'), row('b')];
   await w.run(90, 200);
-  assert.deepEqual(w.news(), []);
+  assert.deepEqual([w.news(), w.held()], [[], []]);
 });
 
 test('it goes the way of the others: no relay when a push arrived or when the relay is off', async () => {
@@ -267,5 +274,16 @@ test('it goes the way of the others: no relay when a push arrived or when the re
     w.up = up;
     await w.run(10, 100);
     assert.equal(w.relayed.length, relayed, mode);
+  }
+});
+
+test('an app that only looks in says nothing of a stop: what it looks at has the session as at work', async () => {
+  for (const [what, rows, relayed] of [['a stop', [stopped('a')], 1], ['a question', [row('a', 'attention')], 0]]) {
+    const w = watcher({ mode: 'fallback', push: false, clientState: clientsLib.noteSeen(clientsLib.emptyState(), 'phone', { notify: true }, T0) });
+    w.sessions = [row('a')];
+    await w.tick(0);
+    stop(w, rows);
+    await w.run(10, 100);
+    assert.equal(w.relayed.length, relayed, what);
   }
 });

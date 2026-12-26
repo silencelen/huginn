@@ -3550,8 +3550,8 @@ async function listSessions({ preview = false, shared = false, queue = 'items', 
     // So does one that Claude Code stopped over its account, and `needs` says why: there is no question on its
     // screen. The send gate does not hold it either; the next message is what goes on from here.
     const wait = asked == null ? waits.get(r.name) : null;
+    if (wait && wait.stop) { r.needs = 'account'; listedStops.set(r.name, { ...wait.stop, word: r.state }); }
     if (wait) { r.state = 'attention'; r.stateSince = Math.floor(wait.since / 1000); }
-    if (wait && wait.stop) { r.needs = 'account'; listedStops.set(r.name, wait.stop); }
     // A background agent waiting on an approval: a mark of its own, never the
     // session's attention (see agentReqTick). Absent when there is none.
     const waiting = agentRequestsOf(r.name).length;
@@ -11148,7 +11148,10 @@ function startRequestSince(name, word) {
   return reqs.length ? reqs[0].ts : null;
 }
 
-/** What the last list found of each row that says `needs: "account"`: name -> lib/accountstop's stop. For the notice. */
+/**
+ * What the last list found of each row that says `needs: "account"`: name -> lib/accountstop's stop, for the notice, with
+ * `word`, what the hook says of that session, for the digest that the clients read.
+ */
 const listedStops = new Map();
 
 /**
@@ -22847,9 +22850,6 @@ async function alertTickInner(st, hold = null, readChats = null) {
   for (const a of alerts) {
     if (a.kind !== 'session_attention') continue;
     const screen = await captureScreen(a.subject);
-    // Nothing is asked on the screen of one that stopped over its account, unless a message has brought the
-    // question up by now and no hook has said so.
-    if (a.stopped && !(screen && accountDialogUp(screen.lines))) continue;
     // THE REGISTRY FIRST (lib/questions.js). One bound request means the buttons
     // can be its exact labels — width-stable, never the TUI's own "Type
     // something." row — and its fingerprint is what /answer resolves through the
@@ -22903,12 +22903,19 @@ async function alertTickInner(st, hold = null, readChats = null) {
   // With no push configured and no tokens registered, fall back to the older signal:
   // whether a phone has been checking in on its own.
   const appReached = pushedAny || clientsLib.appOnline(clientState, now);
+  // But an app that checks in sees no `attention` for sessions that stopped over
+  // their account (lib/watch): of those only a push has told.
   // Resolutions are plumbing for the phone — an instruction to take a stale
   // notification down — never news for a person. Telegram must not carry one:
   // "andrev answered" arriving as a message is noise about something the owner
   // themselves just did.
   const news = alerts.filter((a) => a.kind !== 'session_resolved');
-  const { deliver, held } = routeAlerts(news, { mode: st.mode || 'fallback', appOnline: appReached });
+  const [deliver, held] = [[], []];
+  for (const a of news) {
+    const r = routeAlerts([a], { mode: st.mode || 'fallback', appOnline: a.stopped ? pushedAny : appReached });
+    deliver.push(...r.deliver);
+    held.push(...r.held);
+  }
 
   for (const a of held) {
     // Logged rather than dropped quietly: months from now, "why did Telegram stay
@@ -23723,7 +23730,7 @@ async function handleRequest(req, res) {
         // that fails is not kept: the first good one after it is (watchDigestFor).
         const sess = await listSessions();
         if (alertHold === next.hold && !alertHoldDigest && sess !== null) {
-          alertHoldDigest = digest(sess, chatStates(), headroomFacts());
+          alertHoldDigest = digest(sess, chatStates(), headroomFacts(), listedStops);
         }
       }
       return sendJson(res, 200, { hold: alertHoldLib.view(alertHold, Date.now()), held });
@@ -23774,7 +23781,7 @@ async function handleRequest(req, res) {
           firstLook = false;
           // For a phone behind a hold this is the digest from when the hold began
           // (watchDigestFor), so no frame goes out until it ends.
-          const d = withShares(watchDigestFor(streamInstall, sess, digest(sess ?? [], chatStates(), headroomFacts())), shareHub.openViews());
+          const d = withShares(watchDigestFor(streamInstall, sess, digest(sess ?? [], chatStates(), headroomFacts(), listedStops)), shareHub.openViews());
           // A failed observation must not be published as a change: the phone
           // would see every session disappear and act on it.
           if (sess !== null && d.hash !== last) {
@@ -23844,13 +23851,13 @@ async function handleRequest(req, res) {
       // A phone behind a hold is answered with the digest from when the hold
       // began (watchDigestFor): its poll stays parked, and a look with no hash
       // finds nothing new, until the hold ends.
-      let d = withShares(watchDigestFor(installId, sess, digest(sess ?? [], chatStates(), headroomFacts())), shareHub.openViews());
+      let d = withShares(watchDigestFor(installId, sess, digest(sess ?? [], chatStates(), headroomFacts(), listedStops)), shareHub.openViews());
       while (known && (sess === null || d.hash === known) && Date.now() < deadline && !req.destroyed) {
         // Parked: from here the poll waits (up to 300 s), it does not work.
         routeIdle(res);
         await sleep(3000);
         sess = await listSessions({ shared: true });
-        d = withShares(watchDigestFor(installId, sess, digest(sess ?? [], chatStates(), headroomFacts())), shareHub.openViews());
+        d = withShares(watchDigestFor(installId, sess, digest(sess ?? [], chatStates(), headroomFacts(), listedStops)), shareHub.openViews());
       }
       if (req.destroyed) return;
       // ⚠ A FAILED LOOK IS NOT AN EMPTY HOST, here any more than in the stream

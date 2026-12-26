@@ -42,12 +42,18 @@ function mapOf(v) {
  *        laddered:{name->family}, lastResumeAt, lastLadderAt,
  *        sentinels:[names]}. Optional — an older caller passing two arguments
  *        gets the same hash it always did for an idle headroom.
+ * @param words name -> { word }, for the clients: what the hook says of a session
+ *        whose row says `needs`. Without it such a session reads as its row does.
  */
-function digest(sessions, chats, headroom) {
+function digest(sessions, chats, headroom, words = null) {
   // Prototype-less for the same reason as `mapOf` above: these are name-keyed
   // MAPS, and a session may legitimately be called `__proto__`.
+  //
+  // ⚠ A CLIENT RINGS FOR EVERY NAME THAT TURNS `attention` HERE. The sessions that
+  // `needs` names below are told of together, by one notice (lib/alerts stopAlert),
+  // so a client that does not know `needs` must not see that word for them.
   const s = Object.create(null);
-  for (const x of sessions || []) s[x.name] = x.state ?? null;
+  for (const x of sessions || []) s[x.name] = (words && x.needs ? (words.get(x.name) || {}).word : x.state) ?? null;
   const c = Object.create(null);
   for (const x of chats || []) {
     c[x.id] = {
@@ -114,8 +120,8 @@ function digest(sessions, chats, headroom) {
     }
   }
 
-  // Why a session reads `attention` with no question on its screen (`account`: Claude Code stopped it over its
-  // account, lib/accountstop.js). Hashed only when there is one, so any other digest hashes as it does without.
+  // Which sessions need their person with no question on their screen, and why (`account`: Claude Code stopped it over
+  // its account, lib/accountstop.js). Hashed only when there is one, so any other digest hashes as it does without.
   const n = Object.create(null);
   for (const x of sessions || []) if (x && x.needs) n[x.name] = String(x.needs);
 

@@ -1,8 +1,8 @@
 'use strict';
 // A session that Claude Code stopped because the host's account changed, against a real daemon: it reads
-// `attention` with `needs: "account"` in the session list, in the watch digest and on its conversation, until a
-// message to it is answered or has brought up Claude Code's question. A message still goes to it at once: nothing is
-// asked on its screen yet.
+// `attention` with `needs: "account"` in the session list and on its conversation, until a message to it is answered or
+// has brought up Claude Code's question. In the watch digest only `needs` says so, beside the word of its hook. A message
+// still goes to it at once: nothing is asked on its screen yet.
 //
 // SAFETY: never touches a real session and never starts a real `claude`. The stand-ins are fixtures/fake-claude-bp.js
 // and fixtures/fake-account-dialog.js, in sessions named `stopped-<pid>-*` on a PRIVATE `-L` socket.
@@ -129,7 +129,7 @@ test('a session stopped over its account needs its person, wherever its state is
     const name = await session(`seen-${word}`, { word });
     const at = await shown(name);
     assert.deepEqual(at.list, ['attention', 'account'], word);
-    assert.deepEqual(at.digest, ['attention', 'account'], word);
+    assert.deepEqual(at.digest, [word, 'account'], word);
     assert.deepEqual(at.page, ['attention', 'account'], word);
     assert.equal(at.since, SINCE, `${word}: since the refusal, not since the hook last wrote`);
   }
@@ -193,6 +193,7 @@ test('one that is to end once it has finished is ended then, and not when it is 
 test('the question it asks after that is a state of its own', async () => {
   const name = await session('asks', { word: 'idle' });
   const before = await shown(name);
+  assert.deepEqual([before.list, before.digest], [['attention', 'account'], ['idle', 'account']]);
   hookSays(name, 'attention');
   const asks = await shown(name);
   assert.deepEqual([asks.list, asks.digest, asks.page], [['attention', undefined], ['attention', undefined], ['attention', undefined]]);

@@ -135,6 +135,14 @@ test('the digest names the reason, and is another one with it', () => {
   assert.notEqual(stopped.hash, plain.hash);
 });
 
+test('for a client it has the word of the hook beside that: one that does not know the reason rings for each new `attention`', () => {
+  const rows = [{ name: 'build', state: 'attention', needs: 'account' }, { name: 'docs', state: 'attention' }];
+  const words = new Map([['build', { word: 'running' }], ['docs', { word: 'idle' }]]);   // `docs` was stopped before, and asks now
+  const seen = digest(rows, [], undefined, words);
+  assert.deepEqual([{ ...seen.sessions }, { ...seen.needs }], [{ build: 'running', docs: 'attention' }, { build: 'account' }]);
+  assert.notEqual(seen.hash, digest([{ name: 'build', state: 'running' }, rows[1]], [], undefined, words).hash, 'it wakes one that waits');
+});
+
 test('a project\'s member that stopped so needs its person, and says why', () => {
   const project = { id: 'p1', slug: 'app', lead: { name: 'app-lead' }, members: [{ role: 'docs', name: 'app-docs' }] };
   const live = [{ name: 'app-lead', state: 'idle' }, { name: 'app-docs', state: 'attention', needs: 'account' }];
