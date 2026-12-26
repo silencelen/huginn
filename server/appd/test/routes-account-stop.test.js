@@ -51,6 +51,8 @@ async function api(pathname, init = {}) {
 
 const transcriptOf = (name) => path.join(tmp, 'claude', 'projects', 'p', `${name}.jsonl`);
 const submittedIn = (name) => readOr(path.join(tmp, `${name}.submitted`)).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+const takenIn = (name) => path.join(tmp, `${name}.taken`);   // the rows taken of the question on its screen
+const message = () => ({ ...RECORDS[1], message: { role: 'user', content: 'go on' }, timestamp: new Date().toISOString() });
 /** What the title hook has written for the session. */
 const hookSays = (name, state) => fs.writeFileSync(path.join(tmp, 'state', name), JSON.stringify({
   state, sessionId: crypto.createHash('md5').update(name).digest('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5'), transcript: transcriptOf(name), cwd: tmp, ts: Date.now(),
@@ -62,7 +64,7 @@ async function session(suffix, { word = 'running', transcript = REFUSED, runs = 
   const name = `${PFX}-${suffix}`;
   fs.writeFileSync(transcriptOf(name), transcript);
   sh(['new-session', '-d', '-s', name, '-c', tmp, '-x', '80', '-y', '24',
-    `env HG_FAKE_CLAUDE_OUT=${path.join(tmp, `${name}.submitted`)} ${process.execPath} ${runs}`]);
+    `env HG_FAKE_CLAUDE_OUT=${path.join(tmp, `${name}.submitted`)} HG_FAKE_ACCOUNT_OUT=${takenIn(name)} ${process.execPath} ${runs}`]);
   await until('the stand-in\'s box', () => sh(['capture-pane', '-p', '-t', `=${name}:`]).includes('❯'));
   hookSays(name, word);
   return name;
@@ -102,6 +104,7 @@ before(async () => {
       HUGINN_APPD_TMUX_SOCKET: TMUX_SOCK,
       HUGINN_APPD_WORKDIR: tmp,
       HUGINN_APPD_STARTUP_GRACE_MS: '0',
+      HUGINN_APPD_CONSENT_GRACE_MS: '1',   // two minutes otherwise: the question about usage credits, below
     },
     stdio: ['ignore', logFd, logFd],
   });
@@ -168,7 +171,6 @@ test('the question it asks after that is a state of its own', async () => {
 });
 
 test('and it is one where no hook reports that question either', async () => {
-  const message = () => ({ ...RECORDS[1], message: { role: 'user', content: 'go on' }, timestamp: new Date().toISOString() });
   // What the prompt's own hook has written is `running`, for a message that runs and for one that brought the question up.
   for (const [suffix, runs, is] of [['unsaid', ASKS, 'attention'], ['runs', FAKE, 'running']]) {
     const name = await session(suffix, { word: 'idle', runs });
@@ -178,4 +180,24 @@ test('and it is one where no hook reports that question either', async () => {
     const at = await shown(name);
     assert.deepEqual([at.list, at.digest, at.page], [[is, undefined], [is, undefined], [is, undefined]], suffix);
   }
+});
+
+test('and nobody but its person answers that question', async () => {
+  // What answers Claude Code's question about usage credits, where nobody does, goes over every session that reads
+  // `attention`. So one of those is up beside it: once that is answered, both have been looked at.
+  const name = await session('left', { word: 'running', runs: ASKS });
+  append(name, message());
+  hookSays(name, 'running');
+  const credits = `${PFX}-credits`;
+  sh(['new-session', '-d', '-s', credits, '-c', tmp, '-x', '120', '-y', '40',
+    `sh -c 'cat ${path.join(__dirname, 'fixtures', 'prompts', 'fable-consent-80.txt')}; sleep 600'`]);
+  hookSays(credits, 'attention');
+  await until('the question about usage credits answered', async () => {
+    await api('/v1/headroom/settings', { method: 'PATCH', body: '{}' });
+    await wait(250);
+    return readOr(path.join(tmp, 'daemon.log')).includes(`answered the Fable consent dialog on ${credits}`);
+  }, 40_000);
+  assert.deepEqual((await shown(name)).list, ['attention', undefined]);
+  assert.equal(readOr(takenIn(name)), '');
+  assert.match(sh(['capture-pane', '-p', '-t', `=${name}:`]), /❯ Exit Claude Code[\s\S]*enter to confirm/);
 });
