@@ -96,6 +96,11 @@ async function screen(name, file) {
   sh(['respawn-pane', '-k', '-t', `=${name}:`, program(name, file)]);
   await until(`${name}: ${path.basename(file)}`, () => paneOf(name).includes(file === QUESTION ? 'enter to confirm' : '❯'));
 }
+/** The session's pane shows neither of the two, as a screen does while it is drawn again. */
+async function neither(name) {
+  sh(['respawn-pane', '-k', '-t', `=${name}:`, 'echo one moment; exec sleep 600']);
+  await until(`${name}: something else`, () => paneOf(name).startsWith('one moment'));
+}
 /** Its pane draws something: what is typed into the box. */
 async function draws(name) {
   const was = paneOf(name);
@@ -217,6 +222,8 @@ before(async () => {
     HG_HELD_READS: path.join(tmp, 'held'),
   };
   await switched(start);   // its first look at the login, before any session is there
+  // tmux ends with its last session, and refuses a new one while it does.
+  sh(['new-session', '-d', '-s', `${PFX}-keeps-tmux`, 'exec sleep 36000']);
 });
 
 after(async () => {
@@ -377,6 +384,22 @@ test('a question on the screen stands until it is answered, whatever account is 
   }
   assert.equal(noticesOf(name).length, 1);
   // It is gone, and the account in use is its own: there is nothing to choose any more.
+  await screen(name, BOX);
+  assert.deepEqual(await shown(name), ['idle', 'idle', 'idle']);
+  assert.equal(await looksDuring(name, async () => { await draws(name); await list(3); }), 0);
+});
+
+test('one that is off the screen for a while is not answered by that, but once the prompt box is there', async () => {
+  const name = await session('blinks');
+  for (const login of [TWO, ONE]) {
+    await byHand(login);
+    await screen(name, QUESTION);
+    assert.deepEqual(await shown(name), NEEDS_YOU, login.email);
+    await neither(name);
+    await settled(name);
+    await screen(name, QUESTION);
+    assert.deepEqual(await shown(name), NEEDS_YOU, `${login.email}: it is there again`);
+  }
   await screen(name, BOX);
   assert.deepEqual(await shown(name), ['idle', 'idle', 'idle']);
   assert.equal(await looksDuring(name, async () => { await draws(name); await list(3); }), 0);

@@ -11189,24 +11189,26 @@ function goesOn(open, id) {
   else delete open[id];
 }
 
-/** The last look at a pane for that question: name -> { at (ms, when it began), up }. */
+/** The last look at a pane for that question: name -> { at (ms, when it began), up, box }. */
 const questionLooks = new Map();
 
 /**
- * Is Claude Code's question about the account on the pane? Looked at only when something was drawn there since the last
- * look: [paneAt] is the second of the pane's last output, and a look that began before it was over may have missed some
+ * Is Claude Code's question about the account on the pane (`up`), or its prompt box, as after an answer (`box`)? A
+ * screen that is being drawn again shows neither. Looked at only when something was drawn there since the last look:
+ * [paneAt] is the second of the pane's last output, and a look that began before it was over may have missed some
  * (lib/previewmemo). A pane that tmux gives no picture of is as it was.
  */
-async function accountQuestionUp(name, paneAt) {
-  const had = questionLooks.get(name) || { at: 0, up: false };
-  if (paneAt && had.at >= (paneAt + 1) * 1000) return had.up;
+async function accountQuestionLook(name, paneAt) {
+  const had = questionLooks.get(name) || { at: 0, up: false, box: false };
+  if (paneAt && had.at >= (paneAt + 1) * 1000) return had;
   const at = Date.now();
   const lines = await capturePaneLines(name);
-  if (!lines) return had.up;
+  if (!lines) return had;
   const up = accountDialogUp(lines);
+  const look = { at, up, box: !up && typing.promptBackAfterMs(lines) === typing.PROMPT_BACK_MS };
   if (questionLooks.size > 500) questionLooks.clear();
-  questionLooks.set(name, { at, up });
-  return up;
+  questionLooks.set(name, look);
+  return look;
 }
 
 /**
@@ -11237,8 +11239,9 @@ async function accountWait(name, st, paneAt = null) {
     }
     if (turn === 'on' && st.state !== 'idle') return null;
   }
-  if (!(await accountQuestionUp(name, paneAt))) {
-    if (choice && choice.on && choice === choiceOf(st)) { delete accountChoice.get().open[st.sessionId]; accountChoice.changed(); }
+  const { up, box } = await accountQuestionLook(name, paneAt);
+  if (!up) {
+    if (box && choice && choice.on && choice === choiceOf(st)) { delete accountChoice.get().open[st.sessionId]; accountChoice.changed(); }
     return null;
   }
   asked(Date.now());
