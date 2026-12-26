@@ -3507,6 +3507,7 @@ async function listSessions({ preview = false, shared = false, queue = 'items', 
         cycleOn: CYCLE_ON_DEPLOY, attached: Number(r.attachedClients) > 0, gaveUp: restartGaveUp.has(r.name),
         // The sweep's own pick rules (lib/runtime sweepCandidates): never a row it cannot address or resume.
         pickable: r.addressable !== false && !!r.claudeSessionId,
+        choosing: waits.has(r.name) || !!choiceOf({ sessionId: r.claudeSessionId }),
       });
       r.runtime.auto = a.auto;
       if (a.why) r.runtime.autoWhy = a.why;

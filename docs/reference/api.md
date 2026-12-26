@@ -305,9 +305,9 @@ answered after the question, when "don't ask again" was chosen for that pair of 
 session's own account is in use again, or when Claude still answers a day later. A question that is on the screen by
 then stands until it is answered, whatever account is in use, and is announced once.
 
-Like any session that needs its person, it is not restarted by the daemon's own sweep, and an end that waits for it to
-settle (`soft-end`, or an archive that has it wrap up first) is called off. Restarted by hand it still reads
-`attention`, until a message has been answered.
+Neither of the two is restarted by the daemon's own sweep (`autoWhy: "account"`, below) until it has chosen, and an end
+that waits for a session to settle (`soft-end`, or an archive that has it wrap up first) is called off by a stop.
+Restarted by hand a stopped session still reads `attention`, until a message has been answered.
 
 ### Runtime generation and restart
 
@@ -329,8 +329,10 @@ now. `/v1/watch` hashes `stale` and `restarting` and carries them as `runtime: {
 restarting}}`, so a client learns of either without polling rows.
 A stale row also carries `auto`: whether the daemon will cycle the session by itself, and when it
 will not, `autoWhy`: `off` (cycling is off), `attached` (a terminal is attached; the sweep never picks
-one), `gaveup` (two failed relaunches) or `unpickable` (not addressable, or no Claude session id to
-resume). Clients promise an automatic update only when `auto` is true.
+one), `gaveup` (two failed relaunches), `unpickable` (not addressable, or no Claude session id to
+resume) or `account` (the session [has yet to choose](#a-session-stopped-over-its-account) how it goes on under
+the account in use, and would open with that question; once it has chosen, the daemon cycles it like any other).
+Clients promise an automatic update only when `auto` is true.
 
 `POST /v1/sessions/<name>/restart` queues the restart as a send-queue job. At a turn boundary
 with an empty prompt the daemon re-checks the safe point — idle by the state file and the

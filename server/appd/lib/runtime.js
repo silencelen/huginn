@@ -554,8 +554,9 @@ function relaunchCommand(args) {
  * The LINE the automatic sweep works through: every stale session that is not
  * already restarting, idle by its state file (its job would otherwise sit
  * behind a turn while the rest wait), with a Claude session to resume,
- * unattached (an attached session stays `stale` for a manual restart) and not
- * in `skip` (given up on, backed off, or queued).
+ * unattached (an attached session stays `stale` for a manual restart), with no
+ * choice to make about its account (`account`, below) and not in `skip` (given
+ * up on, backed off, or queued).
  *
  * ⚠ THE ORDER IS NOT "OLDEST FIRST" ALONE (2026-11-08). It was, and on its first
  * real run the sweep picked the oldest stale session — a project member that is
@@ -569,7 +570,7 @@ function relaunchCommand(args) {
 function sweepCandidates(rows, { skip = new Set(), triedAt = new Map() } = {}) {
   const fit = (rows || []).filter((r) => r && r.runtime && r.runtime.stale && !r.runtime.restarting
     && r.addressable !== false && r.state === 'idle' && !!r.claudeSessionId
-    && !(Number(r.attachedClients) > 0) && !skip.has(r.name));
+    && !(Number(r.attachedClients) > 0) && r.runtime.autoWhy !== 'account' && !skip.has(r.name));
   const tried = (r) => Number(triedAt.get(r.name)) || 0;
   fit.sort((a, b) => (tried(a) - tried(b)) || ((Number(a.createdAt) || 0) - (Number(b.createdAt) || 0)));
   return fit;
@@ -638,15 +639,18 @@ function sweepEarlyDue(b, now, { retryMs, exitHoldMs, earlyMax = 3 }) {
  * Will the daemon restart this stale session on its own? `{auto, why}`: the
  * clients promise an automatic update only when `auto` is true. False for:
  * cycling off (`off`), a terminal attached (`attached`, the sweep never picks
- * one), a session the daemon gave up on (`gaveup`, two failed relaunches), and
- * a session the sweep can never pick (`unpickable`: not addressable, or no
- * Claude session id to resume).
+ * one), a session the daemon gave up on (`gaveup`, two failed relaunches), a
+ * session the sweep can never pick (`unpickable`: not addressable, or no
+ * Claude session id to resume), and one that has yet to choose how it goes on
+ * under the account in use (`account`: started again, Claude Code opens it with
+ * that question, and nobody is there who asked for anything).
  */
-function autoUpdate({ cycleOn = true, attached = false, gaveUp = false, pickable = true } = {}) {
+function autoUpdate({ cycleOn = true, attached = false, gaveUp = false, pickable = true, choosing = false } = {}) {
   if (!cycleOn) return { auto: false, why: 'off' };
   if (gaveUp) return { auto: false, why: 'gaveup' };
   if (attached) return { auto: false, why: 'attached' };
   if (!pickable) return { auto: false, why: 'unpickable' };
+  if (choosing) return { auto: false, why: 'account' };
   return { auto: true, why: null };
 }
 
