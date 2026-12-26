@@ -3,9 +3,12 @@
 // which refuses it by name. Other rows end like a shell's prompt too: a banner's `#####`, printed by the login
 // shell as it starts, or the last words of the conversation. Under one of them the message at hand is refused,
 // and the others go on waiting: the shell that comes next runs what is typed into it.
+// A shell that is known for one is refused as soon as it is alone in the pane, whatever that shows.
 
 const { test } = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
 const { world, QUESTION, BOX } = require('./exit-wait-world');
 const typing = require('../lib/typing');
 
@@ -14,7 +17,7 @@ const HARM = 'please rewrite > notes.txt tomorrow';
 const BANNER = `${'#'.repeat(30)}\n`;
 const NOT_RUNNING = /^claude is not running in this session/;
 
-/** A session that shows the question under [talk], and [sends] waiting for its answer, which then ends Claude Code. */
+/** A session that shows the question under [talk], and [sends] waiting for its answer, which then ends Claude Code. The login shell is on no list of shells. */
 async function answeredExit(sends = [HARM], talk = TALK) {
   const w = world();
   w.runs('sh', 'claude');
@@ -23,10 +26,61 @@ async function answeredExit(sends = [HARM], talk = TALK) {
   await w.pump();
   assert.deepEqual([w.typed, w.waiting()], [[], sends], 'they wait while it is up');
   w.later(1_500);
-  w.runs('bash');
+  w.runs('nu');
   w.shows(talk);
   return w;
 }
+
+test('a question that nobody asks any more holds no message back where only a shell is left: its sender is told that', async () => {
+  const picker = fs.readFileSync(path.join(__dirname, 'fixtures', 'prompts', 'model-picker-v3-80.txt'), 'utf8').trimEnd();
+  const trust = fs.readFileSync(path.join(__dirname, 'fixtures', 'prompts', 'trust-dialog-v3-80.txt'), 'utf8').trimEnd();
+  for (const [what, [frame, why]] of Object.entries({ 'which account': [`${TALK}\n${QUESTION}`, 'modal'], 'the folder trust': [trust, 'trust'], 'which model': [`${TALK}\n${picker}`, 'modal'] })) {
+    const inIt = frame.split('\n');                            // where the cursor was, in front of what stood there
+    inIt[inIt.length - 4] = `❯ ${inIt.at(-4).slice(2)}`;
+    for (const [then, left] of Object.entries({
+      'it was killed, and its last frame stands': frame, 'the same, with the shell\'s prompt in it': inIt.join('\n'), 'it was answered with No': `${frame}\n❯ `, 'it was answered, over a prompt that no reading knows': `${frame}\n➜  garden-shed `,
+    })) {
+      for (const waits of [true, false]) {                     // since before that, or only sent then
+        const w = world();
+        const how = `${what}, ${then}, ${waits ? 'sent before' : 'sent after'}`;
+        w.runs('bash', 'claude');
+        w.shows(frame);
+        if (waits) w.send(HARM);
+        await w.pump();
+        await w.look();                                        // as an app does that shows the session
+        assert.deepEqual([w.typed, w.waiting(), w.blockedBy()], [[], waits ? [HARM] : [], waits ? why : null], `${how}: while it is up`);
+        w.later(3_000);
+        w.runs('bash');
+        w.shows(left);
+        if (!waits) w.send(HARM);
+        await w.pump();
+        assert.deepEqual([w.typed, w.waiting(), w.over], [[], [], [[HARM, typing.submitRefusal({ shell: true })]]], how);
+        w.send('git sta', { submit: false });                  // but the Screen tab's own typing goes to that shell
+        await w.pump();
+        assert.deepEqual([w.typed, w.waiting()], [['git sta -> bash'], []], how);
+      }
+    }
+    // A program that may have a Claude Code behind it, a Claude Code itself, and a shell on no list are no shell that is left.
+    for (const names of [['bash', 'ssh'], ['bash', 'claude'], ['nu']]) {
+      const w = world();
+      w.runs(...names);
+      w.shows(frame);
+      w.send(HARM);
+      await w.pump();
+      assert.deepEqual([w.typed, w.waiting(), w.over, w.blockedBy()], [[], [HARM], [], why], `${what}, ${names.join(' in ')}`);
+    }
+  }
+  // Of a question that is on the screen no more, the hook's word is left in the state file.
+  for (const [names, over, waits] of [[['bash'], [[HARM, typing.submitRefusal({ shell: true })]], []], [['bash', 'ssh'], [], [HARM]]]) {
+    const w = world();
+    w.runs(...names);
+    w.hookSays('attention');
+    w.shows('$ ');
+    w.send(HARM);
+    await w.pump();
+    assert.deepEqual([w.typed, w.over, w.waiting(), w.blockedBy()], [[], over, waits, waits.length ? 'attention' : null], names.join(' in '));
+  }
+});
 
 test('a banner row that ends in # does not end the wait, whoever looks at it', async () => {
   for (const next of ['  welcome, loading the environment\n', '  welcome\n➜  proj git:(main) ✗ ']) {

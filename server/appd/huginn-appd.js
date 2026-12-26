@@ -5515,8 +5515,8 @@ async function boxOfStart(name, { reader, lines: before, until }) {
 }
 
 /**
- * Not typed, and said so, as the pump does it at a prompt that it knows: the Enter would make the shell run it. `reason` is
- * for a program to read: whoever wants to give that shell a command types it without the Enter.
+ * Not typed, and said so, as the pump does it at a prompt that it knows for a shell's: the Enter would make that run it.
+ * `reason` is for a program to read: whoever wants to give that shell a command types it without the Enter.
  */
 function refusedByShell(name) {
   log(`typing: ${name}: refusing to submit into a shell prompt — claude is not running here`);
@@ -6138,6 +6138,16 @@ async function leftToShell(name) {
   for (const last of [false, true]) {
     const pane = await paneNow(name);
     if (!pane || paneReader(pane.pid, procParents())) return false;
+    if (!last) await sleep(PASTE_BEAT_MS);
+  }
+  return true;
+}
+
+/** Whether a shell is alone in the pane of this session (onlyShell). Asked twice: a program that has just been typed there is not in front yet. */
+async function shellAlone(name) {
+  for (const last of [false, true]) {
+    const pane = await paneNow(name);
+    if (!pane || !onlyShell(pane.pid)) return false;
     if (!last) await sleep(PASTE_BEAT_MS);
   }
   return true;
@@ -7393,7 +7403,13 @@ async function pumpQueue(name) {
           log(typing.draftClearedLogLine(name, now - entry.at));
         }
       }
-      if (!d.release) {
+      // ⚠ A QUESTION THAT NOBODY ASKS ANY MORE HOLDS NOTHING BACK. A Claude Code that was killed leaves its last frame on the
+      // screen and its hook's `attention` in the state file, and one that has ended may leave a prompt that no reading knows:
+      // no answer ever comes there. Who reads the pane tells. Where that is only a shell, a message is refused (below), and
+      // what has no Enter, the Screen tab's own typing, goes in.
+      const alone = !d.release && textEntry && (typing.paneBlocks(d.blockedBy) || d.blockedBy === 'attention') && await shellAlone(name);
+      if (q.entries[0] !== entry) continue;   // taken out meanwhile
+      if (!d.release && !alone) {
         // ⚠ A HELD JOB DOES NOT HOLD A PERSON'S KEYS (2026-11-07). A restart or
         // ladder job at the head waits for a turn boundary and a bare caret, and
         // a person's message or the Screen tab's keystrokes behind it waited with
@@ -7485,7 +7501,8 @@ async function pumpQueue(name) {
             submit: entry.submit, composer: gate.composer, shell: gate.shell, shellMode: gate.shellMode,
             shellEntry: !!entry.shell, text: entry.text,
           });
-        if (refusal) {
+        if (alone && guarded) r = refusedByShell(name);
+        else if (refusal) {
           // ⚠ NOT DELIVERED, AND SAID SO. The pane is a root shell and the Enter
           // would make bash run the owner's message (#15). 409 rather than 500:
           // the request was fine, the pane is not what the sender thinks it is.

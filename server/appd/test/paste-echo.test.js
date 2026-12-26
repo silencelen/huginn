@@ -431,14 +431,15 @@ test('where Claude Code ends while a message is on its way no shell runs that, a
  * a shell was found there), what holds the pane at each look, and what else that has [seen]. [meanwhile] is what happens to
  * the queue during such a wait, or [early], while the send has its first look.
  */
-async function passOver(waits, { holds = [], seen = [], texts = ['first', 'second'], meanwhile = () => { }, early = false } = {}) {
+async function passOver(waits, { holds = [], seen = [], alone = () => false, texts = ['first', 'second'], meanwhile = () => { }, early = false } = {}) {
   const did = [], settled = [];
   const q = { pumping: false, timer: null, blockedBy: null, lastError: null, deliveredAt: 0,
     entries: texts.map((text) => ({ id: text, text, kind: 'text', at: Date.now(), submit: true, settle: (v) => settled.push([text, v.delivered, v.dropped || (v.result && v.result.message) || null, ...(v.result && v.result.reason ? [v.result.reason] : [])]) })) };
   const sendQueues = new Map([['s', q]]);
-  const { fns } = lift(['pumpQueue', 'failQueued', 'failSend'], {
+  const { fns } = lift(['pumpQueue', 'failQueued', 'failSend', 'refusedByShell'], {
     log: () => { }, typing, queueFor: () => q, sendQueues, sessionBorn: new Map(), sessionExists: async () => sendQueues.has('s'), armQueueTimer: () => { if (did.at(-1) !== 'later') did.push('later'); },
     checkGates: async () => { did.push('look'); return { idle: true, composer: true, composerEmpty: true, composerHolds: '', sessionState: { state: 'idle' }, paneWhy: holds.shift() || null, ...seen.shift() }; },
+    shellAlone: async () => alone(q),
     sendTextToPane: async (_, text) => {
       const wait = waits.shift();
       if (!wait) { did.push(text); return { ok: true, submitted: true }; }
@@ -467,16 +468,19 @@ test('after that wait the queue looks at the pane again before it types, once; w
 
 test('the queue, too, says in a word that a shell is left, where that is why; but not of a message that has waited for a start', async () => {
   const shell = { composer: false, shell: true };              // at a prompt that it knows for a shell's
-  const said = async (waits, seen, text = 'first') => (await passOver(waits, { seen, texts: [text] })).settled.map(([, ...answer]) => answer);
-  assert.deepEqual(await said([], [shell]), [[false, typing.submitRefusal({ shell: true }), 'shell']]);
-  assert.deepEqual(await said(['shell'], []), [[false, 'a shell', 'shell']]);
+  const said = async (waits, how, text = 'first') => (await passOver(waits, { ...how, texts: [text] })).settled.map(([, ...answer]) => answer);
+  const alone = () => true;                                    // under a question that nobody asks any more
+  for (const how of [{ seen: [shell] }, { holds: ['modal'], alone }, { holds: ['trust'], alone }]) {
+    assert.deepEqual(await said([], how), [[false, typing.submitRefusal({ shell: true }), 'shell']], JSON.stringify(how));
+  }
+  assert.deepEqual(await said(['shell'], {}), [[false, 'a shell', 'shell']]);
   // What an app then gives that shell by itself was meant for a Claude Code.
-  for (const [waits, seen] of [[['box'], [{}, shell]], [['box', 'shell'], []]]) {
-    const [[delivered, message, reason]] = await said(waits, seen);
+  for (const [waits, how] of [[['box'], { seen: [{}, shell] }], [['box'], { holds: [null, 'trust'], alone }], [['box', 'shell'], {}]]) {
+    const [[delivered, message, reason]] = await said(waits, how);
     assert.ok(!delivered && GONE.test(message) && !reason, `${message} (${reason})`);
   }
   for (const [seen, text] of [[{ shellMode: true }, 'first'], [{}, '!first']]) {
-    const [[delivered, message, reason]] = await said([], [seen], text);
+    const [[delivered, message, reason]] = await said([], { seen: [seen] }, text);
     assert.ok(!delivered && /shell mode/.test(message) && !reason, `${message} (${reason})`);
   }
 });
@@ -492,6 +496,9 @@ test('during that wait a message is in the queue, where it can be deleted and re
   assert.deepEqual(await passOver(['none'], { meanwhile: change('delete') }), { did: ['look', 'first waits', 'later'], settled: [['first', false, 'deleted']], left: ['second'] });
   assert.deepEqual((await passOver(['box'], { meanwhile: change('edit', 'other words') })).did, ['look', 'first waits', 'look', 'other words', 'look', 'second']);
   assert.deepEqual(seen, [[2, false, 'starting', 'deleted'], [2, false, 'starting', 'deleted'], [2, false, 'starting', 'edited']]);
+  // The same while the queue looks who reads a pane that shows a question.
+  const alone = (q) => { if (q.entries[0].text === 'first') change('delete')(q); return true; };
+  assert.deepEqual((await passOver([], { holds: ['modal', null], alone })).settled, [['first', false, 'deleted'], ['second', true, null]]);
   // Its session ends, or has just been let go of when the wait begins: each sender is told, once, and nothing is typed.
   const ends = (_, { failQueued }) => failQueued('s', 'it has ended');
   for (const start of ['box', 'none']) {

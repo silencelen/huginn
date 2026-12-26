@@ -6,6 +6,7 @@
 // Not a test file (no `.test.js`), so `node --test test/*.test.js` skips it.
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { lift } = require('./appd-lift');
 const typing = require('../lib/typing');
@@ -31,6 +32,7 @@ function world() {
   let now = (born + 3600) * 1000;
   let written = '';
   let alternate = false;
+  let hook = null;
   let processes = new Map();
 
   /** What the pane's 24 rows show of it, and where the cursor is: behind the last thing written. */
@@ -65,39 +67,45 @@ function world() {
       const p = proc(pid);
       if (what === 'stat') return `${pid} (${p.name}) S ${p.parent} 100 100 7 100 ${Array(13).fill(0).join(' ')} ${p.started} 0`;
       if (what === 'cmdline') return `${p.name}\0`;
-      if (what === 'environ') return 'SHELL=/bin/bash\0';
+      if (what === 'comm') return `${p.name}\n`;
+      if (what === 'status') return 'SigIgn:\t0000000000384004\nSigCgt:\t000000004b813efb\n';                 // as a shell at its prompt has them
+      if (what === 'environ') return `SHELL=/bin/${processes.get(PANE_PID).name}\0`;
       throw new Error(`no stand-in for ${file}`);
     },
   };
 
   const q = { entries: [], pumping: false, timer: null, blockedBy: null, lastError: null, deliveredAt: 0 };
   const { fns } = lift(['pumpQueue', 'failSend', 'failQueued', 'checkGates', 'startupGate', 'promptSettling', 'noteAsker', 'noteExitAsked',
-    'exitQuestionUp', 'paneNow', 'paneReader', 'stillReads', 'isLoginShell', 'readsTerminal', 'onTerminal', 'parentsLately', 'processNow', 'procParents', 'capturePaneLines'], {
-    typing, paneLib, runtimeLib, sideLib, path, fs: procFs, run, process, log: () => { },
+    'exitQuestionUp', 'paneNow', 'paneReader', 'stillReads', 'isLoginShell', 'readsTerminal', 'onTerminal', 'parentsLately', 'processNow', 'procParents', 'capturePaneLines',
+    'shellAlone', 'onlyShell', 'refusedByShell'], {
+    typing, paneLib, runtimeLib, sideLib, os, path, fs: procFs, run, process, log: () => { }, sleep: async (ms) => { now += ms; },
     Date: class extends Date { static now() { return now; } },
     detectPrompt: paneLib.detectPrompt, accountDialogUp: paneLib.accountDialogUp, parentsRead: { at: 0, parents: new Map() },
     queueFor: () => q, sendQueues: new Map([[NAME, q]]), sessionBorn: new Map([[NAME, born]]), sessionExists: async () => true,
-    readSessionState: () => null, transcriptPath: () => null, launchAgeMs: () => null, STARTUP_GRACE_MS: 60_000,
+    readSessionState: () => hook, transcriptPath: () => null, launchAgeMs: () => null, STARTUP_GRACE_MS: 60_000,
     paneStartFacts: async () => ({ ageMs: 3_600_000, startCommand: 'claude; exec "$SHELL" -l' }), launchingAt: new Map(),
     armQueueTimer: () => { }, unmarkedHeld: new Set(), draftHeld: new Set(), humanSpokeSince: async () => false, familyProbe: null,
     lastPastedText: () => null, liveKeysAgoMs: () => null, LIVE_KEYS_WINDOW_MS: 60_000, EMPTY_BOX_WAIT_MS: 600_000,
     deliveryShownUp: () => true, noteOwnPrompt: () => { }, transcriptSize: () => null, noteTypedSend: () => { }, noteIntoDraft: () => { },
     clearIntoDraft: () => { }, unseenDelivery: new Map(),
     sendTextToPane: async (_, text) => { w.typed.push(`${text} -> ${[...processes.values()].at(-1).name}`); return { ok: true, submitted: null }; },
-  }, { constants: ['SEND_SESSION_ENDED', 'SEND_SESSION_REPLACED', 'exitAsked', 'PROMPT_BACK_MAX_MS', 'PROMPT_GAVE_UP'] });
+  }, { constants: ['SEND_SESSION_ENDED', 'SEND_SESSION_REPLACED', 'exitAsked', 'PROMPT_BACK_MAX_MS', 'PROMPT_GAVE_UP', 'PASTE_BEAT_MS'] });
 
   return Object.assign(w, {
     /** The terminal is cleared and `text` written to it, on its alternate screen or not. */
     shows(text, { alt = false } = {}) { written = text; alternate = alt; },
     writes(text) { written += text; },
     later(ms) { now += ms; },
+    /** The word that Claude Code's hook has written last. */
+    hookSays(state) { hook = { state, ts: now }; },
     /** What runs in the pane, each started by the one before it; the last has the terminal. */
     runs(...names) { processes = new Map(names.map((name, i) => [PANE_PID + i, { name, parent: i ? PANE_PID + i - 1 : 1, started: now }])); },
-    /** A person's message, and what became of it: `w.over` has the ones that were given back, and why. */
-    send(text) {
-      q.entries.push({ id: text, text, at: now, automated: false, submit: true, born, settle: (r) => { if (r.result && !r.result.ok) w.over.push([text, r.result.message]); } });
+    /** A person's message, or with no [submit] what the Screen tab types, and what became of it: `w.over` has the ones that were given back, and why. */
+    send(text, { submit = true } = {}) {
+      q.entries.push({ id: text, text, at: now, automated: false, submit, born, settle: (r) => { if (r.result && !r.result.ok) w.over.push([text, r.result.message]); } });
     },
     waiting: () => q.entries.map((e) => e.text),
+    blockedBy: () => q.blockedBy,
     pump: () => fns.pumpQueue(NAME),
     /** A look at the pane, as every poll of an app's is one. */
     look: () => fns.promptSettling(NAME, pane().picture.split('\n')),
