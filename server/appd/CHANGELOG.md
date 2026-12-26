@@ -9,6 +9,24 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.30.16 — 2026-12-25
+
+### Added
+- One answer, and the others go on. When a session that stopped because the server's account changed is answered with
+  "Continue, and don't ask again", in an app or in a terminal, every other session that stopped over the same account is
+  sent "Go on from where you stopped.": one after the other, twenty seconds apart, and never twice for the same stop, also
+  where the daemon ends in between.
+- The daemon answers Claude Code's question for nobody. Left out are a session whose auto-resume is off, one that is being
+  ended, archived or restarted, and one whose question is on its screen. A draft in the box or a dialog holds the message,
+  and a session that was written to by then gets none. Nobody goes on while new work is held or the account's usage is
+  nearly used up. An answer counts for a day.
+- The notice about several sessions that stopped says what one answer does, where that is so for each of them.
+
+### Tests
+- The answer, the order, the pace and everything that holds or leaves out a session, on a clock of the test's own; and
+  with real sessions in a private tmux: one answer in a terminal, two answers in one second, a second switch in the
+  middle, a stop that comes again, and the daemon killed between two of them and between the note and the message.
+
 ## 3.30.15 — 2026-12-25
 
 ### Security
