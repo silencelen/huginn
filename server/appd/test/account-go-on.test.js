@@ -45,6 +45,12 @@ function host(kept = { slug: B, account: B, at: T0 - 3600 * S, open: {}, moves: 
     w.sessions.set(name, { id: `id-${name}`, note, stop: { at, refusedAt: at, moved, message: false }, word: 'idle', since: at + S, holds: '', queue: [], row: {}, ...over });
     return w.sessions.get(name);
   };
+  /** Claude goes on in it: an answer stands in its transcript. */
+  w.works = (name) => {
+    const s = w.sessions.get(name);
+    const rec = { type: 'assistant', timestamp: new Date(w.ms).toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: 'Done.' }] } };
+    s.note = Buffer.concat([s.note, Buffer.from(`${JSON.stringify(rec)}\n`)]);
+  };
   const pump = async (name) => {
     const s = w.sessions.get(name);
     const [entry] = s.queue;
@@ -465,13 +471,43 @@ test('one that stops again is left alone', async () => {
   assert.deepEqual(w.names(), ['refused', 'later']);
   // The message is refused as well: that is the same stop. The other goes on for a while and stops anew.
   refused.stop = { ...refused.stop, refusedAt: w.ms, message: false };
-  later.stop = { at: w.ms, refusedAt: w.ms, moved: true, message: false };
+  w.works('later');
+  later.stop = { at: w.ms + S, refusedAt: w.ms + S, moved: true, message: false };
   await w.tick(20);
   // Not by an answer for good to another account either: the first of them had its message for this stop.
   w.switchTo(C);
   w.agrees(pair(A, B), pair(A, C));
   await w.tick(20);
   assert.deepEqual(w.names(), ['refused', 'later', 'later']);
+});
+
+test('a stop is the same one until Claude has answered since, however little of it is in sight', async () => {
+  // They are refused again after a message as long as all that is read of a transcript's end: its time is another then.
+  const w = await stoppedHost('refused', 'later');
+  await w.answers(pair(A, B));
+  await w.tick(5);
+  assert.deepEqual(w.names(), ['refused', 'later']);
+  w.works('later');
+  for (const name of ['refused', 'later']) w.sessions.get(name).stop = { at: w.ms + S, refusedAt: w.ms + S, moved: true, message: false };
+  await w.tick();
+  w.switchTo(C);
+  await w.tick(2);
+  const said = (name) => { const { from, goesOn } = w.sessions.get(name).told; return { from, goesOn }; };
+  assert.deepEqual([said('refused').from, said('later').from], [undefined, A], 'nor is it said of it that an answer would set it going');
+  w.agrees(pair(A, B), pair(A, C));
+  await w.tick(20);
+  assert.deepEqual(w.names(), ['refused', 'later', 'later']);
+});
+
+test('when Claude last answered, in the end of a transcript', () => {
+  const { answeredAt } = require('../lib/accountstop');
+  const at = (n) => ({ timestamp: new Date(T0 + n * S).toISOString() });
+  const answer = (n, more = {}) => ({ type: 'assistant', ...at(n), message: { content: [{ type: 'text', text: 'Done.' }] }, ...more });
+  const refusal = (n) => answer(n, { isApiErrorMessage: true, apiError: 'stored_login_refused' });
+  const end = (...recs) => Buffer.from(recs.map((r) => (typeof r === 'string' ? r : JSON.stringify(r))).join('\n'));
+  assert.equal(answeredAt(end(answer(1), refusal(2), { type: 'user', ...at(3) }, refusal(4), '')), T0 + S);
+  assert.equal(answeredAt(end('… of a long record"}', refusal(2), { type: 'user', ...at(3) }, answer(4, { isSidechain: true }), '{"type":"assistant","timest')), null);
+  assert.equal(answeredAt(Buffer.alloc(0)), null);
 });
 
 test('after a second switch the line waits for the account that was answered for', async () => {

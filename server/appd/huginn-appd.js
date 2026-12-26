@@ -11261,8 +11261,9 @@ const GO_ON_SETTLE_MS = 3_000;
 
 /**
  * The sessions that stand stopped over their account and have had no message since, as accountWait last saw them, by
- * conversation: { id, stop (ms), file (its transcript), seen (ms), from }. `from` is the account that it was started
- * with: null when its transcript names none, undefined until that was read.
+ * conversation: { id, stop (ms), file (its transcript), seen (ms), from, told }. `from` is the account that it was
+ * started with, null when its transcript names none; `told`, whether it has had its message for this stop already.
+ * Both are undefined until its transcript was read (learnOf).
  */
 const standing = new Map();
 /** One that no list has shown for so long is not there any more. Sessions are listed every minute, whoever asks. */
@@ -11290,21 +11291,36 @@ function standsStopped(st, stop) {
   // One whose sign-in is gone, or that has a message already, does not go on by an answer in another session.
   if (!st.sessionId || !stop.moved || stop.message || !stop.at) { standing.delete(st.sessionId); return stop; }
   const had = standing.get(st.sessionId);
-  const s = had && had.stop === stop.at ? had : { id: st.sessionId, stop: stop.at, from: undefined };
+  const s = had && had.stop === stop.at ? had : { id: st.sessionId, stop: stop.at, from: undefined, told: undefined };
   standing.set(s.id, Object.assign(s, { file: st.transcript, seen: Date.now() }));
   return { ...stop, ...accountGoOn.outlook(accountChoice.get(), s, hostAccount()) };
 }
 
-/** Reads from its transcript which account [s] of `standing` was started with, once. A read that fails is made again. */
-async function startedWith(s) {
+/** Reads from its transcript what [s] of `standing` does not say yet, once. A read that fails is made again. */
+async function learnOf(s) {
   if (s.from !== undefined) return;
   let failed = false;
-  const owner = await accountSwitch.lastOwner(async (from, max) => {
+  const read = async (from, max) => {
     const got = await transcriptSliceAsync(s.file, from, max);
     if (!got) failed = true;
     return got;
-  });
-  if (!failed) s.from = owner && owner.via === 'login' ? owner.account : null;
+  };
+  const owner = await accountSwitch.lastOwner(read);
+  // A stop is as old as its first refusal. Of one that was refused again only the last may be in sight, so it is the
+  // stop that it was told of until Claude has answered since.
+  const before = (accountChoice.get().told || {})[s.id];
+  let answered = null;
+  if (before !== undefined && before !== s.stop) {
+    for (const max of [256 * 1024, 4 * 1024 * 1024]) {
+      const { size = 0 } = await read(Infinity, 0) || {};
+      const end = await read(size - max, max);
+      answered = end && accountStop.answeredAt(end.buf);
+      if (answered || size <= max) break;
+    }
+  }
+  if (failed) return;
+  s.told = before !== undefined && !(answered > before);
+  s.from = owner && owner.via === 'login' ? owner.account : null;
 }
 
 /** Is session [name] being ended, archived or restarted, or does it wait for that? */
@@ -11324,7 +11340,7 @@ async function stoppedNow() {
     if (!s || !accountGoOn.maySend(row) || leaving(row.name)) continue;
     if (row.needs === 'account') {
       if (await accountQuestionUp(row.name, row.paneActivityAt)) continue;   // that is its person's
-      await startedWith(s);
+      await learnOf(s);
       if (s.from === undefined) unread = true; else stopped.push({ ...s, name: row.name });
     } else if (row.state !== 'attention') {
       // It has gone on, and leaves `standing` as that is seen; or the list could not tell.
@@ -11488,7 +11504,7 @@ async function goOnTick() {
   goOnBusy = true;
   try {
     for (const s of [...standing.values()]) {
-      if (Date.now() - s.seen > STANDING_MS) standing.delete(s.id); else await startedWith(s);
+      if (Date.now() - s.seen > STANDING_MS) standing.delete(s.id); else await learnOf(s);
     }
     await lookForAnswer();
     await nextGoesOn();

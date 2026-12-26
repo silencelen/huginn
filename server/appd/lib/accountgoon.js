@@ -13,7 +13,9 @@
 //   next    who is still to go on, in the order they stopped: { id (the conversation), stop (when it stopped, ms),
 //           from (the account it was started with), at (when the answer was seen, ms) }
 //   told    the stop that a conversation was told to go on from: { <conversation>: ms }. Written down before the
-//           message is queued, so that no stop gets a second one, whatever becomes of the daemon or of the message
+//           message is queued, so that no stop gets a second one, whatever becomes of the daemon or of the message.
+//           It stays the same stop until Claude has answered since, though its time may look younger by then: the
+//           daemon learns that from the transcript, and says so in `told` of a stopped session
 //   toldAt  when that was last (ms)
 //
 // Pure. [kept] is that file's state, changed in place; the daemon reads, types and saves.
@@ -29,7 +31,7 @@ const TOLD_MAX = 1000;
 
 const inLine = (kept) => (Array.isArray(kept.next) ? kept.next : []);
 const same = (a, b) => a.id === b.id && a.stop === b.stop;
-const wasTold = (kept, { id, stop }) => (kept.told || {})[id] === stop;
+const wasTold = (kept, { id, stop, told }) => told === true || (kept.told || {})[id] === stop;
 
 /** Those of [pairs] that are answers. On the first look of all none is: it only learns what there is. */
 function newPairs(kept, pairs) {
@@ -39,7 +41,7 @@ function newPairs(kept, pairs) {
 /**
  * [pairs] are the ones that are answered for good now. Whoever of [stopped] was started with an account that a new one
  * of them leads from to [here], the host's account, stands in line from now on: those are returned, the one that
- * stopped first in front. [stopped]: the sessions that stand stopped now, each { id, stop, from, … }.
+ * stopped first in front. [stopped]: the sessions that stand stopped now, each { id, stop, from, told, … }.
  */
 function answered(kept, pairs, stopped, here, now) {
   const news = newPairs(kept, pairs);
@@ -95,7 +97,7 @@ function maySend(row) {
 }
 
 /**
- * What can be said of a session that stands stopped, [s] ({ id, stop, from }), besides that (lib/alerts.js):
+ * What can be said of a session that stands stopped, [s] ({ id, stop, from, told }), besides that (lib/alerts.js):
  *   { goesOn: true }  the answer has been given, and it goes on by itself
  *   { from }          one answer to the question, given in another session from that account, would set it going
  *   { }               neither: it needs a message of its own
