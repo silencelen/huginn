@@ -7,8 +7,8 @@
  * around a paste: of what is typed before that, and after the echo, each line is a message of its own.
  *
  * The times count from when the message is sent, however late that is on a busy machine. Env:
- *   HG_ECHO_OUT     gets each message that is submitted; `<out>.early` what was read before the box. `<out>.up` is there
- *                   from when this runs, and whoever sends the message makes `<out>.sent`
+ *   HG_ECHO_OUT     gets each message that is submitted, with a `!` in front of one from shell mode; `<out>.early` what was
+ *                   read before the box. `<out>.up` is there from when this runs, and whoever sends the message makes `<out>.sent`
  *   HG_ECHO_RAW_MS  so long after that the echo goes off; 0: it is off from the start; 'never'
  *   HG_ECHO_BOX_MS  so long after that the box is drawn; 'never'; 'other': from the start there is another screen, which
  *                   shows what is typed itself
@@ -24,12 +24,13 @@ let drawn = false;
 let asks = false;
 let pasting = false;                                           // between the marks of a paste
 let box = HOLDS;
-const draw = () => process.stdout.write(`\x1b[?2004h\x1b[?25l\n${RULE}\n❯ ${box.replace(/\n/g, '\n  ')}\n${RULE}\n  [fake] Opus 5.6 · ctx 4%\n  ⏵⏵ auto mode on (shift+tab to cycle)\n`);
+let caret = '❯';                                               // or `!`, in shell mode
+const draw = () => process.stdout.write(`\x1b[?2004h\x1b[?25l\n${RULE}\n${caret} ${box.replace(/\n/g, '\n  ')}\n${RULE}\n  [fake] Opus 5.6 · ctx 4%\n  ${caret === '!' ? '! for shell mode' : '⏵⏵ auto mode on (shift+tab to cycle)'}\n`);
 const ask = () => {
   asks = true;
   process.stdout.write(`\x1b[?2004h\x1b[?25l\n${RULE}\n Accessing workspace:\n\n │ ${process.cwd()}\n\n Files here can run code without asking. Learn more\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel\n`);
 };
-const submit = () => { if (box) fs.appendFileSync(OUT, `${box}\n`); box = ''; };
+const submit = () => { if (box) fs.appendFileSync(OUT, `${caret === '!' ? '!' : ''}${box}\n`); box = ''; caret = '❯'; };
 
 function read() {
   process.stdin.setRawMode(true);
@@ -41,6 +42,7 @@ function read() {
       if (c.startsWith('\x1b[20')) pasting = c === '\x1b[200~';
       else if (c === '\n' || (c === '\r' && pasting)) box += '\n';             // typed with the echo on, an Enter is none
       else if (c === '\r') submit();
+      else if (c === '!' && !box) caret = '!';
       else box += c;
     }
     if (BOX === 'other') process.stdout.write(d); else if (drawn) draw();

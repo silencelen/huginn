@@ -168,6 +168,16 @@ test('nor where its prompt begins with a space, or a blank line comes before wha
   assert.ok(!fs.existsSync(`${tmp}/run-space`), 'no shell has run it');
 });
 
+test('a shell command waits for the box, too, also under an earlier run\'s, and nothing of it is typed before that', async () => {
+  const by = (name, text) => api('POST', `${name}/keys`, { text, shell: true });
+  await Promise.all(Object.entries({ echoes: [1_500, 1_800], quiet: [0, 1_500] }).flatMap(([how, [raw, box]]) => [false, true].map(async (oldBox) => {
+    const s = await sent(`shell-${how}${oldBox ? '-old' : ''}`, { raw, box, byHand: true, short: true, oldBox, prompt: oldBox ? ' $' : '$', text: 'touch notes', by });
+    assert.deepEqual([s.status, s.delivered, s.submitted, s.early, readOr(s.out)], [200, true, true, '', '!touch notes\n'], `${s.name}: ${s.error}`);
+    const next = await post(s.name, TEXT);
+    assert.deepEqual([next.delivered, readOr(s.out)], [true, `!touch notes\n${TEXT}\n`], `${s.name}: the message after it`);
+  })));
+});
+
 test('where a start asks something first, the message is held as soon as that is up, and goes in once it is answered', async () => {
   await Promise.all(Object.entries({ echoes: [1_500, 1_800], quiet: [0, 1_500] }).map(async ([how, [raw, asks]]) => {
     const s = await sent(`asks-${how}`, { raw, asks, byHand: how === 'quiet' });

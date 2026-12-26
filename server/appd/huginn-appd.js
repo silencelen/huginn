@@ -5477,13 +5477,13 @@ function heldResult(name, text, held, fields) {
 const BOX_WAIT_MS = 8_000;
 
 /**
- * Waits for the prompt box of [reader], startingIn's, another than was there [before], and says how that went. 'box': it is
+ * Waits for the prompt box of a start (startingIn), another than was there [before], and says how that went. 'box': it is
  * there, or a question, which the queue holds a message for. 'over': only a shell is left to read the pane, or it has
  * closed. 'none': neither within BOX_WAIT_MS. What reads it and is no shell by its name may draw a box yet: a launcher makes
  * room for the real one. An older box is not the one that was there before, either, once the pane has another width: so
  * the start has to be over, too.
  */
-async function boxOfStart(name, before, reader) {
+async function boxOfStart(name, { reader, lines: before }) {
   const by = Date.now() + BOX_WAIT_MS;
   do {
     await sleep(typing.PASTE_SETTLE_POLL_MS);
@@ -5503,6 +5503,17 @@ async function boxOfStart(name, before, reader) {
 
 async function sendTextToPane(name, text, { submit = true, boxHolds = null, typed = false, shell = false, requireBare = false } = {}) {
   const target = `=${name}:`;
+  // ⚠ WHAT NOBODY HAS READ IS THE NEXT ONE'S. A Claude Code that is starting may end again, and the shell under it runs
+  // each whole line that it finds in the terminal, with no Enter of ours. So nothing is typed before the box is drawn, the
+  // `!` of a shell command neither, which would stay in an earlier run's; nor then, on what the queue knew before that
+  // wait: it looks at the pane again and comes back (`start`, pumpQueue).
+  const starting = submit ? await startingIn(name) : null;
+  if (starting) {
+    const start = await boxOfStart(name, starting);
+    const [why, when] = start === 'over' ? ['is not running in this session any more', 'once it runs']
+      : ['is still starting in this session, or waits for an editor to be closed', 'in a moment'];
+    return { ok: false, code: 409, start, message: `claude ${why}, so the message was not typed. Send it again ${when}.` };
+  }
   /**
    * A SHELL-MODE COMMAND, ON PURPOSE (`shell`, the route's `shell: true`).
    *
@@ -5622,16 +5633,6 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
   // pane that already showed this text from one that has just received it, and
   // after the paste there is no telling.
   const before = submit ? await capturePaneLines(name) : null;
-  // ⚠ WHAT NOBODY HAS READ IS THE NEXT ONE'S. A Claude Code that is starting may end again, and the shell under it runs
-  // each whole line that it finds in the terminal, with no Enter of ours. So nothing is typed before the box is drawn; nor
-  // then, on what the queue knew before that wait: it looks at the pane again and comes back (`start`, pumpQueue).
-  const starting = before ? await startingIn(name) : null;
-  if (starting) {
-    const start = await boxOfStart(name, before, starting);
-    const [why, when] = start === 'over' ? ['is not running in this session any more', 'once it runs']
-      : ['is still starting in this session, or waits for an editor to be closed', 'in a moment'];
-    return { ok: false, code: 409, start, message: `claude ${why}, so the message was not typed. Send it again ${when}.` };
-  }
   // ⚠ `requireBare` (only the queued-message edit's retype, lib/queueedit.js):
   // pasteOnce loads the buffer, THEN looks at the pane, and only the paste
   // follows that look. A dialog, a screen that does not read, or any text in the
@@ -6032,22 +6033,23 @@ function readsTerminal({ pid, claude }) {
 }
 
 /**
- * The Claude Code in this pane (paneReader's) that has just been started and has drawn nothing yet, or null, also where
- * that cannot be told. The cursor is still where its Enter has left it, or its terminal still shows by itself what is typed,
- * as the shell had it. 2.1.355 turns that off 0.03 to 0.08 s after its start, 0.17 s at worst when it comes from the disk,
- * and draws its box 0.36 to 0.52 s after it: of several lines that are typed in between, each is a message of its own. One
- * that only prints (`-p`) does neither. A sign-in draws no box, and reads its code with the echo on or off.
- * While an editor with a window of its own is open (Ctrl+G), Claude Code has given the terminal back, echo and all, and
- * loses an Enter that is typed: that counts as a start, too.
+ * The Claude Code in this pane that has just been started and has drawn nothing yet, { reader (paneReader's), lines (the
+ * pane's) }, or null, also where that cannot be told. The cursor is still where its Enter has left it, or its terminal
+ * still shows by itself what is typed, as the shell had it. 2.1.355 turns that off 0.03 to 0.08 s after its start, 0.17 s
+ * at worst when it comes from the disk, and draws its box 0.36 to 0.52 s after it: of several lines that are typed in
+ * between, each is a message of its own. One that only prints (`-p`) does neither. A sign-in draws no box, and reads its
+ * code with the echo on or off. While an editor with a window of its own is open (Ctrl+G), Claude Code has given the
+ * terminal back, echo and all, and loses an Enter that is typed: that counts as a start, too.
  */
 async function startingIn(name) {
   const pane = await paneNow(name, { picture: true });
   if (!pane || typing.liveBox(pane.lines, pane.cursor) || typing.codeFieldUp(pane.lines)) return null;
   const reader = paneReader(pane.pid, procParents());
   if (!reader || !reader.claude) return null;
-  if (typing.asEnterLeftIt(pane.lines, pane.cursor)) return reader;
+  const it = { reader, lines: pane.lines };
+  if (typing.asEnterLeftIt(pane.lines, pane.cursor)) return it;
   const { err, stdout } = await run('stty', ['-a', '-F', `/proc/${parseInt(reader.id, 10)}/fd/0`], { timeout: 3_000 });
-  return !err && /(^|\s)echo(\s|;|$)/.test(stdout) ? reader : null;
+  return !err && /(^|\s)echo(\s|;|$)/.test(stdout) ? it : null;
 }
 
 /**
