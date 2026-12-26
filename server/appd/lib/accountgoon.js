@@ -35,6 +35,12 @@ const STOP_MS = 24 * 3600_000;
 /** Is a [stop] (ms) that young? One from the future is: the clock was put back since. One without a time is not. */
 const fresh = (stop, now) => now - stop < STOP_MS;
 
+/** So long a message may be on its way: a minute in its session's queue, and what it takes to be typed and to start its turn. */
+const WAY_MS = 2 * 60_000;
+
+/** One goes on every twenty seconds. Once nobody has for so long, whoever still stands in line cannot. */
+const STUCK_MS = 5 * 60_000;
+
 /** So many conversations are remembered as told, the newest. */
 const TOLD_MAX = 1000;
 
@@ -110,17 +116,32 @@ function maySend(row) {
   return row.addressable !== false && row.softEnding !== true && !(row.headroom && row.headroom.autoResume === false);
 }
 
+/** Has [s] been told so shortly ago that its message may still be on its way? By the last one told, so it may be a little longer. */
+const onItsWay = (kept, { id, stop }, now) => (kept.told || {})[id] === stop && Math.abs(now - (Number(kept.toldAt) || 0)) < WAY_MS;
+
 /**
- * What can be said of a session that stands stopped, [s] ({ id, stop, from, told }), besides that (lib/alerts.js):
- *   { goesOn: true }  the answer has been given, and it goes on by itself
+ * What can be said of a session that stands stopped, [s] ({ id, stop, from, told }), besides that (lib/alerts.js).
+ * [held]: nobody may go on now, for a hold on new work or for usage. [coming]: new pairs that `answered` is still to be
+ * asked about.
+ *   { goesOn: true }  the answer has been given, and it goes on by itself: soon, or its message is on its way
  *   { from }          one answer to the question, given in another session from that account, would set it going
- *   { }               neither: it needs a message of its own
+ *   { free: true }    its next message brings up no question. With `waits` it is to go on by itself as well, but could not
+ *                     for minutes: `hold` when nobody may, or `turn`, where something holds up this one
+ *   { }               its next message brings up the question, and no answer in another session sets it going, as with one
+ *                     that has had its message for this stop; or nobody can tell
  */
-function outlook(kept, s, here, now) {
-  if (!fresh(s.stop, now)) return {};
-  if (inLine(kept).some((n) => same(n, s))) return { goesOn: true };
-  if (!Array.isArray(kept.moves) || !s.from || !here || wasTold(kept, s) || asksNothing(kept, s.from, here)) return {};
-  return { from: s.from };
+function outlook(kept, s, here, now, { held = false, coming = [] } = {}) {
+  if (onItsWay(kept, s, now)) return { goesOn: true };
+  if (coming.includes(`${s.from}>${here}`) && fresh(s.stop, now) && !wasTold(kept, s)) return { goesOn: true };
+  const n = fresh(s.stop, now) ? inLine(kept).find((x) => same(x, s)) : undefined;
+  const from = n ? n.from : s.from;
+  const free = !!from && !!here && asksNothing(kept, from, here);
+  if (n && (free || !here)) {
+    if (Math.abs(now - Math.max(Number(n.at) || 0, Number(kept.toldAt) || 0)) < STUCK_MS) return { goesOn: true };
+    return free ? { free, waits: held ? 'hold' : 'turn' } : {};
+  }
+  if (free) return { free };
+  return from && here && Array.isArray(kept.moves) && fresh(s.stop, now) && !wasTold(kept, s) ? { from } : {};
 }
 
-module.exports = { MESSAGE, ANSWER_MS, fresh, inLine, newPairs, leadsFrom, answered, leave, expire, tell, untell, due, asksNothing, maySend, outlook };
+module.exports = { MESSAGE, ANSWER_MS, fresh, inLine, newPairs, leadsFrom, answered, leave, expire, tell, untell, due, asksNothing, maySend, onItsWay, outlook };

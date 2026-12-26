@@ -21,7 +21,8 @@
  *   refusal        a record: it ends every turn instead of an answer
  *   running        the folder with Claude Code's own list of what runs. It stands in there, too, as <pid>.json
  *
- * And for as long as they are there, three files beside that one:
+ * And for as long as they are there, four files beside that one:
+ *   <file>.quiet   a message that it has taken is in no transcript yet, though the hook says `running`
  *   <file>.dialog  a permission is asked for (HG_FAKE_DIALOG_FILE of the box). What is answered goes to <file>.answered
  *   <file>.view    it shows what is in there, instead of its box. What is typed then goes to `said`, as `<name>! <JSON>`
  *   <file>.editor  it has opened an editor in a window of its own: the box stays on the screen, and the editor's program has
@@ -58,8 +59,12 @@ function show(file) {
 }
 
 const there = (what) => fs.existsSync(`${FILE}.${what}`);
+let taking = null;    // the message whose record is still to come
 function turn(text) {
   note(`: ${text}`);
+  taking = text;
+}
+function writeDown(text) {
   record({ type: 'user', message: { role: 'user', content: text } });
   if (me.refusal) { record(me.refusal); return; }
   record({ type: 'assistant', message: { role: 'assistant', model: 'claude-opus-5', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] } });
@@ -86,6 +91,7 @@ setInterval(() => {
     else process.stdin.pause();
     editor = editor ? null : spawn('sh', ['-c', `exec cat > '${FILE}.edited'`], { stdio: ['inherit', 'ignore', 'ignore'] });
   }
+  if (taking !== null && !there('quiet')) { const text = taking; taking = null; writeDown(text); }
   for (const line of linesOf(SENT).slice(sent)) {
     sent++;
     hookSays('running');

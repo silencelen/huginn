@@ -214,7 +214,10 @@ const STOP_GATHER_MS = 60 * 1000;
  *   word    `stopped`, or else the session's own state
  *   moved   started with another account, so its next message brings up Claude Code's question
  *   from    that account, where one answer given in another session from there sets this one going (lib/accountgoon.js)
- *   goesOn  the answer has been given and it goes on by itself, so there is nothing to say of it
+ *   goesOn  the answer has been given and it goes on by itself, so there is nothing to say of it. Once that is over and it
+ *           stands there still, that is news, whatever was said of it before
+ *   free    its next message brings up no question
+ *   waits   and it is to go on by itself, but cannot: `hold`, while nobody may, or `turn`
  *   seenAt  since when it has waited to be said (ms)
  *   saidAt  set on the observation that says it: decideAlerts sees the edge, and a tick that reaches nobody takes it
  *           off again. An observation with none before it says nothing of the past, here either
@@ -229,15 +232,17 @@ function carryAccountStops(prev, rows, stops, nowMs) {
     const had = own(prev && prev.accountStops, r.name);
     const id = r.needs === 'account' ? `${r.claudeSessionId || ''}@${r.stateSince}` : null;
     if (!id && !had) continue;
-    const same = had && (!id || had.id === id);
     const stop = (id && stops.get(r.name)) || {};
+    const same = had && (!id || had.id === id) && !(id && had.goesOn && !stop.goesOn);
+    const byItself = maySend(r);
     out[r.name] = {
       id: id || had.id,
       word: id ? 'stopped' : r.state ?? null,
       moved: id ? !!stop.moved : had.moved,
       seenAt: same && had.word === 'stopped' ? had.seenAt : nowMs,
       saidAt: same ? had.saidAt : prev ? null : nowMs,
-      ...(stop.goesOn ? { goesOn: true } : stop.from && maySend(r) ? { from: stop.from } : {}),
+      ...(stop.goesOn ? { goesOn: true } : stop.from && byItself ? { from: stop.from } : {}),
+      ...(stop.free ? { free: true, ...(stop.waits && byItself ? { waits: stop.waits } : {}) } : {}),
     };
   }
   const unsaid = Object.values(out).filter((s) => s.word === 'stopped' && !s.saidAt && !s.goesOn);
@@ -273,6 +278,23 @@ function oneAnswer(names, obs) {
     ? ' Answer one of them with "Continue, and don\'t ask again", and the others from that account go on by themselves.' : '';
 }
 
+/**
+ * How [names] go on, all of them started with another account: by the next message, and by themselves where that is so for
+ * every one of them.
+ */
+function howTheyGoOn(names, obs) {
+  const of = names.map((n) => own(obs.accountStops, n));
+  const [each, they, themselves] = names.length === 1 ? ['it', 'It', 'itself'] : ['each', 'They', 'themselves'];
+  const next = `Your next message to ${each}`;
+  const free = of.filter((s) => s.free).length;
+  if (!free) return `${next} brings up the question of how it goes on.${oneAnswer(names, obs)}`;
+  if (free < names.length) return `${next} sets it going, or brings up the question of how it goes on.`;
+  if (of.every((s) => s.waits === 'hold')) {
+    return `${they} will go on by ${themselves}, but not while new work is held or the account's usage is nearly used up. ${next} sets it going at once.`;
+  }
+  return `${of.every((s) => s.waits) ? `${they} should go on by ${themselves}, but could not so far. ` : ''}${next} sets it going.`;
+}
+
 /** a, b and 3 more. */
 const named = (names, max = 10) => names.slice(0, max).join(', ') + (names.length > max ? ` and ${names.length - max} more` : '');
 
@@ -288,7 +310,7 @@ function stopAlert(names, obs, now) {
     return {
       ...askAlert(name, obs),
       text: `Claude Code session ${name} stopped: ${moved
-        ? 'it was started with another account. Your next message to it brings up the question of how it goes on.'
+        ? `it was started with another account. ${howTheyGoOn(names, obs)}`
         : 'it could not go on with its sign-in. The last line of its conversation says what to do.'}`,
       stopped: names,
     };
@@ -299,7 +321,7 @@ function stopAlert(names, obs, now) {
     subject: '',
     title: `${names.length} sessions need you`,
     text: `${names.length} Claude Code sessions stopped: ${named(names)}. ${moved
-      ? `They were started with another account. Your next message to each brings up the question of how it goes on.${oneAnswer(names, obs)}`
+      ? `They were started with another account. ${howTheyGoOn(names, obs)}`
       : 'They could not go on with the sign-in they were started with. The last line of each conversation says what to do.'}`,
     stopped: names,
   };
@@ -319,7 +341,7 @@ function humanDuration(ms) {
  *              sessionsSince?:{name:epochSec}, sessionsAttached?:{name:true},
  *              sessionsProject?:{name:{id, name, role}}, projectBursts?:{projectId:burst},
  *              chatAsks?:{id:{title, asks:[{id, text, fingerprint}]}},
- *              accountStops?:{name:{id, word, moved, seenAt, saidAt, from?, goesOn?}}}
+ *              accountStops?:{name:{id, word, moved, seenAt, saidAt, from?, goesOn?, free?, waits?}}}
  * @param next  current, same shape
  * @param sent  {key: timestampMs} of what has already been said
  * @param now   ms
@@ -347,10 +369,11 @@ function decideAlerts(prev, next, sent, now, prevAt = 0) {
     // Only the TRANSITION into needing an answer. A session that has been waiting
     // for an hour has not become newsworthy again. One that Claude Code stopped
     // over its account has a notice of its own, below; the question that comes
-    // after that is news only as long as nobody was told of the stop.
+    // after that is news only as long as nobody was told of the stop, or where
+    // it was to go on by itself.
     const stop = own(next.accountStops, name);
     const stopWas = own(prev.accountStops, name);
-    const untold = !!stopWas && stopWas.word === 'stopped' && !stopWas.saidAt && !!stop && stop.word === 'attention';
+    const untold = !!stopWas && stopWas.word === 'stopped' && (!stopWas.saidAt || stopWas.goesOn) && !!stop && stop.word === 'attention';
     if (state === 'attention' && (before !== 'attention' || untold) && !(stop && stop.word === 'stopped')) {
       const key = `session:${name}`;
       if (fresh(key)) {

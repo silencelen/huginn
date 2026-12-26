@@ -10,6 +10,7 @@ const assert = require('node:assert');
 const path = require('node:path');
 const { lift, between } = require('./ladder-lift');
 const accountSwitch = require('../lib/accountswitch');
+const { carryAccountStops, decideAlerts } = require('../lib/alerts');
 
 const uuid = (n) => `00000000-0000-4000-8000-0000000000${n}`;
 const [A, B, C, ORG] = [uuid('a1'), uuid('b2'), uuid('c3'), uuid('0f')];
@@ -131,6 +132,16 @@ function host(kept = { slug: B, account: B, at: T0 - 3600 * S, open: {}, moves: 
     }
     return rows;
   };
+  let seen = { sessions: {}, accountStops: {} };
+  /** The alert watcher's tick. What it says goes to `said`. */
+  w.said = [];
+  w.watch = async () => {
+    const rows = await w.look();
+    const stops = new Map(rows.map((r) => [r.name, w.sessions.get(r.name).told]));
+    const now = { sessions: Object.fromEntries(rows.map((r) => [r.name, r.state])), accountStops: carryAccountStops(seen, rows, stops, w.ms) };
+    for (const a of decideAlerts(seen, now, {}, w.ms).alerts) if (a.kind !== 'session_resolved') w.said.push(a.text);
+    seen = now;
+  };
   /** Ten seconds later: the watchers have looked at the sessions, the queues have been gone through, and this has its turn. */
   w.tick = async (times = 1) => {
     for (let i = 0; i < times; i++) {
@@ -156,6 +167,21 @@ async function stoppedHost(...names) {
   await w.tick();
   return w;
 }
+
+/** So many seconds of [w], the alert watcher's looks included. Whoever has had the message is at work by the next one. */
+async function watched(w, seconds) {
+  for (let t = 0; t < seconds; t += 10) {
+    for (const name of w.names()) {
+      const s = w.sessions.get(name);
+      if (s.stop && s.stop.message) Object.assign(s, { stop: null, word: 'running', since: w.ms });
+    }
+    await w.tick();
+    await w.watch();
+  }
+}
+const stopped = (names, next) => (names.length === 1 ? `Claude Code session ${names[0]} stopped: it was` : `${names.length} Claude Code sessions stopped: ${names.join(', ')}. They were`)
+  + ` started with another account. ${next}`;
+const ONE_ANSWER = 'Your next message to each brings up the question of how it goes on. Answer one of them with "Continue, and don\'t ask again", and the others from that account go on by themselves.';
 
 test('the pairs in Claude Code\'s file, by account, in their direction', () => {
   const { movesIn, approvedMoves } = accountSwitch;
@@ -738,7 +764,7 @@ test('an answer that leads to another account than the host\'s sets nobody going
   const w = await stoppedHost('a');
   w.agrees(pair(A, C));                          // its question was up when the host was signed in to this one
   await w.tick(200);
-  assert.deepEqual(w.typed, []);
+  assert.deepEqual([w.typed, w.sessions.get('a').told.goesOn], [[], undefined]);
   w.switchTo(C);
   await w.tick(5);
   assert.deepEqual([w.names(), w.kept().next], [['a'], []]);
@@ -893,7 +919,6 @@ test('one that is made while the file is being looked at has a look of its own',
 });
 
 test('a notice says what one answer does only while none that it names is too old for that', async () => {
-  const { carryAccountStops, decideAlerts } = require('../lib/alerts');
   const w = host();
   /** The notice of all that stand stopped now, as the daemon's list has them. */
   const notice = async () => {
@@ -928,7 +953,178 @@ test('what can be said of a stopped session: one answer would set it going, it g
   assert.deepEqual(said('b'), { from: undefined, goesOn: true });
   w.sessions.get('a').stop.message = false;      // it was told, and refused once more
   await w.look();
+  assert.deepEqual(said('a'), { from: undefined, goesOn: true }, 'its message may be on its way still');
+  await w.tick(20);
+  await w.look();
   assert.deepEqual(said('a'), { from: undefined, goesOn: undefined });
+});
+
+// ---- what their person is told meanwhile (lib/alerts.js) --------------------------------------------------
+
+test('while they go on, one every twenty seconds, nobody is said to need their person, however long the line', async () => {
+  const w = host();
+  await w.watch();
+  const names = Array.from({ length: 30 }, (_, i) => `s${i + 10}`);
+  names.forEach((n, i) => w.stopped(n, 40 - i));
+  w.agrees(pair(A, B));
+  await watched(w, 900);
+  assert.deepEqual([w.names(), w.said], [names, []]);
+});
+
+test('nor when the answer comes just before they would have been said', async () => {
+  for (const at of [30, 40, 50, 60]) {
+    const w = host();
+    await w.watch();
+    ['a', 'b', 'c'].forEach((n, i) => w.stopped(n, 3 - i));
+    await watched(w, at);
+    w.agrees(pair(A, B));
+    await watched(w, 120);
+    assert.deepEqual([w.names(), w.said], [['a', 'b', 'c'], []], `answered after ${at} s`);
+  }
+});
+
+test('nor while the message is on its way, whichever its session shows first: its hook\'s word or the record of it', async () => {
+  const shows = { hook: (w, s) => { Object.assign(s, { word: 'running', since: w.ms }); }, record: (w, s) => { s.stop = { ...s.stop, message: true }; } };
+  for (const order of [['hook', 'record'], ['record', 'hook']]) {
+    const w = host();
+    await w.watch();
+    ['a', 'b', 'c', 'd'].forEach((n, i) => w.stopped(n, 9 - i));
+    const { typeIntoClaude } = w.box;
+    w.box.typeIntoClaude = async (name, ...rest) => {
+      const s = w.sessions.get(name);
+      const { stop } = s;
+      const r = await typeIntoClaude(name, ...rest);
+      s.stop = { ...stop, message: false };      // it is typed, and nothing tells of it yet
+      await w.watch();
+      for (const what of order) { shows[what](w, s); await w.watch(); }
+      s.stop = null;
+      w.works(name);
+      await w.watch();
+      return r;
+    };
+    w.agrees(pair(A, B));
+    await watched(w, 300);
+    assert.deepEqual([w.names(), w.said], [['a', 'b', 'c', 'd'], []], order.join(' first, then '));
+  }
+});
+
+test('nor while a draft holds the message in its queue for a moment. One that it did not set going is said a little later', async () => {
+  for (const lost of [false, true]) {
+    const w = host();
+    await w.watch();
+    const a = w.stopped('a', 5);
+    const { enqueueSend } = w.box;
+    w.box.enqueueSend = async (...args) => { a.holds = 'just begun'; return enqueueSend(...args); };
+    w.agrees(pair(A, B));
+    await watched(w, 70);
+    assert.equal(a.queue.length, 1);
+    if (lost) a.queue.shift();                   // the daemon has ended in between, say
+    a.holds = '';
+    await watched(w, 40);
+    assert.deepEqual([w.names(), w.said], [lost ? [] : ['a'], []]);
+    await watched(w, 300);
+    assert.deepEqual(w.said, lost ? [stopped(['a'], 'Your next message to it sets it going.')] : []);
+  }
+});
+
+test('after a second switch those that are left are said to need their person again, and one more answer sets them going', async () => {
+  for (const [before, more] of [[20, []], [80, [stopped(['a', 'b', 'c', 'd'], ONE_ANSWER)]]]) {   // answered before the first notice, or by it
+    const w = host();
+    await w.watch();
+    ['a', 'b', 'c', 'd'].forEach((n, i) => w.stopped(n, 9 - i));
+    await watched(w, before);
+    w.agrees(pair(A, B));
+    await watched(w, 30);
+    assert.deepEqual([w.names(), w.said], [['a'], more]);
+    w.switchTo(C);
+    await watched(w, 50);
+    assert.deepEqual(w.said, more, 'whoever stops now is to be in that notice as well');
+    await watched(w, 3600);
+    assert.deepEqual([w.names(), w.said], [['a'], [...more, stopped(['b', 'c', 'd'], ONE_ANSWER)]]);
+    w.agrees(pair(A, B), pair(A, C));
+    await watched(w, 300);
+    assert.deepEqual([w.names(), w.said.length], [['a', 'b', 'c', 'd'], more.length + 1]);
+  }
+});
+
+test('held for minutes, by a hold on new work or by usage, they are said, with what holds them. Once that is over they go on', async () => {
+  const says = 'They will go on by themselves, but not while new work is held or the account\'s usage is nearly used up. Your next message to each sets it going at once.';
+  for (const [what, begins, ends] of [
+    ['a hold', (w) => w.files.add('STOP'), (w) => w.files.clear()],
+    ['usage', (w) => { w.windows = { weekly_all: { percent: 95, severity: 'normal' } }; }, (w) => { w.windows = {}; }],
+  ]) {
+    const w = host();
+    await w.watch();
+    ['a', 'b', 'c'].forEach((n, i) => w.stopped(n, 9 - i));
+    begins(w);
+    w.agrees(pair(A, B));
+    await watched(w, 300);
+    assert.deepEqual(w.said, [], `${what}: it may be over in a moment`);
+    await watched(w, 3600);
+    assert.deepEqual([w.names(), w.said], [[], [stopped(['a', 'b', 'c'], says)]], what);
+    ends(w);
+    await watched(w, 300);
+    assert.deepEqual([w.names(), w.said.length], [['a', 'b', 'c'], 1], what);
+  }
+});
+
+test('one that something else holds up is said as well, once the others have gone on', async () => {
+  const says = 'It should go on by itself, but could not so far. Your next message to it sets it going.';
+  for (const what of [{ holds: 'half a sentence' }, { away: true }, { row: { headroom: { autoResume: true, family: 'fable' } } }]) {
+    const w = host();
+    await w.watch();
+    ['a', 'b', 'c'].forEach((n, i) => w.stopped(n, 9 - i));
+    w.files.add('STOP-FABLE');
+    Object.assign(w.sessions.get('a'), what);
+    w.agrees(pair(A, B));
+    await watched(w, 300);
+    assert.deepEqual([w.names(), w.said], [['b', 'c'], []]);
+    await watched(w, 3600);
+    assert.deepEqual([w.names(), w.said], [['b', 'c'], [stopped(['a'], says)]], JSON.stringify(what));
+  }
+});
+
+test('one that was to go on by itself and is asked all the same is said, though a notice had named it before', async () => {
+  const w = host();
+  await w.watch();
+  const a = w.stopped('a', 9);
+  w.stopped('b', 8);
+  await watched(w, 80);
+  assert.deepEqual(w.said, [stopped(['a', 'b'], ONE_ANSWER)]);
+  w.agrees(pair(A, B));
+  await w.tick();
+  await w.watch();
+  const { typeIntoClaude } = w.box;
+  w.box.typeIntoClaude = async (...args) => {    // it is of another organisation, say
+    const r = await typeIntoClaude(...args);
+    if (args[0] === 'a') Object.assign(a, { word: 'running', since: w.ms, asks: true, stop: { ...a.stop, message: true } });
+    return r;
+  };
+  await w.tick();
+  await w.watch();
+  assert.deepEqual(w.said.slice(1), ['Claude Code session a is waiting for an answer.']);
+});
+
+test('where the next message brings up no question it is not said to: the pair is answered for good, or the host is back on their account', async () => {
+  const w = host();
+  await w.watch();
+  const off = { row: { headroom: { autoResume: false, family: 'opus' } } };
+  w.stopped('off', 5, off);
+  w.agrees(pair(A, B));
+  await watched(w, 120);
+  assert.deepEqual(w.said, [stopped(['off'], 'Your next message to it sets it going.')]);
+  w.stopped('off-2', 5, off);
+  w.stopped('other', 5, { account: C });
+  await watched(w, 900);
+  assert.deepEqual(w.said.slice(1), [stopped(['off-2', 'other'], 'Your next message to each sets it going, or brings up the question of how it goes on.')]);
+
+  const back = host();
+  await back.watch();
+  back.stopped('a', 5);
+  back.stopped('b', 5);
+  back.switchTo(A);
+  await watched(back, 120);
+  assert.deepEqual(back.said, [stopped(['a', 'b'], 'Your next message to each sets it going.')]);
 });
 
 // ---- what the daemon reads for it ----------------------------------------------------------------

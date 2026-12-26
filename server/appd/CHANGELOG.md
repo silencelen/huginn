@@ -23,7 +23,8 @@ version number collided. Entries below are reconstructed from the shipping commi
 - The message is typed only where Claude Code itself is known to read it, which is asked again right before it is typed and
   right before its Enter. Where a shell, an editor or another conversation has the pane by then, nothing is typed, and the
   session waits and stays shown as stopped.
-- The notice about several sessions that stopped says what one answer does, where that is so for each of them.
+- The notice about several sessions that stopped says what one answer does, where that is so for each of them, and which
+  need no answer but a message. Those that go on by themselves are not in it, unless something holds them up for minutes.
 
 ### Tests
 - The answer, the order, the pace and everything that holds or leaves out a session, on a clock of the test's own; and

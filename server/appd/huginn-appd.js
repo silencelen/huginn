@@ -11376,6 +11376,8 @@ const answers = new Map();
 let lookedFor = null;
 /** An answer is taken once: so many looks in a row were made again, because a stopped session could not be read. */
 let unreadLooks = 0;
+/** Whether there was no room for anybody (roomToGoOn) when the next one in line was to go on. */
+let noRoom = false;
 
 /** The account this host is signed in to. Null when nobody can tell, undefined while a change of it is being looked at. */
 function hostAccount() {
@@ -11389,11 +11391,16 @@ function hostAccount() {
 function standsStopped(name, st, stop) {
   // One whose sign-in is gone, or that has a message already, does not go on by an answer in another session. Nor does one
   // that has no time in its record (`refusedAt`), where `at` is that of the work before it.
-  if (!st.sessionId || !stop.moved || stop.message || stop.refusedAt === null) { standing.delete(st.sessionId); return stop; }
+  if (!st.sessionId || !stop.moved || stop.message || stop.refusedAt === null) {
+    standing.delete(st.sessionId);
+    // The message may be the daemon's own, with its hook's word still to come.
+    const itsOwn = accountGoOn.onItsWay(accountChoice.get(), { id: st.sessionId, stop: stop.at }, Date.now());
+    return itsOwn ? { ...stop, goesOn: true } : stop;
+  }
   const had = standing.get(st.sessionId);
   const s = had && had.stop === stop.at ? had : { id: st.sessionId, stop: stop.at, from: undefined, told: undefined };
   standing.set(s.id, Object.assign(s, { name, file: st.transcript, seen: Date.now() }));
-  return { ...stop, ...accountGoOn.outlook(accountChoice.get(), s, hostAccount(), Date.now()) };
+  return { ...stop, ...accountGoOn.outlook(accountChoice.get(), s, hostAccount(), Date.now(), { held: noRoom, coming: [...answers.keys()] }) };
 }
 
 /** Reads from its transcript what [s] of `standing` does not say yet, once. A read that fails is made again. */
@@ -11590,7 +11597,8 @@ async function nextGoesOn() {
   const kept = accountChoice.get();
   if (!accountGoOn.inLine(kept).length || !accountGoOn.due(kept, Date.now(), GO_ON_GAP_MS - GO_ON_LOOK_MS / 2)) return;
   if (!hostAccount()) return;   // all of them wait for that (mayGoOn), and none is looked at before another
-  const rows = (await roomToGoOn()).any ? await listSessions({ shared: true }) : null;
+  noRoom = !(await roomToGoOn()).any;
+  const rows = noRoom ? null : await listSessions({ shared: true });
   if (!rows) return;
   for (const n of accountGoOn.inLine(accountChoice.get())) {
     if (Math.abs(Date.now() - n.at) < GO_ON_SETTLE_MS) continue;

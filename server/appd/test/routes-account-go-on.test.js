@@ -169,6 +169,13 @@ const kept = () => ({ moves: [], next: [], told: {}, ...JSON.parse(readOr(inTmp(
 /** Those of [names] that stand in line. */
 const inLine = (...names) => names.filter((n) => kept().next.some((x) => x.id === of.get(n).sessionId));
 const wentOn = () => logged().split('\n').filter((l) => l.includes('go on by themselves'));
+const ALERTS = () => inTmp('data', 'alerts.json');
+const alertState = () => { try { return JSON.parse(readOr(ALERTS())); } catch { return {}; } };
+/** The watcher whose notices reach the person has looked at the sessions, from now on. */
+async function watched() {
+  const since = Date.now() + 500;
+  await until('a look of the watcher', () => alertState().prevAt > since);
+}
 async function start(gapMs = 300) {
   const from = logged().length;   // what the one before it has printed is no word of this one's
   const logFd = fs.openSync(inTmp('daemon.log'), 'a');
@@ -202,7 +209,7 @@ done
 echo "$*" >> '${tmp}/calls'
 exec '${real}' "$@"
 `, { mode: 0o755 });
-  fs.writeFileSync(inTmp('relay.sh'), 'exit 0\n');
+  fs.writeFileSync(inTmp('relay.sh'), `printf '%s\\0' "$2" >> '${tmp}/relayed'\n`);   // bash <script> --message <text> …
   fs.writeFileSync(inTmp('claude', '.credentials.json'), JSON.stringify(credentials('tok-two')), { mode: 0o600 });
   const identityBlock = ({ email, uuid: accountUuid }) => ({ accountUuid, emailAddress: email });
   fs.writeFileSync(inTmp('claude.json'), JSON.stringify({ oauthAccount: identityBlock(TWO) }));
@@ -354,6 +361,40 @@ test('the daemon is killed between two of them, and between the note and the mes
   await goesOn('k3');
   assert.deepEqual(saidTo('k1', 'k2', 'k3'), [`k1: ${MESSAGE}`, `k3: ${MESSAGE}`]);
   assert.equal(await needs('k2'), 'account', 'it waits for its person, as any that is stopped');
+});
+
+test('while one is sent on it is not said to need its person, however little of that the daemon has seen so far', async () => {
+  const account = started(19);
+  await Promise.all([session('n1', account), session('n2', account), session('n3', started(20))]);
+  const names = ['n1', 'n2', 'n3'];
+  await stop(...names);
+  fs.writeFileSync(inTmp('headroom', 'STOP'), '');   // nobody goes on yet
+  agree(account);
+  await until('both in line', () => inLine('n1', 'n2').length === 2);
+  const stops = () => (alertState().prev || {}).accountStops || {};
+  await until('all three known to the watcher', () => names.every((n) => stops()[PFX + n]));
+
+  // They have stood there for longer than the minute in which a notice waits for others that stop.
+  await stopDaemon(daemon);
+  const st = alertState();
+  for (const n of names) st.prev.accountStops[PFX + n].seenAt -= 120_000;
+  fs.writeFileSync(ALERTS(), JSON.stringify(st));
+  fs.unlinkSync(inTmp('headroom', 'STOP'));
+  rightBefore('n1', 'paste', `until [ -e '${tmp}/type' ]; do sleep 0.05; done`);
+  fs.writeFileSync(inTmp('n1.json.quiet'), '');
+  await start();
+  await happened('n1');                              // it is written down as told, and nothing is typed
+  await watched();
+  fs.writeFileSync(inTmp('type'), '');
+  await goesOn('n1');                                // its hook has said so, and its transcript does not
+  await watched();
+  fs.unlinkSync(inTmp('n1.json.quiet'));
+  await goesOn('n2');
+  await watched();
+  const relayed = readOr(inTmp('relayed')).split('\0').filter((t) => names.some((n) => t.includes(PFX + n)));
+  assert.deepEqual(relayed.map((t) => t.split('\n')[1]), [
+    `Claude Code session ${PFX}n3 stopped: it was started with another account. Your next message to it brings up the question of how it goes on.`,
+  ]);
 });
 
 // ---- who has the pane in front --------------------------------------------------------------------
