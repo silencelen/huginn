@@ -679,9 +679,11 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
    question (`shellAlone`), as the last frame of one that was killed asks nothing any more, before the
    first key, before the paste and before the Enter. The processes tell that, and not the prompt, which
    may look like Claude Code's (`onlyShell`): a shell of `runtime.js`'s list is in front and takes its
-   commands from the terminal, and neither a Claude Code nor another program reads there. What is behind
-   `ssh`, in a container or in a tmux inside the pane cannot be told, and is judged by its prompt alone
-   (`submitRefusal`).
+   commands from the terminal, and neither a Claude Code nor another program reads there. Any other
+   program in front gets the message, and the shell runs what that does not read. One that the login
+   shell's start files run after Claude Code has ended cannot be told from one that was typed there. What
+   is behind `ssh`, in a container or in a tmux inside the pane cannot be told, either, and is judged by
+   its prompt alone (`submitRefusal`).
    Tests: `typing.test.js` (it sweeps every fixture and asserts each still reads as a dialog),
    `routes-typing.test.js`, `routes-paste-delivery.test.js`, `routes-paste-settle.test.js`,
    `paste-echo.test.js`, `bare-shell.test.js`, `routes-paste-echo.test.js`,

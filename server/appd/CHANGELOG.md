@@ -27,7 +27,9 @@ version number collided. Entries below are reconstructed from the shipping commi
   whatever its prompt looks like, and nothing is typed; an app can tell that by the error's `reason: "shell"`. After
   anything but a `$`, `#`, `%` or `>`, as after `❯` or `➜`, the shell ran it. A question that Claude Code has left behind
   there does not hold it, either. A shell command that is sent there on purpose is refused now, too, also with Send in
-  the Android app's Screen tab. Typed key by key in the Screen tab, it still runs.
+  the Android app's Screen tab. Typed key by key in the Screen tab, it still runs. While another program runs there, a
+  message still goes to that program, and what it does not read is run by the shell. The shell's start files may run one
+  right after Claude Code has ended, such as a greeting.
 - The e-mail addresses in "This session belongs to another account" are not sent to the push service or to Telegram.
   Both messages say only that the session asks, without its options, so it is answered in the app. In the journal,
   addresses are left out of the label of an answer, of the rows of the pane and of what the prompt box holds.
