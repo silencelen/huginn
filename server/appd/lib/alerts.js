@@ -230,10 +230,10 @@ function carryAccountStops(prev, rows, stops, nowMs) {
   for (const r of rows || []) {
     const of = `${r.claudeSessionId || ''}@`;
     const id = r.needs === 'account' ? `${of}${r.stateSince}` : null;
-    const had = (r.claudeSessionId && were.find((s) => s.id.startsWith(of))) || own(prev && prev.accountStops, r.name);
+    const had = r.claudeSessionId ? were.find((s) => s.id.startsWith(of)) : own(prev && prev.accountStops, r.name);
     if (!id && !had) continue;
     // One that stands stopped has not stopped anew, though the end of its transcript may show only its last refusal.
-    const same = had && (!id || had.id === id || (had.word === 'stopped' && had.id.startsWith(of)));
+    const same = had && (!id || had.id === id || had.word === 'stopped');
     out[r.name] = {
       id: same ? had.id : id,
       word: id ? 'stopped' : r.state ?? null,

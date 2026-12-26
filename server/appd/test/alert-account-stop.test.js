@@ -175,6 +175,17 @@ test('a stop is one stop, gone for a look or refused once more; the next one is 
   assert.deepEqual(w.news().map((a) => a.text), [ORDERED('a'), ORDERED('a')]);
 });
 
+test('one that is renamed before it was said is said by its new name, whatever has its old one since', async () => {
+  const w = watcher();
+  await w.tick(0);
+  stop(w, [stopped('a')]);
+  await w.run(10, 30);
+  // The list has a new session by the old name, before the renamed one.
+  stop(w, [{ ...row('a'), claudeSessionId: 'id-new' }, { ...stopped('b', 5), claudeSessionId: 'id-a' }]);
+  await w.run(40, 7200);
+  assert.deepEqual(w.news().map((a) => [a.at, a.text]), [[70, ORDERED('b')]]);
+});
+
 test('the question it asks is announced as a question, unless the stop was said', async () => {
   const w = watcher();
   w.sessions = [row('early'), row('late')];
