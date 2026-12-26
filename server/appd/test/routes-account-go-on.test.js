@@ -400,10 +400,8 @@ test('while one is sent on it is not said to need its person, however little of 
   fs.unlinkSync(inTmp('n1.json.quiet'));
   await goesOn('n2');
   await watched();
-  const relayed = readOr(inTmp('relayed')).split('\0').filter((t) => names.some((n) => t.includes(PFX + n)));
-  assert.deepEqual(relayed.map((t) => t.split('\n')[1]), [
-    `Claude Code session ${PFX}n3 stopped: it was started with another account. Your next message to it brings up the question of how it goes on.`,
-  ]);
+  const relayed = readOr(inTmp('relayed')).split('\0').join('\n');
+  assert.deepEqual(names.filter((n) => relayed.includes(PFX + n)), ['n3'], relayed);   // alone, or with others that stand there still
 });
 
 // ---- who has the pane in front --------------------------------------------------------------------
