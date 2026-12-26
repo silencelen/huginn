@@ -98,10 +98,11 @@ function claude(name, account, more = {}) {
 }
 /**
  * A session at work, started with [account]. A shell with the prompt [behind] is left there once Claude Code has ended, as
- * `cc` starts a session; or somebody has typed it at a shell's prompt, [byHand].
+ * `cc` starts a session; or somebody has typed it at a shell's prompt, [byHand]. With [through] it has a terminal of its
+ * own, and `script` passes on what is typed.
  */
-async function session(name, account, { behind = null, byHand = null, ...more } = {}) {
-  const run = claude(name, account, more);
+async function session(name, account, { behind = null, byHand = null, through = false, ...more } = {}) {
+  const run = through ? `script -qc '${claude(name, account, more)}' /dev/null` : claude(name, account, more);
   const { sessionId, transcript, cwd, state } = of.get(name);
   sh(['new-session', '-d', '-s', PFX + name, '-c', tmp, '-x', '80', '-y', '24', byHand ? shell(byHand) : behind ? `${run}; exec ${shell(behind)}` : run]);
   of.get(name).pane = sh(['display-message', '-p', '-t', `=${PFX}${name}:`, '#{pane_id}']).trim();
@@ -117,6 +118,14 @@ async function session(name, account, { behind = null, byHand = null, ...more } 
 /** The process of the stand-in for conversation [name], by its own word. */
 const pidOf = (name) => (fs.readdirSync(inTmp('claude', 'sessions')).map((f) => JSON.parse(readOr(inTmp('claude', 'sessions', f)) || '{}'))
   .find((r) => r.sessionId === of.get(name).sessionId) || {}).pid;
+/** The process [called] so that it was started by, however far up. */
+const above = (name, called) => {
+  for (let pid = pidOf(name); ;) {
+    const [, comm, ppid] = /^\d+ \((.*)\) \S (\d+)/s.exec(readOr(`/proc/${pid}/stat`));
+    if (comm === called) return pid;
+    pid = Number(ppid);
+  }
+};
 const row = async (name) => (await api('/v1/sessions')).body.sessions.find((s) => s.name === PFX + name);
 const needs = async (name) => (await row(name)).needs;
 /** Claude Code stops them over their account, one after the other, and the daemon has seen it. */
@@ -439,6 +448,7 @@ test('it goes only where Claude Code itself has the pane in front, at its empty 
       [`aside-${p}`, [{ byHand: prompt }, async (n) => { await putAside(n); press(n, '-l', beginsACommand(n)); }, backInFront]],
     ])),
     frozen: [{ behind: '$ ' }, async (n) => { process.kill(pidOf(n), 'SIGSTOP'); }, (n) => { process.kill(pidOf(n), 'SIGCONT'); }],
+    'passed-on': [{ behind: '$ ', through: true }, async (n) => { process.kill(above(n, 'script'), 'SIGSTOP'); }, (n) => { process.kill(above(n, 'script'), 'SIGCONT'); }],
     window: [{}, async (n) => { windowWith(n, shell('❯ ')); await until(`${n}: the other window`, () => !paneOf(n).includes(RULE)); press(n, '-l', beginsACommand(n)); }, closeWindow],
     'another-claude': [{}, async (n) => { windowWith(n, claude('its-neighbour', account)); await until(`${n}: the other window`, () => of.get('its-neighbour') && pidOf('its-neighbour') && paneOf(n).includes(HINT)); }, closeWindow],
     'a-new-claude': [{}, async (n) => { windowWith(n, claude('new-neighbour', account, { running: null })); await until(`${n}: the other window`, () => !paneOf(n).includes(RULE)); await until(`${n}: its box`, () => paneOf(n).includes(HINT)); }, closeWindow],

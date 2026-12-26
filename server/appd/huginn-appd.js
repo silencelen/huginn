@@ -6062,12 +6062,13 @@ async function leftToShell(name) {
 /**
  * The processes that read the keys typed into the pane of [panePid], when every one of them is Claude Code; else null. That
  * takes more than paneReader's word for it: one that is stopped with no shell to take over leaves what is typed to whoever
- * comes after it, and an editor or a pager that it has opened reads the same terminal in its place.
+ * comes after it, as does what passes that on to it (`script`), and an editor or a pager that it has opened reads the same
+ * terminal in its place.
  */
 function claudeReads(panePid) {
   const parents = procParents();
   const reader = paneReader(panePid, parents);
-  if (!reader || !reader.claude) return null;
+  if (!reader || !reader.claude || reader.holds.some((p) => p.stopped)) return null;
   const [{ pid, tty }] = reader.holds;
   const under = new Set([pid]);
   for (const up of under) for (const [p, { ppid }] of parents) if (ppid === up) under.add(p);   // those that are added have their turn, too
