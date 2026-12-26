@@ -26,6 +26,7 @@ const PFX = `choice-${process.pid}`;
 const TMUX_SOCK = `huginn-choice-${process.pid}`;
 const BOX = path.join(__dirname, 'fixtures', 'fake-claude-bp.js');
 const QUESTION = path.join(__dirname, 'fixtures', 'fake-account-dialog.js');
+const HELD_READS = path.join(__dirname, 'fixtures', 'held-reads.js');
 const uuid = (n) => `00000000-0000-4000-8000-0000000000${n}`;
 const LOGINS = {
   'tok-one': { email: 'one@example.test', uuid: uuid('a1') },
@@ -142,13 +143,32 @@ async function switched(act) {
   await act();
   await until('the running sessions looked at', () => done() > had);
 }
-const byHand = (login) => switched(async () => assert.equal((await api(`/v1/accounts/${login.uuid}/activate`, { method: 'POST', body: '{}' })).status, 200));
+const activate = async (login) => assert.equal((await api(`/v1/accounts/${login.uuid}/activate`, { method: 'POST', body: '{}' })).status, 200);
+const byHand = (login) => switched(() => activate(login));
+/** The disk does not answer for that session's transcript, and by the end of [act] the daemon waits there. */
+async function held(name, act) {
+  const { transcript } = of.get(name);
+  await list(1);   // which has read its end
+  fs.writeFileSync(env.HG_HELD_READS, transcript);
+  await act();
+  await until('the daemon waits for the disk', () => readOr(`${env.HG_HELD_READS}.waiting`).includes(transcript));
+}
+const released = () => { for (const f of [env.HG_HELD_READS, `${env.HG_HELD_READS}.waiting`]) fs.rmSync(f); };
+
+const alertState = () => JSON.parse(readOr(path.join(tmp, 'data', 'alerts.json')) || '{}');
+/** What the daemon's next look for alerts has seen of each session. Any file beside the hook's words brings that look on. */
+async function alertLook() {
+  const from = Date.now();
+  await until('a look for alerts', () => { fs.writeFileSync(path.join(tmp, 'state', '.look'), ''); return alertState().prevAt >= from; });
+  return alertState().prev.sessions;
+}
+const noticesOf = (...names) => readOr(path.join(tmp, 'relayed')).split('\0').filter((t) => names.some((n) => t.includes(n)));
 
 async function start() {
   const from = logged().length;   // what the one before it has printed is no word of this one's
   const logFd = fs.openSync(path.join(tmp, 'daemon.log'), 'a');
   PORT = await freePortInBlock(29780, PORT, 20);
-  daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], { env: { ...env, HUGINN_APPD_PORT: String(PORT) }, stdio: ['ignore', logFd, logFd] });
+  daemon = spawn(process.execPath, ['--require', HELD_READS, path.join(__dirname, '..', 'huginn-appd.js')], { env: { ...env, HUGINN_APPD_PORT: String(PORT) }, stdio: ['ignore', logFd, logFd] });
   daemon.on('error', (e) => { throw e; });
   await ownDaemon(daemon, () => logged().slice(from), PORT);
 }
@@ -188,6 +208,7 @@ before(async () => {
     HUGINN_APPD_PLAN_TTL_MS: '1000',
     HUGINN_APPD_STARTUP_GRACE_MS: '0',
     HUGINN_APPD_TELEGRAM_SCRIPT: path.join(tmp, 'relay.sh'),
+    HG_HELD_READS: path.join(tmp, 'held'),
   };
   await switched(start);   // its first look at the login, before any session is there
 });
@@ -340,4 +361,52 @@ test('a switch back ends it, and so does the next one begin it, however the logi
   assert.ok(await looksDuring(name, async () => { await draws(name); await list(1); }) >= 1);
   await byHand(ONE);
   assert.equal(await looksDuring(name, async () => { await draws(name); await list(3); }), 0);
+});
+
+test('a question on the screen stands until it is answered, whatever account is in use by then', async () => {
+  const name = await session('stands');
+  await byHand(TWO);
+  await screen(name, QUESTION);
+  assert.deepEqual(await shown(name), NEEDS_YOU);
+  await until('its notice', () => noticesOf(name).length);
+  for (const login of [ONE, THREE, ONE]) {
+    await byHand(login);
+    assert.deepEqual(await shown(name), NEEDS_YOU, login.email);
+    assert.equal((await alertLook())[name], 'attention', login.email);
+  }
+  assert.equal(noticesOf(name).length, 1);
+  // It is gone, and the account in use is its own: there is nothing to choose any more.
+  await screen(name, BOX);
+  assert.deepEqual(await shown(name), ['idle', 'idle', 'idle']);
+  assert.equal(await looksDuring(name, async () => { await draws(name); await list(3); }), 0);
+});
+
+test('nor is it gone while the daemon goes through the sessions after the next switch', async () => {
+  const names = [await session('gap-one'), await session('gap-two')];
+  await byHand(TWO);
+  for (const name of names) {
+    await screen(name, QUESTION);
+    assert.deepEqual(await shown(name), NEEDS_YOU);
+    await until('its notice', () => noticesOf(name).length);
+  }
+  await held(names[1], () => activate(THREE));
+  const seen = await alertLook();
+  await switched(released);
+  for (const name of names) {
+    assert.deepEqual([seen[name], (await alertLook())[name]], ['attention', 'attention'], name);
+    assert.deepEqual(await shown(name), NEEDS_YOU, name);
+    assert.equal(noticesOf(name).length, 1, name);
+  }
+});
+
+test('a daemon that is stopped in the middle of that begins again', async () => {
+  await byHand(ONE);
+  const [name, other] = [await session('cut-off'), await session('cut-off-two', { account: TWO })];
+  await held(name, () => activate(TWO));
+  await stopDaemon(daemon);
+  released();
+  await switched(start);
+  await screen(name, QUESTION);
+  assert.deepEqual(await shown(name), NEEDS_YOU);
+  assert.equal(await looksDuring(other, async () => { await draws(other); await list(3); }), 0, 'it goes on with its own account');
 });

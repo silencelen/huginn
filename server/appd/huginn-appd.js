@@ -11153,12 +11153,21 @@ const listedStops = new Map();
 /**
  * The login this host was signed in to at the last look, and the sessions that were started with another one and have
  * yet to choose how they go on: { slug, account, at (ms), open: { <conversation>: { from (its account), askedAt } } }.
- * Written at a switch, of the sessions that run then (lookAtRunning), and kept over a restart of the daemon.
+ * Written at a switch, of the sessions that run then (lookAtRunning), and kept over a restart of the daemon. `on` in an
+ * entry: it goes on as things are now, and has only the question to answer that is on its screen. While a look goes
+ * on, `before` is the login of the one before it, and a daemon that is stopped in the middle of it begins again there.
  */
 const accountChoice = stateFileLib.open({
   file: path.join(DATA_DIR, 'account-choice.json'), fallback: () => ({}), log, label: 'account choice',
 });
+if ('before' in accountChoice.get()) accountChoice.get().slug = accountChoice.get().before;
 const choiceOf = (st) => (accountChoice.get().open || {})[st.sessionId] || null;
+
+/** Conversation [id] of [open] goes on without a choice; but a question that is on its screen stands until it is answered. */
+function goesOn(open, id) {
+  if (open[id].askedAt) open[id].on = true;
+  else delete open[id];
+}
 
 /** The last look at a pane for that question: name -> { at (ms, when it began), up }. */
 const questionLooks = new Map();
@@ -11192,9 +11201,9 @@ async function accountQuestionUp(name, paneAt) {
  * stopped and not asked. All of it off the loop: a stat for a transcript that has not changed, and that one capture.
  */
 async function accountWait(name, st, paneAt = null) {
-  const choice = choiceOf(st);
-  const workAt = st.state === 'attention' && !choice ? null : await lastWorkAtAsync(st.transcript);
+  const workAt = st.state === 'attention' && !choiceOf(st) ? null : await lastWorkAtAsync(st.transcript);
   if (workAt === null) return null;
+  const choice = choiceOf(st);
   const stop = accountStopAt(st.transcript);
   const asked = (ms) => { if (choice && !choice.askedAt) { choice.askedAt = ms; accountChoice.changed(); } };
   if (stop) asked(stop.refusedAt ?? stop.at);
@@ -11208,7 +11217,10 @@ async function accountWait(name, st, paneAt = null) {
     }
     if (turn === 'on' && st.state !== 'idle') return null;
   }
-  if (!(await accountQuestionUp(name, paneAt))) return null;
+  if (!(await accountQuestionUp(name, paneAt))) {
+    if (choice && choice.on && choice === choiceOf(st)) { delete accountChoice.get().open[st.sessionId]; accountChoice.changed(); }
+    return null;
+  }
   asked(Date.now());
   // Where a hook has told of the question, the session's state says so by itself.
   return st.state === 'attention' ? null : { since: choice ? choice.askedAt : st.stateSinceMs, stop: null };
@@ -11221,7 +11233,7 @@ async function closeChoice(id) {
   accountChoice.changed();
   const approved = accountSwitch.approvedMoves(await claudeConfig());
   if (!approved) return;
-  for (const [other, { from }] of Object.entries(open)) if (approved(from, account)) delete open[other];
+  for (const [other, { from }] of Object.entries(open)) if (approved(from, account)) goesOn(open, other);
   accountChoice.changed();
 }
 
@@ -21161,18 +21173,28 @@ async function lookAtRunning(d, slug, seen) {
   const account = storedUuid({ accountUuid: slug, email: d.toEmail, oauthAccount: config && config.oauthAccount });
   // The first look of all, on a host this daemon has never switched: only a session of another account says that
   // somebody has.
-  const first = !accountChoice.get().slug && !hstate().arbiter.lastSwitchAt;
+  const was = accountChoice.get();
+  const first = !was.slug && !hstate().arbiter.lastSwitchAt;
+  // All of them from the start, those that have stopped as well, and each as it was: one that asks does so all the
+  // while, however long it takes to go through them.
   const open = {};
-  accountChoice.set({ slug, account, at: Date.now(), open });
-  for (const r of running.filter((x) => seen.fates.get(x.name) !== 'keeps')) {
-    const file = seen.over ? null : transcriptPath(r.name);
+  for (const { name, claudeSessionId: id } of rows) {
+    if (!id || seen.fates.get(name) === 'keeps') continue;
+    const { from = null, askedAt = 0 } = (was.open || {})[id] || {};
+    open[id] = { from, askedAt };
+  }
+  accountChoice.set({ slug, before: was.slug ?? null, account, at: Date.now(), open });
+  for (const { name, claudeSessionId: id } of running.filter((x) => seen.fates.get(x.name) !== 'keeps')) {
+    const file = seen.over ? null : transcriptPath(name);
     const owner = file && await accountSwitch.lastOwner((from, max) => transcriptSliceAsync(file, from, max), { over: () => seen.over });
-    const fate = accountSwitch.fateOf({ version: versionOf(r), owner, account, approved });
-    seen.fates.set(r.name, fate);
-    if (fate === 'on' || (first && fate === 'may')) continue;
-    open[r.claudeSessionId] = { from: owner ? owner.account : null, askedAt: 0 };
+    const fate = accountSwitch.fateOf({ version: versionOf({ claudeSessionId: id }), owner, account, approved });
+    seen.fates.set(name, fate);
+    if (!open[id]) continue;   // it has chosen meanwhile
+    if (owner) open[id].from = owner.account;
+    if (fate === 'on' || (first && fate === 'may')) goesOn(open, id);
     accountChoice.changed();
   }
+  if (accountChoice.get().open === open) { delete accountChoice.get().before; accountChoice.changed(); }
   log(`headroom: running sessions under the account in use now: ${[...seen.fates].map(([n, f]) => `${n} ${f}`).join(', ') || 'none'}`);
 }
 

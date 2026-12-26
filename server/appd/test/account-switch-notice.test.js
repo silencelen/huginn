@@ -54,7 +54,7 @@ function daemon(sessions, { approved = {}, config, ...over } = {}) {
       };
     },
   };
-  const L = lift(['applyHeadroomAction', 'announceSwitch', 'lookAtRunning', 'claudeConfig', 'transcriptSliceAsync'], {
+  const L = lift(['applyHeadroomAction', 'announceSwitch', 'lookAtRunning', 'goesOn', 'claudeConfig', 'transcriptSliceAsync'], {
     log: (m) => { world.logs.push(m); }, GLYPH: { info: 'i' }, Date, setTimeout, clearTimeout, Buffer,
     ensureSwitchable: async () => ({ ok: true }), performSwitch: async () => ({ ok: true }),
     deliverPush: async (a) => { world.pushed.push(a); return { sent: world.sent }; },
@@ -191,27 +191,49 @@ test('after two minutes it goes out with what is known by then', async () => {
   }
 });
 
-test('those that will stop or may have a choice to make, and what each was started with is kept for it', async () => {
+test('those that will stop, may or have already have a choice to make, and what each was started with is kept for it', async () => {
   const w = daemon({
     build: { version: NOW, text: owner(A) },
     nothing: { version: NOW, text: talk(5000) },
     same: { version: NOW, text: owner(B) },
     old: { version: '2.1.338', text: owner(A) },
-    before: { version: NOW, text: owner(A), row: { state: 'attention', needs: 'account' } },
+    stopped: { version: NOW, text: owner(A), row: { state: 'attention', needs: 'account' } },
   });
-  const both = { 'id-build': { from: A, askedAt: 0 }, 'id-nothing': { from: null, askedAt: 0 } };
+  const [build, nothing, stopped] = [A, null, null].map((from) => ({ from, askedAt: 0 }));
+  const all = { 'id-build': build, 'id-nothing': nothing, 'id-stopped': stopped };
   for (const [before, lastSwitchAt, open] of [
-    [{ slug: A, open: { 'id-gone': { from: C, askedAt: 1 } } }, 0, both],
+    [{ slug: A, open: { 'id-gone': { from: C, askedAt: 1 } } }, 0, all],
+    // One that has asked is as it was. `same` goes on with this account, but for the question that is on its screen.
+    [{ slug: C, open: { 'id-build': { from: A, askedAt: 7, on: true }, 'id-same': { from: B, askedAt: 8 }, 'id-stopped': { from: A, askedAt: 9 }, 'id-old': { from: A, askedAt: 1 } } }, 0,
+      { ...all, 'id-build': { from: A, askedAt: 7 }, 'id-same': { from: B, askedAt: 8, on: true }, 'id-stopped': { from: A, askedAt: 9 } }],
     // The first look after an update, where the daemon had switched before, and where it never has.
-    [{}, 1, both],
-    [{}, 0, { 'id-build': { from: A, askedAt: 0 } }],
+    [{}, 1, all],
+    [{}, 0, { 'id-build': build, 'id-stopped': stopped }],
   ]) {
     w.choice = before;
     w.state.arbiter.lastSwitchAt = lastSwitchAt;
     await w.announce(action.detail, B);
-    assert.deepEqual([w.choice.slug, w.choice.account], [B, B]);
+    assert.deepEqual([w.choice.slug, w.choice.account, 'before' in w.choice], [B, B, false]);
     assert.deepEqual({ ...w.choice.open }, open);
   }
+});
+
+test('they have it from the start, however long it takes to read what each was started with, and one that makes it meanwhile is through', async () => {
+  let read;
+  const answers = new Promise((ok) => { read = ok; });
+  let waits = false;
+  const slow = { ...fs.promises, open: async (f, ...a) => { if (/docs\.jsonl$/.test(f)) { waits = true; await answers; } return fs.promises.open(f, ...a); } };
+  const w = daemon({ build: { version: NOW, text: owner(A) }, docs: { version: NOW, text: owner(A) }, other: { version: NOW, text: owner(A) } },
+    { fs: { promises: slow, constants: fs.constants } });
+  const asked = (askedAt) => ({ from: A, askedAt });
+  w.choice = { slug: C, open: { 'id-build': asked(3), 'id-docs': asked(4), 'id-other': asked(5) } };
+  const done = w.announce(action.detail, B);
+  for (const by = Date.now() + 20_000; !waits && Date.now() < by;) await new Promise((ok) => { setTimeout(ok, 5); });
+  assert.deepEqual([w.choice.slug, w.choice.before, { ...w.choice.open }], [B, C, { 'id-build': asked(3), 'id-docs': asked(4), 'id-other': asked(5) }]);
+  delete w.choice.open['id-docs'];
+  read();
+  await done;
+  assert.deepEqual([w.choice.slug, 'before' in w.choice, { ...w.choice.open }], [B, false, { 'id-build': asked(3), 'id-other': asked(5) }]);
 });
 
 test('it is made with an answer after the question, or with one a day after the switch', () => {

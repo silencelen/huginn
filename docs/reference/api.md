@@ -302,7 +302,8 @@ account (by the daemon itself, by `POST /v1/accounts/<slug>/activate`, or by a s
 minutes), and not for one whose transcript says that it was started with that account. Such a pane is looked at once,
 and again only when it has drawn something since, but not in the middle of a turn. That is over when Claude has
 answered after the question, when "don't ask again" was chosen for that pair of accounts in any session, when the
-account changes again, or when Claude still answers a day later.
+session's own account is in use again, or when Claude still answers a day later. A question that is on the screen by
+then stands until it is answered, whatever account is in use, and is announced once.
 
 Like any session that needs its person, it is not restarted by the daemon's own sweep, and an end that waits for it to
 settle (`soft-end`, or an archive that has it wrap up first) is called off. Restarted by hand it still reads
