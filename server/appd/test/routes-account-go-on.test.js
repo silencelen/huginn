@@ -19,7 +19,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-let PORT = 29800 + (process.pid % 20);
+let PORT = 29820 + (process.pid % 20);
 const { freePortInBlock, ownDaemon } = require('./daemon-port');
 require('./retry-fetch');
 const { stopDaemon } = require('./stop-daemon');
@@ -188,7 +188,7 @@ async function watched() {
 async function start(gapMs = 300) {
   const from = logged().length;   // what the one before it has printed is no word of this one's
   const logFd = fs.openSync(inTmp('daemon.log'), 'a');
-  PORT = await freePortInBlock(29800, PORT, 20);
+  PORT = await freePortInBlock(29820, PORT, 20);
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], {
     env: { ...env, HUGINN_APPD_PORT: String(PORT), HUGINN_APPD_GO_ON_GAP_MS: String(gapMs) }, stdio: ['ignore', logFd, logFd],
   });
