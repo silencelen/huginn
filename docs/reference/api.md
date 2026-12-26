@@ -293,7 +293,7 @@ same; the last line of the conversation says which it is, and what to do.
 A message to such a session is typed at once, as into an idle one, and brings up Claude Code's question of which
 account it goes on with. While that is up the session goes on reading `attention`, as a rule without `needs`, and
 the question is offered on `GET .../screen` like any other. Nothing answers it by itself. The stop is over with
-that question, when a message has started a turn again, or with the session.
+that question, when a message has started a turn again (its person's, or the one below), or with the session.
 
 A session that is idle when the account changes is not stopped: its next message brings the same question up, and it
 reads `attention` then, without `needs`. No hook of Claude Code's is known to report that question, so the daemon
@@ -303,6 +303,30 @@ minutes), and not for one whose transcript says that it was started with that ac
 and again only when it has drawn something since, but not in the middle of a turn. That is over when Claude has
 answered after the question, when "don't ask again" was chosen for that pair of accounts in any session, when the
 account changes again, or when Claude still answers a day later.
+
+**One answer sets the others going** (3.30.16). `Continue, and don't ask again`, chosen in any session, in an app or in a
+terminal, holds for all that go from the one account to the other: Claude Code keeps the pair in
+`approvedAccountMoves` of `~/.claude.json` and asks none of them. When a pair turns up there, the daemon sends
+`Go on from where you stopped.` to every session that stands stopped at that moment, was started with the first account
+of the pair, and is on a server signed in to the second. That is all it does: it answers the question for nobody. It
+looks at the file every ten seconds while a session is stopped, and once after its start and after every switch.
+
+- They go on one after the other, twenty seconds apart, in the order they stopped. Each reads `needs: "account"` until its
+  turn.
+- Left out are a session whose `autoResume` is off (its own, or the global one), one that is being ended, archived or
+  restarted or waits for that, and one whose question is on its screen already.
+- The message goes through the session's own queue, as an automated one. A draft in the box, a dialog or a running turn
+  holds it, and the next session has its turn meanwhile. Right before it is typed the session is looked at once more: if
+  somebody has written to it by then, or the stop is over, the message is dropped.
+- Nobody goes on while the active account's usage is at the step-down level or above, or while a hold on new work
+  (`STOP`) is armed; for a session on Fable its own window and hold count, too. After another switch the rest wait until
+  Claude Code would not ask them: on the account that was answered for, on their own, or on a third one that is answered
+  for good as well. An answer counts for a day.
+- One message for a stop, whatever happens. That it was sent is on disk before it is queued, so where the daemon ends in
+  between, that session is left stopped rather than told twice. One that stops again, or that asks all the same (Claude
+  Code keeps the pair by organization as well), is left to its person.
+- What was answered before does not count: the pairs are compared with those known at the last look, which are kept over a
+  restart. So an answer given while the daemon was down is seen, and the first start of 3.30.16 sets nobody going.
 
 Like any session that needs its person, it is not restarted by the daemon's own sweep, and an end that waits for it to
 settle (`soft-end`, or an archive that has it wrap up first) is called off. Restarted by hand it still reads
@@ -709,10 +733,10 @@ A session that asks which account it goes on with (Claude Code's `This session b
 A session that reads `needs: "account"` (see [A session stopped over its account](#a-session-stopped-over-its-account)) is announced once per stop, about a minute after it stopped, together with every other that stopped in that minute. **No buttons**: `options` and `fingerprint` are empty, and no address is in the text.
 
 - One alone is a `session_attention` with its ordinary `subject` and `title`, and `text` `Claude Code session <name> stopped: it was started with another account. Your next message to it brings up the question of how it goes on.`
-- Several are one push of the kind `sessions_stopped`: no `subject`, `title` `<n> sessions need you`, `text` e.g. `3 Claude Code sessions stopped: a, b, c. They were started with another account. Your next message to each brings up the question of how it goes on.` It names ten at most (`… and 3 more`).
+- Several are one push of the kind `sessions_stopped`: no `subject`, `title` `<n> sessions need you`, `text` e.g. `3 Claude Code sessions stopped: a, b, c. They were started with another account. Your next message to each brings up the question of how it goes on.` It names ten at most (`… and 3 more`). Where at least two of them were started with the same account, and one answer would set every one of them going, it goes on: `Answer one of them with "Continue, and don't ask again", and the others from that account go on by themselves.`
 - Where a login was refused for another reason, the text says so instead: `Claude Code session <name> stopped: it could not go on with its sign-in. The last line of its conversation says what to do.`, or `They could not go on with the sign-in they were started with. The last line of each conversation says what to do.` for several.
 
-One that goes on within the minute is not announced. One that asks its question before it was announced gets the push of that question. Telegram carries it when push reaches no device, and an alert hold keeps it back like the others. Which stops were announced is kept with the alert state, so a restart of the daemon announces none again. A client that does not know the kind posts it as a plain notification.
+One that goes on within the minute, or by itself after such an answer, is not announced. One that asks its question before it was announced gets the push of that question. Telegram carries it when push reaches no device, and an alert hold keeps it back like the others. Which stops were announced is kept with the alert state, so a restart of the daemon announces none again. A client that does not know the kind posts it as a plain notification.
 
 ### Push: `account_switch`
 
