@@ -150,7 +150,8 @@ async function sent({ text = TEXT, at = 0, again = 0, echo, box = Infinity, mark
   p = { now: 0, again, echo, box, marks, name, keeps, above, narrows, stty, asks, cursor: its, ends, says, prompt, closes,
     early: [], shown: part, typed: null, marker: null, line: null, buffer: '', submitted: [], ran: [], answered: 0, enters: [], pasted: [], journal: [], reads: 0 };
   pass(at);
-  const said = await fns.sendTextToPane('s', text);
+  let said = await fns.sendTextToPane('s', text);
+  if (said.start === 'box') { pass(200); said = await fns.sendTextToPane('s', text); }     // the queue has looked at the pane again (pumpQueue)
   const took = p.now - at;
   pass(60_000);
   return { ...p, said, took };
@@ -270,6 +271,35 @@ test('a start is found by its cursor where the terminal cannot be asked', async 
 test('where the box is there, the terminal is not asked at all', async () => {
   const w = await sent({ at: 1_000, echo: 133, box: 342 });
   assert.deepEqual([w.submitted, w.said.submitted, w.reads, w.took < 200], [[TEXT], true, 0, true]);
+});
+
+/**
+ * One pass of the queue over [texts], two by default: how the wait for a box went at each send (null: typed), and what
+ * holds the pane at each look. [ended]: during the first wait the session ends, and its queue is let go of.
+ */
+async function passOver(waits, { holds = [], texts = ['first', 'second'], ended = false } = {}) {
+  const did = [], settled = [];
+  const q = { pumping: false, timer: null, blockedBy: null, lastError: null, deliveredAt: 0,
+    entries: texts.map((text) => ({ text, kind: 'text', at: Date.now(), submit: true, settle: (v) => settled.push([text, v.delivered, v.result.message || null]) })) };
+  const sendQueues = new Map([['s', q]]);
+  const { fns: { pumpQueue } } = lift(['pumpQueue'], {
+    log: () => { }, typing, queueFor: () => q, sendQueues, sessionBorn: new Map(), sessionExists: async () => sendQueues.has('s'), armQueueTimer: () => { if (did.at(-1) !== 'later') did.push('later'); },
+    checkGates: async () => { did.push('look'); return { idle: true, composer: true, composerEmpty: true, composerHolds: '', sessionState: { state: 'idle' }, paneWhy: holds.shift() || null }; },
+    sendTextToPane: async (_, text) => { did.push(text); if (ended) sendQueues.clear(); const start = waits.shift(); return start ? { ok: false, code: 409, start, message: `no box: ${start}` } : { ok: true, submitted: true }; },
+    draftHeld: new Set(), unmarkedHeld: new Map(), lastPastedText: () => null, liveKeysAgoMs: () => null, LIVE_KEYS_WINDOW_MS: 3_000, EMPTY_BOX_WAIT_MS: 60_000, deliveryShownUp: () => true, transcriptSize: () => null,
+    noteTypedSend: () => { }, noteIntoDraft: () => { }, clearIntoDraft: () => { }, unseenDelivery: new Map(),
+  });
+  await pumpQueue('s');
+  return { did, settled, left: q.entries.map((e) => e.text), blockedBy: q.blockedBy };
+}
+test('after that wait the queue looks at the pane again before it types, once; without a box its pass is over', async () => {
+  assert.deepEqual(await passOver(['box']), { did: ['look', 'first', 'look', 'first', 'look', 'second'], settled: [['first', true, null], ['second', true, null]], left: [], blockedBy: null });
+  assert.deepEqual(await passOver(['box'], { holds: [null, 'modal'] }), { did: ['look', 'first', 'look', 'later'], settled: [], left: ['first', 'second'], blockedBy: 'modal' });
+  assert.deepEqual(await passOver(['box', 'box'], { texts: ['first'] }), { did: ['look', 'first', 'look', 'first'], settled: [['first', false, 'no box: box']], left: [], blockedBy: null });
+  assert.deepEqual(await passOver(['box'], { texts: ['first'], ended: true }), { did: ['look', 'first'], settled: [['first', false, 'no box: box']], left: [], blockedBy: null });
+  for (const start of ['none', 'over']) {
+    assert.deepEqual(await passOver([start]), { did: ['look', 'first', 'later'], settled: [['first', false, `no box: ${start}`]], left: ['second'], blockedBy: null }, start);
+  }
 });
 
 test('behind ssh, where no start is known for one, a terminal\'s log that ends at a caret goes in once', async () => {

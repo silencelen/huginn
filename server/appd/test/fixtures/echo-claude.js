@@ -13,14 +13,15 @@
  *   HG_ECHO_BOX_MS  so long after that the box is drawn; 'never'; 'other': from the start there is another screen, which
  *                   shows what is typed itself
  *   HG_ECHO_END_MS  so long after that it ends; 'told': once `<out>.end` is there; not set: never
+ *   HG_ECHO_HOLDS   what stands in the box when that is drawn: somebody has typed it at the terminal, or in an editor
  */
 const fs = require('node:fs');
 
-const { HG_ECHO_OUT: OUT, HG_ECHO_RAW_MS: RAW, HG_ECHO_BOX_MS: BOX, HG_ECHO_END_MS: END } = process.env;
+const { HG_ECHO_OUT: OUT, HG_ECHO_RAW_MS: RAW, HG_ECHO_BOX_MS: BOX, HG_ECHO_END_MS: END, HG_ECHO_HOLDS: HOLDS = '' } = process.env;
 const RULE = '─'.repeat(78);
 let drawn = false;
 let pasting = false;                                           // between the marks of a paste
-let box = '';
+let box = HOLDS;
 const draw = () => process.stdout.write(`\x1b[?2004h\x1b[?25l\n${RULE}\n❯ ${box.replace(/\n/g, '\n  ')}\n${RULE}\n  [fake] Opus 5.6 · ctx 4%\n  ⏵⏵ auto mode on (shift+tab to cycle)\n`);
 const submit = () => { if (box) fs.appendFileSync(OUT, `${box}\n`); box = ''; };
 

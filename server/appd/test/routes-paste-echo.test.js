@@ -78,14 +78,14 @@ const waitedFor = async (name) => {
 };
 /**
  * [text] sent to [run], the pane's own command or typed by hand at the bottom of a shell that has been used. That shell
- * is there afterwards, too, at its [prompt]. Without a [run] it is the stand-in, with its three times. [meanwhile] is
- * what the test does while the message is on its way.
+ * is there afterwards, too, at its [prompt]. Without a [run] it is the stand-in, with its three times, and what its box
+ * [holds]. [meanwhile] is what the test does while the message is on its way; [by] is another way to send one.
  */
-async function sent(suffix, { raw = 0, box = 'never', ends = '', byHand = false, run = null, text = TEXT, prompt = '$', meanwhile = async () => { } }) {
+async function sent(suffix, { raw = 0, box = 'never', ends = '', holds = '', byHand = false, run = null, text = TEXT, prompt = '$', by = post, meanwhile = async () => { } }) {
   const name = `${PFX}-${suffix}`;
   const out = path.join(tmp, `${suffix}.out`);
   const cmd = run ? run(out)
-    : `env HG_ECHO_OUT=${out} HG_ECHO_RAW_MS=${raw} HG_ECHO_BOX_MS=${box} HG_ECHO_END_MS=${ends} ${tmp}/bin/claude ${path.join(__dirname, 'fixtures', 'echo-claude.js')}`;
+    : `env HG_ECHO_OUT=${out} HG_ECHO_RAW_MS=${raw} HG_ECHO_BOX_MS=${box} HG_ECHO_END_MS=${ends} HG_ECHO_HOLDS='${holds}' ${tmp}/bin/claude ${path.join(__dirname, 'fixtures', 'echo-claude.js')}`;
   const shell = `exec env PS1='${prompt} ' bash --noprofile --norc`;
   sh(['new-session', '-d', '-s', name, '-c', tmp, '-x', '80', '-y', byHand ? '40' : '24', byHand ? `seq 60; ${shell}` : `${cmd}; ${shell}`]);
   if (byHand) {
@@ -95,7 +95,7 @@ async function sent(suffix, { raw = 0, box = 'never', ends = '', byHand = false,
   }
   await until(`${suffix}: the program`, () => fs.existsSync(`${out}.up`));
   const begun = Date.now();
-  const answer = post(name, text);
+  const answer = by(name, text);
   fs.writeFileSync(`${out}.sent`, '');
   await meanwhile(name, out);
   return { name, out, ...await answer, took: Date.now() - begun, early: readOr(`${out}.early`),
@@ -114,6 +114,25 @@ test('it is typed into the box, once that is there, and sent, however Claude Cod
     const s = await sent(`${how}${byHand ? '-hand' : ''}${lines ? '-lines' : ''}`, { raw, box, byHand, text });
     assert.deepEqual([s.early, s.delivered, s.submitted, readOr(s.out), boxOf(s.name), s.journal()], ['', true, true, `${text}\n`, '', []], s.name);
   }))));
+});
+
+const DRAFT = 'a sentence that somebody has not fin';
+test('a phrase that ends the session waits for an empty box, also when that box has only just been drawn', async () => {
+  const phrase = 'Commit your work and prepare to end.';
+  const by = (name) => api('POST', `${name}/soft-end`, { force: true, auto: false, phrase });
+  await Promise.all(Object.entries({ echoes: [1_500, 1_800], quiet: [0, 1_500] }).map(async ([how, [raw, box]]) => {
+    const s = await sent(`end-${how}`, { raw, box, holds: DRAFT, by });
+    assert.deepEqual([s.status, s.delivered, s.blockedBy, readOr(s.out), boxOf(s.name)], [200, false, 'draft', '', DRAFT], s.name);
+    sh(['send-keys', '-t', `=${s.name}:`, 'Enter']);                         // somebody sends what they have written
+    await until(`${s.name}: the phrase, on its own`, () => readOr(s.out) === `${DRAFT}\n${phrase}\n`);
+  }));
+});
+
+test('a message goes in behind what stands in that box, as ever, and its sender is told', async () => {
+  await Promise.all(Object.entries({ echoes: [1_500, 1_800], quiet: [0, 1_500] }).map(async ([how, [raw, box]]) => {
+    const s = await sent(`into-${how}`, { raw, box, holds: DRAFT });
+    assert.deepEqual([s.delivered, s.submitted, !!s.intoDraft, readOr(s.out)], [true, true, true, `${DRAFT}${TEXT}\n`], s.name);
+  }));
 });
 
 test('where Claude Code ends again the shell under it is given nothing, whatever its prompt, and the sender is told at once', async () => {

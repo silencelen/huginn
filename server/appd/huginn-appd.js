@@ -5462,10 +5462,10 @@ function heldResult(name, text, held, fields) {
 const BOX_WAIT_MS = 8_000;
 
 /**
- * Waits for the prompt box of [reader], startingIn's, another than was there [before]. `{ lines }`: the pane's, with that
- * box. `{ over: true }`: only a shell is left to read the pane, or it has closed. `{}`: neither within BOX_WAIT_MS. What
- * reads it and is no shell by its name may draw a box yet: a launcher makes room for the real one. An older box is not
- * the one that was there before, either, once the pane has another width: so the start has to be over, too.
+ * Waits for the prompt box of [reader], startingIn's, another than was there [before], and says how that went. 'box': it is
+ * there. 'over': only a shell is left to read the pane, or it has closed. 'none': neither within BOX_WAIT_MS. What reads
+ * it and is no shell by its name may draw a box yet: a launcher makes room for the real one. An older box is not the one
+ * that was there before, either, once the pane has another width: so the start has to be over, too.
  */
 async function boxOfStart(name, before, reader) {
   const by = Date.now() + BOX_WAIT_MS;
@@ -5475,11 +5475,11 @@ async function boxOfStart(name, before, reader) {
     if (!stillReads(reader)) {
       const pane = await paneNow(name);
       reader = pane && paneReader(pane.pid, procParents());
-      if (!reader && (!pane || await leftToShell(name))) return { over: true };
+      if (!reader && (!pane || await leftToShell(name))) return 'over';
     }
-    if (reader && lines && typing.boxDrawn(lines, before) && !await startingIn(name)) return { lines };
+    if (reader && lines && typing.boxDrawn(lines, before) && !await startingIn(name)) return 'box';
   } while (Date.now() < by);
-  return {};
+  return 'none';
 }
 
 async function sendTextToPane(name, text, { submit = true, boxHolds = null, typed = false, shell = false, requireBare = false } = {}) {
@@ -5602,18 +5602,17 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
   // Read BEFORE the load, not after: the only use of this capture is to tell a
   // pane that already showed this text from one that has just received it, and
   // after the paste there is no telling.
-  let before = submit ? await capturePaneLines(name) : null;
+  const before = submit ? await capturePaneLines(name) : null;
   // ⚠ WHAT NOBODY HAS READ IS THE NEXT ONE'S. A Claude Code that is starting may end again, and the shell under it runs
-  // each whole line that it finds in the terminal, with no Enter of ours. So nothing is typed before the box is drawn.
+  // each whole line that it finds in the terminal, with no Enter of ours. So nothing is typed before the box is drawn; nor
+  // then, on what the queue knew before that wait: it looks at the pane again and comes back (`start`, pumpQueue).
   // With nothing but Claude Code's own rows under it the box is the live one, and nothing has to be asked.
   const starting = before && typing.promptBackAfterMs(before) !== typing.PROMPT_BACK_MS ? await startingIn(name) : null;
   if (starting) {
-    const { lines = null, over = false } = await boxOfStart(name, before, starting);
-    if (!lines) {
-      const [why, when] = over ? ['is not running in this session any more', 'once it runs'] : ['is still starting in this session', 'in a moment'];
-      return { ok: false, code: 409, noBox: true, message: `claude ${why}, so the message was not typed. Send it again ${when}.` };
-    }
-    before = lines;
+    const start = await boxOfStart(name, before, starting);
+    const [why, when] = start === 'over' ? ['is not running in this session any more', 'once it runs']
+      : ['is still starting in this session, or waits for an editor to be closed', 'in a moment'];
+    return { ok: false, code: 409, start, message: `claude ${why}, so the message was not typed. Send it again ${when}.` };
   }
   // ⚠ `requireBare` (only the queued-message edit's retype, lib/queueedit.js):
   // pasteOnce loads the buffer, THEN looks at the pane, and only the paste
@@ -6020,6 +6019,8 @@ function readsTerminal({ pid, claude }) {
  * as the shell had it. 2.1.355 turns that off 0.03 to 0.08 s after its start, 0.17 s at worst when it comes from the disk,
  * and draws its box 0.36 to 0.52 s after it: of several lines that are typed in between, each is a message of its own. One
  * that only prints (`-p`) does neither. A sign-in draws no box, and reads its code with the echo on or off.
+ * While an editor with a window of its own is open (Ctrl+G), Claude Code has given the terminal back, echo and all, and
+ * loses an Enter that is typed: that counts as a start, too.
  */
 async function startingIn(name) {
   const pane = await paneNow(name, { picture: true });
@@ -6927,6 +6928,9 @@ async function pumpQueue(name) {
     // A send whose session's birth time was asked of tmux again after its gate was read goes
     // round once more in this call (below the birth check); twice, it is held.
     let reborn = null;
+    // A send that has waited for the box of a Claude Code that is starting goes round once more
+    // in this call when that is there (below the send); twice, it is an error.
+    let boxed = null;
     while (q.entries.length) {
       const entry = q.entries[0];
       const rechecked = recheck === entry;
@@ -7397,6 +7401,10 @@ async function pumpQueue(name) {
       } catch (e) {
         r = { ok: false, message: (e && e.message) || String(e) };
       } finally { q.delivering = false; q.inFlight = null; }
+      // ⚠ NEVER TYPED ON THE GATE READ BEFORE THAT WAIT, as above (boxOfStart). The new box may hold somebody's text, and a
+      // phrase that ends the session waits for an empty one; or a question may be up by now. Not into a queue that was let
+      // go of meanwhile (failQueued): nobody would come back to it there.
+      if (r && r.start === 'box' && boxed !== entry && sendQueues.get(name) === q) { boxed = entry; q.entries.unshift(entry); continue; }
       // Handed to the pane: from here an edit of it is `already_delivered`.
       if (r && r.ok && !r.held && textEntry) noteTypedSend(name, entry.id);
       // ⚠ A DIALOG TOOK THE PANE BETWEEN THE PASTE AND ITS ENTER (enterAfterLook).
@@ -7490,9 +7498,9 @@ async function pumpQueue(name) {
           ? (r.submitted === undefined ? null : r.submitted) : null,
         result: r,
       });
-      // ⚠ ONE WAIT FOR A BOX IN A PASS (boxOfStart). Its sender's answer comes when the pass is over (enqueueSend), and
+      // ⚠ ONE WAIT WITHOUT A BOX IN A PASS (boxOfStart). Its sender's answer comes when the pass is over (enqueueSend), and
       // each message behind it may have to wait as long: those go in passes of their own.
-      if (r.noBox) return;
+      if (r.start) return;
     }
     q.blockedBy = null;
   } finally {
