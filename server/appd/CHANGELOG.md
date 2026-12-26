@@ -32,8 +32,8 @@ version number collided. Entries below are reconstructed from the shipping commi
   middle, a stop that comes again, and the daemon killed between two of them and between the note and the message.
 - The same where Claude Code was killed or put aside and half a command stands at the shell's prompt, in three shells;
   where a second window, another conversation, an editor, shell mode, a subagent's box, the transcript or a question is in
-  front, or the pane is scrolled back; and where a shell, a second window, a draft or a question comes up right before
-  the paste, or right before the Enter.
+  front, or the pane is scrolled back; and where a shell, a second window, another conversation, a draft or a question
+  comes up right before the paste, or right before the Enter.
 
 ## 3.30.15 — 2026-12-25
 

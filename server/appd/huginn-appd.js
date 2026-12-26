@@ -6089,7 +6089,8 @@ const PANE_SAYS = '#{pane_id} #{pane_pid} #{alternate_on} #{pane_in_mode} #{pane
  * ⚠ THE BOX IS A PICTURE. It stays on the screen over a shell once Claude Code was killed or put aside (Ctrl+Z), and a prompt
  * may look like one (`❯`). So the processes say who reads, and that comes last. Where it is Claude Code, the picture tells
  * where in it the keys go: not in shell mode (`!`), in the box of a subagent (`Message @name…`), under a question or in the
- * transcript, which has no box. And its own list of what runs tells one conversation from another, if it knows them.
+ * transcript, which has no box. And which conversation it has open is known by its own list of what runs, read anew: one
+ * that has just been started there may not be in it yet.
  */
 async function claudeAtPrompt(name, of, { text = '', pane = null } = {}) {
   const at = ['-t', pane || `=${name}:`];
@@ -6101,9 +6102,9 @@ async function claudeAtPrompt(name, of, { text = '', pane = null } = {}) {
   if (box === null || typing.promptBackAfterMs(lines) !== typing.PROMPT_BACK_MS || typing.composerShellMode(lines)
     || typing.paneBlocks(typing.paneReadyForInput(lines).why) || /^Message @/.test(typing.composerText(lines, { drawnOnly: true }))) return null;
   if (text ? !typing.boxHoldsExactly(box, text) : typing.jobHold({ composerHolds: box })) return null;
-  const rows = await readNativeRegistryAsync();
+  const rows = await readNativeRegistryAsync(Date.now(), { force: true });   // null when the disk hangs
   const pids = claudeReads(Number(pid));
-  if (!pids || rows.some((r) => r.alive && pids.includes(Number(r.pid)) && r.sessionId !== of)) return null;
+  if (!rows || !pids || !pids.every((p) => rows.some((r) => r.alive && Number(r.pid) === p && r.sessionId === of))) return null;
   return { id, says: facts.slice(found.length + 1) };
 }
 

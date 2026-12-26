@@ -441,6 +441,7 @@ test('it goes only where Claude Code itself has the pane in front, at its empty 
     frozen: [{ behind: '$ ' }, async (n) => { process.kill(pidOf(n), 'SIGSTOP'); }, (n) => { process.kill(pidOf(n), 'SIGCONT'); }],
     window: [{}, async (n) => { windowWith(n, shell('❯ ')); await until(`${n}: the other window`, () => !paneOf(n).includes(RULE)); press(n, '-l', beginsACommand(n)); }, closeWindow],
     'another-claude': [{}, async (n) => { windowWith(n, claude('its-neighbour', account)); await until(`${n}: the other window`, () => of.get('its-neighbour') && pidOf('its-neighbour') && paneOf(n).includes(HINT)); }, closeWindow],
+    'a-new-claude': [{}, async (n) => { windowWith(n, claude('new-neighbour', account, { running: null })); await until(`${n}: the other window`, () => !paneOf(n).includes(RULE)); await until(`${n}: its box`, () => paneOf(n).includes(HINT)); }, closeWindow],
     editor: [{}, async (n) => { fs.writeFileSync(inTmp(`${n}.json.editor`), ''); await until('the editor', () => fs.existsSync(inTmp(`${n}.json.edited`))); }, (n) => { fs.unlinkSync(inTmp(`${n}.json.editor`)); }],
     scrolled: [{}, async (n) => { sh(['copy-mode', '-t', `=${PFX}${n}:`]); }, (n) => { press(n, '-X', 'cancel'); }],
     'a-question': [{}, asks, saysNo],
@@ -478,8 +479,10 @@ test('what changes in a pane after the daemon has looked at it, right before the
   const stops = (n) => `kill -STOP ${pidOf(n)}; ${shows(n, 'Stopped')}; ${begins(n)}`;
   const otherWindow = (n) => `${mux} new-window ${at(n)} "${shell('❯ ')}"; until ! ${mux} capture-pane -p ${at(n)} | grep -q '${RULE}'; do sleep 0.02; done; ${begins(n)}`;
   const question = (n) => `touch '${tmp}/${n}.json.dialog'; ${shows(n, 'Do you want')}`;
+  const cleared = (n) => `sed -i 's/${of.get(n).sessionId}/${crypto.randomUUID()}/' '${tmp}/claude/sessions/${pidOf(n)}.json'`;   // `/clear`: the same process
   const cases = {
     'aside-1': ['paste', stops, { byHand: '❯ ' }], 'window-1': ['paste', otherWindow], 'draft-1': ['paste', (n) => `${mux} send-keys ${at(n)} -l 'half a '; ${shows(n, 'half a')}`], 'asks-1': ['paste', question],
+    'cleared-1': ['paste', cleared],
     'aside-2': ['Enter', stops, { byHand: '❯ ' }], 'window-2': ['Enter', otherWindow], 'asks-2': ['Enter', question],
   };
   const names = Object.keys(cases);
@@ -490,10 +493,10 @@ test('what changes in a pane after the daemon has looked at it, right before the
   for (const n of names) await happened(n);
   await goesOn('end-2', 'window-1', 'window-2');       // it is Claude Code's pane that the message is for, in front or not
   assert.deepEqual(strays(names), []);
-  assert.deepEqual(saidTo('aside-1', 'draft-1', 'asks-1', 'aside-2', 'asks-2'), []);
+  assert.deepEqual(saidTo('aside-1', 'draft-1', 'asks-1', 'cleared-1', 'aside-2', 'asks-2'), []);
   assert.deepEqual(inLine(...names), ['aside-1', 'draft-1', 'asks-1'], 'they wait');
   assert.deepEqual(['aside-1', 'draft-1', 'asks-1'].filter((n) => paneOf(n).includes('Go on')), []);
-  for (const n of ['aside-1', 'draft-1', 'asks-1', 'aside-2']) assert.equal(await needs(n), 'account', n);
+  for (const n of ['aside-1', 'draft-1', 'asks-1', 'cleared-1', 'aside-2']) assert.equal(await needs(n), 'account', n);
 
   backInFront('aside-1');
   press('draft-1', 'C-u');
