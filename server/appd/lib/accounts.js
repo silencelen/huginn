@@ -8,7 +8,7 @@
 //
 //   * Swapping the file does NOT move a RUNNING session to the new account. New runs
 //     pick it up. An existing one keeps the login it was started with; since Claude
-//     Code 2.1.347 it stops at one of its next requests instead, and asks how to go
+//     Code 2.1.339 it stops at one of its next requests instead, and asks how to go
 //     on (lib/accountswitch.js).
 //   * A running process also writes REFRESHED tokens back to that file, so the
 //     outgoing account is snapshotted immediately before every swap.

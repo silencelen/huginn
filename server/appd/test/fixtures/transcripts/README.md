@@ -174,7 +174,7 @@ taken by `dequeue`. The second: one message taken into the running turn
 
 ---
 
-`account-refused.jsonl` — a turn that Claude Code (2.1.347 and later) ends in its middle because the host is signed
+`account-refused.jsonl` — a turn that Claude Code (2.1.339 and later) ends in its middle because the host is signed
 in to another account than the one the session was started with: a prompt, a tool call, its result, and in place of
 the next answer this record, the last in the file:
 

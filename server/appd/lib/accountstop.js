@@ -1,7 +1,7 @@
 'use strict';
 // A session that Claude Code stopped over the account it runs under.
 //
-// Since 2.1.347 Claude Code binds a session to the login it was started with. Once the host's login file holds
+// Since 2.1.339 Claude Code binds a session to the login it was started with. Once the host's login file holds
 // another account, the session's next request is refused, and the turn ends there, in the middle of its work, on a
 // record that Claude Code writes itself (test/fixtures/transcripts/account-refused.jsonl):
 //

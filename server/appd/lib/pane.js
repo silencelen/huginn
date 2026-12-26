@@ -495,7 +495,7 @@ function detectTrustDialog(lines) {
 
 // ---- the account question, unnumbered ----------------------------------------
 //
-// Claude Code 2.1.347 and later asks before a conversation goes on under another login than the
+// Claude Code 2.1.339 and later asks before a conversation goes on under another login than the
 // one it was started with, so a host that is moved to another login (lib/accounts.js) meets it in
 // session after session. Captured on 2.1.355 (fixture account-dialog-80):
 //

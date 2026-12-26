@@ -1,7 +1,7 @@
 'use strict';
 // What a change of the host's account does to the Claude Code sessions that run.
 //
-// Before 2.1.347 a running `claude` kept the login it was started with, whatever the login file said. Since then a
+// Before 2.1.339 a running `claude` kept the login it was started with, whatever the login file said. Since then a
 // session is bound to that login and looks at the file: one of its next requests after another account has been
 // written there is refused, the session stops (lib/accountstop.js), and its next message brings up the question of
 // how it goes on. "Don't ask again" is remembered there for the pair of accounts, and holds for every session.
@@ -17,7 +17,7 @@ const { cliAtLeast } = require('./runtime');
 const { named } = require('./alerts');
 
 /** The first Claude Code that binds a session to the login it was started with. */
-const BOUND_MIN_CLI = '2.1.347';
+const BOUND_MIN_CLI = '2.1.339';
 const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i;
 const idOf = (v) => { const m = UUID.exec(String(v ?? '')); return m ? m[0].toLowerCase() : null; };
 

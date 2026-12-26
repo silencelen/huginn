@@ -18554,7 +18554,7 @@ function loadAutoswitch() {
 // and has three levers instead of one:
 //
 //   switch account   helps NEW runs only — a running `claude` stays with the login
-//                    it was started with; since 2.1.347 it stops at one of its
+//                    it was started with; since 2.1.339 it stops at one of its
 //                    next requests and asks how to go on (lib/accountswitch.js).
 //   the model ladder helps a LIVE session: a framed heads-up at 85% of the Fable
 //                    week so it writes its own handoff note, then a SESSION-ONLY

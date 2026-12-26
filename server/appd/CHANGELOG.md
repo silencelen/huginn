@@ -39,7 +39,7 @@ version number collided. Entries below are reconstructed from the shipping commi
 - A message that comes while Claude Code waits for an editor with a window of its own (Ctrl+G with `code --wait`) is sent
   once that is closed. It was left in the box unsent, while the answer said that it was sent. If the editor stays open for
   longer than eight seconds, nothing is typed, and the sender gets an error.
-- A session that Claude Code 2.1.347 or later stopped because the server's account changed reads as one that needs its
+- A session that Claude Code 2.1.339 or later stopped because the server's account changed reads as one that needs its
   person, with `needs: "account"`, in the session list, in the watch digest and on its conversation. It read as idle.
   A minute later one notice names all that stopped in that minute, once per stop. While the question that its next
   message brings up is on the screen it needs its person as well, also where no hook reports that question.

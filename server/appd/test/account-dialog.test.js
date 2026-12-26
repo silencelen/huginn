@@ -1,6 +1,6 @@
 'use strict';
 // Claude Code asks which account a session goes on with when the host's login is no longer the one
-// the session was started with (2.1.347 and later). The question takes the prompt box's place, its
+// the session was started with (2.1.339 and later). The question takes the prompt box's place, its
 // highlighted row is "Exit Claude Code", and it is framed by `▔`, which no check here knew: a
 // message sent then was pasted into it and lost, and the Enter behind it ended the session.
 //

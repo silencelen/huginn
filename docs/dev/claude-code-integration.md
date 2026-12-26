@@ -439,8 +439,10 @@ Notes:
   with `isApiErrorMessage: true` and `apiErrorStatus: 429`. `parseLimitError` reads the window
   and reset time from its text (`You've hit your session limit · resets …`,
   `You're out of usage credits …`).
-- **A session stopped over its account.** Since 2.1.347 a session is bound to the login it was
-  started with, which its transcript names (`{"type":"session-owner","accountUuid":…,"via":"login"}`).
+- **A session stopped over its account.** Since 2.1.339 a session in a terminal is bound to the login
+  it was started with (its release notes; `claude -p` since 2.1.341, item 29, and VS Code and
+  background sessions since 2.1.347), which its transcript names
+  (`{"type":"session-owner","accountUuid":…,"via":"login"}`).
   Once `~/.claude/.credentials.json` has been written anew under another account, its next request is
   refused and the turn ends on an `assistant` record with `isApiErrorMessage: true`,
   `apiError: "stored_login_refused"`, `error: "invalid_request"` and the text "This session belongs
@@ -872,7 +874,7 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
     `lost-restore-adopted-ceiling.test.js`, `routes-restart.test.js`,
     `routes-projects-reopen-ceiling.test.js`, `statusline-effective.test.js`, `statusline.test.js`,
     `statusline-ceiling-stale.test.js`, `runtime.test.js`, `projects.test.js`.
-27. **The account question** (`accountDialogUp`, `detectAccountDialog`): since 2.1.347 a session
+27. **The account question** (`accountDialogUp`, `detectAccountDialog`): since 2.1.339 a session
     started with one login asks before it goes on with another, `This session belongs to another
     account`, under a border of `▔`: four rows (`Exit Claude Code`, `Change login`,
     `Copy to … and continue`, `Continue, and don't ask again for … → …`), one caret, the footer
@@ -912,7 +914,8 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
     `~/.claude.json`, `<kind>:<account>:<organization>><kind>:<account>:<organization>`. The file
     names people's addresses: look at the keys only. Without the first the stop goes unseen;
     without the second or third the notice of a switch counts sessions that "may" stop instead of
-    naming those that will; without the last it names some that go on. Read from 2.1.355. Not known:
+    naming those that will; without the last it names some that go on, as it does one for which that
+    was chosen alone: such a choice is written nowhere. Read from 2.1.355. Not known:
     whether the question itself makes a `Notification`. So the pane is looked at (`accountWait`) from
     the message after the stop to its first answer; a session that was never refused, whose first
     message after the switch brings the question up, still reads as its hook says.

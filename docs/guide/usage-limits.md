@@ -151,7 +151,7 @@ saved login. When it is on:
 - and at most once every 30 minutes.
 
 A switch changes the login for new work, not for a session that is already running, which is why
-the model step-down exists. On Claude Code 2.1.347 or later such a session stops at one of its
+the model step-down exists. On Claude Code 2.1.339 or later such a session stops at one of its
 next steps after the switch, in the middle of its work, and Huginn shows it as needing you and
 notifies you. Send it a message: Claude Code then asks how it goes on, and you answer in the app
 or in the terminal ("Continue, and don't ask again" holds for every session that goes from the

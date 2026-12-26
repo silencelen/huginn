@@ -1,7 +1,7 @@
 'use strict';
 // The notice of an account switch, and what it says about the sessions that run.
 //
-// Claude Code 2.1.347 and later binds a session to the login it was started with: after a switch the session stops
+// Claude Code 2.1.339 and later binds a session to the login it was started with: after a switch the session stops
 // at one of its next requests and asks (lib/accountswitch.js). The notice names those, as far as the daemon can know
 // them: from the version each session runs, from the login its transcript names, and from the pairs of accounts the
 // person has answered for good. The switch waits for none of it.
@@ -84,7 +84,7 @@ const NOW = '2.1.355';
 test('it names the sessions that will stop and ask, and no others', async () => {
   assert.equal(await noticeOf({
     build: { version: NOW, text: owner(A) + talk(2000) },
-    docs: { version: '2.1.347', text: said('hello') + owner(A) },
+    docs: { version: '2.1.339', text: said('hello') + owner(A) },
     // Started with the account that is on now, or no longer bound to the login file at all.
     same: { version: NOW, text: owner(B) + talk(2000) },
     key: { version: NOW, text: owner(A, { via: 'api-key' }) },
@@ -117,7 +117,7 @@ test('a pair that was answered with "don\'t ask again" goes on, in that directio
 });
 
 test('an older Claude Code keeps the old account until it restarts, as before', async () => {
-  assert.equal(await noticeOf({ a: { version: NOW, text: owner(A) }, old: { version: '2.1.346', text: talk(2000) }, older: { version: '2.1.322', text: talk(2000) } }),
+  assert.equal(await noticeOf({ a: { version: NOW, text: owner(A) }, old: { version: '2.1.338', text: talk(2000) }, older: { version: '2.1.322', text: talk(2000) } }),
     '1 running session (a) will stop at one of its next steps, and then ask how to go on. 2 on an older Claude Code keep the old account until they restart.');
   assert.equal(await noticeOf({ old: { version: '2.1.280', text: talk(2000) } }),
     'No running session has to stop for it. 1 on an older Claude Code keeps the old account until it restarts.');

@@ -281,7 +281,7 @@ A session's tmux name is also its Claude Code name: every launch huginn makes pa
 
 ### A session stopped over its account
 
-Claude Code 2.1.347 and later binds a session to the login it was started with. Once the server is signed in
+Claude Code 2.1.339 and later binds a session to the login it was started with. Once the server is signed in
 to another account, one of the session's next requests is refused and its turn ends there, in the middle of
 its work, with nothing on its screen to answer. Such a session reads `state: "attention"` with
 `needs: "account"`, and its `stateSince` is when it stopped. The field is absent on any other session. It is on
@@ -294,6 +294,9 @@ A message to such a session is typed at once, as into an idle one, and brings up
 account it goes on with. While that is up the session goes on reading `attention`, as a rule without `needs`, and
 the question is offered on `GET .../screen` like any other. Nothing answers it by itself. The stop is over with
 that question, when a message has started a turn again, or with the session.
+
+Like any session that needs its person, it is not restarted by the daemon's own sweep. Restarted by hand it still
+reads `attention`, until a message has been answered.
 
 ### Runtime generation and restart
 
@@ -703,7 +706,7 @@ One that goes on within the minute is not announced. One that asks its question 
 
 ### Push: `account_switch`
 
-Sent when the daemon has switched the account by itself, whatever `/v1/alerts` says; Telegram carries it when push reaches no device. `title` is `Switched Claude account`, `subject` the login that is active now, `text` why, and what becomes of the sessions that run, e.g. `a@example.com hit 95% (5-hour) — now on b@example.com at 12%. 2 running sessions (build, docs) will stop at one of their next steps, and then ask how to go on. 1 more may. 1 on an older Claude Code keeps the old account until it restarts.` It names a session (ten at most) when its Claude Code is 2.1.347 or later, the last `session-owner` record in the last 8 MB of its transcript names another account, and that pair of accounts was not answered with "don't ask again"; it counts one of which that is not known. It is sent as soon as that is known, two minutes after the switch at the latest.
+Sent when the daemon has switched the account by itself, whatever `/v1/alerts` says; Telegram carries it when push reaches no device. `title` is `Switched Claude account`, `subject` the login that is active now, `text` why, and what becomes of the sessions that run, e.g. `a@example.com hit 95% (5-hour) — now on b@example.com at 12%. 2 running sessions (build, docs) will stop at one of their next steps, and then ask how to go on. 1 more may. 1 on an older Claude Code keeps the old account until it restarts.` It names a session (ten at most) when its Claude Code is 2.1.339 or later, the last `session-owner` record in the last 8 MB of its transcript names another account, and that pair of accounts was not answered with "don't ask again"; it counts one of which that is not known. A choice made for one session alone is written nowhere, so such a session may be named although it goes on. It is sent as soon as that is known, two minutes after the switch at the latest.
 
 ### Push: `storage`
 

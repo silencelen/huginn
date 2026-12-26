@@ -1,5 +1,5 @@
 'use strict';
-// Claude Code (2.1.347 and later) refuses a session's next request once the host is signed in to another account
+// Claude Code (2.1.339 and later) refuses a session's next request once the host is signed in to another account
 // than the one the session was started with. The turn ends on a record that says so and on nothing else: no
 // question on the screen, no hook. Read here off the end of a transcript, by the look that finds the last work.
 //

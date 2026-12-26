@@ -719,7 +719,7 @@ function dialogWhy(arr, plain, last) {
   // frame (lib/sidequestion overlayUp), and before the box rule, because the
   // inline TUI leaves the typed `❯ /btw …` above it, and that echo is no box.
   if (sideOverlayUp(plain)) return 'modal';
-  // And the question which account the session goes on with (2.1.347 and later): no composer under
+  // And the question which account the session goes on with (2.1.339 and later): no composer under
   // it either, and its highlighted row is "Exit Claude Code", so an Enter behind a pasted message
   // ends the session. Held whatever its rows say (pane.js accountDialogUp).
   if (accountDialogUp(plain)) return 'modal';
