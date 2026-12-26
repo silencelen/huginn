@@ -13,7 +13,8 @@
  *   HG_ECHO_RAW_MS  so long after that the echo goes off; 0: it is off from the start; 'never'
  *   HG_ECHO_BOX_MS  so long after that the box is drawn; 0: it is there from the start; 'told': once `<out>.box` is there;
  *                   'never'; 'other': from the start there is another screen, which shows what is typed itself
- *   HG_ECHO_ASK_MS  so long after that it asks whether the folder is trusted; the Enter that answers this draws the box
+ *   HG_ECHO_ASK_MS  so long after that it asks whether the folder is trusted; the Enter that answers this draws the box;
+ *                   'told': once `<out>.ask` is there, and then it makes `<out>.asked`
  *   HG_ECHO_END_MS  so long after that it ends; 'told': once `<out>.end` is there; 'typed': as soon as something has been typed
  *                   into its box; not set: never
  *   HG_ECHO_HOLDS   what stands in the box when that is drawn: somebody has typed it at the terminal, or in an editor
@@ -36,7 +37,7 @@ const open = () => { note('draws'); box = box.trimEnd(); drawn = true; draw(); }
 const ask = () => {
   note('asks');
   asks = true;
-  process.stdout.write(`\x1b[?2004h\x1b[?25l\n${RULE}\n Accessing workspace:\n\n │ ${process.cwd()}\n\n Files here can run code without asking. Learn more\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel\n`);
+  process.stdout.write(`\x1b[?2004h\x1b[?25l\n${RULE}\n Accessing workspace:\n\n │ ${process.cwd()}\n\n Files here can run code without asking. Learn more\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel\n\x1b[4A\x1b[2G`);     // the cursor is at its highlighted row
 };
 const submit = () => { if (box) submitted += `${caret === '!' ? '!' : ''}${box}\n`; box = ''; caret = '❯'; };
 
@@ -69,6 +70,7 @@ const told = async (what) => { while (!fs.existsSync(`${OUT}.${what}`)) await wa
   if (BOX === '0') open();
   if (BOX === 'other') { drawn = true; process.stdout.write('\x1b[?25l  Fast mode\r\n\r\n  esc to cancel\r\n'); }
   fs.writeFileSync(`${OUT}.up`, '');
+  if (ASK === 'told') told('ask').then(ask).then(() => fs.writeFileSync(`${OUT}.asked`, ''));
   await told('waits');
   if (Number(RAW)) setTimeout(read, Number(RAW));
   if (Number(ASK)) setTimeout(ask, Number(ASK));

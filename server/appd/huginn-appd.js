@@ -5484,6 +5484,7 @@ const BOX_WAIT_MS = 8_000;
 const notTyped = (why, when) => ({ ok: false, code: 409, message: `claude ${why}, so the message was not typed. Send it again ${when}.` });
 const STILL_STARTING = notTyped('is still starting in this session, or waits for an editor to be closed', 'in a moment');
 const START_OVER = notTyped('is not running in this session any more', 'once it runs');
+const ASKS_FIRST = notTyped('asks something in this session', 'once that is answered');
 /** What an Enter is not pressed for: the shell would run what stands at its prompt (heldResult). */
 const SHELL_READS = { blockedBy: 'shell', why: 'claude is no longer running in the pane, and a shell reads it' };
 
@@ -5492,7 +5493,8 @@ const SHELL_READS = { blockedBy: 'shell', why: 'claude is no longer running in t
  * which the queue holds a message for; else what the sender is told: that only a shell is left to read the pane, or it has
  * closed, or that there was neither within BOX_WAIT_MS. What reads it and is no shell by its name may draw a box yet: a
  * launcher makes room for the real one. An older box is not the one that was there before, either, once the pane has
- * another width: so the start has to be over, too. And [until] then the one that was there may be its own (asEnterLeftItMs).
+ * another width: so for a box the start has to be over, too. And [until] then the one that was there may be its own
+ * (asEnterLeftItMs).
  */
 async function boxOfStart(name, { reader, lines: before, until }) {
   const by = Date.now() + BOX_WAIT_MS;
@@ -5505,9 +5507,8 @@ async function boxOfStart(name, { reader, lines: before, until }) {
       reader = pane && paneReader(pane.pid, procParents());
       if (!reader && (!pane || await leftToShell(name))) return START_OVER;
     }
-    // A question as the gate reads one (checkGates): the last frame of an earlier run asks nothing.
-    const up = reader && lines && (typing.boxDrawn(lines, before) || Date.now() > until
-      || (!typing.exitLinesShown(lines) && typing.paneBlocks(typing.paneReadyForInput(lines).why)));
+    if (reader && lines && typing.dialogAsks(lines)) return null;
+    const up = reader && lines && (typing.boxDrawn(lines, before) || Date.now() > until);
     if (up && !await startingIn(await paneNow(name, { picture: true }))) return null;
   } while (Date.now() < by);
   return STILL_STARTING;
@@ -5533,6 +5534,9 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
     // message meanwhile, and can come back with it (pumpQueue).
     const starting = await startingIn(pane);
     if (starting) return { ...STILL_STARTING, start: () => boxOfStart(name, starting) };
+    // ⚠ NOR WHILE IT ASKS SOMETHING. A question that has come up since the queue's look takes what is typed, and that is lost.
+    // The queue holds it for that, and has only to look again. (What is typed again after an edit has its own look, below.)
+    if (pane && !requireBare && typing.dialogAsks(pane.lines)) return { ...ASKS_FIRST, start: async () => null };
     // ⚠ AND A SHELL THAT IS ALONE THERE RUNS IT, whatever its prompt looks like: the pump knows only one that ends in `$ # % >`
     // (typing.submitRefusal). Asked twice, as a program that has just been typed there is not in front yet. What has no
     // Enter is typed all the same: that is how the Screen tab drives a shell.

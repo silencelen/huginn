@@ -41,10 +41,16 @@ before(async () => {
   fs.writeFileSync(path.join(tmp, 'token'), token, { mode: 0o600 });
   for (const d of ['data', 'state', 'bin']) fs.mkdirSync(path.join(tmp, d));
   fs.symlinkSync(process.execPath, path.join(tmp, 'bin', 'claude'));          // a program has the name it was started by
-  // The daemon's tmux writes each call down first.
+  // The daemon's tmux writes each call down first, and does what a test wants [after] it.
   fs.mkdirSync(path.join(tmp, 'noting'));
   const tmux = execFileSync('sh', ['-c', 'command -v tmux'], { encoding: 'utf8' }).trim();
-  fs.writeFileSync(path.join(tmp, 'noting', 'tmux'), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${tmp}/order\nexec ${tmux} "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(tmp, 'noting', 'tmux'), `#!/bin/sh
+printf '%s\\n' "$*" >> ${tmp}/order
+[ -e ${tmp}/after ] || exec ${tmux} "$@"
+${tmux} "$@"; code=$?
+. ${tmp}/after
+exit $code
+`, { mode: 0o755 });
   const logFile = path.join(tmp, 'daemon.log');
   const logFd = fs.openSync(logFile, 'a');
   PORT = await freePortInBlock(29680, PORT);
@@ -280,6 +286,20 @@ test('where a start asks something first, the message is held as soon as that is
     await gets(s, `${TEXT}\n`);
     assert.deepEqual([readOr(`${s.out}.early`), boxOf(s.name)], ['', ''], s.name);
   }));
+});
+
+test('a question that comes up right after the queue has looked at the pane holds the message, too', async () => {
+  const name = `${PFX}-asks-between`;
+  const out = path.join(tmp, `${name}.out`);
+  // The first picture of that pane comes back once the question is up, and does not show it.
+  fs.writeFileSync(path.join(tmp, 'after'), `case "$*" in *capture-pane*=${name}:*) [ -e ${out}.ask ] || { touch ${out}.ask; until [ -e ${out}.asked ]; do sleep 0.05; done; };; esac\n`);
+  const s = await sentOnce('asks-between', { asks: 'told', byHand: true });
+  fs.rmSync(path.join(tmp, 'after'));
+  assert.deepEqual([s.status, s.delivered, s.queued, s.blockedBy, s.early], [200, false, 1, 'trust', ''], `${s.name}: ${s.error}`);
+  const pictures = s.order.filter((l) => /capture-pane|: asks$/.test(l)).map((l) => (/: asks$/.test(l) ? 'asks' : /display-message/.test(l) ? 'send' : 'queue'));
+  assert.deepEqual(pictures.slice(0, 4), ['queue', 'asks', 'send', 'queue'], 'who has looked at the pane, and when that asked');
+  sh(['send-keys', '-t', `=${name}:`, 'Enter']);
+  await gets(s, `${TEXT}\n`);
 });
 
 test('with no box after eight seconds nothing is typed, and the sender is told, whoever waits behind; nor has the shell anything to run when that program ends', async () => {

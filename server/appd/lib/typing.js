@@ -789,6 +789,11 @@ function paneBlocks(why) {
   return why === 'modal' || why === 'trust';
 }
 
+/** Whether a dialog is up that asks something now. The last frame of one, over the lines with which Claude Code has ended, does not. */
+function dialogAsks(lines) {
+  return !exitLinesShown(lines) && paneBlocks(paneReadyForInput(lines).why);
+}
+
 /**
  * Has Claude Code drawn its composer yet — i.e. is there an application in this
  * pane that will READ what we paste?
@@ -879,18 +884,20 @@ function atShellPrompt(lines, { x, y }) {
 }
 /**
  * For how long after its start a Claude Code may have drawn nothing yet, going by a pane that is as an Enter at a shell's
- * prompt leaves it: the cursor in sight, at the start of a row under the last one. In ms, and 0 when it is not like that.
- * One that has drawn something has put the cursor out of sight. With CLAUDE_CODE_ACCESSIBILITY it is in the box, and as it
- * is here only under a few dialogs (`/fast`, `/effort`, `/mobile`), which take no message: so with no box there is no end.
- * Under one that fills the pane it is in the last row.
+ * prompt leaves it: the cursor at the start of a row under the last one. In ms, and 0 when it is not like that.
+ * One that has drawn something has put the cursor out of sight, and somewhere else. With CLAUDE_CODE_ACCESSIBILITY that is
+ * in the box, and as it is here only under a few dialogs (`/fast`, `/effort`, `/mobile`), which take no message: so with no
+ * box there is no end. Under one that fills the pane it is in the last row.
  * A box may be an earlier run's, or its own after all, if it leaves the cursor there. A row under it that begins at the
  * edge or names `claude` is most likely the prompt that this was typed at. Any other may be either's: that says something
  * for ten times as long as a box takes to be drawn (2.1.355: 0.52 s at worst), and for less than a message waits for one.
+ * So does a cursor that is there and out of sight: it is, for up to 0.04 s, before the first thing is drawn.
  */
 function asEnterLeftItMs(lines, { x, y, shown }) {
   const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
   const last = plain.findLastIndex((l) => l !== '');
-  if (!shown || x !== 0 || y < last || (y === last && y < lines.length - 1)) return 0;
+  if (x !== 0 || y < last || (y === last && !(shown && y === lines.length - 1))) return 0;
+  if (!shown) return 5_000;
   if (promptBackAfterMs(lines) === null) return Infinity;
   const box = composerBox(plain, last);
   const under = plain.slice((box ? box.bottom : unreadBoxBottom(plain, last)) + 1, last + 1);
@@ -2441,13 +2448,16 @@ function promptBackAfterMs(lines) {
 /**
  * Whether the prompt box on this pane is that of a Claude Code that runs: nothing but indented rows is under it, and the
  * [cursor] is out of sight, or in it. Under an earlier run's box a shell's prompt may be such a row as well, but there the
- * cursor is behind that, or where what was started there has left it. Where no shell's prompt can be, [cursor] is null.
+ * cursor is behind that, or where what was started there has found it: at the start of the row under everything, also out of
+ * sight, before that draws. Where no shell's prompt can be, [cursor] is null.
  */
 function liveBox(lines, cursor) {
   if (promptBackAfterMs(lines) !== PROMPT_BACK_MS) return false;
-  if (!cursor || !cursor.shown) return true;
+  if (!cursor) return true;
   const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
-  const { caret, bottom } = composerBox(plain, plain.findLastIndex((l) => l !== ''));
+  const last = plain.findLastIndex((l) => l !== '');
+  if (!cursor.shown) return cursor.x > 0 || cursor.y <= last;
+  const { caret, bottom } = composerBox(plain, last);
   return cursor.x > 1 && cursor.y >= caret && cursor.y < bottom;
 }
 
@@ -2841,7 +2851,7 @@ module.exports = {
   hasHumanUserRecord, kindOf, scanForHuman, scanForTurnStart, DELIVERY_SHOW_MAX_MS, promptSpelling,
   HUMAN_SCAN_MAX_BYTES,
   promptBackAfterMs, PROMPT_BACK_MS, PROMPT_BACK_UNSURE_MS, liveBox, oldBoxOver, rowsUnderOldBox, codeFieldUp,
-  paneReadyForInput, paneBlocks, composerDrawn, boxDrawn, composerShellMode, unreadShellBox, unreadTop, workingRowShows, shellPrompt, shellPromptRow, atShellPrompt, asEnterLeftItMs, startsClaude,
+  paneReadyForInput, paneBlocks, dialogAsks, composerDrawn, boxDrawn, composerShellMode, unreadShellBox, unreadTop, workingRowShows, shellPrompt, shellPromptRow, atShellPrompt, asEnterLeftItMs, startsClaude,
   startingUp, startingUnmarked, bufferName,
   releaseDecision, dropReason, dropMessage, dropLogLine, typingSnapshot, intoDraftView,
 };

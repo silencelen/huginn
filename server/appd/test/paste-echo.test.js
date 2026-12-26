@@ -164,7 +164,7 @@ const { fns } = lift(['sendTextToPane', 'pasteOnce', 'waitForPasteToLand', 'reco
   },
   Date: class extends Date { static now() { return 1_700_000_000_000 + p.now; } },
   rememberPaste: () => { }, notePasteOutcome: () => { }, log: (l) => p.journal.push(l),
-}, { constants: ['PASTE_BEAT_MS', 'BOX_WAIT_MS', 'SHELL_MODE_WAIT_MS', 'notTyped', 'STILL_STARTING', 'START_OVER', 'SHELL_READS'] });
+}, { constants: ['PASTE_BEAT_MS', 'BOX_WAIT_MS', 'SHELL_MODE_WAIT_MS', 'notTyped', 'STILL_STARTING', 'START_OVER', 'ASKS_FIRST', 'SHELL_READS'] });
 
 /**
  * [text], or a [shell] command, sent [at] ms after a program was started in the pane, and all that comes of it. Its terminal echoes
@@ -208,8 +208,8 @@ test('whatever comes during a start is typed into the box, once that is drawn, w
         const wrong = [];
         const few = slow ? [0, echo + 4, box - 400].slice(0, screen in AT_PROMPTS ? 1 : 3) : [0, echo - 14, echo + 4, (echo + box) / 2, box - 30, box - 12, box + 20];
         for (const at of what === 'one line' && !slow && screen in SCREENS ? Array.from({ length: 24 }, (_, i) => (i * (box + 50)) / 24) : few) {
-          // With the cursor out of sight and nothing drawn yet, that box counts as the one that it is typed into.
-          if (screen === KILLED && at > box - marks - 5 && at < box) continue;
+          // Drawn between the queue's look and the one before it is typed: the queue has read that box, and not its own.
+          if (screen === KILLED && at > box - 3 && at < box) continue;
           const w = await sent({ text, at, echo, box, marks, above });
           if (!goes(w, text)) wrong.push([at, ...w.pasted, w.submitted.length, w.said.code || w.said.submitted]);
         }
@@ -248,10 +248,13 @@ test('where a start asks something first, the message is held as soon as that is
   for (const [what, [asks, why]] of Object.entries({ 'whether a folder is trusted': [QUESTION, 'trust'], 'which conversation to go on with': [LIST, 'modal'] })) {
     for (const [screen, above] of Object.entries({ ...SCREENS, ...AT_PROMPTS })) {
       for (const text of Object.values(MESSAGES).slice(0, 2)) {
-        for (const at of [0, 50, 100, 150, 200, 250]) {
-          const w = await sent({ text, at, echo: 133, box: 342, marks: 40, asks, above, ends: 20_000 });
-          assert.deepEqual([w.held, w.pasted.length, w.enters.length, w.answered, w.ran, at + w.took < 700], [why, 0, 0, 0, [], true],
-            `${what}, ${screen}, ${text.split('\n').length} lines, ${at} ms after the start: ${w.said.message}, after ${w.took} ms`);
+        // Up to the moment in which it comes up: the queue has seen nothing of it yet then.
+        for (const at of [0, 50, 100, 150, 200, 250, 300, 310, 320, 330, 335, 338, 339, 340, 341]) {
+          for (const cursor of at % 50 ? [{}] : [{}, UNDER]) {
+            const w = await sent({ text, at, echo: 133, box: 342, marks: 40, asks, above, cursor, ends: 20_000 });
+            assert.deepEqual([w.held, w.pasted.length, w.enters.length, w.answered, w.ran, at + w.took < 700], [why, 0, 0, 0, [], true],
+              `${what}, ${screen}, ${text.split('\n').length} lines, ${at} ms after the start${cursor === UNDER ? ', the cursor in sight under it' : ''}: ${w.said.message}, after ${w.took} ms`);
+          }
         }
       }
     }
