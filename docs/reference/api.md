@@ -313,9 +313,11 @@ answered after the question, when "don't ask again" was chosen for that pair of 
 session's own account is in use again, or when Claude still answers a day later. A question that is on the screen by
 then stands until it is answered, whatever account is in use, and is announced once.
 
-Neither of the two is restarted by the daemon's own sweep (`autoWhy: "account"`, below) until it has chosen, and an end
-that waits for a session to settle (`soft-end`, or an archive that has it wrap up first) is called off by a stop.
-Restarted by hand a stopped session still reads `attention`, until a message has been answered.
+Neither of the two is restarted by the daemon's own sweep (`autoWhy: "account"`, below) until it has chosen. A session
+that may have to choose, because the last 8 MB of its transcript do not say which account it was started with, is
+restarted like any other, and asks then if it has to. An end that waits for a session to settle (`soft-end`, or an
+archive that has it wrap up first) is called off by a stop. Restarted by hand a stopped session still reads
+`attention`, until a message has been answered.
 
 ### Runtime generation and restart
 

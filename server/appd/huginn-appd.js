@@ -3507,7 +3507,7 @@ async function listSessions({ preview = false, shared = false, queue = 'items', 
         cycleOn: CYCLE_ON_DEPLOY, attached: Number(r.attachedClients) > 0, gaveUp: restartGaveUp.has(r.name),
         // The sweep's own pick rules (lib/runtime sweepCandidates): never a row it cannot address or resume.
         pickable: r.addressable !== false && !!r.claudeSessionId,
-        choosing: waits.has(r.name) || !!choiceOf({ sessionId: r.claudeSessionId }),
+        choosing: waits.has(r.name) || hasToChoose({ sessionId: r.claudeSessionId }),
       });
       r.runtime.auto = a.auto;
       if (a.why) r.runtime.autoWhy = a.why;
@@ -11157,18 +11157,31 @@ function startRequestSince(name, word) {
 const listedStops = new Map();
 
 /**
- * The login this host was signed in to at the last look, and the sessions that were started with another one and have
- * yet to choose how they go on: { slug, account, at (ms), open: { <conversation>: { from (its account), askedAt } } }.
- * Written at a switch, of the sessions that run then (lookAtRunning), and for a conversation that is opened again after
- * it (openedAgain); kept over a restart of the daemon. `on` in an entry: it goes on as things are now, and has only the
- * question to answer that is on its screen. While a look goes on, `before` is the login of the last one that was gone
- * through, and a daemon that is stopped in the middle begins again, whatever login is in use by then.
+ * The login this host was signed in to at the last look, and the sessions that were started with another one, or may
+ * have been, and have yet to choose how they go on: { slug, account, at (ms), open: { <conversation>: { from (its
+ * account, null when that is not known), askedAt } } }. Written at a switch, of the sessions that run then
+ * (lookAtRunning), and for a conversation that is opened again after it (openedAgain); kept over a restart of the
+ * daemon. `on` in an entry: it goes on as things are now, and has only the question to answer that is on its screen.
+ * While a look goes on, `before` is the login of the last one that was gone through, and a daemon that is stopped in
+ * the middle begins again, whatever login is in use by then.
  */
 const accountChoice = stateFileLib.open({
   file: path.join(DATA_DIR, 'account-choice.json'), fallback: () => ({}), log, label: 'account choice',
 });
 if ('before' in accountChoice.get()) accountChoice.get().slug = null;
 const choiceOf = (st) => (accountChoice.get().open || {})[st.sessionId] || null;
+
+/**
+ * Is it known that this conversation has to choose? It is of one that has asked, or was started with another account
+ * than the one in use. Any other in that list only may have to, because the note that says whose it is was not found:
+ * its pane is looked at, but it is updated and called resumed like any session. While a look goes on, that note may yet
+ * be found.
+ */
+function hasToChoose(st) {
+  const { account, before } = accountChoice.get();
+  const c = choiceOf(st);
+  return !!c && !!(c.askedAt || (c.from ? account && c.from !== account : before !== undefined));
+}
 
 /** Conversation [id] of [open] goes on without a choice; but a question that is on its screen stands until it is answered. */
 function goesOn(open, id) {
@@ -21869,7 +21882,7 @@ async function applyResumes(ctx) {
     try {
       const line = await resumeSession(rec, s, settings, ctx);
       // The phrase brings up the question of one that has yet to choose its account, which is told of as a question.
-      if (line && !choiceOf({ sessionId: s.claudeSessionId })) resumed.push(line);
+      if (line && !hasToChoose({ sessionId: s.claudeSessionId })) resumed.push(line);
     } catch (e) {
       log(`headroom: resuming ${s.name} failed: ${e.message}`);
     }

@@ -1,7 +1,8 @@
 'use strict';
 // After a `claude update` or a deploy the daemon starts its idle sessions again by itself. Claude Code opens the
 // conversation of another account with its question, so a session that has yet to choose how it goes on is left as it
-// is: its row says why, and once it has chosen it is started again like any other.
+// is: its row says why, and once it has chosen it is started again like any other. One that only may be another
+// account's, because the note that says whose it is was not found, is no such session.
 //
 // SAFETY: as routes-restart-sweep.test.js: no real `claude`, but fixtures/fake-claude.js on the daemon's PATH, a scratch
 // HOME with no login in it, and sessions named `left-<pid>-*` on a PRIVATE `-L` socket.
@@ -21,8 +22,8 @@ require('./retry-fetch');
 const { stopDaemon } = require('./stop-daemon');
 const TMUX_SOCK = `huginn-left-${process.pid}`;
 const HOUR = 3600_000;
-const SESSIONS = Object.fromEntries(['chooses', 'other'].map((s) => [`left-${process.pid}-${s}`, crypto.randomUUID()]));
-const [CHOOSES, OTHER] = Object.keys(SESSIONS);
+const SESSIONS = Object.fromEntries(['chooses', 'may', 'other'].map((s) => [`left-${process.pid}-${s}`, crypto.randomUUID()]));
+const [CHOOSES, MAY, OTHER] = Object.keys(SESSIONS);
 
 let tmp, home, token, daemon;
 const readOr = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
@@ -63,9 +64,10 @@ name=$(tmux display-message -p "#S" 2>/dev/null)
 export HG_FAKE_CLAUDE_OUT="${tmp}/$name.submitted" HG_FAKE_CLAUDE_ARGV_OUT="${tmp}/$name.argv"
 exec ${process.execPath} ${path.join(__dirname, 'fixtures', 'fake-claude.js')} "$@"
 `, { mode: 0o755 });
-  // A switch a day ago, and one session that ran then and has not answered since.
+  // A switch a day ago, and two sessions that ran then and have not answered since.
   fs.writeFileSync(path.join(tmp, 'data', 'account-choice.json'), JSON.stringify({
-    slug: 'now', account: 'now', at: Date.now() - 25 * HOUR, open: { [SESSIONS[CHOOSES]]: { from: 'before', askedAt: 0 } },
+    slug: 'now', account: 'now', at: Date.now() - 25 * HOUR,
+    open: { [SESSIONS[CHOOSES]]: { from: 'before', askedAt: 0 }, [SESSIONS[MAY]]: { from: null, askedAt: 0 } },
   }));
   const env = {
     ...process.env,
@@ -91,7 +93,7 @@ exec ${process.execPath} ${path.join(__dirname, 'fixtures', 'fake-claude.js')} "
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], { env: { ...env, HUGINN_APPD_PORT: String(PORT) }, stdio: ['ignore', logFd, logFd] });
   daemon.on('error', (e) => { throw e; });
   await ownDaemon(daemon, () => readOr(path.join(tmp, 'daemon.log')), PORT);
-  for (const name of [CHOOSES, OTHER]) {
+  for (const name of [CHOOSES, MAY, OTHER]) {
     const made = await api('/v1/sessions', { method: 'POST', body: JSON.stringify({ name, cwd: tmp }) });
     assert.equal(made.status, 201, JSON.stringify(made.body));
     await until(`${name}: its box`, () => sh(['capture-pane', '-p', '-t', `=${name}:`]).includes('❯'));
@@ -110,11 +112,12 @@ after(async () => {
 });
 
 test('an idle session that has yet to choose its account is not started again by itself, and its row says so', async () => {
-  // What a deploy writes. The one that has to choose is the older one, so by the time of the other it has been passed over.
+  // What a deploy writes. The oldest one has the first turn, so by the time of the last one the others have had theirs.
   fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'true' }] }] } }));
   await until('the other one started again', () => starts(OTHER).length === 2);
   const { stale, auto, autoWhy } = (await rowOf(CHOOSES)).runtime;
   assert.deepEqual([stale, auto, autoWhy, starts(CHOOSES).length], [true, false, 'account', 1]);
+  assert.equal(starts(MAY).length, 2, 'nothing says that this one has to choose');
 
   answered(CHOOSES, Date.now());
   await until('it started again as well', () => starts(CHOOSES).length === 2);
