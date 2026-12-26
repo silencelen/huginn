@@ -82,12 +82,12 @@ async function asking(suffix, { knobs = {}, first = '', then = '', by = (cmd) =>
   throw new Error('the stand-in drew nothing');
 }
 
-/** A session with a shell in it whose prompt no reading knows for one, and [line] typed there. */
-async function typedIn(suffix, line) {
+/** A session with a [shell] in it whose prompt no reading knows for one, and [line] typed there. */
+async function typedIn(suffix, line, shell = 'bash') {
   const name = `${PFX}-${suffix}`;
   const env = { HOME: tmp, PS1: "'➜  orchard '", HG_FAKE_ACCOUNT_OUT: path.join(tmp, `${name}.taken`), HG_FAKE_CLAUDE_OUT: path.join(tmp, `${name}.submitted`) };
   sh(['new-session', '-d', '-s', name, '-c', tmp, '-x', '80', '-y', '24',
-    `exec env ${Object.entries(env).map(([k, v]) => `${k}=${v}`).join(' ')} bash --noprofile --norc`]);
+    `exec env ${Object.entries(env).map(([k, v]) => `${k}=${v}`).join(' ')} ${shell} --noprofile --norc`]);
   await until('that prompt', () => paneOf(name).trimEnd().endsWith('➜  orchard'));
   enter(name, line);
   return name;
@@ -114,7 +114,7 @@ echo "$*" >> '${tmp}/calls'
 [ -e '${tmp}/late' ] && case " $* " in *'${FACTS}'*) '${real}' "$@"; sleep 1; exit ;; esac
 exec '${real}' "$@"
 `, { mode: 0o755 });
-  // A shell under a name that is on no list of shells.
+  // A shell under a name that is on no list of shells: while one of those is alone in the pane, nothing waits.
   fs.symlinkSync(execFileSync('sh', ['-c', 'command -v bash'], { encoding: 'utf8' }).trim(), path.join(tmp, 'bin', 'nosh'));
 });
 
@@ -395,7 +395,9 @@ test('where the box cannot be told from a picture at once, the message waits a w
   for (const it of shells) assert.ok(paneOf(it.name).includes('root@box  ~/orchard'), `${it.name}: the shell is there`);
   for (const it of [gone, going, helper, script, ...shells]) {
     assert.deepEqual([it.left.notes(), paneOf(it.name).includes('please rewrite')], ['a line of mine\n', false], it.name);
-    assert.deepEqual([(await typingOf(it.name)).queued, (await typingOf(it.name)).blockedBy], [1, 'modal'], it.name);
+    // A shell that is known by its name is alone in the first and the third: there the sender is told, whatever its prompt.
+    const { queued, blockedBy, lastError } = await typingOf(it.name);
+    assert.deepEqual([queued, blockedBy, /not running in this session, only a shell/.test(lastError || '')], [gone, helper].includes(it) ? [0, null, true] : [1, 'modal', false], it.name);
   }
 });
 
@@ -455,7 +457,7 @@ test('whoever has the pane by the time that is looked at is not taken for the on
 
 test('asked again at once and on another screen, it is that question the message waits for', async () => {
   await withDaemon();
-  const left = home('asks-twice', '➜  orchard ');
+  const left = home('asks-twice', '➜  orchard ', path.join(tmp, 'bin', 'nosh'));
   // Whether the folder is trusted on the terminal's own screen, under an earlier run's box, and which account it is on the other.
   const name = await asking('asks-twice', { knobs: {
     HG_FAKE_ACCOUNT_TRUST: 'first', HG_FAKE_ACCOUNT_ABOVE: '1', HG_FAKE_ACCOUNT_FULLSCREEN: '1', HG_FAKE_ACCOUNT_LINES: '0', HG_FAKE_ACCOUNT_EXIT_MS: '5000',
@@ -531,7 +533,7 @@ test('however Claude Code was started, the message goes out once its prompt is b
     })(),
     // Another one ended there before, and only then is this one started.
     (async () => {
-      const name = await typedIn(`way-again-${i}`, "printf '\\nResume this session with:\\nclaude --resume 0123\\n'");
+      const name = await typedIn(`way-again-${i}`, "printf '\\nResume this session with:\\nclaude --resume 0123\\n'", path.join(tmp, 'bin', 'nosh'));
       await until('the lines of the one before', () => /--resume 0123\n+➜ {2}orchard$/.test(paneOf(name).trimEnd()));
       assert.equal((await message(name, how)).body.blockedBy, 'modal', how);
       enter(name, by(i < 2 ? `bash -c "exec -a claude ${box}"` : box));
@@ -604,18 +606,19 @@ test('when the prompt does not come back a message is given back as an error, an
   // An earlier prompt box stands above the sign-in, or above the shell that is left, whose own prompt looks like one.
   const code = path.join(tmp, 'code-late');
   const lefts = [];
-  const leave = (...a) => { lefts.push(home(...a)); return lefts.at(-1).shell; };
+  const nosh = path.join(tmp, 'bin', 'nosh');
+  const leave = (label) => { lefts.push(home(label, '❯ ', nosh)); return lefts.at(-1).shell; };
   const inline = { HG_FAKE_ACCOUNT_LINES: '0' };
   const signIn = await asking('late', { knobs: { HG_FAKE_ACCOUNT_CODE: code, HG_FAKE_ACCOUNT_ABOVE: '1' } });
-  const shell = await asking('late-shell', { knobs: { ...inline, HG_FAKE_ACCOUNT_FULLSCREEN: '1' }, first: `cat ${OLD_BOX}; sleep 600 & `, then: leave('late', '❯ ') });
-  // The person clears the screen of that shell, which has something of its own in the background, or is one nobody knows.
-  const cleared = await asking('late-clear', { knobs: inline, first: 'sleep 600 & ', then: leave('late-clear', '❯ ') });
-  const nosh = await asking('late-nosh', { knobs: inline, then: leave('late-nosh', '❯ ', path.join(tmp, 'bin', 'nosh')) });
+  const shell = await asking('late-shell', { knobs: { ...inline, HG_FAKE_ACCOUNT_FULLSCREEN: '1' }, first: `cat ${OLD_BOX}; sleep 600 & `, then: leave('late') });
+  // The person clears the screen of that shell, which has something of its own in the background, or nothing.
+  const cleared = await asking('late-clear', { knobs: inline, first: 'sleep 600 & ', then: leave('late-clear') });
+  const alone = await asking('late-alone', { knobs: inline, then: leave('late-alone') });
   // Claude Code goes on, and is stopped before it is seen to: it runs, and the shell it was typed in has the pane.
-  const stopped = await typedIn('late-stopped', `${process.execPath} ${FAKE}`);
+  const stopped = await typedIn('late-stopped', `${process.execPath} ${FAKE}`, nosh);
   await askedIn(stopped);
   const clear = (name) => enter(name, 'clear');
-  const all = [[signIn, 2], [shell, 1], [cleared, 1, clear], [nosh, 1, clear], [stopped, 4, (name) => process.kill(childOf(name), 'SIGSTOP')]];
+  const all = [[signIn, 2], [shell, 1], [cleared, 1, clear], [alone, 1, clear], [stopped, 4, (name) => process.kill(childOf(name), 'SIGSTOP')]];
   await Promise.all(all.map(async ([name, row, then = () => { }]) => {
     assert.equal((await message(name, HARM)).body.blockedBy, 'modal');
     await wait(6_000);
@@ -669,7 +672,7 @@ test('one sent after that goes in under a box no reading knows, ahead of what wa
 
 test('nor does it go in there while tmux gives no picture: a shell may be what is left', async () => {
   await withDaemon(SOON);
-  const left = home('blind-box', '➜  orchard ');
+  const left = home('blind-box', '➜  orchard ', path.join(tmp, 'bin', 'nosh'));
   const name = await asking('blind-box', { knobs: { HG_FAKE_ACCOUNT_LABEL: '備份' }, then: left.shell });
   await message(name, 'one');
   await answer(name, 4);

@@ -81,7 +81,7 @@ function world() {
     typing, paneLib, runtimeLib, sideLib, os, path, fs: procFs, run, process, log: () => { }, sleep: async (ms) => { now += ms; },
     Date: class extends Date { static now() { return now; } },
     detectPrompt: paneLib.detectPrompt, accountDialogUp: paneLib.accountDialogUp, parentsRead: { at: 0, parents: new Map() },
-    queueFor: () => q, sendQueues: new Map([[NAME, q]]), sessionBorn: new Map([[NAME, born]]), sessionExists: async () => true,
+    queueFor: () => q, sendQueues: new Map([[NAME, q]]), sessionBorn: new Map([[NAME, born]]), panePids: new Map([[NAME, PANE_PID]]), sessionExists: async () => true,
     readSessionState: () => hook, transcriptPath: () => null, launchAgeMs: () => null, STARTUP_GRACE_MS: 60_000,
     paneStartFacts: async () => ({ ageMs: 3_600_000, startCommand: 'claude; exec "$SHELL" -l' }), launchingAt: new Map(),
     armQueueTimer: () => { }, unmarkedHeld: new Set(), draftHeld: new Set(), humanSpokeSince: async () => false, familyProbe: null,

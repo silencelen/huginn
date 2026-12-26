@@ -6144,14 +6144,17 @@ async function leftToShell(name) {
   return true;
 }
 
-/** Whether a shell is alone in the pane of this session (onlyShell). Asked twice: a program that has just been typed there is not in front yet. */
+/**
+ * Whether a shell is alone in the pane of this session (onlyShell). Asked twice: a program that has just been typed there is
+ * not in front yet. The queue asks this at each look while it holds a message for a question, so tmux is only asked when the
+ * first process that the pane is known by (rememberPane) says that it is.
+ */
 async function shellAlone(name) {
-  for (const last of [false, true]) {
-    const pane = await paneNow(name);
-    if (!pane || !onlyShell(pane.pid)) return false;
-    if (!last) await sleep(PASTE_BEAT_MS);
-  }
-  return true;
+  const first = panePids.get(name) || ((await paneNow(name)) || {}).pid;
+  if (!first || !onlyShell(first)) return false;
+  await sleep(PASTE_BEAT_MS);
+  const pane = await paneNow(name);
+  return !!pane && onlyShell(pane.pid);
 }
 
 let parentsRead = { at: 0, parents: new Map() };
