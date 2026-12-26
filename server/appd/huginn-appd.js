@@ -10873,12 +10873,19 @@ async function softEndTick() {
   // which asking tmux records. Asked BEFORE the loop, so the loop itself runs as
   // it always has. A session tmux does not have is not acted on — a rename's own
   // window looks exactly like that — the next holder of the name, or none,
-  // settles it.
-  for (const name of [...softEnds.keys()]) await sessionExists(name, null, { fresh: false });
+  // settles it. And who waits for its person over its account (accountWait),
+  // which no state file says: its `idle` is no end of the work.
+  const waits = new Set();
+  for (const name of [...softEnds.keys()]) {
+    const seen = {};
+    await sessionExists(name, seen, { fresh: false });
+    const st = readSessionState(name);
+    if (st && st.transcript && await accountWait(name, st, seen.paneAt)) waits.add(name);
+  }
   const now = Date.now();
   for (const [name, pending] of [...softEnds]) {
     const st = readSessionState(name);
-    const { pending: next, action } = stepSoftEnd(pending, st ? st.state : null, now,
+    const { pending: next, action } = stepSoftEnd(pending, waits.has(name) ? 'attention' : st ? st.state : null, now,
       { sessionId: (st && st.sessionId) || null, born: sessionBorn.get(name) || null });
     if (action === 'kill') {
       // THE ONE HOOK ARCHIVE ADDS TO THIS PATH. A session wound down by
@@ -10899,7 +10906,7 @@ async function softEndTick() {
       // A wrap-up that turned into a question is not an archive either: the
       // session is alive and waiting on a person, which is the one state this
       // feature refuses to end from.
-      log(`soft-end: ${name} asked a question, auto-end cancelled`);
+      log(`soft-end: ${name} needs its person, auto-end cancelled`);
       archiveIntents.delete(name);
       softEnds.delete(name);
     } else if (action === 'expire') {

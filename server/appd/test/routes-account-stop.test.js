@@ -19,6 +19,7 @@ let PORT = 29700 + (process.pid % 20);
 const { freePortInBlock, ownDaemon } = require('./daemon-port');
 require('./retry-fetch');
 const { stopDaemon } = require('./stop-daemon');
+const { holdFor, SOFT_END_FLOOR_MS } = require('./load-budget');
 const PFX = `stopped-${process.pid}`;
 const TMUX_SOCK = `huginn-stopped-${process.pid}`;
 const FAKE = path.join(__dirname, 'fixtures', 'fake-claude-bp.js');
@@ -159,6 +160,19 @@ test('a message goes to it at once, and it needs nobody once that is answered', 
   const on = await shown(name);
   assert.deepEqual([on.list, on.digest, on.page], [['running', undefined], ['running', undefined], ['running', undefined]]);
   assert.notEqual(on.hash, stopped.hash);
+});
+
+test('one that was to end once it has finished is not ended when it is stopped: it has not', async () => {
+  const name = await session('wrapping', { transcript: RECORDS.slice(0, -1).map((r) => `${JSON.stringify(r)}\n`).join('') });
+  const sent = await api(`/v1/sessions/${name}/soft-end`, { method: 'POST', body: JSON.stringify({ auto: true }) });
+  assert.deepEqual([sent.status, sent.body.auto], [200, true], JSON.stringify(sent.body));
+  await holdFor(SOFT_END_FLOOR_MS, 500, () => hookSays(name, 'running'));   // it is certainly seen at work on that
+  append(name, RECORDS.at(-1));
+  for (let i = 0; i < 2; i++) { hookSays(name, 'idle'); await wait(3_400); }   // the idle nudge, long enough to be ended by
+  const alive = () => { try { sh(['has-session', '-t', `=${name}`]); return true; } catch { return false; } };
+  await until('its end, or the end of that', () => !alive() || new RegExp(`soft-end: ${name} .*auto-end cancelled`).test(readOr(path.join(tmp, 'daemon.log'))), 40_000);
+  assert.equal(alive(), true);
+  assert.deepEqual((await shown(name)).list, ['attention', 'account']);
 });
 
 test('the question it asks after that is a state of its own', async () => {

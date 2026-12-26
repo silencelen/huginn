@@ -304,8 +304,9 @@ and again only when it has drawn something since, but not in the middle of a tur
 answered after the question, when "don't ask again" was chosen for that pair of accounts in any session, when the
 account changes again, or when Claude still answers a day later.
 
-Like any session that needs its person, it is not restarted by the daemon's own sweep. Restarted by hand it still
-reads `attention`, until a message has been answered.
+Like any session that needs its person, it is not restarted by the daemon's own sweep, and an end that waits for it to
+settle (`soft-end`, or an archive that has it wrap up first) is called off. Restarted by hand it still reads
+`attention`, until a message has been answered.
 
 ### Runtime generation and restart
 

@@ -46,6 +46,8 @@ version number collided. Entries below are reconstructed from the shipping commi
 - A session that was idle when the account changed is not stopped, but its first message brings up the same question.
   Such a session needs its person then, too, and the notice says what it asks. It read as idle or as working, and nobody
   heard of the question.
+- A session that was asked to wrap up and is stopped over its account before it has done so is not ended or archived.
+  It was, a minute later, as if it had finished.
 - The notice of an automatic account switch names the running sessions that will stop for it, or counts those that may.
   It said that all of them keep the old account until they restart, which holds only for an older Claude Code.
 - A chat goes on by itself after an account switch, and the conversation so far is then sent under the new account.
