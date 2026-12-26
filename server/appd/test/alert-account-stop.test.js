@@ -3,7 +3,8 @@
 //
 // One change of account stops every session that was started with the old one, each at its next request. So what
 // stops within a minute is one notice that names them all, in the daemon's own words: Claude Code's rows for the
-// question after it are e-mail addresses. Each stop is said once, whatever happens to the daemon in between.
+// question after it are e-mail addresses. What stops after that is the next notice, ten minutes later. Each stop is
+// said once, whatever happens to the daemon in between.
 //
 // The daemon's own alertTickInner, lifted into a sandbox with the real lib/alerts, lib/alerthold, lib/watch and
 // lib/clients, a fake clock, and a push and a relay that record what they were given.
@@ -92,6 +93,22 @@ test('those that stop within a minute are one notice that names them all', async
   assert.match(w.relayed[0], /3 sessions need you\n3 Claude Code sessions stopped: a, b, c\./);
 });
 
+test('after a notice the next one waits for ten minutes, and names all that have stopped by then', async () => {
+  const w = watcher();
+  const names = Array.from({ length: 30 }, (_, i) => `s${i + 1}`);
+  await w.tick(0);
+  // One a minute, for half an hour.
+  for (let i = 0; i < 30; i++) {
+    stop(w, names.map((n, k) => (k <= i ? stopped(n, k * 60 + 5) : row(n))));
+    await w.run(i * 60 + 10, i * 60 + 60);
+  }
+  await w.run(1810, 7200);
+  const stops = w.pushed.map((a) => a.stopped);
+  assert.deepEqual(stops.flat(), names);
+  assert.deepEqual([w.pushed.length, w.pushed[0].at], [4, 70]);
+  for (const [i, a] of w.pushed.slice(1).entries()) assert.ok(a.at - w.pushed[i].at >= 600, `${w.pushed.map((x) => x.at)}`);
+});
+
 test('it names ten of them, and counts the rest', async () => {
   const w = watcher();
   const names = Array.from({ length: 13 }, (_, i) => `s${i + 1}`);
@@ -146,13 +163,15 @@ test('a stop is one stop, gone for a look or refused once more; the next one is 
   await w.tick(0);
   stop(w, [stopped('a')]);
   await w.run(10, 80);
-  let t = 90;
-  for (const r of [row('a', 'idle'), stopped('a'), row('a'), stopped('a')]) { w.sessions = [r]; await w.run(t, t + 90); t += 100; }
+  let t = 1000;
+  // The last ones: refused again with so much in between that the first time is out of sight, and by another name since.
+  const renamed = { ...stopped('b', 9), claudeSessionId: 'id-a' };
+  for (const r of [row('a', 'idle'), stopped('a'), row('a'), stopped('a'), stopped('a', 9), renamed]) { stop(w, [r]); await w.run(t, t + 90); t += 100; }
   assert.equal(w.news().length, 1);
   w.sessions = [row('a')];
-  await w.tick(500);
-  stop(w, [stopped('a', 505)]);
-  await w.run(510, 600);
+  await w.tick(2000);
+  stop(w, [stopped('a', 2005)]);
+  await w.run(2010, 2100);
   assert.deepEqual(w.news().map((a) => a.text), [ORDERED('a'), ORDERED('a')]);
 });
 

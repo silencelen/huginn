@@ -200,43 +200,51 @@ function carryProjectBursts(prevBursts, sessions, members, since, nowSec) {
 
 /** How long the first stop over an account waits for others, to be said together with them. */
 const STOP_GATHER_MS = 60 * 1000;
+/** And how long after a notice the next ones wait: each stops at its own next request, some half an hour later. */
+const STOP_AGAIN_MS = 10 * 60 * 1000;
 
 /**
  * The sessions that Claude Code stopped over their account (`needs` on the row; lib/accountstop.js) and what has been
  * said of it, carried observation to observation the way carryRunStarts carries a session's run.
  *
  * One change of the host's account stops every session that was started with the old one, each at its next request:
- * several within seconds. So what stops is said a minute after the first of it, all in one notice.
+ * several within seconds. So what stops is said a minute after the first of it, all in one notice, and whatever stops
+ * after that ten minutes after that notice.
  *
  *   id      which stop it is: the conversation, and when it stopped. The entry stays for as long as the session is
- *           listed, so one that is not seen for a look, or is refused once more, is not said twice
+ *           listed, under whatever name, so one that is not seen for a look, or is refused once more, is not said twice
  *   word    `stopped`, or else the session's own state
  *   moved   started with another account, so its next message brings up Claude Code's question
  *   seenAt  since when it has waited to be said (ms)
- *   saidAt  set on the observation that says it: decideAlerts sees the edge, and a tick that reaches nobody takes it
- *           off again. An observation with none before it says nothing of the past, here either
+ *   saidAt  when it was said (ms): decideAlerts says those that have the time of this observation, and a tick that
+ *           reaches nobody takes it off again. An observation with none before it says nothing of the past, here
+ *           either: 1, which is no notice
  *
  * @param prev  the previous observation, or null
  * @param rows  listSessions() rows
  * @param stops Map(name -> lib/accountstop's stop), of the sessions stopped now
  */
 function carryAccountStops(prev, rows, stops, nowMs) {
+  const were = Object.values((prev && prev.accountStops) || {});
   const out = Object.create(null);   // keyed by session NAME (#35)
   for (const r of rows || []) {
-    const had = own(prev && prev.accountStops, r.name);
-    const id = r.needs === 'account' ? `${r.claudeSessionId || ''}@${r.stateSince}` : null;
+    const of = `${r.claudeSessionId || ''}@`;
+    const id = r.needs === 'account' ? `${of}${r.stateSince}` : null;
+    const had = (r.claudeSessionId && were.find((s) => s.id.startsWith(of))) || own(prev && prev.accountStops, r.name);
     if (!id && !had) continue;
-    const same = had && (!id || had.id === id);
+    // One that stands stopped has not stopped anew, though the end of its transcript may show only its last refusal.
+    const same = had && (!id || had.id === id || (had.word === 'stopped' && had.id.startsWith(of)));
     out[r.name] = {
-      id: id || had.id,
+      id: same ? had.id : id,
       word: id ? 'stopped' : r.state ?? null,
       moved: id ? !!(stops.get(r.name) || {}).moved : had.moved,
       seenAt: same && had.word === 'stopped' ? had.seenAt : nowMs,
-      saidAt: same ? had.saidAt : prev ? null : nowMs,
+      saidAt: same ? had.saidAt : prev ? null : 1,
     };
   }
   const unsaid = Object.values(out).filter((s) => s.word === 'stopped' && !s.saidAt);
-  if (unsaid.some((s) => nowMs - s.seenAt >= STOP_GATHER_MS)) for (const s of unsaid) s.saidAt = nowMs;
+  const lastSaid = Math.max(0, ...were.map((s) => s.saidAt || 0));
+  if (nowMs - lastSaid >= STOP_AGAIN_MS && unsaid.some((s) => nowMs - s.seenAt >= STOP_GATHER_MS)) for (const s of unsaid) s.saidAt = nowMs;
   return out;
 }
 
@@ -392,13 +400,10 @@ function decideAlerts(prev, next, sent, now, prevAt = 0) {
     }
   }
 
-  // Sessions that Claude Code stopped over their account, once per stop: the
-  // edge is `saidAt`, which only one observation of a stop sets
-  // (carryAccountStops), so no quiet window is asked.
-  const said = Object.entries(next.accountStops || {}).filter(([name, s]) => {
-    const had = own(prev.accountStops, name);
-    return s.saidAt && s.word === 'stopped' && !(had && had.id === s.id && had.saidAt);
-  }).map(([name]) => name);
+  // Sessions that Claude Code stopped over their account, once per stop: this
+  // observation is the one that says it (carryAccountStops sets `saidAt`), so no
+  // quiet window is asked.
+  const said = Object.entries(next.accountStops || {}).filter(([, s]) => s.saidAt === now).map(([name]) => name);
   if (said.length) {
     const a = stopAlert(said, next, now);
     alerts.push(a);
@@ -629,5 +634,5 @@ function pruneSent(sent, now) {
 module.exports = {
   decideAlerts, routeAlerts, telegramText, pruneSent, humanDuration, carryRunStarts,
   projectSessions, carryProjectBursts, carryAccountStops, askAlert, stopAlert, named,
-  REPEAT_MS, LONG_RUN_MS, PROJECT_QUIET_MS, STOP_GATHER_MS,
+  REPEAT_MS, LONG_RUN_MS, PROJECT_QUIET_MS, STOP_GATHER_MS, STOP_AGAIN_MS,
 };
