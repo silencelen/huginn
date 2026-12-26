@@ -80,7 +80,11 @@ function host(kept = { slug: B, account: B, at: T0 - 3600 * S, open: {}, moves: 
       stat: async (f) => { assert.equal(f, CONFIG); w.stats++; return statOf(config); },
       access: async (f) => { if (!w.files.has(path.basename(f))) throw new Error('not there'); },
     } },
-    stateFileLib: { changeKey: require('../lib/statefile').changeKey, readSmall: async () => { w.reads++; w.beforeRead(); return { st: statOf(config), text: config.text }; } },
+    stateFileLib: { changeKey: require('../lib/statefile').changeKey, readSmall: async (f, { cap }) => {
+      w.reads++;
+      w.beforeRead();
+      return { st: statOf(config), ...(config.text.length > cap ? { text: null, refused: `is larger than ${cap} bytes` } : { text: config.text }) };
+    } },
     transcriptSliceAsync: async (file, from, max) => { const { note } = of(file); return dead(file) ? null : { buf: note.subarray(from, from + max), size: note.length }; },
     lastWorkAtAsync: async (file) => (dead(file) ? null : Math.floor(((of(file).stop || {}).at || T0) / S)),
     accountStopAt: (file) => (of(file).stop ? { ...of(file).stop } : null), lastTurnAt: () => 'on',
@@ -136,7 +140,7 @@ function host(kept = { slug: B, account: B, at: T0 - 3600 * S, open: {}, moves: 
       await w.box.goOnTick();
     }
   };
-  /** Somebody has answered for good, and the daemon has seen it: the first has its turn at the next look. */
+  /** Somebody has answered for good, and the daemon has seen it: the first has its turn at the next look, which takes the answer. */
   w.answers = async (...pairs) => { w.agrees(...pairs); await w.tick(); };
   w.names = () => w.typed.map(([, name]) => name);
   /** A sign-in to another account, which the daemon has looked at. */
@@ -249,6 +253,40 @@ test('one that stops in the moment of the answer goes on as well: it had not rea
   assert.deepEqual(w.names(), ['a']);
 });
 
+test('and so does one that stops after the first look at an answer, however shortly before that it was given', async () => {
+  for (let given = 0; given < 10; given++) {     // so many seconds before that look
+    const w = host();
+    w.stopped('first', 30);
+    await w.tick();
+    const look = w.ms + 10 * S;
+    const answer = look - given * S;
+    const at = (ms, happens) => { const now = w.ms; w.ms = ms; happens(); w.ms = now; };
+    at(answer, () => w.agrees(pair(A, B)));
+    // The last of them has read of it, and stops all the same: its question comes up.
+    const later = [0.5, 1.5, 2.5, 3.5].map((s) => [answer + s * S, `${s} s after it`]);
+    const stop = (some) => { for (const [ms, name] of some) at(ms, () => w.stopped(name, 0)); };
+    stop(later.filter(([ms]) => ms <= look));
+    await w.tick();
+    stop(later.filter(([ms]) => ms > look));
+    await w.tick(20);
+    assert.deepEqual(w.names(), ['first', ...later.slice(0, 3).map(([, name]) => name)], `an answer ${given} s before the look`);
+  }
+});
+
+test('and those whose host is signed in to yet another account right after the answer: once it is back, or they are answered for there', async () => {
+  for (const [looks, comes] of [0, 1].flatMap((n) => [[n, 'back'], [n, 'an answer']])) {   // so many before that sign-in
+    const w = await stoppedHost('a', 'b');
+    w.agrees(pair(A, B));
+    await w.tick(looks);
+    w.switchTo(C);
+    await w.tick(30);
+    assert.deepEqual([w.names(), w.kept().next.map((n) => n.id)], [[], ['id-a', 'id-b']], `${looks} looks`);
+    if (comes === 'back') w.switchTo(B); else w.agrees(pair(A, B), pair(A, C));
+    await w.tick(5);
+    assert.deepEqual([w.names(), w.kept().next], [['a', 'b'], []], `${looks} looks, then ${comes}`);
+  }
+});
+
 test('a pair that was lost from the file and is answered again is an answer', async () => {
   const w = await stoppedHost('a');
   w.agrees(pair(A, B));
@@ -288,7 +326,7 @@ test('who is not sent anything', async () => {
   w.stopped('a', 30);
   await w.tick();
   w.agrees(pair(A, B));
-  await w.tick();
+  await w.tick(2);
   assert.match(w.logs.join('\n'), /: a$/, 'nor said to go on');
   await w.tick(40);
   assert.deepEqual(w.names(), ['a']);
@@ -307,6 +345,7 @@ test('nor one that stopped more than a day ago, by the time in its transcript', 
   w.stopped('without-a-time', 2 * HOUR).stop.refusedAt = null;   // `at` is that of the work before it then
   await w.tick();                                // the daemon sees all of them for the first time
   await w.answers(pair(A, B));
+  await w.tick();
   assert.match(w.logs.join('\n'), /: five-hours-ago, an-hour-ago, from-the-future$/, 'the others in the order they stopped');
   await w.tick(40);
   assert.deepEqual([w.names(), w.kept().next], [['five-hours-ago', 'an-hour-ago', 'from-the-future'], []]);
@@ -348,6 +387,7 @@ test('an answer from while only such a one stood stopped is known from then on, 
   w.stopped('yesterday', 25 * HOUR);
   await w.tick();
   await w.answers(pair(A, B));
+  await w.tick();
   assert.deepEqual(w.kept().moves, [`${A}>${B}`]);
   await w.tick(30);
   w.stopped('later', 5);
@@ -464,14 +504,16 @@ test('held in the queue for a minute, it comes out again and has its turn later'
 });
 
 test('one that is renamed in the middle of its turn goes on under its new name', async () => {
-  // Just after the list that its turn goes by was made, and just after it was written down that it is told.
-  for (const [of, call] of [['listSessions', null], ['accountChoice', 'savedThrough']]) {
+  // Just after the list that its turn goes by was made, the second one after the answer, and just after it was written down that it is told.
+  for (const [of, call, times] of [['listSessions', null, 2], ['accountChoice', 'savedThrough', 1]]) {
     const w = await stoppedHost('a', 'b');
     await w.answers(pair(A, B));
     const [on, what] = call ? [w.box[of], call] : [w.box, of];
     const as = on[what];
+    let left = times;
     on[what] = async (...args) => {
       const out = await as(...args);
+      if (--left) return out;
       on[what] = as;
       w.sessions.set('new', w.sessions.get('a'));
       w.sessions.delete('a');
@@ -692,11 +734,14 @@ test('two answers for two pairs in one look set both going', async () => {
   assert.deepEqual(w.names(), ['a1', 'c1', 'a2']);
 });
 
-test('an answer that leads to another account than the host\'s sets nobody going', async () => {
+test('an answer that leads to another account than the host\'s sets nobody going before the host is signed in to that', async () => {
   const w = await stoppedHost('a');
-  w.agrees(pair(A, C));
-  await w.tick(10);
-  assert.deepEqual([w.typed, w.kept().next], [[], []]);
+  w.agrees(pair(A, C));                          // its question was up when the host was signed in to this one
+  await w.tick(200);
+  assert.deepEqual(w.typed, []);
+  w.switchTo(C);
+  await w.tick(5);
+  assert.deepEqual([w.names(), w.kept().next], [['a'], []]);
 });
 
 test('nobody goes on without room: a hold on new work, usage that is nearly gone, and what is so for Fable alone', async () => {
@@ -729,7 +774,7 @@ test('an answer counts for a day', async () => {
   const w = await stoppedHost('a');
   w.files.add('STOP');
   w.agrees(pair(A, B));
-  await w.tick();
+  await w.tick(2);
   assert.equal(w.kept().next.length, 1);
   w.ms += 24 * 3600 * S;
   w.files.clear();
@@ -743,6 +788,7 @@ test('also where the stop does not grow old: its time is from before the clock w
   await w.tick();
   w.files.add('STOP');
   await w.answers(pair(A, B));
+  await w.tick();
   assert.equal(w.kept().next.length, 1);
   w.ms += 24 * HOUR * S;
   w.files.clear();
@@ -819,13 +865,16 @@ test('an answer that is written between the look at the file and its reading is 
   assert.deepEqual(w.names(), ['a', 'b']);
 });
 
-test('where a choice was made for good, the look comes at once', async () => {
+test('where a choice was made for good, the first look comes at once', async () => {
   const w = await stoppedHost('a');
   w.kept().open['id-x'] = { from: A, askedAt: w.ms };
   w.agrees(pair(A, B));
+  const { stats } = w;
   await w.box.__lifted.closeChoice('id-x');
-  for (let i = 0; i < 50 && !w.kept().next; i++) await new Promise((r) => { setImmediate(r); });
-  assert.deepEqual([w.kept().next.map((n) => n.id), w.kept().open], [['id-a'], {}]);
+  for (let i = 0; i < 50; i++) await new Promise((r) => { setImmediate(r); });   // nobody waits for it
+  assert.deepEqual([w.stats, w.kept().open], [stats + 1, {}]);
+  await w.tick();
+  assert.deepEqual(w.names(), ['a']);
 });
 
 test('one that is made while the file is being looked at has a look of its own', async () => {
@@ -880,4 +929,41 @@ test('what can be said of a stopped session: one answer would set it going, it g
   w.sessions.get('a').stop.message = false;      // it was told, and refused once more
   await w.look();
   assert.deepEqual(said('a'), { from: undefined, goesOn: undefined });
+});
+
+// ---- what the daemon reads for it ----------------------------------------------------------------
+
+test('the note of the account may stand far back in its transcript. Where there is none, that is said once', async () => {
+  const w = await stoppedHost('far', 'near', 'none');
+  const work = Buffer.from(`${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'x'.repeat(1024 * 1024) }] } })}\n`);
+  for (const [name, note] of [['far', w.sessions.get('far').note], ['none', Buffer.alloc(0)]]) {
+    Object.assign(w.sessions.get(name), { note: Buffer.concat([note, ...Array(9).fill(work)]), stop: { ...w.sessions.get(name).stop, at: w.ms, refusedAt: w.ms } });
+  }
+  await w.tick(3);
+  w.agrees(pair(A, B));
+  await w.tick(20);
+  assert.deepEqual(w.names().sort(), ['far', 'near']);
+  assert.deepEqual(w.logs.filter((l) => !l.includes('one after the other')), ['account: none: its transcript does not say which account it was started with, so no answer in another session sets it going']);
+});
+
+test('Claude Code\'s file is not read while it is larger than 8 MB, and that is said once', async () => {
+  const w = await stoppedHost('a');
+  const { reads } = w;
+  const answered = { approvedAccountMoves: { [pair(A, B)]: true } };
+  w.writes({ ...answered, projects: 'x'.repeat(8 * 1024 * 1024) });
+  await w.tick(5);
+  assert.deepEqual([w.typed, w.logs], [[], ['account: ~/.claude.json is larger than 8 MB, so an answer that is given for good is not seen']]);
+  w.writes({ ...answered, projects: 'x'.repeat(7 * 1024 * 1024) });
+  await w.tick(5);
+  assert.deepEqual([w.names(), w.logs.length], [['a'], 2]);
+  assert.ok(w.reads > reads);
+});
+
+test('what is no entry of the line in the daemon\'s own file is passed over', async () => {
+  const w = host({ slug: B, account: B, at: T0 - 3600 * S, open: {}, moves: [], next: [null, 'x', 7] });
+  w.stopped('a', 60);
+  await w.tick();
+  await w.answers(pair(A, B));
+  await w.tick(5);
+  assert.deepEqual([w.names(), w.kept().next, w.logs.length], [['a'], [], 1]);
 });

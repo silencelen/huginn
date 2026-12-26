@@ -307,9 +307,10 @@ account changes again, or when Claude still answers a day later.
 **One answer sets the others going** (3.30.16). `Continue, and don't ask again`, chosen in any session, in an app or in a
 terminal, holds for all that go from the one account to the other: Claude Code keeps the pair in
 `approvedAccountMoves` of `~/.claude.json` and asks none of them. When a pair turns up there, the daemon sends
-`Go on from where you stopped.` to every session that stands stopped at that moment, was started with the first account
-of the pair, and is on a server signed in to the second. That is all it does: it answers the question for nobody. It
-looks at the file every ten seconds while a session is stopped, and once after its start and after every switch.
+`Go on from where you stopped.` to every session that stands stopped at that moment and was started with the first account
+of the pair, while the server is signed in to the second. That is all it does: it answers the question for nobody. It
+looks at the file every ten seconds while a session is stopped, and once after its start and after every switch. It takes
+a pair at the second look that finds it, so a session that stopped within three seconds after the answer goes on as well.
 
 - They go on one after the other, twenty seconds apart, in the order they stopped. Each reads `needs: "account"` until its
   turn.
@@ -327,14 +328,16 @@ looks at the file every ten seconds while a session is stopped, and once after i
   or a pager, or to another conversation; nor, inside Claude Code, into shell mode, the transcript, or the box of a
   subagent. Such a session stays in line and reads `needs: "account"` until its Claude Code is back at its empty box.
 - Nobody goes on while the active account's usage is at the step-down level or above, or while a hold on new work
-  (`STOP`) is armed; for a session on Fable its own window and hold count, too. After another switch the rest wait until
-  Claude Code would not ask them: on the account that was answered for, on their own, or on a third one that is answered
-  for good as well. An answer counts for a day.
+  (`STOP`) is armed; for a session on Fable its own window and hold count, too. After another switch, also one that comes
+  right after the answer, the rest wait until Claude Code would not ask them: on the account that was answered for, on
+  their own, or on a third one that is answered for good as well. An answer counts for a day.
 - One message for a stop, whatever happens. That it was sent is on disk before it is queued, so where the daemon ends in
   between, that session is left stopped rather than told twice. One that stops again, or that asks all the same (Claude
   Code keeps the pair by organization as well), is left to its person.
 - What was answered before does not count: the pairs are compared with those known at the last look, which are kept over a
   restart. So an answer given while the daemon was down is seen, and the first start of 3.30.16 sets nobody going.
+- The account that a session was started with is looked for in the last 64 MB of its transcript, and `~/.claude.json` is
+  read up to a size of 8 MB. Where either is not enough, the daemon's log says so once, and nobody is set going by it.
 
 Like any session that needs its person, it is not restarted by the daemon's own sweep, and an end that waits for it to
 settle (`soft-end`, or an archive that has it wrap up first) is called off. Restarted by hand it still reads

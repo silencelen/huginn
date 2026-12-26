@@ -38,7 +38,7 @@ const fresh = (stop, now) => now - stop < STOP_MS;
 /** So many conversations are remembered as told, the newest. */
 const TOLD_MAX = 1000;
 
-const inLine = (kept) => (Array.isArray(kept.next) ? kept.next : []);
+const inLine = (kept) => (Array.isArray(kept.next) ? kept.next.filter((n) => n && typeof n === 'object') : []);
 const same = (a, b) => a.id === b.id && a.stop === b.stop;
 const wasTold = (kept, { id, stop, told }) => told === true || (kept.told || {})[id] === stop;
 
@@ -47,18 +47,22 @@ function newPairs(kept, pairs) {
   return Array.isArray(kept.moves) ? pairs.filter((p) => !kept.moves.includes(p)) : [];
 }
 
+/** Does [pair] lead away from [account]? */
+const leadsFrom = (pair, account) => pair.startsWith(`${account}>`);
+
 /**
  * [pairs] are the ones that are answered for good now. Whoever of [stopped] was started with an account that a new one
- * of them leads from to [here], the host's account, stands in line from now on, unless it stopped too long ago: those are
- * returned, the one that stopped first in front. [stopped]: the sessions that stand stopped now, each { id, stop, from,
- * told, … }.
+ * of them leads from stands in line from now on, unless it stopped too long ago: those are returned, the one that stopped
+ * first in front. Where the host has been signed in to yet another account since that answer, they wait there
+ * (asksNothing). [stopped]: the sessions that stand stopped now, each { id, stop, from, told, at (when its answer was
+ * seen), … }.
  */
-function answered(kept, pairs, stopped, here, now) {
+function answered(kept, pairs, stopped, now) {
   const news = newPairs(kept, pairs);
-  const going = stopped.filter((s) => news.includes(`${s.from}>${here}`) && fresh(s.stop, now) && !wasTold(kept, s)
+  const going = stopped.filter((s) => news.some((p) => leadsFrom(p, s.from)) && fresh(s.stop, now) && !wasTold(kept, s)
     && !inLine(kept).some((n) => same(n, s))).sort((a, b) => a.stop - b.stop);
   kept.moves = [...pairs];
-  kept.next = [...inLine(kept), ...going.map((s) => ({ id: s.id, stop: s.stop, from: s.from, at: now }))];
+  kept.next = [...inLine(kept), ...going.map((s) => ({ id: s.id, stop: s.stop, from: s.from, at: s.at ?? now }))];
   return going;
 }
 
@@ -119,4 +123,4 @@ function outlook(kept, s, here, now) {
   return { from: s.from };
 }
 
-module.exports = { MESSAGE, ANSWER_MS, fresh, inLine, newPairs, answered, leave, expire, tell, untell, due, asksNothing, maySend, outlook };
+module.exports = { MESSAGE, ANSWER_MS, fresh, inLine, newPairs, leadsFrom, answered, leave, expire, tell, untell, due, asksNothing, maySend, outlook };

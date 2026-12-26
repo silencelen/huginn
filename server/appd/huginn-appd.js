@@ -11311,7 +11311,7 @@ async function accountWait(name, st, paneAt = null) {
   const stop = accountStopAt(st.transcript);
   const asked = (ms) => { if (choice && !choice.askedAt) { choice.askedAt = ms; accountChoice.changed(); } };
   if (stop) asked(stop.refusedAt ?? stop.at);
-  if (accountStop.stands(stop, st)) return { since: stop.at, stop: standsStopped(st, stop) };
+  if (accountStop.stands(stop, st)) return { since: stop.at, stop: standsStopped(name, st, stop) };
   standing.delete(st.sessionId);
   if (!stop) {
     if (!choice) return null;
@@ -11353,10 +11353,12 @@ const GO_ON_HELD_MS = 60_000;
  * answer, or its question could still come up; and a session that stops this shortly after one goes on by it as well.
  */
 const GO_ON_SETTLE_MS = 3_000;
+/** So far back from the end of a transcript the note is looked for that says which account its session was started with. */
+const OWNER_REACH = 64 * 1024 * 1024;
 
 /**
  * The sessions that stand stopped over their account and have had no message since, as accountWait last saw them, by
- * conversation: { id, stop (ms), file (its transcript), seen (ms), from, told }. `from` is the account that it was
+ * conversation: { id, stop (ms), name, file (its transcript), seen (ms), from, told }. `from` is the account that it was
  * started with, null when its transcript names none; `told`, whether it has had its message for this stop already.
  * Both are undefined until its transcript was read (learnOf).
  */
@@ -11368,6 +11370,8 @@ const STANDING_MS = 5 * 60_000;
 let loginInUse = null;
 /** Claude Code's own file at the last look: its change key, when it was written (ms), the pairs, the account signed in. */
 let agreed = { key: null, written: 0, pairs: [], account: null };
+/** The answers in it that were not taken yet, by their pair: when each was first seen and how old the file was then (ms). */
+const answers = new Map();
 /** The switch (accountChoice's `at`) after which the pairs were looked at. Null: one look is due, whoever waits. */
 let lookedFor = null;
 /** An answer is taken once: so many looks in a row were made again, because a stopped session could not be read. */
@@ -11381,14 +11385,14 @@ function hostAccount() {
   return account || agreed.account;
 }
 
-/** [stop] stands in the conversation of [st]. Returned with what can be said of it besides (lib/accountgoon outlook). */
-function standsStopped(st, stop) {
+/** [stop] stands in the conversation of [st], session [name]. Returned with what can be said of it besides (lib/accountgoon outlook). */
+function standsStopped(name, st, stop) {
   // One whose sign-in is gone, or that has a message already, does not go on by an answer in another session. Nor does one
   // that has no time in its record (`refusedAt`), where `at` is that of the work before it.
   if (!st.sessionId || !stop.moved || stop.message || stop.refusedAt === null) { standing.delete(st.sessionId); return stop; }
   const had = standing.get(st.sessionId);
   const s = had && had.stop === stop.at ? had : { id: st.sessionId, stop: stop.at, from: undefined, told: undefined };
-  standing.set(s.id, Object.assign(s, { file: st.transcript, seen: Date.now() }));
+  standing.set(s.id, Object.assign(s, { name, file: st.transcript, seen: Date.now() }));
   return { ...stop, ...accountGoOn.outlook(accountChoice.get(), s, hostAccount(), Date.now()) };
 }
 
@@ -11401,7 +11405,7 @@ async function learnOf(s) {
     if (!got) failed = true;
     return got;
   };
-  const owner = await accountSwitch.lastOwner(read);
+  const owner = await accountSwitch.lastOwner(read, { reach: OWNER_REACH });
   // A stop is as old as its first refusal. Of one that was refused again only the last may be in sight, so it is the
   // stop that it was told of until Claude has answered since.
   const before = (accountChoice.get().told || {})[s.id];
@@ -11415,6 +11419,7 @@ async function learnOf(s) {
     }
   }
   if (failed) return;
+  if (!owner) log(`account: ${s.name}: its transcript does not say which account it was started with, so no answer in another session sets it going`);
   s.told = before !== undefined && !(answered > before);
   s.from = owner && owner.via === 'login' ? owner.account : null;
 }
@@ -11448,10 +11453,16 @@ async function stoppedNow() {
   return { stopped, unread };
 }
 
+/** What is larger is not read: parsing it holds everything else up, at each of its changes. That is said once. */
+const AGREED_MAX = 8 * 1024 * 1024;
+let tooLarge = false;
+
 /** Claude Code's own file into `agreed`, read when it is another than at the last look. False when that did not work. */
 async function readAgreed(st) {
   if (stateFileLib.changeKey(st) === agreed.key) return true;
-  const read = st ? await stateFileLib.readSmall(CLAUDE_CONFIG_PATH, { cap: 32 * 1024 * 1024 }).catch(() => ({})) : { st, text: '{}' };
+  const read = st ? await stateFileLib.readSmall(CLAUDE_CONFIG_PATH, { cap: AGREED_MAX }).catch(() => ({})) : { st, text: '{}' };
+  if (read.refused && !tooLarge) log(`account: ~/.claude.json ${read.st.size > AGREED_MAX ? 'is larger than 8 MB' : read.refused}, so an answer that is given for good is not seen`);
+  tooLarge = !!read.refused;
   let config = null;
   try { config = JSON.parse(read.text); } catch { /* being written, or not to be read: at the next look */ }
   const pairs = accountSwitch.movesIn(config);
@@ -11479,30 +11490,37 @@ async function lookForAnswer() {
 
 /**
  * One look at the file. An answer sets all going that stand stopped over it now; the [first] look of all only learns
- * what there is. False when it has to be made again.
+ * what there is. False when it has to be made again: so it is for each answer, which is taken at the second look. By
+ * then those have stopped, too, that had not read of it yet (GO_ON_SETTLE_MS).
  */
 async function takeAnswer(first) {
   const st = await fs.promises.stat(CLAUDE_CONFIG_PATH).catch((e) => (e.code === 'ENOENT' && first ? null : undefined));
   if (st === undefined || !(await readAgreed(st))) return false;
   if (first) { accountChoice.get().moves = agreed.pairs; accountChoice.changed(); return true; }
-  if (hostAccount() === undefined) return false;
-  const found = accountGoOn.newPairs(accountChoice.get(), agreed.pairs).length ? await stoppedNow() : { stopped: [] };
-  const here = hostAccount();
-  if (!found || here === undefined || (found.unread && unreadLooks++ < 6)) return false;
+  const news = accountGoOn.newPairs(accountChoice.get(), agreed.pairs);
+  for (const p of answers.keys()) if (!news.includes(p)) answers.delete(p);
+  for (const p of news) if (!answers.has(p)) answers.set(p, { at: Date.now(), written: agreed.written });
+  const early = news.filter((p) => Math.abs(Date.now() - answers.get(p).at) < GO_ON_SETTLE_MS);
+  const found = news.length > early.length ? await stoppedNow() : { stopped: [] };
+  if (!found || (found.unread && unreadLooks++ < 6)) return false;
   // From here on without a wait: what is new is judged and written down in one step.
   unreadLooks = 0;
   const kept = accountChoice.get();
-  if (String(kept.moves) === String(agreed.pairs)) return true;
+  const pairs = agreed.pairs.filter((p) => !early.includes(p));
+  if (String(kept.moves) === String(pairs)) return !early.length;
   // What stood in the file before a session stopped is no answer to that. Which of the two came first nobody can tell of a
   // stop from the future (the clock was put back since), and then the answer counts.
-  const before = found.stopped.filter((s) => s.stop < agreed.written + GO_ON_SETTLE_MS || s.stop > Date.now());
-  const going = accountGoOn.answered(kept, agreed.pairs, before, here, Date.now());
+  const lastFor = (from) => news.filter((p) => !early.includes(p) && accountGoOn.leadsFrom(p, from))
+    .map((p) => answers.get(p)).sort((a, b) => b.written - a.written)[0];
+  const before = found.stopped.map((s) => ({ ...s, ...lastFor(s.from) }))
+    .filter((s) => s.stop < s.written + GO_ON_SETTLE_MS || s.stop > Date.now());
+  const going = accountGoOn.answered(kept, pairs, before, Date.now());
   accountChoice.changed();
   if (going.length) {
     log('account: answered for good in one session, so these go on by themselves, one after the other: '
       + going.map((s) => s.name).join(', '));
   }
-  return true;
+  return !early.length;
 }
 
 /**
