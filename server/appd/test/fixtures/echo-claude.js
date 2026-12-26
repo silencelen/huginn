@@ -61,14 +61,14 @@ function read() {
     if (END === 'typed') over();                               // and noted nowhere, for the same reason
   });
 }
-const over = () => { process.stdout.write('No conversation found\r\n'); process.exit(1); };
+const over = () => { process.stdout.write(`${asks ? '\x1b[J' : ''}No conversation found\r\n`); process.exit(1); };       // its question goes with it
 const wait = (ms) => new Promise((ok) => { setTimeout(ok, ms); });
 const told = async (what) => { while (!fs.existsSync(`${OUT}.${what}`)) await wait(5); };
 
 (async () => {
   if (RAW === '0') read();
   if (BOX === '0') open();
-  if (BOX === 'other') { drawn = true; process.stdout.write('\x1b[?25l  Fast mode\r\n\r\n  esc to cancel\r\n'); }
+  if (BOX === 'other') { drawn = true; process.stdout.write('\x1b[?25l  Fast mode\r\n\r\n  esc to cancel'); }      // the cursor not at the edge under it, as before a start draws
   fs.writeFileSync(`${OUT}.up`, '');
   if (ASK === 'told') told('ask').then(ask).then(() => fs.writeFileSync(`${OUT}.asked`, ''));
   await told('waits');

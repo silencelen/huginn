@@ -302,6 +302,20 @@ test('a question that comes up right after the queue has looked at the pane hold
   await gets(s, `${TEXT}\n`);
 });
 
+test('a question that ended with Claude Code holds nothing back where a shell is left, neither what has waited for its answer nor what is sent then', async () => {
+  await few(['❯', '➜', '$'].map((prompt, i) => async () => {
+    const s = await sent(`asked-${i}`, { asks: 300, ends: 'told', byHand: true, prompt, text: runs(0, 'run-asked') });
+    assert.deepEqual([s.status, s.delivered, s.queued, s.blockedBy], [200, false, 1, 'trust'], `${s.name}: ${s.error}`);
+    fs.writeFileSync(`${s.out}.end`, '');
+    await until(`${s.name}: nobody waits`, async () => (await api('GET', `${s.name}/typing`)).queued === 0);
+    const { lastError } = await api('GET', `${s.name}/typing`);
+    const next = await post(s.name, runs(1, 'run-asked'));
+    assert.deepEqual([lastError, next.status, next.error, next.reason], [next.error, 409, typing.submitRefusal({ shell: true }), 'shell'], s.name);
+    await shellRuns(s.name, prompt);
+  }));
+  assert.ok(!fs.existsSync(`${tmp}/run-asked`), 'no shell has run it');
+});
+
 test('with no box after eight seconds nothing is typed, and the sender is told, whoever waits behind; nor has the shell anything to run when that program ends', async () => {
   const starts = { echoes: 'never', quiet: 0 };
   await few(Object.entries(starts).map(([how, raw]) => async () => {

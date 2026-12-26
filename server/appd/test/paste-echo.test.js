@@ -334,6 +334,13 @@ test('nothing else waits: not a Claude Code that has drawn something, no other p
   }
 });
 
+test('in the first five seconds a screen that is not known here, the cursor out of sight at the edge under it, may be a start: it gets the message when they are over', async () => {
+  for (const at of [400, 3_000, 4_900]) {
+    const w = await sent({ at, echo: 133, box: 342, asks: ['  Fast mode', '', '  esc to cancel'], cursor: { x: 0, y: 4, shown: false } });
+    assert.deepEqual([w.pasted.length, w.enters.length, w.pasted[0] > 5_000 && w.pasted[0] < 5_200], [1, 1, true], `${at} ms after its start: typed at ${w.pasted}`);
+  }
+});
+
 test('a dialog that takes no message, the cursor in sight under it, is taken for a start: nothing is typed, and the sender is told', async () => {
   // With CLAUDE_CODE_ACCESSIBILITY. Typed there the message is lost, and its Enter answers the dialog.
   for (const [what, blank] of [['inline', 1], ['on a screen of its own, which it fills', 28]]) {
