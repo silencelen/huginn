@@ -27,7 +27,8 @@ version number collided. Entries below are reconstructed from the shipping commi
   the next message as a command.
 - A message to a session in which only a shell is left (`sh`, `bash`, `dash`, `ash`, `ksh`, `zsh` or `fish`) is refused
   whatever its prompt looks like, and nothing is typed. After anything but a `$`, `#`, `%` or `>`, as after `❯` or `➜`,
-  the shell ran it. A shell command that is sent there on purpose is refused now, too: the Screen tab still types one.
+  the shell ran it. A shell command that is sent there on purpose is refused now, too, also with Send in the Android
+  app's Screen tab. Typed key by key in the Screen tab, it still runs.
 - The e-mail addresses in "This session belongs to another account" are not sent to the push service or to Telegram.
   Both messages say only that the session asks, without its options, so it is answered in the app. In the journal,
   addresses are left out of the label of an answer, of the rows of the pane and of what the prompt box holds.
