@@ -92,8 +92,8 @@ function pass(ms) {
 /** A long paste Claude Code shows as this in its box, or null. */
 const markerOf = (text) => { const more = text.split('\n').length - 1; return text.length > 800 || more > 2 ? `[Pasted text #1${more ? ` +${more} lines` : ''}]` : null; };
 function arrives(text) {
-  const enters = (to, done, as = '') => { for (const part of text.split(/(\r)/)) if (part === '\r') { if (p[to]) done.push(as + p[to]); p[to] = ''; } else p[to] += part; };
-  if (p.line !== null) enters('line', p.ran);
+  const enters = (to, done, as = '', of = text) => { for (const part of of.split(/(\r)/)) if (part === '\r') { if (p[to]) done.push(as + p[to]); p[to] = ''; } else p[to] += part; };
+  if (p.line !== null) enters('line', p.ran, '', text.replace(/\n/g, '\r'));                       // a shell that knows no marks around a paste
   else if (p.typed === '' && text === '!') p.caret = '!';
   else if (p.typed !== null) {
     enters('typed', p.submitted, p.caret === '!' ? '!' : '');
@@ -404,8 +404,8 @@ test('where Claude Code ends while a message is on its way no shell runs that, a
       const left = new Set();                                  // of the answers that name a shell: whether they say that it was typed, and whether it was
       for (let ms = 0; ms < 420; ms += 2) {
         const w = await sent({ ...how, at: 5_000, echo: 133, box: 342, ends: 5_000 + ms, prompt, above: ['$ claude'] });
-        // In the very call that presses the Enter it may end unseen.
-        const unseen = w.enters.some((at) => w.ends > at - 3 && w.ends <= at);
+        // In the very call that pastes it, or presses the Enter, it may end unseen.
+        const unseen = [...w.pasted, ...w.enters].some((at) => w.ends > at - 3 && w.ends <= at);
         if (!unseen && (w.ran.length || (w.said.submitted === true && !w.submitted.length))) wrong.push([ms, w.ran.length, w.said.code || w.said.submitted]);
         if (w.said.reason) left.add([w.said.code, w.said.reason, w.said.typed, w.pasted.length > 0].join());
       }
