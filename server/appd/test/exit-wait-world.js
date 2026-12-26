@@ -33,6 +33,7 @@ function world() {
   let written = '';
   let alternate = false;
   let hook = null;
+  let keysAt = null;
   let processes = new Map();
 
   /** What the pane's 24 rows show of it, and where the cursor is: behind the last thing written. */
@@ -85,7 +86,7 @@ function world() {
     readSessionState: () => hook, transcriptPath: () => null, launchAgeMs: () => null, STARTUP_GRACE_MS: 60_000,
     paneStartFacts: async () => ({ ageMs: 3_600_000, startCommand: 'claude; exec "$SHELL" -l' }), launchingAt: new Map(),
     armQueueTimer: () => { }, unmarkedHeld: new Set(), draftHeld: new Set(), humanSpokeSince: async () => false, familyProbe: null,
-    lastPastedText: () => null, liveKeysAgoMs: () => null, LIVE_KEYS_WINDOW_MS: 60_000, EMPTY_BOX_WAIT_MS: 600_000,
+    lastPastedText: () => null, liveKeysAgoMs: () => (keysAt === null ? null : now - keysAt), LIVE_KEYS_WINDOW_MS: 60_000, EMPTY_BOX_WAIT_MS: 600_000,
     deliveryShownUp: () => true, noteOwnPrompt: () => { }, transcriptSize: () => null, noteTypedSend: () => { }, noteIntoDraft: () => { },
     clearIntoDraft: () => { }, unseenDelivery: new Map(),
     sendTextToPane: async (_, text) => { w.typed.push(`${text} -> ${[...processes.values()].at(-1).name}`); return { ok: true, submitted: null }; },
@@ -96,6 +97,8 @@ function world() {
     shows(text, { alt = false } = {}) { written = text; alternate = alt; },
     writes(text) { written += text; },
     later(ms) { now += ms; },
+    /** Somebody types in the Screen tab, or an app does, for a line at a shell: the text, and then its Enter. */
+    keys() { keysAt = now; },
     /** The word that Claude Code's hook has written last. */
     hookSays(state) { hook = { state, ts: now }; },
     /** What runs in the pane, each started by the one before it; the last has the terminal. */

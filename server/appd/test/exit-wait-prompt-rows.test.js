@@ -99,6 +99,32 @@ test('nor are several lines that the Screen tab typed without an Enter run there
   }
 });
 
+test('nobody\'s draft is in the way there: the next command is refused by name at once, as the first one was, and what is typed goes in', async () => {
+  const left = { 'its last words': `${TALK}\nResume this session with:\nclaude --resume 0000\n~/proj$ `, 'an empty box': `${BOX}\n~/proj$ `, 'a box with a draft in it': `${BOX.replace('❯ ', '❯ and then the')}\n~/proj$ `, 'a prompt like Claude Code\'s': '❯ ' };
+  for (const [what, picture] of Object.entries(left)) {
+    const w = world();
+    w.runs('bash');
+    w.shows(picture);
+    w.keys();                                                // the first command: its text, and its Enter
+    w.later(700);
+    w.send('ls -la');
+    await w.pump();
+    assert.deepEqual([w.typed, w.waiting(), w.over], [[], [], [['ls -la', typing.submitRefusal({ shell: true })]]], what);
+    w.send('ls -la', { submit: false });
+    await w.pump();
+    assert.deepEqual([w.typed, w.waiting()], [['ls -la -> bash'], []], what);
+  }
+  // Where a Claude Code reads the pane that is somebody's draft as ever.
+  const w = world();
+  w.runs('bash', 'claude');
+  w.shows(`${TALK}\n${BOX.replace('❯ ', '❯ and then the')}`);
+  w.keys();
+  w.later(700);
+  w.send('ls -la');
+  await w.pump();
+  assert.deepEqual([w.typed, w.waiting(), w.blockedBy()], [[], ['ls -la'], 'draft']);
+});
+
 test('a banner row that ends in # does not end the wait, whoever looks at it', async () => {
   for (const next of ['  welcome, loading the environment\n', '  welcome\n➜  proj git:(main) ✗ ']) {
     const w = await answeredExit();

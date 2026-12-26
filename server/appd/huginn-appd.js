@@ -7491,13 +7491,22 @@ async function pumpQueue(name) {
           state: stateSays,
           draft: holdForDraft || holdForBox,
         });
+      // ⚠ A QUESTION THAT NOBODY ASKS ANY MORE HOLDS NOTHING BACK. A Claude Code that was killed leaves its last frame on the
+      // screen and its hook's `attention` in the state file, and one that has ended may leave a prompt that no reading knows:
+      // no answer ever comes there. Who reads the pane tells. Where that is only a shell, a message is refused (below), and
+      // what has no Enter, the Screen tab's own typing, goes in; but not several lines, of which many a shell runs all but
+      // the last. One with a `send` of its own stays held, until whoever queued it takes it back (`still`). Nor is a
+      // draft in the way: what stands behind a `❯` there is a row of the conversation, a box that was left, or its own prompt.
+      const alone = !d.release && textEntry && !entry.send
+        && (typing.paneBlocks(d.blockedBy) || ['attention', 'draft'].includes(d.blockedBy)) && await shellAlone(name);
+      if (q.entries[0] !== entry) continue;   // taken out meanwhile
       // ⚠ LOGGED OFF `d`, NOT OFF THE HOLD. A trust dialog has a caret of its own
       // (`❯ 1. Yes, I trust this folder`), so the draft rule says "true" about a
       // pane whose real answer is `modal` — and modal outranks it. Writing the
       // line from the hold alone told a reader to go and clear a composer that
       // was a dialog. Once per hold, like `unmarkedHeld`, because a line per
       // 400 ms poll is not a journal.
-      if (d.blockedBy === 'draft') {
+      if (d.blockedBy === 'draft' && !alone) {
         if (!draftHeld.has(name)) {
           draftHeld.add(name);
           log(holdForBox && textEntry && !entry.still
@@ -7514,13 +7523,6 @@ async function pumpQueue(name) {
           log(typing.draftClearedLogLine(name, now - entry.at));
         }
       }
-      // ⚠ A QUESTION THAT NOBODY ASKS ANY MORE HOLDS NOTHING BACK. A Claude Code that was killed leaves its last frame on the
-      // screen and its hook's `attention` in the state file, and one that has ended may leave a prompt that no reading knows:
-      // no answer ever comes there. Who reads the pane tells. Where that is only a shell, a message is refused (below), and
-      // what has no Enter, the Screen tab's own typing, goes in; but not several lines, of which many a shell runs all but
-      // the last. One with a `send` of its own stays held, until whoever queued it takes it back (`still`).
-      const alone = !d.release && textEntry && !entry.send && (typing.paneBlocks(d.blockedBy) || d.blockedBy === 'attention') && await shellAlone(name);
-      if (q.entries[0] !== entry) continue;   // taken out meanwhile
       if (!d.release && !alone) {
         // ⚠ A HELD JOB DOES NOT HOLD A PERSON'S KEYS (2026-11-07). A restart or
         // ladder job at the head waits for a turn boundary and a bare caret, and

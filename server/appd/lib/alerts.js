@@ -310,14 +310,17 @@ function howTheyGoOn(names, obs) {
 const named = (names, max = 10) => names.slice(0, max).join(', ') + (names.length > max ? ` and ${names.length - max} more` : '');
 
 /**
- * The one notice about sessions that Claude Code stopped over their account ([names] of carryAccountStops' entries in
- * [obs]). In words of ours alone, and with no options: Claude Code's own rows for the question that follows are the
- * person's e-mail addresses, and what is sent here goes through other people's servers.
+ * The one notice about sessions that Claude Code stopped over their account: [fresh], of carryAccountStops' entries in [obs],
+ * and behind them all that were told of before and stand there still, since on a phone this notice takes the place of the last.
+ * In words of ours alone, and with no options: Claude Code's own rows for the question that follows are the person's e-mail
+ * addresses, and what is sent here goes through other people's servers. `stopped` is only what is new in it.
  *
  * ⚠ OF THE SAME KIND FOR ONE SESSION AS FOR SEVERAL. The watch digest does not have `attention` for these (lib/watch),
  * and a phone that is pushed a `session_attention` looks there next, and takes it down again.
  */
-function stopAlert(names, obs, now) {
+function stopAlert(fresh, obs, now) {
+  const names = [...fresh, ...Object.entries(obs.accountStops)
+    .filter(([name, s]) => s.word === 'stopped' && s.saidAt && !s.goesOn && !fresh.includes(name)).map(([name]) => name)];
   const moved = names.every((n) => own(obs.accountStops, n).moved);
   const one = names.length === 1 ? names[0] : null;
   const text = one ? `Claude Code session ${one} stopped: ${moved
@@ -332,7 +335,7 @@ function stopAlert(names, obs, now) {
     subject: one || '',
     title: one ? needsYou(one, obs) : `${names.length} sessions need you`,
     text,
-    stopped: names,
+    stopped: fresh,
   };
 }
 
@@ -377,13 +380,11 @@ function decideAlerts(prev, next, sent, now, prevAt = 0) {
     const before = (prev.sessions || {})[name];
     // Only the TRANSITION into needing an answer. A session that has been waiting
     // for an hour has not become newsworthy again. One that Claude Code stopped
-    // over its account has a notice of its own, below; the question that comes
-    // after that is news only as long as nobody was told of the stop, or where
-    // it was to go on by itself.
-    const stop = own(next.accountStops, name);
-    const stopWas = own(prev.accountStops, name);
-    const untold = !!stopWas && stopWas.word === 'stopped' && (!stopWas.saidAt || stopWas.goesOn) && !!stop && stop.word === 'attention';
-    if (state === 'attention' && (before !== 'attention' || untold) && !(stop && stop.word === 'stopped')) {
+    // over its account asks nothing yet, and has a notice of its own, below. The
+    // question comes with the next message, and is news like any other: that may
+    // have been another session's.
+    const asks = (obs, word) => word === 'attention' && (own(obs.accountStops, name) || {}).word !== 'stopped';
+    if (asks(next, state) && !asks(prev, before)) {
       const key = `session:${name}`;
       if (fresh(key)) {
         alerts.push(askAlert(name, next));

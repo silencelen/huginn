@@ -82,7 +82,7 @@ test('one that goes on by itself is not said, unless it does not after all', asy
   assert.deepEqual(w.texts(), [alone('c')]);
   w.stops.set('a', { moved: true });               // the answer was too long ago, say
   await w.run(210, 1800);
-  assert.deepEqual(w.texts(), [alone('c'), alone('a')]);
+  assert.deepEqual(w.texts(), [alone('c'), several(['a', 'c'])], 'and with it the one that was told of and stands there still');
 });
 
 test('nor is it in a notice that was held back until then', async () => {

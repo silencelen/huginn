@@ -86,12 +86,28 @@ test('those that stop within a minute are one notice that names them all', async
   await w.run(90, 3600);
   assert.deepEqual(w.news().map((a) => a.text), [
     '3 Claude Code sessions stopped: a, b, c. They were started with another account. Your next message to each brings up the question of how it goes on.',
-    ORDERED('d'),
+    // The later one takes the place of the first on a phone, so it is of all that stand there, and begins with what is new.
+    '4 Claude Code sessions stopped: d, a, b, c. They were started with another account. Your next message to each brings up the question of how it goes on.',
   ]);
   const [all] = w.news();
   assert.deepEqual([all.kind, all.title, all.subject || '', all.options || [], all.fingerprint || ''], ['sessions_stopped', '3 sessions need you', '', [], '']);
   assert.equal(w.relayed.length, 2);
   assert.match(w.relayed[0], /3 sessions need you\n3 Claude Code sessions stopped: a, b, c\./);
+});
+
+test('of those that were told of the next notice names only who stands there still, and one that is left alone by its name', async () => {
+  const w = watcher();
+  w.sessions = ['a', 'b', 'c', 'd', 'e'].map((n) => row(n));
+  await w.tick(0);
+  stop(w, [stopped('a'), stopped('b'), stopped('c'), row('d'), row('e')]);
+  await w.run(10, 80);
+  w.asking.add('b');
+  stop(w, [row('a'), row('b', 'attention'), stopped('c'), stopped('d', 605), row('e')]);
+  await w.run(610, 700);
+  assert.match(w.news().at(-1).text, /^2 Claude Code sessions stopped: d, c\. They were/);
+  stop(w, [row('a'), row('b'), row('c'), row('d'), stopped('e', 1505)]);
+  await w.run(1510, 1600);
+  assert.deepEqual([w.news().at(-1).subject, w.news().at(-1).title, w.news().at(-1).text], ['e', 'e needs you', ORDERED('e')]);
 });
 
 test('after a notice the next one waits for ten minutes, and names all that have stopped by then', async () => {
@@ -106,6 +122,7 @@ test('after a notice the next one waits for ten minutes, and names all that have
   await w.run(1810, 7200);
   const stops = w.pushed.map((a) => a.stopped);
   assert.deepEqual(stops.flat(), names);
+  assert.deepEqual(w.pushed.slice(1).map((a) => a.title), stops.slice(1).map((_, i) => `${stops.slice(0, i + 2).flat().length} sessions need you`));
   assert.deepEqual([w.pushed.length, w.pushed[0].at], [4, 70]);
   for (const [i, a] of w.pushed.slice(1).entries()) assert.ok(a.at - w.pushed[i].at >= 600, `${w.pushed.map((x) => x.at)}`);
 });
@@ -187,7 +204,7 @@ test('one that is renamed before it was said is said by its new name, whatever h
   assert.deepEqual(w.news().map((a) => [a.at, a.text]), [[70, ORDERED('b')]]);
 });
 
-test('the question it asks is announced as a question, unless the stop was said', async () => {
+test('the question it asks is announced as a question, whether the stop was said or not: the message that brought it up may be another session\'s', async () => {
   const w = watcher();
   w.sessions = [row('early'), row('late')];
   await w.tick(0);
@@ -207,7 +224,11 @@ test('the question it asks is announced as a question, unless the stop was said'
   w.asking.add('late');
   w.sessions = [row('early', 'attention'), row('late', 'attention')];
   await w.run(290, 400);
-  assert.equal(w.news().length, 2, 'whoever sent that message knows');
+  assert.deepEqual(w.news().slice(2).map((a) => [a.kind, a.subject, a.text]), [['session_attention', 'late', 'Claude Code session late was started with another account, and asks how to go on.']]);
+  // Left with Esc it stands there as before.
+  stop(w, [row('early', 'attention'), stopped('late', 205)]);
+  await w.run(410, 480);
+  assert.equal(w.news().length, 3);
 });
 
 test('the rest of the family has words that are true of it', async () => {
@@ -222,7 +243,7 @@ test('the rest of the family has words that are true of it', async () => {
   await w.run(100, 700);
   assert.deepEqual(w.news().map((a) => a.text), [
     'Claude Code session a stopped: it could not go on with its sign-in. The last line of its conversation says what to do.',
-    '2 Claude Code sessions stopped: b, c. They could not go on with the sign-in they were started with. The last line of each conversation says what to do.',
+    '3 Claude Code sessions stopped: b, c, a. They could not go on with the sign-in they were started with. The last line of each conversation says what to do.',
   ]);
 });
 
@@ -240,7 +261,7 @@ test('no address and no button leaves the host, not with the question on the scr
   w.sessions = [row('a', 'attention')];
   await w.run(220, 300);
   assert.deepEqual(w.news().map((a) => [a.text, a.options || [], a.fingerprint || '']),
-    [ORDERED('a'), 'Claude Code session a was started with another account, and asks how to go on.'].map((text) => [text, [], '']));
+    [ORDERED('a'), ...Array(2).fill('Claude Code session a was started with another account, and asks how to go on.')].map((text) => [text, [], '']));
   assert.doesNotMatch(JSON.stringify([w.pushed, w.relayed]), /@/);
 });
 
@@ -310,6 +331,23 @@ test('a hold keeps it back, and afterwards it says what is still true', async ()
     'Claude Code session b was started with another account, and asks how to go on.',
   ]);
   assert.deepEqual(w.held(), []);
+});
+
+test('what stopped at different times in one hold is one notice after it', async () => {
+  const w = watcher();
+  const hold = { since: T0, until: T0 + 3600 * S, by: 'test display' };
+  w.sessions = ['told', 'a', 'b', 'c'].map((n) => row(n));
+  await w.tick(0);
+  stop(w, [stopped('told'), row('a'), row('b'), row('c')]);
+  await w.run(10, 80);
+  stop(w, [stopped('told'), stopped('a', 85), stopped('b', 86), row('c')]);
+  await w.run(90, 700, hold);
+  stop(w, [stopped('told'), stopped('a', 85), row('b'), stopped('c', 705)]);
+  await w.run(710, 1400, hold);
+  assert.equal(w.held().filter((a) => a.kind === 'sessions_stopped').length, 2);
+  await w.run(1410, 2100);
+  assert.deepEqual(w.news().map((a) => a.text.split('.')[0]), ['Claude Code session told stopped: it was started with another account', '3 Claude Code sessions stopped: a, c, told']);
+  assert.deepEqual([w.held(), w.relayed.length], [[], 2]);
 });
 
 test('nothing is left to say after a hold in which they all went on', async () => {

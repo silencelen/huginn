@@ -221,7 +221,10 @@ function stopsNow(a, obs, others) {
  */
 function release(held, obs) {
   const alerts = []; const dropped = [];
-  const all = queue(held);
+  // Of several notices of stops the last one stands for all: each names whatever stands there stopped.
+  const stops = queue(held).filter((a) => Array.isArray(a.stopped));
+  const stopped = [...new Set(stops.flatMap((a) => a.stopped))];
+  const all = queue(held).filter((a) => !stops.slice(0, -1).includes(a)).map((a) => (a === stops.at(-1) ? { ...a, stopped } : a));
   for (const a of all) {
     const now = !Array.isArray(a.stopped) ? (stillTrue(a, obs) ? [a] : [])
       : stopsNow(a, obs, new Set(all.filter((x) => x !== a).map((x) => x.key)));
