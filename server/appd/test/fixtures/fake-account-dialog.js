@@ -28,6 +28,7 @@
  *              HG_FAKE_ACCOUNT_LINES      0: it prints no exit lines
  *              HG_FAKE_ACCOUNT_GONE       1: what it asked goes from the screen as it ends, whatever that was
  *              HG_FAKE_ACCOUNT_LAG_MS     every key is handled this late, in order
+ *              HG_FAKE_ACCOUNT_LAG_KEYS   only the first so many are, and the rest at once
  *              HG_FAKE_ACCOUNT_NAME       what the process is called instead of "claude"
  *              HG_FAKE_ACCOUNT_CODE       a file: "Change login" then opens a sign-in (its field as 2.1.355
  *                                         draws it), what is entered there is appended to the file, and an
@@ -41,6 +42,7 @@ const OUT = process.env.HG_FAKE_ACCOUNT_OUT || '/dev/null';
 const FULLSCREEN = process.env.HG_FAKE_ACCOUNT_FULLSCREEN === '1';
 const EXIT_MS = Number(process.env.HG_FAKE_ACCOUNT_EXIT_MS || 0);
 const LAG = Number(process.env.HG_FAKE_ACCOUNT_LAG_MS || 0);
+let late = Number(process.env.HG_FAKE_ACCOUNT_LAG_KEYS || Infinity);
 const CODE = process.env.HG_FAKE_ACCOUNT_CODE || '';
 const CLEAR = '\x1b[2J\x1b[H';
 const capture = (file) => fs.readFileSync(path.join(__dirname, file), 'utf8').replace(/\x1b\[[0-9;]*m/g, '').replace(/\n+$/, '').split('\n');
@@ -144,7 +146,7 @@ function keys(d) {
   }
 }
 function onData(d) {
-  if (LAG > 0) setTimeout(() => { if (!taken) keys(d); }, LAG); else keys(d);
+  if (LAG > 0 && late-- > 0) setTimeout(() => { if (!taken) keys(d); }, LAG); else keys(d);
 }
 
 if (process.stdin.isTTY) process.stdin.setRawMode(true);

@@ -22,6 +22,7 @@ let BASE = `http://127.0.0.1:${PORT}`;
 const { freePortInBlock, ownDaemon } = require('./daemon-port');
 require('./retry-fetch');
 const { stopDaemon } = require('./stop-daemon');
+const { relativeBound } = require('./load-budget');
 const PFX = `account-${process.pid}`;
 const TMUX_SOCK = `huginn-account-${process.pid}`;
 const FAKE = path.join(__dirname, 'fixtures', 'fake-account-dialog.js');
@@ -253,6 +254,8 @@ const answer = async (name, option) => {
   const { prompt } = (await api(`/v1/sessions/${name}/screen`)).body;
   return post(`/v1/sessions/${name}/answer`, { option, fingerprint: prompt.fingerprint });
 };
+/** How long [act] took, in ms. */
+const took = async (act) => { const at = Date.now(); await act(); return Date.now() - at; };
 const message = (name, text) => post(`/v1/sessions/${name}/keys`, { text, keys: ['Enter'] });
 
 test('a message that waited is never given to the shell that an "exit" leaves, and its sender is told', async () => {
@@ -722,28 +725,28 @@ test('that time is the message\'s own: one sent long after the answer goes out, 
 
 test('an arrow that has arrived is owed no more, wherever the caret stands by then', async () => {
   await withDaemon(SOON);
-  const name = await asking('arrived', { knobs: { HG_FAKE_ACCOUNT_LAG_MS: '900' } });
+  // An answer waits 0.7 s for its arrow, and a look of tmux's more. This one takes effect after 3 s.
+  const name = await asking('arrived', { knobs: { HG_FAKE_ACCOUNT_LAG_MS: '3000', HG_FAKE_ACCOUNT_LAG_KEYS: '1' } });
   const caret = () => paneOf(name).split('\n').find((l) => /^ +❯ /.test(l)).trim();
-  assert.equal((await answer(name, 2)).status, 409, 'it gives up 0.2 s too early');
+  assert.equal((await answer(name, 2)).status, 409, 'it gives up too early');
   await until('the arrow', () => caret() === '❯ Change login');
   await wait(600);
   await api(`/v1/sessions/${name}/screen`);              // an app looks, and its person moves the caret back
   sh(['send-keys', '-t', `=${name}:`, 'Up']);
   await until('the way back', () => caret() === '❯ Exit Claude Code');
-  const at = Date.now();
-  await answer(name, 1);
-  await until('the row', () => takenIn(name).length);
-  assert.deepEqual([takenIn(name), Date.now() - at < 5_000], [['Exit Claude Code'], true]);
+  const look = await took(() => api(`/v1/sessions/${name}/screen`));      // an answer is five of these and a key
+  const all = await took(async () => { await answer(name, 1); await until('the row', () => takenIn(name).length); });
+  assert.deepEqual([takenIn(name), all < relativeBound(look, { floorMs: 5_000, factor: 8 })], [['Exit Claude Code'], true]);
 });
 
 test('an arrow that comes after its answer was given up is not taken for the next answer\'s', async () => {
   await withDaemon(SOON);
-  // Every key takes effect 1 s late; an answer waits 0.7 s for its own.
+  // Every key takes effect 3 s late; an answer waits 0.7 s for its own, and a look of tmux's more.
   await Promise.all([['Change login', 2], ['Copy to sam.placeho@example.org and continue', 3], ['Exit Claude Code', 1]].map(async ([label, option]) => {
-    const name = await asking(`twice-${option}`, { knobs: { HG_FAKE_ACCOUNT_LAG_MS: '1000' } });
+    const name = await asking(`twice-${option}`, { knobs: { HG_FAKE_ACCOUNT_LAG_MS: '3000' } });
     assert.equal((await answer(name, option === 1 ? 2 : option)).status, 409, 'the first one gives up');
     let last;
-    for (let i = 0; i < 8 && (!last || last.status !== 200); i++) last = await answer(name, option);
+    for (let i = 0; i < 40 && (!last || last.status !== 200); i++) last = await answer(name, option);
     assert.equal(last.status, 200, JSON.stringify(last.body));
     await until(label, () => takenIn(name).length);
     assert.deepEqual(takenIn(name), [label]);
