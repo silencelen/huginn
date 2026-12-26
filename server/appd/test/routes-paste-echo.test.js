@@ -110,24 +110,26 @@ async function few(todo) {
 const RULE = '─'.repeat(78);
 /** What an earlier run without a conversation has left on the screen that it shared with the shell. */
 const OLD_BOX = `${RULE}\n❯ \n${RULE}\n  ? for shortcuts`;
+/** And one that was killed: its cursor is out of sight, and in its frame, where the shell goes on. */
+const KILLED = `printf '\\033[?25l%s\\n\\033[2A' '${OLD_BOX}'`;
 /**
  * [text] sent to [run], the pane's own command or typed by hand at the bottom of a shell that has been used. That shell
  * is there afterwards, too, at its [prompt]. Without a [run] it is the stand-in, with its four times, and what its box
- * [holds]. Typed by a [short] name, it leaves nothing at the edge under the [oldBox] of an earlier run. [ps0]: what the shell
- * prints before it runs something. [meanwhile] is what the test does once the message waits, or its sender has been told, and
+ * [holds]. Typed by a [short] name, it leaves nothing at the edge under the [oldBox] of an earlier run, or in the frame of one
+ * that was [killed]. [ps0]: what the shell prints before it runs something. [meanwhile] is what the test does once the message waits, or its sender has been told, and
  * `did` what came of that; [by] is another way to send one. [within]: what is typed to run the file with that command in it some other way.
  */
-async function sentOnce(suffix, { raw = 0, box = 'never', asks = '', ends = '', holds = '', byHand = false, short = false, within = null, oldBox = false, run = null, text = TEXT, prompt = '$', ps0 = '', by = post, meanwhile = async () => { } }) {
+async function sentOnce(suffix, { raw = 0, box = 'never', asks = '', ends = '', holds = '', byHand = false, short = false, within = null, oldBox = false, killed = false, run = null, text = TEXT, prompt = '$', ps0 = '', by = post, meanwhile = async () => { } }) {
   const name = `${PFX}-${suffix}`;
   const out = path.join(tmp, `${name}.out`);
   const cmd = run ? run(out)
     : `env HG_ECHO_OUT=${out} HG_ECHO_RAW_MS=${raw} HG_ECHO_BOX_MS=${box} HG_ECHO_ASK_MS=${asks} HG_ECHO_END_MS=${ends} HG_ECHO_HOLDS='${holds}' ${tmp}/bin/claude ${path.join(__dirname, 'fixtures', 'echo-claude.js')}`;
   fs.writeFileSync(path.join(tmp, suffix), cmd);
   const shell = `exec env PS0='${ps0}' PS1='${prompt} ' bash --noprofile --norc`;
-  const used = `seq 60; ${oldBox ? `echo '${OLD_BOX}'; ` : ''}${shell}`;
+  const used = `seq 60; ${oldBox ? `echo '${OLD_BOX}'; ` : ''}${killed ? `${KILLED}; ` : ''}${shell}`;
   sh(['new-session', '-d', '-s', name, '-c', tmp, '-x', '80', '-y', byHand ? '40' : '24', byHand ? used : `${cmd}; ${shell}`]);
   if (byHand) {
-    await until('a prompt', () => lastRow(name) === prompt.split('\\n').pop());
+    await until('a prompt', () => (killed ? paneOf(name).includes(`\n${prompt} ─`) : lastRow(name) === prompt.split('\\n').pop()));
     sh(['send-keys', '-t', `=${name}:`, '-l', within ? within(`./${suffix}`) : short ? `. ./${suffix}` : cmd]);
     sh(['send-keys', '-t', `=${name}:`, 'Enter']);
   }
@@ -219,9 +221,9 @@ test('where Claude Code ends again the shell under it is given nothing, whatever
   assert.ok(!fs.existsSync(`${tmp}/run-over`), 'no shell has run it');
 });
 
-test('nor where its prompt begins with a space, or a blank line comes before what it runs, also under an earlier run\'s box', async () => {
+test('nor where its prompt begins with a space, or a blank line comes before what it runs, also under an earlier run\'s box, nor in the frame of one that was killed', async () => {
   const starts = { echoes: 'never', quiet: 0 };
-  const prompts = { space: { prompt: ' $' }, row: { prompt: 'notes\\n  >' }, bar: { prompt: ' me@box  notes' }, blank: { prompt: ' $', ps0: '\\n' } };
+  const prompts = { space: { prompt: ' $' }, row: { prompt: 'notes\\n  >' }, bar: { prompt: ' me@box  notes' }, blank: { prompt: ' $', ps0: '\\n' }, frame: { prompt: '$', killed: true } };
   const wrong = await few(Object.entries(starts).flatMap(([how, raw]) => Object.entries(prompts).flatMap(([what, at]) => [true, false].slice(0, what === 'space' ? 2 : 1).map((oldBox) => async () => {
     const s = await sent(`${what}-${how}${oldBox ? '-old' : ''}`, { ...at, raw, ends: 'told', byHand: true, short: true, oldBox, text: runs(0, 'run-space'), meanwhile: ends });
     const refused = s.status === 409 && OVER.test(s.error) && !s.reason;
