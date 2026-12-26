@@ -7517,8 +7517,8 @@ async function pumpQueue(name) {
       // ⚠ A QUESTION THAT NOBODY ASKS ANY MORE HOLDS NOTHING BACK. A Claude Code that was killed leaves its last frame on the
       // screen and its hook's `attention` in the state file, and one that has ended may leave a prompt that no reading knows:
       // no answer ever comes there. Who reads the pane tells. Where that is only a shell, a message is refused (below), and
-      // what has no Enter, the Screen tab's own typing, goes in. One with a `send` of its own stays held, until whoever
-      // queued it takes it back (`still`).
+      // what has no Enter, the Screen tab's own typing, goes in; but not several lines, of which many a shell runs all but
+      // the last. One with a `send` of its own stays held, until whoever queued it takes it back (`still`).
       const alone = !d.release && textEntry && !entry.send && (typing.paneBlocks(d.blockedBy) || d.blockedBy === 'attention') && await shellAlone(name);
       if (q.entries[0] !== entry) continue;   // taken out meanwhile
       if (!d.release && !alone) {
@@ -7613,7 +7613,7 @@ async function pumpQueue(name) {
             submit: entry.submit, composer: gate.composer, shell: gate.shell, shellMode: gate.shellMode,
             shellEntry: !!entry.shell, text: entry.text,
           });
-        if (alone && guarded) r = refusedByShell(name);
+        if (alone && (guarded || entry.text.includes('\n'))) r = refusedByShell(name);
         else if (refusal) {
           // ⚠ NOT DELIVERED, AND SAID SO. The pane is a root shell and the Enter
           // would make bash run the owner's message (#15). 409 rather than 500:
