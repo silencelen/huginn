@@ -401,16 +401,17 @@ test('where Claude Code ends while a message is on its way no shell runs that, a
   for (const prompt of ['$ ', '❯ ', '~ ❯ ', ' me@box \ue0b0 ']) {
     for (const how of [{}, { text: MESSAGES['several lines'] }, { text: 'touch notes', shell: true }]) {
       const wrong = [];
-      const left = new Set();                                  // of the answers that name a shell: whether they say that it was typed, and whether it was
+      const left = new Set();                                  // of the answers that name a shell: whether they say that it was typed, and what of it was run; and whether it was
       for (let ms = 0; ms < 420; ms += 2) {
         const w = await sent({ ...how, at: 5_000, echo: 133, box: 342, ends: 5_000 + ms, prompt, above: ['$ claude'] });
         // In the very call that pastes it, or presses the Enter, it may end unseen.
         const unseen = [...w.pasted, ...w.enters].some((at) => w.ends > at - 3 && w.ends <= at);
         if (!unseen && (w.ran.length || (w.said.submitted === true && !w.submitted.length))) wrong.push([ms, w.ran.length, w.said.code || w.said.submitted]);
-        if (w.said.reason) left.add([w.said.code, w.said.reason, w.said.typed, w.pasted.length > 0].join());
+        const run = /Its last line was NOT run; those above it may have been/.test(w.said.message) ? 'not the last line' : /it was NOT run/.test(w.said.message) ? 'nothing' : '';
+        if (w.said.reason) left.add([w.said.code, w.said.reason, w.said.typed, run, w.pasted.length > 0].join());
       }
       assert.deepEqual(wrong, [], `${JSON.stringify(prompt)}, ${JSON.stringify(how)}: ended after ms, run, answer`);
-      assert.deepEqual([...left].sort(), ['409,shell,,false', '409,shell,true,true'], `${JSON.stringify(prompt)}, ${JSON.stringify(how)}`);
+      assert.deepEqual([...left].sort(), ['409,shell,,,false', `409,shell,true,${/\n/.test(how.text) ? 'not the last line' : 'nothing'},true`], `${JSON.stringify(prompt)}, ${JSON.stringify(how)}`);
     }
   }
 });

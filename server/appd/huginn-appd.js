@@ -5452,7 +5452,8 @@ async function enterAfterLook(name, text, { hadComposer = false, shell = false, 
  * the queue holds the entry until the dialog is answered (pumpQueue). A shell:
  * a 409 like the gate's own refusal (#15) — the text sits at the prompt, unrun.
  * So it has that one's `reason` (refusedByShell), and `typed`: whoever acts on
- * the reason must not type it a second time.
+ * the reason must not type it a second time. Of several lines a shell that knows
+ * no marks around a paste runs each but the last, with no Enter of ours.
  */
 function heldResult(name, text, held, fields) {
   notePasteOutcome(name, text, false);
@@ -5469,8 +5470,9 @@ function heldResult(name, text, held, fields) {
         : held.shellExpected
           ? 'the prompt left shell mode before the command could be run, so it was NOT run. '
             + 'It is sitting in the prompt: clear it from the Screen tab and send it again.'
-          : 'claude stopped running in this session while the message was being typed — it is '
-            + 'sitting at a shell prompt, and it was NOT run. Use the Screen tab to clear it.',
+          : 'claude stopped running in this session while the message was being typed — it is sitting at a shell prompt'
+            + (text.includes('\n') ? '. Its last line was NOT run; those above it may have been. Look at it in the Screen tab, and clear it there.'
+              : ', and it was NOT run. Use the Screen tab to clear it.'),
     };
   }
   return { ok: true, ...fields, submitted: false, held };
