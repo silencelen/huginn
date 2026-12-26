@@ -11557,7 +11557,7 @@ async function mayGoOn(n, name) {
   const room = await roomToGoOn();
   if (await lastWorkAtAsync(st.transcript) === null) return 'wait';
   const stop = accountStopAt(st.transcript);
-  if (!stop || stop.at !== n.stop || stop.message || !accountGoOn.fresh(stop.at, Date.now())) return 'gone';
+  if (!stop || stop.at !== n.stop || stop.message || !accountGoOn.young(stop.at, Date.now())) return 'gone';
   const here = hostAccount();
   if (st.state === 'attention' || !here || !accountGoOn.asksNothing(accountChoice.get(), n.from, here)) return 'wait';
   if (!(family === 'fable' ? room.fable : room.any)) return 'wait';

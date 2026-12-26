@@ -33,7 +33,7 @@ const ANSWER_MS = 24 * 3600_000;
 const STOP_MS = 24 * 3600_000;
 
 /** Is a [stop] (ms) that young? One from the future is: the clock was put back since. One without a time is not. */
-const fresh = (stop, now) => now - stop < STOP_MS;
+const young = (stop, now) => now - stop < STOP_MS;
 
 /** So long a message may be on its way: a minute in its session's queue, and what it takes to be typed and to start its turn. */
 const WAY_MS = 2 * 60_000;
@@ -65,7 +65,7 @@ const leadsFrom = (pair, account) => pair.startsWith(`${account}>`);
  */
 function answered(kept, pairs, stopped, now) {
   const news = newPairs(kept, pairs);
-  const going = stopped.filter((s) => news.some((p) => leadsFrom(p, s.from)) && fresh(s.stop, now) && !wasTold(kept, s)
+  const going = stopped.filter((s) => news.some((p) => leadsFrom(p, s.from)) && young(s.stop, now) && !wasTold(kept, s)
     && !inLine(kept).some((n) => same(n, s))).sort((a, b) => a.stop - b.stop);
   kept.moves = [...pairs];
   kept.next = [...inLine(kept), ...going.map((s) => ({ id: s.id, stop: s.stop, from: s.from, at: s.at ?? now }))];
@@ -79,7 +79,7 @@ function leave(kept, n) {
 
 /** Those leave whose answer or whose stop is too old by now. True where there was one. */
 function expire(kept, now) {
-  const left = inLine(kept).filter((n) => now - n.at < ANSWER_MS && fresh(n.stop, now));
+  const left = inLine(kept).filter((n) => now - n.at < ANSWER_MS && young(n.stop, now));
   if (left.length === inLine(kept).length) return false;
   kept.next = left;
   return true;
@@ -132,8 +132,8 @@ const onItsWay = (kept, { id, stop }, now) => (kept.told || {})[id] === stop && 
  */
 function outlook(kept, s, here, now, { held = false, coming = [] } = {}) {
   if (onItsWay(kept, s, now)) return { goesOn: true };
-  if (coming.includes(`${s.from}>${here}`) && fresh(s.stop, now) && !wasTold(kept, s)) return { goesOn: true };
-  const n = fresh(s.stop, now) ? inLine(kept).find((x) => same(x, s)) : undefined;
+  if (coming.includes(`${s.from}>${here}`) && young(s.stop, now) && !wasTold(kept, s)) return { goesOn: true };
+  const n = young(s.stop, now) ? inLine(kept).find((x) => same(x, s)) : undefined;
   const from = n ? n.from : s.from;
   const free = !!from && !!here && asksNothing(kept, from, here);
   if (n && (free || !here)) {
@@ -141,7 +141,7 @@ function outlook(kept, s, here, now, { held = false, coming = [] } = {}) {
     return free ? { free, waits: held ? 'hold' : 'turn' } : {};
   }
   if (free) return { free };
-  return from && here && Array.isArray(kept.moves) && fresh(s.stop, now) && !wasTold(kept, s) ? { from } : {};
+  return from && here && Array.isArray(kept.moves) && young(s.stop, now) && !wasTold(kept, s) ? { from } : {};
 }
 
-module.exports = { MESSAGE, ANSWER_MS, fresh, inLine, newPairs, leadsFrom, answered, leave, expire, tell, untell, due, asksNothing, maySend, onItsWay, outlook };
+module.exports = { MESSAGE, ANSWER_MS, young, inLine, newPairs, leadsFrom, answered, leave, expire, tell, untell, due, asksNothing, maySend, onItsWay, outlook };
