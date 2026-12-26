@@ -21644,7 +21644,7 @@ async function noteStall(rec, s, settings, activeWindows, now, records = undefin
       rec.stall = blankStall();
       // Its limit is over, but it was refused over its account, or asks how it goes on: for headroomFacts.
       const choice = choiceOf({ sessionId: s.claudeSessionId });
-      if (choice && choice.askedAt) rec.stall.asked = true;
+      if (choice && choice.askedAt) rec.stall.asked = choice.askedAt;
     }
     return records;
   }
@@ -22509,8 +22509,9 @@ function headroomFacts() {
   const rows = Object.values(st.sessions || {}).filter((r) => r && r.name);
   // ⚠ A CLIENT SAYS "RESUMED" OF A LISTED SESSION WHOSE NAME LEAVES THIS LIST. One that was refused over its account
   // when its limit was over has not gone on, so its name stays until the choice is made, or the session ends. Its name
-  // alone: nothing waits for a limit any more.
-  const asked = (id) => st.sessions[id].stall.asked && choiceOf({ sessionId: id });
+  // alone: nothing waits for a limit any more. And for that one question: what a later switch asks has nothing to do
+  // with a limit.
+  const asked = (id) => { const c = choiceOf({ sessionId: id }); return !!c && !!c.askedAt && c.askedAt === st.sessions[id].stall.asked; };
   const stalled = Object.entries(st.sessions || {})
     .filter(([id, r]) => r && r.name && r.stall && (r.stall.at || asked(id))).map(([, r]) => r.name);
   // The two MAPS the desktop's notification rules need. `stalled` answers "is

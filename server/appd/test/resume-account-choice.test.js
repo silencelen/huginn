@@ -115,6 +115,36 @@ test('an app does not take one that was refused, or asks, for resumed, until it 
   assert.deepEqual(w.says.slice(4), ['resumed: refused']);
 });
 
+test('once it has chosen, nothing is said of it when the account changes again, or when it is asked again', async () => {
+  const w = watched('a', 'b');
+  await w.look(0);
+  w.append('a', 1_000, LIMIT);
+  await w.look(10_000);
+  w.append('a', 20_000, GOES_ON);
+  w.append('a', 20_100, REFUSAL);
+  w.open['id-a'].askedAt = T0 + 20_100;
+  await w.look(30_000);
+  // The account changes before anybody has answered: it is the same question still.
+  w.open['id-a'] = { ...w.open['id-a'] };
+  await w.look(35_000);
+  assert.deepEqual(w.says, ['a hit the limit']);
+  delete w.open['id-a'];
+  w.append('a', 40_000, ANSWER);
+  await w.look(50_000);
+  assert.deepEqual(w.says.splice(0), ['a hit the limit', 'resumed: a']);
+  for (const ms of [60_000, 70_000]) {
+    w.open['id-a'] = { ...OTHERS };
+    await w.look(ms);
+    delete w.open['id-a'];
+    await w.look(ms + 5_000);
+  }
+  w.open['id-a'] = { ...OTHERS, askedAt: T0 + 80_000 };
+  await w.look(85_000);
+  delete w.open['id-a'];
+  await w.look(90_000);
+  assert.deepEqual(w.says, []);
+});
+
 test('that is all that is left of its limit, and it ends with the session', async () => {
   const w = watched('a', 'b');
   await w.look(0);
