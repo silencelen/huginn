@@ -60,6 +60,7 @@ const { normalizePlan } = require('./lib/plan');
 const { GLYPH } = require('./lib/state-table');
 const { AccountStore, fingerprint, sameAccount, normUuid, storedUuid } = require('./lib/accounts');
 const accountSwitch = require('./lib/accountswitch');
+const accountGoOn = require('./lib/accountgoon');
 const oauthRefresh = require('./lib/oauth-refresh');
 const oauthlock = require('./lib/oauthlock');
 const { formatModel, discoverModels, parseModelId, pendingModels, readUpdateState, modelCommandArg } = require('./lib/models');
@@ -11169,7 +11170,8 @@ const listedStops = new Map();
 /**
  * The login this host was signed in to at the last look, and the sessions that were started with another one and have
  * yet to choose how they go on: { slug, account, at (ms), open: { <conversation>: { from (its account), askedAt } } }.
- * Written at a switch, of the sessions that run then (lookAtRunning), and kept over a restart of the daemon.
+ * Written at a switch, of the sessions that run then (lookAtRunning), and kept over a restart of the daemon. Beside it
+ * stands who goes on by itself once a choice was made for good (lib/accountgoon.js).
  */
 const accountChoice = stateFileLib.open({
   file: path.join(DATA_DIR, 'account-choice.json'), fallback: () => ({}), log, label: 'account choice',
@@ -11214,7 +11216,8 @@ async function accountWait(name, st, paneAt = null) {
   const stop = accountStopAt(st.transcript);
   const asked = (ms) => { if (choice && !choice.askedAt) { choice.askedAt = ms; accountChoice.changed(); } };
   if (stop) asked(stop.refusedAt ?? stop.at);
-  if (accountStop.stands(stop, st)) return { since: stop.at, stop };
+  if (accountStop.stands(stop, st)) return { since: stop.at, stop: standsStopped(st, stop) };
+  standing.delete(st.sessionId);
   if (!stop) {
     if (!choice) return null;
     const turn = lastTurnAt(st.transcript);
@@ -11239,6 +11242,257 @@ async function closeChoice(id) {
   if (!approved) return;
   for (const [other, { from }] of Object.entries(open)) if (approved(from, account)) delete open[other];
   accountChoice.changed();
+  lookedFor = null;
+  goOnTick();
+}
+
+// ---- and the others go on, once one was answered for good (lib/accountgoon.js) ----
+
+/** How often Claude Code's file is asked for an answer while a session stands stopped, and what lies between two that go on. */
+const GO_ON_LOOK_MS = Number(process.env.HUGINN_APPD_GO_ON_LOOK_MS) || 10_000;
+const GO_ON_GAP_MS = Number(process.env.HUGINN_APPD_GO_ON_GAP_MS) || 20_000;
+/** Held in its session's queue for longer, a message comes out again, and the session has its turn later. */
+const GO_ON_HELD_MS = 60_000;
+/**
+ * Every Claude Code reads that file for itself, a moment after it was written. So nobody is told any sooner after an
+ * answer, or its question could still come up; and a session that stops this shortly after one goes on by it as well.
+ */
+const GO_ON_SETTLE_MS = 3_000;
+
+/**
+ * The sessions that stand stopped over their account and have had no message since, as accountWait last saw them, by
+ * conversation: { id, stop (ms), file (its transcript), seen (ms), from }. `from` is the account that it was started
+ * with: null when its transcript names none, undefined until that was read.
+ */
+const standing = new Map();
+/** One that no list has shown for so long is not there any more. Sessions are listed every minute, whoever asks. */
+const STANDING_MS = 5 * 60_000;
+
+/** The login this host is signed in to, by its slug: set at a switch and at headroom's looks. Null before the first one. */
+let loginInUse = null;
+/** Claude Code's own file at the last look: its change key, when it was written (ms), the pairs, the account signed in. */
+let agreed = { key: null, written: 0, pairs: [], account: null };
+/** The switch (accountChoice's `at`) after which the pairs were looked at. Null: one look is due, whoever waits. */
+let lookedFor = null;
+/** An answer is taken once: so many looks in a row were made again, because a stopped session could not be read. */
+let unreadLooks = 0;
+
+/** The account this host is signed in to. Null when nobody can tell, undefined while a change of it is being looked at. */
+function hostAccount() {
+  const { slug, account } = accountChoice.get();
+  if (!loginInUse || slug !== loginInUse) return undefined;
+  if (account && agreed.account && account !== agreed.account) return undefined;
+  return account || agreed.account;
+}
+
+/** [stop] stands in the conversation of [st]. Returned with what can be said of it besides (lib/accountgoon outlook). */
+function standsStopped(st, stop) {
+  // One whose sign-in is gone, or that has a message already, does not go on by an answer in another session.
+  if (!st.sessionId || !stop.moved || stop.message || !stop.at) { standing.delete(st.sessionId); return stop; }
+  const had = standing.get(st.sessionId);
+  const s = had && had.stop === stop.at ? had : { id: st.sessionId, stop: stop.at, from: undefined };
+  standing.set(s.id, Object.assign(s, { file: st.transcript, seen: Date.now() }));
+  return { ...stop, ...accountGoOn.outlook(accountChoice.get(), s, hostAccount()) };
+}
+
+/** Reads from its transcript which account [s] of `standing` was started with, once. A read that fails is made again. */
+async function startedWith(s) {
+  if (s.from !== undefined) return;
+  let failed = false;
+  const owner = await accountSwitch.lastOwner(async (from, max) => {
+    const got = await transcriptSliceAsync(s.file, from, max);
+    if (!got) failed = true;
+    return got;
+  });
+  if (!failed) s.from = owner && owner.via === 'login' ? owner.account : null;
+}
+
+/** Is session [name] being ended, archived or restarted, or does it wait for that? */
+const leaving = (name) => softEnds.has(name) || archiveIntents.has(name) || restarts.has(name);
+
+/**
+ * Those that stand stopped now and may be sent a message, with the account of each: { stopped, unread }. `unread`: one
+ * of them could not be read, so it is not among them. Null when no list came.
+ */
+async function stoppedNow() {
+  const rows = await listSessions();
+  if (!rows) return null;
+  const stopped = [];
+  let unread = false;
+  for (const row of rows) {
+    const s = standing.get(row.claudeSessionId);
+    if (!s || !accountGoOn.maySend(row) || leaving(row.name)) continue;
+    if (row.needs === 'account') {
+      if (await accountQuestionUp(row.name, row.paneActivityAt)) continue;   // that is its person's
+      await startedWith(s);
+      if (s.from === undefined) unread = true; else stopped.push({ ...s, name: row.name });
+    } else if (row.state !== 'attention') {
+      // It has gone on, and leaves `standing` as that is seen; or the list could not tell.
+      const st = readSessionState(row.name);
+      if (st) await accountWait(row.name, st, row.paneActivityAt);
+      unread ||= standing.has(s.id);
+    }
+  }
+  return { stopped, unread };
+}
+
+/** Claude Code's own file into `agreed`, read when it is another than at the last look. False when that did not work. */
+async function readAgreed(st) {
+  if (stateFileLib.changeKey(st) === agreed.key) return true;
+  const read = st ? await stateFileLib.readSmall(CLAUDE_CONFIG_PATH, { cap: 32 * 1024 * 1024 }).catch(() => ({})) : { st, text: '{}' };
+  let config = null;
+  try { config = JSON.parse(read.text); } catch { /* being written, or not to be read: at the next look */ }
+  const pairs = accountSwitch.movesIn(config);
+  if (!pairs) return false;
+  // As old as what was read, which may be younger than the look at it.
+  agreed = {
+    key: stateFileLib.changeKey(read.st), written: read.st ? read.st.mtimeMs : 0, pairs,
+    account: normUuid(config.oauthAccount && config.oauthAccount.accountUuid),
+  };
+  return true;
+}
+
+/**
+ * Has somebody answered for good? Claude Code's own file says so. It is asked by a stat, and read when it has changed:
+ * while a session stands stopped or waits to go on, and once after every start, switch and choice.
+ */
+async function lookForAnswer() {
+  const kept = accountChoice.get();
+  const first = !Array.isArray(kept.moves);
+  const waited = standing.size > 0 || accountGoOn.inLine(kept).length > 0;
+  if (!first && (!loginInUse || kept.slug !== loginInUse || (!waited && lookedFor === kept.at))) return;
+  lookedFor = kept.at;   // a choice that is made from here on has a look of its own (closeChoice)
+  if (!(await takeAnswer(first))) lookedFor = null;
+}
+
+/**
+ * One look at the file. An answer sets all going that stand stopped over it now; the [first] look of all only learns
+ * what there is. False when it has to be made again.
+ */
+async function takeAnswer(first) {
+  const st = await fs.promises.stat(CLAUDE_CONFIG_PATH).catch((e) => (e.code === 'ENOENT' && first ? null : undefined));
+  if (st === undefined || !(await readAgreed(st))) return false;
+  if (first) { accountChoice.get().moves = agreed.pairs; accountChoice.changed(); return true; }
+  if (hostAccount() === undefined) return false;
+  const found = accountGoOn.newPairs(accountChoice.get(), agreed.pairs).length ? await stoppedNow() : { stopped: [] };
+  const here = hostAccount();
+  if (!found || here === undefined || (found.unread && unreadLooks++ < 6)) return false;
+  // From here on without a wait: what is new is judged and written down in one step.
+  unreadLooks = 0;
+  const kept = accountChoice.get();
+  if (String(kept.moves) === String(agreed.pairs)) return true;
+  // What stood in the file before a session stopped is no answer to that.
+  const before = found.stopped.filter((s) => s.stop < agreed.written + GO_ON_SETTLE_MS);
+  const going = accountGoOn.answered(kept, agreed.pairs, before, here, Date.now());
+  accountChoice.changed();
+  if (going.length) {
+    log('account: answered for good in one session, so these go on by themselves, one after the other: '
+      + going.map((s) => s.name).join(', '));
+  }
+  return true;
+}
+
+/**
+ * Is there room for work that goes on by itself, for every session or for those on Fable alone: { any, fable }? Not
+ * where the account's usage is as good as used up, nor during a hold on new work (lib/sentinels.js).
+ */
+async function roomToGoOn() {
+  const settings = loadHeadroomSettings();
+  const windows = activeWindowsNow();
+  const full = (w) => ['red', 'exhausted'].includes(headroomLib.classify(windows[w], settings));
+  const held = (name) => fs.promises.access(path.join(HEADROOM_DIR, name)).then(() => true, () => false);
+  const any = !full('session') && !full('weekly_all') && !(await held('STOP'));
+  return { any, fable: any && !full('weekly_fable') && !(await held('STOP-FABLE')) };
+}
+
+/**
+ * May [n] of the line be told to go on, in session [name]? `yes`; `gone`, when its stop does not stand any more,
+ * somebody has written since, or nothing is to be sent there by itself; or `wait`, while something is asked there, a
+ * message would bring its question up after all (the host has been signed in to a third account since), there is no
+ * room for its work, or nobody can tell.
+ */
+async function mayGoOn(n, name) {
+  const st = readSessionState(name);
+  if (!st || st.sessionId !== n.id || !st.transcript || leaving(name)) return 'gone';
+  const { autoResume, family } = headroomForSession(n.id, { meta: await loadSessionMetaAsync(n.id) });
+  if (autoResume === false) return 'gone';
+  const room = await roomToGoOn();
+  if (await lastWorkAtAsync(st.transcript) === null) return 'wait';
+  const stop = accountStopAt(st.transcript);
+  if (!stop || stop.at !== n.stop || stop.message) return 'gone';
+  const here = hostAccount();
+  if (st.state === 'attention' || !here || !accountGoOn.asksNothing(accountChoice.get(), n.from, here)) return 'wait';
+  if (!(family === 'fable' ? room.fable : room.any)) return 'wait';
+  // The session that the answer was given in looks stopped until its message is in the transcript.
+  return st.state === 'running' && st.stateSinceMs > stop.refusedAt && Date.now() - n.at < 60_000 ? 'wait' : 'yes';
+}
+
+/** mayGoOn, and `wait` too as long as the queue would hold a message there (pumpQueue): a draft, a dialog, a turn. */
+async function readyToGoOn(n, name) {
+  const may = await mayGoOn(n, name);
+  if (may !== 'yes') return may;
+  if (pendingSendCount(name)) return 'wait';
+  const gate = await checkGates(name);
+  if (accountDialogUp(gate.lines || [])) return 'gone';   // its question is up already, and that is its person's
+  const free = typing.releaseDecision({
+    ...gate, state: typing.stateVerdict(gate.sessionState, Date.now()), draft: typing.jobHold({ composerHolds: gate.composerHolds }),
+  });
+  return gate.composer && !gate.shellMode && free.release ? 'yes' : 'wait';
+}
+
+/**
+ * Tells the next in line to go on, when it is time and there is room. One that cannot be told now keeps its place, and
+ * the turn goes to the one after it.
+ */
+async function nextGoesOn() {
+  if (accountGoOn.expire(accountChoice.get(), Date.now())) accountChoice.changed();
+  const kept = accountChoice.get();
+  if (!accountGoOn.inLine(kept).length || !accountGoOn.due(kept, Date.now(), GO_ON_GAP_MS - GO_ON_LOOK_MS / 2)) return;
+  const rows = (await roomToGoOn()).any ? await listSessions({ shared: true }) : null;
+  if (!rows) return;
+  for (const n of accountGoOn.inLine(accountChoice.get())) {
+    if (Math.abs(Date.now() - n.at) < GO_ON_SETTLE_MS) continue;
+    const row = rows.find((r) => r.claudeSessionId === n.id);
+    const ready = row && accountGoOn.maySend(row) ? await readyToGoOn(n, row.name) : 'gone';
+    if (ready === 'yes') { await tellToGoOn(n, row.name); return; }
+    if (ready === 'gone') { accountGoOn.leave(accountChoice.get(), n); accountChoice.changed(); }
+  }
+}
+
+/** Sends [n] of the line its one message, through the queue of its session [name] and what holds a message there. */
+async function tellToGoOn(n, name) {
+  const back = () => { accountGoOn.untell(accountChoice.get(), n); accountChoice.changed(); };
+  // On disk before it is queued: a daemon that ends in between must not find it in line again.
+  accountGoOn.tell(accountChoice.get(), n, Date.now());
+  accountChoice.changed();
+  if (!(await accountChoice.savedThrough(accountChoice.generation(), 5000))) { back(); return; }
+  const since = Date.now();
+  let later = false;
+  await enqueueSend(name, accountGoOn.MESSAGE, {
+    automated: true, origin: 'account', kind: 'goOn', bareCaret: true,
+    still: async ({ typedInBox }) => {
+      const may = await mayGoOn(n, name).catch(() => 'wait');
+      // In the box already, and a dialog came up before its Enter: there it stays, for as long as its stop stands.
+      if (typedInBox) return may !== 'gone';
+      later = may === 'wait' || (may === 'yes' && (Date.now() - since > GO_ON_HELD_MS || pendingSendCount(name) > 1));
+      return may === 'yes' && !later;
+    },
+    onSettle: () => { if (later) back(); },
+  });
+}
+
+let goOnBusy = false;
+/** One look for an answer, and one turn of the line. Nothing at all while no session is stopped and none waits to go on. */
+async function goOnTick() {
+  if (goOnBusy) return;
+  goOnBusy = true;
+  try {
+    for (const s of [...standing.values()]) {
+      if (Date.now() - s.seen > STANDING_MS) standing.delete(s.id); else await startedWith(s);
+    }
+    await lookForAnswer();
+    await nextGoesOn();
+  } catch (e) { log(`account: ${e.message}`); } finally { goOnBusy = false; }
 }
 
 /**
@@ -18611,6 +18865,7 @@ async function performSwitchLocked(slug) {
 
   const r = accounts.activate(slug, before.email, { held: true });
   if (!r.ok) return { ok: false, error: r.error };
+  loginInUse = slug;
   const after = await accountStatus();
   const nowLive = accounts.readActive();
   if (nowLive && after.loggedIn && after.email) {
@@ -20852,6 +21107,7 @@ async function headroomTickInner() {
   const ident = (planCache.data && planCache.data.account) || null;
   const activeSlug = (activeRec && activeRec.slug) || (ident && ident.slug) || 'active';
   const activeEmail = (activeRec && activeRec.email) || (ident && ident.email) || null;
+  loginInUse = activeRec && activeRec.slug;
   // A sign-in in a terminal is a switch too, and so is one while the daemon was away.
   if (activeRec && accountChoice.get().slug !== activeRec.slug) accountMoved(activeRec.slug, activeRec.email);
   const activeWindows = headroomLib.windowsOf((planCache.data && planCache.data.limits) || []);
@@ -21179,7 +21435,7 @@ async function lookAtRunning(d, slug, seen) {
   // somebody has.
   const first = !accountChoice.get().slug && !hstate().arbiter.lastSwitchAt;
   const open = {};
-  accountChoice.set({ slug, account, at: Date.now(), open });
+  accountChoice.set({ ...accountChoice.get(), slug, account, at: Date.now(), open });
   for (const r of running.filter((x) => seen.fates.get(x.name) !== 'keeps')) {
     const file = seen.over ? null : transcriptPath(r.name);
     const owner = file && await accountSwitch.lastOwner((from, max) => transcriptSliceAsync(file, from, max), { over: () => seen.over });
@@ -29083,6 +29339,8 @@ resolveBind().then(async (bind) => {
   reconcileInterruptedRuns();
   deliverOrphanedQueues();
   if (loadAlertState().enabled) { startAlertWatcher(); log('alerts: watcher resumed'); }
+  goOnTick();
+  setInterval(marked('account go on', goOnTick), GO_ON_LOOK_MS).unref();
   // The state-dir watch drives auto soft-end too, which must respond within a
   // second regardless of whether alerts are enabled — so start it here rather
   // than only inside startAlertWatcher. Idempotent (guards on stateWatcher), and

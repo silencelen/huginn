@@ -65,14 +65,19 @@ async function lastOwner(read, { step = 256 * 1024, reach = 8 * 1024 * 1024, ove
 }
 
 /**
- * The pairs of accounts that were answered with "don't ask again": (from, to) => boolean, or null when Claude Code's
- * file was not read. It lists them as `<kind>:<account>:<organisation>><kind>:<account>:<organisation>`: true.
+ * The pairs of accounts that were answered with "don't ask again", each as `<from>><to>`; null when Claude Code's file
+ * was not read. It lists them as `<kind>:<account>:<organisation>><kind>:<account>:<organisation>`: true.
  */
-function approvedMoves(config) {
+function movesIn(config) {
   if (!config || typeof config !== 'object') return null;
-  const pairs = new Set(Object.entries(config.approvedAccountMoves || {})
-    .filter(([, yes]) => yes === true).map(([key]) => key.split('>').map(idOf).join('>')));
-  return (from, to) => pairs.has(`${from}>${to}`);
+  return Object.entries(config.approvedAccountMoves || {}).filter(([, yes]) => yes === true)
+    .map(([key]) => key.split('>').map(idOf)).filter((ids) => ids.length === 2 && ids.every(Boolean)).map((ids) => ids.join('>'));
+}
+
+/** The same as a question: (from, to) => boolean, or null. */
+function approvedMoves(config) {
+  const pairs = movesIn(config);
+  return pairs && ((from, to) => pairs.includes(`${from}>${to}`));
 }
 
 /**
@@ -125,4 +130,4 @@ function runningText(fates) {
   return text;
 }
 
-module.exports = { lastOwner, approvedMoves, fateOf, choiceMade, runningText };
+module.exports = { lastOwner, movesIn, approvedMoves, fateOf, choiceMade, runningText };
