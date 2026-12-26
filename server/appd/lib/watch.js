@@ -114,6 +114,11 @@ function digest(sessions, chats, headroom) {
     }
   }
 
+  // Why a session reads `attention` with no question on its screen (`account`: Claude Code stopped it over its
+  // account, lib/accountstop.js). Hashed only when there is one, so any other digest hashes as it does without.
+  const n = Object.create(null);
+  for (const x of sessions || []) if (x && x.needs) n[x.name] = String(x.needs);
+
   // Sorted keys so the hash depends on the values, not on directory order.
   //
   // Note which fields are IN the hash and which are only carried: the hash is a
@@ -127,6 +132,7 @@ function digest(sessions, chats, headroom) {
     h: [h.mode, h.stalled, h.lastResumeAt, h.lastLadderAt, h.sentinels,
       Object.entries(h.stalls), Object.entries(h.laddered)],
     r: Object.keys(r).sort().map((k) => [k, r[k].stale, r[k].restarting]),
+    ...(Object.keys(n).length ? { n: Object.keys(n).sort().map((k) => [k, n[k]]) } : {}),
   });
   return {
     hash: createHash('sha1').update(stable).digest('hex').slice(0, 16),
@@ -134,6 +140,7 @@ function digest(sessions, chats, headroom) {
     chats: c,
     headroom: h,
     runtime: r,
+    needs: n,
   };
 }
 

@@ -171,3 +171,23 @@ message, same timestamp; the notification stays queued); then the notification
 taken by `dequeue`. The second: one message taken into the running turn
 (`remove`, `reason: "absorbed_mid_turn"`). Scrubbed: `sessionId`, `commandUuid`,
 `deliveryId` zeroed, the notification's output path replaced.
+
+---
+
+`account-refused.jsonl` — a turn that Claude Code (2.1.347 and later) ends in its middle because the host is signed
+in to another account than the one the session was started with: a prompt, a tool call, its result, and in place of
+the next answer this record, the last in the file:
+
+```json
+{"type":"assistant", …, "message":{"model":"<synthetic>","content":[{"type":"text","text":"This session belongs
+ to another account, so nothing was sent. Send a message to choose which account to use."}]},
+ "error":"invalid_request","isApiErrorMessage":true,"apiError":"stored_login_refused"}
+```
+
+What is load-bearing: an ordinary assistant record again, as with the usage limit above, and nothing else says that
+the session stopped: no question is on its screen and no hook fires. `apiError` and the opening of the text are what
+tell it from the other API errors (`lib/accountstop.js`). The first line is Claude Code's own note of the login a
+session was started with (`session-owner`), which it writes among its bookkeeping.
+
+The flags, the text and the fields of the note are verbatim. The turn before it, the ids and the times are made up,
+in the shape of `limit-429.jsonl`.

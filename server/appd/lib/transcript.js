@@ -13,6 +13,7 @@
 const fs = require('node:fs');
 const { QUEUE_DISCARD_REASONS, pairText } = require('./ccqueue');
 const outboxLib = require('./outbox');
+const { stopInBytes } = require('./accountstop');
 
 // A cold open reads at most this much from the END of the file. A long session's
 // transcript reaches many MB and a phone neither needs nor wants the head of it.
@@ -2402,11 +2403,13 @@ function lastWorkAt(file) {
   const hit = lastWorkHit(file, st);
   if (hit) return hit.at;
   let at = null;
+  let tail = null;
   for (const want of LAST_WORK_TRIES) {
-    at = lastWorkInBytes(tailBytesSync(file, st.size, want), st.size);
+    tail = tailBytesSync(file, st.size, want);
+    at = lastWorkInBytes(tail, st.size);
     if (at !== null || want >= st.size) break;
   }
-  return lastWorkKeep(file, st, at);
+  return lastWorkKeep(file, st, at, tail);
 }
 
 /**
@@ -2426,8 +2429,10 @@ async function lastWorkAtAsync(file) {
   const hit = lastWorkHit(file, st);
   if (hit) return hit.at;
   let at = null;
+  let tail = null;
   for (const want of LAST_WORK_TRIES) {
-    at = lastWorkInBytes(await tailBytesAsync(file, st.size, want), st.size);
+    tail = await tailBytesAsync(file, st.size, want);
+    at = lastWorkInBytes(tail, st.size);
     if (at !== null || want >= st.size) break;
   }
   // Not kept over a reading another look stored while this one read, of this
@@ -2435,7 +2440,7 @@ async function lastWorkAtAsync(file) {
   // the next look would find the older one and read the unchanged file again.
   const cur = lastWorkCache.get(file);
   if (cur && cur.ino === st.ino && cur.size >= st.size && cur.mtimeMs >= st.mtimeMs) return at;
-  return lastWorkKeep(file, st, at);
+  return lastWorkKeep(file, st, at, tail);
 }
 
 function lastWorkHit(file, st) {
@@ -2444,10 +2449,21 @@ function lastWorkHit(file, st) {
   return hit && hit.ino === st.ino && hit.size === st.size && hit.mtimeMs === st.mtimeMs ? hit : null;
 }
 
-function lastWorkKeep(file, st, at) {
+function lastWorkKeep(file, st, at, tail) {
   if (lastWorkCache.size > 500) lastWorkCache.clear();
-  lastWorkCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, at });
+  const stop = stopInBytes(tail);
+  if (stop && at !== null) stop.at ??= at * 1000;
+  lastWorkCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, at, stop });
   return at;
+}
+
+/**
+ * The stop over its account that the transcript ended on (lib/accountstop stopInBytes) when lastWorkAt or
+ * lastWorkAtAsync last looked at it, or null. From memory: the same bytes answered both, and nothing is read here.
+ */
+function accountStopAt(file) {
+  const seen = lastWorkCache.get(file);
+  return seen ? seen.stop : null;
 }
 
 /** The last min(size, want) bytes of `file` as of `size`; null when it cannot be read. A short read leaves zeros. */
@@ -2636,7 +2652,7 @@ async function readTranscriptTailAsync(file, st, { limit }) {
 
 module.exports = { readTranscript, digestToolInput, workflowName, textOf, liveActivity, machineText, describeMachineText, humanRemainder, parseAsk, startsAtBoundary,
   injectedByTool, typedByHuman, notificationEcho, skillNameFromBody,
-  peerBody, peerNote, peerNoteFromQueue, projectRelayNote, unwrapPasted, lastWorkAt, lastWorkAtAsync,
+  peerBody, peerNote, peerNoteFromQueue, projectRelayNote, unwrapPasted, lastWorkAt, lastWorkAtAsync, accountStopAt,
   sentMessageSince, sentMessageSinceAsync, transcriptHead, transcriptHeadAsync, readTranscriptTailAsync, windowOf,
   WindowShort, DRAIN_LOOKBACK_BYTES, firstElement, CROSS_TAG, AGENT_TAG, contextBreakdownBody,
 };

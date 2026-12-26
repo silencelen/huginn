@@ -43,8 +43,9 @@ const {
 const { parseAskSidecar, fuseAskPrompt, degradedAskCard, parsePlanSidecar } = require('./lib/ask');
 const {
   readTranscript, liveActivity, unwrapPasted, lastWorkAt, lastWorkAtAsync, sentMessageSinceAsync, transcriptHead,
-  transcriptHeadAsync, readTranscriptTailAsync,
+  transcriptHeadAsync, readTranscriptTailAsync, accountStopAt,
 } = require('./lib/transcript');
+const accountStop = require('./lib/accountstop');
 const { PreviewMemo, paneKey } = require('./lib/previewmemo');
 const { personIndex } = require('./lib/personindex');
 const { createTranscriptPool } = require('./lib/transcript-pool');
@@ -3464,8 +3465,12 @@ async function listSessions({ preview = false, shared = false, queue = 'items', 
   // appending to: on this host a sync read of it can wait in the kernel for the filesystem
   // journal, and with every client polling this list the daemon waited with it. An unchanged
   // transcript costs one async stat for each; the same caches and the same parses as before.
+  const stops = new Map();   // name -> where Claude Code stopped over the session's account (lib/accountstop.js)
   await Promise.all(transcriptReads.map(async ({ row, st, paneAt }) => {
     const workAt = st.transcript ? await lastWorkAtAsync(st.transcript) : null;
+    // The same look at the transcript's end says this too: no read of its own.
+    const stop = workAt === null ? null : accountStopAt(st.transcript);
+    if (stop && accountStop.stands(stop, st)) stops.set(row.name, stop);
     row.activityAt = workAt === null ? paneAt
       : st.state === 'running' ? Math.max(workAt, paneAt) : workAt;
     const q = await ccQueueForAsync(row.name, st);
@@ -3537,6 +3542,10 @@ async function listSessions({ preview = false, shared = false, queue = 'items', 
   for (const r of rows) {
     const asked = startRequestSince(r.name, r.state);
     if (asked != null) { r.state = 'attention'; r.stateSince = Math.floor(asked / 1000); }
+    // So does one that Claude Code stopped over its account, and `needs` says why: there is no question on its
+    // screen. The send gate does not hold it either; the next message is what goes on from here.
+    const stop = asked == null ? stops.get(r.name) : null;
+    if (stop) { r.state = 'attention'; r.stateSince = Math.floor(stop.at / 1000); r.needs = 'account'; }
     // A background agent waiting on an approval: a mark of its own, never the
     // session's attention (see agentReqTick). Absent when there is none.
     const waiting = agentRequestsOf(r.name).length;
@@ -11115,6 +11124,15 @@ function startRequestSince(name, word) {
   let reqs;
   try { reqs = sessionreq.liveRequests(STATE_DIR, { kind: 'session', id: name }); } catch { return null; }
   return reqs.length ? reqs[0].ts : null;
+}
+
+/**
+ * Whether Claude Code has stopped a session over its account (lib/accountstop.js), for a route about that one alone:
+ * what its row in the list says. [st] is readSessionState's, with a transcript in it. The look is off the loop, and
+ * one stat for a transcript that has not changed.
+ */
+async function stoppedOverAccount(st) {
+  return (await lastWorkAtAsync(st.transcript)) !== null && accountStop.stands(accountStopAt(st.transcript), st);
 }
 
 /**
@@ -24163,10 +24181,12 @@ async function handleRequest(req, res) {
         limit: Math.max(1, Math.min(800, Number(u.searchParams.get('limit')) || 400)),
       });
       if (!t) return;
+      const stopped = await stoppedOverAccount(st);
       return sendJson(res, 200, {
         ...t,
         modelDisplay: formatModel(t.model),
-        state: st.state,
+        state: stopped ? 'attention' : st.state,
+        ...(stopped ? { needs: 'account' } : {}),
         claudeSessionId: st.sessionId,
         // What the tail says is in flight — an unresolved tool, active subagents —
         // so the conversation can show work happening rather than going silent

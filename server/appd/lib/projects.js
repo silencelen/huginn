@@ -1463,6 +1463,8 @@ function joinMembers(project, liveSessions, nativeRows, now = Math.floor(Date.no
       // Either is enough; a dashboard that waited for both would stay quiet on
       // exactly the sessions it exists to surface.
       needsYou: status === 'waiting' || (live ? live.state === 'attention' : false),
+      // Why, where no question on its screen says it (`account`); absent otherwise, as on the session's row.
+      ...(live && live.needs ? { needs: live.needs } : {}),
       state: live ? live.state ?? null : null,
       stateSince: live ? live.stateSince ?? null : null,
       pendingSends: live ? live.pendingSends ?? 0 : 0,
@@ -1935,6 +1937,7 @@ function dashboardMemberRow(row, ctx = {}) {
     status: row.status ?? null,
     waitingFor: row.waitingFor ?? null,
     needsYou: !!row.needsYou,
+    ...(row.needs ? { needs: row.needs } : {}),
     state: row.state ?? null,
     stateSince: row.stateSince ?? null,
     pendingSends: row.pendingSends ?? 0,
