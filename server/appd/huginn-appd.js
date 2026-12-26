@@ -21151,7 +21151,8 @@ async function lookAtRunning(d, slug, seen) {
   // One that has stopped over its account already was told of then.
   const running = rows.filter((r) => r.claudeSessionId && r.needs !== 'account');
   seen.fates = new Map(running.map((r) => [r.name, 'may']));
-  const native = projectsLib.pickNativeRows(await readNativeRegistryAsync());
+  // Read afresh, for the same reason; on a disk that hangs, the last reading.
+  const native = projectsLib.pickNativeRows(await readNativeRegistryAsync(Date.now(), { force: true }) || await readNativeRegistryAsync());
   const versionOf = (r) => (native.get(r.claudeSessionId) || {}).version;
   for (const r of running) seen.fates.set(r.name, accountSwitch.fateOf({ version: versionOf(r) }));
   const config = await claudeConfig();

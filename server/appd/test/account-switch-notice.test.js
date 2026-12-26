@@ -60,7 +60,9 @@ function daemon(sessions, { approved = {}, config, ...over } = {}) {
     deliverPush: async (a) => { world.pushed.push(a); return { sent: world.sent }; },
     deliverTelegram: async (t) => { world.relayed.push(t); return true; },
     listSessions: async () => names.map((name) => ({ name, claudeSessionId: `id-${name}`, state: 'running', ...sessions[name].row })),
-    readNativeRegistryAsync: async () => names.filter((n) => sessions[n].version).map((n) => ({ sessionId: `id-${n}`, version: sessions[n].version, alive: true })),
+    // Asked without `force` it answers what was read up to two seconds ago; with it, null where the disk hangs.
+    readNativeRegistryAsync: async (at, { force = false } = {}) => (force && world.hangs ? null : names.filter((n) => sessions[n].version && (force || !sessions[n].young))
+      .map((n) => ({ sessionId: `id-${n}`, version: sessions[n].version, alive: true }))),
     transcriptPath: (name) => file(name), CLAUDE_CONFIG_PATH: configFile,
     fs: { promises: fsp, constants: fs.constants },
     accountSwitch, projectsLib: require('../lib/projects'), stateFileLib: require('../lib/statefile'), storedUuid: require('../lib/accounts').storedUuid,
@@ -123,6 +125,15 @@ test('an older Claude Code keeps the old account until it restarts, as before', 
     '1 running session (a) will stop at one of its next steps, and then ask how to go on. 2 on an older Claude Code keep the old account until they restart.');
   assert.equal(await noticeOf({ old: { version: '2.1.280', text: talk(2000) } }),
     'No running session has to stop for it. 1 on an older Claude Code keeps the old account until it restarts.');
+});
+
+test('the versions are read at the switch, and where that does not come back, the last ones known count', async () => {
+  const sessions = { a: { version: NOW, text: owner(A) }, old: { version: '2.1.322', text: owner(A), young: true } };
+  for (const [hangs, rest] of [[false, '1 on an older Claude Code keeps the old account until it restarts.'], [true, '1 more may.']]) {
+    const w = Object.assign(daemon(sessions), { hangs });
+    await w.switch();
+    assert.equal(await w.notice(), `1 running session (a) will stop at one of its next steps, and then ask how to go on. ${rest}`);
+  }
 });
 
 test('the last note of a login counts, and only a note', async () => {
