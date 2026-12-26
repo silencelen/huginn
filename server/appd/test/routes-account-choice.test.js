@@ -84,6 +84,8 @@ const REFUSAL = JSON.parse(readOr(path.join(__dirname, 'fixtures', 'transcripts'
 delete REFUSAL.timestamp;
 delete REFUSAL.sessionId;
 const answer = (stop) => ({ type: 'assistant', message: { role: 'assistant', model: 'claude-opus-5', stop_reason: stop, content: [{ type: 'text', text: 'Done.' }] } });
+/** An answer that is certainly after the question: one from the second in which that was seen is not told from what was before it. */
+const answered = (stop) => ({ ...answer(stop), timestamp: new Date(Date.now() + 2_000).toISOString() });
 /** What the title hook has written for the session. */
 const hookSays = (name, state) => fs.writeFileSync(path.join(tmp, 'state', name), JSON.stringify({ state, ...of.get(name), cwd: tmp, ts: Date.now() }));
 const submittedIn = (name) => readOr(path.join(tmp, `${name}.submitted`)).split('\n').filter(Boolean).map((l) => JSON.parse(l));
@@ -131,10 +133,12 @@ const list = async (times) => { for (let i = 0; i < times; i++) assert.equal((aw
 const looks = (name) => readOr(path.join(tmp, 'calls')).split('\n').filter((l) => l.endsWith(` capture-pane -p -t =${name}:`)).length;
 /** The same while [act] goes on. */
 const looksDuring = async (name, act) => { const had = looks(name); await act(); return looks(name) - had; };
-/** The second of the pane's last output is over, and the daemon has looked since. */
-const settled = async () => { await wait(1_100); await list(1); };
-/** So is the second in which the question was seen: an answer in that one is not told from what was before it. */
-const laterSecond = () => wait(1_100);
+/** The daemon has seen all that the panes have drawn: it goes through its sessions and looks at none of these. */
+const settled = (...names) => until('no more looks', async () => {
+  const had = names.map(looks);
+  await list(1);
+  return names.every((n, i) => looks(n) === had[i]);
+});
 
 /** A switch, by [act], until the daemon has gone through the sessions that run. */
 async function switched(act) {
@@ -163,6 +167,8 @@ async function alertLook() {
   return alertState().prev.sessions;
 }
 const noticesOf = (...names) => readOr(path.join(tmp, 'relayed')).split('\0').filter((t) => names.some((n) => t.includes(n)));
+/** The person has heard of each of these. */
+const noticed = (...names) => until('the notices', async () => { await alertLook(); return names.every((n) => noticesOf(n).length); });
 
 async function start() {
   const from = logged().length;   // what the one before it has printed is no word of this one's
@@ -232,10 +238,7 @@ test('a session that was idle at the switch needs its person as soon as its firs
   const silent = await session('silent');
   const hooked = await session('hooked');
   const other = await session('other', { account: TWO });
-  await until('all of them seen idle', () => {
-    const { sessions = {} } = (JSON.parse(readOr(path.join(tmp, 'data', 'alerts.json')) || '{}').prev || {});
-    return [silent, hooked, other].every((n) => sessions[n] === 'idle');
-  });
+  await until('all of them seen idle', async () => { const seen = await alertLook(); return [silent, hooked, other].every((n) => seen[n] === 'idle'); });
   await byHand(TWO);
   assert.deepEqual(await shown(silent), ['idle', 'idle', 'idle'], 'nothing is asked yet');
 
@@ -251,14 +254,15 @@ test('a session that was idle at the switch needs its person as soon as its firs
   await screen(hooked, QUESTION);
   for (const name of [silent, hooked]) assert.deepEqual(await shown(name), NEEDS_YOU, name);
 
-  const relayed = () => readOr(path.join(tmp, 'relayed')).split('\0').filter(Boolean).map((t) => t.split('\n').slice(1).join('\n')).sort();
-  await until('both notices', () => relayed().length >= 2);
-  assert.deepEqual(relayed(), [hooked, silent].map((n) => `Claude Code session ${n} was started with another account, and asks how to go on.`));
+  await noticed(silent, hooked);
+  assert.deepEqual(noticesOf('').filter(Boolean).map((t) => t.split('\n').slice(1).join('\n')).sort(),
+    [hooked, silent].map((n) => `Claude Code session ${n} was started with another account, and asks how to go on.`));
 
   // What it would not have been asked is not looked for, even if it stood there.
-  await screen(other, QUESTION);
-  assert.deepEqual(await shown(other), ['idle', 'idle', 'idle']);
-  assert.equal(looks(other), 0);
+  assert.equal(await looksDuring(other, async () => {
+    await screen(other, QUESTION);
+    assert.deepEqual(await shown(other), ['idle', 'idle', 'idle']);
+  }), 0);
 });
 
 test('the pane is looked at when it has drawn something, not in the middle of a turn, and no more once Claude has answered', async () => {
@@ -266,21 +270,20 @@ test('the pane is looked at when it has drawn something, not in the middle of a 
   const quiet = await session('quiet', { account: ONE });
   await byHand(ONE);
   await byHand(TWO);
-  // The question stands, and nothing happens in the other: one look is enough for each.
-  await settled();
+  // The question stands, and nothing happens in the other: once each has been looked at, that is enough.
+  await settled(silent, quiet);
   assert.ok(looks(quiet) >= 1);
   for (const name of [silent, quiet]) {
     assert.equal(await looksDuring(name, async () => { for (let i = 0; i < 4; i++) assert.deepEqual(await shown(name), name === quiet ? ['idle', 'idle', 'idle'] : NEEDS_YOU); }), 0);
   }
 
   // Answered: it goes on.
-  await laterSecond();
   await screen(hooked, BOX);
   assert.deepEqual(await shown(hooked), ['running', 'running', 'running']);
   assert.ok(await looksDuring(hooked, async () => { await draws(hooked); await list(1); }) >= 1, 'until its answer comes');
-  append(hooked, answer('tool_use'));
+  append(hooked, answered('tool_use'));
   assert.equal(await looksDuring(hooked, async () => { await draws(hooked); await list(3); }), 0, 'the turn runs');
-  append(hooked, answer('end_turn'));
+  append(hooked, answered('end_turn'));
   hookSays(hooked, 'idle');
   assert.equal(await looksDuring(hooked, async () => { await draws(hooked); await list(3); }), 0, 'the choice is made');
   // The other one's is still open.
@@ -299,10 +302,9 @@ test('nor after a stop, or a question that a hook has told of', async () => {
   assert.deepEqual(await shown(told), NEEDS_YOU);
   append(stopped, REFUSAL);
   assert.equal((await api('/v1/sessions')).body.sessions.find((s) => s.name === stopped).needs, 'account');
-  await laterSecond();
   for (const name of [told, stopped]) {
     await screen(name, BOX);
-    append(name, message, answer('end_turn'));
+    append(name, message, answered('end_turn'));
     hookSays(name, 'idle');
     assert.deepEqual(await shown(name), ['idle', 'idle', 'idle']);
     assert.equal(await looksDuring(name, async () => { await draws(name); await list(3); }), 0, name);
@@ -334,9 +336,8 @@ test('"don\'t ask again" in one session is the choice of every other from the sa
   const [name, other] = ['worked', 'told'].map((s) => `${PFX}-${s}`);
   assert.ok(await looksDuring(other, async () => { await draws(other); await list(1); }) >= 1);
   agreed([ONE, TWO]);
-  await laterSecond();
   await screen(name, BOX);
-  append(name, message, answer('end_turn'));
+  append(name, message, answered('end_turn'));
   await list(1);
   await until('that no other is looked at', async () => await looksDuring(other, async () => { await draws(other); await list(1); }) === 0);
 });
@@ -353,7 +354,7 @@ test('where the daemon knows of no switch, a session of another account has the 
   assert.equal(await looksDuring(unknown, async () => { await draws(unknown); await list(3); }), 0);
 });
 
-test('a switch back ends it, and so does the next one begin it, however the login came to be another', async () => {
+test('a switch back ends it for one that has asked nothing yet, and any other begins it, however the login came to be another', async () => {
   agreed();
   const name = await session('back');
   // A sign-in that nobody asked the daemon for; saving its settings has it look at the login at once.
@@ -368,7 +369,7 @@ test('a question on the screen stands until it is answered, whatever account is 
   await byHand(TWO);
   await screen(name, QUESTION);
   assert.deepEqual(await shown(name), NEEDS_YOU);
-  await until('its notice', () => noticesOf(name).length);
+  await noticed(name);
   for (const login of [ONE, THREE, ONE]) {
     await byHand(login);
     assert.deepEqual(await shown(name), NEEDS_YOU, login.email);
@@ -387,8 +388,8 @@ test('nor is it gone while the daemon goes through the sessions after the next s
   for (const name of names) {
     await screen(name, QUESTION);
     assert.deepEqual(await shown(name), NEEDS_YOU);
-    await until('its notice', () => noticesOf(name).length);
   }
+  await noticed(...names);
   await held(names[1], () => activate(THREE));
   const seen = await alertLook();
   await switched(released);

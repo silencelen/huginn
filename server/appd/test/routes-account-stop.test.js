@@ -19,7 +19,6 @@ let PORT = 29700 + (process.pid % 20);
 const { freePortInBlock, ownDaemon } = require('./daemon-port');
 require('./retry-fetch');
 const { stopDaemon } = require('./stop-daemon');
-const { holdFor, SOFT_END_FLOOR_MS } = require('./load-budget');
 const PFX = `stopped-${process.pid}`;
 const TMUX_SOCK = `huginn-stopped-${process.pid}`;
 const FAKE = path.join(__dirname, 'fixtures', 'fake-claude-bp.js');
@@ -162,32 +161,18 @@ test('a message goes to it at once, and it needs nobody once that is answered', 
   assert.notEqual(on.hash, stopped.hash);
 });
 
-test('one that is to end once it has finished is ended then, and not when it is stopped: it has not', async () => {
-  const now = (record) => ({ ...record, timestamp: new Date().toISOString() });
-  const alive = (name) => { try { sh(['has-session', '-t', `=${name}`]); return true; } catch { return false; } };
-  const ended = async ([suffix, transcript, ...then]) => {
-    const name = await session(suffix, { word: 'idle', transcript });
-    const sent = await api(`/v1/sessions/${name}/soft-end`, { method: 'POST', body: JSON.stringify({ auto: true }) });
-    assert.deepEqual([sent.status, sent.body.auto], [200, true], JSON.stringify(sent.body));
-    // The message may wait first, and only once it is in is the end asked for. Then it is certainly seen at work on it,
-    // which the hook says before the message is in the transcript.
-    await until(`${suffix}: the end asked for`, async () => (await api('/v1/sessions')).body.sessions.find((s) => s.name === name).softEnding, 60_000);
-    await holdFor(SOFT_END_FLOOR_MS, 500, () => hookSays(name, 'running'));
-    append(name, ...then.map(now));
-    for (let i = 0; i < 2; i++) { hookSays(name, 'idle'); await wait(3_400); }   // long enough to be ended by
-    await until(`${suffix}: its end, or the end of that`, () => !alive(name) || new RegExp(`soft-end: ${name} .*auto-end cancelled`).test(readOr(path.join(tmp, 'daemon.log'))), 40_000);
-    return [suffix, alive(name) ? (await shown(name)).list : 'ended'];
-  };
-  const working = RECORDS.slice(0, -1).map((r) => `${JSON.stringify(r)}\n`).join('');
-  assert.deepEqual(await Promise.all([
-    ['stopped-then', working, RECORDS.at(-1)],
-    ['stopped-before', REFUSED],
-    ['goes-on', REFUSED, message(), RECORDS[2]],
-  ].map(ended)), [
-    ['stopped-then', ['attention', 'account']],
-    ['stopped-before', ['attention', 'account']],
-    ['goes-on', 'ended'],
-  ]);
+test('one that is to end once it has finished is not ended when it is stopped: it has not', async () => {
+  // When it is ended, and when one that had stopped before is, goes by the clock: softend-unread.test.js.
+  const name = await session('stopped-then', { word: 'idle', transcript: RECORDS.slice(0, -1).map((r) => `${JSON.stringify(r)}\n`).join('') });
+  const sent = await api(`/v1/sessions/${name}/soft-end`, { method: 'POST', body: JSON.stringify({ auto: true }) });
+  assert.deepEqual([sent.status, sent.body.auto], [200, true], JSON.stringify(sent.body));
+  const row = async () => (await api('/v1/sessions')).body.sessions.find((s) => s.name === name);
+  await until('the end asked for, once the message is in', async () => (await row()).softEnding, 60_000);
+  append(name, { ...RECORDS.at(-1), timestamp: new Date().toISOString() });
+  hookSays(name, 'idle');
+  const { state, needs } = await until('the end of that', async () => { const r = await row(); return !r.softEnding && r; });
+  assert.deepEqual([state, needs], ['attention', 'account']);
+  assert.match(readOr(path.join(tmp, 'daemon.log')), new RegExp(`soft-end: ${name} needs its person, auto-end cancelled`));
 });
 
 test('the question it asks after that is a state of its own', async () => {

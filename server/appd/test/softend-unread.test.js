@@ -1,9 +1,10 @@
 'use strict';
-// What a wind-down does while the transcript of its session cannot be read.
+// What a wind-down goes by where the hook's words do not say it all.
 //
-// Whether an idle session has finished, or was stopped over its account, is in its transcript alone (accountWait). On
-// a disk that does not answer that is not known: such a session is not ended, it holds up no other wind-down, and
-// there is one look at it out, however many ticks go by. The pool's threads serve the daemon's saves as well.
+// Whether an idle session has finished, or was stopped over its account, is in its transcript alone (accountWait). One
+// that was stopped has not finished, and is not ended. On a disk that does not answer nobody knows: such a session is
+// not ended either, it holds up no other wind-down, and there is one look at it out, however many ticks go by. The
+// pool's threads serve the daemon's saves as well.
 //
 // The daemon's own tick, lifted, on a clock of the test's own.
 
@@ -38,6 +39,30 @@ function daemon(names, look, { transcript = true } = {}) {
   world.waiting = () => [...softEnds.keys()];
   return world;
 }
+
+test('a session is ended once it has finished, and not where it was stopped over its account: it has not', async () => {
+  const stop = { at: 1, moved: true };
+  // What each of them waits for over its account, by the time of the look. All were asked to wrap up at 1,000,000.
+  const waits = {
+    finished: () => null,
+    'stopped-then': (now) => (now > 1_001_000 ? { since: 1_001_000, stop } : null),
+    'stopped-before': () => ({ since: 900_000, stop }),
+    // The message to wrap up has brought the question up, or was answered: the stop before it is over.
+    asks: (now) => (now > 1_001_000 ? { since: 1_001_000, stop: null } : { since: 900_000, stop }),
+    'goes-on': (now) => (now > 1_002_000 ? null : { since: 900_000, stop }),
+  };
+  const w = daemon(Object.keys(waits), async (name) => waits[name](w.now));
+  const cancelled = () => w.logs.map((line) => /soft-end: (\S+) needs its person, auto-end cancelled/.exec(line)).filter(Boolean).map((m) => m[1]);
+  await w.tick('running', 500);
+  await w.tick('idle', 500);
+  assert.deepEqual([w.ended, cancelled()], [[], []]);
+  await w.tick('idle', 1_000);
+  assert.deepEqual([w.ended, cancelled()], [[], ['stopped-then', 'asks']], 'these two at once');
+  await w.tick('idle', KILL_STABLE_MS - 1_001);
+  assert.deepEqual([w.ended, w.waiting()], [[], ['finished', 'stopped-before', 'goes-on']]);
+  await w.tick('idle', 1);
+  assert.deepEqual([w.ended, cancelled(), w.waiting()], [['finished', 'goes-on'], ['stopped-then', 'asks', 'stopped-before'], []]);
+});
 
 test('a session whose transcript cannot be read is not ended, and holds up no other', async () => {
   let stuck = true;
