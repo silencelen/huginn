@@ -255,6 +255,7 @@ test('a conversation that is opened again has a choice to make as well, unless i
     await Promise.all(names.map(w.openedAgain));
     assert.deepEqual(w.choice, { slug: B, account: B, open }, claude);
   }
+  assert.equal(w.atOnce, 1, 'one transcript after the other, however many are opened');
   // No account was ever looked at: the first look finds it among those that run.
   w.choice = {};
   await w.openedAgain('before');

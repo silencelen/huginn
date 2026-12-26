@@ -8330,7 +8330,7 @@ async function restoreEntries(entries, { reason = 'reboot', gate = null } = {}) 
     registryAdd(entry.name, { restoredAt: Math.floor(Date.now() / 1000), ...launchGenFields() });
     if (canResume) {
       log(`${say}: ${entry.name} resumed (${entry.claudeSessionId})`);
-      openedAgain(entry.claudeSessionId, transcript).catch((e) => log(`account choice: ${e.message}`));
+      openedAgain(entry.claudeSessionId, transcript);
     } else { out.fresh.push(entry.name); log(`${say}: ${entry.name} restarted fresh (nothing resumable on disk)`); }
   }
   return out;
@@ -21146,7 +21146,7 @@ async function announceSwitch(d, slug, ms = 2 * 60_000) {
   if (!push.sent) await deliverTelegram(`${GLYPH.info} switched Claude account\n${text}`);
 }
 
-/** The last look at the sessions that run (lookAtRunning), over or not. */
+/** The last look at the sessions that run (lookAtRunning) or at one that was opened again (openedAgain), over or not. */
 let lastLook = Promise.resolve();
 
 /** Claude Code's own file, or null when it cannot be read. */
@@ -21210,18 +21210,22 @@ async function lookAtRunning(d, slug, seen) {
 /**
  * Conversation [id] is opened again, with [file] for its transcript, and did not run at the last look. Claude Code opens
  * one of another account than the one in use with its question, so it has the choice to make like those that ran.
+ * After that look, if it goes on still: the sessions may have been listed before this one was there. And one transcript
+ * after the other here as well.
  */
-async function openedAgain(id, file) {
-  await lastLook;   // the sessions it goes through may have been listed before this one was there
-  const owner = await accountSwitch.lastOwner((from, max) => transcriptSliceAsync(file, from, max));
-  const approved = accountSwitch.approvedMoves(await claudeConfig());
-  const { account, open } = accountChoice.get();
-  if (!open || open[id]) return;
-  const rt = currentRuntime();
-  const version = (rt && rt.claude) || shortClaudeVersion(cachedClaudeVersion);
-  if (['on', 'keeps'].includes(accountSwitch.fateOf({ version, owner, account, approved }))) return;
-  open[id] = { from: owner && owner.account, askedAt: 0 };
-  accountChoice.changed();
+function openedAgain(id, file) {
+  lastLook = lastLook.then(async () => {
+    const owner = await accountSwitch.lastOwner((from, max) => transcriptSliceAsync(file, from, max));
+    const approved = accountSwitch.approvedMoves(await claudeConfig());
+    const { account, open } = accountChoice.get();
+    if (!open || open[id]) return;
+    const rt = currentRuntime();
+    const version = (rt && rt.claude) || shortClaudeVersion(cachedClaudeVersion);
+    if (['on', 'keeps'].includes(accountSwitch.fateOf({ version, owner, account, approved }))) return;
+    open[id] = { from: owner && owner.account, askedAt: 0 };
+    accountChoice.changed();
+  }).catch((e) => log(`account choice: ${e.message}`));
+  return lastLook;
 }
 
 /** One action from the arbiter, with its preconditions re-checked at apply time. */
@@ -26954,7 +26958,7 @@ async function handleRequest(req, res) {
       // seconds before anything reads stdin, and a revive is followed immediately
       // by somebody typing into it.
       markLaunching(created);
-      if (canResume) openedAgain(id, transcript).catch((e) => log(`account choice: ${e.message}`));
+      if (canResume) openedAgain(id, transcript);
 
       const saved = updateArchive(id, (rr) => {
         rr.revivedAt = Math.floor(Date.now() / 1000);
