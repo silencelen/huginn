@@ -36,7 +36,7 @@ const until = async (what, is, ms = 20_000) => {
   for (const by = Date.now() + ms; ;) {
     const v = await is();
     if (v) return v;
-    if (Date.now() > by) throw new Error(`never: ${what}`);
+    if (Date.now() > by) throw new Error(`never: ${what}\n${readOr(path.join(tmp, 'daemon.log')).slice(-2000)}`);
     await wait(50);
   }
 };
@@ -169,7 +169,9 @@ test('one that is to end once it has finished is ended then, and not when it is 
     const name = await session(suffix, { word: 'idle', transcript });
     const sent = await api(`/v1/sessions/${name}/soft-end`, { method: 'POST', body: JSON.stringify({ auto: true }) });
     assert.deepEqual([sent.status, sent.body.auto], [200, true], JSON.stringify(sent.body));
-    // It is certainly seen at work on that, which the hook says before the message is in the transcript.
+    // The message may wait first, and only once it is in is the end asked for. Then it is certainly seen at work on it,
+    // which the hook says before the message is in the transcript.
+    await until(`${suffix}: the end asked for`, async () => (await api('/v1/sessions')).body.sessions.find((s) => s.name === name).softEnding, 60_000);
     await holdFor(SOFT_END_FLOOR_MS, 500, () => hookSays(name, 'running'));
     append(name, ...then.map(now));
     for (let i = 0; i < 2; i++) { hookSays(name, 'idle'); await wait(3_400); }   // long enough to be ended by
