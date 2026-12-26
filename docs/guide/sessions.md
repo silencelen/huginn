@@ -214,8 +214,8 @@ default, the session then ends by itself once Claude Code settles.
 - If the session's message box holds text nobody has sent, the wrap-up message waits until the box
   is empty, so it is never sent along with that text. If the box is still not empty after 10
   minutes, nothing is sent, the session is not ended, and the session's send status says why.
-- If Claude Code asks a question while it wraps up, auto-end is cancelled and the session stays
-  open for you.
+- If Claude Code asks a question while it wraps up, or stops because the server's account changed,
+  auto-end is cancelled and the session stays open for you.
 - If Claude Code exits before it settles, or the session is ended another way, auto-end stands
   down. A new session you start under the same name is never ended by it.
 - `--force` sends the message even when the server has no record of Claude Code running in the
