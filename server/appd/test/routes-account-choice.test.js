@@ -145,11 +145,12 @@ async function switched(act) {
 const byHand = (login) => switched(async () => assert.equal((await api(`/v1/accounts/${login.uuid}/activate`, { method: 'POST', body: '{}' })).status, 200));
 
 async function start() {
+  const from = logged().length;   // what the one before it has printed is no word of this one's
   const logFd = fs.openSync(path.join(tmp, 'daemon.log'), 'a');
   PORT = await freePortInBlock(29780, PORT, 20);
   daemon = spawn(process.execPath, [path.join(__dirname, '..', 'huginn-appd.js')], { env: { ...env, HUGINN_APPD_PORT: String(PORT) }, stdio: ['ignore', logFd, logFd] });
   daemon.on('error', (e) => { throw e; });
-  await ownDaemon(daemon, logged, PORT);
+  await ownDaemon(daemon, () => logged().slice(from), PORT);
 }
 
 before(async () => {

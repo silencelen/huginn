@@ -131,6 +131,7 @@ async function withDaemon(more = {}) {
 
 async function start(more) {
   const logFile = path.join(tmp, 'daemon.log');
+  const from = readOr(logFile).length;   // what the one before it has printed is no word of this one's
   const logFd = fs.openSync(logFile, 'a');
   PORT = await freePortInBlock(29640, PORT, 20);
   BASE = `http://127.0.0.1:${PORT}`;
@@ -159,7 +160,7 @@ async function start(more) {
     try { if ((await api('/v1/ping')).status === 200) break; } catch { /* not up */ }
     await wait(100);
   }
-  await ownDaemon(daemon, () => readOr(logFile), PORT);
+  await ownDaemon(daemon, () => readOr(logFile).slice(from), PORT);
 }
 
 /** The tmux servers that stand in for a tmux on another machine, one for each session that goes there. */
