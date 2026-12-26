@@ -2430,14 +2430,15 @@ function promptBackAfterMs(lines) {
 
 /**
  * Whether the prompt box on this pane is that of a Claude Code that runs: nothing but indented rows is under it, and the
- * cursor is out of sight, or in it. Under an earlier run's box a shell's prompt may be such a row as well, but there the
- * cursor is behind that, or where what was started there has left it.
+ * [cursor] is out of sight, or in it. Under an earlier run's box a shell's prompt may be such a row as well, but there the
+ * cursor is behind that, or where what was started there has left it. Where no shell's prompt can be, [cursor] is null.
  */
-function liveBox(lines, { x, y, shown }) {
+function liveBox(lines, cursor) {
   if (promptBackAfterMs(lines) !== PROMPT_BACK_MS) return false;
+  if (!cursor || !cursor.shown) return true;
   const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
   const { caret, bottom } = composerBox(plain, plain.findLastIndex((l) => l !== ''));
-  return !shown || (x > 1 && y >= caret && y < bottom);
+  return cursor.x > 1 && cursor.y >= caret && cursor.y < bottom;
 }
 
 /**

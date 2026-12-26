@@ -132,39 +132,41 @@ async function run(cmd, args, { timeout = 10_000 } = {}) {
   }
   return answer('');
 }
-// The login shell has the pane, and the program is its child, in front as long as it runs. A launcher starts the real one
-// [again] ms after it, and for a moment before that nobody is in front.
-const processes = () => ({ 100: ['bash', 1, 5000], ...(p.line !== null || (p.now < p.again && p.now > p.again - 20) ? {}
-  : { 101: [p.name, 100, p.now < p.again ? 5000 : 6000] }) });
+// The login shell has the pane, and the program is its child, in front as long as it runs, in a group of its own, or in that of
+// the shell where the pane was made to run it. A launcher starts the real one [again] ms after it, and for a moment before that
+// nobody is in front. With the group and the hundredths of a second at which each has begun; this daemon runs as long as the program.
+const processes = () => ({ 1: ['node', 0, 1, 5000], 100: ['bash', 1, 100, 4000], ...(p.line !== null || (p.now < p.again && p.now > p.again - 20) ? {}
+  : { 101: [p.name, 100, p.own ? 100 : 101, 5000 + (p.now < p.again ? 0 : p.again / 10)] }) });
 const { fns } = lift(['sendTextToPane', 'pasteOnce', 'waitForPasteToLand', 'recoverLostPaste', 'enterAfterLook', 'heldResult', 'confirmSubmitted', 'capturePaneLines',
-  'startingIn', 'boxOfStart', 'leftToShell', 'paneNow', 'paneReader', 'stillReads', 'readsTerminal', 'processNow', 'isLoginShell'], {
-  typing, runtimeLib, path, process, run, sleep: async (ms) => { pass(ms); },
+  'startingIn', 'boxOfStart', 'leftToShell', 'paneNow', 'paneReader', 'stillReads', 'readsTerminal', 'processNow', 'isLoginShell', 'ageMs'], {
+  typing, runtimeLib, path, process: { pid: 1, uptime: () => p.now / 1_000, env: {} }, run, sleep: async (ms) => { pass(ms); },
   runStdin: async (_, __, text) => { pass(2); p.buffer = text; return answer(''); },
-  procParents: () => new Map(Object.entries(processes()).map(([pid, [, ppid, start]]) => [Number(pid), { ppid, start }])),
+  procParents: () => new Map(Object.entries(processes()).map(([pid, [, ppid, , start]]) => [Number(pid), { ppid, start: String(start) }])),
   fs: {
     readlinkSync: () => '/dev/pts/7', readdirSync: () => ['0', '1', '2'],
     readFileSync: (file) => {
       const [, , pid, what] = file.split('/');
-      const [comm, parent, start] = processes()[pid];
-      const front = processes()[101] ? 101 : 100;
-      if (what === 'stat') return `${pid} (${comm}) S ${parent} ${front} 100 7 ${front} ${Array(13).fill(0).join(' ')} ${start} 0`;
+      const [comm, parent, group, start] = processes()[pid];
+      const front = (processes()[101] || processes()[100])[2];
+      if (what === 'stat') return `${pid} (${comm}) S ${parent} ${group} 100 7 ${front} ${Array(13).fill(0).join(' ')} ${start} 0`;
       return what === 'cmdline' ? `${comm}\0` : 'SHELL=/bin/bash\0';
     },
   },
   Date: class extends Date { static now() { return 1_700_000_000_000 + p.now; } },
   rememberPaste: () => { }, notePasteOutcome: () => { }, log: (l) => p.journal.push(l),
-}, { constants: ['PASTE_BEAT_MS', 'BOX_WAIT_MS', 'SHELL_MODE_WAIT_MS', 'notTyped', 'STILL_STARTING', 'START_OVER'] });
+}, { constants: ['PASTE_BEAT_MS', 'BOX_WAIT_MS', 'SHELL_MODE_WAIT_MS', 'notTyped', 'STILL_STARTING', 'START_OVER', 'START_MAX_MS'] });
 
 /**
  * [text], or a [shell] command, sent [at] ms after a program was started in the pane, and all that comes of it. Its terminal echoes
  * until [echo], and its box is drawn at [box], or in its place what it [asks]; [marks] ms before that it asks for marks
  * around a paste. What came before the box stands in it then without its Enter, or is lost ([keeps] false). [stty]: 'flags',
  * 'fails' or 'hangs'. At [narrows] the pane gets narrower. It has printed a [part] of what it says already; at [ends] it is
- * over: it [says] why, and the shell is at its [prompt], or the pane [closes].
+ * over: it [says] why, and the shell is at its [prompt], or the pane [closes]. With nothing above it the pane was made for it,
+ * and it is the pane's [own]; else it was typed at a prompt.
  */
-async function sent({ text = TEXT, shell = false, at = 0, again = 0, echo, box = Infinity, marks = 0, name = 'claude', keeps = true, above = [], narrows = Infinity,
+async function sent({ text = TEXT, shell = false, at = 0, again = 0, echo, box = Infinity, marks = 0, name = 'claude', keeps = true, above = [], own = !above.length, narrows = Infinity,
   stty = 'flags', asks = null, cursor: its = {}, part = '', ends = Infinity, says = '', prompt = '$ ', closes = false }) {
-  p = { now: 0, again, echo, box, marks, name, keeps, above, narrows, stty, asks, cursor: its, ends, says, prompt, closes,
+  p = { now: 0, again, echo, box, marks, name, keeps, above, own, narrows, stty, asks, cursor: its, ends, says, prompt, closes,
     early: [], shown: part, typed: null, marker: null, caret: '❯', line: null, buffer: '', submitted: [], ran: [], answered: 0, bangs: [], enters: [], pasted: [], journal: [], reads: 0 };
   pass(at);
   const send = () => fns.sendTextToPane('s', text, { shell, boxHolds: typing.composerText(shows(), { dropGhost: true }) });     // as checkGates reads it
@@ -332,11 +334,27 @@ test('a start is found by its cursor where the terminal cannot be asked', async 
 });
 
 test('where the box is there it goes in at once, and the terminal is asked only when the cursor is in sight and not in the box', async () => {
-  // Its caret is in the fourth row there; a search in what was typed is under it.
-  for (const [cursor, reads] of [[{}, 0], [{ x: 2, y: 3, shown: true }, 0], [{ x: 40, y: 3, shown: true }, 0], [{ x: 18, y: 5, shown: true }, 1]]) {
-    const w = await sent({ at: 1_000, echo: 133, box: 342, cursor });
+  // Typed at a prompt, its caret is in the fifth row there; a search in what was typed is under it.
+  for (const [cursor, reads] of [[{}, 0], [{ x: 2, y: 4, shown: true }, 0], [{ x: 40, y: 4, shown: true }, 0], [{ x: 18, y: 6, shown: true }, 1]]) {
+    const w = await sent({ at: 1_000, echo: 133, box: 342, cursor, above: ['$ claude'] });
     assert.deepEqual([w.submitted, w.said.submitted, w.reads, w.took < 200], [[TEXT], true, reads, true], JSON.stringify(cursor));
   }
+});
+
+test('a box is its own where the pane was made for it, wherever the cursor stands, and where it has run for a while', async () => {
+  // As a Claude Code that never hides its cursor would leave it: at the start of the row under everything. No 2.1.355 does.
+  const cursor = { x: 0, y: 9, shown: true };
+  const own = { echo: 133, box: 342, cursor, above: ['some text of the shell\'s'], own: true };
+  const typed = { ...own, own: false, above: [' $ claude'] };
+  for (const [what, how] of Object.entries({
+    'just drawn, in a pane of its own': { ...own, at: 400 }, 'the same later': { ...own, at: 100_000 }, 'typed at a prompt half a minute ago': { ...typed, at: 31_000 },
+  })) {
+    const w = await sent(how);
+    assert.deepEqual([w.submitted, w.said.submitted, w.took < 200], [[TEXT], true, true], `${what}: ${w.said.message} after ${w.took} ms`);
+  }
+  // But one that only prints keeps the echo on, however long it runs, and an earlier run's box says nothing about it.
+  const prints = await sent({ echo: Infinity, ends: 200_000, at: 100_000, above: [...OLD_BOX, ' $ claude -p'] });
+  assert.ok(refused(prints, STILL), prints.said.message);
 });
 
 /**
