@@ -6655,8 +6655,8 @@ async function checkGates(name) {
  * then on the pane is a Claude pane like any other and this rule must never
  * speak about it again. The grace expiring retires it too, with a journal line,
  * because a `claude` that never drew a composer has fallen through to the login
- * shell — the send still goes (a person's message is delivered or it is an
- * error) and the reader deserves to know which pane it went into.
+ * shell — the send is held for it no longer (a person's message is delivered or
+ * it is an error) and the reader deserves to know what its pane was like.
  */
 async function startupGate(name, lines) {
   const composer = typing.composerDrawn(lines);
@@ -6667,7 +6667,7 @@ async function startupGate(name, lines) {
     unmarkedHeld.delete(name);
     if (!composer) {
       log(`typing: ${name}: no composer ${Math.round(ageMs / 1000)}s after launch; `
-        + 'sending into the pane as it is (claude may have exited to the shell)');
+        + 'messages are no longer held for that (claude may have exited to the shell)');
     }
     return false;
   }
@@ -6691,7 +6691,7 @@ async function startupGate(name, lines) {
   // written once rather than once per 400 ms poll.
   if (unmarkedHeld.delete(name) && !composer) {
     log(`typing: ${name}: no composer ${Math.round((bornMs || 0) / 1000)}s after the tmux `
-      + 'session was created; sending into the pane as it is (this session was not started by appd)');
+      + 'session was created; messages are no longer held for that (this session was not started by appd)');
   }
   return false;
 }

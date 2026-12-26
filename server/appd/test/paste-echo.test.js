@@ -397,6 +397,14 @@ test('during that wait a message is in the queue, where it can be deleted and re
   }
 });
 
+test('when the queue has held messages for a start for long enough, the journal says that, and not that they are typed', async () => {
+  const journal = [];
+  const { fns: { startupGate } } = lift(['startupGate'], { typing, STARTUP_GRACE_MS: 60_000, log: (l) => journal.push(l), launchingAt: new Map(), unmarkedHeld: new Set(['theirs']),
+    launchAgeMs: (name) => (name === 'ours' ? 62_000 : null), paneStartFacts: async () => ({ ageMs: 62_000, startCommand: 'claude; exec "$SHELL" -l' }) });
+  for (const name of ['ours', 'theirs']) assert.equal(await startupGate(name, ['$ claude']), false);
+  assert.deepEqual(journal.map((l) => [/: no composer 62s after/.test(l), /messages are no longer held for that/.test(l), /sending into/.test(l)]), [[true, true, false], [true, true, false]], journal.join('\n'));
+});
+
 test('behind ssh, where no start is known for one, a terminal\'s log that ends at a caret goes in once', async () => {
   const text = MESSAGES['a terminal\'s log that ends at a caret'];
   for (const at of [0, 40, 100]) {
