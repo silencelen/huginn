@@ -293,7 +293,8 @@ The watch digest names it in `needs: {<name>: "account"}` (always there, empty w
 **there `sessions[<name>]` is not `attention`** but the word of the session's own hook, `running` or `idle`. A client
 that rings for every name that turns `attention` in the digest rings for none of these, and the daemon's one notice
 tells of them all ([Push: sessions stopped over their account](#push-sessions-stopped-over-their-account)). A client
-that knows `needs` shows such a session as one that needs its person, and has no notice of its own for it.
+that knows `needs` shows such a session as one that needs its person; where no push reaches it, it has one notice of
+its own for all of them.
 
 A message to such a session is typed at once, as into an idle one, and brings up Claude Code's question of which
 account it goes on with. While that is up the session goes on reading `attention`, as a rule without `needs`, and
