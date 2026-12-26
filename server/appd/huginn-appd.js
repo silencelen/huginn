@@ -10874,25 +10874,28 @@ async function softEndTick() {
   // it always has. A session tmux does not have is not acted on — a rename's own
   // window looks exactly like that — the next holder of the name, or none,
   // settles it. And who waits for its person over its account (accountWait),
-  // which no state file says: its `idle` is no end of the work.
-  const waits = new Map();
-  for (const name of [...softEnds.keys()]) {
+  // which no state file says: its `idle` is no end of the work. That is in its
+  // transcript, so it is read within headroomRead's bounds: a disk that does not
+  // answer has one read of each out, and holds up no other session's end.
+  const looks = new Map();
+  await Promise.all([...softEnds.keys()].map(async (name) => {
     const seen = {};
     await sessionExists(name, seen, { fresh: false });
     const st = readSessionState(name);
-    const over = st && st.transcript ? await accountWait(name, st, seen.paneAt) : null;
-    if (over) waits.set(name, over);
-  }
+    if (st && st.transcript) looks.set(name, await headroomRead(`end\n${st.transcript}`, () => accountWait(name, st, seen.paneAt), name));
+  }));
   const now = Date.now();
   for (const [name, pending] of [...softEnds]) {
     const st = readSessionState(name);
-    const over = waits.get(name);
+    const look = looks.get(name);
+    const over = look ? look.value : null;
     // One that had stopped before it was asked to wrap up may go on with just that message. Its stop calls the end off
     // only once it has got no further by the time it would be ended.
     const asks = over && !(over.stop && over.since < pending.requestedAt);
     const { pending: next, action: step } = stepSoftEnd(pending, asks ? 'attention' : st ? st.state : null, now,
       { sessionId: (st && st.sessionId) || null, born: sessionBorn.get(name) || null });
-    const action = step === 'kill' && over ? 'cancel' : step;
+    // And nothing is ended on a transcript that could not be read.
+    const action = step !== 'kill' ? step : over ? 'cancel' : st && st.transcript && !look ? 'wait' : 'kill';
     if (action === 'kill') {
       // THE ONE HOOK ARCHIVE ADDS TO THIS PATH. A session wound down by
       // POST /archive gets its card written here, in the instant before the
@@ -18933,7 +18936,7 @@ function tailRecords(file, bytes = 64 * 1024, tail = undefined) {
 }
 
 /**
- * One of the headroom feature's transcript reads, made OFF the loop (Train M): `read()` (async,
+ * One of the headroom feature's transcript reads (or softEndTick's), made OFF the loop (Train M): `read()` (async,
  * never throwing: a file that cannot be read is its own answer, as the synchronous read's) run on
  * libuv's pool. Answers `{ value }` from a read BEGUN AFTER this ask, or null: UNKNOWN, never
  * "nothing there", and the caller decides nothing on it.
