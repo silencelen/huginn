@@ -27,17 +27,18 @@ const KSH_SUBSHELL = ['0000000000000000', '000000007fc3faff'];
 
 /**
  * What onlyShell says of a pane: pid -> [argv, parent, group, signals, where its output goes, where its input comes from].
- * The pane is 100's, and the group that has the terminal is [front]'s.
+ * The pane is 100's, and the group that has the terminal is [front]'s. [known] are those that a list has that was read before.
  */
-function onlyShell(front, procs, { unread = null } = {}) {
+function onlyShell(front, procs, { unread = null, known = null } = {}) {
   const of = (pid) => {
     if (!procs[pid]) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
     const [argv, parent, group, signals = ['0000000000000000', '0000000000000000'], out = '/dev/pts/7', from = '/dev/pts/7'] = procs[pid];
     return { argv: argv.split(' '), parent, group, signals, out, from, comm: path.basename(argv.split(' ')[0]).replace(/^-/, '').slice(0, 15) };
   };
+  const parents = (pids) => new Map(pids.map((pid) => [Number(pid), { ppid: of(pid).parent, start: '5000' }]));
   const { fns } = lift(['onlyShell', 'paneReader', 'processNow', 'readsTerminal', 'onTerminal', 'isLoginShell'], {
     os, path, runtimeLib,
-    procParents: () => new Map(Object.keys(procs).map((pid) => [Number(pid), { ppid: of(pid).parent, start: '5000' }])),
+    procParents: () => parents(Object.keys(procs)),
     fs: {
       readdirSync: () => ['0', '1', '2'],
       readlinkSync: (file) => { const [, , pid, , fd] = file.split('/'); return fd === '0' ? of(pid).from : fd === '1' ? of(pid).out : '/dev/pts/7'; },
@@ -52,7 +53,7 @@ function onlyShell(front, procs, { unread = null } = {}) {
       },
     },
   });
-  return fns.onlyShell(100);
+  return fns.onlyShell(100, known && parents(known));
 }
 const LOGIN = ['-bash', 1, 100, AT_PROMPT.bash];
 
@@ -98,4 +99,10 @@ test('it is none while a Claude Code is there, however that was started, nor whi
     'a pane that has just closed': [100, {}],
   })) assert.equal(onlyShell(front, procs), false, what);
   for (const unread of ['stat', 'comm', 'cmdline', 'status']) assert.equal(onlyShell(100, { 100: LOGIN }, { unread }), false, `${unread} may not be read`);
+});
+
+test('a list of processes from just before will do, but not for a shell that has begun since', () => {
+  assert.equal(onlyShell(100, { 100: LOGIN }, { known: [100] }), true);
+  const hook = { 100: LOGIN, 101: ['claude', 100, 101], 102: ['zsh -ic ring', 101, 102, AT_PROMPT.zsh] };
+  for (const known of [[100, 101], [100, 101, 102], [100]]) assert.equal(onlyShell(102, hook, { known }), false, `known: ${known}`);
 });

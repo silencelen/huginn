@@ -5540,7 +5540,7 @@ async function sendTextToPane(name, text, { submit = true, boxHolds = null, type
     // ⚠ AND A SHELL THAT IS ALONE THERE RUNS IT, whatever its prompt looks like: the pump knows only one that ends in `$ # % >`
     // (typing.submitRefusal). Asked twice, as a program that has just been typed there is not in front yet. What has no
     // Enter is typed all the same: that is how the Screen tab drives a shell.
-    if (!pane || !onlyShell(pane.pid)) break;
+    if (!pane || !onlyShell(pane.pid, pane.parents)) break;
     if (last) return refusedByShell(name);
     await sleep(PASTE_BEAT_MS);
   }
@@ -6080,8 +6080,9 @@ function onTerminal(pid, fd) {
  *   once, if it was given no script and no `-c`.
  * - Nothing else reads there. Without job control (`set +m`) what it has started is in its own group. So is what helps to
  *   draw its prompt (`$(git status)`), but that writes to no terminal.
+ * To read the list of all processes (procParents) holds up the daemon: whoever has just done that hands it on as [known].
  */
-function onlyShell(panePid) {
+function onlyShell(panePid, known = null) {
   let front;
   try {
     const stat = fs.readFileSync(`/proc/${panePid}/stat`, 'utf8');
@@ -6094,7 +6095,7 @@ function onlyShell(panePid) {
     const own = front === panePid && onTerminal(front, 0) && argv.slice(1).every((a) => /^-(-.|[^-c]+$)/.test(a));
     if (!own && !has('SigIgn', 'SIGTERM') && !has('SigIgn', 'SIGTSTP') && !has('SigCgt', 'SIGTSTP')) return false;
   } catch { return false; }
-  const parents = procParents();
+  const parents = known && known.has(front) ? known : procParents();
   for (let pid = front; pid !== panePid && parents.has(pid);) {
     pid = parents.get(pid).ppid;
     if ((processNow(pid) || {}).claude) return false;
@@ -6111,7 +6112,7 @@ function onlyShell(panePid) {
  * box 0.36 to 0.52 s after it: of several lines that are typed in between, each is a message of its own. One that only
  * prints (`-p`) does neither. A sign-in draws no box, and reads its code with the echo on or off. While an editor with a
  * window of its own is open (Ctrl+G), Claude Code has given the terminal back, echo and all, and loses an Enter that is
- * typed: that counts as a start, too.
+ * typed: that counts as a start, too. Where it has read the list of all processes it leaves that in [pane], as `parents`.
  */
 async function startingIn(pane) {
   if (!pane) return null;
@@ -6120,7 +6121,7 @@ async function startingIn(pane) {
   const first = processNow(pane.pid);
   const byHand = !!first && !first.front;
   if (typing.liveBox(pane.lines, byHand ? pane.cursor : null) || typing.codeFieldUp(pane.lines)) return null;
-  const parents = procParents();
+  const parents = pane.parents = procParents();
   const reader = paneReader(pane.pid, parents);
   if (!reader || !reader.claude) return null;
   const it = { reader, lines: pane.lines, until: Infinity };

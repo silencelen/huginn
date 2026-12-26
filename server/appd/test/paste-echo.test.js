@@ -148,7 +148,7 @@ const { fns } = lift(['sendTextToPane', 'pasteOnce', 'waitForPasteToLand', 'reco
   'startingIn', 'boxOfStart', 'leftToShell', 'onlyShell', 'refusedByShell', 'paneNow', 'paneReader', 'stillReads', 'readsTerminal', 'onTerminal', 'processNow', 'isLoginShell', 'ageMs'], {
   typing, runtimeLib, os, path, process: { pid: 1, uptime: () => p.now / 1_000, env: {} }, run, sleep: async (ms) => { pass(ms); },
   runStdin: async (_, __, text) => { pass(2); p.buffer = text; return answer(''); },
-  procParents: () => new Map(Object.entries(processes()).map(([pid, [, ppid, , start]]) => [Number(pid), { ppid, start: String(start) }])),
+  procParents: () => { p.lists += 1; return new Map(Object.entries(processes()).map(([pid, [, ppid, , start]]) => [Number(pid), { ppid, start: String(start) }])); },
   fs: {
     readlinkSync: () => '/dev/pts/7', readdirSync: () => ['0', '1', '2'],
     readFileSync: (file) => {
@@ -177,7 +177,7 @@ const { fns } = lift(['sendTextToPane', 'pasteOnce', 'waitForPasteToLand', 'reco
 async function sent({ text = TEXT, shell = false, submit = true, at = 0, again = 0, echo, box = Infinity, marks = 0, name = 'claude', keeps = true, above = [], own = !above.length, narrows = Infinity,
   stty = 'flags', asks = null, rule = RULE, status = '  ? for shortcuts', cursor: its = {}, part = '', ends = Infinity, says = '', prompt = '$ ', closes = false }) {
   p = { now: 0, again, echo, box, marks, name, keeps, above, own, narrows, stty, asks, rule, status, cursor: its, ends, says, prompt, closes,
-    early: [], shown: part, typed: null, marker: null, caret: '❯', line: null, buffer: '', submitted: [], ran: [], answered: 0, bangs: [], enters: [], pasted: [], journal: [], reads: 0 };
+    early: [], shown: part, typed: null, marker: null, caret: '❯', line: null, buffer: '', submitted: [], ran: [], answered: 0, bangs: [], enters: [], pasted: [], journal: [], reads: 0, lists: 0 };
   pass(at);
   const send = () => fns.sendTextToPane('s', text, { shell, submit, boxHolds: typing.composerText(shows(), { dropGhost: true }) });     // as checkGates reads it
   let said = await send();
@@ -357,11 +357,11 @@ test('a start is found by its cursor where the terminal cannot be asked', async 
   }
 });
 
-test('where the box is there it goes in at once, and the terminal is asked only when the cursor is in sight and not in the box', async () => {
+test('where the box is there it goes in at once, and the terminal and the processes are asked only when the cursor is in sight and not in the box', async () => {
   // Typed at a prompt, its caret is in the fifth row there; a search in what was typed is under it.
   for (const [cursor, reads] of [[{}, 0], [{ x: 2, y: 4, shown: true }, 0], [{ x: 40, y: 4, shown: true }, 0], [{ x: 18, y: 6, shown: true }, 1]]) {
     const w = await sent({ at: 1_000, echo: 133, box: 342, cursor, above: ['$ claude'] });
-    assert.deepEqual([w.submitted, w.said.submitted, w.reads, w.took < 200], [[TEXT], true, reads, true], JSON.stringify(cursor));
+    assert.deepEqual([w.submitted, w.said.submitted, w.reads, w.lists, w.took < 200], [[TEXT], true, reads, reads, true], JSON.stringify(cursor));
   }
 });
 
@@ -395,6 +395,7 @@ test('to a shell that is alone in the pane nothing is typed, whatever its prompt
         const w = await sent({ ...LEFT, ...how, prompt, above });
         assert.deepEqual([w.said.code, w.said.message, w.said.reason, w.said.typed, w.journal, w.pasted, w.bangs, w.enters, w.ran, w.line], [...said, [], [], [], [], ''],
           `${JSON.stringify(prompt)}, ${above.length} rows above, ${JSON.stringify(how)}: ${w.said.message}`);
+        assert.equal(w.lists, 2, 'each of the two looks reads the list of all processes once: that holds up the daemon');
       }
     }
   }
