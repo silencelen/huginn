@@ -36,6 +36,9 @@ version number collided. Entries below are reconstructed from the shipping commi
 - A message that comes just as `claude` is started by hand in a shell is sent, and whole. In the first half second its
   Enter could be lost while the answer said that it was sent, a line of more than 4094 bytes was cut, and several lines
   could arrive as several messages.
+- A message that comes while Claude Code waits for an editor with a window of its own (Ctrl+G with `code --wait`) is sent
+  once that is closed. It was left in the box unsent, while the answer said that it was sent. If the editor stays open for
+  longer than eight seconds, nothing is typed, and the sender gets an error.
 - A long message with a `❯` at the start of one of its last lines, as in a terminal's log, goes in once and not twice
   when it is sent during a start.
 
