@@ -919,7 +919,8 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
     the message after the stop to its first answer; a session that was never refused, whose first
     message after the switch brings the question up, still reads as its hook says.
     Tests: `account-stop.test.js`, `routes-account-stop.test.js`, `alert-account-stop.test.js`,
-    `routes-account-stop-notice.test.js`, `account-switch-notice.test.js`.
+    `routes-account-stop-notice.test.js`, `account-switch-notice.test.js`,
+    `routes-account-switch-notice.test.js`.
 
 ### Capturing a new fixture
 
