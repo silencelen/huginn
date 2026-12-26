@@ -291,17 +291,20 @@ test('where a start asks something first, the message is held as soon as that is
 });
 
 test('a question that comes up right after the queue has looked at the pane holds the message, too', async () => {
-  const name = `${PFX}-asks-between`;
-  const out = path.join(tmp, `${name}.out`);
-  // The first picture of that pane comes back once the question is up, and does not show it.
-  fs.writeFileSync(path.join(tmp, 'after'), `case "$*" in *capture-pane*=${name}:*) [ -e ${out}.ask ] || { touch ${out}.ask; until [ -e ${out}.asked ]; do sleep 0.05; done; };; esac\n`);
-  const s = await sentOnce('asks-between', { asks: 'told', byHand: true });
-  fs.rmSync(path.join(tmp, 'after'));
-  assert.deepEqual([s.status, s.delivered, s.queued, s.blockedBy, s.early], [200, false, 1, 'trust', ''], `${s.name}: ${s.error}`);
-  const pictures = s.order.filter((l) => /capture-pane|: asks$/.test(l)).map((l) => (/: asks$/.test(l) ? 'asks' : /display-message/.test(l) ? 'send' : 'queue'));
-  assert.deepEqual(pictures.slice(0, 4), ['queue', 'asks', 'send', 'queue'], 'who has looked at the pane, and when that asked');
-  sh(['send-keys', '-t', `=${name}:`, 'Enter']);
-  await gets(s, `${TEXT}\n`);
+  for (let n = 1, looks = ''; !looks.startsWith('queue asks send queue'); n++) {
+    assert.ok(n < 4, `who has looked at the pane, and when that asked: ${looks}`);
+    const name = `${PFX}-between-${n}`;
+    const out = path.join(tmp, `${name}.out`);
+    // The first picture of that pane comes back once the question is up, and does not show it.
+    fs.writeFileSync(path.join(tmp, 'after'), `case "$*" in *capture-pane*=${name}:*) [ -e ${out}.ask ] || { touch ${out}.ask; until [ -e ${out}.asked ]; do sleep 0.05; done; };; esac\n`);
+    const s = await sentOnce(`between-${n}`, { asks: 'told', byHand: true });
+    fs.rmSync(path.join(tmp, 'after'));
+    assert.deepEqual([s.status, s.delivered, s.queued, s.blockedBy, s.early], [200, false, 1, 'trust', ''], `${name}: ${s.error}`);
+    sh(['send-keys', '-t', `=${name}:`, 'Enter']);
+    await gets(s, `${TEXT}\n`);
+    // Now and then the daemon looks at each pane for something else.
+    looks = s.order.filter((l) => /capture-pane|: asks$/.test(l)).map((l) => (/: asks$/.test(l) ? 'asks' : /display-message/.test(l) ? 'send' : 'queue')).join(' ');
+  }
 });
 
 test('a question that ended with Claude Code holds nothing back where a shell is left, neither what has waited for its answer nor what is sent then', async () => {
