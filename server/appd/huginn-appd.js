@@ -21637,7 +21637,12 @@ async function noteStall(rec, s, settings, activeWindows, now, records = undefin
     // So: cleared once the stall is resolved, or once the 429 has scrolled out
     // of the tail entirely (nothing left to classify). Kept otherwise.
     const stillInTail = resumeLib.recordsAfterStall(records).length > 0;
-    if (rec.stall && rec.stall.at && (rec.stall.resumedAt || !stillInTail)) rec.stall = blankStall();
+    if (rec.stall && rec.stall.at && (rec.stall.resumedAt || !stillInTail)) {
+      rec.stall = blankStall();
+      // Its limit is over, but it was refused over its account, or asks how it goes on: for headroomFacts.
+      const choice = choiceOf({ sessionId: s.claudeSessionId });
+      if (choice && choice.askedAt) rec.stall.asked = true;
+    }
     return records;
   }
   if (rec.stall && rec.stall.at === found.at) {
@@ -22499,7 +22504,12 @@ function headroomFacts() {
   const st = hstate();
   const armed = Object.entries(st.sentinels || {}).filter(([, v]) => !!v).map(([k]) => k);
   const rows = Object.values(st.sessions || {}).filter((r) => r && r.name);
-  const stalled = rows.filter((r) => r.stall && r.stall.at).map((r) => r.name);
+  // ⚠ A CLIENT SAYS "RESUMED" OF A LISTED SESSION WHOSE NAME LEAVES THIS LIST. One that was refused over its account
+  // when its limit was over has not gone on, so its name stays until the choice is made, or the session ends. Its name
+  // alone: nothing waits for a limit any more.
+  const asked = (id) => st.sessions[id].stall.asked && choiceOf({ sessionId: id });
+  const stalled = Object.entries(st.sessions || {})
+    .filter(([id, r]) => r && r.name && r.stall && (r.stall.at || asked(id))).map(([, r]) => r.name);
   // The two MAPS the desktop's notification rules need. `stalled` answers "is
   // anything stuck"; `LimitHit(session, resetsAt)` has to say WHEN it comes back
   // and `Downgraded(session, to)` has to say WHAT it moved to, and neither fact
