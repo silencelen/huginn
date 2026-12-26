@@ -110,10 +110,24 @@ test('nor are several lines that the Screen tab typed without an Enter run there
     w.shows(`${TALK}\n$ `);
     await w.pump();
     assert.deepEqual([w.typed, w.waiting(), w.over], [['one line -> sh'], [], refused(several)], 'under the shell\'s prompt');
-    // Whoever types it there on purpose, with that prompt in front of them, does as ever.
-    w.send(several, { submit: false });
-    await w.pump();
-    assert.deepEqual([w.typed.at(-1), w.waiting()], [`${several} -> sh`, []], 'on purpose');
+    // Whoever types it there on purpose, with that prompt in front of them, does as ever, however long the server takes to get to it.
+    for (const ms of [0, 1_500]) {
+      w.send(several, { submit: false });
+      w.later(ms);
+      await w.pump();
+      assert.deepEqual([w.typed.length, w.typed.at(-1), w.waiting()], [ms ? 3 : 2, `${several} -> sh`, []], 'on purpose');
+    }
+    // It has been held, be it for a moment.
+    const soon = world();
+    soon.runs('sh', 'claude');
+    soon.shows(`${TALK}\n${QUESTION}`);
+    soon.send(several, { submit: false });
+    await soon.pump();
+    soon.later(400);
+    soon.runs('sh');
+    soon.shows(`${TALK}\n$ `);
+    await soon.pump();
+    assert.deepEqual([soon.typed, soon.waiting(), soon.over], [[], [], refused(several)], 'for a moment');
   }
 });
 

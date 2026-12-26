@@ -7498,10 +7498,10 @@ async function pumpQueue(name) {
       // what has no Enter, the Screen tab's own typing, goes in. One with a `send` of its own stays held, until whoever
       // queued it takes it back (`still`). Nor is a draft in the way: what stands behind a `❯` there is a row of the
       // conversation, a box that was left, or its own prompt.
-      // Several lines that have waited were meant for Claude Code, whatever ended their wait: many a shell runs all but the
-      // last of them with no Enter. Who types them at its prompt on purpose has them there at once.
+      // Several lines that have been held (`waited`) were meant for Claude Code, whatever ended that: many a shell runs all
+      // but the last of them with no Enter. Who types them at its prompt on purpose has them there at once.
       const lines = textEntry && /[\r\n]/.test(entry.text);
-      const alone = textEntry && !entry.send && (d.release ? lines && !guarded && now - entry.at >= 1_000
+      const alone = textEntry && !entry.send && (d.release ? lines && !guarded && entry.waited
         : typing.paneBlocks(d.blockedBy) || ['attention', 'draft'].includes(d.blockedBy)) && await shellAlone(name);
       if (q.entries[0] !== entry) continue;   // taken out meanwhile
       // ⚠ LOGGED OFF `d`, NOT OFF THE HOLD. A trust dialog has a caret of its own
@@ -7549,6 +7549,7 @@ async function pumpQueue(name) {
           continue;
         }
         q.blockedBy = d.blockedBy;
+        for (const e of q.entries) e.waited = true;
         armQueueTimer(name);
         return;
       }
