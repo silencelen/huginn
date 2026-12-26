@@ -28,7 +28,7 @@ function session() {
       return { idle: true, lastKind: 'assistant', noTurnYet: false, paneWhy: box.dialog ? 'modal' : null, paneSide: false, starting: false, composer: true, shell: false,
         shellMode: false, sessionState: { state: 'idle' }, transcript: null, composerHolds: box.holds, composerEmpty: !box.holds, lines: [] };
     },
-    armQueueTimer: () => { }, unmarkedHeld: new Map(), draftHeld: new Set(), humanSpokeSince: async () => false, familyProbe: null,
+    armQueueTimer: () => { }, shellAlone: async () => false, unmarkedHeld: new Map(), draftHeld: new Set(), humanSpokeSince: async () => false, familyProbe: null,
     lastPastedText: () => null, liveKeysAgoMs: () => null, LIVE_KEYS_WINDOW_MS: 3000, EMPTY_BOX_WAIT_MS: 60_000,
     EMPTY_BOX_GAVE_UP: 'gave up', EMPTY_BOX_RENAME_GAVE_UP: 'gave up', deliveryShownUp: () => true, noteOwnPrompt: () => { },
     noteTypedSend: () => { }, noteIntoDraft: () => { }, clearIntoDraft: () => { }, unseenDelivery: new Map(),
