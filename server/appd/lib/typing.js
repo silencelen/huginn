@@ -878,13 +878,22 @@ function atShellPrompt(lines, { x, y }) {
   return last >= 0 && y === last && x > signsIn(plain[last]) && shellPromptRow(plain[last]);
 }
 /**
- * Whether the pane is as an Enter at a shell's prompt leaves it: the cursor in sight, at the start of a row under the last
- * one. That one says nothing: a prompt may be indented, or have two rows. A Claude Code that has drawn something has put
- * the cursor out of sight. With CLAUDE_CODE_ACCESSIBILITY it is in the box, and as it is here only under a few dialogs
- * (`/fast`, `/effort`, `/mobile`), which take no message.
+ * For how long after its start a Claude Code may have drawn nothing yet, going by a pane that is as an Enter at a shell's
+ * prompt leaves it: the cursor in sight, at the start of a row under the last one. In ms, and 0 when it is not like that.
+ * One that has drawn something has put the cursor out of sight. With CLAUDE_CODE_ACCESSIBILITY it is in the box, and as it
+ * is here only under a few dialogs (`/fast`, `/effort`, `/mobile`), which take no message: so with no box there is no end.
+ * A box may be an earlier run's, or its own after all, if it leaves the cursor there. A row under it that begins at the
+ * edge or names `claude` is most likely the prompt that this was typed at. Any other may be either's, and says something
+ * for no longer than a box takes to be drawn (2.1.355: 0.52 s at worst).
  */
-function asEnterLeftIt(lines, { x, y, shown }) {
-  return shown && x === 0 && y > lines.findLastIndex((l) => stripAnsi(String(l)).trim() !== '');
+function asEnterLeftItMs(lines, { x, y, shown }) {
+  const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
+  const last = plain.findLastIndex((l) => l !== '');
+  if (!shown || x !== 0 || y <= last) return 0;
+  if (promptBackAfterMs(lines) === null) return Infinity;
+  const box = composerBox(plain, last);
+  const under = plain.slice((box ? box.bottom : unreadBoxBottom(plain, last)) + 1, last + 1);
+  return under.some((l) => /^\S/.test(l) || startsClaude(l)) ? 30_000 : 1_500;
 }
 const SIGNS = new Intl.Segmenter('en', { granularity: 'grapheme' });
 /** How many signs of a row take up room: an accent that is a character of its own (`e\u0301`) stands on the letter before it. */
@@ -2830,7 +2839,7 @@ module.exports = {
   hasHumanUserRecord, kindOf, scanForHuman, scanForTurnStart, DELIVERY_SHOW_MAX_MS, promptSpelling,
   HUMAN_SCAN_MAX_BYTES,
   promptBackAfterMs, PROMPT_BACK_MS, PROMPT_BACK_UNSURE_MS, liveBox, oldBoxOver, rowsUnderOldBox, codeFieldUp,
-  paneReadyForInput, paneBlocks, composerDrawn, boxDrawn, composerShellMode, unreadShellBox, unreadTop, workingRowShows, shellPrompt, shellPromptRow, atShellPrompt, asEnterLeftIt, startsClaude,
+  paneReadyForInput, paneBlocks, composerDrawn, boxDrawn, composerShellMode, unreadShellBox, unreadTop, workingRowShows, shellPrompt, shellPromptRow, atShellPrompt, asEnterLeftItMs, startsClaude,
   startingUp, startingUnmarked, bufferName,
   releaseDecision, dropReason, dropMessage, dropLogLine, typingSnapshot, intoDraftView,
 };

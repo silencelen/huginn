@@ -661,17 +661,17 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
    After that wait, which a question ends, too (folder trust, the list of `--resume`), the queue looks at
    the pane again before it types, and holds the message for the question. It counts as starting while the
    cursor is in sight at the start of a row under the last one, as the Enter at the shell's prompt left
-   it (`asEnterLeftIt`), or the terminal still echoes (`startingIn`, which asks `stty`; 2.1.355 turns
+   it (`asEnterLeftItMs`), or the terminal still echoes (`startingIn`, which asks `stty`; 2.1.355 turns
    that off after 0.03 to 0.17 s, and on again while an editor with a window of its own is open). Over
    one that was typed at a shell's prompt, a box is an earlier run's when the cursor is in sight and not
    in it (`liveBox`); what the pane itself was made to run has none over it. So on every screen that
    takes a message, a new version has to hide the cursor, or, with `CLAUDE_CODE_ACCESSIBILITY`, have it
-   in its box. With the cursor under everything else a message is refused: under a box in the first half
-   minute after such a start (`START_MAX_MS`), and with no box, as under `/fast`, `/effort` and
-   `/mobile` then, for as long as that is up. Tests: `typing.test.js` (it sweeps every fixture and
-   asserts each still reads as a dialog), `routes-typing.test.js`, `routes-paste-delivery.test.js`,
-   `routes-paste-settle.test.js`, `paste-echo.test.js`, `routes-paste-echo.test.js`,
-   `routes-queue-boundary.test.js`.
+   in its box. With the cursor under everything else a message is refused: under a box for 1.5 s after
+   such a start, or 30 s with a row there that begins at the edge or names `claude`, and with no box, as
+   under `/fast`, `/effort` and `/mobile` then, for as long as that is up. Tests: `typing.test.js` (it
+   sweeps every fixture and asserts each still reads as a dialog), `routes-typing.test.js`,
+   `routes-paste-delivery.test.js`, `routes-paste-settle.test.js`, `paste-echo.test.js`,
+   `routes-paste-echo.test.js`, `routes-queue-boundary.test.js`.
 8. **Turn-boundary records** (`isBoundaryRecord`): `system`/`turn_duration`,
    `isApiErrorMessage`, `stop_reason: "end_turn"`. A change here holds every queued message until
    it times out. Tests: `typing.test.js`, `routes-queue-boundary.test.js`.

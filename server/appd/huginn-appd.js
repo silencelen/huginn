@@ -6031,9 +6031,6 @@ function readsTerminal({ pid, claude }) {
   try { return claude && fs.readdirSync(`/proc/${pid}/fd`).some((fd) => Number(fd) > 2 && isTerminal(fd)); } catch { return false; }
 }
 
-/** So long after its start the cursor may still say that a Claude Code has drawn nothing yet. */
-const START_MAX_MS = 30_000;
-
 /**
  * The Claude Code in this pane that has just been started and has drawn nothing yet, { reader (paneReader's), lines (the
  * pane's) }, or null, also where that cannot be told. The cursor is still where its Enter has left it, or its terminal
@@ -6055,9 +6052,7 @@ async function startingIn(name) {
   const reader = paneReader(pane.pid, parents);
   if (!reader || !reader.claude) return null;
   const it = { reader, lines: pane.lines };
-  // ⚠ UNDER A BOX NO LONGER THAN THAT. To a Claude Code that left its cursor there for good, no message would ever go again.
-  const its = typing.promptBackAfterMs(pane.lines) !== null && !(ageMs(parseInt(reader.id, 10), parents) < START_MAX_MS);
-  if (!its && typing.asEnterLeftIt(pane.lines, pane.cursor)) return it;
+  if (ageMs(parseInt(reader.id, 10), parents) < typing.asEnterLeftItMs(pane.lines, pane.cursor)) return it;
   const { err, stdout } = await run('stty', ['-a', '-F', `/proc/${parseInt(reader.id, 10)}/fd/0`], { timeout: 3_000 });
   return !err && /(^|\s)echo(\s|;|$)/.test(stdout) ? it : null;
 }
@@ -9873,7 +9868,7 @@ function procParents() {
   return out;
 }
 
-/** How long a process of [parents], procParents', has run, by this one's own start: in a container the host's clock is no measure. NaN: it is not there. */
+/** How long a process of [parents], procParents', has run, by this one's own start: in a container the host's clock is no measure. NaN when it is not there. */
 function ageMs(pid, parents) {
   const hundredths = (p) => Number((parents.get(p) || {}).start);
   return process.uptime() * 1_000 - (hundredths(pid) - hundredths(process.pid)) * 10;

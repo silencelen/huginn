@@ -106,7 +106,7 @@ function arrives(text) {
 }
 const wrapped = (text, width) => text.split('\n').flatMap((l) => l.match(new RegExp(`.{1,${width}}`, 'g')) || ['']);
 const written = () => [...(p.now < p.narrows ? p.above : wrapped(p.above.join('\n'), 60)), ...wrapped(p.shown, 80), ...(p.line !== null ? [p.says, ...wrapped(`${p.prompt}${p.line}`, 80)] : !drawn() ? []
-  : p.asks || ['', RULE, ...wrapped(p.marker || p.typed, 76).map((l, i) => `${i ? ' ' : p.caret} ${l}`), RULE, p.caret === '!' ? '  ! for shell mode' : '  ? for shortcuts'])];
+  : p.asks || ['', p.rule, ...wrapped(p.marker || p.typed, 76).map((l, i) => `${i ? ' ' : p.caret} ${l}`), RULE, p.caret === '!' ? '  ! for shell mode' : p.status])];
 /** Behind the last thing that was written; once Claude Code has drawn something, out of sight, or as [p.cursor] has it. */
 const cursor = () => (p.line === null && drawn() ? { x: 2, y: 5, shown: false, ...p.cursor }
   : { x: written().at(-1).length, y: Math.min(written().length, 30) - 1, shown: p.line !== null || !marked() });
@@ -154,19 +154,19 @@ const { fns } = lift(['sendTextToPane', 'pasteOnce', 'waitForPasteToLand', 'reco
   },
   Date: class extends Date { static now() { return 1_700_000_000_000 + p.now; } },
   rememberPaste: () => { }, notePasteOutcome: () => { }, log: (l) => p.journal.push(l),
-}, { constants: ['PASTE_BEAT_MS', 'BOX_WAIT_MS', 'SHELL_MODE_WAIT_MS', 'notTyped', 'STILL_STARTING', 'START_OVER', 'START_MAX_MS'] });
+}, { constants: ['PASTE_BEAT_MS', 'BOX_WAIT_MS', 'SHELL_MODE_WAIT_MS', 'notTyped', 'STILL_STARTING', 'START_OVER'] });
 
 /**
  * [text], or a [shell] command, sent [at] ms after a program was started in the pane, and all that comes of it. Its terminal echoes
- * until [echo], and its box is drawn at [box], or in its place what it [asks]; [marks] ms before that it asks for marks
+ * until [echo], and its box is drawn at [box], with this [rule] over it and [status] under it, or in its place what it [asks]; [marks] ms before that it asks for marks
  * around a paste. What came before the box stands in it then without its Enter, or is lost ([keeps] false). [stty]: 'flags',
  * 'fails' or 'hangs'. At [narrows] the pane gets narrower. It has printed a [part] of what it says already; at [ends] it is
  * over: it [says] why, and the shell is at its [prompt], or the pane [closes]. With nothing above it the pane was made for it,
  * and it is the pane's [own]; else it was typed at a prompt.
  */
 async function sent({ text = TEXT, shell = false, at = 0, again = 0, echo, box = Infinity, marks = 0, name = 'claude', keeps = true, above = [], own = !above.length, narrows = Infinity,
-  stty = 'flags', asks = null, cursor: its = {}, part = '', ends = Infinity, says = '', prompt = '$ ', closes = false }) {
-  p = { now: 0, again, echo, box, marks, name, keeps, above, own, narrows, stty, asks, cursor: its, ends, says, prompt, closes,
+  stty = 'flags', asks = null, rule = RULE, status = '  ? for shortcuts', cursor: its = {}, part = '', ends = Infinity, says = '', prompt = '$ ', closes = false }) {
+  p = { now: 0, again, echo, box, marks, name, keeps, above, own, narrows, stty, asks, rule, status, cursor: its, ends, says, prompt, closes,
     early: [], shown: part, typed: null, marker: null, caret: '❯', line: null, buffer: '', submitted: [], ran: [], answered: 0, bangs: [], enters: [], pasted: [], journal: [], reads: 0 };
   pass(at);
   const send = () => fns.sendTextToPane('s', text, { shell, boxHolds: typing.composerText(shows(), { dropGhost: true }) });     // as checkGates reads it
@@ -341,16 +341,21 @@ test('where the box is there it goes in at once, and the terminal is asked only 
   }
 });
 
-test('a box is its own where the pane was made for it, wherever the cursor stands, and where it has run for a while', async () => {
+test('a box is its own, wherever the cursor stands, where the pane was made for it, and where there was time enough to draw it', async () => {
   // As a Claude Code that never hides its cursor would leave it: at the start of the row under everything. No 2.1.355 does.
   const cursor = { x: 0, y: 9, shown: true };
   const own = { echo: 133, box: 342, cursor, above: ['some text of the shell\'s'], own: true };
   const typed = { ...own, own: false, above: [' $ claude'] };
+  // A status line of somebody's own may begin at the edge, and a box may have a top that no reading knows.
+  const [edge, unread] = [{ status: 'main, 12 files' }, { rule: `${'─'.repeat(60)} \u5099\u4efd ${'─'.repeat(10)}` }];
   for (const [what, how] of Object.entries({
-    'just drawn, in a pane of its own': { ...own, at: 400 }, 'the same later': { ...own, at: 100_000 }, 'typed at a prompt half a minute ago': { ...typed, at: 31_000 },
+    'just drawn, in a pane of its own': { ...own, at: 400 }, 'the same later': { ...own, at: 100_000 },
+    'the same, its top not known': { ...own, ...unread, at: 2_000 },
+    'typed at a prompt two seconds ago': { ...typed, at: 2_000 }, 'the same, its top not known': { ...typed, ...unread, at: 2_000 },
+    'typed at a prompt half a minute ago, a row at the edge under its box': { ...typed, ...edge, at: 31_000 },
   })) {
     const w = await sent(how);
-    assert.deepEqual([w.submitted, w.said.submitted, w.took < 200], [[TEXT], true, true], `${what}: ${w.said.message} after ${w.took} ms`);
+    assert.deepEqual([w.submitted, w.said.code, w.took < 4_000], [[TEXT], undefined, true], `${what}: ${w.said.message} after ${w.took} ms`);
   }
   // But one that only prints keeps the echo on, however long it runs, and an earlier run's box says nothing about it.
   const prints = await sent({ echo: Infinity, ends: 200_000, at: 100_000, above: [...OLD_BOX, ' $ claude -p'] });
