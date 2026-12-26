@@ -23,8 +23,6 @@ version number collided. Entries below are reconstructed from the shipping commi
   box is there, and waits for that for eight seconds at most; until then it can be deleted or reworded. A question that
   comes first (folder trust, the list of `--resume`) holds it until that is answered. With neither by then, or as soon as
   only a shell is left in the pane, its sender gets an error, and nothing has been typed.
-- A shell command that comes while `claude` starts leaves no `!` behind. It stayed in the prompt box, and Claude Code ran
-  the next message as a command.
 - A message to a session in which only a shell is left (`sh`, `bash`, `dash`, `ash`, `ksh`, `zsh` or `fish`) is refused
   whatever its prompt looks like, and nothing is typed; an app can tell that by the error's `reason: "shell"`. After
   anything but a `$`, `#`, `%` or `>`, as after `❯` or `➜`, the shell ran it. A shell command that is sent there on
@@ -44,6 +42,8 @@ version number collided. Entries below are reconstructed from the shipping commi
 - A message that comes just as `claude` is started by hand in a shell is sent, and whole. In the first half second its
   Enter could be lost while the answer said that it was sent, a line of more than 4094 bytes was cut, and several lines
   could arrive as several messages.
+- A shell command that comes while `claude` starts is run once the prompt box is there. It could fail with an error, and
+  leave its `!` in the box, in front of the next message.
 - A message that comes while Claude Code waits for an editor with a window of its own (Ctrl+G with `code --wait`) is sent
   once that is closed. It was left in the box unsent, while the answer said that it was sent. If the editor stays open for
   longer than eight seconds, nothing is typed, and the sender gets an error.

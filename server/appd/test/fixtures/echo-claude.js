@@ -51,7 +51,7 @@ function read() {
       if (c.startsWith('\x1b[20')) pasting = c === '\x1b[200~';
       else if (c === '\n' || (c === '\r' && pasting)) box += '\n';             // typed with the echo on, an Enter is none
       else if (c === '\r') submit();
-      else if (c === '!' && !box) caret = '!';
+      else if (c === '!' && !box && drawn) caret = '!';        // typed before there is a box, it is text in that
       else box += c;
     }
     if (BOX === 'other') process.stdout.write(d); else if (drawn) draw();
