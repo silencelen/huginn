@@ -62,6 +62,8 @@ after(async () => {
   try { sh(['kill-server']); } catch { /* none */ }
   await stopDaemon(daemon);
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  const left = () => { try { return execFileSync('pgrep', ['-f', `${tmp}/bin/claude`], { encoding: 'utf8' }).trim(); } catch { return ''; } };
+  await until('each stand-in has ended with its terminal', () => !left());
 });
 
 const api = async (method, what, body) => {

@@ -36,6 +36,7 @@ function read() {
   process.stdin.setRawMode(true);
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (d) => {
+    if (d === '\x04') process.exit();                          // so `script` says that its own terminal is gone
     if (asks && d === '\r') { asks = false; drawn = true; process.stdout.write('\x1b[2J\x1b[H'); draw(); return; }
     if (!drawn) fs.appendFileSync(`${OUT}.early`, d);
     for (const c of d.split(/(\x1b\[20[01]~)/).flatMap((part) => (part.startsWith('\x1b[20') ? [part] : [...part]))) {
