@@ -24,6 +24,8 @@ const ALERT_GLYPH = {
   chat_attention: GLYPH.needsYou,
   // A project's sessions finishing, said once for the project.
   project_idle: GLYPH.ok,
+  // Several sessions that Claude Code stopped over their account; a single one is a `session_attention`.
+  sessions_stopped: GLYPH.needsYou,
 };
 
 /** Minimum gap before the same subject may alert again. */
@@ -196,6 +198,101 @@ function carryProjectBursts(prevBursts, sessions, members, since, nowSec) {
   return out;
 }
 
+/** How long the first stop over an account waits for others, to be said together with them. */
+const STOP_GATHER_MS = 60 * 1000;
+
+/**
+ * The sessions that Claude Code stopped over their account (`needs` on the row; lib/accountstop.js) and what has been
+ * said of it, carried observation to observation the way carryRunStarts carries a session's run.
+ *
+ * One change of the host's account stops every session that was started with the old one, each at its next request:
+ * several within seconds. So what stops is said a minute after the first of it, all in one notice.
+ *
+ *   id      which stop it is: the conversation, and when it stopped. The entry stays for as long as the session is
+ *           listed, so one that is not seen for a look, or is refused once more, is not said twice
+ *   word    `stopped`, or else the session's own state
+ *   moved   started with another account, so its next message brings up Claude Code's question
+ *   seenAt  since when it has waited to be said (ms)
+ *   saidAt  set on the observation that says it: decideAlerts sees the edge, and a tick that reaches nobody takes it
+ *           off again. An observation with none before it says nothing of the past, here either
+ *
+ * @param prev  the previous observation, or null
+ * @param rows  listSessions() rows
+ * @param stops Map(name -> lib/accountstop's stop), of the sessions stopped now
+ */
+function carryAccountStops(prev, rows, stops, nowMs) {
+  const out = Object.create(null);   // keyed by session NAME (#35)
+  for (const r of rows || []) {
+    const had = own(prev && prev.accountStops, r.name);
+    const id = r.needs === 'account' ? `${r.claudeSessionId || ''}@${r.stateSince}` : null;
+    if (!id && !had) continue;
+    const same = had && (!id || had.id === id);
+    out[r.name] = {
+      id: id || had.id,
+      word: id ? 'stopped' : r.state ?? null,
+      moved: id ? !!(stops.get(r.name) || {}).moved : had.moved,
+      seenAt: same && had.word === 'stopped' ? had.seenAt : nowMs,
+      saidAt: same ? had.saidAt : prev ? null : nowMs,
+    };
+  }
+  const unsaid = Object.values(out).filter((s) => s.word === 'stopped' && !s.saidAt);
+  if (unsaid.some((s) => nowMs - s.seenAt >= STOP_GATHER_MS)) for (const s of unsaid) s.saidAt = nowMs;
+  return out;
+}
+
+/**
+ * The title of an alert about one session. A project session goes by its project and role (2026-11-06): its tmux name
+ * (`<slug>-<role>`) is one nobody typed, on a session the apps list under its project. The alert's subject stays the
+ * session, so a tap still opens the member that asks.
+ */
+function needsYou(name, obs) {
+  const p = own(obs.sessionsProject, name);
+  return p ? `${p.name} · ${p.role} needs you` : `${name} needs you`;
+}
+
+/** The alert of a session that asks something. What it asks is on its screen, which the daemon adds. */
+function askAlert(name, obs) {
+  return {
+    key: `session:${name}`,
+    kind: 'session_attention',
+    subject: name,
+    title: needsYou(name, obs),
+    text: `Claude Code session ${name} is waiting for an answer.`,
+  };
+}
+
+/** a, b and 3 more. */
+const named = (names, max = 10) => names.slice(0, max).join(', ') + (names.length > max ? ` and ${names.length - max} more` : '');
+
+/**
+ * The one notice about sessions that Claude Code stopped over their account ([names] of carryAccountStops' entries in
+ * [obs]). In words of ours alone, and with no options: Claude Code's own rows for the question that follows are the
+ * person's e-mail addresses, and what is sent here goes through other people's servers.
+ */
+function stopAlert(names, obs, now) {
+  const moved = names.every((n) => own(obs.accountStops, n).moved);
+  if (names.length === 1) {
+    const [name] = names;
+    return {
+      ...askAlert(name, obs),
+      text: `Claude Code session ${name} stopped: ${moved
+        ? 'it was started with another account. Your next message to it brings up the question of how it goes on.'
+        : 'it could not go on with its sign-in. The last line of its conversation says what to do.'}`,
+      stopped: names,
+    };
+  }
+  return {
+    key: `sessions-stopped:${now}`,
+    kind: 'sessions_stopped',
+    subject: '',
+    title: `${names.length} sessions need you`,
+    text: `${names.length} Claude Code sessions stopped: ${named(names)}. ${moved
+      ? 'They were started with another account. Your next message to each brings up the question of how it goes on.'
+      : 'They could not go on with the sign-in they were started with. The last line of each conversation says what to do.'}`,
+    stopped: names,
+  };
+}
+
 /** "7m", "1h 12m" — enough to know whether it was the slow thing you started. */
 function humanDuration(ms) {
   const mins = Math.round(ms / 60000);
@@ -209,7 +306,8 @@ function humanDuration(ms) {
  * @param prev  previous {sessions:{name:state}, chats:{id:{running,title}},
  *              sessionsSince?:{name:epochSec}, sessionsAttached?:{name:true},
  *              sessionsProject?:{name:{id, name, role}}, projectBursts?:{projectId:burst},
- *              chatAsks?:{id:{title, asks:[{id, text, fingerprint}]}}}
+ *              chatAsks?:{id:{title, asks:[{id, text, fingerprint}]}},
+ *              accountStops?:{name:{id, word, moved, seenAt, saidAt}}}
  * @param next  current, same shape
  * @param sent  {key: timestampMs} of what has already been said
  * @param now   ms
@@ -235,22 +333,16 @@ function decideAlerts(prev, next, sent, now, prevAt = 0) {
   for (const [name, state] of Object.entries(next.sessions || {})) {
     const before = (prev.sessions || {})[name];
     // Only the TRANSITION into needing an answer. A session that has been waiting
-    // for an hour has not become newsworthy again.
-    if (state === 'attention' && before !== 'attention') {
+    // for an hour has not become newsworthy again. One that Claude Code stopped
+    // over its account has a notice of its own, below; the question that comes
+    // after that is news only as long as nobody was told of the stop.
+    const stop = own(next.accountStops, name);
+    const stopWas = own(prev.accountStops, name);
+    const untold = !!stopWas && stopWas.word === 'stopped' && !stopWas.saidAt && !!stop && stop.word === 'attention';
+    if (state === 'attention' && (before !== 'attention' || untold) && !(stop && stop.word === 'stopped')) {
       const key = `session:${name}`;
       if (fresh(key)) {
-        // A project session is named by its project and role (2026-11-06): its
-        // tmux name (`<slug>-<role>`) is one the owner never typed, on a session
-        // the apps list under its project rather than on their Sessions page. The
-        // subject stays the session, so a tap still opens the member that asks.
-        const p = own(next.sessionsProject, name);
-        alerts.push({
-          key,
-          kind: 'session_attention',
-          subject: name,
-          title: p ? `${p.name} · ${p.role} needs you` : `${name} needs you`,
-          text: `Claude Code session ${name} is waiting for an answer.`,
-        });
+        alerts.push(askAlert(name, next));
         sentUpdates[key] = now;
       }
     }
@@ -300,6 +392,19 @@ function decideAlerts(prev, next, sent, now, prevAt = 0) {
         }
       }
     }
+  }
+
+  // Sessions that Claude Code stopped over their account, once per stop: the
+  // edge is `saidAt`, which only one observation of a stop sets
+  // (carryAccountStops), so no quiet window is asked.
+  const said = Object.entries(next.accountStops || {}).filter(([name, s]) => {
+    const had = own(prev.accountStops, name);
+    return s.saidAt && s.word === 'stopped' && !(had && had.id === s.id && had.saidAt);
+  }).map(([name]) => name);
+  if (said.length) {
+    const a = stopAlert(said, next, now);
+    alerts.push(a);
+    sentUpdates[a.key] = now;
   }
 
   // Questions that stopped waiting — answered in tmux, from another device, or
@@ -525,5 +630,6 @@ function pruneSent(sent, now) {
 
 module.exports = {
   decideAlerts, routeAlerts, telegramText, pruneSent, humanDuration, carryRunStarts,
-  projectSessions, carryProjectBursts, REPEAT_MS, LONG_RUN_MS, PROJECT_QUIET_MS,
+  projectSessions, carryProjectBursts, carryAccountStops, askAlert, stopAlert,
+  REPEAT_MS, LONG_RUN_MS, PROJECT_QUIET_MS, STOP_GATHER_MS,
 };

@@ -71,7 +71,10 @@ const {
 } = require('./lib/chatqueue');
 const { digest, withShares } = require('./lib/watch');
 const { createHub: createShareHub } = require('./lib/sharehub');
-const { decideAlerts, routeAlerts, telegramText, pruneSent, carryRunStarts, projectSessions, carryProjectBursts } = require('./lib/alerts');
+const {
+  decideAlerts, routeAlerts, telegramText, pruneSent, carryRunStarts, projectSessions, carryProjectBursts,
+  carryAccountStops,
+} = require('./lib/alerts');
 const alertHoldLib = require('./lib/alerthold');
 const stateWatch = require('./lib/statewatch');
 const { createLoopLag } = require('./lib/looplag');
@@ -3545,7 +3548,10 @@ async function listSessions({ preview = false, shared = false, queue = 'items', 
     // So does one that Claude Code stopped over its account, and `needs` says why: there is no question on its
     // screen. The send gate does not hold it either; the next message is what goes on from here.
     const stop = asked == null ? stops.get(r.name) : null;
-    if (stop) { r.state = 'attention'; r.stateSince = Math.floor(stop.at / 1000); r.needs = 'account'; }
+    if (stop) {
+      r.state = 'attention'; r.stateSince = Math.floor(stop.at / 1000); r.needs = 'account';
+      listedStops.set(r.name, stop);
+    }
     // A background agent waiting on an approval: a mark of its own, never the
     // session's attention (see agentReqTick). Absent when there is none.
     const waiting = agentRequestsOf(r.name).length;
@@ -11125,6 +11131,9 @@ function startRequestSince(name, word) {
   try { reqs = sessionreq.liveRequests(STATE_DIR, { kind: 'session', id: name }); } catch { return null; }
   return reqs.length ? reqs[0].ts : null;
 }
+
+/** What the last list found of each row that says `needs: "account"`: name -> lib/accountstop's stop. For the notice. */
+const listedStops = new Map();
 
 /**
  * Whether Claude Code has stopped a session over its account (lib/accountstop.js), for a route about that one alone:
@@ -22551,8 +22560,15 @@ async function alertTickInner(st, hold = null, readChats = null) {
     sessions: d.sessions, sessionsSince, sessionsAttached, sessionsProject, projectBursts,
     chats: d.chats, chatAsks: chatAsksNow(),
   };
+  // The sessions that Claude Code stopped over their account, and what has been
+  // said of it: kept with the observation, so a restart neither repeats a notice
+  // nor loses one that waits for its minute.
+  if (sessions.some((s) => s.needs === 'account') || (st.prev && st.prev.accountStops)) {
+    observation.accountStops = carryAccountStops(st.prev, sessions, listedStops, now);
+  }
 
   const { alerts: decided, sentUpdates } = decideAlerts(st.prev, observation, st.sent, now, st.prevAt || 0);
+  for (const a of decided) if (a.stopped) log(`alerts: stopped over the account: ${a.stopped.join(', ')}`);
 
   // ---- a hold: a display is showing Huginn itself (lib/alerthold.js) ----------
   //
@@ -22601,6 +22617,9 @@ async function alertTickInner(st, hold = null, readChats = null) {
   for (const a of alerts) {
     if (a.kind !== 'session_attention') continue;
     const screen = await captureScreen(a.subject);
+    // Nothing is asked on the screen of one that stopped over its account, unless a message has brought the
+    // question up by now and no hook has said so.
+    if (a.stopped && !(screen && accountDialogUp(screen.lines))) continue;
     // THE REGISTRY FIRST (lib/questions.js). One bound request means the buttons
     // can be its exact labels — width-stable, never the TUI's own "Type
     // something." row — and its fingerprint is what /answer resolves through the
@@ -22719,7 +22738,10 @@ async function alertTickInner(st, hold = null, readChats = null) {
         log(`alerts: held ${a.kind} for ${a.subject} reached nobody — kept for the next tick`);
         continue;
       }
-      if (a.kind === 'chat_attention') {
+      if (a.stopped) {
+        // Not said after all: the next tick does, with whatever has stopped by then.
+        for (const n of a.stopped) observation.accountStops[n].saidAt = null;
+      } else if (a.kind === 'chat_attention') {
         // The request leaves this observation, so the next tick sees it arrive
         // again and re-decides it; the chat's other requests stay as seen.
         const cur = observation.chatAsks[a.subject];
