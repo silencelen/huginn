@@ -12,23 +12,30 @@
  *   HG_ECHO_RAW_MS  so long after that the echo goes off; 0: it is off from the start; 'never'
  *   HG_ECHO_BOX_MS  so long after that the box is drawn; 'never'; 'other': from the start there is another screen, which
  *                   shows what is typed itself
+ *   HG_ECHO_ASK_MS  so long after that it asks whether the folder is trusted; the Enter that answers this draws the box
  *   HG_ECHO_END_MS  so long after that it ends; 'told': once `<out>.end` is there; not set: never
  *   HG_ECHO_HOLDS   what stands in the box when that is drawn: somebody has typed it at the terminal, or in an editor
  */
 const fs = require('node:fs');
 
-const { HG_ECHO_OUT: OUT, HG_ECHO_RAW_MS: RAW, HG_ECHO_BOX_MS: BOX, HG_ECHO_END_MS: END, HG_ECHO_HOLDS: HOLDS = '' } = process.env;
+const { HG_ECHO_OUT: OUT, HG_ECHO_RAW_MS: RAW, HG_ECHO_BOX_MS: BOX, HG_ECHO_ASK_MS: ASK, HG_ECHO_END_MS: END, HG_ECHO_HOLDS: HOLDS = '' } = process.env;
 const RULE = '─'.repeat(78);
 let drawn = false;
+let asks = false;
 let pasting = false;                                           // between the marks of a paste
 let box = HOLDS;
 const draw = () => process.stdout.write(`\x1b[?2004h\x1b[?25l\n${RULE}\n❯ ${box.replace(/\n/g, '\n  ')}\n${RULE}\n  [fake] Opus 5.6 · ctx 4%\n  ⏵⏵ auto mode on (shift+tab to cycle)\n`);
+const ask = () => {
+  asks = true;
+  process.stdout.write(`\x1b[?2004h\x1b[?25l\n${RULE}\n Accessing workspace:\n\n │ ${process.cwd()}\n\n Files here can run code without asking. Learn more\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel\n`);
+};
 const submit = () => { if (box) fs.appendFileSync(OUT, `${box}\n`); box = ''; };
 
 function read() {
   process.stdin.setRawMode(true);
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (d) => {
+    if (asks && d === '\r') { asks = false; drawn = true; process.stdout.write('\x1b[2J\x1b[H'); draw(); return; }
     if (!drawn) fs.appendFileSync(`${OUT}.early`, d);
     for (const c of d.split(/(\x1b\[20[01]~)/).flatMap((part) => (part.startsWith('\x1b[20') ? [part] : [...part]))) {
       if (c.startsWith('\x1b[20')) pasting = c === '\x1b[200~';
@@ -48,6 +55,7 @@ const told = async (what) => { while (!fs.existsSync(`${OUT}.${what}`)) await wa
   fs.writeFileSync(`${OUT}.up`, '');
   await told('sent');
   if (Number(RAW)) setTimeout(read, Number(RAW));
+  if (Number(ASK)) setTimeout(ask, Number(ASK));
   if (Number(BOX)) setTimeout(() => { box = box.trimEnd(); drawn = true; draw(); }, Number(BOX));
   if (!END) return;
   await (END === 'told' ? told('end') : wait(Number(END)));

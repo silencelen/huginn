@@ -81,15 +81,15 @@ const RULE = '─'.repeat(78);
 const OLD_BOX = `${RULE}\n❯ \n${RULE}\n  ? for shortcuts`;
 /**
  * [text] sent to [run], the pane's own command or typed by hand at the bottom of a shell that has been used. That shell
- * is there afterwards, too, at its [prompt]. Without a [run] it is the stand-in, with its three times, and what its box
+ * is there afterwards, too, at its [prompt]. Without a [run] it is the stand-in, with its four times, and what its box
  * [holds]. Typed by a [short] name, it leaves nothing at the edge under the [oldBox] of an earlier run. [ps0]: what the shell
  * prints before it runs something. [meanwhile] is what the test does while the message is on its way; [by] is another way to send one.
  */
-async function sent(suffix, { raw = 0, box = 'never', ends = '', holds = '', byHand = false, short = false, oldBox = false, run = null, text = TEXT, prompt = '$', ps0 = '', by = post, meanwhile = async () => { } }) {
+async function sent(suffix, { raw = 0, box = 'never', asks = '', ends = '', holds = '', byHand = false, short = false, oldBox = false, run = null, text = TEXT, prompt = '$', ps0 = '', by = post, meanwhile = async () => { } }) {
   const name = `${PFX}-${suffix}`;
   const out = path.join(tmp, `${suffix}.out`);
   const cmd = run ? run(out)
-    : `env HG_ECHO_OUT=${out} HG_ECHO_RAW_MS=${raw} HG_ECHO_BOX_MS=${box} HG_ECHO_END_MS=${ends} HG_ECHO_HOLDS='${holds}' ${tmp}/bin/claude ${path.join(__dirname, 'fixtures', 'echo-claude.js')}`;
+    : `env HG_ECHO_OUT=${out} HG_ECHO_RAW_MS=${raw} HG_ECHO_BOX_MS=${box} HG_ECHO_ASK_MS=${asks} HG_ECHO_END_MS=${ends} HG_ECHO_HOLDS='${holds}' ${tmp}/bin/claude ${path.join(__dirname, 'fixtures', 'echo-claude.js')}`;
   fs.writeFileSync(path.join(tmp, suffix), cmd);
   const shell = `exec env PS0='${ps0}' PS1='${prompt} ' bash --noprofile --norc`;
   const used = `seq 60; ${oldBox ? `echo '${OLD_BOX}'; ` : ''}${shell}`;
@@ -166,6 +166,17 @@ test('nor where its prompt begins with a space, or a blank line comes before wha
   }))));
   assert.deepEqual(wrong.flat(), []);
   assert.ok(!fs.existsSync(`${tmp}/run-space`), 'no shell has run it');
+});
+
+test('where a start asks something first, the message is held as soon as that is up, and goes in once it is answered', async () => {
+  await Promise.all(Object.entries({ echoes: [1_500, 1_800], quiet: [0, 1_500] }).map(async ([how, [raw, asks]]) => {
+    const s = await sent(`asks-${how}`, { raw, asks, byHand: how === 'quiet' });
+    assert.deepEqual([s.status, s.delivered, s.queued, s.blockedBy, s.early, s.journal()], [200, false, 1, 'trust', '', []], `${s.name}: ${s.error}`);
+    assert.ok(s.took < 6_000, `${s.name}: told after ${s.took} ms`);
+    sh(['send-keys', '-t', `=${s.name}:`, 'Enter']);
+    await until(`${s.name}: its message`, () => readOr(s.out));
+    assert.deepEqual([s.early, readOr(s.out), boxOf(s.name)], ['', `${TEXT}\n`, ''], s.name);
+  }));
 });
 
 test('with no box after eight seconds nothing is typed, and the sender is told, whoever waits behind; nor has the shell anything to run when that program ends', async () => {

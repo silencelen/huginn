@@ -37,6 +37,7 @@ const SCREENS = {
   'the same message, from an earlier run': [`❯ ${TEXT}`, '', '● Done.', '', '$ claude'],
   'a shell whose prompt is a caret': ['~/garden-shed', '❯ claude'],
   'one with a line over it, too': ['● Two lists.', '', RULE, '❯ claude'],
+  'the last frame of one that ended by /exit': [RULE, '❯ /exit', RULE, '  ❯ /exit       Exit the CLI', '    /context    Visualize current context usage', '', 'Resume this session with:', 'claude --resume 0b5c', '$ claude'],
   'an earlier run\'s box': ['● Two lists.', '', RULE, '❯ ', RULE, '  ? for shortcuts', '', 'Resume this session with:', 'claude --resume 0b5c', '$ claude'],
   'the box of one that was killed, with the message in it': ['● Two lists.', '', RULE, `❯ ${TEXT}`, RULE, '  ? for shortcuts', 'Killed', '$ claude'],
 };
@@ -53,9 +54,9 @@ const OLD_BOX = ['● Two lists.', '', RULE, '❯ ', RULE, '  ? for shortcuts'];
 const AT_PROMPTS = Object.fromEntries(Object.entries(PROMPTS).flatMap(([what, [, above]]) => [[what, above], [`${what}, under an earlier run's box`, [...OLD_BOX, ...above]]]));
 const QUESTION = [RULE, ' Trust this folder?', '', ' │ /srv/garden-shed', '', ' Files here can run code without asking.', '', ' ❯ No, exit', '   Yes, I trust this folder', '',
   ' enter to confirm · esc to cancel'];
+const LIST = ['  Resume session', '', '  ⌕ type to search', '  ❯ What is in the notes?', '    2 days ago · 3.3KB', '', '  space to preview · enter to resume · ctrl+a to show all projects · esc to close'];
 /** How a start can end again within seconds: with what was typed read, or, without a look at the terminal, not. */
 const ENDS = {
-  'a folder that is not to be trusted': { echo: 133, box: 342, asks: QUESTION, ends: 1_300 },
   'a conversation that is not there': { echo: 133, ends: 900, says: 'No conversation found with session ID: 0b5c' },
   'nothing to go on with': { echo: 133, ends: 800, says: 'No conversation found to continue' },
   'a worktree that cannot be made': { echo: 133, ends: 1_000, says: 'Error creating worktree: not a trusted folder' },
@@ -105,6 +106,7 @@ const written = () => [...(p.now < p.narrows ? p.above : wrapped(p.above.join('\
 /** Behind the last thing that was written; once Claude Code has drawn something, out of sight, or as [p.cursor] has it. */
 const cursor = () => (p.line === null && drawn() ? { x: 2, y: 5, shown: false, ...p.cursor }
   : { x: written().at(-1).length, y: Math.min(written().length, 30) - 1, shown: p.line !== null || !marked() });
+const shows = () => written().map((l) => l.trimEnd()).slice(-30);
 const answer = (stdout) => ({ err: null, stdout, stderr: '' });
 async function run(cmd, args, { timeout = 10_000 } = {}) {
   pass(2);
@@ -115,7 +117,7 @@ async function run(cmd, args, { timeout = 10_000 } = {}) {
     return answer(`speed 38400 baud; rows 24; columns 80; line = 0;\nisig ${p.now < p.echo ? 'icanon iexten echo echoe' : '-icanon -iexten -echo -echoe'} echok -echonl\n`);
   }
   if (p.closes && p.line !== null) return { err: new Error('exit 1'), stdout: '', stderr: "can't find pane: s" };
-  const picture = `${written().map((l) => l.trimEnd()).slice(-30).join('\n')}\n`;
+  const picture = `${shows().join('\n')}\n`;
   if (args[0] === 'capture-pane') { pass(3); return answer(picture); }
   if (args[0] === 'paste-buffer') { p.pasted.push(p.now); arrives(p.buffer); }
   if (args[0] === 'send-keys') { assert.equal(args.at(-1), 'Enter'); p.enters.push(p.now); arrives('\r'); }
@@ -162,10 +164,15 @@ async function sent({ text = TEXT, at = 0, again = 0, echo, box = Infinity, mark
     early: [], shown: part, typed: null, marker: null, line: null, buffer: '', submitted: [], ran: [], answered: 0, enters: [], pasted: [], journal: [], reads: 0 };
   pass(at);
   let said = await fns.sendTextToPane('s', text);
-  if (said.start === 'box') { pass(200); said = await fns.sendTextToPane('s', text); }     // the queue has looked at the pane again (pumpQueue)
+  let held = null;
+  if (said.start === 'box') {                                  // the queue looks at the pane again (pumpQueue, checkGates)
+    pass(5);
+    const why = typing.exitLinesShown(shows()) ? null : typing.paneReadyForInput(shows()).why;
+    if (typing.paneBlocks(why)) held = why; else said = await fns.sendTextToPane('s', text);
+  }
   const took = p.now - at;
   pass(60_000);
-  return { ...p, said, took };
+  return { ...p, said, held, took };
 }
 /** Whether it was typed into the box, once, whole, and sent, and the answer says so. */
 const goes = (w, text) => w.submitted.join('|') === text && w.typed === '' && w.said.submitted === true && w.pasted.length === 1 && w.pasted[0] >= w.box - w.marks;
@@ -216,10 +223,24 @@ test('where the start ends again nothing is typed for the shell to run, and the 
   assert.ok(refused(closed, GONE) && closed.took < 1_200, `a pane that closes with it: ${closed.said.message} after ${closed.took} ms`);
 });
 
+test('where a start asks something first, the message is held as soon as that is up, and nothing is typed into it', async () => {
+  for (const [what, [asks, why]] of Object.entries({ 'whether a folder is trusted': [QUESTION, 'trust'], 'which conversation to go on with': [LIST, 'modal'] })) {
+    for (const [screen, above] of Object.entries({ ...SCREENS, ...AT_PROMPTS })) {
+      for (const text of Object.values(MESSAGES).slice(0, 2)) {
+        for (const at of [0, 50, 100, 150, 200, 250]) {
+          const w = await sent({ text, at, echo: 133, box: 342, marks: 40, asks, above, ends: 20_000 });
+          assert.deepEqual([w.held, w.pasted.length, w.enters.length, w.answered, w.ran, at + w.took < 700], [why, 0, 0, 0, [], true],
+            `${what}, ${screen}, ${text.split('\n').length} lines, ${at} ms after the start: ${w.said.message}, after ${w.took} ms`);
+        }
+      }
+    }
+  }
+});
+
 test('with no box after eight seconds nothing is typed, and the sender is told that it still starts', async () => {
   for (const [how, start] of Object.entries({
     'one that prints its answer and reads nothing': { echo: Infinity, ends: 40_000 }, 'one that is slower than that': { echo: 9_000, box: 9_500 },
-    'one that asks first': { echo: 133, box: 342, asks: QUESTION, ends: 40_000 }, 'one that never draws': { echo: 133, ends: 40_000 },
+    'one that never draws': { echo: 133, ends: 40_000 },
   })) {
     for (const [screen, above] of Object.entries({ ...SCREENS, ...AT_PROMPTS })) {
       for (const [what, text] of Object.entries(MESSAGES).slice(0, 2)) {

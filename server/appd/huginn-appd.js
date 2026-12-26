@@ -5478,9 +5478,10 @@ const BOX_WAIT_MS = 8_000;
 
 /**
  * Waits for the prompt box of [reader], startingIn's, another than was there [before], and says how that went. 'box': it is
- * there. 'over': only a shell is left to read the pane, or it has closed. 'none': neither within BOX_WAIT_MS. What reads
- * it and is no shell by its name may draw a box yet: a launcher makes room for the real one. An older box is not the one
- * that was there before, either, once the pane has another width: so the start has to be over, too.
+ * there, or a question, which the queue holds a message for. 'over': only a shell is left to read the pane, or it has
+ * closed. 'none': neither within BOX_WAIT_MS. What reads it and is no shell by its name may draw a box yet: a launcher makes
+ * room for the real one. An older box is not the one that was there before, either, once the pane has another width: so
+ * the start has to be over, too.
  */
 async function boxOfStart(name, before, reader) {
   const by = Date.now() + BOX_WAIT_MS;
@@ -5492,7 +5493,10 @@ async function boxOfStart(name, before, reader) {
       reader = pane && paneReader(pane.pid, procParents());
       if (!reader && (!pane || await leftToShell(name))) return 'over';
     }
-    if (reader && lines && typing.boxDrawn(lines, before) && !await startingIn(name)) return 'box';
+    // A question as the gate reads one (checkGates): the last frame of an earlier run asks nothing.
+    const up = reader && lines && (typing.boxDrawn(lines, before)
+      || (!typing.exitLinesShown(lines) && typing.paneBlocks(typing.paneReadyForInput(lines).why)));
+    if (up && !await startingIn(name)) return 'box';
   } while (Date.now() < by);
   return 'none';
 }
