@@ -22,7 +22,7 @@ function session() {
   const box = { q, did: [], logs: [], settled: [], holds: '', dialog: false, lands: () => null };
   const { fns } = lift(['pumpQueue', 'enqueueSend', 'failSend'], {
     crypto, typing, log: (l) => { box.logs.push(String(l)); }, queueFor: () => q, sendQueues: new Map([['s', q]]),
-    sessionBorn: new Map([['s', 1_700_000_000]]), sessionExists: async () => true, transcriptPath: () => null, transcriptSize: () => null,
+    sessionBorn: { get: () => 1_700_000_000 }, sessionExists: async () => true, transcriptPath: () => null, transcriptSize: () => null,
     checkGates: async () => {
       box.did.push('gate');
       return { idle: true, lastKind: 'assistant', noTurnYet: false, paneWhy: box.dialog ? 'modal' : null, paneSide: false, starting: false, composer: true, shell: false,
@@ -37,7 +37,7 @@ function session() {
   /** The daemon's own message, for as long as [still] says so. */
   box.queued = (still) => fns.enqueueSend('s', 'go on', { automated: true, kind: 'goOn', bareCaret: true, still, onSettle: (v) => { box.settled.push(v); } });
   box.said = (text) => fns.enqueueSend('s', text);
-  box.pass = () => fns.pumpQueue('s');
+  box.pass = (name = 's') => fns.pumpQueue(name);
   return box;
 }
 
@@ -76,6 +76,15 @@ test('it is asked at every pass while something holds it', async () => {
   s.holds = '';
   await s.pass();
   assert.deepEqual([asked, s.did.at(-1), s.q.entries.length], [4, 'go on', 0]);
+});
+
+test('it is told what the session is called by then', async () => {
+  const s = session();
+  const names = [];
+  s.holds = 'a draft';
+  await s.queued(async (_, name) => { names.push(name); return true; });
+  await s.pass('renamed');                       // a rename takes the queue along
+  assert.deepEqual(names, ['s', 'renamed']);
 });
 
 test('taken out of the queue while it was asked: the message behind it is not taken for it', async () => {

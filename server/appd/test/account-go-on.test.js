@@ -55,9 +55,8 @@ function host(kept = { slug: B, account: B, at: T0 - 3600 * S, open: {}, moves: 
     const s = w.sessions.get(name);
     const [entry] = s.queue;
     if (!entry) return;
-    assert.equal(w.disk.told[s.id], s.stop.at, 'it is written down before it is queued');
     const settle = (v) => { s.queue.shift(); entry.opts.onSettle(v); };
-    if (!(await entry.opts.still(entry))) return settle({ delivered: false, dropped: 'gone' });
+    if (!(await entry.opts.still(entry, name))) return settle({ delivered: false, dropped: 'gone' });
     if (s.dialog || (s.holds && !entry.typedInBox)) return undefined;
     if (s.takes) { Object.assign(s, { takes: false, dialog: true, holds: entry.text }); entry.typedInBox = true; return undefined; }
     w.typed.push([(w.ms - T0) / S, name, entry.text]);
@@ -95,7 +94,9 @@ function host(kept = { slug: B, account: B, at: T0 - 3600 * S, open: {}, moves: 
     },
     enqueueSend: async (name, text, opts) => {
       assert.deepEqual([opts.automated, opts.origin, opts.kind, opts.bareCaret], [true, 'account', 'goOn', true]);
-      w.sessions.get(name).queue.push({ text, opts });
+      const s = w.sessions.get(name);
+      assert.equal(w.disk.told[s.id], s.stop.at, 'it is written down before it is queued');
+      s.queue.push({ text, opts });
       await pump(name);
     },
     softEnds: new Map(), archiveIntents: new Map(), restarts: new Map(),
@@ -373,6 +374,45 @@ test('held in the queue for a minute, it comes out again and has its turn later'
   a.holds = '';
   await w.tick(3);
   assert.deepEqual(w.names(), ['b', 'a']);
+});
+
+test('one that is renamed in the middle of its turn goes on under its new name', async () => {
+  // Just after the list that its turn goes by was made, and just after it was written down that it is told.
+  for (const [of, call] of [['listSessions', null], ['accountChoice', 'savedThrough']]) {
+    const w = await stoppedHost('a', 'b');
+    await w.answers(pair(A, B));
+    const [on, what] = call ? [w.box[of], call] : [w.box, of];
+    const as = on[what];
+    on[what] = async (...args) => {
+      const out = await as(...args);
+      on[what] = as;
+      w.sessions.set('new', w.sessions.get('a'));
+      w.sessions.delete('a');
+      return out;
+    };
+    await w.tick(10);
+    assert.deepEqual([w.names().sort(), w.kept().next, w.logs.length], [['b', 'new'], [], 1], what);
+  }
+});
+
+test('so does one that is renamed while the message waits in its queue; one that has ended or begun anew by then gets none', async () => {
+  for (const [happens, goOn] of [
+    [(w, a) => { w.sessions.delete('a'); w.sessions.set('new', a); }, ['b', 'new']],      // its queue goes along
+    [(w) => { w.sessions.delete('a'); }, ['b']],
+    [(w, a) => { Object.assign(a, { id: 'id-cleared', stop: null }); }, ['b']],
+  ]) {
+    const w = await stoppedHost('a', 'b');
+    const a = w.sessions.get('a');
+    const { enqueueSend } = w.box;
+    w.box.enqueueSend = async (...args) => { if (!a.met) { a.met = true; a.holds = 'just begun'; } return enqueueSend(...args); };
+    await w.answers(pair(A, B));
+    await w.tick();
+    assert.equal(a.queue.length, 1);
+    happens(w, a);
+    a.holds = '';
+    await w.tick(10);
+    assert.deepEqual([w.names().sort(), w.kept().next], [goOn, []]);
+  }
 });
 
 test('what holds for all of them is asked once more while it waits in the queue of its session', async () => {

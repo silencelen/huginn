@@ -6997,7 +6997,7 @@ async function pumpQueue(name) {
       if (q.entries[0] !== entry) continue;   // taken out while the transcript was read
       // What it was queued for may be over by now (`still`): then it leaves without a word, and whoever queued it knows.
       if (entry.still) {
-        const wanted = await entry.still(entry);
+        const wanted = await entry.still(entry, name);
         if (q.entries[0] !== entry) continue;
         if (!wanted) {
           q.entries.shift();
@@ -7603,7 +7603,8 @@ function enqueueSend(name, text, opts = {}) {
     // (typing.dropReason); the lane's ten minutes without one. The restart
     // sweep's job carries a minute.
     maxWaitMs: Number(opts.maxWaitMs) > 0 ? Number(opts.maxWaitMs) : null,
-    // (entry) => Promise<boolean>: is it still wanted? Asked right before each look at the gates (pumpQueue).
+    // (entry, name) => Promise<boolean>: is it still wanted, in the session as it is called by now? Asked right before
+    // each look at the gates (pumpQueue).
     still: typeof opts.still === 'function' ? opts.still : null,
     // Whether the paste is followed by Enter. The Screen tab types without
     // submitting (its Enter arrives as its own key op), every other caller
@@ -11443,8 +11444,15 @@ async function mayGoOn(n, name) {
   return st.state === 'running' && st.stateSinceMs > stop.refusedAt && Date.now() - n.at < 60_000 ? 'wait' : 'yes';
 }
 
+/**
+ * Is [name] still the session of [n]? Not when it was renamed, has ended or begun anew since the list was made: which
+ * of them it is, the next list tells.
+ */
+const stillThere = (n, name) => (readSessionState(name) || {}).sessionId === n.id;
+
 /** mayGoOn, and `wait` too as long as the queue would hold a message there (pumpQueue): a draft, a dialog, a turn. */
 async function readyToGoOn(n, name) {
+  if (!stillThere(n, name)) return 'wait';
   const may = await mayGoOn(n, name);
   if (may !== 'yes') return may;
   if (pendingSendCount(name)) return 'wait';
@@ -11481,16 +11489,16 @@ async function tellToGoOn(n, name) {
   // On disk before it is queued: a daemon that ends in between must not find it in line again.
   accountGoOn.tell(accountChoice.get(), n, Date.now());
   accountChoice.changed();
-  if (!(await accountChoice.savedThrough(accountChoice.generation(), 5000))) { back(); return; }
+  if (!(await accountChoice.savedThrough(accountChoice.generation(), 5000)) || !stillThere(n, name)) { back(); return; }
   const since = Date.now();
   let later = false;
   await enqueueSend(name, accountGoOn.MESSAGE, {
     automated: true, origin: 'account', kind: 'goOn', bareCaret: true,
-    still: async ({ typedInBox }) => {
-      const may = await mayGoOn(n, name).catch(() => 'wait');
+    still: async ({ typedInBox }, now) => {
+      const may = await mayGoOn(n, now).catch(() => 'wait');
       // In the box already, and a dialog came up before its Enter: there it stays, for as long as its stop stands.
       if (typedInBox) return may !== 'gone';
-      later = may === 'wait' || (may === 'yes' && (Date.now() - since > GO_ON_HELD_MS || pendingSendCount(name) > 1));
+      later = may === 'wait' || (may === 'yes' && (Date.now() - since > GO_ON_HELD_MS || pendingSendCount(now) > 1));
       return may === 'yes' && !later;
     },
     onSettle: () => { if (later) back(); },
