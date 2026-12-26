@@ -60,6 +60,7 @@ const { normalizePlan } = require('./lib/plan');
 const { GLYPH } = require('./lib/state-table');
 const { AccountStore, fingerprint, sameAccount, normUuid, storedUuid } = require('./lib/accounts');
 const accountSwitch = require('./lib/accountswitch');
+const accountGoOn = require('./lib/accountgoon');
 const oauthRefresh = require('./lib/oauth-refresh');
 const oauthlock = require('./lib/oauthlock');
 const { formatModel, discoverModels, parseModelId, pendingModels, readUpdateState, modelCommandArg } = require('./lib/models');
@@ -166,7 +167,7 @@ const resumeLib = require('./lib/resume');
 // disagree about them; the file and the route live here.
 const quickLib = require('./lib/quickactions');
 
-const VERSION = '3.30.15';
+const VERSION = '3.30.16';
 const PORT = Number(process.env.HUGINN_APPD_PORT || 8787);
 const DEFAULT_DATA_DIR = '/var/lib/huginn-appd';
 const DATA_DIR = process.env.HUGINN_APPD_DATA || DEFAULT_DATA_DIR;
@@ -6157,6 +6158,98 @@ async function shellAlone(name) {
   return !!pane && onlyShell(pane.pid);
 }
 
+/**
+ * The processes that read the keys typed into the pane of [panePid], when every one of them is Claude Code; else null. That
+ * takes more than paneReader's word for it: one that is stopped with no shell to take over leaves what is typed to whoever
+ * comes after it, as does what passes that on to it (`script`), and an editor or a pager that it has opened reads the same
+ * terminal in its place.
+ */
+function claudeReads(panePid) {
+  const parents = procParents();
+  const reader = paneReader(panePid, parents);
+  if (!reader || !reader.claude || reader.holds.some((p) => p.stopped)) return null;
+  const [{ pid, tty }] = reader.holds;
+  const under = new Set([pid]);
+  for (const up of under) for (const [p, { ppid }] of parents) if (ppid === up) under.add(p);   // those that are added have their turn, too
+  const all = [...under].map(processNow).filter((p) => p && p.tty === tty && p.front && readsTerminal({ ...p, claude: true }));
+  return all.length && all.every((p) => p.claude && !p.stopped) ? all.map((p) => p.pid) : null;
+}
+
+/**
+ * What tmux says of a pane, in one line: which it is, whether it is on the alternate screen, in a mode (scrolled back) or
+ * has its keys copied to others, where its cursor stands and the first empty `❯` row, and the program in front.
+ */
+const PANE_SAYS = '#{pane_id} #{pane_pid} #{alternate_on} #{pane_in_mode} #{pane_synchronized} #{cursor_x}:#{cursor_y} #{C/r:^❯.?$} #{pane_current_command}';
+
+/**
+ * The pane of session [name], or that very [pane], as { id, says (PANE_SAYS) }, when it is known that whatever is typed
+ * there now goes into the prompt box of conversation [of], and that this holds just [text], or nothing. Null where it is
+ * not so, or nobody can tell.
+ *
+ * ⚠ THE BOX IS A PICTURE. It stays on the screen over a shell once Claude Code was killed or put aside (Ctrl+Z), and a prompt
+ * may look like one (`❯`). So the processes say who reads, and that comes last. Where it is Claude Code, the picture tells
+ * where in it the keys go: not in shell mode (`!`), in the box of a subagent (`Message @name…`), under a question or in the
+ * transcript, which has no box. And which conversation it has open is known by its own list of what runs, read anew: one
+ * that has just been started there may not be in it yet.
+ */
+async function claudeAtPrompt(name, of, { text = '', pane = null } = {}) {
+  const at = ['-t', pane || `=${name}:`];
+  const { err, stdout } = await run('tmux', ['display-message', '-p', ...at, `#{session_name} ${PANE_SAYS}`, ';', 'capture-pane', '-p', '-e', ...at]);
+  const [facts, ...lines] = (err ? '' : stdout).replace(/\n$/, '').split('\n');
+  const [found, id, pid, , scrolled, copied] = facts.split(' ');
+  if ((pane ? id !== pane : found !== name) || scrolled !== '0' || copied !== '0') return null;
+  const box = typing.composerText(lines, { dropGhost: true, drawnOnly: true });
+  if (box === null || typing.promptBackAfterMs(lines) !== typing.PROMPT_BACK_MS || typing.composerShellMode(lines)
+    || typing.paneBlocks(typing.paneReadyForInput(lines).why) || /^Message @/.test(typing.composerText(lines, { drawnOnly: true }))) return null;
+  if (text ? !typing.boxHoldsExactly(box, text) : typing.jobHold({ composerHolds: box })) return null;
+  const rows = await readNativeRegistryAsync(Date.now(), { force: true });   // null when the disk hangs
+  const pids = claudeReads(Number(pid));
+  if (!rows || !pids || !pids.every((p) => rows.some((r) => r.alive && Number(r.pid) === p && r.sessionId === of))) return null;
+  return { id, says: facts.slice(found.length + 1) };
+}
+
+/**
+ * Has tmux do [what] in a pane, claudeAtPrompt's, if it says the same of it as then: checked and done in one step of tmux,
+ * with nothing in between. True when it did.
+ */
+async function ifUnchanged(name, { id, says }, what) {
+  const same = `#{==:${PANE_SAYS},${says.replace(/[#,}]/g, '#$&')}}`;
+  const { stdout } = await run('tmux', ['if-shell', '-F', '-t', id, same, `${what} ; display-message -p DONE`]);
+  wakePane(name);
+  return stdout.includes('DONE');
+}
+
+/**
+ * Types [text] into the prompt box of conversation [of] in session [name] and sends it off: for a message that goes out by
+ * itself, where nobody sees what becomes of it. sendTextToPane types unless it knows that a shell would run it. This one
+ * types only where Claude Code is known to read it, and asks that again for the Enter: { untyped: true } where it is not.
+ * [typed]: it is in the box already, and a question came up before its Enter.
+ */
+async function typeIntoClaude(name, text, of, { typed = false } = {}) {
+  let pane = null;                                     // from the paste on it is that one, in front in its session or not
+  if (!typed) {
+    const buf = typing.bufferName();
+    const loaded = await runStdin('tmux', ['load-buffer', '-b', buf, '-'], text);
+    const found = loaded.err ? null : await claudeAtPrompt(name, of);
+    if (!found || !(await ifUnchanged(name, found, `paste-buffer -b ${buf} -p -d -t ${found.id}`))) {
+      await run('tmux', ['delete-buffer', '-b', buf]);
+      return { untyped: true };
+    }
+    pane = found.id;
+    rememberPaste(name, text);
+  }
+  let entered = false;
+  for (const by = Date.now() + BOX_WAIT_MS; !entered && Date.now() < by;) {
+    await sleep(PASTE_BEAT_MS);
+    const found = await claudeAtPrompt(name, of, { text, pane });
+    entered = !!found && await ifUnchanged(name, found, `send-keys -t ${found.id} Enter`);
+  }
+  const submitted = entered && (await confirmSubmitted(name, text, BOX_WAIT_MS)).ok;
+  notePasteOutcome(name, text, submitted);
+  const { why } = typing.paneReadyForInput((!submitted && await capturePaneLines(name)) || []);
+  return { ok: true, submitted, ...(typing.paneBlocks(why) ? { held: { blockedBy: why, why: 'a question came up before the Enter' } } : {}) };
+}
+
 let parentsRead = { at: 0, parents: new Map() };
 /** procParents, at most a second old. What started since then is found by the next look. */
 function parentsLately() {
@@ -6166,7 +6259,7 @@ function parentsLately() {
 }
 
 /**
- * A process as it is now, or null when it has ended: { pid, id, tty, front, claude, shell }. `id` is its alone, as
+ * A process as it is now, or null when it has ended: { pid, id, tty, front, stopped, claude, shell }. `id` is its alone, as
  * long as it runs the same program, and `front` says whether its terminal is given to it; a shell's background is not.
  */
 function processNow(pid) {
@@ -6177,7 +6270,7 @@ function processNow(pid) {
     const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
     const comm = stat.slice(stat.indexOf('(') + 1, stat.lastIndexOf(')'));
     return {
-      pid, id: `${pid}:${f[19]}:${comm}`, tty: Number(f[4]), front: f[2] === f[5],
+      pid, id: `${pid}:${f[19]}:${comm}`, tty: Number(f[4]), front: f[2] === f[5], stopped: /[Tt]/.test(f[0]),
       claude: runtimeLib.looksLikeClaude(argv, comm), shell: runtimeLib.isShell(argv, comm) || isLoginShell(pid, argv, comm),
     };
   } catch { return null; }
@@ -7093,6 +7186,17 @@ async function pumpQueue(name) {
       // 'unread' is held below the drop rules, typing nothing.
       const humanSaid = entry.automated ? await humanSpokeSince(entry, name) : false;
       if (q.entries[0] !== entry) continue;   // taken out while the transcript was read
+      // What it was queued for may be over by now (`still`): then it leaves without a word, and whoever queued it knows.
+      if (entry.still) {
+        const wanted = await entry.still(entry, name);
+        if (q.entries[0] !== entry) continue;
+        if (!wanted) {
+          q.entries.shift();
+          draftHeld.delete(name);
+          entry.settle({ delivered: false, dropped: 'gone' });
+          continue;
+        }
+      }
       const heldBefore = q.blockedBy;
       const gate = await checkGates(name);
       if (q.entries[0] !== entry) continue;   // taken out while the gate was read (above)
@@ -7340,7 +7444,10 @@ async function pumpQueue(name) {
       // wrap-up turn, and the session ended behind it. So /soft-end, a graceful
       // archive and a project's graceful delete wait while the box holds anything.
       const needsEmptyBox = !textEntry || entry.bareCaret === true;
-      const boxBusy = needsEmptyBox && typing.jobHold({ composerHolds: gate.composerHolds });
+      // A message that is asked about (`still`) and that a dialog kept from its Enter waits for that, not for an empty
+      // box: what is in there is itself, and nothing else.
+      const inBox = !!entry.still && !!entry.typedInBox && typing.boxIsOurs(gate.composerHolds, entry.text);
+      const boxBusy = needsEmptyBox && !inBox && typing.jobHold({ composerHolds: gate.composerHolds });
       const boxOverdue = boxBusy && now - entry.at >= EMPTY_BOX_WAIT_MS;
       if (boxOverdue && textEntry) {
         // ⚠ THE WAIT RAN OUT AND THE BOX STILL HOLDS SOMEBODY'S TEXT. A wrap-up
@@ -7393,7 +7500,7 @@ async function pumpQueue(name) {
       if (d.blockedBy === 'draft') {
         if (!draftHeld.has(name)) {
           draftHeld.add(name);
-          log(holdForBox && textEntry
+          log(holdForBox && textEntry && !entry.still
             ? typing.emptyBoxHeldLogLine(name, gate.composerHolds)
             : typing.draftHeldLogLine(name, gate.composerHolds));
         }
@@ -7410,8 +7517,9 @@ async function pumpQueue(name) {
       // ⚠ A QUESTION THAT NOBODY ASKS ANY MORE HOLDS NOTHING BACK. A Claude Code that was killed leaves its last frame on the
       // screen and its hook's `attention` in the state file, and one that has ended may leave a prompt that no reading knows:
       // no answer ever comes there. Who reads the pane tells. Where that is only a shell, a message is refused (below), and
-      // what has no Enter, the Screen tab's own typing, goes in.
-      const alone = !d.release && textEntry && (typing.paneBlocks(d.blockedBy) || d.blockedBy === 'attention') && await shellAlone(name);
+      // what has no Enter, the Screen tab's own typing, goes in. One with a `send` of its own stays held, until whoever
+      // queued it takes it back (`still`).
+      const alone = !d.release && textEntry && !entry.send && (typing.paneBlocks(d.blockedBy) || d.blockedBy === 'attention') && await shellAlone(name);
       if (q.entries[0] !== entry) continue;   // taken out meanwhile
       if (!d.release && !alone) {
         // ⚠ A HELD JOB DOES NOT HOLD A PERSON'S KEYS (2026-11-07). A restart or
@@ -7500,7 +7608,7 @@ async function pumpQueue(name) {
         // a modal that swallows the next message whole (spike E1), and a ladder
         // job that finds the family already changed must be binned, not run.
         // One queue, two payload shapes; nothing else differs.
-        const refusal = typeof entry.run === 'function' ? null
+        const refusal = typeof entry.run === 'function' || entry.send ? null
           : typing.submitRefusal({
             submit: entry.submit, composer: gate.composer, shell: gate.shell, shellMode: gate.shellMode,
             shellEntry: !!entry.shell, text: entry.text,
@@ -7514,7 +7622,7 @@ async function pumpQueue(name) {
           r = { ok: false, code: 409, message: refusal, ...(refusal === typing.submitRefusal({ shell: true }) ? { reason: 'shell' } : {}) };
         } else if (typeof entry.run === 'function') r = await entry.run();
         else {
-          r = await sendTextToPane(name, entry.text, {
+          r = await (entry.send || sendTextToPane)(name, entry.text, {
             submit: entry.submit, boxHolds: gate.composerHolds, typed: !!entry.typedInBox, shell: !!entry.shell,
           });
         }
@@ -7572,6 +7680,8 @@ async function pumpQueue(name) {
         armQueueTimer(name);
         return;
       }
+      // Its own `send` has not typed it, and whoever queued it knows: it leaves without a word, as above.
+      if (r && r.untyped) { entry.settle({ delivered: false, dropped: 'gone' }); continue; }
       // The stamp the NEXT entry's boundary test starts from (see queueFor).
       // Only on success: a paste that never reached the pane started no turn,
       // and moving the window for it would hold the entry behind it for a
@@ -7708,6 +7818,11 @@ function enqueueSend(name, text, opts = {}) {
     // (typing.dropReason); the lane's ten minutes without one. The restart
     // sweep's job carries a minute.
     maxWaitMs: Number(opts.maxWaitMs) > 0 ? Number(opts.maxWaitMs) : null,
+    // (entry, name) => Promise<boolean>: is it still wanted, in the session as it is called by now? Asked right before
+    // each look at the gates (pumpQueue).
+    still: typeof opts.still === 'function' ? opts.still : null,
+    // What types it instead of sendTextToPane, given the same. It may leave it untyped: { untyped: true }.
+    send: typeof opts.send === 'function' ? opts.send : null,
     // Whether the paste is followed by Enter. The Screen tab types without
     // submitting (its Enter arrives as its own key op), every other caller
     // means "send this".
@@ -11289,6 +11404,7 @@ const listedStops = new Map();
  * daemon. `on` in an entry: it goes on as things are now, and has only the question to answer that is on its screen.
  * While a look goes on, `before` is the login of the last one that was gone through, and a daemon that is stopped in
  * the middle begins again, whatever login is in use by then.
+ * Beside it stands who goes on by itself once a choice was made for good (lib/accountgoon.js).
  */
 const accountChoice = stateFileLib.open({
   file: path.join(DATA_DIR, 'account-choice.json'), fallback: () => ({}), log, label: 'account choice',
@@ -11354,7 +11470,8 @@ async function accountWait(name, st, paneAt = null) {
   const stop = accountStopAt(st.transcript);
   const asked = (ms) => { if (choice && !choice.askedAt) { choice.askedAt = ms; accountChoice.changed(); } };
   if (stop) asked(stop.refusedAt ?? stop.at);
-  if (accountStop.stands(stop, st)) return { since: stop.at, stop };
+  if (accountStop.stands(stop, st)) return { since: stop.at, stop: standsStopped(name, st, stop) };
+  standing.delete(st.sessionId);
   if (!stop) {
     if (!choice) return null;
     const turn = lastTurnAt(st.transcript);
@@ -11383,6 +11500,322 @@ async function closeChoice(id) {
   if (!approved) return;
   for (const [other, { from }] of Object.entries(open)) if (approved(from, account)) goesOn(open, other);
   accountChoice.changed();
+  lookedFor = null;
+  goOnTick();
+}
+
+// ---- and the others go on, once one was answered for good (lib/accountgoon.js) ----
+
+/** How often Claude Code's file is asked for an answer while a session stands stopped, and what lies between two that go on. */
+const GO_ON_LOOK_MS = Number(process.env.HUGINN_APPD_GO_ON_LOOK_MS) || 10_000;
+const GO_ON_GAP_MS = Number(process.env.HUGINN_APPD_GO_ON_GAP_MS) || 20_000;
+/** Held in its session's queue for longer, a message comes out again, and the session has its turn later. */
+const GO_ON_HELD_MS = 60_000;
+/**
+ * Every Claude Code reads that file for itself, a moment after it was written. So nobody is told any sooner after an
+ * answer, or its question could still come up; and a session that stops this shortly after one goes on by it as well.
+ */
+const GO_ON_SETTLE_MS = 3_000;
+/** So far back from the end of a transcript the note is looked for that says which account its session was started with. */
+const OWNER_REACH = 64 * 1024 * 1024;
+
+/**
+ * The sessions that stand stopped over their account and have had no message since, as accountWait last saw them, by
+ * conversation: { id, stop (ms), name, file (its transcript), seen (ms), from, told }. `from` is the account that it was
+ * started with, null when its transcript names none; `told`, whether it has had its message for this stop already.
+ * Both are undefined until its transcript was read (learnOf).
+ */
+const standing = new Map();
+/** One that no list has shown for so long is not there any more. Sessions are listed every minute, whoever asks. */
+const STANDING_MS = 5 * 60_000;
+
+/** The login this host is signed in to, by its slug: set at a switch and at headroom's looks. Null before the first one. */
+let loginInUse = null;
+/** Claude Code's own file at the last look: its change key, when it was written (ms), the pairs, the account signed in. */
+let agreed = { key: null, written: 0, pairs: [], account: null };
+/** The answers in it that were not taken yet, by their pair: when each was first seen and how old the file was then (ms). */
+const answers = new Map();
+/** The switch (accountChoice's `at`) after which the pairs were looked at. Null: one look is due, whoever waits. */
+let lookedFor = null;
+/** An answer is taken once: so many looks in a row were made again, because a stopped session could not be read. */
+let unreadLooks = 0;
+/** Whether there was no room for anybody (roomToGoOn) when the next one in line was to go on. */
+let noRoom = false;
+
+/** The account this host is signed in to. Null when nobody can tell, undefined while a change of it is being looked at. */
+function hostAccount() {
+  const { slug, account } = accountChoice.get();
+  if (!loginInUse || slug !== loginInUse) return undefined;
+  if (account && agreed.account && account !== agreed.account) return undefined;
+  return account || agreed.account;
+}
+
+/** [stop] stands in the conversation of [st], session [name]. Returned with what can be said of it besides (lib/accountgoon outlook). */
+function standsStopped(name, st, stop) {
+  // One whose sign-in is gone, or that has a message already, does not go on by an answer in another session. Nor does one
+  // that has no time in its record (`refusedAt`), where `at` is that of the work before it.
+  if (!st.sessionId || !stop.moved || stop.message || stop.refusedAt === null) {
+    standing.delete(st.sessionId);
+    // The message may be the daemon's own, with its hook's word still to come.
+    const itsOwn = accountGoOn.onItsWay(accountChoice.get(), { id: st.sessionId, stop: stop.at }, Date.now());
+    return itsOwn ? { ...stop, goesOn: true } : stop;
+  }
+  const had = standing.get(st.sessionId);
+  const s = had && had.stop === stop.at ? had : { id: st.sessionId, stop: stop.at, from: undefined, told: undefined };
+  standing.set(s.id, Object.assign(s, { name, file: st.transcript, seen: Date.now() }));
+  return { ...stop, ...accountGoOn.outlook(accountChoice.get(), s, hostAccount(), Date.now(), { held: noRoom, coming: [...answers.keys()] }) };
+}
+
+/** Reads from its transcript what [s] of `standing` does not say yet, once. A read that fails is made again. */
+async function learnOf(s) {
+  if (s.from !== undefined) return;
+  let failed = false;
+  const read = async (from, max) => {
+    const got = await transcriptSliceAsync(s.file, from, max);
+    if (!got) failed = true;
+    return got;
+  };
+  const owner = await accountSwitch.lastOwner(read, { reach: OWNER_REACH });
+  // A stop is as old as its first refusal. Of one that was refused again only the last may be in sight, so it is the
+  // stop that it was told of until Claude has answered since.
+  const before = (accountChoice.get().told || {})[s.id];
+  let answered = null;
+  if (before !== undefined && before !== s.stop) {
+    for (const max of [256 * 1024, 4 * 1024 * 1024]) {
+      const { size = 0 } = await read(Infinity, 0) || {};
+      const end = await read(size - max, max);
+      answered = end && accountStop.answeredAt(end.buf);
+      if (answered || size <= max) break;
+    }
+  }
+  if (failed) return;
+  if (!owner) log(`account: ${s.name}: its transcript does not say which account it was started with, so no answer in another session sets it going`);
+  s.told = before !== undefined && !(answered > before);
+  s.from = owner && owner.via === 'login' ? owner.account : null;
+}
+
+/** Is session [name] being ended, archived or restarted, or does it wait for that? */
+const leaving = (name) => softEnds.has(name) || archiveIntents.has(name) || restarts.has(name);
+
+/**
+ * Those that stand stopped now and may be sent a message, with the account of each: { stopped, unread }. `unread`: one
+ * of them could not be read, so it is not among them. Null when no list came.
+ */
+async function stoppedNow() {
+  const rows = await listSessions();
+  if (!rows) return null;
+  const stopped = [];
+  let unread = false;
+  for (const row of rows) {
+    const s = standing.get(row.claudeSessionId);
+    if (!s || !accountGoOn.maySend(row) || leaving(row.name)) continue;
+    if (row.needs === 'account') {
+      if ((await accountQuestionLook(row.name, row.paneActivityAt)).up) continue;   // that is its person's
+      await learnOf(s);
+      if (s.from === undefined) unread = true; else stopped.push({ ...s, name: row.name });
+    } else if (row.state !== 'attention') {
+      // It has gone on, and leaves `standing` as that is seen; or the list could not tell.
+      const st = readSessionState(row.name);
+      if (st) await accountWait(row.name, st, row.paneActivityAt);
+      unread ||= standing.has(s.id);
+    }
+  }
+  return { stopped, unread };
+}
+
+/** What is larger is not read: parsing it holds everything else up, at each of its changes. That is said once. */
+const AGREED_MAX = 8 * 1024 * 1024;
+let tooLarge = false;
+
+/** Claude Code's own file into `agreed`, read when it is another than at the last look. False when that did not work. */
+async function readAgreed(st) {
+  if (stateFileLib.changeKey(st) === agreed.key) return true;
+  const read = st ? await stateFileLib.readSmall(CLAUDE_CONFIG_PATH, { cap: AGREED_MAX }).catch(() => ({})) : { st, text: '{}' };
+  if (read.refused && !tooLarge) log(`account: ~/.claude.json ${read.st.size > AGREED_MAX ? 'is larger than 8 MB' : read.refused}, so an answer that is given for good is not seen`);
+  tooLarge = !!read.refused;
+  let config = null;
+  try { config = JSON.parse(read.text); } catch { /* being written, or not to be read: at the next look */ }
+  const pairs = accountSwitch.movesIn(config);
+  if (!pairs) return false;
+  // As old as what was read, which may be younger than the look at it.
+  agreed = {
+    key: stateFileLib.changeKey(read.st), written: read.st ? read.st.mtimeMs : 0, pairs,
+    account: normUuid(config.oauthAccount && config.oauthAccount.accountUuid),
+  };
+  return true;
+}
+
+/**
+ * Has somebody answered for good? Claude Code's own file says so. It is asked by a stat, and read when it has changed:
+ * while a session stands stopped or waits to go on, and once after every start, switch and choice.
+ */
+async function lookForAnswer() {
+  const kept = accountChoice.get();
+  const first = !Array.isArray(kept.moves);
+  const waited = standing.size > 0 || accountGoOn.inLine(kept).length > 0;
+  if (!first && (!loginInUse || kept.slug !== loginInUse || (!waited && lookedFor === kept.at))) return;
+  lookedFor = kept.at;   // a choice that is made from here on has a look of its own (closeChoice)
+  if (!(await takeAnswer(first))) lookedFor = null;
+}
+
+/**
+ * One look at the file. An answer sets all going that stand stopped over it now; the [first] look of all only learns
+ * what there is. False when it has to be made again: so it is for each answer, which is taken at the second look. By
+ * then those have stopped, too, that had not read of it yet (GO_ON_SETTLE_MS).
+ */
+async function takeAnswer(first) {
+  const st = await fs.promises.stat(CLAUDE_CONFIG_PATH).catch((e) => (e.code === 'ENOENT' && first ? null : undefined));
+  if (st === undefined || !(await readAgreed(st))) return false;
+  if (first) { accountChoice.get().moves = agreed.pairs; accountChoice.changed(); return true; }
+  const news = accountGoOn.newPairs(accountChoice.get(), agreed.pairs);
+  for (const p of answers.keys()) if (!news.includes(p)) answers.delete(p);
+  for (const p of news) if (!answers.has(p)) answers.set(p, { at: Date.now(), written: agreed.written });
+  const early = news.filter((p) => Math.abs(Date.now() - answers.get(p).at) < GO_ON_SETTLE_MS);
+  const found = news.length > early.length ? await stoppedNow() : { stopped: [] };
+  if (!found || (found.unread && unreadLooks++ < 6)) return false;
+  // From here on without a wait: what is new is judged and written down in one step.
+  unreadLooks = 0;
+  const kept = accountChoice.get();
+  const pairs = agreed.pairs.filter((p) => !early.includes(p));
+  if (String(kept.moves) === String(pairs)) return !early.length;
+  // What stood in the file before a session stopped is no answer to that. Which of the two came first nobody can tell of a
+  // stop from the future (the clock was put back since), and then the answer counts.
+  const lastFor = (from) => news.filter((p) => !early.includes(p) && accountGoOn.leadsFrom(p, from))
+    .map((p) => answers.get(p)).sort((a, b) => b.written - a.written)[0];
+  const before = found.stopped.map((s) => ({ ...s, ...lastFor(s.from) }))
+    .filter((s) => s.stop < s.written + GO_ON_SETTLE_MS || s.stop > Date.now());
+  const going = accountGoOn.answered(kept, pairs, before, Date.now());
+  accountChoice.changed();
+  if (going.length) {
+    log('account: answered for good in one session, so these go on by themselves, one after the other: '
+      + going.map((s) => s.name).join(', '));
+  }
+  return !early.length;
+}
+
+/**
+ * Is there room for work that goes on by itself, for every session or for those on Fable alone: { any, fable }? Not
+ * where the account's usage is as good as used up, nor during a hold on new work (lib/sentinels.js).
+ */
+async function roomToGoOn() {
+  const settings = loadHeadroomSettings();
+  const windows = activeWindowsNow();
+  const full = (w) => ['red', 'exhausted'].includes(headroomLib.classify(windows[w], settings));
+  const held = (name) => fs.promises.access(path.join(HEADROOM_DIR, name)).then(() => true, () => false);
+  const any = !full('session') && !full('weekly_all') && !(await held('STOP'));
+  return { any, fable: any && !full('weekly_fable') && !(await held('STOP-FABLE')) };
+}
+
+/**
+ * May [n] of the line be told to go on, in session [name]? `yes`; `gone`, when its stop does not stand any more or is
+ * too old by now, somebody has written since, or nothing is to be sent there by itself; or `wait`, while something is
+ * asked there, a message would bring its question up after all (the host has been signed in to a third account since),
+ * there is no room for its work, or nobody can tell.
+ */
+async function mayGoOn(n, name) {
+  const st = readSessionState(name);
+  if (!st || st.sessionId !== n.id || !st.transcript || leaving(name)) return 'gone';
+  const { autoResume, family } = headroomForSession(n.id, { meta: await loadSessionMetaAsync(n.id) });
+  if (autoResume === false) return 'gone';
+  const room = await roomToGoOn();
+  if (await lastWorkAtAsync(st.transcript) === null) return 'wait';
+  const stop = accountStopAt(st.transcript);
+  if (!stop || stop.at !== n.stop || stop.message || !accountGoOn.young(stop.at, Date.now())) return 'gone';
+  const here = hostAccount();
+  if (st.state === 'attention' || !here || !accountGoOn.asksNothing(accountChoice.get(), n.from, here)) return 'wait';
+  if (!(family === 'fable' ? room.fable : room.any)) return 'wait';
+  // The session that the answer was given in looks stopped until its message is in the transcript.
+  return st.state === 'running' && st.stateSinceMs > stop.refusedAt && Date.now() - n.at < 60_000 ? 'wait' : 'yes';
+}
+
+/**
+ * Is [name] still the session of [n]? Not when it was renamed, has ended or begun anew since the list was made: which
+ * of them it is, the next list tells.
+ */
+const stillThere = (n, name) => (readSessionState(name) || {}).sessionId === n.id;
+
+/**
+ * mayGoOn, and `wait` too as long as the queue would hold a message there (pumpQueue): a draft, a dialog, a turn. And as
+ * long as Claude Code does not have the pane for itself, at its empty prompt box (claudeAtPrompt).
+ */
+async function readyToGoOn(n, name) {
+  if (!stillThere(n, name)) return 'wait';
+  const may = await mayGoOn(n, name);
+  if (may !== 'yes') return may;
+  if (pendingSendCount(name)) return 'wait';
+  const gate = await checkGates(name);
+  if (accountDialogUp(gate.lines || [])) return 'gone';   // its question is up already, and that is its person's
+  const free = typing.releaseDecision({
+    ...gate, state: typing.stateVerdict(gate.sessionState, Date.now()), draft: typing.jobHold({ composerHolds: gate.composerHolds }),
+  });
+  return free.release && await claudeAtPrompt(name, n.id) ? 'yes' : 'wait';
+}
+
+/**
+ * Tells the next in line to go on, when it is time and there is room. One that cannot be told now keeps its place, and
+ * the turn goes to the one after it.
+ */
+async function nextGoesOn() {
+  if (accountGoOn.expire(accountChoice.get(), Date.now())) accountChoice.changed();
+  const kept = accountChoice.get();
+  if (!accountGoOn.inLine(kept).length || !accountGoOn.due(kept, Date.now(), GO_ON_GAP_MS - GO_ON_LOOK_MS / 2)) return;
+  if (!hostAccount()) return;   // all of them wait for that (mayGoOn), and none is looked at before another
+  noRoom = !(await roomToGoOn()).any;
+  const rows = noRoom ? null : await listSessions({ shared: true });
+  if (!rows) return;
+  for (const n of accountGoOn.inLine(accountChoice.get())) {
+    if (Math.abs(Date.now() - n.at) < GO_ON_SETTLE_MS) continue;
+    const row = rows.find((r) => r.claudeSessionId === n.id);
+    const ready = row && accountGoOn.maySend(row) ? await readyToGoOn(n, row.name) : 'gone';
+    if (ready === 'yes' && await tellToGoOn(n, row.name)) return;
+    if (ready === 'gone') { accountGoOn.leave(accountChoice.get(), n); accountChoice.changed(); }
+  }
+}
+
+/**
+ * Sends [n] of the line its one message, through the queue of its session [name] and what holds a message there. False
+ * when it was not typed after all: it is back in line, and the turn is the next one's.
+ */
+async function tellToGoOn(n, name) {
+  const back = () => { accountGoOn.untell(accountChoice.get(), n); accountChoice.changed(); };
+  // On disk before it is queued: a daemon that ends in between must not find it in line again.
+  accountGoOn.tell(accountChoice.get(), n, Date.now());
+  accountChoice.changed();
+  if (!(await accountChoice.savedThrough(accountChoice.generation(), 5000)) || !stillThere(n, name)) { back(); return true; }
+  const since = Date.now();
+  let later = false;
+  await enqueueSend(name, accountGoOn.MESSAGE, {
+    automated: true, origin: 'account', kind: 'goOn', bareCaret: true,
+    still: async ({ typedInBox }, now) => {
+      const may = await mayGoOn(n, now).catch(() => 'wait');
+      // In the box already, and a dialog came up before its Enter: there it stays, for as long as its stop stands.
+      if (typedInBox) return may !== 'gone';
+      later = may === 'wait' || (may === 'yes' && (Date.now() - since > GO_ON_HELD_MS || pendingSendCount(now) > 1));
+      return may === 'yes' && !later;
+    },
+    // Whoever has the pane by then: it is typed for Claude Code alone, or not at all.
+    send: async (now, text, { typed }) => {
+      const r = await typeIntoClaude(now, text, n.id, { typed });
+      later = !!r.untyped;
+      return r;
+    },
+    onSettle: () => { if (later) back(); },
+  });
+  return !later;
+}
+
+let goOnBusy = false;
+/** One look for an answer, and one turn of the line. Nothing at all while no session is stopped and none waits to go on. */
+async function goOnTick() {
+  if (goOnBusy) return;
+  goOnBusy = true;
+  try {
+    for (const s of [...standing.values()]) {
+      if (Date.now() - s.seen > STANDING_MS) standing.delete(s.id); else await learnOf(s);
+    }
+    await lookForAnswer();
+    await nextGoesOn();
+  } catch (e) { log(`account: ${e.message}`); } finally { goOnBusy = false; }
 }
 
 /**
@@ -18755,6 +19188,7 @@ async function performSwitchLocked(slug) {
 
   const r = accounts.activate(slug, before.email, { held: true });
   if (!r.ok) return { ok: false, error: r.error };
+  loginInUse = slug;
   const after = await accountStatus();
   const nowLive = accounts.readActive();
   if (nowLive && after.loggedIn && after.email) {
@@ -20996,6 +21430,7 @@ async function headroomTickInner() {
   const ident = (planCache.data && planCache.data.account) || null;
   const activeSlug = (activeRec && activeRec.slug) || (ident && ident.slug) || 'active';
   const activeEmail = (activeRec && activeRec.email) || (ident && ident.email) || null;
+  loginInUse = activeRec && activeRec.slug;
   // A sign-in in a terminal is a switch too, and so is one while the daemon was away.
   if (activeRec && accountChoice.get().slug !== activeRec.slug) accountMoved(activeRec.slug, activeRec.email);
   const activeWindows = headroomLib.windowsOf((planCache.data && planCache.data.limits) || []);
@@ -21333,7 +21768,7 @@ async function lookAtRunning(d, slug, seen) {
     const { from = null, askedAt = 0 } = (was.open || {})[id] || {};
     open[id] = { from, askedAt };
   }
-  accountChoice.set({ slug, before, account, at: Date.now(), open });
+  accountChoice.set({ ...was, slug, before, account, at: Date.now(), open });
   for (const { name, claudeSessionId: id } of running.filter((x) => seen.fates.get(x.name) !== 'keeps')) {
     const file = seen.over ? null : transcriptPath(name);
     const owner = file && await accountSwitch.lastOwner((from, max) => transcriptSliceAsync(file, from, max), { over: () => seen.over });
@@ -29286,6 +29721,8 @@ resolveBind().then(async (bind) => {
   reconcileInterruptedRuns();
   deliverOrphanedQueues();
   if (loadAlertState().enabled) { startAlertWatcher(); log('alerts: watcher resumed'); }
+  goOnTick();
+  setInterval(marked('account go on', goOnTick), GO_ON_LOOK_MS).unref();
   // The state-dir watch drives auto soft-end too, which must respond within a
   // second regardless of whether alerts are enabled — so start it here rather
   // than only inside startAlertWatcher. Idempotent (guards on stateWatcher), and

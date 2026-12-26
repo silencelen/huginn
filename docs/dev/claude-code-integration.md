@@ -406,8 +406,8 @@ host's `fastMode` decides. Device runs do not carry it.
 | `<projects>/<slug>/<session-id>/subagents/agent-<id>.jsonl` and `.meta.json`; workflow runs under `subagents/workflows/` and `<session-id>/workflows/` | `lib/agents.js` | One transcript per subagent or workflow member. |
 | `~/.claude/settings.json` | `install-hooks.js`, `server/setup.sh`, `uninstall.sh`, `GET/PATCH /v1/settings/claude` | The `hooks` object, `statusLine`, and the keys named under [How the settings file is edited](#how-the-settings-file-is-edited) (`fastMode`, `fastModePerSessionOptIn`, the three feedback keys). Written, nothing else touched. |
 | `/run/huginn-claude-state/.status/<session>` | `lib/statusline.js` | Claude Code's status-line JSON, as `huginn-statusline` recorded it; the keys listed under [The status line](#the-status-line). |
-| `~/.claude.json` | `cwdIsTrusted` and `lookAtRunning` in `huginn-appd.js`, `lib/accounts.js` | `projects[<dir>].hasTrustDialogAccepted`, read up the directory tree; `approvedAccountMoves` (the pairs of accounts answered with "don't ask again"); `oauthAccount`, the one block that is written, on a switch of accounts. |
-| `~/.claude/sessions/<pid>.json` | `readNativeRegistryAsync` in `huginn-appd.js` | Claude Code's own list of what runs: `sessionId`, `pid`, `procStart`, `name`, `status`, `version`. |
+| `~/.claude.json` | `cwdIsTrusted`, `lookAtRunning` and `lookForAnswer` in `huginn-appd.js`, `lib/accounts.js` | `projects[<dir>].hasTrustDialogAccepted`, read up the directory tree; `approvedAccountMoves` (the pairs of accounts answered with "don't ask again"), where a new one is taken for a person's answer; `oauthAccount`, the one block that is written, on a switch of accounts. |
+| `~/.claude/sessions/<pid>.json` | `readNativeRegistryAsync` in `huginn-appd.js` | Claude Code's own list of what runs: `sessionId`, `pid`, `procStart`, `name`, `status`, `version`. By `sessionId` and `pid` a message that goes out by itself is typed only where its own conversation is open (`claudeAtPrompt`); without a row there it waits. |
 | `~/.claude/.credentials.json` | `lib/accounts.js` | The active login (`claudeAiOauth`). |
 | `~/.claude/shell-snapshots/` in a process's argv | `lib/tasks.js` | The `source <snapshot> && eval '<command>'` wrapper Claude Code puts around Bash tool calls. |
 | The `claude` executable | `lib/models.js` | Model ids appear as literal strings (`strings -n 6`, `claude-(fable\|opus\|sonnet\|haiku)-…`). |
@@ -938,7 +938,23 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
     without the second or third the notice of a switch counts sessions that "may" stop instead of
     naming those that will, and without the second the daemon restarts such a session after an update
     (`hasToChoose`), which then asks; without the last it names some that go on, as it does one for which
-    that was chosen alone: such a choice is written nowhere. Read from 2.1.355. Not known:
+    that was chosen alone: such a choice is written nowhere. A pair that turns up among those keys is taken
+    for a person's answer, and sends the other sessions on that stopped over it (`lookForAnswer`,
+    `lib/accountgoon.js`; "One answer sets the others going" in the API reference). In 2.1.355 the one
+    text about saving a pair is of that question, and `--allow-account-switch` (item 29) is described
+    as good for its own run only. If anything else came to write one, sessions would go on that nobody
+    answered for: look at this when the format moves. The organization counts for Claude Code and not
+    here, where a session's own is not known, so one from another organization asks all the same.
+    What sends them on is typed with nobody watching, so it is typed only where Claude Code is known to
+    read it (`claudeAtPrompt`, `typeIntoClaude`). Who reads is told by the processes (`claudeReads`):
+    Claude Code is taken for it by its program (`lib/runtime.js looksLikeClaude`), and nothing else may read
+    the pane's terminal beside it. Where in Claude Code the keys go is told by the picture: the box between
+    its rules with nothing in it but dim words, no `!` in front, no question, and not the dim
+    `Message @<name>…` of a subagent's box, which looks the same otherwise. Which conversation it has
+    open is told by its own list, `sessions/<pid>.json`. If those words change, a message could go to a
+    subagent; if the box, the program's path or that list does, nobody is sent on, and the sessions stay
+    shown as stopped.
+    Read from 2.1.355. Not known:
     whether the question itself makes a `Notification`, or whether the message that brings it up is
     in the transcript while it stands. So the pane is looked at (`accountWait`): from the message
     after a stop to its first answer, and after a switch in every session that has the choice to make
@@ -951,7 +967,8 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
     Tests: `account-stop.test.js`, `routes-account-stop.test.js`, `alert-account-stop.test.js`,
     `routes-account-stop-notice.test.js`, `account-switch-notice.test.js`,
     `routes-account-switch-notice.test.js`, `routes-account-choice.test.js`,
-    `routes-account-opened-again.test.js`, `routes-account-sweep.test.js`, `resume-account-choice.test.js`.
+    `routes-account-opened-again.test.js`, `routes-account-sweep.test.js`, `resume-account-choice.test.js`,
+    `account-go-on.test.js`, `routes-account-go-on.test.js`, `alert-account-go-on.test.js`.
 29. **The apps' chats after an account switch.** A headless `claude -p --resume` does not ask: since
     2.1.341 it stops before it sends anything, unless `--allow-account-switch` is passed, an option on
     which an older one ends at once. So a chat's turn passes it where it resumes and the version is

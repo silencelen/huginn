@@ -9,6 +9,32 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.30.16 — 2026-12-25
+
+### Added
+- One answer, and the others go on. When a session that stopped because the server's account changed is answered with
+  "Continue, and don't ask again", in an app or in a terminal, every other session that stopped over the same account is
+  sent "Go on from where you stopped.": one after the other, twenty seconds apart, and never twice for the same stop, also
+  where the daemon ends in between.
+- The daemon answers Claude Code's question for nobody. Left out are a session whose auto-resume is off, one that stopped
+  more than a day ago, one that is being ended, archived or restarted, and one whose question is on its screen. A draft in
+  the box or a dialog holds the message, and a session that was written to by then gets none. Nobody goes on while new
+  work is held or the account's usage is nearly used up. An answer counts for a day.
+- The message is typed only where Claude Code itself is known to read it, which is asked again right before it is typed and
+  right before its Enter. Where a shell, an editor or another conversation has the pane by then, nothing is typed, and the
+  session waits and stays shown as stopped.
+- The notice about several sessions that stopped says what one answer does, where that is so for each of them, and which
+  need no answer but a message. Those that go on by themselves are not in it, unless something holds them up for minutes.
+
+### Tests
+- The answer, the order, the pace and everything that holds or leaves out a session, on a clock of the test's own; and
+  with real sessions in a private tmux: one answer in a terminal, two answers in one second, a second switch in the
+  middle, a stop that comes again, and the daemon killed between two of them and between the note and the message.
+- The same where Claude Code was killed or put aside and half a command stands at the shell's prompt, in three shells;
+  where a second window, another conversation, an editor, shell mode, a subagent's box, the transcript or a question is in
+  front, or the pane is scrolled back; and where a shell, a second window, another conversation, a draft or a question
+  comes up right before the paste, or right before the Enter.
+
 ## 3.30.15 — 2026-12-25
 
 ### Security

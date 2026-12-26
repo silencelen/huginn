@@ -201,12 +201,14 @@ function stillTrue(a, obs) {
 
 /**
  * A held notice of sessions that stopped over their account (lib/alerts stopAlert), as `obs` has them now: one notice
- * of those that still stand there, and for each that asks something by now the alert of its question, which nobody
- * has had. `others` are the keys of the rest of the queue: a question that waits there itself is not said twice.
+ * of those that still stand there and do not go on by themselves, and for each that asks something by now the alert of
+ * its question, which nobody has had. `others` are the keys of the rest of the queue: a question that waits there
+ * itself is not said twice.
  */
 function stopsNow(a, obs, others) {
-  const still = a.stopped.filter((n) => (own(obs.accountStops, n) || {}).word === 'stopped');
-  const asks = a.stopped.filter((n) => !still.includes(n) && own(obs.sessions, n) === 'attention' && !others.has(`session:${n}`));
+  const stands = a.stopped.filter((n) => (own(obs.accountStops, n) || {}).word === 'stopped');
+  const still = stands.filter((n) => !own(obs.accountStops, n).goesOn);
+  const asks = a.stopped.filter((n) => !stands.includes(n) && own(obs.sessions, n) === 'attention' && !others.has(`session:${n}`));
   return [...(still.length ? [stopAlert(still, obs, a.heldAt)] : []), ...asks.map((n) => askAlert(n, obs))]
     .map((x) => ({ ...x, heldAt: a.heldAt }));
 }

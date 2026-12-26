@@ -43,6 +43,18 @@ function isRefusal(rec) {
 
 const timeOf = (rec) => { const ms = Date.parse(rec.timestamp); return Number.isFinite(ms) ? ms : null; };
 
+/** The records of the session's own conversation (not a subagent's) in the last bytes of a transcript, the last first. */
+function* fromTheEnd(buf) {
+  for (let b = buf.length; b > 0;) {
+    const a = buf.lastIndexOf(0x0a, b - 1) + 1;
+    let rec = null;
+    // A line that does not parse is the end of a record that starts before these bytes, or one still being written.
+    if (buf[a] === 0x7b) try { rec = JSON.parse(buf.toString('utf8', a, b)); } catch { /* no record */ }
+    b = a - 1;
+    if (rec && rec.isSidechain !== true) yield rec;
+  }
+}
+
 /**
  * The stop that a transcript ends on, from its last bytes, or null: Claude Code's last word in the session's own
  * conversation (not a subagent's) is a refusal.
@@ -61,13 +73,7 @@ function stopInBytes(buf) {
   if (!buf || buf.indexOf(API_ERROR_KEY) === -1) return null;
   let stop = null;
   let message = false;
-  for (let b = buf.length; b > 0;) {
-    const a = buf.lastIndexOf(0x0a, b - 1) + 1;
-    let rec = null;
-    // A line that does not parse is the end of a record that starts before these bytes, or one still being written.
-    if (buf[a] === 0x7b) try { rec = JSON.parse(buf.toString('utf8', a, b)); } catch { /* no record */ }
-    b = a - 1;
-    if (!rec || rec.isSidechain === true) continue;
+  for (const rec of fromTheEnd(buf)) {
     if (rec.type === 'user') message = true;
     if (rec.type !== 'assistant') continue;
     if (!isRefusal(rec)) break;
@@ -75,6 +81,12 @@ function stopInBytes(buf) {
     stop.at = timeOf(rec) ?? stop.at;
   }
   return stop;
+}
+
+/** When Claude last answered in these last bytes of a transcript (ms), or null. A refusal is no answer. */
+function answeredAt(buf) {
+  for (const rec of fromTheEnd(buf)) if (rec.type === 'assistant' && !isRefusal(rec)) return timeOf(rec);
+  return null;
 }
 
 /**
@@ -106,4 +118,4 @@ function refusesRun(ev) {
     && (t.trimStart().startsWith(ANOTHER_ACCOUNT) || refusedResume(t)));
 }
 
-module.exports = { isRefusal, stopInBytes, stands, refusedResume, refusesRun };
+module.exports = { isRefusal, stopInBytes, answeredAt, stands, refusedResume, refusesRun };

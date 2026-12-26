@@ -16,6 +16,7 @@
 // Telegram leads with the state table's glyph, never an emoji (BRAND.md section
 // 8): needs you, finished (ok), answered (working again); anything else is info.
 const { GLYPH } = require('./state-table');
+const { maySend } = require('./accountgoon');
 const ALERT_GLYPH = {
   session_attention: GLYPH.needsYou,
   session_finished: GLYPH.ok,
@@ -215,6 +216,11 @@ const STOP_AGAIN_MS = 10 * 60 * 1000;
  *           listed, under whatever name, so one that is not seen for a look, or is refused once more, is not said twice
  *   word    `stopped`, or else the session's own state
  *   moved   started with another account, so its next message brings up Claude Code's question
+ *   from    that account, where one answer given in another session from there sets this one going (lib/accountgoon.js)
+ *   goesOn  the answer has been given and it goes on by itself, so there is nothing to say of it. Once that is over and it
+ *           stands there still, that is news, whatever was said of it before
+ *   free    its next message brings up no question
+ *   waits   and it is to go on by itself, but cannot: `hold`, while nobody may, or `turn`
  *   seenAt  since when it has waited to be said (ms)
  *   saidAt  when it was said (ms): decideAlerts says those that have the time of this observation, and a tick that
  *           reaches nobody takes it off again. An observation with none before it says nothing of the past, here
@@ -233,18 +239,22 @@ function carryAccountStops(prev, rows, stops, nowMs) {
     const id = r.needs === 'account' ? `${of}${r.stateSince}` : null;
     const had = r.claudeSessionId ? were.find((s) => s.id.startsWith(of)) : own(prev && prev.accountStops, r.name);
     if (!id && !had) continue;
+    const stop = (id && stops.get(r.name)) || {};
     // One that stands stopped has not stopped anew, though the end of its transcript may show only its last refusal.
-    const same = had && (!id || had.id === id || had.word === 'stopped');
+    const same = had && (!id || had.id === id || had.word === 'stopped') && !(id && had.goesOn && !stop.goesOn);
+    const byItself = maySend(r);
     out[r.name] = {
       id: same ? had.id : id,
       word: id ? 'stopped' : r.state ?? null,
-      moved: id ? !!(stops.get(r.name) || {}).moved : had.moved,
+      moved: id ? !!stop.moved : had.moved,
       seenAt: same && had.word === 'stopped' ? had.seenAt : nowMs,
       saidAt: same ? had.saidAt : prev ? null : 1,
       triedAt: (same && had.triedAt) || null,
+      ...(stop.goesOn ? { goesOn: true } : stop.from && byItself ? { from: stop.from } : {}),
+      ...(stop.free ? { free: true, ...(stop.waits && byItself ? { waits: stop.waits } : {}) } : {}),
     };
   }
-  const unsaid = Object.values(out).filter((s) => s.word === 'stopped' && !s.saidAt);
+  const unsaid = Object.values(out).filter((s) => s.word === 'stopped' && !s.saidAt && !s.goesOn);
   const lastSaid = Math.max(0, ...were.map((s) => s.saidAt || 0));
   const due = (s) => nowMs - Math.max(s.seenAt, s.triedAt) >= STOP_GATHER_MS;
   if (nowMs - lastSaid >= STOP_AGAIN_MS && unsaid.some(due)) for (const s of unsaid) s.saidAt = nowMs;
@@ -272,6 +282,30 @@ function askAlert(name, obs) {
   };
 }
 
+/** What one answer does for the others: said only where it is so for every one of [names], and two are from one account. */
+function oneAnswer(names, obs) {
+  const from = names.map((n) => own(obs.accountStops, n).from);
+  return from.every(Boolean) && new Set(from).size < from.length
+    ? ' Answer one of them with "Continue, and don\'t ask again", and the others from that account go on by themselves.' : '';
+}
+
+/**
+ * How [names] go on, all of them started with another account: by the next message, and by themselves where that is so for
+ * every one of them.
+ */
+function howTheyGoOn(names, obs) {
+  const of = names.map((n) => own(obs.accountStops, n));
+  const [each, they, themselves] = names.length === 1 ? ['it', 'It', 'itself'] : ['each', 'They', 'themselves'];
+  const next = `Your next message to ${each}`;
+  const free = of.filter((s) => s.free).length;
+  if (!free) return `${next} brings up the question of how it goes on.${oneAnswer(names, obs)}`;
+  if (free < names.length) return `${next} sets it going, or brings up the question of how it goes on.`;
+  if (of.every((s) => s.waits === 'hold')) {
+    return `${they} will go on by ${themselves}, but not while new work is held or the account's usage is nearly used up. ${next} sets it going at once.`;
+  }
+  return `${of.every((s) => s.waits) ? `${they} should go on by ${themselves}, but could not so far. ` : ''}${next} sets it going.`;
+}
+
 /** a, b and 3 more. */
 const named = (names, max = 10) => names.slice(0, max).join(', ') + (names.length > max ? ` and ${names.length - max} more` : '');
 
@@ -287,10 +321,10 @@ function stopAlert(names, obs, now) {
   const moved = names.every((n) => own(obs.accountStops, n).moved);
   const one = names.length === 1 ? names[0] : null;
   const text = one ? `Claude Code session ${one} stopped: ${moved
-    ? 'it was started with another account. Your next message to it brings up the question of how it goes on.'
+    ? `it was started with another account. ${howTheyGoOn(names, obs)}`
     : 'it could not go on with its sign-in. The last line of its conversation says what to do.'}`
     : `${names.length} Claude Code sessions stopped: ${named(names)}. ${moved
-      ? 'They were started with another account. Your next message to each brings up the question of how it goes on.'
+      ? `They were started with another account. ${howTheyGoOn(names, obs)}`
       : 'They could not go on with the sign-in they were started with. The last line of each conversation says what to do.'}`;
   return {
     key: `sessions-stopped:${now}`,
@@ -316,7 +350,7 @@ function humanDuration(ms) {
  *              sessionsSince?:{name:epochSec}, sessionsAttached?:{name:true},
  *              sessionsProject?:{name:{id, name, role}}, projectBursts?:{projectId:burst},
  *              chatAsks?:{id:{title, asks:[{id, text, fingerprint}]}},
- *              accountStops?:{name:{id, word, moved, seenAt, saidAt}}}
+ *              accountStops?:{name:{id, word, moved, seenAt, saidAt, from?, goesOn?, free?, waits?}}}
  * @param next  current, same shape
  * @param sent  {key: timestampMs} of what has already been said
  * @param now   ms
@@ -344,10 +378,11 @@ function decideAlerts(prev, next, sent, now, prevAt = 0) {
     // Only the TRANSITION into needing an answer. A session that has been waiting
     // for an hour has not become newsworthy again. One that Claude Code stopped
     // over its account has a notice of its own, below; the question that comes
-    // after that is news only as long as nobody was told of the stop.
+    // after that is news only as long as nobody was told of the stop, or where
+    // it was to go on by itself.
     const stop = own(next.accountStops, name);
     const stopWas = own(prev.accountStops, name);
-    const untold = !!stopWas && stopWas.word === 'stopped' && !stopWas.saidAt && !!stop && stop.word === 'attention';
+    const untold = !!stopWas && stopWas.word === 'stopped' && (!stopWas.saidAt || stopWas.goesOn) && !!stop && stop.word === 'attention';
     if (state === 'attention' && (before !== 'attention' || untold) && !(stop && stop.word === 'stopped')) {
       const key = `session:${name}`;
       if (fresh(key)) {
