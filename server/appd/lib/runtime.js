@@ -698,8 +698,10 @@ function takesName(version) { return cliAtLeast(version, NAME_MIN_CLI); }
  */
 const ACCOUNT_SWITCH_MIN_CLI = '2.1.341';
 
-/** Whether a Claude Code of this version takes `--allow-account-switch`; false when the version is unknown. */
-function takesAccountSwitch(version) { return cliAtLeast(version, ACCOUNT_SWITCH_MIN_CLI); }
+/** Whether a Claude Code of this version takes `--allow-account-switch`; false when it is unknown, or one before the first. */
+function takesAccountSwitch(version) {
+  return cliAtLeast(version, ACCOUNT_SWITCH_MIN_CLI) && !String(version).trim().startsWith(`${ACCOUNT_SWITCH_MIN_CLI}-`);
+}
 
 module.exports = {
   stableStringify, settingsDigest, mcpDigest, claudeFingerprint, genOf, cliVersion, claudeVersionFromPath,

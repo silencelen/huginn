@@ -22,8 +22,9 @@ const said = (text, extra = {}) => ({ type: 'assistant', message: { model: 'clau
 const failed = (extra) => ({ type: 'result', is_error: true, num_turns: 0, ...extra });
 
 test('Claude Code takes the option from 2.1.341 on, and an unknown version counts as an older one', () => {
-  for (const v of ['2.1.341', '2.1.355', '2.2.0', '3.0.0']) assert.equal(takesAccountSwitch(v), true, v);
-  for (const v of ['2.1.340', '2.0.399', '1.9.999', 'unknown', '', null, undefined]) assert.equal(takesAccountSwitch(v), false, String(v));
+  for (const v of ['2.1.341', '2.1.341+build.2', '2.1.342-beta', '2.1.355', '2.2.0', '3.0.0']) assert.equal(takesAccountSwitch(v), true, v);
+  // One before 2.1.341 itself may have been made without it.
+  for (const v of ['2.1.340', '2.1.341-beta', '2.1.341-beta.1', '2.0.399', '1.9.999', 'unknown', '', null, undefined]) assert.equal(takesAccountSwitch(v), false, String(v));
 });
 
 test('a refusal over the account is told from an answer that speaks of one, and from every other failure', () => {
