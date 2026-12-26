@@ -55,7 +55,8 @@ version number collided. Entries below are reconstructed from the shipping commi
   message at every moment of a start, also of one that ends again or never draws its box, with the times measured on
   Claude Code 2.1.355, in memory and on a real terminal.
 - A stopped session wherever its state is shown, until a message is answered; its notice over restarts of the daemon,
-  failed deliveries and an alert hold; the notice of a switch on transcripts of several megabytes and on a stuck disk.
+  failed deliveries and an alert hold; an automatic switch between two logins in a real daemon, and its notice on
+  transcripts of several megabytes and on a stuck disk.
 - The tests of a restore's order and of a swept tmux socket wait for the daemon's line before they read it.
 
 ## 3.30.14 — 2026-12-25
