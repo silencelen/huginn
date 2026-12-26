@@ -56,6 +56,7 @@ function show(file) {
   for (const f of [BOX, QUESTION]) delete require.cache[f];
   process.stdout.write('\x1b[2J\x1b[H');
   require(file);
+  process.stdin.on('data', (d) => { if (String(d).includes('\x04')) process.exit(); });   // so `script` says that its own terminal is gone
 }
 
 const there = (what) => fs.existsSync(`${FILE}.${what}`);
