@@ -6061,6 +6061,7 @@ function onTerminal(pid, fd) {
  * look like any other, also like Claude Code's. False where one of these cannot be told:
  * - One of runtime's SHELLS is in front, as the first process of the group that has the terminal. While something runs that
  *   a shell has started, that is itself in front.
+ * - No Claude Code has started it: a hook's may have the terminal for a moment.
  * - It takes its commands from the terminal: no SIGTERM ends it, or no Ctrl+Z stops it (sh(1)). One that runs a script, a
  *   subshell, or the pane's own command (`claude; exec "$SHELL" -l`) leaves both signals as they are. Measured on bash, dash,
  *   zsh, fish, ksh93, mksh and busybox. fish does so only once it has read its settings: so the pane's own shell counts at
@@ -6069,9 +6070,10 @@ function onTerminal(pid, fd) {
  *   draw its prompt (`$(git status)`), but that writes to no terminal.
  */
 function onlyShell(panePid) {
+  let front;
   try {
     const stat = fs.readFileSync(`/proc/${panePid}/stat`, 'utf8');
-    const front = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[5]);
+    front = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[5]);
     const of = (what) => fs.readFileSync(`/proc/${front}/${what}`, 'utf8');
     const argv = of('cmdline').split('\0').slice(0, -1);
     if (!runtimeLib.isShell(argv, of('comm').trim())) return false;
@@ -6080,7 +6082,12 @@ function onlyShell(panePid) {
     const own = front === panePid && onTerminal(front, 0) && argv.slice(1).every((a) => /^-(-.|[^-c]+$)/.test(a));
     if (!own && !has('SigIgn', 'SIGTERM') && !has('SigIgn', 'SIGTSTP') && !has('SigCgt', 'SIGTSTP')) return false;
   } catch { return false; }
-  const reader = paneReader(panePid, procParents());
+  const parents = procParents();
+  for (let pid = front; pid !== panePid && parents.has(pid);) {
+    pid = parents.get(pid).ppid;
+    if ((processNow(pid) || {}).claude) return false;
+  }
+  const reader = paneReader(panePid, parents);
   return !reader || (!reader.claude && !onTerminal(parseInt(reader.id, 10), 1));
 }
 

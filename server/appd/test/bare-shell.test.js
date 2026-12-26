@@ -88,6 +88,8 @@ test('it is none while a Claude Code is there, however that was started, nor whi
     'on another machine, without job control': [100, { 100: LOGIN, 101: ['ssh there', 100, 100] }],
     'with an editor open': [101, { 100: LOGIN, 101: ['claude', 100, 101], 102: ['vi notes', 101, 101] }],
     'with a shell command under way': [101, { 100: LOGIN, 101: ['claude', 100, 101], 102: ['bash -c make', 101, 102, SCRIPT, 'pipe:[4711]'] }],
+    'with a hook that opens a shell, which has the terminal for a moment': [102, { 100: LOGIN, 101: ['claude', 100, 101], 102: ['zsh -ic ring', 101, 102, AT_PROMPT.zsh] }],
+    'the same, by way of a script, in a pane of its own': [103, { 100: ['claude', 1, 100], 102: sh('./hook.sh', 100, 100), 103: ['bash -i', 102, 103, AT_PROMPT.bash] }],
     'no Claude Code, but a program': [101, { 100: LOGIN, 101: ['cat', 100, 101] }],
     'no Claude Code, but a script that asks something': [100, { 100: sh('./setup.sh', 1, 100) }],
     'no Claude Code, but a script that is read from a file': [100, { 100: ['bash', 1, 100, SCRIPT, '/dev/pts/7', '/srv/setup.sh'] }],
