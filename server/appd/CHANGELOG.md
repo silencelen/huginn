@@ -19,9 +19,12 @@ version number collided. Entries below are reconstructed from the shipping commi
   still stands above the question. That box says nothing about what was answered: with anything new under it, it is not
   taken for the prompt.
 - A message that comes while `claude` starts is not run by the login shell when that start ends again, or when `claude`
-  only prints something, as with `-p` or `--version`. It is typed once the prompt box is there, and waits for that for
-  eight seconds at most. With no box by then, or as soon as only a shell is left in the pane, its sender gets an error,
-  and nothing has been typed.
+  only prints something, as with `-p` or `--version`, whatever the shell's prompt looks like. It is typed once the prompt
+  box is there, and waits for that for eight seconds at most; until then it can be deleted or reworded. A question that
+  comes first (folder trust, the list of `--resume`) holds it until that is answered. With neither by then, or as soon as
+  only a shell is left in the pane, its sender gets an error, and nothing has been typed.
+- A shell command that comes while `claude` starts leaves no `!` behind. It stayed in the prompt box, and Claude Code ran
+  the next message as a command.
 - The e-mail addresses in "This session belongs to another account" are not sent to the push service or to Telegram.
   Both messages say only that the session asks, without its options, so it is answered in the app. In the journal,
   addresses are left out of the label of an answer, of the rows of the pane and of what the prompt box holds.
@@ -56,13 +59,18 @@ version number collided. Entries below are reconstructed from the shipping commi
   the same, the chat says so and quotes the message whole.
 - A long message with a `❯` at the start of one of its last lines, as in a terminal's log, goes in once and not twice
   when it is sent during a start.
+- A message that is sent again after a Claude Code was killed with the same one in its box is typed into the next one.
+  Only an Enter was pressed there, so it was lost, while the answer said that it was sent.
+- With `CLAUDE_CODE_ACCESSIBILITY` set, a message that comes while `/fast`, `/effort` or `/mobile` is open is refused with
+  an error. It was lost there, and its Enter could answer the dialog.
 
 ### Tests
 - The wait after such a question against rows that look like a prompt and against older prompt boxes, in memory and with
   a real shell; what a push, a Telegram message and the journal hold of the account question; a rename between two
   answers; a daemon that is held up while it confirms a message; settings saved unchanged, over a broken file too; a
-  message at every moment of a start, also of one that ends again or never draws its box, with the times measured on
-  Claude Code 2.1.355, in memory and on a real terminal.
+  message at every moment of a start, also of one that ends again, asks something first or never draws its box, under
+  prompts with a sign at their end, with a space at their start and with two rows, with the times measured on Claude Code
+  2.1.355, in memory and on a real terminal.
 - A stopped session wherever its state is shown, until a message is answered; its notice over restarts of the daemon,
   failed deliveries and an alert hold; an automatic switch between two logins in a real daemon, and its notice on
   transcripts of several megabytes and on a stuck disk.
