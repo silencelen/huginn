@@ -150,8 +150,12 @@ saved login. When it is on:
   to retry,
 - and at most once every 30 minutes.
 
-A switch changes the login for new work. A session that is already running keeps the account
-it started with until it restarts, which is why the model step-down exists.
+A switch changes the login for new work, not for a session that is already running, which is why
+the model step-down exists. On Claude Code 2.1.347 or later such a session stops at one of its
+next steps after the switch, in the middle of its work, and Huginn shows it as needing you and
+notifies you. Send it a message: Claude Code then asks how it goes on, and you answer in the app
+or in the terminal ("Continue, and don't ask again" holds for every session that goes from the
+one account to the other). On an older Claude Code it keeps the old account until it restarts.
 
 ## Keep a window rotating
 

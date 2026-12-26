@@ -39,6 +39,12 @@ version number collided. Entries below are reconstructed from the shipping commi
 - A message that comes while Claude Code waits for an editor with a window of its own (Ctrl+G with `code --wait`) is sent
   once that is closed. It was left in the box unsent, while the answer said that it was sent. If the editor stays open for
   longer than eight seconds, nothing is typed, and the sender gets an error.
+- A session that Claude Code 2.1.347 or later stopped because the server's account changed reads as one that needs its
+  person, with `needs: "account"`, in the session list, in the watch digest and on its conversation. It read as idle.
+  A minute later one notice names all that stopped in that minute, once per stop. While the question that its next
+  message brings up is on the screen it needs its person as well, also where no hook reports that question.
+- The notice of an automatic account switch names the running sessions that will stop for it, or counts those that may.
+  It said that all of them keep the old account until they restart, which holds only for an older Claude Code.
 - A long message with a `❯` at the start of one of its last lines, as in a terminal's log, goes in once and not twice
   when it is sent during a start.
 
@@ -48,6 +54,8 @@ version number collided. Entries below are reconstructed from the shipping commi
   answers; a daemon that is held up while it confirms a message; settings saved unchanged, over a broken file too; a
   message at every moment of a start, also of one that ends again or never draws its box, with the times measured on
   Claude Code 2.1.355, in memory and on a real terminal.
+- A stopped session wherever its state is shown, until a message is answered; its notice over restarts of the daemon,
+  failed deliveries and an alert hold; the notice of a switch on transcripts of several megabytes and on a stuck disk.
 - The tests of a restore's order and of a swept tmux socket wait for the daemon's line before they read it.
 
 ## 3.30.14 — 2026-12-25

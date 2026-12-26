@@ -402,11 +402,12 @@ host's `fastMode` decides. Device runs do not carry it.
 
 | Path | Read by | What is relied on |
 |---|---|---|
-| `~/.claude/projects/<slug>/<session-id>.jsonl` (slug = the cwd with `/` replaced by `-`) | `lib/transcript.js`, `lib/typing.js`, `lib/limits.js` | Record types `user`, `assistant`, `system`, `queue-operation`, `ai-title`, `permission-mode`; block types `text`, `thinking`, `tool_use`, `tool_result`. |
+| `~/.claude/projects/<slug>/<session-id>.jsonl` (slug = the cwd with `/` replaced by `-`) | `lib/transcript.js`, `lib/typing.js`, `lib/limits.js`, `lib/accountstop.js`, `lib/accountswitch.js` | Record types `user`, `assistant`, `system`, `queue-operation`, `ai-title`, `permission-mode`, `session-owner`; block types `text`, `thinking`, `tool_use`, `tool_result`. |
 | `<projects>/<slug>/<session-id>/subagents/agent-<id>.jsonl` and `.meta.json`; workflow runs under `subagents/workflows/` and `<session-id>/workflows/` | `lib/agents.js` | One transcript per subagent or workflow member. |
 | `~/.claude/settings.json` | `install-hooks.js`, `server/setup.sh`, `uninstall.sh`, `GET/PATCH /v1/settings/claude` | The `hooks` object, `statusLine`, and the keys named under [How the settings file is edited](#how-the-settings-file-is-edited) (`fastMode`, `fastModePerSessionOptIn`, the three feedback keys). Written, nothing else touched. |
 | `/run/huginn-claude-state/.status/<session>` | `lib/statusline.js` | Claude Code's status-line JSON, as `huginn-statusline` recorded it; the keys listed under [The status line](#the-status-line). |
-| `~/.claude.json` | `cwdIsTrusted` in `huginn-appd.js` | `projects[<dir>].hasTrustDialogAccepted`, read up the directory tree. Never written. |
+| `~/.claude.json` | `cwdIsTrusted` and `lookAtRunning` in `huginn-appd.js`, `lib/accounts.js` | `projects[<dir>].hasTrustDialogAccepted`, read up the directory tree; `approvedAccountMoves` (the pairs of accounts answered with "don't ask again"); `oauthAccount`, the one block that is written, on a switch of accounts. |
+| `~/.claude/sessions/<pid>.json` | `readNativeRegistryAsync` in `huginn-appd.js` | Claude Code's own list of what runs: `sessionId`, `pid`, `procStart`, `name`, `status`, `version`. |
 | `~/.claude/.credentials.json` | `lib/accounts.js` | The active login (`claudeAiOauth`). |
 | `~/.claude/shell-snapshots/` in a process's argv | `lib/tasks.js` | The `source <snapshot> && eval '<command>'` wrapper Claude Code puts around Bash tool calls. |
 | The `claude` executable | `lib/models.js` | Model ids appear as literal strings (`strings -n 6`, `claude-(fable\|opus\|sonnet\|haiku)-…`). |
@@ -438,6 +439,16 @@ Notes:
   with `isApiErrorMessage: true` and `apiErrorStatus: 429`. `parseLimitError` reads the window
   and reset time from its text (`You've hit your session limit · resets …`,
   `You're out of usage credits …`).
+- **A session stopped over its account.** Since 2.1.347 a session is bound to the login it was
+  started with, which its transcript names (`{"type":"session-owner","accountUuid":…,"via":"login"}`).
+  Once `~/.claude/.credentials.json` has been written anew under another account, its next request is
+  refused and the turn ends on an `assistant` record with `isApiErrorMessage: true`,
+  `apiError: "stored_login_refused"`, `error: "invalid_request"` and the text "This session belongs
+  to another account, so nothing was sent. Send a message to choose which account to use." None of
+  Huginn's hooks fires and nothing is asked on the screen, so that record is all there is
+  (`lib/accountstop.js`, read by the look that finds the last work, `lastWorkAt`). The rest of the
+  family opens with `Nothing was sent: `. The code decides, or either opening where there is none: a
+  Claude Code that words it differently and drops the code makes such a session read `idle` again.
 - **Injected text.** `machineText` in `lib/transcript.js` holds a list of known bracketed
   openings (`[SYSTEM NOTIFICATION - NOT USER INPUT]`, image captions and others) that Claude Code
   writes into `user` records. A new wording not on the list shows up as a message the person
@@ -896,6 +907,19 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
     A headless `claude -p --resume` does not ask: it stops with `This session was started with …`
     unless `--allow-account-switch` is passed (2.1.341 and later); the app's chats do not pass it.
     Tests: `account-dialog.test.js`, `routes-account-dialog.test.js`, `exit-wait-*.test.js`.
+28. **The stop before that question** (`lib/accountstop.js`, `lib/accountswitch.js`): in the
+    transcript of a session that was refused, the record's `apiError` and the opening of its text
+    (above, under "Files Huginn reads"); the `session-owner` record with `accountUuid` and `via`;
+    `version` in `~/.claude/sessions/<pid>.json`; and the keys of `approvedAccountMoves` in
+    `~/.claude.json`, `<kind>:<account>:<organization>><kind>:<account>:<organization>`. The file
+    names people's addresses: look at the keys only. Without the first the stop goes unseen;
+    without the second or third the notice of a switch counts sessions that "may" stop instead of
+    naming those that will; without the last it names some that go on. Read from 2.1.355. Not known:
+    whether the question itself makes a `Notification`. So the pane is looked at (`accountWait`) from
+    the message after the stop to its first answer; a session that was never refused, whose first
+    message after the switch brings the question up, still reads as its hook says.
+    Tests: `account-stop.test.js`, `routes-account-stop.test.js`, `alert-account-stop.test.js`,
+    `routes-account-stop-notice.test.js`, `account-switch-notice.test.js`.
 
 ### Capturing a new fixture
 
