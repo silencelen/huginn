@@ -885,26 +885,25 @@ function atShellPrompt(lines, { x, y }) {
 /**
  * For how long after its start a Claude Code may have drawn nothing yet, going by the cursor, which the Enter at a shell's
  * prompt leaves at the start of a row. In ms, and 0 when it is not there: one that has drawn its box has it in that.
- * Under everything else, in sight, and with no box there, that has no end: with CLAUDE_CODE_ACCESSIBILITY it is there under
+ * In sight, under everything else, and with no box there, that has no end: with CLAUDE_CODE_ACCESSIBILITY it is there under
  * a few dialogs, too (`/fast`, `/effort`, `/mobile`), which take no message; in the last row, where one fills the pane.
- * A box over it may be an earlier run's, or its own after all, if it leaves the cursor there. A row between them that begins
- * at the edge or names `claude` is most likely the prompt that this was typed at. Any other may be either's: that says
+ * Out of sight, or with other rows under it, it says so for half a minute: a shell goes on like that in the last frame of one
+ * that was killed. On a very busy machine a start takes up to ten seconds; any puts it out of sight 0.04 s before it draws.
+ * A box there may be an earlier run's, or its own after all, if it leaves the cursor like that. A row between them that
+ * begins at the edge or names `claude` is most likely the prompt that this was typed at. Any other may be either's: that says
  * something for ten times as long as a box takes to be drawn (2.1.355: 0.52 s at worst), and for less than a message waits
- * for one. So does a cursor that is out of sight or has other rows under it: a shell goes on like that in the last frame of
- * one that was killed; and any start puts it out of sight up to 0.04 s before it draws something. Out of sight, and with no
- * box there, it says that for half a minute: on a very busy machine a start takes up to ten seconds.
+ * for one.
  */
 function asEnterLeftItMs(lines, { x, y, shown }) {
   if (x !== 0) return 0;
   const plain = lines.map((l) => stripAnsi(String(l)).replace(/\s+$/, ''));
   const last = plain.findLastIndex((l) => l !== '');
-  const none = promptBackAfterMs(lines) === null;
-  if (!shown) return none ? 30_000 : 5_000;
-  if (y < last || (y === last && y < lines.length - 1)) return 5_000;
-  if (none) return Infinity;
+  const under = shown && (y > last || y === lines.length - 1);
+  if (promptBackAfterMs(lines) === null) return under ? Infinity : 30_000;
+  if (!under) return 5_000;
   const box = composerBox(plain, last);
-  const under = plain.slice((box ? box.bottom : unreadBoxBottom(plain, last)) + 1, last + 1);
-  return under.some((l) => /^\S/.test(l) || startsClaude(l)) ? 30_000 : 5_000;
+  const between = plain.slice((box ? box.bottom : unreadBoxBottom(plain, last)) + 1, last + 1);
+  return between.some((l) => /^\S/.test(l) || startsClaude(l)) ? 30_000 : 5_000;
 }
 const SIGNS = new Intl.Segmenter('en', { granularity: 'grapheme' });
 /** How many signs of a row take up room: an accent that is a character of its own (`e\u0301`) stands on the letter before it. */

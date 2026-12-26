@@ -35,8 +35,10 @@ const STARTS = {
 };
 const KILLED = 'the box of one that was killed, with the message in it';
 const ROWS = 'the frame of one that was killed, with a draft of several rows in its box, which still has both its lines';
-/** The shell has gone on in the frame of one that was killed, where its cursor was, and that is still out of sight: the Enter puts it at the start of the frame's next row. */
+/** The shell has gone on in the frame of one that was killed, where its cursor was: the Enter puts it at the start of the frame's next row. It is still out of sight, and [shown] once the new one runs. */
 const inFrame = (...frame) => Object.assign(frame, { frame: true });
+const shown = (frame) => Object.assign([...frame], { frame: true, shown: true });
+const FRAME = inFrame('● Two lists.', '', RULE, `❯ ${TEXT}Killed`, `$ claude${RULE.slice(8)}`, '  ? for shortcuts');
 /** What the screen shows above it: nothing where the pane was made for it, else what was there when it was started by hand. */
 const SCREENS = {
   'a new pane': [],
@@ -47,7 +49,8 @@ const SCREENS = {
   'the last frame of one that ended by /exit': [RULE, '❯ /exit', RULE, '  ❯ /exit       Exit the CLI', '    /context    Visualize current context usage', '', 'Resume this session with:', 'claude --resume 0b5c', '$ claude'],
   'an earlier run\'s box': ['● Two lists.', '', RULE, '❯ ', RULE, '  ? for shortcuts', '', 'Resume this session with:', 'claude --resume 0b5c', '$ claude'],
   [KILLED]: ['● Two lists.', '', RULE, `❯ ${TEXT}`, RULE, '  ? for shortcuts', 'Killed', '$ claude'],
-  'the frame of one that was killed, with the message in its box': inFrame('● Two lists.', '', RULE, `❯ ${TEXT}Killed`, `$ claude${RULE.slice(8)}`, '  ? for shortcuts'),
+  'the frame of one that was killed, with the message in its box': FRAME,
+  'the same, the cursor in sight again': shown(FRAME),
   [ROWS]: inFrame('● Two lists.', '', RULE, '❯ oneKilled', '$ claude', '  three', RULE, '  ? for shortcuts'),
 };
 /** Other prompts it may be typed at, with nothing over them, or an earlier run's box: how each looks, and as an Enter leaves it. */
@@ -121,7 +124,7 @@ const written = () => [...(p.now < p.narrows ? p.above : wrapped(p.above.join('\
  */
 const UNDER = { under: true };
 const cursor = () => (p.line === null && drawn() ? (p.cursor.under ? { x: 0, y: Math.min(written().length, 29), shown: !p.cursor.hidden } : { x: 2, y: 5, shown: false, ...p.cursor })
-  : p.above.frame && p.line === null ? { x: 0, y: p.above.findLastIndex((l) => l.startsWith('$ claude')) + 1, shown: false }
+  : p.above.frame && p.line === null ? { x: 0, y: p.above.findLastIndex((l) => l.startsWith('$ claude')) + 1, shown: !!p.above.shown }
     : { x: written().at(-1).length, y: Math.min(written().length, 30) - 1, shown: p.line !== null || !marked() });
 const shows = () => written().map((l) => l.trimEnd()).slice(-30);
 const answer = (stdout) => ({ err: null, stdout, stderr: '' });
@@ -236,7 +239,7 @@ test('where the start ends again nothing is typed for the shell to run, and the 
         const wrong = [];
         const by = start.ends - 12;
         // Typed at that prompt, or there under an earlier run's box; the pane's own command, or typed under the box of one that said more.
-        const screens = [above, [...OLD_BOX, ...above], ...(shell in PROMPTS ? [] : [[], ...Object.values(SCREENS).slice(-4)])];
+        const screens = [above, [...OLD_BOX, ...above], ...(shell in PROMPTS ? [] : [[], ...Object.values(SCREENS).slice(-5)])];
         for (let at = 0; at < by; at += Math.max(9, by / (slow ? 2 : shell in PROMPTS ? 5 : 9))) {
           for (const screen of screens) {
             const w = await sent({ ...start, text, at, above: screen, prompt });
@@ -331,7 +334,7 @@ test('nothing else waits: not a Claude Code that has drawn something, no other p
     'one with a screen that is not known here': { ...has(['  Fast mode', '', '  esc to cancel'], 0, 4, false), at: 30_000 },
     'one with a field to type in': has(['  Add directory', '', '  > ', '  esc to cancel'], 4, 3, false),
     'one with a box that is not known here, and the cursor in sight in that': has(['╭──────╮', '│ >    │', '╰──────╯'], 4, 2, true),
-    'one that has opened an editor': has(['', '~', '~', '"notes" [New]'], 0, 1, true),
+    'one that has opened an editor': { ...has(['', '~', '~', '"notes" [New]'], 0, 1, true), at: 30_000 },
     'one with a last row like a shell\'s, the cursor out of sight': { ...has(['Press any key'], 0, 2, false), at: 30_000 },
     'another program': { ...none, name: 'cat' }, 'one on another machine': { ...none, name: 'ssh' },
     'a sign-in that waits for its code': { ...none, above: ['Browser didn\'t open? Use the url below to sign in', '', 'Paste code here if prompted > '] },
@@ -344,10 +347,10 @@ test('nothing else waits: not a Claude Code that has drawn something, no other p
 });
 
 test('for a while a screen that is not known here, the cursor at the edge, may be a start: it gets no message before that is over', async () => {
-  // Out of sight half a minute, and five seconds in sight and over the last row, or with a box there, as one leaves it that parks its cursor.
+  // Half a minute, and five seconds with a box there, as one would leave it that parks its cursor.
   for (const [what, over, asks, cursor] of [
     ['a dialog', 30_000, ['  Fast mode', '', '  esc to cancel'], { under: true, hidden: true }],
-    ['an editor', 5_000, ['', '~', '~', '"notes" [New]'], { x: 0, y: 2, shown: true }],
+    ['an editor', 30_000, ['', '~', '~', '"notes" [New]'], { x: 0, y: 2, shown: true }],
     ['a box', 5_000, [RULE, '❯ ', RULE, '  ? for shortcuts'], { under: true, hidden: true }],
   ]) {
     for (const at of [400, 3_000, over - 7_000, over - 100].filter((ms) => ms > 0)) {
