@@ -11161,13 +11161,13 @@ const listedStops = new Map();
  * yet to choose how they go on: { slug, account, at (ms), open: { <conversation>: { from (its account), askedAt } } }.
  * Written at a switch, of the sessions that run then (lookAtRunning), and for a conversation that is opened again after
  * it (openedAgain); kept over a restart of the daemon. `on` in an entry: it goes on as things are now, and has only the
- * question to answer that is on its screen. While a look goes on, `before` is the login of the one before it, and a
- * daemon that is stopped in the middle of it begins again there.
+ * question to answer that is on its screen. While a look goes on, `before` is the login of the last one that was gone
+ * through, and a daemon that is stopped in the middle begins again, whatever login is in use by then.
  */
 const accountChoice = stateFileLib.open({
   file: path.join(DATA_DIR, 'account-choice.json'), fallback: () => ({}), log, label: 'account choice',
 });
-if ('before' in accountChoice.get()) accountChoice.get().slug = accountChoice.get().before;
+if ('before' in accountChoice.get()) accountChoice.get().slug = null;
 const choiceOf = (st) => (accountChoice.get().open || {})[st.sessionId] || null;
 
 /** Conversation [id] of [open] goes on without a choice; but a question that is on its screen stands until it is answered. */
@@ -21182,7 +21182,8 @@ async function lookAtRunning(d, slug, seen) {
   // The first look of all, on a host this daemon has never switched: only a session of another account says that
   // somebody has.
   const was = accountChoice.get();
-  const first = !was.slug && !hstate().arbiter.lastSwitchAt;
+  const before = ('before' in was ? was.before : was.slug) ?? null;
+  const first = !before && !hstate().arbiter.lastSwitchAt;
   // All of them from the start, those that have stopped as well, and each as it was: one that asks does so all the
   // while, however long it takes to go through them.
   const open = {};
@@ -21191,7 +21192,7 @@ async function lookAtRunning(d, slug, seen) {
     const { from = null, askedAt = 0 } = (was.open || {})[id] || {};
     open[id] = { from, askedAt };
   }
-  accountChoice.set({ slug, before: was.slug ?? null, account, at: Date.now(), open });
+  accountChoice.set({ slug, before, account, at: Date.now(), open });
   for (const { name, claudeSessionId: id } of running.filter((x) => seen.fates.get(x.name) !== 'keeps')) {
     const file = seen.over ? null : transcriptPath(name);
     const owner = file && await accountSwitch.lastOwner((from, max) => transcriptSliceAsync(file, from, max), { over: () => seen.over });

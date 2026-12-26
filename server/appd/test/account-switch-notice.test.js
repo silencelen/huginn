@@ -211,6 +211,8 @@ test('those that will stop, may or have already have a choice to make, and what 
     // The first look after an update, where the daemon had switched before, and where it never has.
     [{}, 1, all],
     [{}, 0, { 'id-build': build, 'id-stopped': stopped }],
+    // It was stopped in the middle of the look after a switch, and begins again.
+    [{ slug: null, before: C, open: { 'id-nothing': { from: null, askedAt: 0 } } }, 0, all],
   ]) {
     w.choice = before;
     w.state.arbiter.lastSwitchAt = lastSwitchAt;

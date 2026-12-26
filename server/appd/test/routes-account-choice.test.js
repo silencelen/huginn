@@ -410,4 +410,13 @@ test('a daemon that is stopped in the middle of that begins again', async () => 
   await screen(name, QUESTION);
   assert.deepEqual(await shown(name), NEEDS_YOU);
   assert.equal(await looksDuring(other, async () => { await draws(other); await list(3); }), 0, 'it goes on with its own account');
+  await screen(name, BOX);
+
+  // Also where the account from before that switch is in use again by then.
+  await held(other, () => activate(ONE));
+  await stopDaemon(daemon);
+  released();
+  signIn('tok-two');
+  await switched(start);
+  assert.equal(await looksDuring(other, async () => { await draws(other); await list(3); }), 0);
 });
