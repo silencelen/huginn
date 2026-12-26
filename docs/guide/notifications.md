@@ -115,7 +115,8 @@ Watched computers going offline or coming back go to the relay only.
 | Always | every alert, in addition to push and the apps. |
 
 A session or chat alert that reached nobody (no push delivered, and the relay exited non-zero or
-timed out) is tried again on the next pass.
+timed out) is tried again on the next pass. The one about sessions that stopped because the server's
+account changed is tried again every minute.
 
 ### Turn them on
 

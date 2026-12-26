@@ -219,6 +219,7 @@ const STOP_AGAIN_MS = 10 * 60 * 1000;
  *   saidAt  when it was said (ms): decideAlerts says those that have the time of this observation, and a tick that
  *           reaches nobody takes it off again. An observation with none before it says nothing of the past, here
  *           either: 1, which is no notice
+ *   triedAt when a notice of it last reached nobody (ms): the next try is a minute later
  *
  * @param prev  the previous observation, or null
  * @param rows  listSessions() rows
@@ -240,11 +241,13 @@ function carryAccountStops(prev, rows, stops, nowMs) {
       moved: id ? !!(stops.get(r.name) || {}).moved : had.moved,
       seenAt: same && had.word === 'stopped' ? had.seenAt : nowMs,
       saidAt: same ? had.saidAt : prev ? null : 1,
+      triedAt: (same && had.triedAt) || null,
     };
   }
   const unsaid = Object.values(out).filter((s) => s.word === 'stopped' && !s.saidAt);
   const lastSaid = Math.max(0, ...were.map((s) => s.saidAt || 0));
-  if (nowMs - lastSaid >= STOP_AGAIN_MS && unsaid.some((s) => nowMs - s.seenAt >= STOP_GATHER_MS)) for (const s of unsaid) s.saidAt = nowMs;
+  const due = (s) => nowMs - Math.max(s.seenAt, s.triedAt) >= STOP_GATHER_MS;
+  if (nowMs - lastSaid >= STOP_AGAIN_MS && unsaid.some(due)) for (const s of unsaid) s.saidAt = nowMs;
   return out;
 }
 

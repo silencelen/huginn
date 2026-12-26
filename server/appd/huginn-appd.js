@@ -22841,7 +22841,9 @@ async function alertTickInner(st, hold = null, readChats = null) {
   }
 
   const { alerts: decided, sentUpdates } = decideAlerts(st.prev, observation, st.sent, now, st.prevAt || 0);
-  for (const a of decided) if (a.stopped) log(`alerts: stopped over the account: ${a.stopped.join(', ')}`);
+  // A stop may stand for days. While nobody can be reached, its notice is tried every minute and in the journal once.
+  const triedBefore = (a) => a.stopped.every((n) => observation.accountStops[n].triedAt);
+  for (const a of decided) if (a.stopped && !triedBefore(a)) log(`alerts: stopped over the account: ${a.stopped.join(', ')}`);
 
   // ---- a hold: a display is showing Huginn itself (lib/alerthold.js) ----------
   //
@@ -23005,6 +23007,12 @@ async function alertTickInner(st, hold = null, readChats = null) {
   if (undelivered.length) {
     const prevObs = st.prev || {};
     for (const a of undelivered) {
+      if (a.stopped) {
+        // Not said after all, by a hold's release either: a later tick does, with whatever has stopped by then.
+        if (!triedBefore(a)) log(`alerts: ${a.kind} for ${a.stopped.join(', ')} reached nobody — tried again every minute`);
+        for (const n of a.stopped) Object.assign(observation.accountStops[n], { saidAt: null, triedAt: now });
+        continue;
+      }
       // ⚠ A RELEASED ALERT HAS NO EDGE TO ROLL BACK TO. Its transition was
       // consumed ticks ago, while the hold was live, so restoring the previous
       // observation would recreate nothing and the alert would be gone for good.
@@ -23018,10 +23026,7 @@ async function alertTickInner(st, hold = null, readChats = null) {
         log(`alerts: held ${a.kind} for ${a.subject} reached nobody — kept for the next tick`);
         continue;
       }
-      if (a.stopped) {
-        // Not said after all: the next tick does, with whatever has stopped by then.
-        for (const n of a.stopped) observation.accountStops[n].saidAt = null;
-      } else if (a.kind === 'chat_attention') {
+      if (a.kind === 'chat_attention') {
         // The request leaves this observation, so the next tick sees it arrive
         // again and re-decides it; the chat's other requests stay as seen.
         const cur = observation.chatAsks[a.subject];

@@ -29,8 +29,8 @@ function watcher({ mode = 'always', prev = null, push = true, clientState = clie
   const copy = (o) => JSON.parse(JSON.stringify(o));
   let saved = { enabled: true, mode, sent: {}, prev, prevAt: prev ? T0 - 10 * S : undefined, delivered: 0, lastAt: null };
   // `stops`: what the session list knows of each stop beyond its row. `asking`: whose screen shows the account question.
-  // `refuses`: what the push service does not take.
-  const world = { sessions: [], up: true, refuses: () => false, pushed: [], relayed: [], logs: [], stops: new Map(), asking: new Set() };
+  // `refuses`: what the push service does not take. `tried`: when something was sent, whether or not it arrived.
+  const world = { sessions: [], up: true, refuses: () => false, tried: [], pushed: [], relayed: [], logs: [], stops: new Map(), asking: new Set() };
   /** A daemon started on what the last one left on disk. */
   world.restart = () => {
     const { fns } = lift(['alertTickInner'], {
@@ -41,7 +41,7 @@ function watcher({ mode = 'always', prev = null, push = true, clientState = clie
       captureScreen: async (name) => ({ lines: [name] }), questionsFor: () => [], questionsLib,
       promptFor: (name) => ({ prompt: world.asking.has(name) ? { question: 'This session belongs to another account', options: [{ number: 1, label: 'Copy to someone@example.com and continue' }], fingerprint: 'f' } : null }),
       accountDialogUp: ([name]) => world.asking.has(name),
-      deliverPush: async (a) => { if (!world.up || !push || world.refuses(a)) return { sent: 0 }; world.pushed.push({ ...copy(a), at: (clock.ms - T0) / S }); return { sent: 1 }; },
+      deliverPush: async (a) => { world.tried.push((clock.ms - T0) / S); if (!world.up || !push || world.refuses(a)) return { sent: 0 }; world.pushed.push({ ...copy(a), at: (clock.ms - T0) / S }); return { sent: 1 }; },
       clientsLib, clientState,
       deliverTelegram: async (text) => { if (!world.up) return false; world.relayed.push(text); return true; },
       loadAlertState: () => copy(saved), saveAlertState: (st) => { saved = copy(st); }, alertHoldLib,
@@ -258,6 +258,35 @@ test('a notice that reaches nobody is sent when something can be reached, once',
   await w.run(120, 300);
   assert.deepEqual(w.news().map((a) => a.text.split('.')[0]), ['3 Claude Code sessions stopped: a, b, c']);
   assert.equal(w.relayed.length, 1);
+});
+
+test('where nobody can be reached it is tried once a minute, and is in the journal once', async () => {
+  for (const [what, mode, hold] of [['nothing is set up', 'fallback', null], ['the relay is off', 'off', null],
+    ['after a hold', 'fallback', { since: T0, until: T0 + 95 * S, by: 'test display' }]]) {
+    const w = watcher({ mode });
+    w.up = false;
+    w.sessions = [row('a'), row('b')];
+    await w.tick(0);
+    stop(w, [stopped('a'), row('b')]);
+    await w.run(10, 90, hold);
+    await w.run(100, 600);
+    const about = () => w.logs.filter((l) => !/holding|held alert/.test(l));
+    const once = about();
+    assert.ok(once.length > 0 && once.length <= 2, `${what}: ${once}`);
+    assert.match(once.at(-1), /\ba\b.*reached nobody/, what);
+    assert.ok(w.tried.length >= 8 && w.tried.every((t, i) => !i || t - w.tried[i - 1] === 60), `${what}: tried at ${w.tried}`);
+    w.restart();
+    await w.run(610, 3600);
+    assert.deepEqual(about(), once, what);
+    // Another one stops: that is news, in the journal too.
+    stop(w, [stopped('a'), stopped('b', 3605)]);
+    await w.run(3610, 7200);
+    assert.equal(about().length, once.length * 2, what);
+    assert.match(about().at(-1), /\ba, b\b.*reached nobody/, what);
+    w.up = true;
+    await w.run(7210, 9000);
+    assert.deepEqual(w.news().map((a) => a.text.split('.')[0]), ['2 Claude Code sessions stopped: a, b'], what);
+  }
 });
 
 test('a hold keeps it back, and afterwards it says what is still true', async () => {
