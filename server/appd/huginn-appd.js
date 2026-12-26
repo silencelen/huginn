@@ -11472,6 +11472,7 @@ async function nextGoesOn() {
   if (accountGoOn.expire(accountChoice.get(), Date.now())) accountChoice.changed();
   const kept = accountChoice.get();
   if (!accountGoOn.inLine(kept).length || !accountGoOn.due(kept, Date.now(), GO_ON_GAP_MS - GO_ON_LOOK_MS / 2)) return;
+  if (!hostAccount()) return;   // all of them wait for that (mayGoOn), and none is looked at before another
   const rows = (await roomToGoOn()).any ? await listSessions({ shared: true }) : null;
   if (!rows) return;
   for (const n of accountGoOn.inLine(accountChoice.get())) {

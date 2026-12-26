@@ -302,13 +302,17 @@ test('the daemon is killed between two of them, and between the note and the mes
   await stopped(account, 'k1', 'k2', 'k3');
   await stopDaemon(daemon);
   agree(account);                                    // answered while it was down
-  fs.writeFileSync(inTmp('data', 'account-choice.json'), JSON.stringify({ ...kept(), toldAt: 0 }));
-  await start(3600_000);                             // the first has its turn at once, the next one in an hour
+  /** The first in line has its turn at once, the next one in an hour. */
+  const startForOne = () => {
+    fs.writeFileSync(inTmp('data', 'account-choice.json'), JSON.stringify({ ...kept(), toldAt: 0 }));
+    return start(3600_000);
+  };
+  await startForOne();
   await goesOn('k1');
   await kill();
 
   fs.writeFileSync(inTmp('block'), `${PFX}k2`);
-  await start();
+  await startForOne();
   await until('the paste into k2', () => fs.existsSync(inTmp('blocked')));
   await kill();
   fs.unlinkSync(inTmp('block'));

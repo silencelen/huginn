@@ -583,6 +583,18 @@ test('nor is anybody sent anything while a switch is still being looked at', asy
   assert.deepEqual(w.names(), ['a', 'b']);
 });
 
+test('the order stays where the daemon learns only in the middle of a turn which account is in use', async () => {
+  const w = await stoppedHost('a', 'b');
+  await w.answers(pair(A, B));
+  w.box.signedIn(null);                          // it was started again just now
+  const { loadSessionMetaAsync } = w.box;
+  w.box.loadSessionMetaAsync = async (id) => { if (id === 'id-b') w.box.signedIn(B); return loadSessionMetaAsync(id); };
+  await w.tick(2);
+  w.box.signedIn(B);
+  await w.tick(5);
+  assert.deepEqual(w.names(), ['a', 'b']);
+});
+
 test('two answers for two pairs in one look set both going', async () => {
   const w = await stoppedHost('a1');
   w.stopped('c1', 50, { account: C });
