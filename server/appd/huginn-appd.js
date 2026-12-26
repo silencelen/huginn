@@ -10875,18 +10875,24 @@ async function softEndTick() {
   // window looks exactly like that — the next holder of the name, or none,
   // settles it. And who waits for its person over its account (accountWait),
   // which no state file says: its `idle` is no end of the work.
-  const waits = new Set();
+  const waits = new Map();
   for (const name of [...softEnds.keys()]) {
     const seen = {};
     await sessionExists(name, seen, { fresh: false });
     const st = readSessionState(name);
-    if (st && st.transcript && await accountWait(name, st, seen.paneAt)) waits.add(name);
+    const over = st && st.transcript ? await accountWait(name, st, seen.paneAt) : null;
+    if (over) waits.set(name, over);
   }
   const now = Date.now();
   for (const [name, pending] of [...softEnds]) {
     const st = readSessionState(name);
-    const { pending: next, action } = stepSoftEnd(pending, waits.has(name) ? 'attention' : st ? st.state : null, now,
+    const over = waits.get(name);
+    // One that had stopped before it was asked to wrap up may go on with just that message. Its stop calls the end off
+    // only once it has got no further by the time it would be ended.
+    const asks = over && !(over.stop && over.since < pending.requestedAt);
+    const { pending: next, action: step } = stepSoftEnd(pending, asks ? 'attention' : st ? st.state : null, now,
       { sessionId: (st && st.sessionId) || null, born: sessionBorn.get(name) || null });
+    const action = step === 'kill' && over ? 'cancel' : step;
     if (action === 'kill') {
       // THE ONE HOOK ARCHIVE ADDS TO THIS PATH. A session wound down by
       // POST /archive gets its card written here, in the instant before the

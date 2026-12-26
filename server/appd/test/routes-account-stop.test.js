@@ -162,17 +162,30 @@ test('a message goes to it at once, and it needs nobody once that is answered', 
   assert.notEqual(on.hash, stopped.hash);
 });
 
-test('one that was to end once it has finished is not ended when it is stopped: it has not', async () => {
-  const name = await session('wrapping', { transcript: RECORDS.slice(0, -1).map((r) => `${JSON.stringify(r)}\n`).join('') });
-  const sent = await api(`/v1/sessions/${name}/soft-end`, { method: 'POST', body: JSON.stringify({ auto: true }) });
-  assert.deepEqual([sent.status, sent.body.auto], [200, true], JSON.stringify(sent.body));
-  await holdFor(SOFT_END_FLOOR_MS, 500, () => hookSays(name, 'running'));   // it is certainly seen at work on that
-  append(name, RECORDS.at(-1));
-  for (let i = 0; i < 2; i++) { hookSays(name, 'idle'); await wait(3_400); }   // the idle nudge, long enough to be ended by
-  const alive = () => { try { sh(['has-session', '-t', `=${name}`]); return true; } catch { return false; } };
-  await until('its end, or the end of that', () => !alive() || new RegExp(`soft-end: ${name} .*auto-end cancelled`).test(readOr(path.join(tmp, 'daemon.log'))), 40_000);
-  assert.equal(alive(), true);
-  assert.deepEqual((await shown(name)).list, ['attention', 'account']);
+test('one that is to end once it has finished is ended then, and not when it is stopped: it has not', async () => {
+  const now = (record) => ({ ...record, timestamp: new Date().toISOString() });
+  const alive = (name) => { try { sh(['has-session', '-t', `=${name}`]); return true; } catch { return false; } };
+  const ended = async ([suffix, transcript, ...then]) => {
+    const name = await session(suffix, { word: 'idle', transcript });
+    const sent = await api(`/v1/sessions/${name}/soft-end`, { method: 'POST', body: JSON.stringify({ auto: true }) });
+    assert.deepEqual([sent.status, sent.body.auto], [200, true], JSON.stringify(sent.body));
+    // It is certainly seen at work on that, which the hook says before the message is in the transcript.
+    await holdFor(SOFT_END_FLOOR_MS, 500, () => hookSays(name, 'running'));
+    append(name, ...then.map(now));
+    for (let i = 0; i < 2; i++) { hookSays(name, 'idle'); await wait(3_400); }   // long enough to be ended by
+    await until(`${suffix}: its end, or the end of that`, () => !alive(name) || new RegExp(`soft-end: ${name} .*auto-end cancelled`).test(readOr(path.join(tmp, 'daemon.log'))), 40_000);
+    return [suffix, alive(name) ? (await shown(name)).list : 'ended'];
+  };
+  const working = RECORDS.slice(0, -1).map((r) => `${JSON.stringify(r)}\n`).join('');
+  assert.deepEqual(await Promise.all([
+    ['stopped-then', working, RECORDS.at(-1)],
+    ['stopped-before', REFUSED],
+    ['goes-on', REFUSED, message(), RECORDS[2]],
+  ].map(ended)), [
+    ['stopped-then', ['attention', 'account']],
+    ['stopped-before', ['attention', 'account']],
+    ['goes-on', 'ended'],
+  ]);
 });
 
 test('the question it asks after that is a state of its own', async () => {
