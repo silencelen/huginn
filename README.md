@@ -48,6 +48,8 @@ What you get:
   limits you set on that machine.
 - **Usage awareness.** Huginn watches your plan's limits, warns before a session runs out,
   and resumes stalled work when the limit resets.
+- **A buddy, if you want one.** A small creature that lives on your server and shows in the apps how
+  things are going. It grows up, and has a garden of its own. See [The buddy](docs/guide/apps.md#the-buddy).
 - **Claude Code knows Huginn.** The client ships skills that teach a Claude Code on your
   computer what `huginn` is and how to diagnose it (`huginn doctor`); the server ships one for
   the sessions it runs.

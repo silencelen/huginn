@@ -61,6 +61,13 @@ Android app.
 - **What sits behind the token.** `/var/lib/huginn-appd/accounts/` holds the full OAuth
   credentials of every saved Claude login, and `/etc/huginn-appd/fcm-service-account.json`, if you
   set up push, is a Google service-account key. Both are readable by root only.
+- **The buddy.** Once you have hatched a [buddy](guide/apps.md#the-buddy), the daemon makes short `claude -p` calls for its
+  words. They have no tools, no MCP servers and no settings, start in an empty folder, and are told counts and kinds of what
+  happens on the server, never a name or any text. Claude Code itself tells each of its runs the account's e-mail address;
+  what the buddy says with that, or with a name out of it, is thrown away. When you pick a town for its garden, the daemon
+  asks Open-Meteo, a free service, for the town and its weather, and tells it the name you typed and the town's position, to
+  a tenth of a degree.
+  `HUGINN_BUDDY=0` turns all of it off.
 
 ### On each computer: huginn core
 
@@ -215,8 +222,8 @@ root can.
 - **No encryption at rest.** Chats, uploads, transcripts and saved logins are plain files under
   `/var/lib/huginn-appd` and `/root/.claude`.
 - **No signed release manifests yet.** Downloads are checked against SHA-256 hashes published in
-  the same release. Windows files are signed with a certificate that is not yet publicly trusted.
-  See [Verify downloads](install/verify.md).
+  the same release. Windows files are signed with a publicly trusted certificate since 2.22.0, but the updaters do not check
+  that signature yet. See [Verify downloads](install/verify.md).
 
 ## Hardening checklist
 

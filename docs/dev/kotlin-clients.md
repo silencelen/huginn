@@ -18,7 +18,7 @@ daemon, and the rules that keep the two apps consistent. Toolchains and build co
 |---|---|---|
 | `:core` | Kotlin Multiplatform, `androidTarget()` + `jvm()` | Wire models (`data/Models.kt`), `HuginnClient`, the route book and the TLS proof, the ANSI/terminal-grid, markdown and syntax renderers, the pure UI rules under `ui/` (transcript grouping and merge, local echo, live-input diffing, prompt gating, the pane lease), `notify/WatchCycle.kt`, the generated device-policy table, update models. |
 | `:ui` | Compose Multiplatform, `androidTarget()` + `jvm()` | The theme (`theme/Theme.kt`, `theme/StateColors.kt`), the markdown and code renderer, the transcript rows, the terminal painter, and the shared screens (rounds, projects, devices, apps, headroom, settings scaffolds). Bundles the IBM Plex fonts under `src/commonMain/composeResources/font/`. |
-| `:app` | Android application, package `com.silencelen.huginn` | Everything that needs a `Context`: push, alarms, workers, the widget, biometric lock, share target, camera, notification channels, DataStore settings. |
+| `:app` | Android application, package `com.silencelen.huginn` | Everything that needs a `Context`: push, alarms, workers, the widgets, biometric lock, share target, camera, notification channels, DataStore settings. |
 | `:app-desktop` | Plain Kotlin JVM + Compose Desktop (one target, not multiplatform) | The window, panes, key handling, command palette, a JSON settings file, and the link to huginn core. |
 
 Source paths follow the usual layout. Kotlin packages are rooted at `com/silencelen/huginn/`:
@@ -115,7 +115,7 @@ way. The security-critical half of the scheme must not exist as two copies that 
 | FCM push, Doze alarms, WorkManager workers | The watch SSE stream (a desktop does not sleep) |
 | Biometric lock, `FLAG_SECURE` | Close to tray, the `huginn://` scheme handler |
 | Share target, camera, MediaStore | Command palette, keyboard model, splitter |
-| The home-screen widget (Glance) | Diagnostics, the setup controller and its huginn core step |
+| The home-screen widgets (Glance) | Diagnostics, the setup controller and its huginn core step |
 | DataStore settings | A JSON settings file (`DesktopSettings`) |
 
 If a feature seems to belong in both columns, look again. Usually the decision is shared and only

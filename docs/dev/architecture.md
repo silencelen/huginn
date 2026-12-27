@@ -309,7 +309,7 @@ One Kotlin codebase in `mobile/` builds both apps:
 |---|---|---|
 | `:core` | Android, JVM | Wire models, `HuginnClient` (every HTTP call either app makes), the route book and TLS pinning, the terminal grid and markdown renderers, pure UI rules |
 | `:ui` | Android, JVM | The shared look: theme, state colours, markdown, transcript rows, the terminal painter |
-| `:app` | Android | Everything that needs a phone: notifications, the background watcher, the widget, the keystore |
+| `:app` | Android | Everything that needs a phone: notifications, the background watcher, the widgets, the keystore |
 | `:app-desktop` | JVM | The desktop frame: window, panes, keys, settings |
 
 Neither app holds session state. They render what the daemon reports and send keystrokes
