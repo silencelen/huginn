@@ -1,6 +1,8 @@
 package com.silencelen.huginn.ui
 
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,25 +11,78 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.CcQueue
 import com.silencelen.huginn.data.QueueEditResult
@@ -35,7 +90,11 @@ import com.silencelen.huginn.data.Screen
 import com.silencelen.huginn.data.TranscriptEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
  * What a queued bubble may do, provided by the shell that holds the client.
@@ -45,9 +104,215 @@ interface QueuedMessageHost {
     fun actions(ev: TranscriptEvent): QueuedEdits.Actions
     fun delete(ev: TranscriptEvent)
     fun edit(ev: TranscriptEvent, text: String)
+
+    /** The words of [ev] as somebody is changing them. Null: it is not open for that. */
+    fun draft(ev: TranscriptEvent): TextFieldValue? = null
+
+    /** [ev] is open, and [words] is what is in it now. Null: they are done with it, and need that no more. */
+    fun write(ev: TranscriptEvent, words: TextFieldValue?) {}
+
+    /** What somebody has written in [ev] is kept, though that cannot be changed just now. */
+    fun kept(ev: TranscriptEvent): Boolean = false
+
+    /** The change to [ev] is on its way. */
+    fun sending(ev: TranscriptEvent): Boolean = false
+
+    /** What [ev] says, by all that is known. */
+    fun words(ev: TranscriptEvent): String = ev.text.orEmpty()
+
+    /** Why the change to [ev] was not made, or null. */
+    fun note(ev: TranscriptEvent): String? = null
+
+    /** The row of [ev], which is open, is there, and [keyboard] is whether that is in it. Null: the list has let go of the row. */
+    fun opened(ev: TranscriptEvent, keyboard: Boolean?) {}
+
+    /** How many times the edge under the list has come up while one is open. */
+    val edges: Int get() = 0
+
+    /** How high the list is, in pixels. */
+    val room: Int get() = Int.MAX_VALUE
 }
 
 val LocalQueuedMessages = staticCompositionLocalOf<QueuedMessageHost?> { null }
+
+/** What somebody is writing in the messages of one conversation that wait their turn, each by its [TranscriptEvent.pendingId]. */
+class QueuedDrafts internal constructor() {
+    /**
+     * What is in a message that is open now ([words]), and what that says itself ([was]).
+     * @property tried a change that was sent, and that nobody has said was refused
+     * @property other the message was changed somewhere else after they had written in it
+     */
+    internal class Draft(val words: TextFieldValue, val was: String, val tried: Tried? = null, val other: Boolean = false) {
+        /** Whether there is anything in it that somebody has written. */
+        val isWritten: Boolean get() = words.text.isNotBlank() && words.text != was
+    }
+
+    /**
+     * A change to [words]. Of the person's messages from [since] on, in seconds, and of those that waited before that,
+     * [said] said just that before it was sent.
+     *
+     * @property lines only the lines of it are other ones. By its words alone it was made before it had been sent.
+     * @property waited when those that waited then had been sent. Once one has been taken it may be shown at the time of that.
+     */
+    internal class Tried(val words: String, val lines: Boolean, val since: Long, val waited: Set<Long>) {
+        var said = 0
+        fun isIn(text: String): Boolean = if (lines) sameLines(text, words) else sameWords(text, words)
+    }
+
+    /** [draft] was in the message [id], which cannot be changed any more. */
+    internal class Left(val id: String, val draft: Draft)
+
+    /**
+     * The messages that are open to be written in, by their ids.
+     *
+     * ⚠ HERE, AND NOT IN THEIR ROWS. A list lets go of a row that is out of view, and of one that is another row from now
+     * on: whatever somebody had typed there went with it, and nothing said so.
+     */
+    internal val drafts = mutableStateMapOf<String, Draft>()
+
+    /** Their ids, the one somebody was in last at the end. */
+    internal var open: List<String> by mutableStateOf(emptyList())
+    internal var left: List<Left> by mutableStateOf(emptyList())
+
+    /** What the server could not put back, of all changes so far. */
+    internal var unsent: List<String> by mutableStateOf(emptyList())
+
+    /** A chat's messages that have been changed, and what each said before: until the conversation has been read again it says that still. */
+    internal val saved = mutableStateMapOf<String, Pair<String, String>>()
+
+    internal fun close(id: String): Draft? {
+        open = open - id
+        return drafts.remove(id)
+    }
+
+    internal fun forget() {
+        drafts.clear()
+        open = emptyList()
+        left = emptyList()
+        unsent = emptyList()
+        saved.clear()
+    }
+
+    /** The messages it was written in are gone, with their whole conversation: whoever wrote it is told that. */
+    internal fun ends() {
+        left = left + open.mapNotNull { id -> drafts[id]?.takeIf { it.isWritten }?.let { Left(id, it) } }
+        drafts.clear()
+        open = emptyList()
+        saved.clear()
+    }
+
+    /** All of it, for another place: nothing stays here. */
+    internal fun goes(): QueuedDrafts = QueuedDrafts().also { it.takes(this); forget() }
+
+    /** All that is in [other] is here from now on. What somebody has written here in one of those messages is later than that: the earlier words are told. */
+    internal fun takes(other: QueuedDrafts) {
+        val (both, more) = other.open.partition { it in drafts }
+        for (id in more) other.drafts[id]?.let { drafts[id] = it }
+        open = more + open
+        left = left + other.left + both.mapNotNull { id ->
+            // Under no message's name: with that it would open again in the one it was written in.
+            other.drafts[id]?.takeIf { it.isWritten && !sameLines(it.words.text, drafts.getValue(id).words.text) }?.let { Left("", it) }
+        }
+        unsent = unsent + other.unsent
+    }
+}
+
+private val SPACES = Regex("\\s+")
+private val LINES = Regex("\\r\\n|\\r|\\n")
+
+/** The same words. What comes back from Claude Code has not all of the white space that was sent. */
+private fun sameWords(a: String, b: String): Boolean = a == b || a.trim().split(SPACES) == b.trim().split(SPACES)
+
+/** The same words in the same lines: at the end of those no white space is sent. */
+private fun sameLines(a: String, b: String): Boolean = a == b || lines(a) == lines(b)
+private fun lines(text: String) = text.trim().split(LINES).map { it.trimEnd().replace("\t", "    ") }
+
+/**
+ * The [QueuedDrafts] of every conversation. The shell has one for as long as it runs, as with [QuestionDraftBook]: a look
+ * at another tab or another conversation, or a phone that is turned or locked, takes away the whole screen, and what
+ * somebody was writing went with that.
+ */
+class QueuedDraftBook {
+    /** @property born when its session began, by the last list of them there was. [sure]: by one that was read since. */
+    private class Place(val drafts: QueuedDrafts = QueuedDrafts(), var born: Long = 0, var sure: Boolean = false)
+
+    // One screen looks here, and what is told of a session comes on other threads.
+    private val all = HashMap<String, Place>()
+    private var listed = emptyMap<String, Long>()
+
+    /** Another number, another server: an answer that comes late from the one before is for drafts nobody looks at any more. */
+    internal var server by mutableIntStateOf(0)
+        private set
+
+    internal fun of(name: String, chat: Boolean): QueuedDrafts = synchronized(all) {
+        all.getOrPut(keyOf(name, chat)) { Place(born = if (chat) 0 else listed[name] ?: 0) }.drafts
+    }
+
+    /** The session [from] is called [to] from now on. */
+    fun move(from: String, to: String) {
+        if (from != to) synchronized(all) { all.remove(keyOf(from, chat = false))?.let { arrives(to, it) } }
+    }
+
+    /** What is in [place] is in the session [to] from now on. Somebody may have opened that by this name already. */
+    private fun arrives(to: String, place: Place) {
+        val there = all[keyOf(to, chat = false)]
+        if (there == null) all[keyOf(to, chat = false)] = place else there.drafts.takes(place.drafts)
+    }
+
+    /**
+     * The [sessions] there are now, by their names, each with the time it began: that it keeps, whatever it is called. One
+     * that has got another name on another device takes along what was written in it. And where one is over and another has
+     * its name, as when the server has brought it back, nobody can change the messages of that any more: they are told in
+     * the new one what they had written.
+     */
+    fun follow(sessions: Map<String, Long>) {
+        synchronized(all) {
+            val before = listed
+            listed = sessions
+            val going = ArrayList<Pair<String, Place>>()
+            for ((key, place) in all.entries.toList()) {
+                if (!key.startsWith(SESSION)) continue
+                val name = key.removePrefix(SESSION)
+                val born = sessions[name]
+                // A place that is newer than the last list is for whichever session has that name now.
+                if (born != null && (born == place.born || !place.sure)) {
+                    place.born = born
+                    place.sure = true
+                    continue
+                }
+                val moved = sessions.entries.singleOrNull { (other, at) -> at == place.born && at != 0L && before[other] != at }?.key
+                if (born == null) {
+                    // Nobody is called that now: what may be on the screen goes along.
+                    if (moved != null) { all.remove(key); going += moved to place }
+                    continue
+                }
+                // This one stays for the session that has the name now: that can be on the screen.
+                if (moved != null) going += moved to Place(place.drafts.goes(), place.born, sure = true) else place.drafts.ends()
+                place.born = born
+            }
+            // ⚠ ONCE ALL OF THEM HAVE LEFT. Two can have got other names since the last list, and one of them the name that the
+            // other had: one after the other they put what was written in both of them into one.
+            for ((to, place) in going) arrives(to, place)
+        }
+    }
+
+    /** That session is over: the next one of that name begins with nothing. */
+    fun drop(session: String) {
+        synchronized(all) { all.remove(keyOf(session, chat = false)) }?.drafts?.forget()
+    }
+
+    /** Another server has other conversations, also where they are called the same. */
+    fun clear() {
+        synchronized(all) {
+            all.clear()
+            listed = emptyMap()
+        }
+        server++
+    }
+
+    private fun keyOf(name: String, chat: Boolean) = if (chat) "chat:$name" else SESSION + name
+    private companion object { const val SESSION = "session:" }
+}
 
 /**
  * The edits of one session or chat: the [QueuedEdits.State], the requests, and
@@ -60,6 +325,7 @@ val LocalQueuedMessages = staticCompositionLocalOf<QueuedMessageHost?> { null }
 class QueuedMessageController internal constructor(
     private val scope: CoroutineScope,
     private val chat: Boolean,
+    private val own: QueuedDrafts = QueuedDrafts(),
 ) : QueuedMessageHost {
 
     var state: QueuedEdits.State by mutableStateOf(QueuedEdits.State())
@@ -88,33 +354,229 @@ class QueuedMessageController internal constructor(
     /** The queue a session draws: the last answer's, until a newer poll arrives. */
     val queue: CcQueue? get() = state.queue(polled)
 
+    /** Of the messages that are open those whose rows the list has, and the one the keyboard is in. */
+    private var there: Set<String> by mutableStateOf(emptySet())
+    private var writer: String? by mutableStateOf(null)
+
+    /** What somebody had written in messages that cannot be changed any more, until they say that they have seen it. */
+    val left: List<String> get() = own.left.map { it.draft.words.text }
+
+    /** What the server took out of the queue and could not put back, of all changes, until then too. */
+    val unsent: List<String> get() = own.unsent
+
+    override fun draft(ev: TranscriptEvent): TextFieldValue? = own.drafts[ev.pendingId]?.words?.takeIf { actions(ev).edit }
+
+    override fun kept(ev: TranscriptEvent): Boolean = own.drafts[ev.pendingId]?.run { words.text != was } == true && !actions(ev).edit
+
+    override fun sending(ev: TranscriptEvent): Boolean = ev.pendingId != null && state.inFlight == ev.pendingId
+
+    override fun words(ev: TranscriptEvent): String = ev.text.orEmpty().let { said -> own.saved[ev.pendingId]?.takeIf { it.first == said }?.second ?: said }
+
+    override fun write(ev: TranscriptEvent, words: TextFieldValue?) {
+        val id = ev.pendingId ?: return
+        if (words != null) {
+            own.drafts[id] = own.drafts[id]?.run { QueuedDrafts.Draft(words, was, tried, other) } ?: QueuedDrafts.Draft(words, words(ev))
+            if (id !in own.open) own.open += id
+        } else if (!sending(ev)) {
+            // Its change may still be refused: until that is known there is nothing to be done with.
+            close(id)
+            unsay(id)
+        }
+    }
+
+    private fun close(id: String): QueuedDrafts.Draft? {
+        if (writer == id) writer = null
+        return own.close(id)
+    }
+
+    private fun unsay(id: String) { if (state.note?.id == id) state = state.copy(note = null) }
+
+    override fun note(ev: TranscriptEvent): String? =
+        state.note?.takeIf { it.id == ev.pendingId }?.text ?: QueuedEdits.CHANGED.takeIf { own.drafts[ev.pendingId]?.other == true }
+
+    /** What the last answer left to say, unless the message it is about is open and says it itself. */
+    internal val note: String? get() = state.note?.takeUnless { it.id in own.drafts && it.id in there }?.text
+
+    /** What the list's last row says now: for whoever follows, something new there is something new at the end of the conversation. */
+    val says: Any get() = listOf(note, unsent, left)
+
+    /** Which of [rows] is open to be written in, for [FollowNewest]: they have these [keys] in the list, and [lead] others are before them. */
+    @Composable
+    fun writing(rows: List<TranscriptGroups.Row>, keys: List<Any>, lead: Int = 0): Follow.Written? {
+        KeepWords(rows)
+        // One that cannot be changed just now shows no words, and the list stays with nothing nobody sees.
+        fun of(id: String) = rows.indexOfLast { row -> row.event?.let { it.pendingId == id && draft(it) != null } == true }
+        val shown = own.open.filter { of(it) >= 0 }
+        val id = shown.lastOrNull { it in there } ?: shown.lastOrNull() ?: return null
+        val at = of(id)
+        val sent = rows.subList(at + 1, rows.size).count { row -> row.event?.let { it.kind == "user" && !it.sidechain } == true }
+        return Follow.Written(lead + at, keys[at], now = id == writer, sent, seen)
+    }
+
+    private val TranscriptGroups.Row.event: TranscriptEvent? get() = (this as? TranscriptGroups.Row.Single)?.event
+
+    /** What the conversation shows now. */
+    private var rows: List<TranscriptGroups.Row> = emptyList()
+
+    /**
+     * Sees to it that nothing somebody has written goes away without their knowing.
+     *
+     * ⚠ BY THE MESSAGE'S OWN ID, AND NEVER BY WHAT IT SAYS. A change to one gives all of them new ids, and where the server
+     * does not say which is which ([com.silencelen.huginn.data.CcQueueItem.first]) nobody can: taken for the next one that
+     * said the same, somebody's words went into a message they had not touched, after theirs had been sent. From such a
+     * server they stand at the end of the conversation, and nothing else is done with them.
+     */
+    @Composable
+    private fun KeepWords(rows: List<TranscriptGroups.Row>) {
+        SideEffect {
+            this.rows = rows
+            compare()
+        }
+        val gone = own.open.filter { isGone(it, rows) }
+        val sure = chat || queue?.certain == true
+        LaunchedEffect(gone, sure) {
+            if (gone.isEmpty()) return@LaunchedEffect
+            delay(if (sure) GONE_MS else UNKNOWN_MS)
+            for (id in gone) if (isGone(id, this@QueuedMessageController.rows)) leave(id)
+        }
+    }
+
+    /** What is written, against what the messages say now. */
+    private fun compare() {
+        // The conversation has been read again since.
+        if (rows.isNotEmpty()) for ((id, said) in own.saved.toList()) if (rows.none { row -> row.event?.let { it.pendingId == id && it.text == said.first } == true }) own.saved.remove(id)
+        for (id in own.open) {
+            val draft = own.drafts[id] ?: continue
+            val now = said(id) ?: continue
+            // While it is on its way the answer to it says so.
+            val made = state.inFlight != id && draft.tried?.isIn(now) == true
+            when {
+                // The answer to that never came. They may have gone on writing.
+                made && sameLines(draft.words.text, now) -> { close(id); unsay(id) }
+                made -> { own.drafts[id] = QueuedDrafts.Draft(draft.words, now); unsay(id) }
+                now == draft.was -> Unit
+                draft.words.text == draft.was -> own.drafts[id] = QueuedDrafts.Draft(TextFieldValue(now, TextRange(minOf(draft.words.selection.max, now.length))), now, draft.tried)
+                else -> own.drafts[id] = QueuedDrafts.Draft(draft.words, now, draft.tried, draft.other || !sameLines(draft.was, now) && !sameLines(draft.words.text, now))
+            }
+        }
+        for (one in own.left) {
+            if (isMade(one.draft)) { own.left -= one; unsay(one.id) }
+            // It can be changed after all: that was not known, or the list had not got it.
+            else if (one.id !in own.drafts && said(one.id) != null) { own.left -= one; own.drafts[one.id] = one.draft; own.open += one.id }
+        }
+    }
+
+    /** What the message [id] says, if that is known for certain and it can be changed. */
+    private fun said(id: String): String? =
+        if (chat) rows.firstNotNullOfOrNull { row -> row.event?.takeIf { it.pendingId == id && actions(it).edit }?.let(::words) }
+        else queue?.takeIf { QueuedEdits.sessionActions(id, it, state).edit }?.items?.firstOrNull { it.key == id }?.text
+
+    /**
+     * Whether one message more than before says what is in [draft], after a change to that whose answer never came: it was
+     * made, and then sent.
+     *
+     * ⚠ ONE MORE, AND NOT JUST ONE. "Go on" is said often: whoever had changed something to that was not told that it had
+     * come too late, as an older message said so already.
+     */
+    private fun isMade(draft: QueuedDrafts.Draft): Boolean = draft.tried?.let { sameLines(it.words, draft.words.text) && saying(it) > it.said } == true
+
+    /** How many of the person's messages say that, of those that waited then and those from then on. */
+    private fun saying(it: QueuedDrafts.Tried): Int =
+        rows.count { row -> row.event?.let { ev -> ev.kind == "user" && !ev.sidechain && (ev.ts ?: it.since).let { at -> at >= it.since || at in it.waited } && it.isIn(ev.text.orEmpty()) } == true }
+
+    /** What was written in the message [id], which cannot be changed any more, stands at the end of the conversation from now on. */
+    private fun leave(id: String) {
+        val draft = close(id) ?: return
+        if (isMade(draft)) unsay(id)
+        else if (draft.isWritten && own.unsent.none { sameWords(it, draft.words.text) }) own.left += QueuedDrafts.Left(id, draft)
+    }
+
+    /** Whether the message [id] can be changed no more, by what is known. While a change is on its way all of them come and go. */
+    private fun isGone(id: String, rows: List<TranscriptGroups.Row>): Boolean = when {
+        state.inFlight != null -> false
+        !state.supported -> true
+        chat -> rows.isNotEmpty() && rows.none { row -> row.event?.let { it.pendingId == id && actions(it).edit } == true }
+        else -> queue.let { q ->
+            when {
+                q == null -> rows.isNotEmpty()
+                q.changing -> false
+                // One that is listed may only not be to be changed until it is certain again.
+                !q.certain -> q.items.none { it.key == id }
+                else -> !QueuedEdits.sessionActions(id, q, state).edit
+            }
+        }
+    }
+
+    override var edges: Int by mutableIntStateOf(0)
+        private set
+    override var room: Int by mutableIntStateOf(Int.MAX_VALUE)
+        private set
+    private val seen = { high: Int, up: Boolean -> room = high; if (up) edges++ }
+
+    override fun opened(ev: TranscriptEvent, keyboard: Boolean?) {
+        val id = ev.pendingId ?: return
+        // Of two, one may lose the keyboard after the other has it.
+        if (keyboard == true) writer = id else if (writer == id) writer = null
+        there = if (keyboard == null) there - id else there + id
+        if (keyboard == true && id in own.open) own.open = own.open - id + id
+    }
+
     override fun actions(ev: TranscriptEvent): QueuedEdits.Actions =
         if (chat) QueuedEdits.chatActions(ev, state) else QueuedEdits.sessionActions(ev.pendingId, queue, state)
 
-    override fun delete(ev: TranscriptEvent) = run(ev) { id -> onDelete(id) }
+    override fun delete(ev: TranscriptEvent) = run(ev, null) { id -> onDelete(id) }
 
-    override fun edit(ev: TranscriptEvent, text: String) = run(ev) { id -> onEdit(id, text) }
+    override fun edit(ev: TranscriptEvent, text: String) {
+        // All of them would be typed anew for nothing.
+        if (text == words(ev)) write(ev, null) else run(ev, text) { id -> onEdit(id, text) }
+    }
 
-    fun dismiss() { state = state.dismiss() }
+    fun dismiss() {
+        state = state.dismiss()
+        own.left = emptyList()
+        own.unsent = emptyList()
+    }
 
-    private fun run(ev: TranscriptEvent, call: suspend (String) -> QueueEditResult) {
-        val id = ev.pendingId ?: return
+    private fun run(ev: TranscriptEvent, text: String?, call: suspend (String) -> QueueEditResult) {
+        val key = ev.pendingId ?: return
         if (!actions(ev).enabled) return
-        val next = state.begin(id) ?: return
-        state = next
+        val next = state.begin(key) ?: return
         val against = polled
+        // It is known by the id it had first, and the server goes by the one it has now.
+        val id = if (chat) key else queue?.items?.firstOrNull { it.key == key }?.id ?: key
+        state = next
+        // Now, and not once it has failed: whoever looks at something else meanwhile hears no answer at all.
+        val was = words(ev)
+        val waited = rows.mapNotNullTo(HashSet()) { row -> row.event?.takeIf { it.queued }?.ts }
+        tried(key, text?.let { QueuedDrafts.Tried(it, lines = sameWords(it, was), since = ev.ts ?: 0L, waited) }?.also { it.said = saying(it) })
+        // Neither one that begins with "!" nor one that would then can be changed here.
+        val about = text?.takeIf { it.trimStart().startsWith("!") } ?: was
         scope.launch {
             state = try {
-                state.finish(id, call(id), ev.text, against)
+                val r = call(id)
+                own.unsent += r.unsent.orEmpty().filter { it.isNotEmpty() }
+                // What was not changed stays open, with all that they have typed.
+                if (r.ok || QueuedEdits.noteFor(r, about) == null) {
+                    if (chat && text != null) own.saved[key] = ev.text.orEmpty() to text
+                    close(key)
+                }
+                // With some that could not be put back nobody knows which of them it was.
+                else if (r.unsent.isNullOrEmpty()) tried(key, null)
+                state.finish(key, r, about, against)
             } catch (c: CancellationException) {
                 state = state.copy(inFlight = null)
                 throw c
             } catch (e: Exception) {
-                state.failed(id, e.message)
+                // The queue may have said so before this: then there is nothing left to confirm.
+                state = state.copy(inFlight = null)
+                compare()
+                if (text != null && key !in own.drafts) state else state.failed(key, e.message)
             }
             onAnswered()
         }
     }
+
+    private fun tried(id: String, change: QueuedDrafts.Tried?) { own.drafts[id]?.run { own.drafts[id] = QueuedDrafts.Draft(words, was, change, other) } }
 }
 
 /**
@@ -124,6 +586,7 @@ class QueuedMessageController internal constructor(
  *
  * @param polled a session's polled queue, as a state the shell already holds
  *   ([rememberPolledQueue] over its pane); none for a chat.
+ * @param book where the shell keeps what somebody is writing in them. Without one it goes with the screen.
  */
 @Composable
 fun rememberQueuedMessages(
@@ -133,9 +596,10 @@ fun rememberQueuedMessages(
     onEdit: suspend (String, String) -> QueueEditResult,
     onAnswered: () -> Unit = {},
     polled: State<CcQueue?>? = null,
+    book: QueuedDraftBook? = null,
 ): QueuedMessageController {
     val scope = rememberCoroutineScope()
-    val c = remember(key, chat) { QueuedMessageController(scope, chat) }
+    val c = remember(key, chat, book, book?.server) { QueuedMessageController(scope, chat, book?.of(key, chat) ?: QueuedDrafts()) }
     val del by rememberUpdatedState(onDelete)
     val ed by rememberUpdatedState(onEdit)
     val after by rememberUpdatedState(onAnswered)
@@ -158,46 +622,57 @@ fun rememberPolledQueue(screen: State<Screen?>): State<CcQueue?> =
 
 /**
  * The quiet line under a queued bubble: `queued`, then Edit and Delete when the
- * host offers them. Edit opens the words in place; Save with nothing left asks
- * before deleting; Delete always asks once. Nothing here is error-coloured.
+ * host offers them. Edit opens the words in place, and they stay open until Save
+ * is confirmed; Save with nothing left asks before deleting; Delete always asks
+ * once. Nothing here is error-coloured.
  */
 @Composable
-internal fun QueuedBubbleFooter(ev: TranscriptEvent, editing: String?, onEditing: (String?) -> Unit) {
+internal fun QueuedBubbleFooter(ev: TranscriptEvent) {
     val host = LocalQueuedMessages.current
     val actions = host?.actions(ev) ?: QueuedEdits.Actions.NONE
-    var asking by remember(ev.pendingId) { mutableStateOf(false) }
+    // It asks about what it says now. Changed somewhere else meanwhile, it is another question.
+    var asking by remember(ev.pendingId, ev.text) { mutableStateOf(false) }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    if (editing != null && actions.edit) {
-        OutlinedTextField(
-            value = editing,
-            onValueChange = { onEditing(it) },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-            textStyle = MaterialTheme.typography.bodyMedium,
-            enabled = actions.enabled,
-        )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = { onEditing(null) }, contentPadding = QUIET_PAD) {
-                Text("Cancel", style = MaterialTheme.typography.labelMedium)
+    val words = host?.draft(ev)
+    val sending = host?.sending(ev) == true
+    val slow = sending && produceState(false, sending) { value = false; if (sending) { delay(SLOW_MS); value = true } }.value
+    val keyboard = remember { booleanArrayOf(false) }
+    if (words != null) {
+        val caret = remember { Caret() }
+        caret.at = words.selection.max
+        DisposableEffect(host, ev.pendingId) { onDispose { host.opened(ev, null) } }
+        val close = { host.write(ev, null) }.takeIf { words.text == host.words(ev) }
+        Column(Modifier.onFocusChanged { keyboard[0] = it.hasFocus; host.opened(ev, it.hasFocus) }.leftByEscape(close).keptInView(ROW_ENDS, host, caret)) {
+            // ⚠ IT TAKES NO WORDS WHILE ITS CHANGE IS ON ITS WAY, but it is not switched off: with that the keyboard goes.
+            WordsField(words, !sending, caret, Modifier.leftByTab()) {
+                if (sending) return@WordsField
+                // Where somebody presses, and what they select, is where they look already.
+                if (it.selection.collapsed && it != words && !caret.pressed) caret.moves++
+                host.write(ev, it)
             }
-            TextButton(
-                enabled = actions.enabled,
-                contentPadding = QUIET_PAD,
-                onClick = {
-                    if (editing.isBlank()) asking = true
-                    else { host?.edit(ev, editing); onEditing(null) }
-                },
-            ) { Text("Save", style = MaterialTheme.typography.labelMedium) }
+            // A line of its own: beside the buttons there is no room for it with large letters, and those were pushed out of view.
+            host.note(ev)?.let { Text(it, Modifier.fillMaxWidth().padding(top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.labelMedium, color = muted) }
+            AtTheEnd({ caret.buttons = it }) {
+                Press("Cancel", !sending) { host.write(ev, null) }
+                // In a narrow window there is no room beside it for what it does.
+                val what = if (!slow) "Save" else if (words.text.isBlank()) QueuedEdits.DELETING else QueuedEdits.SAVING
+                Press(what, actions.enabled, tells = slow) { if (words.text.isBlank()) asking = true else host.edit(ev, words.text) }
+            }
         }
     } else {
+        // Whoever had the keyboard in what has just gone has it on what opens that.
+        val back = remember { FocusRequester() }
+        val returns = remember { keyboard[0].also { keyboard[0] = false } }
+        LaunchedEffect(Unit) { if (returns) runCatching { back.requestFocus() } }
         Spacer(Modifier.height(3.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("queued", style = MaterialTheme.typography.labelSmall, color = muted)
+            Text(if (slow) QueuedEdits.DELETING else if (host?.kept(ev) == true) "queued · ${QueuedEdits.KEPT}" else "queued", style = MaterialTheme.typography.labelSmall, color = muted)
             if (actions.edit) {
                 TextButton(
                     enabled = actions.enabled,
-                    onClick = { onEditing(ev.text.orEmpty()) },
+                    onClick = { host?.write(ev, TextFieldValue(host.words(ev))) },
                     contentPadding = QUIET_PAD,
-                    modifier = Modifier.heightIn(min = 32.dp),
+                    modifier = Modifier.heightIn(min = 32.dp).focusRequester(back),
                 ) { Text("Edit", style = MaterialTheme.typography.labelSmall) }
             }
             if (actions.delete) {
@@ -227,16 +702,20 @@ internal fun QueuedBubbleFooter(ev: TranscriptEvent, editing: String?, onEditing
                 onDismissRequest = { asking = false },
                 text = {
                     Text(
-                        if (editing != null) QueuedEdits.EMPTY_ASK else QueuedEdits.DELETE_ASK,
+                        if (words != null) QueuedEdits.EMPTY_ASK else QueuedEdits.DELETE_ASK,
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 },
                 confirmButton = {
-                    TextButton(onClick = {
-                        asking = false
-                        host?.delete(ev)
-                        onEditing(null)
-                    }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                    // While another one is changed there is nothing to be deleted, for some seconds. What is open closes
+                    // once this is done.
+                    TextButton(
+                        enabled = actions.enabled, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        onClick = {
+                            asking = false
+                            host?.delete(ev)
+                        },
+                    ) { Text("Delete") }
                 },
                 dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
             )
@@ -247,24 +726,234 @@ internal fun QueuedBubbleFooter(ev: TranscriptEvent, editing: String?, onEditing
 private val QUIET_PAD = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
 
 /**
+ * The two buttons at the end of the line, or one under the other in a window so narrow, with letters so large, that there
+ * is no room for both: for the longest the second one ever says, so that nothing moves once it says that. [onHigh] hears
+ * how high that is.
+ */
+@Composable
+private fun AtTheEnd(onHigh: (Int) -> Unit, buttons: @Composable () -> Unit) {
+    val measure = rememberTextMeasurer()
+    val style = MaterialTheme.typography.labelMedium
+    Layout(buttons, Modifier.fillMaxWidth()) { both, limits ->
+        val (first, second) = both.map { it.measure(limits.copy(minWidth = 0, minHeight = 0)) }
+        val longest = measure.measure(QueuedEdits.DELETING, style, maxLines = 1).size.width + (QUIET_PAD.calculateLeftPadding(layoutDirection) + QUIET_PAD.calculateRightPadding(layoutDirection)).roundToPx()
+        val beside = first.width + maxOf(second.width, longest) <= limits.maxWidth
+        val high = if (beside) maxOf(first.height, second.height) else first.height + second.height
+        onHigh(high)
+        layout(limits.maxWidth, high) {
+            // The keyboard goes from one to the next in the order in which they are placed.
+            val end = limits.maxWidth - second.width
+            if (beside) first.placeRelative(end - first.width, (high - first.height) / 2) else first.placeRelative(limits.maxWidth - first.width, 0)
+            second.placeRelative(end, if (beside) (high - second.height) / 2 else first.height)
+        }
+    }
+}
+
+/**
+ * One of the two buttons under the words. While there is nothing for it to do it is still there, and keeps the keyboard when
+ * that is on it. [tells]: it says what is being done just now, to be read, and heard by whoever has it read to them.
+ */
+@Composable
+private fun Press(what: String, enabled: Boolean, tells: Boolean = false, onClick: () -> Unit) = TextButton(
+    onClick = { if (enabled) onClick() },
+    modifier = Modifier.semantics {
+        if (!enabled) disabled()
+        if (tells) liveRegion = LiveRegionMode.Polite
+    },
+    colors = ButtonDefaults.textButtonColors().run { if (enabled) this else copy(contentColor = if (tells) MaterialTheme.colorScheme.onSurfaceVariant else disabledContentColor) },
+    contentPadding = QUIET_PAD,
+) { Text(what, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false) }
+
+/** Tab goes on to the buttons, as in the message box. */
+@Composable
+private fun Modifier.leftByTab(): Modifier {
+    val focus = LocalFocusManager.current
+    return onPlain(Key.Tab) { focus.moveFocus(if (it.isShiftPressed) FocusDirection.Previous else FocusDirection.Next) }
+}
+
+/** Escape leaves the words, and the buttons under them as well, and [close]s them where nothing would be lost by that. */
+@Composable
+private fun Modifier.leftByEscape(close: (() -> Unit)?): Modifier {
+    val focus = LocalFocusManager.current
+    return onPlain(Key.Escape) { if (close != null) close() else focus.clearFocus() }
+}
+
+private fun Modifier.onPlain(key: Key, does: (KeyEvent) -> Unit): Modifier = onPreviewKeyEvent {
+    val on = it.key == key && it.type == KeyEventType.KeyDown && !it.isCtrlPressed && !it.isAltPressed && !it.isMetaPressed
+    if (on) does(it)
+    on
+}
+
+/** What the bubble and the list have under the editor, at the most, and the line there that says what the session does. */
+private val ROW_ENDS = 48.dp
+
+/** So much is seen over the line somebody writes in: over the first one that is the edge of the field. */
+private val AIR = 16.dp
+
+/** So many frames in one place, and a list has come to rest. Whatever still moves after so many it was somebody's hand. */
+private const val STILL = 3
+private const val LONG = 40
+
+/** A message that is still gone after this long is gone. */
+private const val GONE_MS = 1_500L
+
+/** Nothing is known of a session's messages for this long, or not that it is one of them: then it is none any more. */
+private const val UNKNOWN_MS = 15_000L
+
+/** A change that takes longer than this says that it is at work. */
+private const val SLOW_MS = 1_000L
+
+/** Where in a message that is open somebody writes. */
+private class Caret {
+    /** The place in the words, and how often it has moved there by itself, or with a key. */
+    var at = 0
+    var moves by mutableIntStateOf(0)
+
+    /** Something is held down on the words. */
+    var pressed = false
+
+    /** So high are the buttons under them, in pixels. */
+    var buttons = 0
+
+    var layout: TextLayoutResult? = null
+    var words: LayoutCoordinates? = null
+    var all: LayoutCoordinates? = null
+
+    /** From where to where its line goes, in pixels from the upper edge of [all]. Null: that is not known yet. */
+    fun line(): ClosedFloatingPointRange<Float>? {
+        val (inner, outer) = (words?.takeIf { it.isAttached } ?: return null) to (all?.takeIf { it.isAttached } ?: return null)
+        val line = layout?.run { getCursorRect(at.coerceIn(0, layoutInput.text.length)) } ?: return null
+        val top = outer.localPositionOf(inner, Offset(0f, line.top)).y
+        return top..top + line.height
+    }
+}
+
+/** The words of a message to write in: an [androidx.compose.material3.OutlinedTextField], which does not say where its lines are. [enabled] is only how it looks. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WordsField(words: TextFieldValue, enabled: Boolean, caret: Caret, keys: Modifier, onWords: (TextFieldValue) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val source = remember { MutableInteractionSource() }
+    val colors = OutlinedTextFieldDefaults.colors()
+    CompositionLocalProvider(LocalTextSelectionColors provides colors.textSelectionColors) {
+        BasicTextField(
+            words, onWords,
+            keys.fillMaxWidth().heightIn(min = 56.dp).pointerInput(caret) {
+                awaitPointerEventScope { while (true) caret.pressed = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed } }
+            },
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = if (enabled) scheme.onSurface else scheme.onSurface.copy(alpha = 0.38f)),
+            onTextLayout = { caret.layout = it }, interactionSource = source, cursorBrush = SolidColor(scheme.primary),
+        ) { inner ->
+            OutlinedTextFieldDefaults.DecorationBox(
+                words.text, { Box(Modifier.onGloballyPositioned { caret.words = it }, propagateMinConstraints = true) { inner() } },
+                enabled, singleLine = false, VisualTransformation.None, source, colors = colors,
+            )
+        }
+    }
+}
+
+/**
+ * All of this in view when it is there first, with [under] under it. From then on, each time the edge under it comes up
+ * over it, a keyboard or a bar, or a line more is in it, its buttons stay in view if they were, together with the line
+ * somebody writes in.
+ *
+ * ⚠ THE LINE COMES FIRST. Of a message that is higher than the list there is no room for both: whoever wrote at its
+ * beginning was taken to its end by every line more, and went on typing where they could not see it.
+ *
+ * ⚠ THE LIST DOES NOT DO THAT BY ITSELF. What gets higher in place is left where its head is ([Follow.opens]), and
+ * the buttons under the words came out under the edge. And a keyboard takes along only who has the newest on screen:
+ * the first of several messages that wait does not have to be that. What a reader has scrolled out of view stays
+ * there: then it is this that moved, and not the edge.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Modifier.keptInView(under: Dp, host: QueuedMessageHost, caret: Caret): Modifier {
+    val requester = remember { BringIntoViewRequester() }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    val (end, air) = with(LocalDensity.current) { under.toPx() to AIR.toPx() }
+    // How often the edge has come up over it, or a line more has gone under that.
+    var covered by remember { mutableIntStateOf(0) }
+    val writing = remember { booleanArrayOf(false) }
+    // Whether its buttons are in view wherever somebody has it.
+    val shown = remember { booleanArrayOf(true) }
+    // Where its head was, how much of its end was hidden, and how high it was.
+    val last = remember { floatArrayOf(Float.NaN, 0f, 0f) }
+    LaunchedEffect(requester, end) {
+        suspend fun show(from: Float, to: Float) = requester.bringIntoView(Rect(0f, from, size.width.toFloat(), to))
+        suspend fun show(all: Boolean, whole: Boolean = true) {
+            val line = if (writing[0]) caret.line() else null
+            val foot = size.height + end
+            val from = (line?.run { start - air } ?: (size.height - caret.buttons).toFloat()).coerceAtLeast(0f)
+            if (all && (line == null || foot - from <= host.room)) {
+                if (whole && foot <= host.room) show(0f, foot)
+                // Nothing goes anywhere for one that is higher than the list, and is over both of its edges.
+                show(from, foot)
+            } else if (line != null) show(from, line.endInclusive + end)
+        }
+        var before: Triple<Int, Int, Int>? = null
+        snapshotFlow { Triple(covered, host.edges, caret.moves) }.collect { now ->
+            val typed = before?.let { it.first == now.first && it.second == now.second } == true
+            before = now
+            val all = shown[0]
+            // Out of the layout pass that told of it.
+            withFrameNanos { }
+            try {
+                if (typed) { show(all, whole = false); return@collect }
+                show(all)
+                // ⚠ AND THE LIST THEN GOES BACK. When its edge comes up it keeps what has the keyboard in view by itself:
+                // all of the words, and none of the buttons under them. So once more when it stands still.
+                var was = last[0]
+                var still = 0
+                var frames = 0
+                while (still < STILL && frames++ < LONG) {
+                    withFrameNanos { }
+                    if (last[0] == was) still++ else { still = 0; was = last[0] }
+                }
+                if (still == STILL) show(all)
+            } catch (e: CancellationException) {
+                // Another scroll took the list: that is not this collector ending.
+                currentCoroutineContext().ensureActive()
+            }
+        }
+    }
+    return onFocusChanged { writing[0] = it.hasFocus }.bringIntoViewRequester(requester).onGloballyPositioned { c ->
+        size = c.size
+        caret.all = c
+        val head = c.positionInWindow().y
+        val hidden = head + c.size.height - c.boundsInWindow().bottom
+        // What gets higher does so where they look, also when the words have come up into view with it by themselves. Of
+        // the edge that comes up over it only the list knows whether it is for them, unless they write in it.
+        if (last[2] > 0 && c.size.height > last[2] || writing[0] && abs(head - last[0]) < 1f && hidden > last[1]) covered++
+        // Whoever scrolls down from its end takes that out of view, and has it there again. Nothing else moves its head down.
+        if (hidden <= 0f) shown[0] = true else if (head - last[0] >= 1f && hidden > last[1]) shown[0] = false
+        last[0] = head
+        last[1] = hidden
+        last[2] = c.size.height.toFloat()
+    }
+}
+
+/**
  * What the last answer left to say, as the list's last row: one plain line, and
  * — when a retype stopped part-way — the words that could not be put back, with
- * Copy, so nobody loses them. Draws nothing when there is nothing to say.
+ * Copy, so nobody loses them: they stay until Dismiss, whatever is edited after
+ * that. Draws nothing when there is nothing to say.
  */
 @Composable
 fun QueuedEditNotes(controller: QueuedMessageController, onCopy: (String) -> Unit) {
-    val st = controller.state
-    if (st.note == null && st.unsent.isEmpty()) return
+    val (unsent, left) = controller.unsent to controller.left
+    if (controller.note == null && unsent.isEmpty() && left.isEmpty()) return
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalAlignment = Alignment.End) {
-        st.note?.let { Text(it.text, style = MaterialTheme.typography.labelMedium, color = muted) }
-        if (st.unsent.isNotEmpty()) {
-            Text(QueuedEdits.UNSENT_LEAD, style = MaterialTheme.typography.labelMedium, color = muted)
-            st.unsent.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+        val told = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+        controller.note?.let { Text(it, told, style = MaterialTheme.typography.labelMedium, color = muted) }
+        for ((lead, words) in listOf(QueuedEdits.UNSENT_LEAD to unsent, QueuedEdits.LEFT_LEAD to left)) if (words.isNotEmpty()) {
+            Text(lead, told, style = MaterialTheme.typography.labelMedium, color = muted)
+            words.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
         Row {
-            if (st.unsent.isNotEmpty()) {
-                TextButton(onClick = { onCopy(st.unsent.joinToString("\n\n")) }, contentPadding = QUIET_PAD) {
+            val words = unsent + left
+            if (words.isNotEmpty()) {
+                TextButton(onClick = { onCopy(words.joinToString("\n\n")) }, contentPadding = QUIET_PAD) {
                     Text("Copy", style = MaterialTheme.typography.labelSmall)
                 }
             }

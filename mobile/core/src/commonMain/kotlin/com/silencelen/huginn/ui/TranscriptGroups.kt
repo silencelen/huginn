@@ -54,7 +54,9 @@ object TranscriptGroups {
      * seq can never collide.
      */
     private fun keyOf(row: Row): String = when (row) {
-        is Row.Single -> "s${row.event.seq}"
+        // ⚠ A chat numbers the messages that wait after the events there are, and anew with each of those: only its id
+        // is the same row from one page to the next. A session's has a number of its own ([QueuedEdits.withQueued]).
+        is Row.Single -> row.event.run { if (pendingId != null && seq >= 0) "q$pendingId" else "s$seq" }
         is Row.Subagents -> "a${row.key}"
     }
 

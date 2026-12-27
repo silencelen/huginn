@@ -30,6 +30,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -86,6 +90,14 @@ class AttachmentImageLoader(
     private val cache = LinkedHashMap<String, Entry>()   // access-ordered by hand
     private val inFlight = HashMap<String, CompletableDeferred<ImageBitmap?>>()
     private var spent = 0L
+
+    private val _landed = MutableStateFlow(0)
+
+    /**
+     * Counts the answers from the server: a picture, or that there is none. What is drawn for it gets its height
+     * only then, maybe seconds after its message, and to [FollowNewest] that is the message still arriving.
+     */
+    val landed: StateFlow<Int> = _landed.asStateFlow()
 
     /**
      * The bitmap for a message's attachment path, or null (missing, pruned,
@@ -199,6 +211,7 @@ class AttachmentImageLoader(
             try {
                 val r = withContext(huginnIoDispatcher) { fetchWithRetries(fetchBytes) }
                 got = r
+                _landed.update { it + 1 }
                 return r.bitmap
             } finally {
                 // On EVERY exit, cancellation included - this block is the fix.

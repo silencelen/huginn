@@ -648,7 +648,12 @@ data class CcQueueItem(
     val system: Boolean = false,
     val editable: Boolean = false,
     val truncated: Boolean = false,
-)
+    /** Its [id] before it was typed back the first time (see [CcQueue.changing]); null until then, and from an older daemon. */
+    val first: String? = null,
+) {
+    /** What it goes by for as long as it waits: with each edit of any of them all have another [id]. */
+    val key: String get() = first ?: id
+}
 
 /**
  * What one queue edit did (appd 3.22.0): `POST /v1/sessions/<name>/queued/<id>/delete|edit`

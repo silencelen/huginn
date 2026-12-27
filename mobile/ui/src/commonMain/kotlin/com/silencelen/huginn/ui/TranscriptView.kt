@@ -296,7 +296,8 @@ fun TranscriptEventItem(
                 } else if (shell is ShellRecords.Output) {
                     ShellOutputBlock(shell, key = ev.seq)
                 } else {
-                    reveal.Wrap(ev.ts) { UserBubble(ev.text.orEmpty(), ev.queued, ev) }
+                    val host = LocalQueuedMessages.current.takeIf { ev.queued }
+                    reveal.Wrap(ev.ts) { UserBubble(host?.words(ev) ?: ev.text.orEmpty(), ev.queued, ev) }
                 }
             }
             // A usage limit arrives AS an assistant record — Claude Code writes its
@@ -541,8 +542,8 @@ private fun SubagentsCard(group: TranscriptGroups.Row.Subagents, onCopy: (String
 @Composable
 private fun UserBubble(text: String, queued: Boolean = false, ev: TranscriptEvent? = null) {
     val metrics = LocalTranscriptMetrics.current
-    // A queued bubble being edited in place: the words as they will be saved.
-    var editing by remember(ev?.pendingId) { mutableStateOf<String?>(null) }
+    // A queued bubble being edited in place: its words are in the editor then.
+    val open = queued && ev != null && LocalQueuedMessages.current?.draft(ev) != null
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -621,7 +622,7 @@ private fun UserBubble(text: String, queued: Boolean = false, ev: TranscriptEven
                         Spacer(Modifier.height(6.dp))
                         UserWords(remainder)
                     }
-                } else if (editing == null) {
+                } else if (!open) {
                     UserWords(text.trim())
                 }
                 // Sent while Claude was mid-turn: it is waiting its turn, which is
@@ -630,7 +631,7 @@ private fun UserBubble(text: String, queued: Boolean = false, ev: TranscriptEven
                 // (QueuedEdits decides when); otherwise it is the label alone.
                 if (queued) {
                     if (ev != null) {
-                        QueuedBubbleFooter(ev, editing) { editing = it }
+                        QueuedBubbleFooter(ev)
                     } else {
                         Spacer(Modifier.height(3.dp))
                         Text(

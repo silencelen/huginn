@@ -29,7 +29,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -51,7 +54,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withTimeoutOrNull
@@ -93,18 +98,47 @@ object Follow {
      * @param atTail the list as last measured: is the end of the content on
      *   screen? Recorded by [settled] on every change, so [away] can be read
      *   without asking the list again.
+     * @param passed following, and the end has been off the screen for a while
+     *   all the same: under a card they have opened near it, or a page up with
+     *   the keyboard. No bar that comes and hides more takes them from there
+     *   ([relaid]), only the next words do, so the pill is their way back too.
+     * @param open a row is open to be written in ([Written]), and its buttons are
+     *   on screen, or some of them.
      */
-    data class State(val following: Boolean = true, val unseen: Boolean = false, val atTail: Boolean = true) {
+    data class State(
+        val following: Boolean = true, val unseen: Boolean = false, val atTail: Boolean = true, val passed: Boolean = false,
+        val open: Boolean = false,
+    ) {
         /**
          * Scrolled off the tail: the reader left AND the bottom is out of view —
-         * the "Back to bottom" pill. Both halves on purpose. The latch alone
+         * the "Back to bottom" pill; or it is out of view for whoever follows, and
+         * not for a moment only ([passed]). Both halves on purpose. The latch alone
          * flips off at the first wheel tick, before the list has moved, so a
          * reader wheeling down AT the bottom would see the pill flash on every
          * tick; the geometry alone goes off-tail for a frame whenever rows land
          * below a following reader, who is about to be scrolled to them.
+         *
+         * Never where a row that is open for writing has its buttons: it would float over them.
          */
-        val away: Boolean get() = !following && !atTail
+        val away: Boolean get() = !open && (passed || !following && !atTail)
     }
+
+    /**
+     * A row that is open to be written in, a message that waits its turn: its [place] in the list, its [key] there,
+     * whether the keyboard is in it [now], and how many messages they have [sent] after it.
+     *
+     * @param seen is told at every measure how high the list is, and whether the edge under it has come up over it: the
+     *   row then sees to it that what they need of it is in view still. Only the list knows of that edge, as the line that
+     *   says what the session does lies over its end. Whoever has scrolled away and does not write in it stays where they are.
+     *
+     * It stays right where they have it, until they close it or go on to another. What waits comes last, so nearly
+     * everything new goes in above it: followed to the end, the first of several was taken out of sight, and not
+     * followed, all of them went down under the edge.
+     *
+     * ⚠ NEARLY. A window that was open when they sent it has whatever it reads from then on below it, and a chat's
+     * running answer is there too: no row under it says that they have gone on, only a message of their own does.
+     */
+    data class Written(val place: Int, val key: Any, val now: Boolean, val sent: Int = 0, val seen: (Int, Boolean) -> Unit = { _, _ -> })
 
     /**
      * The reader took the list: a finger on it, or a wheel/trackpad tick.
@@ -213,7 +247,17 @@ object Follow {
      * the room kept below the last row (the list's after-content padding): the
      * status line's, which exists only while the line shows (F5d).
      */
-    data class Shape(val width: Int, val height: Int, val rows: Map<Any, Int>, val end: Int = 0)
+    data class Shape(val width: Int, val height: Int, val rows: Map<Any, Int>, val end: Int = 0) {
+        /**
+         * The room at the end counts as the viewport does (F5d, 12-06: "margin only
+         * while it shows"): the status line coming takes its height from the end of
+         * the list as a bar arriving under it does, and the last line went under it.
+         */
+        internal fun viewportDiffers(o: Shape) = width != o.width || height != o.height || end != o.end
+
+        /** What there is for the rows to be seen in. */
+        internal val room: Int get() = height - end
+    }
 
     /**
      * The list was measured again: whether to put the reader back on the newest.
@@ -239,15 +283,39 @@ object Follow {
      * in a row is somebody opening or closing a card, and putting them at the
      * bottom of what they just opened is not following, it is losing their
      * place. The viewport counts at any time: the bars come when they come.
+     *
+     * But only for a reader who had the newest on screen before the viewport changed
+     * ([atNewest]). Somebody who has opened the last card, or paged up with the
+     * keyboard, is following still, as neither of that is a scroll of theirs: a bar
+     * that came or went put them at the bottom of what they were reading.
      */
-    fun relaid(s: State, before: Shape, after: Shape, canScrollFurther: Boolean, settling: Boolean): Boolean {
+    fun relaid(s: State, before: Shape, after: Shape, canScrollFurther: Boolean, settling: Boolean, atNewest: Boolean = true): Boolean {
         if (!s.following || !canScrollFurther) return false
-        // The room at the end counts as the viewport does (F5d, 12-06: "margin only
-        // while it shows"): the status line coming takes its height from the end of
-        // the list as a bar arriving under it does, and the last line went under it.
-        if (before.width != after.width || before.height != after.height || before.end != after.end) return true
-        return settling && before.rows.any { (key, height) -> after.rows[key].let { it != null && it != height } }
+        if (atNewest && before.viewportDiffers(after)) return true
+        return settling && before.rowsDiffer(after)
     }
+
+    /**
+     * Whether the newest is on screen for [relaid], from whether it was before ([was]) and is in this measure
+     * ([inView]). A viewport that got smaller has put it out of view itself, and it takes a frame to get back
+     * there: so while only the viewport changes, what was goes on.
+     */
+    fun atNewest(was: Boolean, inView: Boolean, before: Shape, after: Shape): Boolean =
+        if (before.viewportDiffers(after) && (before.width != after.width || !before.rowsDiffer(after))) was else inView
+
+    /**
+     * A row came out higher than it was, and not because all of them are in another width. When nothing is arriving,
+     * that is a card somebody opens. An empty row that gets its first words was opened by nobody.
+     *
+     * ⚠ IT OPENS SLOWLY AT FIRST, and until it is a line or two higher the end counts as on screen still. With a bar
+     * moving under the list at the same time every frame went back to that end, and the head of the card up and out
+     * of sight.
+     */
+    fun opens(before: Shape, after: Shape): Boolean =
+        before.width == after.width && before.rows.any { (key, height) -> height > 0 && (after.rows[key] ?: height) > height }
+
+    /** A row that both have came out in another height. */
+    private fun Shape.rowsDiffer(o: Shape) = rows.any { (key, height) -> o.rows[key].let { it != null && it != height } }
 }
 
 /**
@@ -280,6 +348,10 @@ object Follow {
  * @param appends changes when a page landed BELOW a window that does not reach
  *   the tail (its end): rows the reader asked for by scrolling down, not news,
  *   so they neither scroll the list nor raise the pill.
+ * @param writing the row that is open to be written in. For as long as any of it is
+ *   on screen the list stays with it, and not with the newest ([Follow.Written]).
+ *   Only another message of theirs after it says that they have gone on, unless
+ *   the keyboard is in it. Once it is closed, whoever follows is at the newest again.
  * @return the latch's state: [Follow.State.away] and [Follow.State.unseen] are
  *   what the pill reads.
  */
@@ -293,6 +365,7 @@ fun FollowNewest(
     scrollbar: InteractionSource? = null,
     prepends: Any? = null,
     appends: Any? = null,
+    writing: Follow.Written? = null,
 ): Follow.State {
     var opened by remember(key) { mutableStateOf(false) }
     var state by remember(key) { mutableStateOf(Follow.State()) }
@@ -302,7 +375,31 @@ fun FollowNewest(
     // Content arrived (or the conversation opened) within SETTLE_MS: a row that
     // changes height now is that content still laying out. See Follow.relaid.
     var settling by remember(key) { mutableStateOf(true) }
+    // The newest was on screen before the last change of the viewport. See Follow.atNewest.
+    var atNewest by remember(key) { mutableStateOf(true) }
+    // A picture came in within the last LANDED_FRAMES, or that there is none: a row that changes height now is that one's.
+    var landed by remember(key) { mutableStateOf(false) }
+    val pictures = LocalAttachmentImages.current
+    // Counts the measures in which a card somebody opens has grown, until it has stood still for OPENING_MS.
+    val opening = remember(key) { MutableStateFlow(0) }
+    fun there() { atNewest = true; opening.value = 0 }
     val count by rememberUpdatedState(itemCount)
+    val written by rememberUpdatedState(writing)
+    val open by remember(key, listState) { derivedStateOf { listState.layoutInfo.offsetOf(written) != null } }
+    val ends = with(LocalDensity.current) { WRITTEN_ENDS.roundToPx() }
+    val buttons by remember(key, listState, ends) { derivedStateOf { listState.layoutInfo.shows(written, ends) } }
+    // ⚠ BEFORE THE LIST IS MEASURED with what has just arrived, so that the row is not seen to jump and come back: a
+    // running answer grows by a line every second.
+    val arrival = remember(key) { arrayOf<Any?>(null) }
+    // How many of their messages came after that one when something last arrived.
+    var sent by remember(key, writing?.key) { mutableStateOf(writing?.sent ?: 0) }
+    SideEffect {
+        val now = listOf(itemCount, revision, prepends, appends)
+        val new = arrival[0] != now
+        arrival[0] = now
+        // Whoever scrolls it has it where they want it.
+        if (new && writing != null && !listState.isScrollInProgress) listState.layoutInfo.offsetOf(writing)?.let { listState.requestScrollToItem(writing.place, -it) }
+    }
     // A row on screen as of the last arrival handled or the last scroll that came
     // to rest: what lands next is told apart by it (Follow.arrivedAround).
     var anchor by remember(key) { mutableStateOf<Follow.Anchor?>(null) }
@@ -353,10 +450,11 @@ fun FollowNewest(
                 state = Follow.stoodStill(state, wasAtTail)
                 // Re-armed: catch up with whatever landed while unlatched, which no
                 // arrival scrolled to. Out of any layout pass first, as below.
-                if (state.following && listState.canScrollForward) {
+                if (state.following && listState.canScrollForward && !open) {
                     withFrameNanos { }
                     try {
                         listState.scrollToNewest(count, animate = false)
+                        there()
                     } catch (e: CancellationException) {
                         // Another scroll took the list; that is not this collector ending.
                         currentCoroutineContext().ensureActive()
@@ -371,6 +469,9 @@ fun FollowNewest(
 
     LaunchedEffect(key, listState) {
         snapshotFlow { listState.isAtTail() }.collect { at ->
+            // ⚠ BOTH KNOW IT. A keyboard that goes away can bring the newest back into view of somebody who had gone
+            // up a little: they follow again, and it takes them along when it comes back.
+            if (at && !state.following) atNewest = true
             state = Follow.settled(state, at)
         }
     }
@@ -382,25 +483,74 @@ fun FollowNewest(
     // stop halfway down.
     LaunchedEffect(key, listState) {
         var before: Follow.Shape? = null
-        snapshotFlow { listState.layoutInfo.shape() }.collect { after ->
+        // The first row on screen and where it was, and where the one somebody writes in was.
+        var top: Pair<Any, Int>? = null
+        var at: Int? = null
+        // With whether the newest is in view: a scroll that changes no more than that is told of too.
+        snapshotFlow { listState.layoutInfo.run { shape() to newestInView() } }.collect { (after, inView) ->
             val prev = before
             before = after
+            val row = written
+            val was = at.takeIf { listState.layoutInfo.top() == top }
+            top = listState.layoutInfo.top()
+            at = listState.layoutInfo.offsetOf(row)
+            // ⚠ A PICTURE THAT IS LATE BRINGS BACK ONLY WHO HAD THE NEWEST ON SCREEN. Paging up with the keyboard
+            // passes older ones, each of which comes in as it is reached.
+            val arriving = settling || landed && atNewest
+            if (prev != null && !arriving && Follow.opens(prev, after)) opening.value++
+            atNewest = when {
+                prev == null -> inView
+                // Its reader is at its head. Where that leaves the newest is asked once it is open.
+                opening.value > 0 -> false
+                else -> Follow.atNewest(atNewest, inView, prev, after)
+            }
+            row?.seen?.invoke(after.height, prev != null && after.room < prev.room && (row.now || state.following))
             if (prev == null || !opened) return@collect
-            if (!Follow.relaid(state, prev, after, listState.canScrollForward, settling)) return@collect
+            val here = at
+            if (row != null && here != null) {
+                // Something above it is only now as high as it is: nobody has scrolled, and it has gone down for that.
+                if (was == null || here <= was || !settling && !landed) return@collect
+                withFrameNanos { }
+                if (!listState.isScrollInProgress && listState.layoutInfo.offsetOf(row) == here) { listState.requestScrollToItem(row.place, -was); at = was }
+                return@collect
+            }
+            if (!Follow.relaid(state, prev, after, listState.canScrollForward, arriving, atNewest)) return@collect
             // ⚠ OUT OF THE LAYOUT PASS FIRST. A LazyColumn sends its snapshot
             // notifications while it places its children, so this can resume
             // inside the very pass that measured `after` — and a scroll from there
             // is a re-entrant measure, which Compose refuses with an exception.
             // The next frame is outside it; whatever moved meanwhile is re-asked.
             withFrameNanos { }
-            if (!state.following || !listState.canScrollForward) return@collect
+            if (!state.following || !listState.canScrollForward || open) return@collect
+            val now = listState.layoutInfo
+            // It is there already, and what else there is to scroll to is an empty row. Or a card was opened
+            // meanwhile: the next measure tells of that.
+            if (now.newestIsWhole() || !arriving && Follow.opens(after, now.shape())) return@collect
             try {
                 listState.scrollToNewest(count, animate = false)
+                there()
             } catch (e: CancellationException) {
                 // A scroll that started meanwhile (the reader's, or the arrival
                 // effect's) took the list: that is not this collector ending.
                 currentCoroutineContext().ensureActive()
             }
+        }
+    }
+
+    LaunchedEffect(key, pictures) {
+        pictures?.landed?.drop(1)?.collectLatest {
+            landed = true
+            repeat(LANDED_FRAMES) { withFrameNanos { } }
+            landed = false
+        }
+    }
+
+    LaunchedEffect(key, listState) {
+        opening.collectLatest {
+            if (it == 0) return@collectLatest
+            delay(OPENING_MS)
+            atNewest = listState.layoutInfo.newestInView()
+            opening.value = 0
         }
     }
 
@@ -427,15 +577,19 @@ fun FollowNewest(
             if (!opened) {
                 listState.scrollToNewest(itemCount, animate = false)
                 opened = true
+                there()
                 lastCount = itemCount
             } else {
                 val grew = itemCount > lastCount
                 lastCount = itemCount
                 state = Follow.arrived(state, grew, prepended)
-                if (Follow.scrollsOnArrival(state, prepended)) {
+                val goneOn = writing != null && !writing.now && writing.sent > sent
+                if (writing != null) sent = writing.sent
+                if (Follow.scrollsOnArrival(state, prepended) && (!open || goneOn)) {
                     // Animate a genuinely new row; jump for a growing one, where an
                     // animation restarted on every token would never finish.
                     listState.scrollToNewest(itemCount, animate = grew)
+                    there()
                 }
             }
         } catch (e: CancellationException) {
@@ -450,7 +604,41 @@ fun FollowNewest(
         settling = false
     }
 
-    return state
+    // ⚠ NOTHING ARRIVES WHEN THAT ROW IS CLOSED, and what came in while it was open went past whoever follows: they were
+    // left where it had been, and never saw that a change was refused, as that is said at the end.
+    var wrote by remember(key) { mutableStateOf(false) }
+    LaunchedEffect(key, writing == null) {
+        if (writing != null) { wrote = true; return@LaunchedEffect }
+        if (!wrote) return@LaunchedEffect
+        wrote = false
+        withFrameNanos { }
+        if (!state.following || !listState.canScrollForward) return@LaunchedEffect
+        try {
+            listState.scrollToNewest(count, animate = true)
+            there()
+        } catch (e: CancellationException) {
+            currentCoroutineContext().ensureActive()
+        }
+    }
+
+    // Not for a moment only: what has just come in puts it off the screen for a frame, and is scrolled to. A scroll on
+    // its way may end there too: that puts it off, and takes nothing away that is shown.
+    var passed by remember(key) { mutableStateOf(false) }
+    LaunchedEffect(key, listState) {
+        snapshotFlow {
+            when {
+                !state.following || !listState.canScrollForward || listState.layoutInfo.endsInView(count) -> false
+                listState.isScrollInProgress -> null
+                else -> true
+            }
+        }.collectLatest { out ->
+            if (out == true) delay(PASSED_MS)
+            if (out != null) passed = out
+        }
+    }
+
+    // Nor does the pill say that something is new where it would lie over those buttons.
+    return state.copy(unseen = state.unseen && !buttons, passed = passed && state.following, open = buttons)
 }
 
 /** How long a wheel tick is given to actually start scrolling before it counts as one that moved nothing. */
@@ -463,9 +651,42 @@ private const val SCROLL_START_MS: Long = 120
  */
 private const val SETTLE_MS: Long = 1_500
 
+/**
+ * For how many frames after a picture came in a row changing height is that one's: it is drawn with the next one or
+ * the one after. In frames, not in time, as a busy phone can take long over each and one in a pocket has none.
+ */
+private const val LANDED_FRAMES = 8
+
+/** The newest has been off the screen of somebody who follows for this long: they are not about to be scrolled to it. */
+private const val PASSED_MS: Long = 500
+
+/** A card that has not grown for this long is open. It opens in a third of a second, a few pixels to a frame at both ends. */
+private const val OPENING_MS: Long = 200
+
+/** Content padding and sub-pixel rounding: that many pixels short of the end is the end. */
+private const val TAIL_SLACK = 48
+
 /** This measure's [Follow.Shape]: the viewport, each row on screen by key, and the room at the end. */
 private fun LazyListLayoutInfo.shape(): Follow.Shape =
     Follow.Shape(viewportSize.width, viewportSize.height, visibleItemsInfo.associate { it.key to it.size }, afterContentPadding)
+
+/** Where that row is, counted from the list's own upper edge. Null: none of it is on screen. */
+private fun LazyListLayoutInfo.offsetOf(row: Follow.Written?): Int? = if (row == null) null else visibleItemsInfo.firstOrNull { it.key == row.key }?.offset
+
+/** Whether any of the last [ends] pixels of that row can be seen. */
+private fun LazyListLayoutInfo.shows(row: Follow.Written?, ends: Int): Boolean {
+    val it = visibleItemsInfo.firstOrNull { it.key == row?.key } ?: return false
+    return it.offset + it.size - ends < viewportEndOffset - afterContentPadding
+}
+
+/** So much of a row that is open to be written in, from its end up, is its buttons and what is under them. */
+private val WRITTEN_ENDS = 64.dp
+
+/** The first row on screen and where it is: whatever comes under it leaves that as it was, and every scroll changes it. */
+private fun LazyListLayoutInfo.top(): Pair<Any, Int>? = visibleItemsInfo.firstOrNull()?.let { it.key to it.offset }
+
+/** Whether a card was being opened between the measure [before] and this one: nobody is to be taken from its head. See [Follow.opens]. */
+fun LazyListLayoutInfo.cardOpenedSince(before: LazyListLayoutInfo): Boolean = Follow.opens(before.shape(), shape())
 
 /**
  * Counts real scroll input — a wheel detent, a trackpad glide — on the list it
@@ -498,7 +719,7 @@ fun Modifier.onScrollInput(onScroll: () -> Unit): Modifier {
  * True when the end of the content is on screen. Slack absorbs content padding
  * and sub-pixel rounding, so "one pixel short" still counts as the bottom.
  */
-private fun LazyListState.isAtTail(slackPx: Int = 48): Boolean {
+private fun LazyListState.isAtTail(slackPx: Int = TAIL_SLACK): Boolean {
     val info = layoutInfo
     if (info.totalItemsCount == 0) return true
     val last = info.visibleItemsInfo.lastOrNull() ?: return true
@@ -530,12 +751,77 @@ suspend fun LazyListState.scrollToNewest(itemCount: Int, animate: Boolean) {
 }
 
 /**
+ * Takes the reader of [list] up together with the edge under it, for something that takes height from the list a
+ * little at a time. [FollowNewest] gets them back to the newest by itself, but one frame later, and in a glide every
+ * frame would show the last line cut.
+ *
+ * Nothing at all for a reader who does not have the newest on screen, or who scrolls meanwhile.
+ *
+ * ⚠ AS FAR AS THE EDGE MOVES, NOT TO THE END. A card that is opened meanwhile grows from its head down: with every
+ * frame going to the end, its head went up and out of sight.
+ */
+class NewestInGlide(private val list: LazyListState) {
+    // As it is when the glide begins: a card can be opened before its first step.
+    private var before = list.layoutInfo.shape()
+    private var along = list.layoutInfo.run { totalItemsCount > 0 && newestInView() }
+    private var card = false
+
+    /** Right before each step of it, which is of [px] pixels. */
+    fun step(px: Int) {
+        val now = list.layoutInfo.shape()
+        if (Follow.opens(before, now)) card = true
+        before = now
+        // Only a card that is being opened may put the newest under the edge. Whoever else has it there has gone from
+        // it, or something new has just arrived, and that is brought into view as it always is.
+        if (list.isScrollInProgress || !card && !list.layoutInfo.newestInView()) along = false
+        if (along) list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset + px)
+    }
+}
+
+/** Whether the end of the content is on screen to the last pixel, right above the list's own room under it. An empty row may follow. */
+private fun LazyListLayoutInfo.newestIsWhole(): Boolean {
+    val last = visibleItemsInfo.lastOrNull() ?: return true
+    val end = last.offset + last.size
+    val floor = viewportEndOffset - afterContentPadding
+    return end <= floor + 1 && (last.index == totalItemsCount - 1 || last.index == totalItemsCount - 2 && end + mainAxisItemSpacing >= floor)
+}
+
+/**
+ * Whether the end of the content is on screen, give or take [TAIL_SLACK].
+ *
+ * ⚠ A LIST THAT ENDS ON AN EMPTY ROW LEAVES THAT OUT AT ITS VERY END (a session's notes on what is queued, which
+ * is mostly nothing), and says it can go further. So one item more, that would begin right at the edge, counts
+ * as seen.
+ */
+private fun LazyListLayoutInfo.newestInView(): Boolean {
+    val last = visibleItemsInfo.lastOrNull() ?: return true
+    val end = last.offset + last.size
+    return when (totalItemsCount - 1 - last.index) {
+        0 -> end <= viewportEndOffset + TAIL_SLACK
+        1 -> end <= viewportEndOffset && end + mainAxisItemSpacing >= viewportEndOffset
+        else -> false
+    }
+}
+
+/**
+ * Whether there is nothing to read under the edge, give or take [TAIL_SLACK], also where one more row follows that has
+ * nothing in it: a list has it besides the [count] rows of the conversation. What is under the edge can be no more than
+ * the last bubble's own margin, for somebody who writes in it.
+ */
+private fun LazyListLayoutInfo.endsInView(count: Int): Boolean {
+    val last = visibleItemsInfo.lastOrNull() ?: return true
+    val after = totalItemsCount - 1 - last.index
+    // Should the last one on screen be the empty one, the one after it is not.
+    return last.offset + last.size <= viewportEndOffset + TAIL_SLACK && (after == 0 || after == 1 && last.size > 0 && totalItemsCount > count)
+}
+
+/**
  * The way back to the newest, floating over the bottom of the list — one pill
  * for both apps, chats and sessions.
  *
  * It reads "Back to bottom" while the reader is [away] (scrolled off the tail)
  * and "New messages" once something arrived below them ([unseen]), and shows
- * nothing while they are following. Without the first the reader cannot tell
+ * nothing while they are following and see it. Without the first the reader cannot tell
  * "nothing new" from "not following"; without the second a deliberate scroll
  * up to re-read looked like the app had stopped.
  *
