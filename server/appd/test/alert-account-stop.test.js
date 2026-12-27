@@ -45,6 +45,7 @@ function watcher({ mode = 'always', prev = null, push = true, clientState = clie
       clientsLib, clientState,
       deliverTelegram: async (text) => { if (!world.up) return false; world.relayed.push(text); return true; },
       loadAlertState: () => copy(saved), saveAlertState: (st) => { saved = copy(st); }, alertHoldLib,
+      buddyHub: { observeSessions() { } },
     });
     world.fns = fns;
   };

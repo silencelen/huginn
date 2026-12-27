@@ -33,8 +33,9 @@ Inside `/var/lib/huginn-appd/`:
 | `archive/` | Archived sessions and copies of their transcripts. |
 | `rounds/`, `projects/`, `scratchpads/`, `session-meta/` | Rounds and their reports, projects, scratchpad pages, per-session notes. |
 | `headroom/` and `*.json` | Usage state, settings, registered devices and phones. |
+| `buddy/` | The buddy: its state, what the family has made, and what it wrote in its diary more than 400 days ago, with a copy of each that is used when the file is damaged or gone (the state's is at most a day old). A damaged file is kept beside it as `*.kept-<ms>`. |
 | `usage/` | The daemon's usage ledger, the weekly `ccusage` comparison and that job's tries this week. |
-| `children.json` | While the daemon runs a long job (a chat or round run, the weekly `ccusage`, a storage cleanup), the pid and start time of each one. A daemon that was killed outright cannot stop its jobs, so the next start stops the ones still running, and only a process that is still the one recorded. Gone when nothing runs. |
+| `children.json` | While the daemon runs a long job (a chat or round run, the buddy's words, the weekly `ccusage`, a storage cleanup), the pid and start time of each one. A daemon that was killed outright cannot stop its jobs, so the next start stops the ones still running, and only a process that is still the one recorded. Gone when nothing runs. |
 
 Back up `/var/lib/huginn-appd` and `/etc/huginn-appd` together, and protect the backup: it holds
 the token and every saved login.
@@ -142,9 +143,10 @@ not affected: they run in their own unit, `huginn-tmux.service`.
 | `HUGINN_FCM_KEY` | `/etc/huginn-appd/fcm-service-account.json` | Firebase service-account key for instant Android push. Works only with an app built against the same Firebase project. |
 | `HUGINN_APPD_FIREWALL` | `generic` | How the hosted Apps page writes the firewall rules it suggests: `generic`, or `proxmox` for Proxmox VE guest-firewall syntax. |
 | `HUGINN_APPD_FIREWALL_HOST`, `HUGINN_APPD_FIREWALL_FILE` | placeholders | With `proxmox`: the hypervisor and the firewall file the suggested rules name. |
-| `HUGINN_API_KEY_FILE` | unset | Optional. A file holding an Anthropic API key; suggested replies are then generated through the API instead of from your Claude plan's usage. |
+| `HUGINN_API_KEY_FILE` | unset | Optional. A file holding an Anthropic API key; suggested replies are then generated through the API instead of from your Claude plan's usage. The [buddy](api.md#buddy) uses it only when its own settings say so. |
 | `HUGINN_API_KEY_VAR` | unset | With `HUGINN_API_KEY_FILE`: read the key from this `NAME=value` line of an environment file instead of the whole file. |
-| `HUGINN_API_MONTHLY_USD` | `5` | The most the API key may spend on suggested replies in a month. Past it, the daemon goes back to your Claude plan. |
+| `HUGINN_API_MONTHLY_USD` | `5` | The most the API key may spend in a month, in dollars: `5`, `$5`, `2.50 USD` or `2,50`. A request that could go past it is not sent. Then suggested replies go back to your Claude plan, and a buddy that uses the key says nothing until the next month. `0`: nothing is sent. What cannot be read as an amount counts as `5`, and the log says so. |
+| `HUGINN_BUDDY` | on | The server's [buddy](api.md#buddy). `0`: none, and its routes answer `404`. Once somebody looks for the town of its garden, or has set one, the server asks `geocoding-api.open-meteo.com` for towns of that name and `api.open-meteo.com` for the weather there. They are told that name, and where the town is to a tenth of a degree. |
 | `HUGINN_CLAUDE_BIN` | `/usr/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe` | The Claude Code binary the model list is read from. Set it when Claude Code is installed somewhere other than npm's global directory. |
 | `HUGINN_APPD_ARCHIVE_CAP` | 32 MiB | The largest transcript copy kept with an archived session, in bytes. |
 | `HUGINN_APPD_STARTUP_GRACE_MS` | `60000` | How long messages to a new session wait for Claude Code's prompt to appear. Raise it on a slow server. |
@@ -156,7 +158,7 @@ process the daemon starts would inherit it and bill the API instead of your subs
 ### Do not set
 
 These exist for the daemon's test suite. Some redirect requests that carry your Claude
-credentials, so never copy them into a production drop-in. The three URL overrides are accepted
+credentials, so never copy them into a production drop-in. The URL overrides are accepted
 only for `https:` or loopback addresses, and the daemon logs a line at startup when one is in
 force.
 
@@ -164,6 +166,8 @@ force.
 |---|---|
 | `HUGINN_APPD_USAGE_URL`, `HUGINN_APPD_OAUTH_ACCOUNT_URL`, `HUGINN_APPD_OAUTH_TOKEN_URL` | Stub endpoints for plan usage, account identity and token refresh. They receive your access or refresh token. |
 | `HUGINN_API_BASE` | Stub endpoint for the API key above. |
+| `HUGINN_BUDDY_CLAUDE`, `HUGINN_BUDDY_TICK_MS`, `HUGINN_BUDDY_PRESSURE` | A stand-in for the `claude` the buddy speaks through, how often it looks around, and a folder of pressure files (`cpu.pressure`, `io.pressure`, `memory.pressure`) that says how busy the server is. |
+| `HUGINN_BUDDY_TOWNS_URL`, `HUGINN_BUDDY_WEATHER_URL` | Stand-ins for the two addresses of Open-Meteo that the buddy's town and its weather come from. |
 | `HUGINN_APPD_CLAUDE_DIR`, `HUGINN_CLAUDE_SETTINGS` | Move Claude Code's configuration directory and settings file away from the live ones. |
 | `HUGINN_APPD_STATE_DIR`, `HUGINN_APPD_TMUX_SOCKET`, `HUGINN_APPD_CLAUDE_SCRATCH`, `HUGINN_HEADROOM_DIR` | Point the daemon at scratch state, a private tmux server, or a headroom directory the installed hooks do not watch. |
 | `HUGINN_APPD_SYSTEMCTL` | A stand-in `systemctl` the daemon asks whether `huginn-tmux.service` has a main process. With a private tmux server it otherwise asks nobody, because the real one answers for the live unit, and a pid in that answer is sent `SIGUSR1`. |

@@ -35,7 +35,7 @@ function world() {
   const { fns } = lift(['answerByArrows'], {
     Date: class extends Date { static now() { return now; } },
     ...Object.fromEntries(maps.map((n) => [n, /Held$/.test(n) ? new Set() : new Map()])),
-    armQueueTimer: () => { }, detectPrompt, promptFingerprint, PICKER_MOVE_MS: 700, sleep: async (ms) => later(ms),
+    armQueueTimer: () => { }, ccQueueTracker: { move() { } }, detectPrompt, promptFingerprint, PICKER_MOVE_MS: 700, sleep: async (ms) => later(ms),
     run: async (_, args) => {
       if (!args.includes(`=${w.name}:`)) return { err: new Error('no such session'), stdout: '', stderr: '' };
       if (args[0] === 'send-keys') keys.push({ key: args.at(-1), at: now + LAG_MS });

@@ -73,6 +73,12 @@ const {
 } = require('./lib/chatqueue');
 const { digest, withShares } = require('./lib/watch');
 const { createHub: createShareHub } = require('./lib/sharehub');
+const { createHub: createBuddyHub } = require('./lib/buddy/hub');
+const { createTalker: createBuddyTalker } = require('./lib/buddy/talker');
+const { hostClock } = require('./lib/buddy/clock');
+const { createHost: createBuddyHost } = require('./lib/buddy/host');
+const { createWork: createBuddyWork } = require('./lib/buddy/work');
+const { createTown: createBuddyTown, TOWNS_URL, WEATHER_URL } = require('./lib/buddy/town');
 const {
   decideAlerts, routeAlerts, telegramText, pruneSent, carryRunStarts, projectSessions, carryProjectBursts,
   carryAccountStops,
@@ -4694,15 +4700,6 @@ async function ccQueueForAsync(name, st) {
 }
 
 /**
- * After an edit types the survivors back, each is a NEW queue item with a new
- * id. A client that asked for two edits at once holds the old ids; this maps
- * them to the text they carried, so the second edit finds its message on the
- * fresh queue (lib/queueedit.js `alias`). Per name, bounded, forgotten with it.
- */
-const ccQueueAliases = new Map();   // name -> Map(old id -> text)
-const CC_QUEUE_ALIASES_MAX = 100;
-
-/**
  * How long a queue edit waits to START before it answers `busy`: it is held by
  * a dialog, a question or a box that is not bare (pumpQueue), and a person who
  * pressed Delete wants an answer, not a wait with no end. Env-settable for the
@@ -6376,8 +6373,6 @@ function forgetSessionMemory(name) {
   contextCache.delete(name);
   // And Claude Code's own queue as replayed from that transcript.
   ccQueueTracker.forget(name);
-  // What an edit needs to answer truthfully about the previous holder's queue.
-  ccQueueAliases.delete(name);
   typedSends.delete(name);
 }
 
@@ -17778,12 +17773,13 @@ function budgetView(project, nowMs = Date.now()) {
  * lead (a line in its next digest: never typed at it while it works) and to the
  * owner (a `project_budget` push with no buttons). Never a stop: nothing here
  * touches a session.
+ * @returns how much of the week's budget is used, in whole percent, or null when this look could not say
  */
 async function checkBudget(id, sessions) {
   const before = loadProject(id);
-  if (!before || before.status === 'archived' || !budgetLib.cleanBudget(before.budget)) return;
+  if (!before || before.status === 'archived' || !budgetLib.cleanBudget(before.budget)) return null;
   const first = loadLedger(id);
-  if (first.skip) return;
+  if (first.skip) return null;
   const nowMs = Date.now();
   const weekStart = budgetLib.weekOf(first.ledger, nowMs);
   const { withFiles } = await memberTranscripts(before, sessions);
@@ -17813,12 +17809,11 @@ async function checkBudget(id, sessions) {
   // awaits until the write.
   const project = loadProject(id);
   const b = project && project.status !== 'archived' ? budgetLib.cleanBudget(project.budget) : null;
-  if (!b) return;
+  if (!b) return null;
   const now = loadLedger(id);
-  if (now.skip || budgetLib.ledgerSeq(now.ledger) !== budgetLib.ledgerSeq(first.ledger)) return;
+  if (now.skip || budgetLib.ledgerSeq(now.ledger) !== budgetLib.ledgerSeq(first.ledger)) return null;
   const step = budgetLib.budgetStep(now.ledger, reads, { now: nowMs, weeklyUsd: b.weeklyUsd });
-  if (!saveLedger(id, step.ledger)) return;
-  if (!step.crossed.length) return;
+  if (!saveLedger(id, step.ledger) || !step.crossed.length) return step.percent;
   // One line and one push a look, however many thresholds it crossed.
   const at = { percent: step.percent, spentUsd: step.spentUsd, weeklyUsd: b.weeklyUsd, weekStart: step.weekStart };
   // The project's line, not a member's: no name, so no lost/gone rule applies to it.
@@ -17830,6 +17825,20 @@ async function checkBudget(id, sessions) {
     .catch((e) => log(`project ${project.slug}: budget push failed: ${e.message}`));
   log(`project ${project.slug}: ${step.percent}% of its weekly budget ($${step.spentUsd.toFixed(2)} of $${b.weeklyUsd.toFixed(2)}, `
     + `estimated; crossed ${step.crossed.join(', ')}%); nothing is stopped`);
+  return step.percent;
+}
+
+/** What the last sweep found: how much of its week each budgeted project has used, in percent. */
+let budgetsUsed = [];
+/** How many projects are over their weekly budget. */
+function budgetsOver() {
+  return budgetsUsed.filter((percent) => percent >= 100).length;
+}
+
+/** When each of the projects was archived that their person has archived for the first time after [since], in ms, the first first. One whose lead was gone is not done, nor is one that never had a member. */
+function projectsDone(since) {
+  return [...projectsById().values()].filter((p) => p.status === 'archived' && !p.endedReason && (p.members || []).length + (p.formerMembers || []).length > 0)
+    .map((p) => Number(p.archivedAt) * 1000).filter((at) => at > since && at <= Date.now()).sort((a, b) => a - b);
 }
 
 let budgetSweepBusy = false;
@@ -17843,9 +17852,11 @@ function checkBudgets(sessions) {
   budgetSweepBusy = true;
   (async () => {
     const ids = listProjects().filter((p) => p.status !== 'archived' && budgetLib.cleanBudget(p.budget)).map((p) => p.id);
+    const used = [];
     for (const id of ids) {
-      try { await checkBudget(id, sessions); } catch (e) { log(`project ${id}: budget look failed: ${e.message}`); }
+      try { used.push(await checkBudget(id, sessions)); } catch (e) { log(`project ${id}: budget look failed: ${e.message}`); }
     }
+    budgetsUsed = used;
   })().catch((e) => log(`projects: the budget looks could not run: ${e.message}`))
     .finally(() => { budgetSweepBusy = false; });
 }
@@ -17962,7 +17973,13 @@ async function accountStatus() {
  * handed percentages and reset times only. Cached briefly because the phone
  * polls the settings screen and this is a network round trip.
  */
-const planCache = { at: 0, data: null, error: null, running: false };
+const planCache = {
+  at: 0, data: null, error: null,
+  /** Whose reading `data` is: the name its login is saved under, or would be. Null while nobody knows. */
+  of: null,
+  /** The look that is on its way (planNow), and how often what is known was let go (forgetPlan). */
+  looking: null, forgotten: 0,
+};
 /**
  * How long one reading of the usage endpoint is served for.
  *
@@ -17973,47 +17990,98 @@ const planCache = { at: 0, data: null, error: null, running: false };
  */
 const PLAN_TTL_MS = Number(process.env.HUGINN_APPD_PLAN_TTL_MS) || 60_000;
 
+/**
+ * The name the login that is live now is saved under. Null while it is none of the saved ones, and with
+ * [named] also while nobody could say yet whose it is.
+ */
+function liveLogin({ named = false } = {}) {
+  try {
+    const rec = accounts.list().find((a) => a.isActive);
+    return rec && (rec.accountUuid || !named) ? rec.slug : null;
+  } catch { return null; /* no store yet */ }
+}
+
+/** Has the buddy look at the plan now and not at its next tick: another account's room is another day for it. */
+const buddyLooks = () => { buddyHub.tick().catch((e) => log(`buddy: tick failed: ${e.message}`)); };
+
+/** Another login is live now: what is known of the plan is of the one before, and so is what is on its way still. */
+function forgetPlan() {
+  Object.assign(planCache, { at: 0, data: null, error: null, of: null, forgotten: planCache.forgotten + 1 });
+  hstate().lastReading = null;
+  saveHeadroomState(hstate());
+  buddyLooks();
+}
+
+/**
+ * Sees to it that `planCache` has a reading of the login that is live, no older than PLAN_TTL_MS, or why there is none.
+ *
+ * ⚠ WHOEVER ASKS WAITS FOR THE LOOK THAT IS ON ITS WAY. A headroom pass that went on without a reading let go of a
+ * hold on new agents, and a client was told of no limits at all.
+ */
+async function planNow() {
+  // Nobody is told here of a sign-in at a terminal. One nobody can name yet may be the same login with a new token,
+  // which a Claude run fetches every few hours: that one's numbers stand until somebody says otherwise.
+  const live = liveLogin({ named: true });
+  if (live && planCache.of && planCache.of !== live) {
+    // Until somebody says whose it is, a login goes by its token: this one may only have got its name.
+    if (planCache.of === fingerprint(accounts.readActive())) {
+      planCache.of = live;
+      if (planCache.data && planCache.data.account) planCache.data.account.slug = live;
+    } else forgetPlan();
+  }
+  if (Date.now() - planCache.at <= PLAN_TTL_MS) return;
+  if (!planCache.looking) planCache.looking = fetchPlan().finally(() => { planCache.looking = null; });
+  await planCache.looking;
+}
+
 async function fetchPlan() {
-  if (planCache.running) return;
-  planCache.running = true;
+  for (;;) {
+    const { forgotten } = planCache;
+    const answer = await askPlan();
+    // An answer that was on its way when another login came says nothing of that one, which is asked in its turn.
+    if (planCache.forgotten === forgotten) {
+      const first = !planLooked();
+      Object.assign(planCache, answer);
+      if (first) buddyLooks();
+      return;
+    }
+  }
+}
+
+/** One look at the plan: what of `planCache` it changes. */
+async function askPlan() {
+  // Over the whole of the answer: one that stops in the middle would keep everybody waiting.
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 15_000);
   try {
     let creds;
     try {
       creds = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, 'utf8'));
     } catch {
-      planCache.error = 'no credentials on this host';
-      return;
+      return { error: 'no credentials on this host' };
     }
     const token = creds && creds.claudeAiOauth && creds.claudeAiOauth.accessToken;
-    if (!token) { planCache.error = 'not signed in with an OAuth account'; return; }
+    if (!token) return { error: 'not signed in with an OAuth account' };
     // The saved login these credentials are, looked up WITH them. `isActive` is
     // judged against the credentials file as it is when asked, so asked after
     // the round trips below it named whoever had signed in meanwhile: the new
     // login's name on the old login's numbers — and the headroom tick arms a
     // sentinel in the name `data.account` carries.
-    let slug = null;
-    try { const rec = accounts.list().find((a) => a.isActive); slug = rec ? rec.slug : null; } catch { /* no store yet */ }
+    const slug = liveLogin();
 
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), 15_000);
-    let resp;
-    try {
-      resp = await fetch(USAGE_URL, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-          'anthropic-beta': 'oauth-2025-04-20',
-        },
-        signal: ac.signal,
-      });
-    } finally { clearTimeout(timer); }
-
+    const resp = await fetch(USAGE_URL, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        'anthropic-beta': 'oauth-2025-04-20',
+      },
+      signal: ac.signal,
+    });
     if (resp.status === 401) {
       // The CLI refreshes this token as it runs; a stale one is transient.
-      planCache.error = 'access token expired, refreshes on the next Claude run';
-      return;
+      return { error: 'access token expired, refreshes on the next Claude run' };
     }
-    if (!resp.ok) { planCache.error = `plan usage HTTP ${resp.status}`; return; }
+    if (!resp.ok) return { error: `plan usage HTTP ${resp.status}` };
     const data = normalizePlan(await resp.json());
     /**
      * WHOSE usage this is, cached WITH the numbers.
@@ -18024,7 +18092,7 @@ async function fetchPlan() {
      * captioned with the old account's email until the cache aged out — the
      * numbers and the name came from two different moments. Resolving the
      * identity here, and storing it inside `data`, makes them one fact that
-     * `performSwitch` invalidates together (it nulls `data`).
+     * `forgetPlan` lets go of together (it nulls `data`).
      *
      * Best effort: an identity lookup that fails leaves `account` null and the
      * bars simply say "signed-in account", which is what an older daemon's
@@ -18040,14 +18108,10 @@ async function fetchPlan() {
         subscriptionType: o.subscriptionType || null,
       }
       : null;
-    planCache.data = data;
-    planCache.at = Date.now();
-    planCache.error = null;
+    return { data, of: slug || (id && id.uuid) || null, at: Date.now(), error: null };
   } catch (e) {
-    planCache.error = String((e && e.message) || e).slice(0, 200);
-  } finally {
-    planCache.running = false;
-  }
+    return { error: String((e && e.message) || e).slice(0, 200) };
+  } finally { clearTimeout(timer); }
 }
 
 // ---------------------------------------------------------------- usage
@@ -18972,7 +19036,66 @@ if (fcm) {
 const suggestCache = new Map();   // sessionId -> {size, suggestions, promise}
 // Optional: pay suggestion calls from an API key instead of subscription headroom
 // (lib/apilane.js; off unless HUGINN_API_KEY_FILE is set, local monthly cap).
-const apiLane = createApiLane({ dataDir: DATA_DIR });
+const apiLane = createApiLane({ dataDir: DATA_DIR, log: (line) => log(line) });
+
+// ------------------------------------------------------------ the buddy
+//
+// huginn's own small creature (lib/buddy/), one per server, hatched on a client.
+// It is siloed: it sees counts and kinds of what happens here, never a name or a
+// word of anyone's work, and its own words come from a sealed `claude -p` on the
+// plan or, by its person's choice, the API lane. Asleep until it hatches, and the
+// watch digest untouched until then. HUGINN_BUDDY=0 turns it off.
+const BUDDY_TICK_MS = Math.max(1_000, Math.min(600_000, Number(process.env.HUGINN_BUDDY_TICK_MS) || 30_000));
+/** What [read] says, kept for a minute: it reads a file, and the buddy asks at every look and tick. */
+function forAMinute(read) {
+  let at = -Infinity;
+  let value = null;
+  return () => {
+    if (performance.now() - at > 60_000) { value = read(); at = performance.now(); }
+    return value;
+  };
+}
+/** Whether the plan was asked for since the start, or since another login came, and anything came back. */
+const planLooked = () => !!(planCache.data || planCache.error);
+/**
+ * The plan reading the daemon already keeps, for the buddy: it never calls the usage endpoint.
+ * Until this run has one of its own, the last one there was stands (`lastReading` of the headroom
+ * state), if it was of the login that is live now.
+ */
+function buddyPlan() {
+  if (planCache.data) return { ...planCache.data, fetchedAt: planCache.at };
+  const last = hstate().lastReading;
+  return last && last.of === liveLogin() ? { limits: last.limits, account: { slug: last.of }, fetchedAt: last.readAt } : null;
+}
+const buddyHub = createBuddyHub({
+  dataDir: DATA_DIR,
+  enabled: process.env.HUGINN_BUDDY !== '0',
+  uptime: hostClock(),
+  log: (line) => log(line),
+  talker: createBuddyTalker({
+    exec: (cmd, args, opts) => runJob('buddy', cmd, args, opts),
+    apiLane,
+    tmpRoot: path.join(DATA_DIR, 'buddy', 'calls'),
+    bin: process.env.HUGINN_BUDDY_CLAUDE || 'claude',
+    // The one of the last plan reading, and the one that was saved with the login: after a start there is no reading yet.
+    addresses: () => [planCache.data && planCache.data.account && planCache.data.account.email, (accounts.list().find((a) => a.isActive) || {}).email],
+    log: (line) => log(line),
+  }),
+  // A claude.ai login. Without one Claude Code may find another that pays by the token.
+  planReady: forAMinute(() => { const live = accounts.readActive(); return !!(live && live.claudeAiOauth && live.claudeAiOauth.accessToken); }),
+  readPlan: buddyPlan,
+  planLooked,
+  // Never kept: a person is told what is left of the month before they spend it.
+  apiStatus: () => apiLane.status(),
+  budgetsOver,
+  projectsDone,
+  listSessions: () => listSessions({ shared: true }),
+  readWork: createBuddyWork({ fileOf: transcriptPath, slice: transcriptSliceAsync }).look,
+  // Asked only once its person looks for a town or has set one, and told no more than its name and where it is.
+  town: createBuddyTown({ townsUrl: testUrl('HUGINN_BUDDY_TOWNS_URL', TOWNS_URL), weatherUrl: testUrl('HUGINN_BUDDY_WEATHER_URL', WEATHER_URL), log: (line) => log(line) }),
+  // TEST-ONLY override: production reads the kernel's own files.
+  readHost: createBuddyHost({ dir: DATA_DIR, ...(process.env.HUGINN_BUDDY_PRESSURE && { cgroup: process.env.HUGINN_BUDDY_PRESSURE }) }).look,
+});
 
 /**
  * Suggestions for one transcript, cached on its size, single-flight per id.
@@ -19199,12 +19322,13 @@ async function performSwitchLocked(slug) {
   const r = accounts.activate(slug, before.email, { held: true });
   if (!r.ok) return { ok: false, error: r.error };
   loginInUse = slug;
+  // At once: whoever looks at the plan from here on looks at the new one's.
+  forgetPlan();
   const after = await accountStatus();
   const nowLive = accounts.readActive();
   if (nowLive && after.loggedIn && after.email) {
     await saveIdentified(after.email, nowLive, after.orgName ? { orgName: after.orgName } : {});
   }
-  planCache.at = 0; planCache.data = null;
   log(`account switched: ${before.email || 'unknown'} -> ${after.email || 'unknown'}`);
   return { ok: true, before, after };
 }
@@ -19811,6 +19935,10 @@ function normalizeHeadroomState(o) {
     // coerces each field to a real number, so a missing file reads as "never
     // pinged" rather than as "no idea".
     keepAwake: keepAwakeLib.normalize(src.keepAwake),
+    // The last plan reading there was (its five hours and its week), whose, and when it was read: an account's row
+    // says when a tick looked, and has no windows after one that got none.
+    lastReading: src.lastReading && typeof src.lastReading.of === 'string' && Array.isArray(src.lastReading.limits) && Number.isFinite(src.lastReading.readAt)
+      ? { ...src.lastReading, limits: src.lastReading.limits.filter((l) => l && typeof l === 'object') } : null,
   };
 }
 
@@ -21433,7 +21561,11 @@ async function headroomTickInner() {
   // Keep the live login's profile in step with its rotating tokens first, or
   // nothing below can tell which stored record is the active one.
   await saveIdentified(null, accounts.readActive()).catch(() => null);
-  if (Date.now() - planCache.at > PLAN_TTL_MS && !planCache.running) await fetchPlan();
+  await planNow();
+  if (planCache.data && planCache.of) {
+    const limits = (planCache.data.limits || []).filter((l) => l.kind === 'session' || l.kind === 'weekly_all');
+    state.lastReading = { of: planCache.of, limits, readAt: planCache.at };
+  }
 
   const saved = accounts.list();
   const activeRec = saved.find((a) => a.isActive) || null;
@@ -21445,10 +21577,10 @@ async function headroomTickInner() {
   if (activeRec && accountChoice.get().slug !== activeRec.slug) accountMoved(activeRec.slug, activeRec.email);
   const activeWindows = headroomLib.windowsOf((planCache.data && planCache.data.limits) || []);
   // WHOSE numbers those are. The plan cache is one slot keyed on nothing, and a
-  // sign-in made outside huginn never empties it (performSwitch does), so for up
-  // to PLAN_TTL_MS it holds the login just left while the credentials file
-  // already names the next. A sentinel is armed for — and held by the band of —
-  // the login its numbers were read for: these numbers credited to the new
+  // sign-in made outside huginn empties it only if the new login's name is known
+  // (planNow), so for up to PLAN_TTL_MS it can hold the login just left while the
+  // credentials file is the next one's. A sentinel is armed for — and held by the
+  // band of — the login its numbers were read for: these numbers credited to the new
   // login would arm STOP in its name, and its own reading would then hold that.
   // (An identified login's slug IS its uuid: the rung for a reading taken before
   // its profile was saved.)
@@ -23370,6 +23502,8 @@ async function alertTickInner(st, hold = null, readChats = null) {
   // Unknown, not empty. Diffing against a snapshot we failed to take is how a
   // tmux blip turns into mass spurious resolutions; the next tick is 10s away.
   if (sessions === null) { log('alerts: skipping tick, session list unavailable'); return; }
+  // The buddy's look at the same list (counts and kinds only; a no-op until it hatches).
+  try { buddyHub.observeSessions(sessions, now); } catch (e) { log(`buddy: could not look at the sessions: ${e.message}`); }
   // The chats off the loop when alertTick passes the reader; a caller without
   // one reads them as before.
   const d = digest(sessions, readChats ? await readChats() : chatStates(), headroomFacts());
@@ -24362,7 +24496,7 @@ async function handleRequest(req, res) {
         // that fails is not kept: the first good one after it is (watchDigestFor).
         const sess = await listSessions();
         if (alertHold === next.hold && !alertHoldDigest && sess !== null) {
-          alertHoldDigest = digest(sess, chatStates(), headroomFacts(), listedStops);
+          alertHoldDigest = buddyHub.withBuddy(digest(sess, chatStates(), headroomFacts(), listedStops), sess);
         }
       }
       return sendJson(res, 200, { hold: alertHoldLib.view(alertHold, Date.now()), held });
@@ -24413,7 +24547,7 @@ async function handleRequest(req, res) {
           firstLook = false;
           // For a phone behind a hold this is the digest from when the hold began
           // (watchDigestFor), so no frame goes out until it ends.
-          const d = withShares(watchDigestFor(streamInstall, sess, digest(sess ?? [], chatStates(), headroomFacts(), listedStops)), shareHub.openViews());
+          const d = withShares(watchDigestFor(streamInstall, sess, buddyHub.withBuddy(digest(sess ?? [], chatStates(), headroomFacts(), listedStops), sess)), shareHub.openViews());
           // A failed observation must not be published as a change: the phone
           // would see every session disappear and act on it.
           if (sess !== null && d.hash !== last) {
@@ -24483,13 +24617,13 @@ async function handleRequest(req, res) {
       // A phone behind a hold is answered with the digest from when the hold
       // began (watchDigestFor): its poll stays parked, and a look with no hash
       // finds nothing new, until the hold ends.
-      let d = withShares(watchDigestFor(installId, sess, digest(sess ?? [], chatStates(), headroomFacts(), listedStops)), shareHub.openViews());
+      let d = withShares(watchDigestFor(installId, sess, buddyHub.withBuddy(digest(sess ?? [], chatStates(), headroomFacts(), listedStops), sess)), shareHub.openViews());
       while (known && (sess === null || d.hash === known) && Date.now() < deadline && !req.destroyed) {
         // Parked: from here the poll waits (up to 300 s), it does not work.
         routeIdle(res);
         await sleep(3000);
         sess = await listSessions({ shared: true });
-        d = withShares(watchDigestFor(installId, sess, digest(sess ?? [], chatStates(), headroomFacts(), listedStops)), shareHub.openViews());
+        d = withShares(watchDigestFor(installId, sess, buddyHub.withBuddy(digest(sess ?? [], chatStates(), headroomFacts(), listedStops), sess)), shareHub.openViews());
       }
       if (req.destroyed) return;
       // ⚠ A FAILED LOOK IS NOT AN EMPTY HOST, here any more than in the stream
@@ -24755,6 +24889,7 @@ async function handleRequest(req, res) {
       for (let i = 0; i < 40; i++) {
         await sleep(500);
         if (fingerprint(accounts.readActive()) !== before) {
+          forgetPlan();
           const acct = await accountStatus();
           const live = accounts.readActive();
           if (live) await saveIdentified(acct.loggedIn ? acct.email : null, live,
@@ -24813,12 +24948,13 @@ async function handleRequest(req, res) {
       if (body.confirm !== 'logout') return sendErr(res, 400, 'confirmation required');
       const r = await run('claude', ['auth', 'logout'], { timeout: 30_000 });
       if (r.err) return sendErr(res, 500, (r.stderr || r.err.message).slice(0, 200));
+      forgetPlan();
       return sendJson(res, 200, { ok: true, ...(await accountStatus()) });
     }
 
     // --- plan utilization (what Claude Code's /usage shows)
     if (req.method === 'GET' && p === '/v1/plan') {
-      if (Date.now() - planCache.at > PLAN_TTL_MS && !planCache.running) await fetchPlan();
+      await planNow();
       return sendJson(res, 200, {
         ...(planCache.data || { limits: [], extraUsage: null }),
         // Explicit rather than only riding the spread: an older cache entry, or
@@ -26663,6 +26799,10 @@ async function handleRequest(req, res) {
     // where this writes.
     // --- screen shares (lib/sharehub.js): the requests, Accept/Decline/Stop, the frames
     if (p === '/v1/shares' || p.startsWith('/v1/shares/')) return shareHub.route(req, res, p);
+    // --- the buddy (lib/buddy/hub.js): its view, touch, treats and settings, and the garden
+    if (p === '/v1/buddy' || p.startsWith('/v1/buddy/') || p === '/v1/garden' || p.startsWith('/v1/garden/')) {
+      return buddyHub.route(req, res, p);
+    }
 
     if (req.method === 'POST' && p === '/v1/uploads') {
       const mime = String(req.headers['content-type'] || '');
@@ -28239,7 +28379,11 @@ async function handleRequest(req, res) {
         const saved = updateProject(projectId, (proj) => {
           if (name !== null) proj.name = name;
           if (typeof body.brief === 'string') proj.brief = body.brief.trim();
-          if (body.status != null) proj.status = String(body.status);
+          if (body.status != null) {
+            // Every write moves updatedAt, one that follows this too. One that is taken up again and put away once more was over the first time.
+            if (body.status === 'archived' && proj.status !== 'archived') proj.archivedAt = proj.archivedAt || Math.floor(Date.now() / 1000);
+            proj.status = String(body.status);
+          }
           if (contextGiven) proj.contextWindow = body.contextWindow;
           if (budgetGiven) proj.budget = budgetLib.cleanBudget(body.budget);
           if (manifest) {
@@ -29725,6 +29869,8 @@ resolveBind().then(async (bind) => {
   // Screen shares: a restart ends every open one ("daemon"), then the spool and the clock.
   try { shareHub.boot(); } catch (e) { log(`shares: could not read the store: ${e.message}`); }
   setInterval(marked('shares', () => shareHub.tick().catch((e) => log(`shares: tick failed: ${e.message}`))), SHARE_TICK_MS).unref();
+  // The buddy's clock: it does nothing before its stores are open (below, once this daemon listens), or until one hatches.
+  setInterval(marked('buddy', () => buddyHub.tick().catch((e) => log(`buddy: tick failed: ${e.message}`))), BUDDY_TICK_MS).unref();
   // The runtime generation, re-read cheaply (two file digests and a stat of the
   // `claude` binary) so a `claude update` or a re-run of install-hooks shows up
   // within a minute; and the sweep that cycles stale sessions one at a time
@@ -29772,6 +29918,10 @@ resolveBind().then(async (bind) => {
   try { seedHeadroomDefaults(); } catch (e) { log('headroom: could not seed settings', e.message); }
   warnIfGateDetached();
   listener.listen(PORT, bind, () => {
+    // The buddy's stores, before the first request. Not sooner: a second daemon started by mistake ends at the port,
+    // and must not have cleared away the call this one's buddy is in the middle of. Its first tick is taken at once,
+    // so that the watch says the same of it as before the restart.
+    try { buddyHub.boot(); buddyHub.tick().catch((e) => log(`buddy: tick failed: ${e.message}`)); } catch (e) { log(`buddy: could not start: ${e.message}`); }
     log(`huginn-appd ${VERSION} listening on ${bind}:${PORT} (https + http; tls sha256 ${TLS.fp})`);
     if (LOOP_LAG_MS > 0) loopLag.start();
     if (PLAINTEXT === 'any') {
@@ -29834,7 +29984,9 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
     shuttingDown = true;
     loopLag.stop();
     log(`${sig}: releasing ${leases.size} pane size lease(s)`);
+    try { buddyHub.stop(); } catch { /* it only starts no new call */ }
     const stopping = kids.stopAll(sig);
+    await queueEditsOver(QUEUE_EDIT_STOP_MS);
     try { await sweepStrandedSizes('shutdown'); } catch { }
     try { await stopping; } catch { }
     // The daemon's own state files (lib/statefile.js): a save still being

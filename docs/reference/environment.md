@@ -30,7 +30,8 @@ installers (`get.sh`, `get.ps1`) and the scripts they run.
 | `HUGINN_NO_TITLE` | unset | Set: do not rename the terminal tab after the session you attach to (and do not save and restore its title). | bash, PowerShell, core |
 | `NO_COLOR` | unset | Set: no colour in any output (see [no-color.org](https://no-color.org)). Colour is also left out whenever the output is not a terminal. In the console, the selected row shows in reverse video instead. | bash, PowerShell, core, installers |
 | `HUGINN_ASCII` | automatic | `1`: 7-bit art and marks (`* ! o - + x`). `0`: Unicode. Unset: on Linux, Unicode on a UTF-8 locale and 7-bit otherwise; on Windows, Unicode in Windows Terminal and 7-bit in the classic console window (the PowerShell client also uses Unicode in a console set to UTF-8). | bash, PowerShell, core, installers |
-| `HUGINN_REDUCED_MOTION` | unset | Set: a still frame instead of the animated spinner in `huginn update`, `huginn core install` and the installers. (The console does not animate.) | bash, PowerShell, core |
+| `HUGINN_REDUCED_MOTION` | unset | Set: a still frame instead of the animated spinner in `huginn update`, `huginn core install` and the installers, and [the console](../guide/console.md)'s buddy stands still. | bash, PowerShell, core |
+| `HUGINN_BUDDY` | shown | `0`: [the console](../guide/console.md) does not show the server's [buddy](../guide/apps.md#the-buddy). In the server's own environment it [turns the buddy off](server-config.md) for everybody. | core |
 | `HUGINN_USER` | `root` | The SSH user on the server, written into the `Host huginn` entry by the Linux client installer and by `huginn setup ssh`. (The Windows installer takes `-User` instead.) | installers (Linux), core |
 
 ## Installer presets

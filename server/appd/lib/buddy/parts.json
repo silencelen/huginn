@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "tiers": ["common", "uncommon", "rare", "epic", "legendary"],
+  "tierWeights": [60, 25, 10, 4, 1],
+  "tierPoints": [1, 2, 4, 8, 16],
+  "slots": {
+    "body": [
+      { "id": "round", "tier": "common", "words": "a round little body" },
+      { "id": "pear", "tier": "common", "words": "a pear-shaped body" },
+      { "id": "bean", "tier": "common", "words": "a body shaped like a bean" },
+      { "id": "loaf", "tier": "uncommon", "words": "a body like a small loaf of bread" },
+      { "id": "puff", "tier": "uncommon", "words": "a puffy, cloud-soft body" },
+      { "id": "acorn", "tier": "rare", "words": "a body shaped like an acorn" },
+      { "id": "teacup", "tier": "rare", "odd": true, "words": "a teacup for a body" },
+      { "id": "lantern", "tier": "epic", "odd": true, "words": "a lantern for a body, glowing softly" },
+      { "id": "starlit", "tier": "legendary", "words": "a body full of tiny stars" }
+    ],
+    "head": [
+      { "id": "plain", "tier": "common", "words": "a smooth round head" },
+      { "id": "tuft", "tier": "common", "words": "a tuft on top of my head" },
+      { "id": "crest", "tier": "uncommon", "words": "a proud little crest" },
+      { "id": "mushroom", "tier": "rare", "odd": true, "words": "a mushroom cap for a hat" },
+      { "id": "horn-crown", "tier": "epic", "words": "a crown of tiny horns" },
+      { "id": "halo", "tier": "legendary", "words": "a ring of light floating over my head" }
+    ],
+    "ears": [
+      { "id": "none", "tier": "common", "words": "" },
+      { "id": "round", "tier": "common", "words": "round ears" },
+      { "id": "long", "tier": "uncommon", "words": "long ears" },
+      { "id": "tufted", "tier": "uncommon", "words": "tufted ears" },
+      { "id": "leaf", "tier": "rare", "odd": true, "words": "ears like two leaves" },
+      { "id": "antlers", "tier": "epic", "words": "small antlers" },
+      { "id": "crystal", "tier": "legendary", "words": "ears of clear crystal" }
+    ],
+    "eyes": [
+      { "id": "dot", "tier": "common", "words": "dot eyes" },
+      { "id": "button", "tier": "common", "words": "button eyes" },
+      { "id": "sleepy", "tier": "uncommon", "words": "sleepy eyes" },
+      { "id": "sparkle", "tier": "uncommon", "words": "sparkling eyes" },
+      { "id": "starry", "tier": "rare", "words": "eyes with stars in them" },
+      { "id": "moon", "tier": "epic", "words": "eyes like two small moons" },
+      { "id": "aurora", "tier": "legendary", "words": "eyes that shift like the northern lights" }
+    ],
+    "tail": [
+      { "id": "stub", "tier": "common", "words": "a stubby tail" },
+      { "id": "curl", "tier": "common", "words": "a curly tail" },
+      { "id": "fan", "tier": "uncommon", "words": "a fan tail" },
+      { "id": "plume", "tier": "uncommon", "words": "a plume of a tail" },
+      { "id": "lantern", "tier": "rare", "odd": true, "words": "a little lantern hanging from my tail" },
+      { "id": "comet", "tier": "epic", "words": "a tail like a comet" },
+      { "id": "ribbon", "tier": "legendary", "words": "a tail like a ribbon of light" }
+    ],
+    "wings": [
+      { "id": "none", "tier": "common", "words": "" },
+      { "id": "nubs", "tier": "common", "words": "two wing nubs" },
+      { "id": "small", "tier": "uncommon", "words": "small wings" },
+      { "id": "leaf", "tier": "rare", "odd": true, "words": "wings made of leaves" },
+      { "id": "moth", "tier": "epic", "words": "soft moth wings" },
+      { "id": "aurora", "tier": "legendary", "words": "wings that glow like the aurora" }
+    ],
+    "feet": [
+      { "id": "stubby", "tier": "common", "words": "stubby feet" },
+      { "id": "paws", "tier": "common", "words": "soft paws" },
+      { "id": "talons", "tier": "uncommon", "words": "neat little talons" },
+      { "id": "roots", "tier": "rare", "odd": true, "words": "little roots for feet" },
+      { "id": "cloud", "tier": "epic", "odd": true, "words": "a small cloud to stand on" },
+      { "id": "glide", "tier": "legendary", "words": "no feet at all, for I float" }
+    ],
+    "pattern": [
+      { "id": "plain", "tier": "common", "words": "" },
+      { "id": "belly", "tier": "common", "words": "a pale belly patch" },
+      { "id": "spots", "tier": "uncommon", "words": "spots" },
+      { "id": "stripes", "tier": "uncommon", "words": "stripes" },
+      { "id": "moss", "tier": "rare", "odd": true, "words": "patches of moss" },
+      { "id": "runes", "tier": "epic", "words": "faint runes on my back" },
+      { "id": "stars", "tier": "legendary", "words": "constellations across my back" }
+    ],
+    "palette": [
+      { "id": "slate", "tier": "common", "words": "slate grey" },
+      { "id": "fawn", "tier": "common", "words": "fawn brown" },
+      { "id": "sage", "tier": "common", "words": "sage green" },
+      { "id": "frost", "tier": "uncommon", "words": "frost white" },
+      { "id": "ember", "tier": "uncommon", "words": "ember red" },
+      { "id": "honey", "tier": "uncommon", "words": "honey gold" },
+      { "id": "moss-gold", "tier": "rare", "words": "moss green and gold" },
+      { "id": "tide", "tier": "rare", "words": "the blues of the tide" },
+      { "id": "aurora", "tier": "epic", "words": "aurora green and violet" },
+      { "id": "gilded", "tier": "legendary", "words": "gilded gold" }
+    ]
+  }
+}
