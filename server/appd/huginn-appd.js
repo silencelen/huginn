@@ -7497,12 +7497,12 @@ async function pumpQueue(name) {
       // no answer ever comes there. Who reads the pane tells. Where that is only a shell, a message is refused (below), and
       // what has no Enter, the Screen tab's own typing, goes in. One with a `send` of its own stays held, until whoever
       // queued it takes it back (`still`). Nor is a draft in the way: what stands behind a `❯` there is a row of the
-      // conversation, a box that was left, or its own prompt.
+      // conversation, a box that was left, or its own prompt. (What waits for an empty box, `bareCaret`, gives that up by itself.)
       // Several lines that have been held (`waited`) were meant for Claude Code, whatever ended that: many a shell runs all
       // but the last of them with no Enter. Who types them at its prompt on purpose has them there at once.
       const lines = textEntry && /[\r\n]/.test(entry.text);
       const alone = textEntry && !entry.send && (d.release ? lines && !guarded && entry.waited
-        : typing.paneBlocks(d.blockedBy) || ['attention', 'draft'].includes(d.blockedBy)) && await shellAlone(name);
+        : typing.paneBlocks(d.blockedBy) || d.blockedBy === 'attention' || (d.blockedBy === 'draft' && !entry.bareCaret)) && await shellAlone(name);
       if (q.entries[0] !== entry) continue;   // taken out meanwhile
       // ⚠ LOGGED OFF `d`, NOT OFF THE HOLD. A trust dialog has a caret of its own
       // (`❯ 1. Yes, I trust this folder`), so the draft rule says "true" about a
