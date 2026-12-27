@@ -104,15 +104,20 @@ test('a low account is news again once that has been over', () => {
 
 test('what it has said is over with what it was about, and all else stays as it is', () => {
   const of = (events, now) => F.summarize(events, now);
+  const works = (at) => ({ kind: 'work.running', at, count: 1 });
   const waited = S.markMoment(hatched(), 'wait', `${of(waitSince(T0)(T0 + 11 * MIN), T0 + 11 * MIN).waiting.since}`);
-  const wait = { why: 'long-wait' };
-  for (const m of [11, 40, 300]) assert.strictEqual(M.isOver(waited, wait, of(waitSince(T0)(T0 + m * MIN), T0 + m * MIN)), false, `${m} minutes`);
-  assert.strictEqual(M.isOver(waited, wait, of([], T0 + 12 * MIN)), true, 'nobody waits');
-  assert.strictEqual(M.isOver(waited, wait, of(waitSince(T0 + 20 * MIN)(T0 + 31 * MIN), T0 + 31 * MIN)), true, 'somebody else does');
+  const wait = { why: 'long-wait', at: T0 + 10 * MIN };
+  for (const m of [11, 40, 300]) assert.strictEqual(M.isOver(waited, wait, of([works(T0 + m * MIN), ...waitSince(T0)(T0 + m * MIN)], T0 + m * MIN)), false, `${m} minutes`);
+  assert.strictEqual(M.isOver(waited, wait, of([works(T0 + 12 * MIN)], T0 + 12 * MIN)), true, 'nobody waits');
+  assert.strictEqual(M.isOver(waited, wait, of([], T0 + 12 * MIN)), false, 'nobody has looked after them');
+  assert.strictEqual(M.isOver(waited, wait, of([works(T0 + 31 * MIN), ...waitSince(T0 + 20 * MIN)(T0 + 31 * MIN)], T0 + 31 * MIN)), true, 'somebody else does');
+  assert.strictEqual(M.isOver(waited, wait, of([works(T0 + 31 * MIN), ...waitSince(T0 + 5 * MIN)(T0 + 31 * MIN)], T0 + 31 * MIN)), false, 'one of those it spoke of still does');
   const room = (percent) => of([{ kind: 'usage.room', at: T0, window: 'five_hour', percent }], T0);
   const low = { why: 'usage-low' };
-  assert.deepStrictEqual([M.isOver(waited, low, room(8)), M.isOver(waited, low, room(90))], [false, true]);
-  assert.strictEqual(M.isOver(waited, low, of([], T0)), false, 'nobody knows how much there is');
+  const ranLow = S.markMoment(waited, 'low', '1');
+  assert.deepStrictEqual([M.isOver(ranLow, low, room(8)), M.isOver(ranLow, low, room(90))], [false, true]);
+  assert.strictEqual(M.isOver(ranLow, low, of([], T0)), false, 'nobody knows how much there is');
+  assert.strictEqual(M.isOver(waited, low, of([], T0)), true, 'nor that, but there was more in between');
   for (const why of ['person-back', 'poked', 'hatched', 'idea', 'said']) assert.strictEqual(M.isOver(waited, { why }, room(90)), false, why);
 });
 

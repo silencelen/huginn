@@ -67,11 +67,15 @@ function spokenOf(stored, c) {
 /**
  * Whether what it has said is of something that is over by now: of somebody who waited for an answer, or of an account with little left. What it says of
  * anything else is over with being said.
- * @param line { why }, as the talk keeps it
+ *
+ * It is of all who waited then: as long as one of those still does it holds, and whoever began later is not one of them. Where nobody has looked after
+ * them lately nobody knows.
+ * @param line { why, at }, as the talk keeps it
  */
 function isOver(state, line, snap) {
-  if (line.why === 'long-wait') return snap.waiting.since === null || !spokenOf(state.talk.moments.wait, { key: `${snap.waiting.since}`, within: SAME_WAIT_MS });
-  return line.why === 'usage-low' && LASTING.low(snap) === false;
+  if (line.why === 'long-wait') return snap.work.known && (snap.waiting.since === null || snap.steady - snap.waiting.since < snap.at - line.at);
+  // Between then and now there was more, though nobody may know how much there is at this moment.
+  return line.why === 'usage-low' && (LASTING.low(snap) === false || !('low' in state.talk.moments));
 }
 
 /** Whether it is a morning, in which it says good morning to them. */

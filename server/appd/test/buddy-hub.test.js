@@ -3077,6 +3077,40 @@ test('what it says of somebody who waits has no words any more once nobody does'
   } finally { await w.close(); }
 });
 
+test('what it says of those who wait stands there until the last of them has an answer', async () => {
+  const w = await setup({ start: T0 });
+  try {
+    await w.call('POST', '/v1/buddy/hatch', { client: 'desktop' });
+    const last = async () => (await w.call('GET', '/v1/buddy?client=desktop')).body.lines.at(-1);
+    let t = T0;
+    const look = async (minutes, ...waiting) => {
+      for (let n = 0; n < minutes * 2; n++) {
+        w.at(t += 30_000);
+        w.hub.observeSessions(['a', 'b'].map((name) => { const [, since] = waiting.find(([who]) => who === name) || []; return since === undefined ? { name, state: 'running', stateSince: Math.floor(T0 / 1000) } : { name, state: 'attention', stateSince: Math.floor(since / 1000) }; }));
+        await w.hub.tick(); await w.hub.settle();
+      }
+    };
+    const [a, b] = [['a', T0], ['b', T0 + 5 * MIN]];
+    await look(5, a);
+    await look(9, a, b);
+    const said = await last();
+    assert.deepStrictEqual([w.lines().at(-1), said.text.length > 0], ['long-wait', true]);
+    // The one who has waited for longer has an answer. The other one waited as well when it said so.
+    await look(3, b);
+    assert.deepStrictEqual(await last(), said);
+    await look(1);
+    assert.deepStrictEqual(await last(), { ...said, text: '' });
+    // Somebody else begins to wait. What it is about to say of them brings no old words back.
+    const c = ['a', T0 + 19 * MIN];
+    for (let m = 0; m < 16; m++) {
+      await look(1, c);
+      const { lines } = (await w.call('GET', '/v1/buddy?client=desktop')).body;
+      assert.deepStrictEqual(lines.find(({ seq }) => seq === said.seq), { ...said, text: '' }, `minute ${m}`);
+    }
+    assert.strictEqual(w.lines().filter((why) => why === 'long-wait').length, 2, 'of them it has spoken by now');
+  } finally { await w.close(); }
+});
+
 test('a treat that is ready after the egg has hatched is its maker\'s, and the child gets none of it', async () => {
   const work = { kind: 'tune', title: 'Drip', instrument: 'flute', notes: [['C4', 2]], building: 'music-hall', size: 'feast' };
   const talker = fakeTalker([{ ok: true, text: 'What a life.', usage: { inputTokens: 5_000_000, outputTokens: 0 } }, { ok: true, work, usage: { inputTokens: 9000, outputTokens: 6000 } }]);
