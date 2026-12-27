@@ -42,7 +42,12 @@ node --check "$SRC/huginn-appd.js"
 # 1. the daemon's files
 install -d "$DEST/lib" "$DEST/hooks" "$DEST/mcp"
 install -m 0644 "$SRC/huginn-appd.js" "$DEST/huginn-appd.js"
-install -m 0644 "$SRC"/lib/*.js "$DEST/lib/"
+# lib/ and the folders under it, their data files (.json) too, and what is only linked
+# there: the daemon requires them all as it starts. A linked module becomes a file of its own,
+# so one it requires has to be in lib/ as well. test/install-files.test.js runs these lines.
+(cd "$SRC" && find -L lib -type f \( -name '*.js' -o -name '*.json' \)) | while IFS= read -r f; do
+  install -D -m 0644 "$SRC/$f" "$DEST/$f"
+done
 # huginn's MCP server (mcp/huginn-mcp.js): chats get it by --mcp-config, sessions by
 # install-hooks' user-scope registration. It requires ../lib/outbox.js.
 install -m 0755 "$SRC"/mcp/*.js "$DEST/mcp/"
