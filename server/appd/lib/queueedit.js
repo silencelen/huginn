@@ -26,7 +26,7 @@
 // holds (pumpQueue, `midTurn`).
 
 const typing = require('./typing');
-const { isSystemText, planRetype, pairText } = require('./ccqueue');
+const { isSystemText, isEnvelope, planRetype, pairText } = require('./ccqueue');
 
 const DEFAULTS = {
   popWaitMs: 3000,      // how long Up has to produce its popAll records
@@ -40,7 +40,10 @@ const DEFAULTS = {
   // which PASTE_SETTLE_MS bounds).
   keyEffectMs: typing.SUBMIT_CONFIRM_MS + typing.PASTE_SETTLE_MS,
   confirmMs: 150,       // a bare input is read twice, this far apart
-  enqueueWaitMs: 1000,  // for the retyped messages' enqueue records
+  // For the retyped messages' enqueue records, as late as a popAll record may be
+  // (popWaitMs + LATE_POP_EXTRA_MS): the queue is said to be changing until they
+  // are in, and a message whose record is not in looks delivered after that.
+  enqueueWaitMs: 6000,
 };
 
 /**
@@ -128,9 +131,14 @@ const startsShell = (text) => /^!/.test(typing.sendable(String(text || '')));
 
 /**
  * @param io  {sameSession, queue, departed, alias, remember, capture, keys, mark,
- *             opsSince, emptied, sendText, sleep, log} — see test/queueedit.test.js
- *             ioFor; `emptied(mark)` (optional) tells the queue tracker Up found
- *             Claude Code's queue empty (QueueTracker.emptied); `sendText(text,
+ *             opsSince, emptied, since, renamed, sendText, sleep, log} — see
+ *             test/queueedit.test.js ioFor; `emptied(mark)` (optional) tells the
+ *             queue tracker Up found Claude Code's queue empty
+ *             (QueueTracker.emptied); `since` and `renamed` (optional) are the
+ *             tracker's, and tell which message is which once they have been
+ *             typed back: with them `alias` and `remember`, which go by the
+ *             words, are not asked; `prompts(mark)` (optional) is what became a
+ *             prompt since; `sendText(text,
  *             {requireBare})` refuses, untyped, unless the prompt is bare
  * @param req {targetId, action: 'delete'|'edit', newText}
  * @returns {{ok: boolean, result: string, error?: string, unsent?: string[]}}
@@ -153,9 +161,11 @@ function checkTarget(io, { targetId, action, newText = null } = {}) {
   if (act !== 'delete' && act !== 'edit') return no('unknown', { error: 'no such action' });
   const pre = io.queue();
   if (!pre || !pre.certain) return no('unknown', { error: 'Claude Code\'s queue cannot be read with certainty right now' });
-  let target = pre.items.find((i) => i.id === targetId) || null;
-  if (!target && typeof io.alias === 'function') {
-    // An id from before an earlier edit retyped it (and so gave it a new one).
+  // An id from before an earlier edit retyped it (and so gave it a new one) is one of its `ids`. By
+  // the words it had it is known only where nothing tells which message is which: another one may
+  // say the same, and be changed or deleted in its place.
+  let target = pre.items.find((i) => i.id === targetId) || pre.items.find((i) => (i.ids || []).includes(targetId)) || null;
+  if (!target && typeof io.renamed !== 'function' && typeof io.alias === 'function') {
     const was = io.alias(targetId);
     if (was != null) target = pre.items.find((i) => !i.system && i.text === was) || null;
   }
@@ -243,7 +253,7 @@ async function editCcQueue(io, req = {}, options = {}) {
   if (!(await io.keys('Up'))) return answer(false, 'unknown', { error: 'the key could not be sent' });
   const upAt = Date.now();
   const seen = { first: undefined };   // the first look after Up that shows the box with text in it
-  let popped = await waitForPops(io, mark, typedPre.length, o, seen, upAt);
+  let popped = await waitForPops(io, mark, items.filter((i) => !i.system || !isEnvelope(i.text)).length, o, seen, upAt);
   if (!popped.length) {
     // No pop record. Up recalls the prompt history when nothing typed is
     // queued, but a dialog that took Up, a UI that has not drawn it yet, or a
@@ -285,9 +295,15 @@ async function editCcQueue(io, req = {}, options = {}) {
     }
     log(`${popped.length} pop record(s) came after the pop wait: the edit goes on with them`);
   }
-  const typedPopped = popped.filter((t) => !isSystemText(t));
-  if (typedPopped.length !== popped.length) log('Up popped a system item; it is not typed back');
-  const plan = planRetype(typedPopped, { targetText: target.text, action: act, newText });
+  // Up pulls back what a person typed. What only looks like the harness's is markup of theirs, and is
+  // typed back; what names another as its writer never goes in as their words, and is handed back.
+  const typedPopped = popped.filter((t) => !isEnvelope(t));
+  const others = popped.filter(isEnvelope);
+  if (others.length) log('Up popped a system item; it is not typed back');
+  // The tracker knows which of them the target is. By its words alone it is the first that says them.
+  const out = asTexts(io, mark, 'popped', typedPopped);
+  const plan = out ? planRetype(out, { targetId: target.id, action: act, newText })
+    : planRetype(typedPopped, { targetText: target.text, action: act, newText });
 
   // ---- clear the input, and prove it ---------------------------------------
   await waitForPaint(io, o, seen);
@@ -304,40 +320,72 @@ async function editCcQueue(io, req = {}, options = {}) {
     if (old) { claimed.add(old); aliases.push([old.id, t]); }
   }
   const after = io.mark();
-  for (let k = 0; k < plan.retype.length; k++) {
-    let t = plan.retype[k];
+  const { typed, stopped } = await typeBack(io, plan.retype, o, log);
+  if (!stopped && typeof io.remember === 'function' && aliases.length) io.remember(aliases);
+  const texts = plan.retype.slice(0, typed);
+  const wentIn = after != null && typed && (out || !stopped) ? await waitForEnqueues(io, after, texts, o) : [];
+  if (after != null && out) {
+    const from = plan.found && act === 'delete' ? out.filter((i) => i.id !== target.id) : out;
+    const back = io.since(after);
+    if (back) io.renamed(knownAgain(from, texts, back.typed, wentIn));
+  }
+  if (stopped) return { ...stopped, ...(others.length && { unsent: [...others, ...(stopped.unsent || [])] }) };
+  const unsent = others.length ? { unsent: others } : {};
+  if (!plan.found) return answer(false, 'already_delivered', unsent);
+  return answer(true, act === 'delete' ? 'deleted' : 'edited', unsent);
+}
+
+/** The messages typed into the bare prompt one by one: how many were (`typed`), and the answer when that `stopped` before the last. */
+async function typeBack(io, texts, o, log) {
+  for (let k = 0; k < texts.length; k++) {
+    const stop = (error, unsent = texts.slice(k)) => ({ typed: k, stopped: answer(false, 'unknown', { error, unsent }) });
+    let t = texts[k];
     // Raced in after the check: typed as text, never as a shell command.
     if (startsShell(t)) { log('a queued message starting with "!" is typed back behind a space'); t = ` ${t}`; }
     // Each message only into a prompt seen bare just before, with no other wait
     // between the look and the paste: a dialog, or words somebody typed between
     // two retyped messages, stop the retype.
     const ready = await bareForRetype(io, o);
-    if (ready === 'session') {
-      return answer(false, 'unknown', { error: 'the session changed during the edit', unsent: plan.retype.slice(k) });
-    }
+    if (ready === 'session') return stop('the session changed during the edit');
     if (ready !== true) {
       log('the prompt was not bare before a retyped message: nothing more typed');
-      return answer(false, 'unknown', {
-        error: 'a dialog opened, or the prompt held words, before your messages were all typed back: the ones not typed back are listed here to send again',
-        unsent: plan.retype.slice(k),
-      });
+      return stop('a dialog opened, or the prompt held words, before your messages were all typed back: the ones not typed back are listed here to send again');
     }
     let r;
     try { r = await io.sendText(t, { requireBare: true }); } catch (e) { r = { ok: false, message: e.message }; }
-    if (!r || !r.ok) {
-      return answer(false, 'unknown', { error: (r && r.message) || 'a message could not be typed back', unsent: plan.retype.slice(k) });
-    }
-    if (r.held || r.submitted === false) {
-      return answer(false, 'unknown', {
-        error: 'a dialog opened while your messages were typed back: one is in the prompt, unsent',
-        unsent: plan.retype.slice(k + 1),
-      });
-    }
+    if (!r || !r.ok) return stop((r && r.message) || 'a message could not be typed back');
+    if (r.held || r.submitted === false) return stop('a dialog opened while your messages were typed back: one is in the prompt, unsent', texts.slice(k + 1));
   }
-  if (typeof io.remember === 'function' && aliases.length) io.remember(aliases);
-  if (after != null && plan.retype.length) await waitForEnqueues(io, after, plan.retype.length, o);
-  if (!plan.found) return answer(false, 'already_delivered');
-  return answer(true, act === 'delete' ? 'deleted' : 'edited');
+  return { typed: texts.length, stopped: null };
+}
+
+/** The tracker's items for what was `how` since `mark`, when they say what `texts` do, one for one; else null. */
+function asTexts(io, mark, how, texts) {
+  if (typeof io.since !== 'function' || typeof io.renamed !== 'function') return null;
+  const got = io.since(mark);
+  return got && got[how].length === texts.length && got[how].every((i, k) => i.text === texts[k]) ? got[how] : null;
+}
+
+/** Is [s] in [all], and only once? */
+const once = (all, s) => all.includes(s) && all.indexOf(s) === all.lastIndexOf(s);
+
+/**
+ * Which message is which after they were typed back: [the one that was popped, the one that is queued now].
+ * `texts` is what was typed for each of `from`, and `queued` what was queued since, both in order. One that
+ * went straight in as the next prompt (`wentIn`: the turn had ended) is not among them. Where their numbers
+ * differ still (one of two that say the same went in, somebody typed one of their own) only a message that is
+ * the only one with its words is known again: nobody's words may get into another.
+ */
+function knownAgain(from, texts, queued, wentIn = []) {
+  const said = texts.map(typing.promptSpelling);
+  const gone = wentIn.map(typing.promptSpelling);
+  const still = said.flatMap((s, k) => (gone.includes(s) && once(said, s) ? [] : [k]));
+  const was = still.map((k) => said[k]);
+  const back = queued.filter((i) => !i.system || was.includes(typing.promptSpelling(i.text)));
+  const now = back.map((i) => typing.promptSpelling(i.text));
+  const inStep = was.length === now.length && !gone.some((s) => was.includes(s));
+  const at = (k) => (inStep ? k : once(was, was[k]) && once(now, was[k]) ? now.indexOf(was[k]) : -1);
+  return still.flatMap((item, k) => (at(k) >= 0 && now[at(k)] === was[k] ? [[from[item], back[at(k)]]] : []));
 }
 
 /**
@@ -358,7 +406,7 @@ function poppedStop(io, { stop, pressed }, { mark, act, target, log }) {
     log(`nothing pressed (${stop}), nothing typed back`);
     return answer(false, 'unknown', { error: why });
   }
-  const lost = handBack(popsSince(io, mark).filter((t) => !isSystemText(t)), act, target);
+  const lost = handBack(popsSince(io, mark), act, target);
   const how = {
     session: 'the session changed while the prompt was being cleared',
     dialog: 'a dialog opened while the prompt was being cleared',
@@ -467,7 +515,7 @@ async function clearRecalled(io, { recall, shown, mark, act, target, log }, o) {
         try { confirmed = io.emptied(mark) === true; } catch (e) { log(`the queue tracker could not be corrected: ${e.message}`); }
       }
       if (confirmed) return answer(false, 'gone', { error: 'This message isn\'t queued any more' });
-      const lost = handBack(shown.filter((i) => !i.system).map((i) => i.text), act, target);
+      const lost = handBack(shown.map((i) => i.text).filter((t) => !isEnvelope(t)), act, target);
       log('the queue tracker could not confirm the queue after Up');
       return answer(false, 'unknown', {
         error: `the queue could not be confirmed after Up (the session may have started a new transcript), so ${NOT_KNOWN}${
@@ -481,7 +529,7 @@ async function clearRecalled(io, { recall, shown, mark, act, target, log }, o) {
   // is in the prompt as it was. Else what the clear removed is handed back, but
   // not the target of a delete (the person wanted it gone); the target of an
   // edit in its original words, since the edit did not happen.
-  const typedLate = late.filter((t) => !isSystemText(t));
+  const typedLate = late.filter((t) => !isEnvelope(t));
   if (typedLate.length) {
     log(`${typedLate.length} queued message(s) came back into the prompt late`);
     if (!clear.pressed) {
@@ -586,13 +634,38 @@ async function answered(io, before, o) {
   }
 }
 
-async function waitForEnqueues(io, mark, n, o) {
+/**
+ * Until each of [texts], typed back since `mark`, is in the queue again by its record, or went straight in
+ * as the next prompt (that has no record in the queue; `io.prompts`). Not what a background task or somebody
+ * else queues meanwhile. As many messages as were typed will do as well, when no more come for a moment:
+ * then Claude Code spells one of them another way. Gives those that went straight in.
+ */
+async function waitForEnqueues(io, mark, texts, o) {
   const start = Date.now();
-  while (Date.now() - start < o.enqueueWaitMs) {
-    const got = (io.opsSince(mark) || []).filter((r) => r && r.operation === 'enqueue').length;
-    if (got >= n) return;
+  let count = -1;
+  let changedAt = start;
+  for (;;) {
+    const queued = (io.opsSince(mark) || []).filter((r) => r && r.operation === 'enqueue' && typeof r.content === 'string').map((r) => r.content);
+    const wentIn = typeof io.prompts === 'function' ? among(texts, io.prompts(mark)).got : [];
+    if (!among(among(texts, queued).not, wentIn).not.length) return wentIn;
+    const now = Date.now();
+    const typed = queued.filter((t) => !isSystemText(t)).length + wentIn.length;
+    if (typed !== count) { count = typed; changedAt = now; }
+    if (now - start >= o.enqueueWaitMs || (typed >= texts.length && now - changedAt >= o.popQuietMs)) return wentIn;
     await io.sleep(o.pollMs);
   }
+}
+
+/** Those of [texts] that are in [said], where each counts once, and those that are not. */
+function among(texts, said) {
+  const left = said.map(typing.promptSpelling);
+  const out = { got: [], not: [] };
+  for (const t of texts) {
+    const at = left.indexOf(typing.promptSpelling(t));
+    if (at >= 0) left.splice(at, 1);
+    out[at >= 0 ? 'got' : 'not'].push(t);
+  }
+  return out;
 }
 
 /**

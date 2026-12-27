@@ -98,6 +98,11 @@ function isSystemText(text) {
   if (!m) return false;
   return /[-_]/.test(m[1]) || /^<[^>]*>\n/.test(t);
 }
+/**
+ * Whether it is the harness's, or another agent's, by its very name. isSystemText goes by the shape too, and markup
+ * that a person pasted can have that: what Up pulled back is typed back unless it is one of these.
+ */
+const isEnvelope = (text) => SYSTEM_PREFIX_RE.test(String(text || '')) || /^<agent-message[\s>]/.test(String(text || ''));
 
 // Claude Code writes a peer's message with a ` hop-chain="…"` attribute in its
 // opening tag on the `enqueue`, and WITHOUT it on the `remove` that takes the
@@ -254,7 +259,7 @@ function wire(state, { sessionState = null, stateSinceMs = null, lastOpAt = null
     count: typed.length,
     items: typed.map((i) => {
       const c = capText(i.text);
-      return { id: i.id, text: c.text, at: i.at, system: false, editable: certain, truncated: c.truncated };
+      return { id: i.id, text: c.text, at: i.at, system: false, editable: certain, truncated: c.truncated, ...(i.ids && { first: i.ids[0] }) };
     }),
   };
 }
@@ -267,7 +272,7 @@ function wire(state, { sessionState = null, stateSinceMs = null, lastOpAt = null
  */
 function wireHash(w) {
   if (!w || !Array.isArray(w.items)) return null;
-  return crypto.createHash('sha256').update(JSON.stringify([!!w.certain, w.items])).digest('hex').slice(0, 16);
+  return crypto.createHash('sha256').update(JSON.stringify([!!w.certain, w.items, ...(w.changing ? [true] : [])])).digest('hex').slice(0, 16);
 }
 
 /** What a list row asked with `queue=count` carries: the count and certain, no bodies. */
@@ -278,7 +283,10 @@ function countOnly(w) {
 
 // ---- reading the transcript -------------------------------------------------------
 
-const QUEUE_MARK = Buffer.from('queue-operation');
+/** The records of one kind: what every line of them has in it, and their type. */
+const QUEUE_OPS = Object.freeze({ mark: Buffer.from('queue-operation'), type: 'queue-operation' });
+/** What became a prompt. A message typed while nothing runs goes straight in, and the queue has no record of it. */
+const PROMPTS = Object.freeze({ mark: Buffer.from('"promptSource"'), type: 'user' });
 const COLD_LOOKBACK = 4 * 1024 * 1024;
 const SCAN_CHUNK = 1024 * 1024;
 
@@ -286,8 +294,8 @@ const SCAN_CHUNK = 1024 * 1024;
 function coldStart(size, lookback = COLD_LOOKBACK) { return size > lookback ? size - lookback : 0; }
 
 /**
- * The queue records whose lines are complete in [from, to), in order, where
- * each one's line begins (`starts`, in step with `records`), and how
+ * The queue records (or those [of] another kind) whose lines are complete in [from, to), in order,
+ * where each one's line begins (`starts`, in step with `records`), and how
  * far the read got (`scannedTo` is always just past a newline). Only lines that
  * carry the mark are decoded; a marked line that does not decode is counted in
  * `broken` (it may have been a queue record). A read that starts mid-file
@@ -297,7 +305,7 @@ function coldStart(size, lookback = COLD_LOOKBACK) { return size > lookback ? si
  * writer), and a file the descriptor's own stat shows is not a regular one is never read: answered
  * as a file that could not be opened. An fs with no fstatSync is taken at its word.
  */
-function scanQueueOps(fsImpl, file, from, to, { aligned = true } = {}) {
+function scanQueueOps(fsImpl, file, from, to, { aligned = true, of = QUEUE_OPS } = {}) {
   let fd;
   try { fd = fsImpl.openSync(file, READ_FLAGS); } catch { return { records: [], starts: [], scannedTo: from, broken: 0 }; }
   if (typeof fsImpl.fstatSync === 'function') {
@@ -336,10 +344,10 @@ function scanQueueOps(fsImpl, file, from, to, { aligned = true } = {}) {
         scannedTo = pos - chunk.length + at;
         if (skipFirst) { skipFirst = false; continue; }
         const line = chunk.subarray(lineStart, nl);
-        if (line.indexOf(QUEUE_MARK) === -1) continue;
+        if (line.indexOf(of.mark) === -1) continue;
         let d;
         try { d = JSON.parse(line.toString('utf8')); } catch { broken++; continue; }
-        if (d && d.type === 'queue-operation') { records.push(d); starts.push(pos - chunk.length + lineStart); }
+        if (d && d.type === of.type) { records.push(d); starts.push(pos - chunk.length + lineStart); }
       }
       carry = Buffer.from(chunk.subarray(at));
     }
@@ -347,6 +355,14 @@ function scanQueueOps(fsImpl, file, from, to, { aligned = true } = {}) {
     try { fsImpl.closeSync(fd); } catch { /* closed */ }
   }
   return { records, starts, scannedTo, broken };
+}
+
+/** The words of what went straight in as a prompt in [from, to) of a transcript, and never waited in the queue. */
+function promptsIn(fsImpl, file, from, to) {
+  return scanQueueOps(fsImpl, file, from, to, { of: PROMPTS }).records.filter((r) => r.promptSource !== 'queued').flatMap((r) => {
+    const c = r.message && r.message.content;
+    return typeof c === 'string' ? [c] : Array.isArray(c) ? [c.map((b) => (b && typeof b.text === 'string' ? b.text : '')).join('\n')] : [];
+  });
 }
 
 /**
@@ -425,8 +441,10 @@ function sameRun(e, file, sid) {
   return !!e && e.transcript === file && !(sid && e.sessionId && sid !== e.sessionId);
 }
 
-/** How many departed ids a name remembers (the oldest go first). */
+/** How many departed ids a name remembers (the oldest go first), and how many typed messages that were queued or popped. */
 const DEPARTED_MAX = 200;
+/** So many of the ids that a message had are known: the first one, and the last. */
+const IDS_MAX = 8;
 function noteDeparted(map, id, kind) {
   map.delete(id);
   map.set(id, kind);
@@ -443,11 +461,19 @@ class QueueTracker {
     this.fs = fs;
     this.now = now;
     this.coldLookback = coldLookback;
-    this.byName = new Map();   // name -> { transcript, sessionId, scannedTo, state, recordSid, lastOpAt }
+    this.byName = new Map();   // name -> { transcript, sessionId, scannedTo, state, recordSid, lastOpAt, departed, moves }
+    this.edited = new Map();   // name -> the queue as it was, for as long as an edit has it out of Claude Code
   }
 
   get size() { return this.byName.size; }
   forget(name) { this.byName.delete(name); }
+  /** The session has another name now: what is known of its queue goes with it. */
+  move(from, to) {
+    const e = this.byName.get(from);
+    if (!e || from === to) return;
+    this.byName.set(to, e);
+    this.byName.delete(from);
+  }
 
   /**
    * The queue as last replayed for `name`, with the FULL texts (the wire cuts
@@ -469,6 +495,53 @@ class QueueTracker {
   departed(name, id) {
     const e = this.byName.get(name);
     return (e && e.departed.get(id)) || null;
+  }
+
+  /**
+   * Does `edit` (lib/queueedit.js), and until that is done says so with `changing` on the wire. It
+   * types the messages back one after the other, for seconds: meanwhile the wire has them all as they
+   * were, or whoever comes to look just then would take the ones that are not back yet for delivered.
+   */
+  async whileChanging(name, edit) {
+    this.edited.set(name, null);
+    try { return await edit(); } finally { this.edited.delete(name); }
+  }
+
+  /**
+   * The messages this name's records have queued (`typed`) and popped (`popped`) since the transcript
+   * was `mark` bytes long, each in the order of the records, also when they have left since. One that
+   * only looks like the harness's (isSystemText, not isEnvelope) is among them, marked `system` as
+   * ever. Reads on first. Kept only [whileChanging]. Null when nothing was read for the name or the run
+   * changed.
+   */
+  since(name, mark) {
+    const e = this.byName.get(name);
+    if (!e || !Number.isSafeInteger(mark) || mark < 0) return null;
+    this.poll(name, { transcript: e.transcript, sessionId: e.sessionId });
+    if (this.byName.get(name) !== e || e.scannedTo < mark) return null;
+    const of = (how) => e.moves.filter((m) => m.how === how && m.off >= mark).map((m) => m.item);
+    return { typed: of('typed'), popped: of('popped') };
+  }
+
+  /**
+   * An edit typed messages back (lib/queueedit.js): each of `pairs` is one of them as it was
+   * popped, and as it is queued now. Its `ids` are all it had before, the first one first, so that
+   * whoever knows it by one of those finds it again; the wire gives the `first`.
+   */
+  renamed(name, pairs) {
+    const e = this.byName.get(name);
+    if (!e) return;
+    const ids = new Map(pairs.map(([was, now]) => {
+      const all = [...(was.ids || []), was.id];
+      return [now.id, all.length > IDS_MAX ? [all[0], ...all.slice(1 - IDS_MAX)] : all];
+    }));
+    e.state = { ...e.state, items: e.state.items.map((i) => (ids.has(i.id) ? { ...i, ids: ids.get(i.id) } : i)) };
+    for (const [now, before] of ids) {
+      for (const id of before) {
+        // It waits again, or Claude took it before this could be said of it.
+        if (e.departed.has(now)) noteDeparted(e.departed, id, e.departed.get(now)); else e.departed.delete(id);
+      }
+    }
   }
 
   /**
@@ -509,7 +582,7 @@ class QueueTracker {
       const from = coldStart(size, this.coldLookback);
       e = {
         transcript: file, sessionId: sid, scannedTo: from, state: empty(true, from > 0), recordSid: null, lastOpAt: null,
-        departed: new Map(),
+        departed: new Map(), moves: [],
       };
       this.byName.set(name, e);
       this.read(e, from, size, from === 0);
@@ -517,6 +590,7 @@ class QueueTracker {
       if (!e.sessionId) e.sessionId = sid;
       this.read(e, e.scannedTo, size, true);
     }
+    if (!this.edited.has(name)) e.moves = [];   // only an edit asks for them, and they are whole messages
     const look = {
       sessionState: st.state || null,
       stateSinceMs: Number.isFinite(st.stateSinceMs) ? st.stateSinceMs : null,
@@ -528,7 +602,11 @@ class QueueTracker {
     // never be trusted again: no typed message was waiting. The replay itself
     // is never cut.
     if (view.certain && !e.state.certain && !typedIn(e.state.items)) e.state = { ...e.state, certain: true, blind: false };
-    return wire(view, look);
+    const w = wire(view, look);
+    if (!this.edited.has(name)) return w;
+    // The edit looks first of all, before it presses anything.
+    if (!this.edited.get(name)) this.edited.set(name, w);
+    return { ...this.edited.get(name), changing: true };
   }
 
   /**
@@ -662,8 +740,14 @@ class QueueTracker {
       if (s.items !== before && s.items.length < before.length) {
         const kind = rec.operation === 'popAll' || rec.operation === 'popOne'
           || (rec.operation === 'remove' && QUEUE_DISCARD_REASONS.has(rec.reason)) ? 'popped' : 'delivered';
-        for (const i of before) if (!s.items.some((j) => j.id === i.id)) noteDeparted(e.departed, i.id, kind);
+        for (const i of before) if (!s.items.some((j) => j.id === i.id)) {
+          for (const id of [i.id, ...(i.ids || [])]) noteDeparted(e.departed, id, kind);
+          if (kind === 'popped' && !isEnvelope(i.text)) e.moves.push({ how: 'popped', off: r.starts[k], item: i });
+        }
       }
+      const last = s.items.at(-1);
+      if (rec.operation === 'enqueue' && last && !before.includes(last) && !isEnvelope(last.text)) e.moves.push({ how: 'typed', off: r.starts[k], item: last });
+      if (e.moves.length > DEPARTED_MAX) e.moves.splice(0, e.moves.length - DEPARTED_MAX);
       const t = typeof rec.timestamp === 'string' ? Date.parse(rec.timestamp) : NaN;
       const at = Number.isFinite(t) ? t : this.now();
       if (e.lastOpAt === null || at > e.lastOpAt) e.lastOpAt = at;
@@ -701,7 +785,7 @@ function planRetype(poppedTexts, { targetId = null, targetText = null, action, n
 }
 
 module.exports = {
-  QUEUE_DISCARD_REASONS, empty, apply, isSystemText, pairText, wire, wireHash, countOnly, drainedByIdle, capText, planRetype,
-  scanQueueOps, coldStart, QueueTracker,
+  QUEUE_DISCARD_REASONS, empty, apply, isSystemText, isEnvelope, pairText, wire, wireHash, countOnly, drainedByIdle, capText, planRetype,
+  scanQueueOps, promptsIn, coldStart, QueueTracker,
   WIRE_TEXT_MAX, IDLE_STALE_MS, COLD_LOOKBACK, DEPARTED_MAX, SYSTEM_KEEP_MAX,
 };

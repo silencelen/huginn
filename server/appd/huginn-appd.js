@@ -4742,20 +4742,10 @@ async function editCcQueueFor(name, targetId, action, newText) {
       // not_editable rather than unknown.
       return {
         certain: w.certain,
-        items: (ccQueueTracker.items(name) || []).map((i) => ({ id: i.id, system: !!i.system, text: i.text })),
+        items: (ccQueueTracker.items(name) || []).map((i) => ({ id: i.id, system: !!i.system, text: i.text, ids: i.ids })),
       };
     },
     departed: (id) => ccQueueTracker.departed(name, id),
-    alias: (id) => {
-      const m = ccQueueAliases.get(name);
-      return m && m.has(id) ? m.get(id) : null;
-    },
-    remember: (pairs) => {
-      let m = ccQueueAliases.get(name);
-      if (!m) { m = new Map(); ccQueueAliases.set(name, m); }
-      for (const [k, v] of pairs) { m.delete(k); m.set(k, v); }
-      while (m.size > CC_QUEUE_ALIASES_MAX) m.delete(m.keys().next().value);
-    },
     capture: () => capturePaneLines(name, { escapes: true }),
     keys: async (...keys) => !(await run('tmux', ['send-keys', '-t', `=${name}:`, ...keys])).err,
     mark: () => transcriptSize(file),
@@ -4769,18 +4759,27 @@ async function editCcQueueFor(name, targetId, action, newText) {
       const st = readSessionState(name);
       return !!st && st.transcript === file && ccQueueTracker.emptied(name, mark);
     },
+    since: (mark) => ccQueueTracker.since(name, mark),
+    renamed: (pairs) => ccQueueTracker.renamed(name, pairs),
+    prompts: (mark) => ccqueue.promptsIn(fs, file, mark, transcriptSize(file) ?? mark),
     sendText: (text, { requireBare = false } = {}) => sendTextToPane(name, text, { submit: true, requireBare }),
     sleep,
     log: (line) => log(`queue-edit: ${name}: ${line}`),
   };
+  // The daemon stops: an edit that begins now would not be over in time (queueEditsOver).
+  const stopping = () => shuttingDown && { ok: false, result: 'busy', error: 'huginn is restarting; try again in a moment' };
+  if (stopping()) return stopping();
   // A refusal the queue alone can answer is answered NOW, not after waiting
   // behind a dialog for a job that would only refuse.
-  const early = queueEdit.precheck(io, { targetId, action, newText });
+  // While another edit has them out of the queue it cannot: this one waits for that.
+  const early = !ccQueueTracker.edited.has(name) && queueEdit.precheck(io, { targetId, action, newText });
   if (early) return early;
   let settled;
   const done = new Promise((resolve) => { settled = resolve; });
   const job = async () => {
-    const edit = await queueEdit.editCcQueue(io, { targetId, action, newText });
+    if (stopping()) return { ok: true, edit: stopping() };
+    const edit = await ccQueueTracker.whileChanging(name, () => queueEdit.editCcQueue(io, { targetId, action, newText }));
+    wakePane(name);   // its end repaints nothing, and a parked /screen poll is still told that it is at work
     log(`queue-edit: ${name}: ${action} ${targetId}: ${edit.result}${edit.error ? ` (${edit.error})` : ''}`);
     return { ok: true, edit };
   };
@@ -24967,7 +24966,14 @@ async function handleRequest(req, res) {
       const known = q.get('hash');
       const waitMs = Math.max(0, Math.min(30_000, Number(q.get('wait')) || 0));
       const deadline = Date.now() + waitMs;
-      let scr = await captureScreen(name, opts);
+      // An edit of the queue (`ccQueue.changing`) begins and ends without a repaint of its own, so
+      // it is in the hash that a poll waits on.
+      const withEdit = (hash, changing) => (changing ? `${hash}-e` : hash);
+      const capture = async (pre) => {
+        const s = await captureScreen(name, opts, pre);
+        return s && { ...s, hash: withEdit(s.hash, s.ccQueue && s.ccQueue.changing) };
+      };
+      let scr = await capture();
       if (!scr) return paneReadFailed(res, name);
       notePaneHash(name, scr.hash);
       // While parked, poll with ONE cheap capture-pane rather than a full
@@ -24995,10 +25001,10 @@ async function handleRequest(req, res) {
         if (peek === null) return paneReadFailed(res, name);
         // The registry folded in, as captureScreen folds it into `scr.hash`: a
         // question that arrives or leaves without a repaint ends the poll too.
-        const peekHash = hashWithQuestions(peek.hash, questionsFor(name, peek.lines));
+        const peekHash = withEdit(hashWithQuestions(peek.hash, questionsFor(name, peek.lines)), ccQueueTracker.edited.has(name));
         notePaneHash(name, peekHash);
         if (peekHash !== known) {
-          scr = await captureScreen(name, opts, peek.cap);
+          scr = await capture(peek.cap);
           if (!scr) return paneReadFailed(res, name);
           break;
         }
@@ -25615,6 +25621,8 @@ async function handleRequest(req, res) {
         if (intoDraftAt.has(from)) { intoDraftAt.set(actual, intoDraftAt.get(from)); intoDraftAt.delete(from); }
         if (liveKeysAt.has(from)) { liveKeysAt.set(actual, liveKeysAt.get(from)); liveKeysAt.delete(from); }
         if (draftHeld.delete(from)) draftHeld.add(actual);
+        // Which of the messages that wait in Claude Code is which, for whoever knows one by an id from before.
+        ccQueueTracker.move(from, actual);
         const q = sendQueues.get(from);
         if (q) {
           // ⚠ AND ITS TIMER, WHICH IS CLOSED OVER THE OLD NAME. Left running it
@@ -29806,6 +29814,18 @@ async function flushAtStop(ms, savesMs = Math.max(ms, 30_000)) {
   if (!ledger) log(`usage: the ledger write in flight did not land within ${ms} ms of the stop; the next start removes its temporary file`);
   return files && ledger;
 }
+
+/**
+ * Until no edit has a session's waiting messages out of Claude Code's queue any more (lib/queueedit.js), for [ms] at
+ * most. They are nowhere but in this process and in a prompt that is being cleared: a stop in the middle would lose them.
+ */
+async function queueEditsOver(ms) {
+  for (const until = Date.now() + ms; ccQueueTracker.edited.size && Date.now() < until;) await sleep(50);
+  for (const name of ccQueueTracker.edited.keys()) log(`queue-edit: ${name}: not over ${ms} ms after the stop was asked for; its transcript has the messages`);
+}
+
+/** For the edits that are at work when the daemon is stopped. With the flush after it the unit's 90 s are enough. */
+const QUEUE_EDIT_STOP_MS = 45_000;
 
 let shuttingDown = false;
 for (const sig of ['SIGTERM', 'SIGINT']) {
