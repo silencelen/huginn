@@ -64,6 +64,16 @@ function spokenOf(stored, c) {
   return Math.abs(Number(c.key) - Number(stored)) < c.within;
 }
 
+/**
+ * Whether what it has said is of something that is over by now: of somebody who waited for an answer, or of an account with little left. What it says of
+ * anything else is over with being said.
+ * @param line { why }, as the talk keeps it
+ */
+function isOver(state, line, snap) {
+  if (line.why === 'long-wait') return snap.waiting.since === null || !spokenOf(state.talk.moments.wait, { key: `${snap.waiting.since}`, within: SAME_WAIT_MS });
+  return line.why === 'usage-low' && LASTING.low(snap) === false;
+}
+
 /** Whether it is a morning, in which it says good morning to them. */
 const isEarly = ({ hour }) => hour >= 5 && hour < 12;
 /** What it has said along with it when it thinks again (again.js) because of [why], as [name, key]: that they are back, or that it has room again, is nothing it says twice. */
@@ -132,4 +142,4 @@ function answersPoke({ state, pokes, now, offset = 0, ready = true }) {
   return !(pokes && S.lately(pokes.lastAt, now, POKE_GAP_MS));
 }
 
-module.exports = { DAILY_MAX, GAP_MS, FAIL_HOLD_MS, POKE_GAP_MS, POKES_DAILY_MAX, LIFE, nextMoment, saidWith, answersPoke, over, fromBefore };
+module.exports = { DAILY_MAX, GAP_MS, FAIL_HOLD_MS, POKE_GAP_MS, POKES_DAILY_MAX, LIFE, nextMoment, saidWith, answersPoke, over, isOver, fromBefore };

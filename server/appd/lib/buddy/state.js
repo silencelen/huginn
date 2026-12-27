@@ -1461,8 +1461,14 @@ const lettersOf = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 const saidAlready = (state, text) => lettersOf(text).length > 12 && linesOf(state).some((l) => lettersOf(l.text) === lettersOf(text));
 
 /**
+ * A line as a client is shown it. One that is [over] (moments.js isOver) has no words any more: clients show the last one for some minutes, and none
+ * without words. It is there all the same, as a client knows a new one by its number.
+ */
+const lineView = (l, over) => ({ seq: l.seq, at: l.at, text: over && over(l) ? '' : l.text });
+
+/**
  * What a client is shown.
- * @param ctx { mood (mood.moodOf), now, hums (works.beginning), planEnabled, apiEnabled, warnings, serverZone }
+ * @param ctx { mood (mood.moodOf), now, over (a line => whether that is over), hums (works.beginning), planEnabled, apiEnabled, warnings, serverZone }
  */
 function view(state, ctx = {}) {
   const now = ctx.now || Date.now();
@@ -1475,7 +1481,7 @@ function view(state, ctx = {}) {
     egg: state.egg && eggView(state),
     buddy: null,
     hush: hushed(state, now) ? { until: state.hush.until } : null,
-    lines: linesOf(state).slice(-5).map((l) => ({ seq: l.seq, at: l.at, text: l.text })),
+    lines: linesOf(state).slice(-5).map((l) => lineView(l, ctx.over)),
     treat: treatView(state),
     // An idea is told once it has been asked.
     idea: state.mind.idea && state.mind.idea.asked ? { seq: state.mind.idea.seq, at: state.mind.idea.asked, text: state.mind.idea.text, size: state.mind.idea.size } : null,
@@ -1527,7 +1533,7 @@ function familyView(state) {
 
 module.exports = {
   STATE_VERSION, CLIENTS, HATCHES_IN, ROUTES, TREAT_SIZES, GAMES, AT_HOME, OUT_THERE, PLAYED, newPlayed, wentOf, LINES_KEEP, MEMORY_KEEP, PLAY_EVERY_MS, WARDROBE, EGG_RESTS_MS, TO_BED_MS, AWAY_MS, JOURNEY_MS, TOLD_MAX,
-  triesOf, tried, lately, freshState, refusal, normalize, endTreat, living, linesOf, saidAlready, childOf, hatch, hatches, comes, came, eggView, tellEgg, climbed, countDay, daysBy, leaveDays, lastDays, writeLife, partyNow, partied, hadCake, litLanterns, sawFireworks, lived, play, addLine, note, markMoment, forgetMoment, learn,
+  triesOf, tried, lately, freshState, refusal, normalize, endTreat, living, linesOf, lineView, saidAlready, childOf, hatch, hatches, comes, came, eggView, tellEgg, climbed, countDay, daysBy, leaveDays, lastDays, writeLife, partyNow, partied, hadCake, litLanterns, sawFireworks, lived, play, addLine, note, markMoment, forgetMoment, learn,
   mayDecide, think, unthink, turns, turned, unturned, askedIdea, endIdea, letGo, placed, packs, unpacks, readySince, leaves, findsThere, turnsBack, comesHome, stands, heardStory, mayMakeThere, setHush, hushed, wardrobe, dress, patchSettings, placeFrom, goneFor, setRight, inBed, comesBy, upAgain, nightGoesOn, mayTravel, hemisphereOf, zoneBy, offsetMinutes, theirOffset, dayKey, startTreat, wantsToMake, unstart, treatOf, treatView, finishTreat, noteNews,
   view, familyView,
   grows, begins, builds, looksUp, daysRight, huginnCame, heardTale, litRockets, heardOfProjects, did, hearsWeather, buildsSnowman, keepsSnowman, snowGoes, SNOWMEN_MANY,

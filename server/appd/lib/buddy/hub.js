@@ -1328,7 +1328,7 @@ function createHub({
       name: m.name, generation: m.generation, stage: m.book.stage,
       pose: ctx.mood.pose, mood: ctx.mood.mood, popOut: ctx.mood.popOut, wander: ctx.mood.wander,
       sheet: scenes(st, ctx, t).buddy.key,
-      line: last ? { seq: last.seq, at: last.at, text: last.text } : null,
+      line: last && S.lineView(last, (l) => M.isOver(st, l, ctx.snap)),
       treat: treat ? { seq: treat.seq, state: treat.state } : null,
       idea: st.mind.idea && st.mind.idea.asked ? st.mind.idea.seq : null,
       egg: !!st.egg, canHatch: S.hatches(st, t),
@@ -1802,7 +1802,7 @@ function createHub({
     const ctx = contextOf(st, t);
     const api = lane();
     return {
-      ...S.view(st, { now: t, serverZone, mood: ctx && ctx.mood, hums: hums(st), planEnabled: onPlan(), apiEnabled: !!api, warnings: ctx ? warningsFor(st, ctx, api) : null }),
+      ...S.view(st, { now: t, serverZone, mood: ctx && ctx.mood, over: ctx && ((l) => M.isOver(st, l, ctx.snap)), hums: hums(st), planEnabled: onPlan(), apiEnabled: !!api, warnings: ctx ? warningsFor(st, ctx, api) : null }),
       sheets: keysOf(scenes(st, ctx, t)),
       town: townNow(st, t),
       waits: waitsIn(st, t),

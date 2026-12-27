@@ -102,6 +102,20 @@ test('a low account is news again once that has been over', () => {
   assert.deepStrictEqual(spoken(gap, 3), ['usage-low']);
 });
 
+test('what it has said is over with what it was about, and all else stays as it is', () => {
+  const of = (events, now) => F.summarize(events, now);
+  const waited = S.markMoment(hatched(), 'wait', `${of(waitSince(T0)(T0 + 11 * MIN), T0 + 11 * MIN).waiting.since}`);
+  const wait = { why: 'long-wait' };
+  for (const m of [11, 40, 300]) assert.strictEqual(M.isOver(waited, wait, of(waitSince(T0)(T0 + m * MIN), T0 + m * MIN)), false, `${m} minutes`);
+  assert.strictEqual(M.isOver(waited, wait, of([], T0 + 12 * MIN)), true, 'nobody waits');
+  assert.strictEqual(M.isOver(waited, wait, of(waitSince(T0 + 20 * MIN)(T0 + 31 * MIN), T0 + 31 * MIN)), true, 'somebody else does');
+  const room = (percent) => of([{ kind: 'usage.room', at: T0, window: 'five_hour', percent }], T0);
+  const low = { why: 'usage-low' };
+  assert.deepStrictEqual([M.isOver(waited, low, room(8)), M.isOver(waited, low, room(90))], [false, true]);
+  assert.strictEqual(M.isOver(waited, low, of([], T0)), false, 'nobody knows how much there is');
+  for (const why of ['person-back', 'poked', 'hatched', 'idea', 'said']) assert.strictEqual(M.isOver(waited, { why }, room(90)), false, why);
+});
+
 test('failing tests it worries about, and says nothing of: that would be a call for every few of them', () => {
   const every = Array.from({ length: 48 }, (_, i) => ['red', i * 15]).flatMap((run) => [run, ['red', run[1] + 1], ['red', run[1] + 2], ['green', run[1] + 9]]);
   assert.deepStrictEqual(spoken(standing(every), 12), []);

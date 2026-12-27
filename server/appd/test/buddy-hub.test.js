@@ -3047,6 +3047,36 @@ test('a prompt left for three hours is spoken of once, through all the looks of 
   }
 });
 
+test('what it says of somebody who waits has no words any more once nobody does', async () => {
+  const w = await setup({ start: T0 });
+  try {
+    await w.call('POST', '/v1/buddy/hatch', { client: 'desktop' });
+    const last = async () => (await w.call('GET', '/v1/buddy?client=desktop')).body.lines.at(-1);
+    let t = T0;
+    const look = async (minutes, state, since) => {
+      for (let n = 0; n < minutes * 2; n++) { w.at(t += 30_000); w.hub.observeSessions([{ name: 'a', state, stateSince: Math.floor(since / 1000) }]); await w.hub.tick(); await w.hub.settle(); }
+    };
+    await look(14, 'attention', T0);
+    assert.deepStrictEqual(w.lines(), ['hatched', 'long-wait']);
+    const said = await last();
+    assert.ok(said.text.length > 0);
+    await look(3, 'attention', T0);
+    assert.deepStrictEqual(await last(), said, 'as long as they wait it stands there');
+    // They have an answer.
+    await look(1, 'running', T0 + 17 * MIN);
+    assert.deepStrictEqual(await last(), { ...said, text: '' }, 'it is the same line still: no client takes the one before it for news');
+    assert.deepStrictEqual([w.hub.watchField().line.seq, w.hub.watchField().line.text], [said.seq, '']);
+    // Somebody else waits by now, and it has not said anything about that yet.
+    await look(4, 'attention', T0 + 18 * MIN);
+    assert.strictEqual((await last()).text, '');
+    // What it remembers of what it has said is as it was.
+    assert.strictEqual(w.hub.state().talk.lines.at(-1).text, said.text);
+    await look(12, 'attention', T0 + 18 * MIN);
+    assert.deepStrictEqual(w.lines().filter((l) => l !== 'morning'), ['hatched', 'long-wait', 'long-wait']);
+    assert.ok((await last()).seq > said.seq && (await last()).text.length > 0, 'and that it says for as long as those wait');
+  } finally { await w.close(); }
+});
+
 test('a treat that is ready after the egg has hatched is its maker\'s, and the child gets none of it', async () => {
   const work = { kind: 'tune', title: 'Drip', instrument: 'flute', notes: [['C4', 2]], building: 'music-hall', size: 'feast' };
   const talker = fakeTalker([{ ok: true, text: 'What a life.', usage: { inputTokens: 5_000_000, outputTokens: 0 } }, { ok: true, work, usage: { inputTokens: 9000, outputTokens: 6000 } }]);
