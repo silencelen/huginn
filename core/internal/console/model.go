@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -107,7 +108,23 @@ type done struct {
 	text    string
 	err     error
 	refetch bool
+	left    *left // it was an attach
 }
+
+// left is a session that was attached to until just now. If the next list has
+// it, somebody has detached from it: that is as good as a key. If not, the
+// attach has ended with the session, and there may be nobody.
+type left struct {
+	name string
+	born int64 // when it was created, if that is known: one of the same name can have come since
+	at   time.Time
+	gen  int // of the last list asked for before that
+}
+
+func (l *left) in(all []session) bool {
+	return slices.ContainsFunc(all, func(s session) bool { return s.Name == l.name && (l.born == 0 || s.CreatedAt == l.born) })
+}
+
 type tick struct{}
 
 // ---- model --------------------------------------------------------------------
@@ -144,6 +161,10 @@ type model struct {
 	filtering *textinput.Model  // the `/` field while it has focus
 	pal       *palette          // the `:` palette while open
 
+	keyAt time.Time // when somebody last pressed a key
+	left  *left
+	buddy buddy
+
 	input   *prompt
 	flash   string
 	flashOK bool
@@ -160,9 +181,11 @@ type prompt struct {
 }
 
 func newModel(ctx context.Context, o Options) *model {
+	t := newTheme()
 	return &model{
-		o: o, b: newBackend(o.Socket, o.Proto), t: newTheme(), ctx: ctx,
+		o: o, b: newBackend(o.Socket, o.Proto), t: t, ctx: ctx,
 		cur: map[screen]int{}, events: make(chan tea.Msg, 16), filter: map[screen]string{},
+		keyAt: time.Now(), buddy: newBuddy(t),
 	}
 }
 
@@ -325,6 +348,14 @@ func (m *model) back() bool {
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if _, ok := msg.(tea.KeyMsg); ok {
+		m.keyAt = time.Now()
+	}
+	_, cmd := m.update(msg)
+	return m, tea.Batch(cmd, m.stirs())
+}
+
+func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
@@ -355,10 +386,27 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.live {
 			m.liveBusy = false
 		}
+		if l := m.left; l != nil && msg.gen > l.gen && msg.sessions != nil {
+			if m.left = nil; l.in(msg.sessions) && l.at.After(m.keyAt) {
+				m.keyAt = l.at
+			}
+		}
+		var next, look tea.Cmd
 		if m.liveOwed && !m.liveBusy && m.loaded {
 			m.liveOwed = false
-			return m, m.fetchLive()
+			next = m.fetchLive()
 		}
+		if msg.coreErr == nil && !(msg.live && m.buddy.none) {
+			look = m.askBuddy()
+		}
+		return m, tea.Batch(next, look)
+	case buddyMsg:
+		return m, m.onBuddy(msg)
+	case sheetMsg:
+		m.onSheet(msg)
+		return m, nil
+	case buddyStep:
+		m.buddy.onStep(msg)
 		return m, nil
 	case changed:
 		m.live = true
@@ -384,6 +432,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tea.Batch(cmd, every())
 	case done:
+		if msg.left != nil {
+			m.left = msg.left
+			m.left.at, m.left.gen = time.Now(), m.gen
+		}
 		if msg.err != nil {
 			m.say(msg.err.Error(), false)
 		} else if msg.text != "" {
@@ -505,6 +557,9 @@ func (m *model) key(k tea.KeyMsg) tea.Cmd {
 		return m.startPalette()
 	case "/":
 		return m.startFilter()
+	}
+	if s == "p" && m.canPet() {
+		return m.pet()
 	}
 	for _, x := range sections {
 		if s == x.key {
@@ -644,14 +699,20 @@ func (m *model) attachTo(name string, solo bool) tea.Cmd {
 		m.say(err.Error(), false)
 		return nil
 	}
+	was := &left{name: name}
+	for _, s := range m.data.sessions {
+		if s.Name == name {
+			was.born = s.CreatedAt
+		}
+	}
 	return tea.Exec(a, func(err error) tea.Msg {
 		if errors.Is(err, errStopped) {
-			return done{text: "stopped reconnecting to " + name, refetch: true}
+			return done{text: "stopped reconnecting to " + name, refetch: true, left: was}
 		}
 		if err != nil {
 			return done{err: err, refetch: true}
 		}
-		return done{text: "back from " + name, refetch: true}
+		return done{text: "back from " + name, refetch: true, left: was}
 	})
 }
 
@@ -679,7 +740,10 @@ func startCore(bin string) error {
 
 // ---- view ---------------------------------------------------------------------
 
-func (m *model) View() string {
+func (m *model) View() string { return m.withBuddy(m.text()) }
+
+// text is the screen in words: all of it but the buddy.
+func (m *model) text() string {
 	if m.w == 0 {
 		return ""
 	}
@@ -727,15 +791,23 @@ func (m *model) View() string {
 		}
 	}
 	head := clamp(m.header(), m.w)
-	foot := clamp(m.footer(), m.w)
+	foot := m.foot()
 	room := m.h - lipgloss.Height(head) - lipgloss.Height(foot)
 	body = fit(body, m.w, room)
 	return lipgloss.JoinVertical(lipgloss.Left, head, body, foot)
 }
 
+// foot is the footer, cut to the window: an error in it can be a whole page. A
+// row stays for the screen.
+func (m *model) foot() string {
+	lines := strings.Split(clamp(m.footer(), m.w), "\n")
+	most := max(m.h-lipgloss.Height(m.header())-1, 1)
+	return strings.Join(lines[:min(len(lines), most)], "\n")
+}
+
 // fit pads or cuts body to exactly rows lines, each no wider than w.
 func fit(body string, w, rows int) string {
-	lines := strings.Split(body, "\n")
+	lines, rows := strings.Split(body, "\n"), max(rows, 0)
 	if len(lines) > rows {
 		lines = lines[:rows]
 	}

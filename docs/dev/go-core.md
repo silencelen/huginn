@@ -289,19 +289,32 @@ phone the Android app is the device. The shell client is the whole client there.
 
 ## The vendored bubbletea
 
-`core/third_party/bubbletea/` is an unmodified copy of `github.com/charmbracelet/bubbletea`
-v1.3.10 (MIT), wired in by a `replace` in `core/go.mod`, with one file left out:
-`tea_init.go`.
+`core/third_party/bubbletea/` is a copy of `github.com/charmbracelet/bubbletea` v1.3.10 (MIT),
+wired in by a `replace` in `core/go.mod`, with one file left out, `tea_init.go`, one option added,
+`WithLineDiff`, and one file added, `columns.go`.
 
-That file's `init()` queries the terminal's background colour: raw mode, an OSC 11 query and a
+`tea_init.go`'s `init()` queries the terminal's background colour: raw mode, an OSC 11 query and a
 cursor report, then a wait of up to five seconds for the answer. Because `huginn` is one
 binary, the console's packages are linked into every command, so every `huginn ...` on a
 terminal paid for it: a round trip per command over SSH, a five-second stall where the terminal
 does not answer, and type-ahead eaten as the reply. The console makes the same query itself in
 `console.Run`, just before the program starts, so it keeps the protection and nothing else pays.
 
+With `WithLineDiff` a program says itself how a line on the screen becomes another one. The
+renderer writes a changed line whole; with this, only the cells of the buddy that change are
+written when it moves, and not the words beside it.
+
+`columns.go` is there because terminals disagree on how many columns an emoji has. Around each sign
+of an unsure width the renderer says the column again, so that what follows it stands where we
+count, on any terminal. Lines without one are written as they are.
+
+It is also there for terminals that are set to draw blocks two columns wide. The lines with the buddy
+in them have wrapping off, so that the words beside it stay in their rows. When the buddy goes, or has
+another picture, the renderer writes every line once, so that nothing is left of the last one.
+
 To move to a newer bubbletea: copy the new version's non-test `.go` files, `go.mod` and
-`LICENSE` into `core/third_party/bubbletea/`, delete `tea_init.go`, and update the version in
+`LICENSE` into `core/third_party/bubbletea/`, delete `tea_init.go`, keep `columns.go`, put its
+calls and `WithLineDiff` back in (the places are marked `huginn`), and update the version in
 `HUGINN-PATCH.md` and `core/go.mod`. Drop the copy when the console moves to bubbletea v2.
 
 ## Tests

@@ -894,6 +894,11 @@ func (m *model) settingsView() string {
 	}
 	b.WriteString(row("art and symbols", ascii, "HUGINN_ASCII=1 forces 7-bit, =0 unicode"))
 	b.WriteString(row("colour", map[bool]string{true: "off (NO_COLOR)", false: "on"}[os.Getenv("NO_COLOR") != ""], ""))
+	if m.buddy.hidden {
+		b.WriteString(row("buddy", "hidden", "HUGINN_BUDDY=0"))
+	} else if m.buddy.shown.stands != nil {
+		b.WriteString(row("buddy", "shown", "HUGINN_BUDDY=0 hides it"))
+	}
 	b.WriteString("\n  " + t.heading.Render("this machine") + "\n")
 	on := "off"
 	if c.Device.Status.Enabled {

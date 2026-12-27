@@ -71,7 +71,7 @@ itself after a dropped link (`HUGINN_NO_RECONNECT=1` turns that off).
 ## Environment variables worth knowing
 
 `HUGINN_HOST` (the SSH alias, default `huginn`), `HUGINN_CONSOLE=0`, `HUGINN_NO_RECONNECT`,
-`HUGINN_NO_TITLE`, `NO_COLOR`, `HUGINN_ASCII=1|0`, `HUGINN_REDUCED_MOTION`, `HUGINN_USER`
-(SSH user, default `root`). Installer presets: `HUGINN_GUI`, `HUGINN_DEVICE`, `HUGINN_LOCAL`,
+`HUGINN_NO_TITLE`, `NO_COLOR`, `HUGINN_ASCII=1|0`, `HUGINN_REDUCED_MOTION`, `HUGINN_BUDDY=0`,
+`HUGINN_USER` (SSH user, default `root`). Installer presets: `HUGINN_GUI`, `HUGINN_DEVICE`, `HUGINN_LOCAL`,
 `HUGINN_SKILLS` (`y|n` or `1|0`). Advanced: `HUGINN_APPD_TOKEN`, `HUGINN_SECRETS`,
 `HUGINN_CONFIG_DIR`, `HUGINN_UPDATE_HOST`, `HUGINN_CORE_FILE`.

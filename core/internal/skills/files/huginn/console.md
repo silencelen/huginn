@@ -26,7 +26,7 @@ the real terminal), `r` refreshes, `?` help, `q` quits.
 
 | Screen | Keys |
 |---|---|
-| 1 Sessions | `a` attach, `S` solo, `n` new, `s` send one line, `e` soft end, `R` rename, `x` kill |
+| 1 Sessions | `a` attach, `S` solo, `n` new, `s` send one line, `e` soft end, `R` rename, `x` kill, `p` pet the buddy |
 | 2 Chats | `n` new (ask or act), `R` rename, `x` delete; in a chat `i` writes, `Ctrl-X` cancels |
 | 3 Projects | `Enter` dashboard, `e` end gracefully |
 | 4 Rounds | `o` last run, `p` pause/resume, `x` delete |
@@ -34,5 +34,6 @@ the real terminal), `r` refreshes, `?` help, `q` quits.
 | 7 Archive | `v` revive and attach, `x` forget |
 | 9 Core | `u` update everything, `R` restart huginn core, `i` set it up at boot |
 
-Actions that lose something ask for a typed word or name. The console does not animate; it needs
-at least 60 columns by 18 rows. `NO_COLOR` and `HUGINN_ASCII` apply.
+Actions that lose something ask for a typed word or name. The console needs at least 60 columns by
+18 rows. `NO_COLOR` and `HUGINN_ASCII` apply. Where there is room the server's buddy moves about on
+the home screen and beside the sessions; `HUGINN_BUDDY=0` hides it.

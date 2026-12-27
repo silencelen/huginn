@@ -23,9 +23,15 @@ func Run(o Options) error {
 	_ = lipgloss.HasDarkBackground()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	p := tea.NewProgram(newModel(ctx, o), tea.WithAltScreen())
+	p := tea.NewProgram(newModel(ctx, o), onScreen()...)
 	if _, err := p.Run(); err != nil {
 		return fmt.Errorf("console: %w", err)
 	}
 	return nil
+}
+
+// onScreen is how the console uses the terminal: all of it, and where nothing
+// but the buddy has moved in a line, only the cells that are new (patch).
+func onScreen() []tea.ProgramOption {
+	return []tea.ProgramOption{tea.WithAltScreen(), tea.WithLineDiff(patch)}
 }

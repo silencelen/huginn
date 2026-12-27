@@ -58,6 +58,9 @@ type standardRenderer struct {
 
 	// lines explicitly set not to render
 	ignoreLines map[int]struct{}
+
+	// huginn: how a line becomes another one (WithLineDiff)
+	lineDiff func(was, is string) (string, bool)
 }
 
 // newRenderer creates a new renderer. Normally you'll want to initialize it
@@ -209,10 +212,22 @@ func (r *standardRenderer) flush() {
 		r.queuedMessageLines = []string{}
 	}
 
+	// huginn: a program can have wrapping off in lines that may be longer than it counts. When they go, or say it more or
+	// less often than before, every line is written: on a terminal that counts otherwise the ones between them may have
+	// wrapped and moved the screen, and pieces of them can be anywhere.
+	was := unwrapped(r.lastRenderedLines)
+	anew := r.altScreenActive && was > 0 && was != unwrapped(newLines)
+
 	// Paint new lines.
 	for i := 0; i < len(newLines); i++ {
 		canSkip := !flushQueuedMessages && // Queuing messages triggers repaint -> we don't have access to previous frame content.
 			len(r.lastRenderedLines) > i && r.lastRenderedLines[i] == newLines[i] // Previously rendered line is the same.
+
+		if anew && canSkip { // huginn: a blank line is only cleared
+			if canSkip = strings.TrimLeft(newLines[i], " ") == ""; canSkip {
+				buf.WriteString(ansi.EraseLineRight)
+			}
+		}
 
 		if _, ignore := r.ignoreLines[i]; ignore || canSkip {
 			// Unless this is the last line, move the cursor down.
@@ -220,6 +235,17 @@ func (r *standardRenderer) flush() {
 				buf.WriteByte('\n')
 			}
 			continue
+		}
+
+		// huginn: only what is new in a line that is there already (WithLineDiff), in our columns (inColumns).
+		if r.lineDiff != nil && !anew && !flushQueuedMessages && len(r.lastRenderedLines) > i {
+			if part, ok := r.lineDiff(r.lastRenderedLines[i], newLines[i]); ok {
+				_, _ = buf.WriteString(inColumns(part, r.width))
+				if i < len(newLines)-1 {
+					_, _ = buf.WriteString("\r\n")
+				}
+				continue
+			}
 		}
 
 		if i == 0 && r.lastRender == "" {
@@ -241,7 +267,7 @@ func (r *standardRenderer) flush() {
 			line = ansi.Truncate(line, r.width, "")
 		}
 
-		if ansi.StringWidth(line) < r.width {
+		if ansi.StringWidth(line) < r.width || anew && strings.HasSuffix(line, " ") { // huginn: or it ends with a blank cell
 			// We only erase the rest of the line when the line is shorter than
 			// the width of the terminal. When the cursor reaches the end of
 			// the line, any escape sequences that follow will only affect the
@@ -251,7 +277,7 @@ func (r *standardRenderer) flush() {
 			line = line + ansi.EraseLineRight
 		}
 
-		_, _ = buf.WriteString(line)
+		_, _ = buf.WriteString(inColumns(line, r.width)) // huginn: in our columns
 
 		if i < len(newLines)-1 {
 			_, _ = buf.WriteString("\r\n")

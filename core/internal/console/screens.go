@@ -667,14 +667,22 @@ func (m *model) helpView() string {
 	b.WriteString(k(":", "go to anything, attach, or run any huginn verb"))
 	b.WriteString(k("r", "refresh now"))
 	b.WriteString(k("q", "quit"))
-	b.WriteString("\n  " + t.heading.Render("states") + "\n")
+	keys, apart := b.String(), "\n"
+	b.Reset()
+	b.WriteString("  " + t.heading.Render("states") + "\n")
 	for _, s := range []state{stWorking, stNeeds, stWaiting, stShell, stOK, stError} {
 		b.WriteString("   " + t.glyph(s) + " " + t.text.Render(stateWords[s]) + "\n")
 	}
 	b.WriteString("\n  " + t.dim.Render("Each screen names its one-shot command at the bottom; huginn help lists all.") + "\n")
 	b.WriteString("  " + t.dim.Render("Plain huginn opens this console. HUGINN_CONSOLE=0 attaches to main instead.") + "\n")
 	b.WriteString("  " + t.dim.Render("In a session, Ctrl-b d detaches and brings you back here.") + "\n")
-	return b.String()
+	if m.canPetSomewhere() {
+		keys += k("p", m.buddy.petWords())
+		if room := m.h - lipgloss.Height(m.header()) - lipgloss.Height(m.foot()); strings.Count(keys+apart+b.String(), "\n") > room {
+			apart = "" // on a low window it has the empty row, so that no line at the end is lost for it
+		}
+	}
+	return keys + apart + b.String()
 }
 
 func (m *model) laterView() string {
@@ -696,4 +704,3 @@ func projectsWords(n int) string {
 	}
 	return fmt.Sprintf("more in %d projects", n)
 }
-

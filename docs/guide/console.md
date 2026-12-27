@@ -82,6 +82,12 @@ The home screen shows the raven (when the window has room), the server and how m
 online, the sessions that need you, and one line per section with a summary. Press a number to
 jump to a section from anywhere.
 
+Your server's [buddy](apps.md#the-buddy) keeps you company there and in Sessions, at the lower right,
+where the window has room for it and the terminal has 256 colours or more. `p` pets it, and
+`HUGINN_BUDDY=0` hides it in this terminal. With a Chinese, Japanese or Korean locale it is not shown,
+because its blocks can be two columns wide there. If the terminal itself is set to draw ambiguous
+characters two columns wide, the buddy looks distorted, but every word beside it can be read.
+
 | Key | Screen | What it shows | Same as |
 |---|---|---|---|
 | `1` | Sessions | Every session outside a project, those that need you first, with its state, title, model and last activity. The selected session's details below: attached devices, context used, queued messages, and its last lines. | `huginn ls` |
@@ -186,7 +192,7 @@ session, every chat, project and round, and a few actions (`new session`, `new c
 | Colour | Truecolor where the terminal supports it, otherwise 256 or 16 colours. Set `NO_COLOR` (to any value) for no colour at all; the selected row then shows in reverse video. |
 | Symbols | Unicode art and marks on a UTF-8 locale. With a locale that is not UTF-8 it uses the 7-bit art and marks (`* ! o - + x`). `HUGINN_ASCII=1` forces 7-bit; `HUGINN_ASCII=0` forces Unicode. |
 | Windows | Windows Terminal shows the Unicode art. The classic console window uses the 7-bit art by default, because its default fonts break the block characters; `HUGINN_ASCII=0` overrides that. Attaching uses Windows' OpenSSH client (`ssh.exe`). |
-| Motion | The console does not animate. `HUGINN_REDUCED_MOTION=1` replaces the animated spinner in `huginn update` and the install commands with a still frame. |
+| Motion | Only the buddy moves, until two minutes after your last key, or 30 seconds over SSH. On average it sends no more than 6 KB a second to the terminal, 2 KB over SSH, and shows fewer of its pictures where that is not enough for all. `HUGINN_REDUCED_MOTION=1` keeps it still, and replaces the animated spinner in `huginn update` and the install commands with a still frame. |
 
 While it is open, the console sets the terminal title to `huginn`.
 

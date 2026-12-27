@@ -238,6 +238,19 @@ func WithFPS(fps int) ProgramOption {
 	}
 }
 
+// WithLineDiff lets the program say how a line that is on the screen becomes
+// another one. fn gets the line as it is and as it is to be, and returns what to
+// write with the cursor at its start; false has the line written whole, as every
+// changed line is without this option. It is called from the renderer's own
+// goroutine.
+//
+// huginn's own: see HUGINN-PATCH.md.
+func WithLineDiff(fn func(was, is string) (string, bool)) ProgramOption {
+	return func(p *Program) {
+		p.lineDiff = fn
+	}
+}
+
 // WithReportFocus enables reporting when the terminal gains and loses
 // focus. When this is enabled [FocusMsg] and [BlurMsg] messages will be sent
 // to your Update method.

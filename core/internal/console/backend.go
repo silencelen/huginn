@@ -67,7 +67,11 @@ func (b *backend) do(ctx context.Context, method, path string, body, out any) er
 		return err
 	}
 	defer res.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(res.Body, 16<<20))
+	most := int64(16 << 20)
+	if o, ok := out.(interface{ most() int64 }); ok { // what wants less than that says so
+		most = o.most()
+	}
+	raw, _ := io.ReadAll(io.LimitReader(res.Body, most))
 	if res.StatusCode >= 400 {
 		var e struct {
 			Error string `json:"error"`
