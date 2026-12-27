@@ -16,6 +16,8 @@ internal actual fun plaintextLoopbackSwitch(): Boolean =
 
 actual val huginnIoDispatcher: CoroutineDispatcher get() = Dispatchers.IO
 
+actual fun localZone(): String = java.util.TimeZone.getDefault().id
+
 /**
  * One read of the machine's zone table and one of its locale. Identical on both
  * platforms on purpose: Android's `DateFormat.is24HourFormat` needs a Context

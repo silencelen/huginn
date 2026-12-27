@@ -141,6 +141,10 @@ fun SettingScope.heading(surface: Surface): String = when (this) {
  *   Deliberately NOT "the host serves `/v1/cleanup`": the Server storage page
  *   itself tells a daemon older than 3.23.0 apart and says which version it
  *   needs, which is the one thing a hidden row could never say.
+ * @param buddy the host has a buddy, or its egg (`/v1/buddy`), or the buddy is hidden
+ *   on this computer: hidden, only the settings ask the host about it, and the row is the way back.
+ * @param buddyTown the buddy's garden can have a town: somebody has hatched there, on a host that has
+ *   towns. Null while the host has not said yet: the row is there then, as it is with every newer one.
  */
 data class SettingsProbe(
     val headroom: Boolean = false,
@@ -169,6 +173,8 @@ data class SettingsProbe(
     val terminalChoice: Boolean = false,
     val claudeSettings: Boolean = false,
     val serverStorage: Boolean = false,
+    val buddy: Boolean = false,
+    val buddyTown: Boolean? = null,
 )
 
 /**
@@ -966,6 +972,78 @@ object SettingsCatalog {
                 ),
                 surface = Surface.DESKTOP,
                 availability = { it.terminalChoice },
+                scope = SettingScope.DEVICE,
+            ),
+            SettingsItem(
+                id = "appearance.buddy",
+                title = "Buddy",
+                summary = "Whether the small creature that lives on this server keeps you company here.",
+                keywords = listOf("buddy", "pet", "creature", "egg", "hatch", "company", "hide", "show", "animal", "meadow"),
+                surface = Surface.BOTH,
+                availability = { it.buddy },
+                scope = SettingScope.DEVICE,
+            ),
+            SettingsItem(
+                id = "appearance.buddy-town",
+                title = "Buddy's town",
+                summary = "The town whose light and weather the buddy's garden has.",
+                keywords = listOf("buddy", "town", "city", "place", "location", "country", "garden", "weather", "rain", "snow", "sun", "sunrise", "sunset", "daylight"),
+                surface = Surface.BOTH,
+                availability = { it.buddy && it.buddyTown != false },
+                scope = SettingScope.SERVER,
+            ),
+            SettingsItem(
+                id = "appearance.buddy-looks-out",
+                title = "Buddy in conversations",
+                summary = "Whether the buddy looks over the message box now and then, or stays on the lists.",
+                keywords = listOf("buddy", "peek", "look", "stroll", "conversation", "message", "chat", "motion"),
+                surface = Surface.PHONE,
+                availability = { it.buddy },
+                scope = SettingScope.DEVICE,
+            ),
+            SettingsItem(
+                id = "appearance.buddy-sounds",
+                title = "Buddy's sounds",
+                summary = "Whether the buddy purrs and hums when you pet it, and whether you hear its garden.",
+                keywords = listOf("buddy", "sound", "purr", "hum", "voice", "audio", "volume", "mute", "quiet", "silent", "pet", "garden", "sea", "wind"),
+                surface = Surface.BOTH,
+                availability = { it.buddy },
+                scope = SettingScope.DEVICE,
+            ),
+            SettingsItem(
+                id = "appearance.buddy-calls",
+                title = "Buddy's notifications",
+                summary = "Whether the buddy tells you that its egg can hatch, that it has made something by itself, or that it has an idea.",
+                keywords = listOf("buddy", "notification", "notify", "call", "alert", "egg", "hatch", "idea", "work", "silent"),
+                surface = Surface.PHONE,
+                availability = { it.buddy },
+                scope = SettingScope.DEVICE,
+            ),
+            SettingsItem(
+                id = "appearance.buddy-walks",
+                title = "Buddy goes for walks",
+                summary = "Whether the buddy comes out along the message box now and then, or stays in its place.",
+                keywords = listOf("buddy", "walk", "stroll", "wander", "cursor", "follow", "home", "stay", "motion"),
+                surface = Surface.DESKTOP,
+                availability = { it.buddy },
+                scope = SettingScope.DEVICE,
+            ),
+            SettingsItem(
+                id = "appearance.buddy-desk",
+                title = "Buddy on the desktop",
+                summary = "Whether the buddy comes out onto your desktop while you work in another program.",
+                keywords = listOf("buddy", "desktop", "window", "taskbar", "walk", "stroll", "out", "sign", "waiting", "stay", "motion"),
+                surface = Surface.DESKTOP,
+                availability = { it.buddy },
+                scope = SettingScope.DEVICE,
+            ),
+            SettingsItem(
+                id = "appearance.buddy-talks",
+                title = "Buddy's words",
+                summary = "Whether what the buddy says is shown beside it.",
+                keywords = listOf("buddy", "talk", "speech", "bubble", "say", "words", "mute", "quiet", "silent"),
+                surface = Surface.DESKTOP,
+                availability = { it.buddy },
                 scope = SettingScope.DEVICE,
             ),
         ),

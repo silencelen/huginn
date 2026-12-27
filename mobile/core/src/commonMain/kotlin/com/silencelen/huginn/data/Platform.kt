@@ -49,6 +49,9 @@ expect fun huginnTransport(): DaemonTransport
  */
 internal expect fun plaintextLoopbackSwitch(): Boolean
 
+/** The zone this device's clock is in, by its world-wide name: "Europe/London". */
+expect fun localZone(): String
+
 /**
  * Where the SSE readers parse.
  *

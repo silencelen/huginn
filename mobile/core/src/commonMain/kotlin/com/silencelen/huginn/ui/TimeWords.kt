@@ -222,6 +222,37 @@ object TimeWords {
         }
     }
 
+    /** `9 June`, and `9 June 2025` once that is another year's: a day to remember, not one to reckon with. */
+    fun day(atMs: Long, nowMs: Long, fmt: TimeFormat): String {
+        val at = civil(atMs, fmt)
+        return "${at.day} ${MONTH_LONG[at.month - 1]}" + if (at.year == civil(nowMs, fmt).year) "" else " ${at.year}"
+    }
+
+    /** A day by its own name, `2026-12-22`, as `Tuesday 22 December`: that is no moment, and so the same wherever it is read. Null: it is none. */
+    fun ofDay(day: String, nowMs: Long, fmt: TimeFormat): String? {
+        val at = civil(PlanFormat.parseIsoToEpochMs("${day}T00:00Z") ?: return null, TimeFormat())
+        return "${DAY_LONG[at.dow]} ${at.day} ${MONTH_LONG[at.month - 1]}" + if (at.year == civil(nowMs, fmt).year) "" else " ${at.year}"
+    }
+
+    /** When there will be something: `today at 14:20`, `tomorrow at 09:10`, `Fri 09:10`. */
+    fun ready(atMs: Long, nowMs: Long, fmt: TimeFormat): String = when (dayDelta(atMs, nowMs, fmt)) {
+        0L -> "today at ${clock(civil(atMs, fmt), fmt)}"
+        1L -> "tomorrow at ${clock(civil(atMs, fmt), fmt)}"
+        else -> calendarWord(atMs, nowMs, fmt)
+    }
+
+    /** `September to November`, `September` when it is all in one, and with the years once they are not both this one. */
+    fun months(fromMs: Long, toMs: Long, nowMs: Long, fmt: TimeFormat): String {
+        val (from, to) = civil(fromMs, fmt) to civil(toMs, fmt)
+        val (first, last) = MONTH_LONG[from.month - 1] to MONTH_LONG[to.month - 1]
+        val year = if (to.year == civil(nowMs, fmt).year) "" else " ${to.year}"
+        return when {
+            from.year != to.year -> "$first ${from.year} to $last ${to.year}"
+            first == last -> first + year
+            else -> "$first to $last$year"
+        }
+    }
+
     /** Civil days from [nowMs] to [atMs] in [fmt]'s zone: 0 same day, -1 the day before. */
     fun dayDelta(atMs: Long, nowMs: Long, fmt: TimeFormat): Long =
         civil(atMs, fmt).days - civil(nowMs, fmt).days

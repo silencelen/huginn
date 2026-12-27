@@ -642,6 +642,11 @@ data class CcQueue(
     val items: List<CcQueueItem> = emptyList(),
     /** Typed messages waiting; null from a daemon before 3.29 (count [items] then). */
     val count: Int? = null,
+    /**
+     * One of them is being deleted or reworded: all are out of Claude Code's queue for some seconds, and typed back one by
+     * one. Until that is done these are the ones there were before it.
+     */
+    val changing: Boolean = false,
 ) {
     /** The typed messages waiting, from [count] or, on an older daemon, the items. */
     val typedCount: Int get() = count ?: items.count { !it.system }

@@ -57,6 +57,10 @@ interface SentFileHost {
 
     /** Hands the bytes to the device's own viewer for the type; returns null when it opened, or why not. */
     suspend fun open(file: SentFile, bytes: ByteArray): String?
+
+    /** Whether this platform has a way to hand a file to somebody else, and that; it returns null when it was offered, or why not. */
+    val shares: Boolean get() = false
+    suspend fun share(file: SentFile, bytes: ByteArray): String? = "This device has no way to share it"
 }
 
 val LocalSentFiles = staticCompositionLocalOf<SentFileHost?> { null }

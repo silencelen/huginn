@@ -324,7 +324,7 @@ internal fun columnWidths(rows: List<List<androidx.compose.ui.text.AnnotatedStri
  * by hand instead of reusing the gesture detector.
  */
 @Composable
-private fun LinkableText(
+internal fun LinkableText(
     text: AnnotatedString,
     style: TextStyle,
     color: Color = Color.Unspecified,

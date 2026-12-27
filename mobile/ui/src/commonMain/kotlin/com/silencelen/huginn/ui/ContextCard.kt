@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -322,6 +323,9 @@ fun ContextCardBody(
             }
             if (pollMs <= 0L) break
             delay(pollMs)
+            // Once the app has been left, or its window is minimised, no frame is made, and nobody
+            // looks at this: it asks again with the next one.
+            withFrameMillis { }
         }
     }
     ContextCard(

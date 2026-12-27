@@ -1562,6 +1562,163 @@ class HuginnClient(
             put("fastModeDefault", JsonPrimitive(fastModeDefault))
         }))
 
+    // ---- the buddy (lib/buddy on the server, `/v1/buddy`)
+
+    /**
+     * This server's buddy, or NULL when the server has none: an older daemon, or one
+     * with it switched off. [visitor] is what this client is (`desktop`, `android`) while
+     * its person is there to see the buddy: such a read is a visit, which is how the buddy
+     * knows that somebody is about. Null reads without visiting.
+     */
+    suspend fun buddy(visitor: String?): BuddyView? =
+        probeGet("/v1/buddy" + visitor?.let { "?client=${seg(it)}" }.orEmpty())?.let { decode<BuddyView>(it) }
+
+    /** The pictures to show now: `buddy`, the same one looking over an edge (`peek`), or `egg`. Fetched when a view names a key not held. */
+    suspend fun buddySheet(of: String = "buddy"): BuddySheet = decode(call("/v1/buddy/sheet?of=${seg(of)}"))
+
+    suspend fun buddyMeadow(): BuddyMeadow = decode(call("/v1/buddy/sheet?of=meadow"))
+
+    suspend fun buddyHatch(client: String, zone: String): BuddyView =
+        decode(post("/v1/buddy/hatch", body = buildJsonObject {
+            put("client", JsonPrimitive(client))
+            put("tz", JsonPrimitive(zone))
+        }))
+
+    /** Somebody has seen the first egg come. */
+    suspend fun buddyCame(): BuddyView = decode(post("/v1/buddy/came", body = JsonObject(emptyMap())))
+
+    /** `pet` or `poke`. */
+    suspend fun buddyTouch(verb: String): BuddyView = decode(post("/v1/buddy/${seg(verb)}", body = JsonObject(emptyMap())))
+
+    /** No talk for [minutes]; null ends the quiet. */
+    suspend fun buddyHush(minutes: Int?): BuddyView = decode(post("/v1/buddy/hush", body = buildJsonObject {
+        if (minutes == null) put("off", JsonPrimitive(true)) else put("minutes", JsonPrimitive(minutes))
+    }))
+
+    suspend fun buddyDress(outfit: String?): BuddyView =
+        decode(post("/v1/buddy/dress", body = buildJsonObject { put("outfit", JsonPrimitive(outfit ?: "none")) }))
+
+    /** The zone its person is in now: its days and nights go by that. */
+    suspend fun buddyZone(zone: String): BuddyView =
+        decode(post("/v1/buddy/settings", body = buildJsonObject { put("tz", JsonPrimitive(zone)) }))
+
+    /** The towns of that [name], ten at most, and whose data they are. */
+    suspend fun buddyPlaces(name: String): BuddyPlaces = decode(call("/v1/buddy/places?name=${name.encodeURLParameter()}"))
+
+    /** Its garden is in [place], one of [buddyPlaces], from now on; or in no town when null. */
+    suspend fun buddyPlace(place: BuddyPlace?): BuddyView = decode(post("/v1/buddy/settings", body = buildJsonObject {
+        put("place", if (place == null) JsonNull else buildJsonObject {
+            // All of it, by hand: [json] leaves out what is null, and a degree that is zero.
+            put("name", JsonPrimitive(place.name))
+            put("area", JsonPrimitive(place.area))
+            put("country", JsonPrimitive(place.country))
+            put("north", JsonPrimitive(place.north))
+            put("east", JsonPrimitive(place.east))
+            put("tz", JsonPrimitive(place.tz))
+        })
+    }))
+
+    /**
+     * Gives it a treat (`snack`, `meal`, `feast`), which spends model time. Without
+     * [confirm] the daemon starts nothing when there is a warning to read first: it
+     * answers with the warning.
+     */
+    suspend fun buddyTreat(size: String, confirm: Boolean): BuddyTreatAnswer =
+        decode(post("/v1/buddy/treat", body = buildJsonObject {
+            put("size", JsonPrimitive(size))
+            if (confirm) put("confirm", JsonPrimitive(true))
+        }))
+
+    /** Answers its idea, the one with this [seq]. With [go] it makes that now, and may ask for the same yes first as [buddyTreat]. */
+    suspend fun buddyIdea(seq: Long, go: Boolean, confirm: Boolean): BuddyTreatAnswer =
+        decode(post("/v1/buddy/idea", body = buildJsonObject {
+            put("seq", JsonPrimitive(seq))
+            put("go", JsonPrimitive(go))
+            if (confirm) put("confirm", JsonPrimitive(true))
+        }))
+
+    /** The buddy's garden: who lives there, and the keys of its pictures. Null on a server that has none. */
+    suspend fun garden(): Garden? = probeGet("/v1/garden")?.let { decode<Garden>(it) }
+
+    /** The garden itself, one of the elders in its tree, and one part of the room behind a door. */
+    suspend fun gardenLand(): GardenPicture = decode(call("/v1/buddy/sheet?of=garden"))
+    suspend fun gardenElder(generation: Int): BuddySheet = decode(call("/v1/buddy/sheet?of=elder&generation=$generation"))
+    suspend fun gardenRoom(house: String, part: Int): GardenPicture = decode(call("/v1/buddy/sheet?of=room&house=${seg(house)}&part=$part"))
+
+    suspend fun gardenWork(id: String): GardenWorkView = decode(call("/v1/garden/works/${seg(id)}"))
+
+    /** A flag for a roof, and what a work looks like in somebody's hands. */
+    suspend fun gardenFlag(): BuddySheet = decode(call("/v1/buddy/sheet?of=flag"))
+    suspend fun gardenHeld(id: String): GardenPicture = decode(call("/v1/buddy/sheet?of=work&id=${seg(id)}"))
+
+    /** The buddy has brought a work to its house, or somebody has [seen] it there: it is no news after that. */
+    suspend fun gardenTold(id: String, seen: Boolean) { post("/v1/garden/works/${seg(id)}/${if (seen) "seen" else "carried"}") }
+
+    /** What is round an egg (`cosy`), those that come by (`guests`), the one that hands over to its child (`parent`), or the buddy as it was `before` it grew. */
+    suspend fun gardenSheet(of: String): BuddySheet = decode(call("/v1/buddy/sheet?of=${seg(of)}"))
+
+    /** A work in a cloud, for whoever tells of it, and something that is on the buddy's mind. */
+    suspend fun gardenTale(id: String): GardenPicture = decode(call("/v1/buddy/sheet?of=tale&id=${seg(id)}"))
+    suspend fun gardenThought(id: String): GardenPicture = decode(call("/v1/buddy/sheet?of=thought&id=${seg(id)}"))
+
+    /** Something the buddy brings home, in its hands; and that it has put that where it belongs. */
+    suspend fun gardenThing(thing: String): GardenPicture = decode(call("/v1/buddy/sheet?of=thing&id=${seg(thing)}"))
+    suspend fun gardenPlaced(thing: String) { post("/v1/garden/things/${seg(thing)}/placed") }
+
+    /** Somebody has seen the elder of this [generation] climb to its nest. */
+    suspend fun gardenClimbed(generation: Int) { post("/v1/garden/elders/$generation/home") }
+
+    /** One of those who come down to a party; and that somebody has been at the one for the buddy's growing [to] that stage. */
+    suspend fun gardenOld(generation: Int): BuddySheet = decode(call("/v1/buddy/sheet?of=old&generation=$generation"))
+    suspend fun gardenPartied(to: String) { post("/v1/garden/party/${seg(to)}/seen") }
+
+    /** What the buddy has over its shoulder when it comes home, and what it hides behind. */
+    suspend fun gardenBundle(): GardenPicture = decode(call("/v1/buddy/sheet?of=bundle"))
+    suspend fun gardenBush(): GardenPicture = decode(call("/v1/buddy/sheet?of=bush"))
+
+    /** Somebody has been there when they had the cake, and when it lit the lanterns. */
+    suspend fun gardenCakeHad() { post("/v1/garden/cake/had") }
+    suspend fun gardenLanternsLit() { post("/v1/garden/lanterns/lit") }
+
+    /** One of its clothes as it hangs on the line. */
+    suspend fun gardenHanging(id: String): BuddySheet = decode(call("/v1/buddy/sheet?of=hanging&id=${seg(id)}"))
+
+    /** One of the things that are with the buddy on its trip, and something it found there. */
+    suspend fun gardenOutside(id: String): BuddySheet = decode(call("/v1/buddy/sheet?of=outside&id=${seg(id)}"))
+    /** One of those that move out there by themselves. */
+    suspend fun gardenMoving(id: String): BuddySheet = decode(call("/v1/buddy/sheet?of=moving&id=${seg(id)}"))
+    suspend fun gardenFind(find: String): GardenPicture = decode(call("/v1/buddy/sheet?of=find&id=${seg(find)}"))
+
+    /** Somebody has seen it leave on its trip number [seq], or come [home] from that. */
+    suspend fun gardenOuting(seq: Long, home: Boolean) { post("/v1/garden/outing/$seq/${if (home) "home" else "left"}") }
+    suspend fun gardenFindPlaced(n: Long) { post("/v1/garden/finds/$n/placed") }
+
+    /** All that the buddy of this [generation] has made, bound: the cover of that, and the book itself, a PDF. That is made as it is asked for, and may take a while. */
+    suspend fun gardenCover(generation: Int): GardenPicture = decode(call("/v1/buddy/sheet?of=cover&generation=$generation"))
+    suspend fun gardenBook(generation: Int): ByteArray {
+        val resp = http().request { build("/v1/garden/book?generation=$generation", HttpMethod.Get, Tier.POLL, null) }
+        if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, resp.bodyAsText())
+        return resp.bodyAsBytes()
+    }
+
+    /** Somebody has heard what it had to tell of that. */
+    suspend fun gardenHeard(seq: Long) { post("/v1/garden/stories/$seq/heard") }
+
+    /** The same with an old one, on the evening of that [day], and with the rockets the buddy had for that one: the last of them is out. */
+    suspend fun gardenListened(day: String) { post("/v1/garden/telling", body = buildJsonObject { put("day", JsonPrimitive(day)) }) }
+    suspend fun gardenRocketsLit(day: String) { post("/v1/garden/rockets", body = buildJsonObject { put("day", JsonPrimitive(day)) }) }
+
+    /** Somebody has seen Huginn come for the evening of that [day]: how it is there from then on. Null: it is not, or has left by now. */
+    suspend fun gardenHuginnCame(day: String): GardenHuginn? =
+        decode<Garden>(post("/v1/garden/huginn", body = buildJsonObject { put("day", JsonPrimitive(day)) })).huginn
+
+    /** One of the signs the two tell each other about the day in ([GardenSaid]), on a small sheet of paper. */
+    suspend fun gardenSaid(id: String): GardenPicture = decode(call("/v1/buddy/sheet?of=said&id=${seg(id)}"))
+
+    /** Somebody has played this with it: `ball`, `hide` or `lift` at home, and `kite`, `roast`, `stones` or `treasure` on its trip. How that [went] is a word, or how often a stone hopped. */
+    suspend fun buddyPlay(game: String, went: JsonPrimitive? = null): BuddyView =
+        decode(post("/v1/buddy/play", body = buildJsonObject { put("game", JsonPrimitive(game)); went?.let { put("went", it) } }))
+
     // ---- server storage (appd 3.23.0): the cleanup report and its approvals
 
     /**

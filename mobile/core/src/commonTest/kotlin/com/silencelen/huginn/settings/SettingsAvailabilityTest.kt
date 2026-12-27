@@ -29,6 +29,7 @@ class SettingsAvailabilityTest {
         deviceNotify = true, pushKnown = true, appLockOn = true, terminalChoice = true, claudeSettings = true,
         serverStorage = true,
         viaCore = true,
+        buddy = true,
     )
 
     /**
@@ -251,6 +252,14 @@ class SettingsAvailabilityTest {
     fun theTrayIconSwitchNeedsAnInstalledCore() {
         assertTrue("appearance.tray-icon" !in shown("appearance", all.copy(coreInstalled = false), Surface.DESKTOP))
         assertTrue("appearance.tray-icon" in shown("appearance", all, Surface.DESKTOP))
+    }
+
+    @Test
+    fun theBuddySwitchesNeedABuddy() {
+        for (id in listOf("appearance.buddy", "appearance.buddy-walks", "appearance.buddy-talks", "appearance.buddy-sounds")) {
+            assertTrue(id !in shown("appearance", all.copy(buddy = false), Surface.DESKTOP))
+            assertTrue(id in shown("appearance", all, Surface.DESKTOP))
+        }
     }
 
     /**
