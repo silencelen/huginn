@@ -58,6 +58,8 @@ object Landing {
         // could read off the file.
         View.STATUS -> "status"
         View.SETTINGS -> "settings"
+        // A walk is over when the window closes.
+        View.GARDEN -> "garden"
     }
 
     /**
@@ -74,6 +76,7 @@ object Landing {
         "pages" -> View.SCRATCHPADS
         "projects" -> View.PROJECTS
         "apps" -> View.APPS
+        "garden" -> View.GARDEN
         // The name this view had until 1.6. A settings file written by 1.5 says
         // "consoles"; the pane it means is this one, and a window that opened on
         // Sessions instead would be the rename quietly costing somebody their

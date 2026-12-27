@@ -2,6 +2,7 @@ package com.silencelen.huginn.desktop
 
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.collectAsState
@@ -73,6 +74,7 @@ import com.silencelen.huginn.ui.LocalTranscriptMetrics
 import com.silencelen.huginn.ui.TranscriptMetrics
 import com.silencelen.huginn.ui.theme.HuginnTheme
 import com.silencelen.huginn.ui.theme.MonoStyleDesktop
+import com.silencelen.huginn.ui.buddy.LocalBuddyVoice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -361,6 +363,9 @@ fun main(args: Array<String>) {
         }
         if (acknowledge) router.acknowledge(target)
     }
+
+    // A press on the buddy on the desktop, while something waits: that comes up.
+    store.deskBuddy.onOpen = { session -> if (session == null) summon() else navigate(NavTarget(TargetKind.SESSIONS, session), acknowledge = true) }
 
     /** Only ever reached through [Activations.resolve], with a nonce this run issued. */
     fun answerFromActivation(a: ActivationStep.Answer) {
@@ -813,6 +818,10 @@ fun main(args: Array<String>) {
                         if (store.appsAvailable.value == true) store.openView(View.APPS)
                         true
                     }
+                    shortcut == Shortcut.VIEW_GARDEN -> {
+                        if (store.gardenOffered.value) store.openView(View.GARDEN)
+                        true
+                    }
                     // Only where it can actually appear: toggling a panel into a
                     // window with no room for it, or into Settings, is a key that
                     // does nothing and teaches the reader the key is broken.
@@ -903,11 +912,18 @@ fun main(args: Array<String>) {
                 settings.setLastLaunchBuild(build)
             }
 
+            // The buddy leaves for the desktop from its place in this window.
+            DisposableEffect(window) {
+                store.deskBuddy.frame = window
+                onDispose { store.deskBuddy.frame = null }
+            }
+
             val windowInfo = LocalWindowInfo.current
             LaunchedEffect(Unit) {
                 snapshotFlow { windowInfo.isWindowFocused }.collect {
                     windowFocused.value = it
                     presence.setFocused(it)
+                    if (it) store.readMotion()
                 }
             }
 
@@ -970,6 +986,7 @@ fun main(args: Array<String>) {
                     // Photo attachments render as real thumbnails; without this
                     // (or against an old daemon) the rows fall back to the pill.
                     LocalAttachmentImages provides store.attachmentImages,
+                    LocalBuddyVoice provides store.buddyVoice,
                     com.silencelen.huginn.ui.LocalSentFiles provides store.sentFiles,
                     // A link in an answer opens in the browser — http(s) ONLY, and
                     // never this app's own `huginn://`, which is fingerprint-gated
@@ -1031,6 +1048,7 @@ fun main(args: Array<String>) {
                                 store.padsAvailable.collectAsState().value,
                                 store.projectsAvailable.collectAsState().value,
                                 store.appsAvailable.collectAsState().value,
+                                store.gardenOffered.collectAsState().value,
                             ),
                             // "Open <session> in terminal", for the session that is
                             // open — and only one the CLI can open as named, the
@@ -1075,6 +1093,7 @@ fun main(args: Array<String>) {
                                                 .onFailure { store.noteError(it) }
                                         }
                                         Shortcut.VIEW_STATUS -> store.openView(View.STATUS)
+                                        Shortcut.VIEW_GARDEN -> store.openView(View.GARDEN)
                                         Shortcut.VIEW_SETTINGS -> store.openView(View.SETTINGS)
                                         Shortcut.VIEW_SCRATCHPADS -> store.openView(View.SCRATCHPADS)
                                         Shortcut.VIEW_PROJECTS -> store.openView(View.PROJECTS)

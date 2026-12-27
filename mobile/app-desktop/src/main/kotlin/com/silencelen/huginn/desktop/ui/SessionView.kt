@@ -211,6 +211,7 @@ import com.silencelen.huginn.ui.QueuedEdits
 import com.silencelen.huginn.ui.rememberPolledQueue
 import com.silencelen.huginn.ui.rememberQueuedMessages
 import com.silencelen.huginn.ui.TranscriptRowItem
+import com.silencelen.huginn.ui.cardOpenedSince
 import com.silencelen.huginn.ui.scrollToNewest
 import com.silencelen.huginn.ui.tailRevision
 import com.silencelen.huginn.ui.theme.LocalMonoStyle
@@ -529,7 +530,7 @@ fun SessionView(
         val statusLine = rememberStatusLine(page = page, screen = screen, working = working, name = name)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
-                SessionTab.CONVERSATION -> ConversationTab(controller, selectionVerbs, quickActions, statusLine)
+                SessionTab.CONVERSATION -> ConversationTab(controller, store, selectionVerbs, quickActions, statusLine)
                 SessionTab.SCREEN -> ScreenTab(controller)
                 SessionTab.OVERVIEW -> OverviewTab(controller, store, row, onRestart)
             }
@@ -1136,6 +1137,7 @@ private fun TabItem(label: String, active: Boolean, dot: Boolean = false, onClic
 @Composable
 private fun ConversationTab(
     controller: SessionController,
+    store: AppStore,
     selectionVerbs: SelectionVerbs,
     quickActions: QuickActions?,
     statusLine: StatusLine?,
@@ -1214,21 +1216,24 @@ private fun ConversationTab(
     // the fix.
     val note = if (onAgent) streamNote else error
     if (current == null) {
-        Box(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize().testTag(SESSION_CONVERSATION_TAG).padding(24.dp), contentAlignment = Alignment.Center) {
-                when {
-                    // A session that has never prompted Claude has no transcript. That
-                    // is a fact about the session, not a failure of this client, and
-                    // rendering it as an error made every new session look broken.
-                    neverRan && !onAgent -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("No conversation yet", style = MaterialTheme.typography.titleSmall)
-                        Muted(note ?: "This session has not prompted Claude.", Modifier.padding(top = 6.dp), maxLines = 3)
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                Box(Modifier.fillMaxSize().testTag(SESSION_CONVERSATION_TAG).padding(24.dp), contentAlignment = Alignment.Center) {
+                    when {
+                        // A session that has never prompted Claude has no transcript. That
+                        // is a fact about the session, not a failure of this client, and
+                        // rendering it as an error made every new session look broken.
+                        neverRan && !onAgent -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("No conversation yet", style = MaterialTheme.typography.titleSmall)
+                            Muted(note ?: "This session has not prompted Claude.", Modifier.padding(top = 6.dp), maxLines = 3)
+                        }
+                        note != null -> Muted(note, maxLines = 4)
+                        else -> CircularProgressIndicator(strokeWidth = 2.dp)
                     }
-                    note != null -> Muted(note, maxLines = 4)
-                    else -> CircularProgressIndicator(strokeWidth = 2.dp)
                 }
+                Over(null)
             }
-            Over(null)
+            BuddyRoom(store, list = null)
         }
         return
     }
@@ -1248,6 +1253,7 @@ private fun ConversationTab(
         onDelete = { id -> controller.deleteQueued(id) },
         onEdit = { id, text -> controller.editQueued(id, text) },
         polled = rememberPolledQueue(controller.screen.collectAsState()),
+        book = store.queuedDrafts,
     )
     val shownQueue = queuedMessages.queue
     val events = remember(current.events, onAgent, shownQueue) {
@@ -1257,6 +1263,7 @@ private fun ConversationTab(
     val rows = remember(events) { TranscriptGroups.group(events) }
     val keys = remember(rows) { TranscriptGroups.keys(rows) }
     val listState = rememberLazyListState()
+
     val scope = rememberCoroutineScope()
 
     // Follow the tail — as a LATCH, not as "scroll on every change". Keyed on
@@ -1285,7 +1292,7 @@ private fun ConversationTab(
     // The one item above the rows: the quiet retry row, only after a failure.
     val lead = earlierLead(earlierLoad)
     val itemCount = rows.size + lead
-    val revision = tailRevision(current.nextOffset, rows.size, current.events.lastOrNull()?.text?.length, QueuedEdits.followMark(events))
+    val revision = tailRevision(current.nextOffset, rows.size, current.events.lastOrNull()?.text?.length, QueuedEdits.followMark(events), queuedMessages.says)
     // A wheel tick is the reader taking the list, exactly as a drag is — and it
     // emits no DragInteraction, so without this the latch could never be broken
     // on a desktop: scrolling up to read something in a live session snapped back
@@ -1310,6 +1317,7 @@ private fun ConversationTab(
         listState, itemCount, revision, key = followKey, scrolls = scrolls, scrollbar = thumb,
         prepends = current.windowStart,
         appends = detachedShown,
+        writing = queuedMessages.writing(rows, keys, lead),
     )
     // ⚠ THE END STAYS THE END (2026-12-06). The chips arriving as a turn ends, the
     // composer growing, a card above it or a smaller window all take height from
@@ -1317,7 +1325,7 @@ private fun ConversationTab(
     // line went under the fold, with "Back to bottom" up, for a reader who had not
     // moved. FollowNewest scrolls on such a change only while its latch says
     // following; this keeps the end for any reader who WAS at the end.
-    KeepEnd(listState, followKey, itemCount)
+    KeepEnd(listState, followKey, itemCount, holds = follow.open)
     // Earlier history loads BY ITSELF as the reader nears the top, keeping their
     // place (`:ui` EarlierHistory); a row the ruler asks for is scrolled to.
     EarlierHistory(
@@ -1354,7 +1362,7 @@ private fun ConversationTab(
     // A refresh that started failing after a page landed is a banner, not a
     // replacement: the transcript already on screen is still the best thing known.
     // It and the strip are laid over the list ([Over]), not stacked above it.
-    run {
+    Column(Modifier.fillMaxSize()) {
         // The ruler (D3b): a tick per message of the person over the whole
         // conversation, where its scroll bar was; none from an older daemon.
         val rulerIndex = personIndex?.takeIf { RulerMarks.shows(it, onAgent) }
@@ -1382,7 +1390,7 @@ private fun ConversationTab(
                     )
                 }
             },
-            modifier = Modifier.fillMaxSize().testTag(SESSION_CONVERSATION_TAG),
+            modifier = Modifier.weight(1f).fillMaxWidth().testTag(SESSION_CONVERSATION_TAG),
         ) {
             // The gap between rows is a density decision the shell owns, not a
             // property of a transcript row — same seam the chat view reads.
@@ -1463,7 +1471,7 @@ private fun ConversationTab(
             // before the same landing as the latch.
             val detached = detachedShown != null
             // Above the status line's room while the line shows, so the two never meet.
-            BackToBottomPill(follow.away, follow.unseen, Modifier.padding(bottom = statusRoom), detached = detached) {
+            BackToBottomPill(follow.away, follow.unseen, Modifier.padding(bottom = statusRoom), detached = detached && !follow.open) {
                 if (detached) { if (onAgent) controller.agentBackToLatest() else controller.backToLatest() }
                 scope.launch {
                     if (detached) withTimeoutOrNull(BACK_TO_LATEST_WAIT_MS) { snapshotFlow { detachedNow }.first { it == null } }
@@ -1472,6 +1480,7 @@ private fun ConversationTab(
                 }
             }
         }
+        BuddyRoom(store, listState, onScroll = { scrolls.value++ })
     }
 }
 
@@ -1538,11 +1547,13 @@ internal val STATUS_ROOM: Dp = STATUS_BAR_HEIGHT
  * just BEFORE the change, whatever the follow latch says: there, the last row ended
  * inside the viewport. A reader higher up is left exactly where they were (the list
  * keeps its top), and a scroll already under way is left to land: the reader's own,
- * or the follower's, which ends at the end by itself.
+ * or the follower's, which ends at the end by itself. And so is somebody who opens a
+ * card at the end just then: they read it from its head ([cardOpenedSince]).
  */
 @Composable
-private fun KeepEnd(listState: LazyListState, key: Any?, itemCount: Int) {
+private fun KeepEnd(listState: LazyListState, key: Any?, itemCount: Int, holds: Boolean) {
     val count by rememberUpdatedState(itemCount)
+    val held by rememberUpdatedState(holds)
     LaunchedEffect(key, listState) {
         var before: LazyListLayoutInfo? = null
         snapshotFlow { listState.layoutInfo }.collect { after ->
@@ -1552,10 +1563,10 @@ private fun KeepEnd(listState: LazyListState, key: Any?, itemCount: Int) {
             if (prev.viewportSize.height == after.viewportSize.height && prev.afterContentPadding == after.afterContentPadding) {
                 return@collect
             }
-            if (!prev.endInView() || listState.isScrollInProgress) return@collect
+            if (!prev.endInView() || listState.isScrollInProgress || held || after.cardOpenedSince(prev)) return@collect
             // Out of the layout pass first: a scroll from inside it is a re-entrant measure.
             withFrameNanos { }
-            if (!listState.canScrollForward || listState.isScrollInProgress) return@collect
+            if (!listState.canScrollForward || listState.isScrollInProgress || held || listState.layoutInfo.cardOpenedSince(after)) return@collect
             try {
                 listState.scrollToNewest(count, animate = false)
             } catch (e: CancellationException) {

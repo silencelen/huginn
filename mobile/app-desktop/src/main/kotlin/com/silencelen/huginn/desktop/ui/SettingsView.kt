@@ -89,6 +89,10 @@ fun SettingsView(store: AppStore, state: SettingsPaneState) {
         store.refreshStatusShelf()
         state.loadAccounts(store)
     }
+    // Hidden on this computer the buddy is not followed, nor in a window with no room for it. Its town is here all the same.
+    val connected by store.watchConnected.collectAsState()
+    val unseen = store.buddy.state.collectAsState().value.view == null
+    LaunchedEffect(store, connected, unseen) { store.buddy.glance() }
 
     val facts = settingsFacts(store, state)
     val shown = SettingsScaffoldRules.shown(desktopProbe(facts), SettingsSurface.DESKTOP, state.query)
@@ -195,6 +199,8 @@ private fun settingsFacts(store: AppStore, state: SettingsPaneState): SettingsFa
     val apps by store.appsAvailable.collectAsState()
     val projects by store.projectsAvailable.collectAsState()
     val claudeSettings by store.claudeSettingsAvailable.collectAsState()
+    val buddyOffered by store.buddyOffered.collectAsState()
+    val buddy by store.buddy.state.collectAsState()
     // Asked of the disk when the core's tray comes or goes, as the Appearance
     // page itself asks it: the same answer behind the row and behind the hit.
     val coreTray by store.coreDevice.coreTray.collectAsState()
@@ -222,5 +228,7 @@ private fun settingsFacts(store: AppStore, state: SettingsPaneState): SettingsFa
         projectsAvailable = projects == true,
         terminalChoice = TerminalLaunch.offersChoice(),
         claudeSettingsAvailable = claudeSettings == true,
+        buddyOffered = buddyOffered,
+        buddyTown = buddy.takesTown,
     )
 }

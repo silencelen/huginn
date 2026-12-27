@@ -272,15 +272,25 @@ fun ChatView(
     // And so is the scrollbar's thumb, which moves the list without the list
     // seeing an event: shared with PaneScrollbar below.
     val thumb = remember(chatId) { MutableInteractionSource() }
+    // Edit / Delete on the queued bubbles, by pendingId; the transcript is read
+    // again after every answer, since that is where a chat's queued messages live.
+    val pendingEdits = rememberQueuedMessages(
+        chatId, chat = true,
+        onDelete = { pid -> client.deleteChatPending(chatId, pid) },
+        onEdit = { pid, text -> client.editChatPending(chatId, pid, text) },
+        onAnswered = { controller.loadTranscript() },
+        book = store?.queuedDrafts,
+    )
     // partial.length is what makes a live answer follow: the item count does not
     // change while tokens arrive into the same block.
     val follow = FollowNewest(
         listState = listState,
         itemCount = itemCount,
-        revision = tailRevision(page?.nextOffset, events.size, partial.length, activity, pendingSend),
+        revision = tailRevision(page?.nextOffset, events.size, partial.length, activity, pendingSend, pendingEdits.says),
         key = chatId,
         scrolls = scrolls,
         scrollbar = thumb,
+        writing = pendingEdits.writing(rows, rowKeys),
     )
 
     // Suggestions are asked for by the CONTROLLER, at the turn boundary it can
@@ -369,7 +379,7 @@ fun ChatView(
         // Bound to a local: `error` is a delegated property, which does not smart
         // cast, and `!!` on the owner's daily driver is a crash waiting for a race.
         val loadError = error
-        Box(Modifier.weight(1f)) {
+        ConversationOverBuddy(store, listState, onScroll = { scrolls.value++ }) {
             when {
                 // NOT the empty state. A conversation that failed to load looks
                 // identical to one that has never run, and drawing history's
@@ -394,15 +404,6 @@ fun ChatView(
                 // so wrapping any higher would put "Explain" in the right-click
                 // menu of the composer the text is being staged into.
                 else -> WithTranscriptSelectionMenu(selectionVerbs, quickActions) {
-                    // Edit / Delete on the queued bubbles, by pendingId; the
-                    // transcript is read again after every answer, since that is
-                    // where a chat's queued messages live.
-                    val pendingEdits = rememberQueuedMessages(
-                        chatId, chat = true,
-                        onDelete = { pid -> client.deleteChatPending(chatId, pid) },
-                        onEdit = { pid, text -> client.editChatPending(chatId, pid, text) },
-                        onAnswered = { controller.loadTranscript() },
-                    )
                     SelectionContainer {
                       CompositionLocalProvider(LocalQueuedMessages provides pendingEdits) {
                         // The rows are the phone's rows and carry no outer margin of

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.SemanticsActions
@@ -15,6 +16,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -23,12 +25,15 @@ import androidx.compose.ui.test.runSkikoComposeUiTest
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.DraftBook
+import com.silencelen.huginn.data.BuddySheet
+import com.silencelen.huginn.data.BuddyState
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.data.Screen
 import com.silencelen.huginn.data.Session
 import com.silencelen.huginn.data.SessionMeta
 import com.silencelen.huginn.data.SessionMetaSaver
 import com.silencelen.huginn.data.SideQuestion
+import com.silencelen.huginn.data.TranscriptEvent
 import com.silencelen.huginn.data.TranscriptPage
 import com.silencelen.huginn.desktop.AppStore
 import com.silencelen.huginn.desktop.DesktopSettings
@@ -40,6 +45,10 @@ import com.silencelen.huginn.desktop.ui.session.STATUS_BAR_HEIGHT
 import com.silencelen.huginn.desktop.ui.session.STATUS_BAR_TAG
 import com.silencelen.huginn.mockTransport
 import com.silencelen.huginn.ui.BACK_TO_BOTTOM
+import com.silencelen.huginn.ui.BuddyClips
+import com.silencelen.huginn.ui.BuddyGround
+import com.silencelen.huginn.ui.BuddyOut
+import com.silencelen.huginn.ui.BuddySpot
 import com.silencelen.huginn.ui.LocalTranscriptMetrics
 import com.silencelen.huginn.ui.TranscriptMetrics
 import com.silencelen.huginn.ui.WorkSummary
@@ -132,6 +141,25 @@ class SessionStatusBandTest {
         step("a card above the composer") {
             k.screen { it.copy(side = SideQuestion(id = "q1", question = "Why walk twice?", answer = "It checks the offsets first.")) }
         }
+        for ((name, out) in listOf("the buddy came out of its place" to true, "the buddy went home" to false)) step(name) {
+            k.buddyIsOut(out)
+            // Its room opens and closes over many frames, and the last line is whole in each, on a slow screen too.
+            for (ms in listOf(48L, 16L)) {
+                k.buddyIsOut(out)
+                val cut = mutableListOf<String>()
+                repeat(SETTLE_FRAMES) {
+                    mainClock.advanceTimeBy(ms, ignoreFrameDuration = true)
+                    val l = look()
+                    if ((l.row(LAST)?.bottom ?: Float.MAX_VALUE) > l.list.bottom + SLACK) cut += "$it: $l"
+                }
+                assertTrue(cut.isEmpty(), "$name: the last line is cut in ${cut.size} frames of $ms ms:\n${cut.joinToString("\n")}")
+                k.buddyIsOut(!out)
+                settle()
+                settle()
+            }
+            k.buddyIsOut(out)
+            settle()
+        }
         step("the window 200 px shorter") { k.height.value -= 200f }
         step("the line came") { k.working(true) }
         step("the line went") { k.idleLongAgo() }
@@ -163,6 +191,8 @@ class SessionStatusBandTest {
         step("the composer grew to 3 lines") { k.draft("one\ntwo\nthree") }
         step("the composer grew to 12 lines") { k.draft((1..12).joinToString("\n") { "line $it" }) }
         step("the composer emptied") { k.draft("") }
+        step("the buddy came out of its place") { k.buddyIsOut(true) }
+        step("the buddy went home") { k.buddyIsOut(false) }
         step("the line came") { k.working(true) }
         step("the line went") { k.idleLongAgo() }
         assertTrue(look().pill, "a reader in the middle has no way back: ${look()}")
@@ -225,6 +255,123 @@ class SessionStatusBandTest {
         onNodeWithText("hide").assertDoesNotExist()
     }
 
+    /**
+     * Following is not the same as being at the end: a reader who opens the last block reads
+     * it from its head, and has scrolled nothing. Whatever takes height from the conversation
+     * then, or gives it back, leaves them their place.
+     */
+    @Test
+    fun `a block opened at the end is read in peace, whatever comes and goes under it`() = open(1280, 800) { k ->
+        val said = (1..60).joinToString("\n") { "Thought $it: the offsets first, then the rows." }
+        k.page { p -> p.copy(events = p.events.dropLast(1) + TranscriptEvent(seq = 100, kind = "thinking", at = 15_500, text = said) + p.events.last()) }
+        fun head(): Float? = onNodeWithText("thinking", useUnmergedTree = true).fetchSemanticsNode().takeIf { it.layoutInfo.isPlaced }?.unclipped?.top
+        // Long after anything that is still laying out.
+        repeat(LONG_FRAMES) { mainClock.advanceTimeByFrame() }
+        val end = look()
+        onNodeWithText("thinking", useUnmergedTree = true).performMouseInput { click() }
+        repeat(LONG_FRAMES) { mainClock.advanceTimeByFrame() }
+        val read = head()
+        assertTrue(read != null && read > end.list.top && look().row(LAST) == null, "the block is not open under its head at $read: ${look()}")
+        val log = mutableListOf<String>()
+        fun step(name: String, act: () -> Unit) {
+            act()
+            settle()
+            settle()
+            log += "$name: its head at ${head()}, ${look()}"
+            assertTrue(head()?.let { abs(it - read) <= SLACK } == true, "$name: what is being read went from $read to ${head()}\n${log.joinToString("\n")}")
+        }
+        step("the buddy came out of its place") { k.buddyIsOut(true) }
+        step("the buddy went home") { k.buddyIsOut(false) }
+        step("a message of twelve lines") { k.draft((1..12).joinToString("\n") { "line $it" }) }
+        step("the message is gone") { k.draft("") }
+        step("the window 100 px shorter") { k.height.value -= 100f }
+        step("the window full height again") { k.height.value += 100f }
+        step("the line came") { k.working(true) }
+        step("the line went") { k.idleLongAgo() }
+        // Closed again they are at the end, and are kept there.
+        onNodeWithText("thinking", useUnmergedTree = true).performMouseInput { click() }
+        repeat(LONG_FRAMES) { mainClock.advanceTimeByFrame() }
+        k.draft("one\ntwo\nthree")
+        settle()
+        val l = look()
+        assertTrue(l.row(LAST)?.let { it.bottom <= l.list.bottom + SLACK } == true, "at the end again, and the last line is cut: $l")
+    }
+
+    /** The same while something is still moving under it: a block opens slowly, and its first frames look like the end still. */
+    @Test
+    fun `a block opened while the buddy's room opens or closes is read from its head`() = open(1280, 800) { k ->
+        val said = (1..60).joinToString("\n") { "Thought $it: the offsets first, then the rows." }
+        k.page { p -> p.copy(events = p.events.dropLast(1) + TranscriptEvent(seq = 100, kind = "thinking", at = 15_500, text = said) + p.events.last()) }
+        fun head(): Float? = onNodeWithText("thinking", useUnmergedTree = true).fetchSemanticsNode().takeIf { it.layoutInfo.isPlaced }?.unclipped?.top
+        fun press() = onNodeWithText("thinking", useUnmergedTree = true).performMouseInput { click() }
+        repeat(LONG_FRAMES) { mainClock.advanceTimeByFrame() }
+        // Right at the beginning of it, and near its end.
+        for (frame in listOf(1, 12)) for (out in listOf(true, false)) {
+            k.buddyIsOut(out)
+            repeat(frame) { mainClock.advanceTimeByFrame() }
+            val (from, edge) = head() to look().list.bottom
+            press()
+            settle()
+            settle()
+            val (to, l) = head() to look()
+            assertTrue(l.row(LAST) == null, "the block is not open: $l")
+            val went = "the buddy ${if (out) "comes" else "goes"}, opened in frame $frame: the head of the block went from $from to $to, the end of the conversation from $edge to ${l.list.bottom}"
+            assertTrue(from != null && to != null && to >= l.list.top && to < l.list.bottom - SLACK, "$went: it is out of sight")
+            // It goes with the end of the conversation and no further. Later on it can be brought up to the top: what has
+            // the keyboard is shown as far as there is room by the list itself.
+            if (frame == 1) assertTrue(abs(to - from) <= abs(l.list.bottom - edge) + SLACK, went)
+            press()
+            repeat(LONG_FRAMES) { mainClock.advanceTimeByFrame() }
+        }
+    }
+
+    @Test
+    fun `the buddy's room is the conversation's alone, and the wheel over it still turns that`() = open(1400, 1000) { k ->
+        fun box() = onNodeWithTag("composer.box", useUnmergedTree = true).fetchSemanticsNode().unclipped
+        fun allows(): List<Float> {
+            val at = mutableListOf<Float>()
+            fun walk(n: SemanticsNode) {
+                if (n.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }?.startsWith("Allow") == true && n.layoutInfo.isPlaced) at += n.unclipped.top
+                n.children.forEach { walk(it) }
+            }
+            walk(onRoot(useUnmergedTree = true).fetchSemanticsNode())
+            return at
+        }
+        // What is over the message box keeps its height, a card with buttons and a long message.
+        for ((what, cards) in listOf({ k.draft((1..60).joinToString("\n") { "line $it" }) } to 0, { k.draft("") } to 2)) {
+            what()
+            k.d.requests = cards
+            until { allows().size == cards }
+            settle()
+            val (message, buttons) = box() to allows()
+            k.buddyIsOut(true)
+            settle()
+            assertTrue(box() == message && allows() == buttons, "the message box went from $message to ${box()}, the buttons from $buttons to ${allows()}")
+            k.buddyIsOut(false)
+            settle()
+            settle()
+        }
+        k.d.requests = 0
+        until { allows().isEmpty() }
+        settle()
+        val before = look()
+        k.buddyIsOut(true)
+        settle()
+        val out = look()
+        assertTrue(before.list.bottom - out.list.bottom > 60 && !out.pill && out.row(LAST) != null, "its room did not open under a reader at the end: $before, $out")
+        onRoot().performMouseInput {
+            moveTo(Offset(out.list.center.x, (before.list.bottom + out.list.bottom) / 2))
+            scroll(-4f)
+        }
+        settle()
+        val turned = look()
+        assertTrue(turned.pill && turned.first != out.first, "the wheel does nothing there: $out, $turned")
+        // It was the reader's own: the next line does not take them back.
+        k.page { p -> p.copy(nextOffset = p.nextOffset + 40, events = p.events + TranscriptEvent(seq = 200, kind = "assistant", at = 16_100, text = "One more line.")) }
+        settle()
+        assertTrue(look().first?.let { it.first == turned.first?.first && abs(it.second.top - turned.first!!.second.top) <= SLACK } == true, "taken back to the end: $turned, ${look()}")
+    }
+
     // ------------------------------------------------------------------ rig
 
     /**
@@ -234,8 +381,13 @@ class SessionStatusBandTest {
      */
     private class Daemon {
         @Volatile var chipsOn = false
+        /** How many background agents wait for an answer: asked for again every few seconds. */
+        @Volatile var requests = 0
 
         suspend fun answer(p: String): Pair<HttpStatusCode, String> = when {
+            "/agent-requests" in p -> HttpStatusCode.OK to """{"requests":[${(1..requests).joinToString(",") {
+                """{"id":"r$it","agentId":"a$it","agentType":"general-purpose","tool":"Bash","command":"${"git log | ".repeat(150)}","askedAt":1699999940000,"expiresAt":1700003600000,"digest":"d$it"}"""
+            }}]}"""
             "/suggestions" in p -> HttpStatusCode.OK to if (chipsOn) SUGGESTIONS else """{"suggestions":[]}"""
             "/transcript/index" in p -> HttpStatusCode.OK to INDEX
             "/agents/" in p -> HttpStatusCode.NotFound to NOPE
@@ -275,6 +427,15 @@ class SessionStatusBandTest {
         }
 
         fun draft(text: String) = store.drafts.set(DraftBook.sessionKey("s1"), text)
+
+        /** The conversation ends higher while the buddy is on the edge of the message box (BuddyRoom). */
+        fun buddyIsOut(out: Boolean) {
+            val picture = BuddySheet(size = 32, palette = mapOf("a" to "#445566"), frames = listOf(List(32) { "a".repeat(32) }), clips = mapOf("now" to listOf(listOf(0.0, 500.0))))
+            store.buddy.flow<BuddyState>("_state").value = BuddyState(available = true, sheet = picture)
+            // In the air to there, or from there: its room opens and closes meanwhile.
+            store.buddyWalk.flow<BuddyOut?>("_out").value = BuddyOut(BuddySpot(0f, 0f), BuddyClips.NOW, on = BuddyGround.AIR)
+            store.buddyWalk.flow<Boolean>("_room").value = out
+        }
 
         /** The run ended longer ago than the line lingers. */
         fun idleLongAgo() {
@@ -444,6 +605,8 @@ class SessionStatusBandTest {
         const val BASE = "http://appd.test"
         const val WAIT_FRAMES = 600
         const val SETTLE_FRAMES = 40
+        /** More than three seconds of them. */
+        const val LONG_FRAMES = 200
         const val SLACK = 0.5f
         /** The gap between rows, as the rig's metrics set it. */
         const val ROW_SPACING = 6f

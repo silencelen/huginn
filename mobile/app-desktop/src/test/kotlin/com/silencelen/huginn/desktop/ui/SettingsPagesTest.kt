@@ -23,6 +23,8 @@ import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.Account
 import com.silencelen.huginn.data.AccountSwitch
+import com.silencelen.huginn.data.BuddyKeeper
+import com.silencelen.huginn.data.BuddyState
 import com.silencelen.huginn.data.ClaudeSettings
 import com.silencelen.huginn.data.Device
 import com.silencelen.huginn.data.Headroom
@@ -99,6 +101,7 @@ class SettingsPagesTest {
         val apps: Boolean = true,
         val projects: Boolean = true,
         val coreInstalled: Boolean = true,
+        val buddy: Boolean = true,
     )
 
     /** What happened to each catalog row in one world. */
@@ -141,12 +144,14 @@ class SettingsPagesTest {
             World(
                 "everything that can be off, off", keepAwake = false, switching = false, logins = 1,
                 deviceOn = false, deviceScope = "look", apps = false, projects = false, coreInstalled = false,
+                buddy = false,
             ),
         )
         val hidden = listOf(
             "usage.keep-awake-model", "usage.keep-awake-quiet", "usage.account-switch", "usage.switch-at",
             "usage.switch-margin", "devices.scope", "devices.act-while-locked", "devices.work-folder",
-            "devices.claude-path", "appearance.tray-icon", "chats.apps", "chats.projects",
+            "devices.claude-path", "appearance.tray-icon", "chats.apps", "chats.projects", "appearance.buddy",
+            "appearance.buddy-walks", "appearance.buddy-talks", "appearance.buddy-sounds", "appearance.buddy-town",
         )
         assertTrue(hidden.none { it in seen.offered }, "offered while hidden: ${hidden.filter { it in seen.offered }}")
         assertTrue("devices.this-machine" in seen.offered && "usage.keep-awake" in seen.offered, "${seen.offered}")
@@ -286,6 +291,8 @@ class SettingsPagesTest {
         // that answers has the route; the dead-host world above never gets here.
         flow<Boolean?>(store, "_claudeSettingsAvailable").value = true
         flow<ClaudeSettings?>(store, "_claudeSettings").value = ClaudeSettings(fastModeDefault = false, fastModePerSession = true)
+        // What the buddy's keeper read from the host: it has one, or it has none.
+        buddy(store).value = BuddyState(available = w.buddy)
     }
 
     private fun seedLogins(state: SettingsPaneState, w: World) {
@@ -297,6 +304,10 @@ class SettingsPagesTest {
     @Suppress("UNCHECKED_CAST")
     private fun <T> flow(store: AppStore, field: String): MutableStateFlow<T> =
         AppStore::class.java.getDeclaredField(field).apply { isAccessible = true }.get(store) as MutableStateFlow<T>
+
+    @Suppress("UNCHECKED_CAST")
+    private fun buddy(store: AppStore): MutableStateFlow<BuddyState> =
+        BuddyKeeper::class.java.getDeclaredField("_state").apply { isAccessible = true }.get(store.buddy) as MutableStateFlow<BuddyState>
 
     @Suppress("UNCHECKED_CAST")
     private fun <T> delegate(state: SettingsPaneState, property: String): MutableState<T> =

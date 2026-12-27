@@ -65,6 +65,10 @@ data class SettingsFacts(
     val terminalChoice: Boolean = false,
     /** The host serves `/v1/settings/claude` (appd 3.14.0) — `AppStore.claudeSettingsAvailable`. */
     val claudeSettingsAvailable: Boolean = false,
+    /** There is a buddy to show or hide — `AppStore.buddyOffered`. */
+    val buddyOffered: Boolean = false,
+    /** Its garden can have a town — `BuddyState.takesTown`. Null: the host has not said yet. */
+    val buddyTown: Boolean? = null,
 )
 
 /**
@@ -123,6 +127,8 @@ fun desktopProbe(f: SettingsFacts): SettingsProbe {
         claudeSettings = f.claudeSettingsAvailable,
         // The page itself tells a daemon older than 3.23.0 apart; the row needs a host that answers.
         serverStorage = hostAnswers,
+        buddy = f.buddyOffered,
+        buddyTown = f.buddyTown,
     )
 }
 

@@ -65,6 +65,9 @@ enum class Shortcut {
      */
     VIEW_APPS,
 
+    /** Palette-only — no key: the garden, where there is one. */
+    VIEW_GARDEN,
+
     /**
      * The page beside the conversation. Ctrl+Shift+P, next to the view it toggles
      * a panel of — the same pairing every editor uses for "the sidebar of the
@@ -357,7 +360,7 @@ sealed interface PaletteItem {
 }
 
 /**
- * The verbs the palette always offers, plus the two that exist only on a host
+ * The verbs the palette always offers, plus those that exist only on a host
  * that has the feature behind them.
  *
  * ⚠ THE SAME PROBE THAT HIDES THE RAIL ITEM HIDES THESE. A palette row is a door
@@ -365,7 +368,7 @@ sealed interface PaletteItem {
  * the Ctrl+K box is where somebody who cannot find a feature looks for it, which
  * is precisely the reader a row onto a 404 would strand.
  */
-internal fun verbsFor(hasProjects: Boolean, hasApps: Boolean): List<PaletteItem> =
+internal fun verbsFor(hasProjects: Boolean, hasApps: Boolean, hasGarden: Boolean = false): List<PaletteItem> =
     VERBS +
         listOfNotNull(
             if (hasProjects) {
@@ -378,6 +381,7 @@ internal fun verbsFor(hasProjects: Boolean, hasApps: Boolean): List<PaletteItem>
             } else {
                 null
             },
+            if (hasGarden) PaletteItem.Verb(Shortcut.VIEW_GARDEN, "Garden", "the buddy's family, and what it has made") else null,
         )
 
 private val VERBS = listOf(
@@ -422,7 +426,7 @@ fun paletteItems(
      */
     terminal: TerminalTarget? = null,
 ): List<PaletteItem> =
-    verbsFor(View.PROJECTS in offered, View.APPS in offered) +
+    verbsFor(View.PROJECTS in offered, View.APPS in offered, View.GARDEN in offered) +
         // With the verbs, because it is one: it acts on what is open rather than
         // naming something to go to.
         listOfNotNull(

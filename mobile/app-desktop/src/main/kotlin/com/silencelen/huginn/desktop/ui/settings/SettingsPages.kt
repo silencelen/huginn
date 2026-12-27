@@ -26,6 +26,7 @@ import com.silencelen.huginn.desktop.TerminalLaunch
 import com.silencelen.huginn.ui.system.LocalRowMetrics
 import com.silencelen.huginn.ui.system.Scale
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -50,6 +51,8 @@ import com.silencelen.huginn.desktop.AppStore
 import com.silencelen.huginn.desktop.DesktopSettings
 import com.silencelen.huginn.desktop.View
 import com.silencelen.huginn.desktop.core.CoreSetup
+import com.silencelen.huginn.desktop.desk.DeskAble
+import com.silencelen.huginn.desktop.desk.DeskWords
 import androidx.compose.ui.window.isTraySupported
 import com.silencelen.huginn.desktop.diag.AppLog
 import com.silencelen.huginn.desktop.notify.Notifiers
@@ -61,7 +64,10 @@ import com.silencelen.huginn.desktop.update.installThenQuit
 import com.silencelen.huginn.settings.SettingsCatalog
 import com.silencelen.huginn.settings.Surface as SettingsSurface
 import com.silencelen.huginn.settings.scopeOn
+import com.silencelen.huginn.ui.BuddyTownSearch
 import com.silencelen.huginn.ui.HeadroomSettingsSection
+import com.silencelen.huginn.ui.buddy.BuddyTownDialog
+import com.silencelen.huginn.ui.buddy.BuddyTownRow
 import com.silencelen.huginn.ui.settings.AccountsEditor
 import com.silencelen.huginn.ui.settings.AccountsIo
 import com.silencelen.huginn.ui.settings.QuickActionsEditor
@@ -794,6 +800,82 @@ fun ColumnScope.AppearancePage(store: AppStore, mark: String?) {
     // reads (`SettingsFacts.terminalChoice`), so search never offers it where it
     // is not drawn — macOS, where there is the one Terminal.
     if (TerminalLaunch.offersChoice()) TerminalRow(store, mark)
+    val buddyOffered by store.buddyOffered.collectAsState()
+    val buddyShown by store.settings.buddyShown.collectAsState()
+    if (buddyOffered) {
+        SettingsToggleRow(
+            id = "appearance.buddy",
+            title = "Buddy",
+            checked = buddyShown,
+            onCheckedChange = { on -> scope.launch { store.settings.setBuddyShown(on) } },
+            summary = if (buddyShown) "The small creature that lives on this server keeps you company in this window."
+            else "Hidden here. It carries on, on the server and on your other devices.",
+            highlighted = SettingsRowStyle.isHighlighted("appearance.buddy", mark),
+            modifier = revealMark("appearance.buddy"),
+        )
+        val buddy by store.buddy.state.collectAsState()
+        // The one of these that is not this app's own: the garden is the same in every app, and so is its town.
+        if (buddy.takesTown != false) {
+            val town = remember(store) { BuddyTownSearch(store.buddy, store.scope) }
+            DisposableEffect(town) { onDispose(town::close) }
+            ScopeOf("appearance.buddy-town", store)
+            BuddyTownRow(
+                id = "appearance.buddy-town",
+                buddy = buddy,
+                onOpen = town::open,
+                highlighted = SettingsRowStyle.isHighlighted("appearance.buddy-town", mark),
+                modifier = revealMark("appearance.buddy-town"),
+            )
+            BuddyTownDialog(town, buddy)
+            ScopeOf("appearance.buddy-walks", store)
+        }
+        val buddyWalks by store.settings.buddyWalks.collectAsState()
+        SettingsToggleRow(
+            id = "appearance.buddy-walks",
+            title = "Buddy goes for walks",
+            checked = buddyWalks,
+            enabled = buddyShown,
+            onCheckedChange = { on -> scope.launch { store.settings.setBuddyWalks(on) } },
+            summary = if (buddyWalks) "It comes out along the message box when a prompt has waited long, when it is lonely, and about once an hour."
+            else "It stays in its place under the list.",
+            highlighted = SettingsRowStyle.isHighlighted("appearance.buddy-walks", mark),
+            modifier = revealMark("appearance.buddy-walks"),
+        )
+        val desk = store.deskBuddy.able
+        val buddyDesk = store.settings.buddyDesk.collectAsState().value == true && desk == DeskAble.YES
+        SettingsToggleRow(
+            id = "appearance.buddy-desk",
+            title = "Buddy on the desktop",
+            checked = buddyDesk,
+            enabled = buddyShown && desk == DeskAble.YES,
+            onCheckedChange = { on -> scope.launch { store.settings.setBuddyDesk(on) } },
+            summary = DeskWords.setting(desk, buddyDesk),
+            highlighted = SettingsRowStyle.isHighlighted("appearance.buddy-desk", mark),
+            modifier = revealMark("appearance.buddy-desk"),
+        )
+        val buddyTalks by store.settings.buddyTalks.collectAsState()
+        SettingsToggleRow(
+            id = "appearance.buddy-talks",
+            title = "Buddy's words",
+            checked = buddyTalks,
+            enabled = buddyShown,
+            onCheckedChange = { on -> scope.launch { store.settings.setBuddyTalks(on) } },
+            summary = if (buddyTalks) "What it says is shown beside it for a while." else "Nothing it says is shown in this window.",
+            highlighted = SettingsRowStyle.isHighlighted("appearance.buddy-talks", mark),
+            modifier = revealMark("appearance.buddy-talks"),
+        )
+        val buddySounds by store.settings.buddySounds.collectAsState()
+        SettingsToggleRow(
+            id = "appearance.buddy-sounds",
+            title = "Buddy's sounds",
+            checked = buddySounds,
+            enabled = buddyShown,
+            onCheckedChange = { on -> scope.launch { store.settings.setBuddySounds(on) } },
+            summary = if (buddySounds) "It purrs when you pet it, and hums the beginning of its tune. You hear its garden while you are in it." else "It is not heard in this window.",
+            highlighted = SettingsRowStyle.isHighlighted("appearance.buddy-sounds", mark),
+            modifier = revealMark("appearance.buddy-sounds"),
+        )
+    }
     // The way back after "Hide this icon" (owner, 2026-10-17), and the way to
     // hide it from here. Only where huginn core is installed: elsewhere this
     // app's own icon follows Close to tray.

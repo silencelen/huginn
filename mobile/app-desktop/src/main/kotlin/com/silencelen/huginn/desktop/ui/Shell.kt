@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Nature
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Speed
@@ -374,7 +375,8 @@ fun Shell(store: AppStore) {
 
     // ONE answer about what this host offers, read by the rail, the palette and
     // the window's key handler. See [railViews] for why null hides.
-    val offered = railViews(padsAvailable, projectsAvailable, appsAvailable)
+    val gardenOffered by store.gardenOffered.collectAsState()
+    val offered = railViews(padsAvailable, projectsAvailable, appsAvailable, gardenOffered)
 
     WithHuginnMenus {
         // ⚠⚠ THE FRAME HAD NO IDEA HOW WIDE IT WAS, which is the root under most
@@ -390,7 +392,7 @@ fun Shell(store: AppStore) {
         // asked since the foldable layout shipped. The arithmetic is [Responsive], kept out of
         // the composition and asserted, because a frame that is wrong does not
         // throw — it draws, and it looks deliberate.
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+        BoxWithConstraints(Modifier.fillMaxSize().buddyWatches(store.buddyWalk)) {
             val frameWidth = maxWidth
             val compact = Responsive.compact(frameWidth.value, listWidth)
 
@@ -629,6 +631,7 @@ fun Shell(store: AppStore) {
                                             else -> Unit
                                         }
                                     }
+                                    BuddyHome(store)
                                 }
                             }
                         }
@@ -752,6 +755,7 @@ fun Shell(store: AppStore) {
                             View.APPS -> AppsPane(store)
 
                             View.STATUS -> StatusView(status, plan, usage, route, watchConnected)
+                            View.GARDEN -> GardenPane(store)
                             // The whole store: each category page takes a different
                             // corner of it — accounts, headroom, the device runner,
                             // the updater, the diagnostics report.
@@ -780,6 +784,7 @@ fun Shell(store: AppStore) {
                     onClearSelection = { if (view == View.SESSIONS) sessionSel = Selection() else chatSel = Selection() },
                 )
             }
+            BuddyOutside(store)
 
             if (namingSession) {
                 // The recents for the directory dropdown, read when the dialog
@@ -846,6 +851,7 @@ fun Shell(store: AppStore) {
                                     DraftBook.sessionKey(target.id),
                                     DraftBook.sessionKey(next),
                                 )
+                                store.queuedDrafts.move(target.id, next)
                                 store.refreshSessions()
                                 // The open session is addressed by name, so a rename
                                 // that did not follow leaves the detail pane polling a
@@ -947,11 +953,14 @@ fun Shell(store: AppStore) {
  *
  * The five unconditional views are here as well, even though nothing can hide
  * them, so this list IS the rail rather than the exceptions to it.
+ *
+ * The garden is the last one: whatever hides it moves no other.
  */
 fun railViews(
     padsAvailable: Boolean?,
     projectsAvailable: Boolean?,
     appsAvailable: Boolean?,
+    garden: Boolean = false,
 ): List<View> = buildList {
     add(View.CHATS)
     add(View.SESSIONS)
@@ -963,6 +972,7 @@ fun railViews(
     if (appsAvailable == true) add(View.APPS)
     if (padsAvailable == true) add(View.SCRATCHPADS)
     add(View.STATUS)
+    if (garden) add(View.GARDEN)
     add(View.SETTINGS)
 }
 
@@ -1150,6 +1160,16 @@ private fun NavRail(
             // it belongs on the way in. Every other item passes null.
             fill = sessionUsage,
         ) { onSelect(View.STATUS) }
+        if (View.GARDEN in offered) {
+            RailItem(
+                icon = Icons.Outlined.Nature,
+                label = "Garden",
+                count = 0,
+                active = current == View.GARDEN,
+                tip = "Garden · the buddy's family, and what it has made",
+                mark = null,
+            ) { onSelect(View.GARDEN) }
+        }
 
         Spacer(Modifier.weight(1f))
         RailItem(
@@ -1580,6 +1600,7 @@ internal fun StatusLine(
                     View.APPS -> countWords(apps.size, "app")
                     View.STATUS -> "status"
                     View.SETTINGS -> "settings"
+                    View.GARDEN -> "garden"
                 },
                 style = DeskType.status,
                 color = scheme.onSurfaceVariant,

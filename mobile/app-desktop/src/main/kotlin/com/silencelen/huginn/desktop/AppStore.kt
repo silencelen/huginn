@@ -1,8 +1,11 @@
 package com.silencelen.huginn.desktop
 
+import androidx.compose.runtime.snapshotFlow
+import com.silencelen.huginn.data.BuddyKeeper
 import com.silencelen.huginn.data.COLD_REFRESH_LIMIT
 import com.silencelen.huginn.data.Chat
 import com.silencelen.huginn.data.ClaudeSettings
+import com.silencelen.huginn.data.GardenKeeper
 import com.silencelen.huginn.data.runBounded
 import com.silencelen.huginn.data.App
 import com.silencelen.huginn.data.AppCreate
@@ -15,6 +18,8 @@ import com.silencelen.huginn.data.Scratchpad
 import com.silencelen.huginn.data.ScratchpadSaver
 import com.silencelen.huginn.data.SessionMetaSaver
 import com.silencelen.huginn.data.TranscriptPage
+import com.silencelen.huginn.ui.BuddyClock
+import com.silencelen.huginn.ui.BuddyWalk
 import com.silencelen.huginn.ui.RoundDraft
 import com.silencelen.huginn.ui.ARCHIVE_TRANSCRIPT_GONE
 import com.silencelen.huginn.ui.ArchiveRules
@@ -22,10 +27,13 @@ import com.silencelen.huginn.ui.ModelLabels
 import com.silencelen.huginn.ui.WrapUpWatch
 import com.silencelen.huginn.ui.ScratchpadRules
 import com.silencelen.huginn.ui.ProjectRules
+import com.silencelen.huginn.ui.buddy.BuddyVoice
+import com.silencelen.huginn.ui.buddy.GardenVisit
 import com.silencelen.huginn.ui.toSchedule
 import com.silencelen.huginn.desktop.core.CoreDevice
 import com.silencelen.huginn.desktop.core.CoreBoot
 import com.silencelen.huginn.desktop.core.CoreDaemonTransport
+import com.silencelen.huginn.desktop.desk.deskBuddyOf
 import com.silencelen.huginn.desktop.ui.shouldProbeApps
 import com.silencelen.huginn.desktop.update.BuildInfo
 import com.silencelen.huginn.data.DraftBook
@@ -60,6 +68,7 @@ import com.silencelen.huginn.desktop.update.DesktopUpdater
 import com.silencelen.huginn.data.OkHttpDaemonTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -71,6 +80,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import com.silencelen.huginn.desktop.update.UpdateState
@@ -81,10 +91,12 @@ import java.io.File
 import com.silencelen.huginn.desktop.update.parkedThrough
 import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.silencelen.huginn.ui.AppRules
+import com.silencelen.huginn.ui.buddy.GardenSounds
 
 /** Which of the destinations the window is showing. */
 enum class View {
@@ -104,6 +116,9 @@ enum class View {
     /** The things huginn makes and hosts itself. Hidden on the same terms. */
     APPS,
     STATUS,
+
+    /** Where the buddy's family lives. Hidden on the same terms, and with the buddy on this computer. */
+    GARDEN,
     SETTINGS,
 }
 
@@ -210,6 +225,9 @@ class AppStore(
         val url = book.activeUrl.ifBlank { settings.baseUrlNow() }
         check(url.isNotBlank()) { HuginnClient.NO_ROUTE }
         check(token.isNotBlank()) { "no token yet - paste the one from the huginn host into the box above" }
+        // Another token is another server: nothing asked of one server's buddy is asked of the next one's, nor told to its garden.
+        buddy.leave()
+        garden.leave()
         core.pair(url, token.trim())
         for (r in book.routes) {
             if (r.url != url) runCatching { core.addRoute(r.url, r.name, r.kind.name.lowercase().let { if (it == "local") "custom" else it }) }
@@ -218,6 +236,8 @@ class AppStore(
         val now = core.status()
         settings.clearOwnCredentials()
         _viaCore.value = CoreBoot.Outcome.ViaCore(socket, now.version, now.url, "paired in setup")
+        buddy.forget()
+        queuedDrafts.clear()
         "huginn core is paired with huginn at ${now.url}; this app goes through it"
     }
 
@@ -595,6 +615,8 @@ class AppStore(
                 _projectId.value != null -> openProject(null)
                 else -> _view.value = View.CHATS
             }
+            // The card at its foot, then the room, then the garden.
+            View.GARDEN -> if (!gardenVisit.back()) _view.value = View.CHATS
             else -> _view.value = View.CHATS
         }
     }
@@ -780,6 +802,9 @@ class AppStore(
      */
     val questionDrafts = com.silencelen.huginn.ui.QuestionDraftBook()
 
+    /** What somebody is writing in messages that wait their turn: at app level for the same reason. */
+    val queuedDrafts = com.silencelen.huginn.ui.QueuedDraftBook()
+
     /**
      * The fast state each session's queued toggle asked for, by session name, until
      * the session reports it (the chip then calls [settleFast]). App level so the
@@ -791,6 +816,98 @@ class AppStore(
     fun settleFast(name: String) {
         if (_fastAsked.value.containsKey(name)) _fastAsked.value = _fastAsked.value - name
     }
+
+    /** The server's buddy as this window shows it. A read is a visit to it only while its person is at the desk. */
+    val buddy = BuddyKeeper(client, "desktop", present = { presence.present.value }, now = System::currentTimeMillis)
+
+    /** Where the buddy is to be seen here, when it is: at home under the list, or in its garden. Null: nowhere. */
+    private enum class BuddyAt { HOME, GARDEN }
+
+    private val buddyAt: StateFlow<BuddyAt?> = combine(
+        presence.visible, settings.buddyShown, _view,
+        combine(settings.listCollapsed, _frameWidthDp, settings.listWidth, _listRevealed) { collapsed, frame, list, revealed ->
+            Responsive.listCollapsed(collapsed, Responsive.compact(frame, list), revealed)
+        },
+    ) { visible, shown, view, folded ->
+        when {
+            !visible || !shown -> null
+            view == View.GARDEN -> BuddyAt.GARDEN
+            Splitter.showsList(view) && !folded -> BuddyAt.HOME
+            else -> null
+        }
+    }.stateIn(scope, SharingStarted.Eagerly, null)
+
+    /**
+     * Whether the buddy is on screen here: the window can be seen, the buddy is not hidden
+     * on this computer, and the list it lives under is open, or its garden. It is followed, and moves, only then.
+     */
+    val buddyOnScreen: StateFlow<Boolean> = buddyAt.map { it != null }.stateIn(scope, SharingStarted.Eagerly, false)
+
+    /** Whether somebody can see its garden here. A window that is minimised, or gone to the tray, goes on drawing it. */
+    val gardenOnScreen: StateFlow<Boolean> = buddyAt.map { it == BuddyAt.GARDEN }.stateIn(scope, SharingStarted.Eagerly, false)
+
+    private val _still = MutableStateFlow(false)
+    /** This computer is to keep still: nothing in the garden goes anywhere by itself. */
+    val still: StateFlow<Boolean> = _still.asStateFlow()
+
+    /** Asks whether this computer is to keep still ([MotionSetting]): at the start, each time somebody turns to the window, and for the buddy's outings on the desktop. */
+    fun readMotion() = scope.launch(Dispatchers.IO) { _still.value = MotionSetting.isOff() }
+
+    /** Whether the buddy's pictures move: while it can be seen, on a computer that is not to keep still. */
+    val buddyMoves: StateFlow<Boolean> =
+        combine(buddyOnScreen, _still) { seen, still -> seen && !still }.stateIn(scope, SharingStarted.Eagerly, false)
+
+    /** When it next goes for a walk, in this window or on the desktop. */
+    private val buddyClock = BuddyClock()
+
+    /** Its outings in this window. They belong here, so that it knows what it has come out for when the window is closed and opened. */
+    val buddyWalk = BuddyWalk(now = { System.nanoTime() / 1_000_000 }, clock = buddyClock)
+
+    /** Lets it out while it is at home on screen, unless it is to stay there on this computer. For the window's own thread. */
+    internal suspend fun walkBuddy(keeper: BuddyKeeper = buddy): Unit =
+        combine(buddyMoves, buddyAt, settings.buddyWalks, deskBuddy.turn) { moves, at, walks, desk -> moves && walks && at == BuddyAt.HOME && !desk }
+            .distinctUntilChanged().collectLatest { if (it) buddyWalk.follow(keeper.state) }
+
+    /** Its garden as this window shows it, and where in it somebody is. */
+    val garden = GardenKeeper(client, buddy.state)
+    val gardenVisit = GardenVisit({ System.nanoTime() / 1_000_000 }, DeskTunes())
+
+    /** What it does when it is petted. It is not heard over a tune in its garden. */
+    val buddyVoice = BuddyVoice(DeskTunes()) { settings.buddySounds.value && gardenVisit.tunes?.on == null }
+
+    /** What is to be heard in its garden, for as long as that is on the screen and somebody is there. */
+    val gardenSounds = GardenSounds(DeskAir(), DeskTunes())
+
+    /** Whether the garden has its place on the rail: where there is a buddy that is not hidden on this computer. The last word stands until there is another. */
+    val gardenOffered: StateFlow<Boolean> =
+        combine(buddy.state, settings.buddyShown) { state, shown -> if (shown) state.available else false }
+            .runningFold(false) { last, now -> now ?: last }
+            .stateIn(scope, SharingStarted.Eagerly, false)
+
+    /** Follows the buddy while it is on screen, and its garden with it, and looks again as soon as a server that was away is back. */
+    internal suspend fun followBuddy(keeper: BuddyKeeper = buddy, garden: GardenKeeper = this.garden): Unit = coroutineScope {
+        val seen = combine(buddyOnScreen, deskBuddy.outside) { here, desk -> here || desk }.distinctUntilChanged()
+        launch { watchConnected.collect { if (it) { keeper.onReconnect(); garden.look() } } }
+        launch { garden.followWhile(gardenOnScreen) }
+        launch { seen.collectLatest { if (it) buddyVoice.follow(keeper.state) } }
+        launch {
+            // Never over one of its tunes.
+            gardenSounds.follow(combine(gardenOnScreen, presence.present, settings.buddySounds, snapshotFlow { gardenVisit.tunes?.on == null }) { seen, there, may, quiet -> seen && there && may && quiet })
+        }
+        // Hidden while somebody was in it, or on a server without one: there is no such place here any more.
+        launch { gardenOffered.collect { if (!it && _view.value == View.GARDEN) _view.value = View.CHATS } }
+        keeper.followWhile(seen)
+    }
+
+    /**
+     * Whether Settings has a buddy to show or hide. Hidden, it is not followed, so hidden
+     * counts as yes: the switch that hides it is also the way back. And until the server has
+     * answered the last word stands, or the switch would be gone the moment it is turned on.
+     */
+    val buddyOffered: StateFlow<Boolean> =
+        combine(buddy.state, settings.buddyShown) { state, shown -> if (shown) state.available else true }
+            .runningFold(false) { last, now -> now ?: last }
+            .stateIn(scope, SharingStarted.Eagerly, false)
 
     /**
      * Whether the side panel is open beside the conversation.
@@ -1778,6 +1895,9 @@ class AppStore(
         lock = com.silencelen.huginn.desktop.share.SessionLocks.forThisComputer(),
     )
 
+    /** Its outings on this computer's desktop, while another program is in use. */
+    val deskBuddy = deskBuddyOf(this, buddyClock)
+
     /** Bumped every time the digest changes, so views can re-read without polling. */
     private val _watchTick = MutableStateFlow(0L)
     val watchTick: StateFlow<Long> = _watchTick.asStateFlow()
@@ -2037,6 +2157,8 @@ class AppStore(
         if (settled.activeUrl == _route.value) return
         _route.value = settled.activeUrl
         routeFailures.ok()
+        buddy.rerouted()
+        garden.rerouted()
         // ⚠ RECONNECT NOW, not on the next poll tick. Adding the first route on a
         // fresh install is the case that made this obvious: the list said the pin
         // was in use while the status bar still carried "No route yet" and every
@@ -2454,6 +2576,7 @@ class AppStore(
                 .onSuccess {
                     drafts.clear(DraftBook.sessionKey(n))
                     sentHistory.clear(DraftBook.sessionKey(n))
+                    queuedDrafts.drop(n)
                 }
                 .onFailure { refused += "$n: ${it.message}" }
         }
@@ -2478,6 +2601,7 @@ class AppStore(
                 .onSuccess {
                     drafts.clear(DraftBook.sessionKey(n))
                     sentHistory.clear(DraftBook.sessionKey(n))
+                    queuedDrafts.drop(n)
                     if (_sessionName.value == n) openSession(null)
                 }
                 .onFailure { refused += "$n: ${it.message}" }
@@ -2688,6 +2812,9 @@ class AppStore(
         scope.launch { pollLoop() }
         scope.launch { watchLoop() }
         scope.launch { presenceTicker() }
+        scope.launch { followBuddy() }
+        scope.launch { deskBuddy.live() }
+        readMotion()
         scope.launch { restoreLanding() }
         scope.launch { rememberLanding() }
         // Not left to the poll loop alone: that loop is gated on the window being
@@ -2980,6 +3107,8 @@ class AppStore(
                             // First: a share that ended must stop being captured
                             // before anything slower runs on this coroutine.
                             shares.onDigest(ev.watch.shares)
+                            buddy.onDigest(ev.watch.buddy)
+                            deskBuddy.onDigest(ev.watch)
                             // The digest says only THAT something changed; the
                             // lists carry more than it does, so re-fetch them.
                             refreshChats()

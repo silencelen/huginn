@@ -126,6 +126,21 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
          */
         val closeToTray: Boolean = true,
 
+        /** The server's buddy, on this computer. Off hides it here and changes nothing on the server. */
+        val buddyShown: Boolean = true,
+
+        /** Whether it leaves its place in this window now and then. */
+        val buddyWalks: Boolean = true,
+
+        /** Whether it may go out onto this computer's desktop. Null: it has not been answered yet, and stays in. */
+        val buddyDesk: Boolean? = null,
+
+        /** Whether what it says is shown here. */
+        val buddyTalks: Boolean = true,
+
+        /** Whether it is heard here when somebody pets it. */
+        val buddySounds: Boolean = true,
+
         /**
          * The update the owner answered "Don't remind me" to: the notice outside
          * Settings stays away for THAT version only (`UpdateReminder`), so the
@@ -338,6 +353,11 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
     private val _lastWatchError = MutableStateFlow(stored.lastWatchError)
     private val _lastWatchErrorAt = MutableStateFlow(stored.lastWatchErrorAt)
     private val _closeToTray = MutableStateFlow(stored.closeToTray)
+    private val _buddyShown = MutableStateFlow(stored.buddyShown)
+    private val _buddyWalks = MutableStateFlow(stored.buddyWalks)
+    private val _buddyDesk = MutableStateFlow(stored.buddyDesk)
+    private val _buddyTalks = MutableStateFlow(stored.buddyTalks)
+    private val _buddySounds = MutableStateFlow(stored.buddySounds)
     private val _updateSilencedVersion = MutableStateFlow(stored.updateSilencedVersion.takeIf { it.isNotBlank() })
     private val _updateNotify = MutableStateFlow(stored.updateNotify)
     private val _terminal = MutableStateFlow(stored.terminal)
@@ -538,6 +558,40 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
      * boolean into a file that is already held in memory.
      */
     val closeToTray: StateFlow<Boolean> = _closeToTray.asStateFlow()
+    val buddyShown: StateFlow<Boolean> = _buddyShown.asStateFlow()
+
+    suspend fun setBuddyShown(value: Boolean) {
+        _buddyShown.value = value
+        mutate { it.copy(buddyShown = value) }
+    }
+
+    val buddyWalks: StateFlow<Boolean> = _buddyWalks.asStateFlow()
+
+    suspend fun setBuddyWalks(value: Boolean) {
+        _buddyWalks.value = value
+        mutate { it.copy(buddyWalks = value) }
+    }
+
+    val buddyDesk: StateFlow<Boolean?> = _buddyDesk.asStateFlow()
+
+    suspend fun setBuddyDesk(value: Boolean) {
+        _buddyDesk.value = value
+        mutate { it.copy(buddyDesk = value) }
+    }
+
+    val buddyTalks: StateFlow<Boolean> = _buddyTalks.asStateFlow()
+
+    suspend fun setBuddyTalks(value: Boolean) {
+        _buddyTalks.value = value
+        mutate { it.copy(buddyTalks = value) }
+    }
+
+    val buddySounds: StateFlow<Boolean> = _buddySounds.asStateFlow()
+
+    suspend fun setBuddySounds(value: Boolean) {
+        _buddySounds.value = value
+        mutate { it.copy(buddySounds = value) }
+    }
 
     // ------------------------------------------------- this machine as a device
     //

@@ -38,6 +38,10 @@ class Presence(private val nowMs: () -> Long = System::currentTimeMillis) {
     private val _present = MutableStateFlow(false)
     val present: StateFlow<Boolean> = _present.asStateFlow()
 
+    private val _inFront = MutableStateFlow(false)
+    /** Whether the window can be seen and has the keyboard at this moment. */
+    val inFront: StateFlow<Boolean> = _inFront.asStateFlow()
+
     /**
      * Bumped whenever the long-lived streams must be DROPPED AND RE-OPENED. Two
      * unrelated reasons, one signal, because the remedy is identical:
@@ -91,6 +95,7 @@ class Presence(private val nowMs: () -> Long = System::currentTimeMillis) {
     }
 
     private fun recompute() {
+        _inFront.value = _visible.value && focused
         val attended = focused || (lastFocusedAt > 0 && nowMs() - lastFocusedAt < graceMs)
         val next = _visible.value && attended
         if (next != _present.value) {
