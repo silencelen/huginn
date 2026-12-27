@@ -9,6 +9,13 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.31.1 — 2026-12-27
+
+### Fixed
+- What the buddy says when a session has waited for an answer for a long time is gone soon after that session has its
+  answer, instead of staying up for ten minutes. The same goes for what it says of an account with little left, once
+  that has room again. Works with the apps as they are.
+
 ## 3.31.0 — 2026-12-26
 
 ### Added
