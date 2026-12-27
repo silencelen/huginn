@@ -3,6 +3,9 @@ package com.silencelen.huginn.widget
 import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -84,14 +87,19 @@ class FleetWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        // Read once per update, not collected: every writer of the snapshot pokes
-        // updateAll, so a live subscription would only double the renders.
         val settings = SettingsStore(context)
-        val signedIn = settings.token.first().isNotBlank()
-        val snapshot = Fleet.decode(settings.fleetSnapshot.first())
+        val tokenNow = settings.token.first()
+        val fleetNow = settings.fleetSnapshot.first()
         provideContent {
+            // ⚠ COLLECTED, NOT READ ONCE. An update does not run this again while the last one's
+            // composition is still there, for some 45 seconds: it only draws what is in here again.
+            // Of two changes in a minute the widget kept the first, and "needs you" stood there
+            // after it had been answered.
+            val token by remember { settings.token }.collectAsState(tokenNow)
+            val fleet by remember { settings.fleetSnapshot }.collectAsState(fleetNow)
+            val snapshot = remember(fleet) { Fleet.decode(fleet) }
             GlanceTheme(colors = HuginnGlanceColors) {
-                FleetContent(signedIn, snapshot)
+                FleetContent(signedIn = token.isNotBlank(), snapshot)
             }
         }
     }
