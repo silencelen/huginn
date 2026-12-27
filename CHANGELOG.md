@@ -8,6 +8,15 @@ and the daemon ([`server/appd/CHANGELOG.md`](server/appd/CHANGELOG.md)).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions use
 [SemVer](https://semver.org/).
 
+## [2.23.0] - 2026-12-26
+
+### Added
+- Your server's buddy is in the console, on the home screen and beside your sessions, where the window has room for it
+  and the terminal has 256 colours. `p` pets it. `HUGINN_BUDDY=0` hides it. Needs huginn-appd 3.31.0.
+
+### Fixed
+- A long error message no longer ends the console.
+
 ## [2.22.0] - 2026-12-08
 
 ### Changed

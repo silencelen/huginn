@@ -1,5 +1,59 @@
 # Huginn changelog
 
+## 3.30.0 — 2026-12-26
+
+### Added
+- A buddy: a small creature that lives on your server, the same one in both apps. It begins as an egg, and nothing runs
+  for it until you hatch it. It says something now and then, grows up over about three months, and one day lays an egg
+  of its own. Needs huginn-appd 3.31.0.
+- It looks over the bar of tabs, and now and then over the message box. Tap it for its meadow: pet it, dress it, give it
+  treats or keep it quiet. Settings hides it, or keeps it out of conversations.
+- It shows how things are going: a work helmet while the server is short of room or cannot keep up, a worried look while
+  tests fail, tired eyes as your plan runs out, and a sign while a session waits for you.
+- A Garden tab with its land, from the hills through the woods and the mountains to the sea. It has houses for the
+  pictures, books, music and postcards that the buddy and its family make. Go in, and look at each work closely.
+- It goes on trips there by itself, for a few days, and comes home with a find and a story. At home it builds a
+  vegetable patch and a lookout for the stars, and an apple tree grows from the day you met.
+- Play with it: throw a ball, look for it when it hides, fly its kite, roast something sweet, skip stones, look for a
+  treasure.
+- The garden follows the seasons, the sun and the moon outside, by your server's time zone. Or pick a town: then it has
+  that town's weather as well, with an umbrella in the rain, a snowman after snow and skating when it freezes. Weather
+  data by Open-Meteo.com.
+- Evenings there: some days Huginn looks in, on others an old one of the family tells a story out of its diary, and
+  stars fall on the nights that have many. On Sundays they play music, and after a finished project the buddy lights
+  three small rockets.
+- It purrs and hums, and its garden can be heard while you are in it. A muted phone stays silent, and Settings turns
+  that off.
+- Save or share a picture of its garden, or its book: a PDF with everything it has made and its diary.
+- A home-screen widget with the buddy in its meadow, and its land as a live wallpaper. On your lock screen it is in the
+  notification of a session that waits, and with its land as your lock screen's picture it comes up to the glass and
+  knocks.
+- Notifications when its egg can hatch, when it has made something by itself, and when it has an idea. Settings turns
+  them off.
+- Its words come from Claude, in very small calls on your plan. It thinks once a day, in one small call, and makes
+  something small by itself at most once a week. When something comes in between, such as rain in your town, it thinks
+  again what it does now, up to three times a day. Its nature has a say in what it does, and while it naps it may not
+  feel like playing.
+- A session that Claude Code stopped over its sign-in, as it does after an account switch, says so, and several of them
+  are one notification. Needs huginn-appd 3.31.0.
+
+### Changed
+- Back to bottom also appears when a block you opened has pushed the newest message out of view.
+- The names of the tabs stay on one line with large text.
+- Send on the Screen tab still reaches a shell that is left there, as huginn-appd 3.31.0 refuses a message to one.
+
+### Fixed
+- A picture that loads late, or a block you open while a bar or the keyboard comes or goes, no longer moves what you
+  read.
+- What you type into a waiting message is no longer lost when an answer goes on, when you scroll away, when the session
+  is renamed, or when saving fails, and its Save button stays in view. If it was sent or changed elsewhere meanwhile,
+  the editor says so and keeps your words.
+- Of several waiting messages that say the same, the one you edit is the one that is changed. Needs huginn-appd 3.31.0.
+- While one waiting message is edited or deleted, the others no longer show twice or look delivered.
+- The sessions widget shows the last of two changes that come close together.
+- The app no longer crashes now and then as it starts.
+- After "Use" on a saved login the note says what becomes of running sessions. It said that they keep the old account.
+
 ## 3.29.0 — 2026-12-08
 
 ### Changed

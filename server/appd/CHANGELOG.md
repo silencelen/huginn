@@ -9,114 +9,55 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
-## 3.30.16 — 2026-12-25
+## 3.31.0 — 2026-12-26
 
 ### Added
-- One answer, and the others go on. When a session that stopped because the server's account changed is answered with
-  "Continue, and don't ask again", in an app or in a terminal, every other session that stopped over the same account is
-  sent "Go on from where you stopped.": one after the other, twenty seconds apart, and never twice for the same stop, also
-  where the daemon ends in between.
-- The daemon answers Claude Code's question for nobody. Left out are a session whose auto-resume is off, one that stopped
-  more than a day ago, one that is being ended, archived or restarted, and one whose question is on its screen. A draft in
-  the box or a dialog holds the message, and a session that was written to by then gets none. Nobody goes on while new
-  work is held or the account's usage is nearly used up. An answer counts for a day.
-- The message is typed only where Claude Code itself is known to read it, which is asked again right before it is typed and
-  right before its Enter. Where a shell, an editor or another conversation has the pane by then, nothing is typed, and the
-  session waits and stays shown as stopped.
-- The notice about several sessions that stopped says what one answer does, where that is so for each of them, and which
-  need no answer but a message. Those that go on by themselves are not in it, unless something holds them up for minutes.
+- The buddy: `/v1/buddy`, `/v1/buddy/sheet`, its verbs, `/v1/garden`, `/v1/garden/works/<id>` and `/v1/garden/book`, and
+  `buddy` in the watch digest. It sees counts and kinds of what happens on the server (tools used, test runs that failed
+  or passed), never a name or any text. Its words and works come from sealed `claude -p` calls without tools, on the
+  plan. `HUGINN_BUDDY=0` turns it off.
+- Its garden goes by the server's time zone, or by a town set for it (`GET /v1/buddy/places`, `place` in `POST
+  /v1/buddy/settings`). Towns and weather come from Open-Meteo, which is asked only once somebody looks for a town or
+  has set one, and is told that name and roughly where it is.
+- A session that Claude Code 2.1.339 or later stopped because the server's account changed reads as one that needs its
+  person (`needs: "account"`), and one notice names all that stopped. It read as idle.
+- One answer, and the others go on: after "Continue, and don't ask again" in one stopped session, the others that
+  stopped over the same account are sent "Go on from where you stopped.", twenty seconds apart. Not where auto-resume is
+  off, nor after more than a day, and only into a Claude Code that is known to read it.
 
-### Tests
-- The answer, the order, the pace and everything that holds or leaves out a session, on a clock of the test's own; and
-  with real sessions in a private tmux: one answer in a terminal, two answers in one second, a second switch in the
-  middle, a stop that comes again, and the daemon killed between two of them and between the note and the message.
-- The same where Claude Code was killed or put aside and half a command stands at the shell's prompt, in three shells;
-  where a second window, another conversation, an editor, shell mode, a subagent's box, the transcript or a question is in
-  front, or the pane is scrolled back; and where a shell, a second window, another conversation, a draft or a question
-  comes up right before the paste, or right before the Enter.
-
-## 3.30.15 — 2026-12-25
+### Changed
+- A chat goes on by itself after an account switch, and the conversation so far is then sent under the new account
+  (Claude Code 2.1.341 or later).
+- A message to a session in which only a shell is left is refused with `reason: "shell"`, and nothing is typed. This
+  includes a command sent there on purpose; typed without its Enter, or key by key, it still runs.
+- A message that comes while `claude` starts waits up to eight seconds for its prompt box.
+- The notice of an automatic account switch says which running sessions will stop for it.
+- A project that is archived carries `archivedAt`.
+- API lane: a call is counted before it is sent, at the most it can cost, so the monthly ceiling holds.
+- A login whose token was renewed keeps its plan reading over a restart of the daemon.
+- `ccQueue`: `items[].first` is the id a waiting message had before an edit first typed it back, and `changing` says
+  that an edit is at work. An id from before an edit is still taken for its message. A parked `/screen` poll is answered
+  when an edit begins and when it is over.
 
 ### Security
-- A message that waits while a question may end Claude Code stays out of the login shell when a row on the screen only
-  looks like a shell's prompt: a banner's `#####`, or a last line of the conversation that ends in `85%`. The message
-  is still refused with an error under such a row, but only a prompt with the cursor behind it ends the wait.
-- Such a message also stays out of a shell behind `ssh` or in a tmux inside the pane when an earlier run's prompt box
-  still stands above the question. That box says nothing about what was answered: with anything new under it, it is not
-  taken for the prompt.
-- A message that comes while `claude` starts is not run by the login shell when that start ends again, or when `claude`
-  only prints something, as with `-p` or `--version`, whatever the shell's prompt looks like. It is typed once the prompt
-  box is there, and waits for that for eight seconds at most; until then it can be deleted or reworded. A question that
-  comes first (folder trust, the list of `--resume`) holds it until that is answered. With neither by then, or as soon as
-  only a shell is left in the pane, its sender gets an error, and nothing has been typed.
-- A message to a session in which only a shell is left (`sh`, `bash`, `dash`, `ash`, `ksh`, `zsh` or `fish`) is refused
-  whatever its prompt looks like, and nothing is typed; an app can tell that by the error's `reason: "shell"`. After
-  anything but a `$`, `#`, `%` or `>`, as after `❯` or `➜`, the shell ran it. A question that Claude Code has left behind
-  there does not hold it, either. A shell command that is sent there on purpose is refused now, too, also with Send in
-  the Android app's Screen tab. Typed key by key in the Screen tab, it still runs. While another program runs there, a
-  message still goes to that program, and what it does not read is run by the shell. The shell's start files may run one
-  right after Claude Code has ended, such as a greeting.
-- The e-mail addresses in "This session belongs to another account" are not sent to the push service or to Telegram.
-  Both messages say only that the session asks, without its options, so it is answered in the app. In the journal,
-  addresses are left out of the label of an answer, of the rows of the pane and of what the prompt box holds.
+- No message is run by the login shell any more when Claude Code has ended, is just starting, or ends over a question,
+  whatever the shell's prompt looks like. Known and left: `busybox sh`, `yash` and `tcsh`, and a shell behind `ssh`,
+  `sudo` or an inner tmux.
+- The question about another account goes out to push and Telegram without its options and its e-mail addresses, and the
+  journal leaves them out as well.
 
 ### Fixed
-- A question of the model's that was left behind is not laid over the question about the account.
-- Renaming a session keeps track of an answer given with arrow keys that is still on its way, so the next answer waits
-  for it and takes the row that was chosen.
-- When the daemon itself was held up for a second or more, a message that went is not reported as unsent. It looks at
-  the pane a few more times after the hold before it says so.
-- Saving the headroom settings without a change does not write their file, unless that is broken or missing.
-- A message that comes just as `claude` is started by hand in a shell is sent, and whole. In the first half second its
-  Enter could be lost while the answer said that it was sent, a line of more than 4094 bytes was cut, and several lines
-  could arrive as several messages.
-- A shell command that comes while `claude` starts is run once the prompt box is there. It could fail with an error, and
-  leave its `!` in the box, in front of the next message.
-- A message that comes while Claude Code waits for an editor with a window of its own (Ctrl+G with `code --wait`) is sent
-  once that is closed. It was left in the box unsent, while the answer said that it was sent. If the editor stays open for
-  longer than eight seconds, nothing is typed, and the sender gets an error.
-- A session that Claude Code 2.1.339 or later stopped because the server's account changed reads as one that needs its
-  person, with `needs: "account"`, in the session list and on its conversation, and the watch digest names it under
-  `needs`. It read as idle. A minute later one notice names all that stopped in that minute, once per stop, and the
-  next notice comes ten minutes after that at the earliest. While the question that its next message brings up is on
-  the screen it needs its person as well, also where no hook reports that question.
-- A session that was idle when the account changed is not stopped, but its first message brings up the same question.
-  Such a session needs its person then, too, and the notice says what it asks. It read as idle or as working, and nobody
-  heard of the question.
-- A session that was asked to wrap up and is stopped over its account before it has done so is not ended or archived.
-  It was, a minute later, as if it had finished.
-- The notice of an automatic account switch names the running sessions that will stop for it, or counts those that may.
-  It said that all of them keep the old account until they restart, which holds only for an older Claude Code.
-- A chat goes on by itself after an account switch, and the conversation so far is then sent under the new account.
-  Claude Code 2.1.341 and later refused the chat's next message, and the chat did not show that. Where it is refused all
-  the same, the chat says so and quotes the message whole.
-- A long message with a `❯` at the start of one of its last lines, as in a terminal's log, goes in once and not twice
-  when it is sent during a start.
-- A message that is sent again after a Claude Code was killed with the same one in its box is typed into the next one.
-  Only an Enter was pressed there, so it was lost, while the answer said that it was sent.
-- With `CLAUDE_CODE_ACCESSIBILITY` set, a message that comes while `/fast`, `/effort` or `/mobile` is open is refused with
-  an error. It was lost there, and its Enter could answer the dialog.
-
-### Tests
-- The wait after such a question against rows that look like a prompt and against older prompt boxes, in memory and
-  with a real shell; what a push, a Telegram message and the journal hold of the account question; a rename between two
-  answers; a daemon that is held up while it confirms a message; settings saved unchanged, over a broken file too; a
-  message at every moment of a start, also of one that ends again, asks something first or never draws its box, under
-  prompts with a sign at their end, with a space at their start and with two rows, and in the last frame of one that
-  was killed, with the times measured on Claude Code 2.1.355, in memory and on a real terminal; a message to a shell
-  that is alone in the pane, also under a question that was left there, at every moment of Claude Code's end, and to a
-  Claude Code that a script, `npx`, a subshell or `ssh` has started.
-- A stopped session wherever its state is shown, until a message is answered; its notice over restarts of the daemon,
-  failed deliveries and an alert hold; an automatic switch between two logins in a real daemon, and its notice on
-  transcripts of several megabytes and on a stuck disk.
-- The question in sessions that were idle at a switch, with and without a word from the hooks, over a restart of the
-  daemon and after a sign-in it was not asked for; and how often a pane is looked at for it.
-- A chat's turn after an account switch, also the one that a usage limit cut off, with a Claude Code that knows the
-  option for it, an older one and one of unknown version; a refused message, and what waits behind it.
-- A session that is to end once it has finished: stopped over its account on the way, stopped before, going on after
-  that, and with a transcript that cannot be read.
-- The tests of a restore's order and of a swept tmux socket wait for the daemon's line before they read it.
-- Three tests of the account question hold where tmux takes up to a second to answer.
+- A message is sent once and whole while Claude Code starts, while an editor with a window of its own is open (Ctrl+G),
+  and after a Claude Code was killed with the same message in its box.
+- A message that went is not reported as unsent when the daemon itself was held up.
+- Editing or deleting one of two waiting messages that say the same changes that one, not the first of them.
+- Of two changes to waiting messages asked for at once, the second waits for the first instead of being refused.
+- A session asked to wrap up that is stopped over its account first is not ended or archived.
+- An answer given with arrow keys is still tracked after its session was renamed.
+- Saving the headroom settings without a change does not write their file.
+- With `CLAUDE_CODE_ACCESSIBILITY` set, a message that comes while `/fast`, `/effort` or `/mobile` is open is refused
+  instead of lost.
+- The installer copies every module under `lib/`, also from folders in it and through links.
 
 ## 3.30.14 — 2026-12-25
 
