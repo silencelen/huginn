@@ -194,9 +194,7 @@ object WatchNotifier {
         // Headroom first: a session that stopped being stalled must have its
         // "hit the limit" taken down before anything else claims that slot.
         for (w in headroom.withdraw) {
-            runCatching {
-                NotificationManagerCompat.from(context).cancel(SessionWatchWorker.notificationIdFor(w.key))
-            }
+            runCatching { PhoneNotices.takeDown(context, SessionWatchWorker.notificationIdFor(w.key)) }
         }
         for (n in headroom.notices) {
             val a = HeadroomNotices.postArgs(n)
@@ -280,6 +278,7 @@ object WatchNotifier {
                 name,
                 answerButtonsFor(prompt),
                 prompt?.fingerprint,
+                dress = dress,
             )
             posted++
         }

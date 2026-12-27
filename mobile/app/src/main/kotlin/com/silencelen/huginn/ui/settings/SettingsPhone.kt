@@ -90,6 +90,10 @@ data class PhoneSettingsFacts(
     val appLockAvailable: Boolean = false,
     // --------------------------------------------------------- appearance
     val fontScale: Float = 0f,
+    /** There is a buddy to show or hide (`PhoneBuddy.offered`). */
+    val buddyOffered: Boolean = false,
+    /** Its garden can have a town (`BuddyState.takesTown`). Null: the host has not said yet. */
+    val buddyTown: Boolean? = null,
     // ------------------------------------------------- updates and about
     val appVersion: String = "",
     val appdVersion: String? = null,
@@ -161,6 +165,8 @@ fun phoneProbe(f: PhoneSettingsFacts): SettingsProbe = SettingsProbe(
     claudeSettings = f.claudeSettings != null,
     // The host answers: the page itself tells a daemon older than 3.23.0 apart.
     serverStorage = !f.appdVersion.isNullOrBlank(),
+    buddy = f.buddyOffered,
+    buddyTown = f.buddyTown,
 )
 
 /**

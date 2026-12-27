@@ -1,9 +1,11 @@
 package com.silencelen.huginn.ui
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
@@ -48,15 +50,39 @@ class AndroidSentFiles(private val context: Context, private val client: () -> H
         }
     }
 
+    /** Its copy for another app to read. One file per open, overwritten: the cache is for the viewer's moment. */
+    private suspend fun handed(name: String, bytes: ByteArray): Uri {
+        val copy = withContext(huginnIoDispatcher) {
+            val dir = File(context.cacheDir, "sent").apply { mkdirs() }
+            File(dir, name).apply { writeBytes(bytes) }
+        }
+        return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", copy)
+    }
+
+    override val shares get() = true
+
+    override suspend fun share(file: SentFile, bytes: ByteArray): String? {
+        val name = SentFiles.saveName(file)
+        val uri = handed(name, bytes)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = mimeOf(name)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            // The system shows it above the apps to choose from, and hands the right to read it on.
+            clipData = ClipData.newUri(context.contentResolver, name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return try {
+            context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            null
+        } catch (e: ActivityNotFoundException) {
+            "No app on this phone takes it - Save keeps it"
+        }
+    }
+
     override suspend fun open(file: SentFile, bytes: ByteArray): String? {
         if (!SentFiles.openable(file)) return "This type is download-only"
         val name = SentFiles.saveName(file)
-        val copy = withContext(huginnIoDispatcher) {
-            val dir = File(context.cacheDir, "sent").apply { mkdirs() }
-            // One file per open, overwritten: the cache is for the viewer's moment.
-            File(dir, name).apply { writeBytes(bytes) }
-        }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", copy)
+        val uri = handed(name, bytes)
         val view = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mimeOf(name))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)

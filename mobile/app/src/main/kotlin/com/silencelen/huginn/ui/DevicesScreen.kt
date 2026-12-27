@@ -12,13 +12,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import com.silencelen.huginn.data.Device
 
 /**
@@ -45,10 +45,11 @@ fun DevicesScreen(
     onStopPolling: () -> Unit = {},
 ) {
     // Tied to the screen, exactly like Rounds: nothing polls the device list while
-    // you are reading a chat, and the list is live while you are looking at it.
-    DisposableEffect(Unit) {
+    // you are reading a chat or have left the app, and the list is live while you
+    // are looking at it.
+    LifecycleStartEffect(Unit) {
         onStartPolling()
-        onDispose { onStopPolling() }
+        onStopOrDispose { onStopPolling() }
     }
 
     // A phone is a pocketful of mis-taps and Forget sits beside two buttons you

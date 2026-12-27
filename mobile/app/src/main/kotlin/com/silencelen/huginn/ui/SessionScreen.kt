@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -42,14 +44,17 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import com.silencelen.huginn.data.ModelChoice
 import com.silencelen.huginn.data.Screen
 import kotlinx.coroutines.launch
 import com.silencelen.huginn.data.TranscriptPage
+import com.silencelen.huginn.ui.theme.LocalHuginnColors
 
 /**
  * One tmux session, three ways of looking at it.
@@ -215,12 +220,15 @@ fun SessionScreen(
     onAnswerQuestion: (com.silencelen.huginn.data.SessionQuestion, kotlinx.serialization.json.JsonObject) -> Unit = { _, _ -> },
     /** The hoisted question-card drafts and setter — persistence across tabs/chats. */
     questionDrafts: Map<String, QuestionDraft> = emptyMap(),
+    queuedDrafts: QueuedDraftBook? = null,
     onQuestionDraft: (String, QuestionDraft) -> Unit = { _, _ -> },
     /** A background agent's waiting permission requests (appd 3.20), drawn as cards above the composer. */
     agentRequests: List<com.silencelen.huginn.data.AgentRequest> = emptyList(),
     agentRequestNotes: Map<String, String> = emptyMap(),
     agentRequestAnswering: Set<String> = emptySet(),
     onAnswerAgentRequest: (com.silencelen.huginn.data.AgentRequest, Boolean) -> Unit = { _, _ -> },
+    /** Drawn right above the message box of the conversation: the buddy, while it looks over that. See [SessionConversation]. */
+    overMessage: @Composable (LazyListState, MutableInteractionSource, free: Boolean) -> Unit = { _, _, _ -> },
 ) {
     // The tab index in the form the shared rules reason about, so "which face is
     // showing" is answered the same way here as it is on the desktop rather than
@@ -353,6 +361,7 @@ fun SessionScreen(
                     cardQuestion = if (questionVisible) cardQuestion else null,
                     onAnswerQuestion = onAnswerQuestion,
                     questionDrafts = questionDrafts,
+                    queuedDrafts = queuedDrafts,
                     onQuestionDraft = onQuestionDraft,
                     agentRequests = agentRequests,
                     agentRequestNotes = agentRequestNotes,
@@ -403,6 +412,7 @@ fun SessionScreen(
                 pads = pads,
                 padRefId = padRefId,
                 onPadRef = onPadRef,
+                overMessage = overMessage,
             )
             } else {
                 // On this tab the pane poll follows every frame; behind it, a second
@@ -470,6 +480,7 @@ private fun SessionConversation(
     cardQuestion: com.silencelen.huginn.data.SessionQuestion? = null,
     onAnswerQuestion: (com.silencelen.huginn.data.SessionQuestion, kotlinx.serialization.json.JsonObject) -> Unit = { _, _ -> },
     questionDrafts: Map<String, QuestionDraft> = emptyMap(),
+    queuedDrafts: QueuedDraftBook? = null,
     onQuestionDraft: (String, QuestionDraft) -> Unit = { _, _ -> },
     /** A background agent's waiting permission requests (appd 3.20), drawn as cards above the composer. */
     agentRequests: List<com.silencelen.huginn.data.AgentRequest> = emptyList(),
@@ -527,6 +538,11 @@ private fun SessionConversation(
     pads: List<com.silencelen.huginn.data.Scratchpad> = emptyList(),
     padRefId: String? = null,
     onPadRef: (String?) -> Unit = {},
+    /**
+     * Something of its own right above the message box, given the list over it, where its own drags of that
+     * list are told, and whether that place is free: with a card, a verb bar or a question there it is not.
+     */
+    overMessage: @Composable (LazyListState, MutableInteractionSource, free: Boolean) -> Unit = { _, _, _ -> },
 ) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -570,7 +586,7 @@ private fun SessionConversation(
     // The polled queue is READ from the shell's state, never written in while this
     // composes (F2: that composed the conversation twice for every pane frame).
     val queuedMessages = rememberQueuedMessages(
-        name, chat = false, onDelete = onDeleteQueued, onEdit = onEditQueued, polled = polledQueue,
+        name, chat = false, onDelete = onDeleteQueued, onEdit = onEditQueued, polled = polledQueue, book = queuedDrafts,
     )
     val shownQueue = queuedMessages.queue
     val events = remember(shown?.events, onAgent, shownQueue) {
@@ -616,7 +632,7 @@ private fun SessionConversation(
     val follow = FollowNewest(
         listState = listState,
         itemCount = rows.size + headerItems,
-        revision = tailRevision(shown?.nextOffset, events.size, events.lastOrNull()?.text?.length, QueuedEdits.followMark(events)),
+        revision = tailRevision(shown?.nextOffset, events.size, events.lastOrNull()?.text?.length, QueuedEdits.followMark(events), queuedMessages.says),
         // Keyed by STREAM as well as session: switching streams is a different
         // conversation arriving, and following the old one's tail position into
         // it would land wherever the byte counts happened to line up.
@@ -629,6 +645,7 @@ private fun SessionConversation(
         prepends = shown?.windowStart,
         appends = detachedAtShown,
         scrollbar = bandDrags,
+        writing = queuedMessages.writing(rows, rowKeys, headerItems),
     )
     EarlierHistory(
         listState = listState,
@@ -894,7 +911,7 @@ private fun SessionConversation(
               // before the same landing as the latch.
               val detached = detachedAtShown != null
               // Lifted by the work line's room, so it never lies over the line (F3c).
-              BackToBottomPill(follow.away, follow.unseen, modifier = Modifier.padding(bottom = lineRoom), detached = detached) {
+              BackToBottomPill(follow.away, follow.unseen, modifier = Modifier.padding(bottom = lineRoom), detached = detached && !follow.open) {
                   if (detached) { if (onAgent) onAgentBackToLatest() else onBackToLatest() }
                   scope.launch {
                       if (detached) withTimeoutOrNull(BACK_TO_LATEST_WAIT_MS) { snapshotFlow { detachedNow }.first { it == null } }
@@ -915,6 +932,12 @@ private fun SessionConversation(
         // surfaces already draw, and the cap lives there once.
         if (suggestions.isNotEmpty() && questionText == null && cardQuestion == null && !working && draft.isBlank()) {
             SuggestionChips(suggestions, onPick = onDraft)
+        }
+        Box(Modifier.reaching(LINK_BAR_GAP * 2)) {
+            overMessage(
+                listState, bandDrags,
+                agentRequests.isEmpty() && cardQuestion == null && questionText == null && (onAgent || side == null) && !selection.active,
+            )
         }
 
         // THE QUESTION IS A LINE NOW (owner decision 23, 2026-09-15), where three
@@ -992,7 +1015,7 @@ private fun SessionConversation(
                     QuestionLinkBar(
                         question = questionText,
                         onOpenScreen = onOpenScreen,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = LINK_BAR_GAP),
                     )
                 }
                 // A SIDE QUESTION (`/btw`) open on the pane, last, right above the
@@ -1152,3 +1175,12 @@ fun SessionSubtitle(page: TranscriptPage?, screen: Screen?) {
 
 /** How long the pill waits for the tail read afresh before landing anyway. */
 private const val BACK_TO_LATEST_WAIT_MS: Long = 10_000
+
+/** The air over and under the bar that names a question. The bar keeps it when there is none. */
+private val LINK_BAR_GAP = 4.dp
+
+/** Lets what is here go on for [by] over the empty edge of what follows: the buddy looks over the message box itself. */
+private fun Modifier.reaching(by: Dp): Modifier = layout { it, limits ->
+    val room = it.measure(limits)
+    layout(room.width, (room.height - by.roundToPx()).coerceAtLeast(0)) { room.place(0, 0) }
+}

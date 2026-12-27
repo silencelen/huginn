@@ -3,7 +3,6 @@ package com.silencelen.huginn.notify
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import androidx.core.app.NotificationManagerCompat
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.data.SettingsStore
 import kotlinx.coroutines.CoroutineScope
@@ -53,7 +52,7 @@ class AnswerReceiver : BroadcastReceiver() {
         // registered and leaving the buttons on screen invites a second, and a double
         // answer is two keystrokes into a pane that expected one.
         if (notificationId != 0) {
-            runCatching { NotificationManagerCompat.from(app).cancel(notificationId) }
+            runCatching { PhoneNotices.takeDown(app, notificationId) }
         }
 
         if (step == Step.OPEN_SESSION) {

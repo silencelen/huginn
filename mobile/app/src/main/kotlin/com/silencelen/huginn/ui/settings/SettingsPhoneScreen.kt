@@ -117,6 +117,14 @@ fun SettingsPhoneScreen(
     val fontScale by vm.fontScale.collectAsStateWithLifecycle()
     val updateState by vm.updateState.collectAsStateWithLifecycle()
     val padsAvailable by vm.scratchpadsAvailable.collectAsStateWithLifecycle()
+    val buddyOffered by vm.buddy.offered.collectAsStateWithLifecycle()
+    val buddy by vm.buddy.keeper.state.collectAsStateWithLifecycle()
+    // Nobody may have looked at the buddy yet, and here it is not followed. Its town is on one of these pages all the same.
+    LaunchedEffect(connected, buddy.view == null) { vm.buddy.keeper.glance() }
+    val buddyShown by vm.buddy.shown.collectAsStateWithLifecycle()
+    val buddyLooksOut by vm.buddy.looksOut.collectAsStateWithLifecycle()
+    val buddyCalls by vm.buddy.calls.collectAsStateWithLifecycle()
+    val buddySounds by vm.buddy.sounds.collectAsStateWithLifecycle()
     val claudeSettings by vm.claudeSettings.collectAsStateWithLifecycle()
     val claudeSettingsAvailable by vm.claudeSettingsAvailable.collectAsStateWithLifecycle()
 
@@ -157,6 +165,8 @@ fun SettingsPhoneScreen(
         appLock = appLock,
         appLockAvailable = appLockAvailable,
         fontScale = fontScale,
+        buddyOffered = buddyOffered,
+        buddyTown = buddy.takesTown,
         appVersion = appVersion,
         appdVersion = appdVersion ?: status?.appdVersion,
         updateWord = updateWord(updateState),
@@ -286,6 +296,17 @@ fun SettingsPhoneScreen(
                         fontScale = fontScale,
                         onFontScale = { vm.setFontScale(it) },
                         highlight = highlight,
+                        buddyOffered = buddyOffered,
+                        buddyShown = buddyShown != false,
+                        onBuddyShown = vm::setBuddyShown,
+                        buddy = buddy,
+                        townSearch = vm.buddy.town,
+                        buddyLooksOut = buddyLooksOut,
+                        onBuddyLooksOut = vm::setBuddyLooksOut,
+                        buddyCalls = buddyCalls,
+                        onBuddyCalls = vm::setBuddyCalls,
+                        buddySounds = buddySounds,
+                        onBuddySounds = vm::setBuddySounds,
                     )
 
                     "updates" -> UpdatesPage(

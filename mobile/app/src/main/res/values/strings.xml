@@ -2,6 +2,10 @@
     <string name="app_name">Huginn</string>
     <string name="widget_fleet_label">Huginn sessions</string>
     <string name="widget_fleet_description">Your sessions at a glance: who needs you, what is working, and a quick way to start a chat.</string>
+    <string name="widget_buddy_label">Huginn buddy</string>
+    <string name="widget_buddy_description">Your server\'s buddy in its meadow, and how it feels. Tap to visit it.</string>
+    <string name="wall_land_label">Huginn buddy\'s land</string>
+    <string name="wall_land_description">Where your server\'s buddy lives, with its seasons, its weather and its hours.</string>
     <string name="widget_ask_label">Ask huginn</string>
     <string name="widget_ask_description">A search bar for huginn: tap, type a question, and it becomes a chat.</string>
 </resources>

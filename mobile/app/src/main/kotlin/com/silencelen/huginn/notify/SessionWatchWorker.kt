@@ -292,9 +292,12 @@ class SessionWatchWorker(
          * @param key the notification's SLOT, when it is not the session's own.
          *        A headroom ladder notice files under `ladder:<name>` so it
          *        cannot replace a "needs you" that is still waiting.
+         * @param openSessions the tap opens the list of sessions: a notice about several of them ([StopNotices]).
          * @param openChat a chat the tap opens WITHOUT a reply box — a chat
          *        waiting on you ([ChatAttention]). [replyChat] opens one too,
          *        but brings the box and the "Finished" channel with it.
+         * @param dress what goes in last of all: into a notice that a session
+         *        waits, the buddy with its sign ([BuddySigns.dressing]).
          */
         fun post(
             context: Context,
@@ -309,8 +312,10 @@ class SessionWatchWorker(
             key: String? = null,
             project: String? = null,
             projectActions: List<ProjectNotices.Action> = emptyList(),
+            openSessions: Boolean = false,
             openChat: String? = null,
             openStorage: Boolean = false,
+            dress: ((NotificationCompat.Builder) -> Unit)? = null,
         ) {
             if (!canNotify(context)) return
             // By NATURE, not by type. A session waiting on you is blocking — work has
@@ -539,7 +544,8 @@ class SessionWatchWorker(
                         .build()
                 )
             }
-            NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+            dress?.invoke(builder)
+            PhoneNotices.put(context, notificationId, builder.build())
         }
 
         private fun requestCodeFor(session: String, option: Int): Int =

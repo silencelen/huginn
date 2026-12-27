@@ -4,7 +4,7 @@ import android.content.Context
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
-import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.NotificationCompat
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.data.SettingsStore
 import kotlinx.serialization.Serializable
@@ -72,11 +72,10 @@ class HuginnMessagingService : FirebaseMessagingService() {
         // as a dropped push and tighten the heartbeat), and the reconcile advances
         // the shared baseline.
         if (kind == "session_resolved" && subject != null) {
-            runCatching {
-                NotificationManagerCompat.from(applicationContext)
-                    .cancel(SessionWatchWorker.notificationIdFor(subject))
-            }
+            runCatching { PhoneNotices.takeDown(applicationContext, SessionWatchWorker.notificationIdFor(subject)) }
         }
+        // What there is of the buddy here is read from now on, beside all that comes before the notice.
+        if (kind == "session_attention" || kind == StopNotices.KIND) BuddySigns.of(applicationContext)
 
         // Headroom, which the daemon pushes for the two kinds a reader may want
         // to act on — a ladder move and the one-shot offer to undo a native one.
@@ -106,6 +105,9 @@ class HuginnMessagingService : FirebaseMessagingService() {
         // few lines down, AFTER the claim and under the same hold of the
         // observation gate. See [PushAnnounce] for the race that ordering closes.
         val posts = mutableListOf<() -> Unit>()
+        // The sessions that wait now, and what a notice of one has of the buddy: both known with the claim.
+        var waiting: Set<String> = emptySet()
+        var dress: ((NotificationCompat.Builder) -> Unit)? = null
 
         if (headroom != null) {
             // The focused-target rule, same as everywhere else: a limit notice
@@ -183,10 +185,7 @@ class HuginnMessagingService : FirebaseMessagingService() {
         // A chat that finished is waiting on nobody: its "needs you" comes down,
         // whether or not the finish itself is posted below.
         ChatAttention.withdraws(kind, subject)?.let { slot ->
-            runCatching {
-                NotificationManagerCompat.from(applicationContext)
-                    .cancel(SessionWatchWorker.notificationIdFor(slot))
-            }
+            runCatching { PhoneNotices.takeDown(applicationContext, SessionWatchWorker.notificationIdFor(slot)) }
         }
 
         // A project went quiet: ONE notice for the whole project, where a
@@ -264,6 +263,7 @@ class HuginnMessagingService : FirebaseMessagingService() {
             // own slot so it replaces itself rather than stacking.
             key = if (com.silencelen.huginn.ui.CleanupRules.opensServerStorage(kind)) "storage" else null,
             openStorage = com.silencelen.huginn.ui.CleanupRules.opensServerStorage(kind),
+            dress = dress,
         ) }
 
         // Then bring the app's own record up to date, so the ten-minute alarm does not
@@ -329,6 +329,7 @@ class HuginnMessagingService : FirebaseMessagingService() {
                 },
                 post = { posts.forEach { it() } },
             )
+            if (waiting.isNotEmpty()) BuddySigns.of(applicationContext).follow(waiting)
 
             // Proof that push works — and the moment to act on it. Recording the
             // arrival is not enough on its own: the pending alarm was armed with

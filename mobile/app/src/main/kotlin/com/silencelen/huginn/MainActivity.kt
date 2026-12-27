@@ -1,5 +1,7 @@
 package com.silencelen.huginn
 
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import com.silencelen.huginn.ui.system.HouseMenuItem
 import com.silencelen.huginn.ui.system.HouseMenu
 import android.Manifest
@@ -31,12 +33,14 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Nature
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.MonitorHeart
+import androidx.compose.material.icons.outlined.Nature
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,8 +74,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.app.NotificationManagerCompat
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -82,6 +87,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import com.silencelen.huginn.ui.ArchiveRules
@@ -91,6 +98,7 @@ import com.silencelen.huginn.ui.sideNavInsets
 import com.silencelen.huginn.ui.systemNavPadding
 import com.silencelen.huginn.ui.imeAndSystemNavPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -99,15 +107,28 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.silencelen.huginn.buddy.BuddyInGarden
+import com.silencelen.huginn.buddy.BuddyInMeadow
+import com.silencelen.huginn.buddy.BuddyOverMessage
+import com.silencelen.huginn.buddy.BuddyOverTabs
+import com.silencelen.huginn.buddy.BuddyMay
+import com.silencelen.huginn.buddy.EXTRA_BUDDY
+import com.silencelen.huginn.buddy.EXTRA_BUDDY_WORK
+import com.silencelen.huginn.buddy.animationsOff
+import com.silencelen.huginn.data.BuddyWork
 import com.silencelen.huginn.data.SettingsStore
 import com.silencelen.huginn.data.lockEnabledOrLocked
 import com.silencelen.huginn.notify.AppLock
 import com.silencelen.huginn.notify.Foreground
+import com.silencelen.huginn.notify.PhoneNotices
 import com.silencelen.huginn.notify.SessionWatchWorker
 import com.silencelen.huginn.ui.ChatListScroll
 import com.silencelen.huginn.ui.ChatScreen
 import com.silencelen.huginn.ui.EmptyState
 import com.silencelen.huginn.ui.EndVerbs
+import com.silencelen.huginn.ui.GardenGame
+import com.silencelen.huginn.ui.GardenWords
+import com.silencelen.huginn.ui.buddy.LocalBuddyVoice
 import com.silencelen.huginn.ui.VerbTone
 import com.silencelen.huginn.ui.LiveInput
 import com.silencelen.huginn.ui.ChatsScreen
@@ -152,6 +173,7 @@ import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Settings
+import kotlin.math.roundToInt
 
 class MainActivity : FragmentActivity() {
 
@@ -263,7 +285,10 @@ class MainActivity : FragmentActivity() {
         val chat = intent?.getStringExtra(SessionWatchWorker.EXTRA_CHAT)
         val project = intent?.getStringExtra(SessionWatchWorker.EXTRA_PROJECT)
         val storage = intent?.getBooleanExtra(SessionWatchWorker.EXTRA_STORAGE, false) == true
+        val sessions = intent?.getBooleanExtra(SessionWatchWorker.EXTRA_SESSIONS, false) == true
         val newChat = intent?.getBooleanExtra(FleetWidget.EXTRA_NEW_CHAT, false) == true
+        val buddy = intent?.getBooleanExtra(EXTRA_BUDDY, false) == true
+        val work = intent?.getStringArrayExtra(EXTRA_BUDDY_WORK)
         // The system share sheet. Text and images arrive as different extras of
         // the same action, and either one means "start a chat about this".
         var shareText: String? = null
@@ -286,10 +311,10 @@ class MainActivity : FragmentActivity() {
         // none of these, and overwriting the target with nulls would yank the
         // reader out of wherever they already were.
         if (session != null || chat != null || project != null || shareText != null ||
-            shareImage != null || newChat || storage
+            shareImage != null || newChat || storage || buddy || work != null || sessions
         ) {
             openTarget.value =
-                OpenTarget(session, chat, ++targetSeq, project, shareText, shareImage, newChat, storage)
+                OpenTarget(session, chat, ++targetSeq, project, shareText, shareImage, newChat, storage, buddy, work?.toList(), sessions)
             // CONSUMED. getIntent() keeps returning the launching intent forever,
             // so without stripping it every activity recreation — rotate, fold,
             // unlock, theme change — re-read the same extras and navigated again,
@@ -300,7 +325,10 @@ class MainActivity : FragmentActivity() {
                 removeExtra(SessionWatchWorker.EXTRA_CHAT)
                 removeExtra(SessionWatchWorker.EXTRA_PROJECT)
                 removeExtra(SessionWatchWorker.EXTRA_STORAGE)
+                removeExtra(SessionWatchWorker.EXTRA_SESSIONS)
                 removeExtra(FleetWidget.EXTRA_NEW_CHAT)
+                removeExtra(EXTRA_BUDDY)
+                removeExtra(EXTRA_BUDDY_WORK)
                 removeExtra(Intent.EXTRA_TEXT)
                 removeExtra(Intent.EXTRA_SUBJECT)
                 removeExtra(Intent.EXTRA_STREAM)
@@ -403,6 +431,7 @@ class MainActivity : FragmentActivity() {
                     val wrapUpPhrase = vm.status.collectAsState().value?.softEndPhrase
                     CompositionLocalProvider(
                         LocalAttachmentImages provides vm.attachmentImages,
+                        LocalBuddyVoice provides vm.buddy.voice,
                         com.silencelen.huginn.ui.LocalSentFiles provides vm.sentFiles,
                         LocalUriHandler provides linkHandler,
                         LocalWrapUpPhrase provides wrapUpPhrase,
@@ -449,6 +478,9 @@ class MainActivity : FragmentActivity() {
                 putParcelable("shareImage", t.shareImage)
                 putBoolean("newChat", t.newChat)
                 putBoolean("storage", t.storage)
+                putBoolean("buddy", t.buddy)
+                putStringArray("work", t.work?.toTypedArray())
+                putBoolean("sessions", t.sessions)
             })
         }
     }
@@ -465,6 +497,9 @@ class MainActivity : FragmentActivity() {
             shareImage = androidx.core.os.BundleCompat.getParcelable(t, "shareImage", Uri::class.java),
             newChat = t.getBoolean("newChat"),
             storage = t.getBoolean("storage"),
+            buddy = t.getBoolean("buddy"),
+            work = t.getStringArray("work")?.toList(),
+            sessions = t.getBoolean("sessions"),
         )
     }
 
@@ -561,12 +596,14 @@ internal fun backFrom(dest: Dest, tab: Int): Dest? = when (dest) {
         0 -> Dest.Chats
         1 -> Dest.Sessions
         3 -> Dest.Rounds
+        GARDEN_TAB -> Dest.Garden
         else -> Dest.Status
     }
     is Dest.Settings -> when (tab) {
         0 -> Dest.Chats
         1 -> Dest.Sessions
         3 -> Dest.Rounds
+        GARDEN_TAB -> Dest.Garden
         else -> Dest.Status
     }
     else -> null
@@ -622,6 +659,12 @@ data class OpenTarget(
     val newChat: Boolean = false,
     /** The server-storage notice: land on Settings → Server storage. */
     val storage: Boolean = false,
+    /** The buddy's widget: its meadow, over whatever is on the screen. */
+    val buddy: Boolean = false,
+    /** Something the buddy has made, as in [EXTRA_BUDDY_WORK]: where that is in its garden. */
+    val work: List<String>? = null,
+    /** A notice about several sessions: land on their list. */
+    val sessions: Boolean = false,
 )
 
 /**
@@ -642,6 +685,7 @@ internal fun destToKey(d: Dest): String = when (d) {
     is Dest.SessionView -> "session:${d.name}"
     is Dest.ArchiveTranscript -> "archive:${d.id}"
     is Dest.Status -> "status"
+    is Dest.Garden -> "garden"
     is Dest.Projects -> "projects"
     is Dest.Project -> "project:${d.id}"
     is Dest.Apps -> "apps"
@@ -666,6 +710,7 @@ internal fun keyToDest(v: String): Dest = when {
     v.startsWith("archive:") -> v.removePrefix("archive:")
         .let { if (it.isEmpty()) Dest.Sessions else Dest.ArchiveTranscript(it) }
     v == "status" -> Dest.Status
+    v == "garden" -> Dest.Garden
     v == "projects" -> Dest.Projects
     // An empty id is the LIST, for the reason an empty settings id is the home:
     // a dashboard with no project behind it is a screen about nothing.
@@ -709,6 +754,9 @@ internal val PendingShareSaver = listSaver<OpenTarget?, Any?>(
     },
 )
 
+/** The garden's number among the tabs and the rail's sections. */
+private const val GARDEN_TAB = 7
+
 internal sealed interface Dest {
     data object Chats : Dest
     data class Chat(val id: String) : Dest
@@ -741,12 +789,14 @@ internal sealed interface Dest {
      */
     data class ArchiveTranscript(val id: String) : Dest
     data object Status : Dest
+    /** Where the buddy's family lives: the fifth tab, on a server that has a buddy. */
+    data object Garden : Dest
     /**
      * The projects tree.
      *
-     * NOT A FIFTH TAB, and that is a decision rather than an oversight (delta §4,
-     * reaffirming the Devices call of 2026-08-24): the bottom bar's four are the
-     * daily loop, and a project IS a set of sessions, so the Sessions tab is its
+     * NOT A TAB, and that is a decision rather than an oversight (delta §4,
+     * reaffirming the Devices call of 2026-08-24): the bottom bar's first four are
+     * the daily loop, and a project IS a set of sessions, so the Sessions tab is its
      * home. It is reached from the Sessions top bar, from the headings over the
      * grouped sessions list, and from a Settings row — three doors, none of them
      * costing one of the four its place.
@@ -817,6 +867,12 @@ fun HuginnApp(
     // The widget's quick chat, handed to ChatsScreen as the target's seq so a
     // second tap on the widget re-opens the question a first tap dismissed.
     var newChatAsk by remember { mutableStateOf(0) }
+    // The buddy's meadow is open, over whatever is on the screen.
+    var meadow by rememberSaveable { mutableStateOf(false) }
+    // Its garden has a tab. Where there is none, nobody stays in it, and nobody comes back to it from the settings.
+    val gardenTab by vm.buddy.gardenTab.collectAsState()
+    val noGarden by vm.buddy.noGarden.collectAsState()
+    LaunchedEffect(noGarden, dest) { if (noGarden && dest is Dest.Garden) { tab = 1; dest = Dest.Sessions } }
 
     // What is on screen, published for notification suppression: a buzz about the
     // conversation the reader is already watching carries nothing. Cleared when
@@ -847,8 +903,9 @@ fun HuginnApp(
             else -> emptyList()
         }
         for (slot in read) {
-            runCatching { NotificationManagerCompat.from(ctx).cancel(SessionWatchWorker.notificationIdFor(slot)) }
+            runCatching { PhoneNotices.takeDown(ctx, SessionWatchWorker.notificationIdFor(slot)) }
         }
+        (dest as? Dest.SessionView)?.let { vm.stopRead(it.name) }
         onDispose { Foreground.chat = null; Foreground.session = null; Foreground.project = null }
     }
 
@@ -891,6 +948,15 @@ fun HuginnApp(
         when {
             t.session != null -> { tab = 1; dest = Dest.SessionView(t.session) }
             t.storage -> { tab = 4; dest = Dest.ServerStorage }
+            t.sessions -> { tab = 1; dest = Dest.Sessions; vm.revealList() }
+            // Where the reader was is where they are when they close it.
+            t.buddy -> meadow = true
+            // Where there is no garden nobody stays in it, see above.
+            t.work?.size == 3 -> {
+                vm.buddy.visit.goTo(BuddyWork(id = t.work[0], building = t.work[1], title = t.work[2]), vm.buddy.keeper.state.value.view?.family)
+                tab = GARDEN_TAB
+                dest = Dest.Garden
+            }
             // Where a proposal notification lands, and where EDIT lives: the
             // shade carries Spawn and Discard only, so the third verb is the
             // tap on the body — see ProjectNotices.
@@ -927,8 +993,10 @@ fun HuginnApp(
         // afresh on every unlock, which ran a target still standing all over
         // again. A target that landed is also a choice the cold-start restore
         // above must not override; it used to learn that from the target never
-        // going away, so it is told directly now.
-        restored = true
+        // going away, so it is told directly now. The buddy's meadow is over
+        // whatever is on the screen, and leaves that to the restore. Anything else
+        // is what somebody wants to see now, and not from under the meadow.
+        if (!t.buddy) { restored = true; meadow = false; vm.buddy.unasked() }
         onTargetHandled(t)
     }
 
@@ -1103,6 +1171,16 @@ fun HuginnApp(
     // is the filter — the single slot used to need a separate owner flow here.
     val attachments by vm.attachments.collectAsState()
 
+    val may = remember(vm) { BuddyMay(lookOut = vm::setBuddyLooksOut, sound = vm::setBuddySounds, call = vm::setBuddyCalls, show = vm::setBuddyShown) }
+    BuddyInMeadow(
+        vm.buddy, open = meadow, onClose = { meadow = false },
+        may = may, say = vm::showToast,
+        onWork = { work: BuddyWork -> vm.buddy.visit.goTo(work, vm.buddy.keeper.state.value.view?.family); tab = GARDEN_TAB; dest = Dest.Garden }.takeIf { gardenTab },
+        onDiary = { vm.buddy.visit.read(vm.buddy.keeper.state.value.view?.family); tab = GARDEN_TAB; dest = Dest.Garden }.takeIf { gardenTab },
+        onGarden = { vm.buddy.visit.goToSight(vm.buddy.keeper.state.value.view?.family); tab = GARDEN_TAB; dest = Dest.Garden }.takeIf { gardenTab },
+        onPlay = { game: GardenGame.Kind -> vm.buddy.visit.play(game, vm.buddy.keeper.state.value.view?.family); tab = GARDEN_TAB; dest = Dest.Garden }.takeIf { gardenTab },
+    )
+
     pendingShare?.let { share ->
         SendTargetSheet(
             sessions = sessions,
@@ -1265,11 +1343,14 @@ fun HuginnApp(
     }
 
     val onTab: (Int) -> Unit = { i ->
+        // Its own tab again: out of the house they are in.
+        if (i == GARDEN_TAB && dest is Dest.Garden) vm.buddy.visit.leave()
         tab = i
         dest = when (i) {
             0 -> Dest.Chats
             1 -> Dest.Sessions
             3 -> Dest.Rounds
+            GARDEN_TAB -> Dest.Garden
             else -> Dest.Status
         }
         vm.refreshAll()
@@ -1285,6 +1366,7 @@ fun HuginnApp(
     androidx.activity.compose.BackHandler(enabled = isChild) {
         backFrom(dest, tab)?.let { dest = it }
     }
+    val visit = vm.buddy.visit
     val title = when (val d = dest) {
         // The TAB's name, not the app's. "Huginn" was the title on one of four
         // tabs inside an app already called Huginn — it named nothing and told
@@ -1306,6 +1388,7 @@ fun HuginnApp(
                 ?.let { com.silencelen.huginn.ui.ArchiveRules.label(it) }
             ?: "Archived"
         is Dest.Status -> "Status"
+        is Dest.Garden -> visit.house?.let(GardenWords::house) ?: GardenWords.TITLE
         is Dest.Projects -> "Projects"
         // The project's own name, from whichever list already holds it — the
         // detail when it has arrived, the tree row until it does, so the bar
@@ -1520,6 +1603,24 @@ fun HuginnApp(
             // Pages are opened from wherever you already are, so highlighting a
             // section would claim you had navigated somewhere you had not.
             is Dest.Scratchpads, is Dest.Scratchpad -> 5
+            is Dest.Garden -> GARDEN_TAB
+        }
+
+        // The buddy looks over the lower edge of a list, and comes up over the message box
+        // of a conversation that has the screen to itself. Beside a list it stays with that.
+        // It is looked at only while there is a place for it to be seen in: each look is a visit.
+        val besideList = wide && !listShut && (section == 0 || section == 1 && dest !is Dest.Projects && dest !is Dest.Project)
+        val overTabs = if (wide) besideList else dest is Dest.Chats || dest is Dest.Sessions || dest is Dest.Rounds
+        val looksIn by vm.buddy.looksOut.collectAsState()
+        val talking = dest is Dest.Chat || dest is Dest.SessionView && sessionTab == SESSION_TAB_CONVERSATION
+        val inGarden = dest is Dest.Garden
+        val buddyHere = meadow || overTabs || inGarden || looksIn && talking
+        LifecycleStartEffect(buddyHere, meadow, inGarden) {
+            vm.buddy.see(buddyHere, still = animationsOff(ctx), page = meadow, garden = inGarden)
+            onStopOrDispose { vm.buddy.see(false) }
+        }
+        val overMessage: @Composable (LazyListState, MutableInteractionSource, Boolean) -> Unit = { list, drags, free ->
+            BuddyOverMessage(vm.buddy, list, drags, free, elsewhere = overTabs || meadow, onOpen = { meadow = true })
         }
 
         // THE CHAT LIST LANDS ON THE LATEST CHAT WHEN YOU ARRIVE FROM ELSEWHERE,
@@ -1576,6 +1677,7 @@ fun HuginnApp(
         // Its own destination now, not a strip on top of the chat list. A Round is
         // not a conversation and the chat list is not where you go looking for one;
         // sharing that screen made both of them read as the other's preamble.
+        val gardenPane: @Composable () -> Unit = { BuddyInGarden(vm.buddy, may) }
         val roundsPane: @Composable () -> Unit = {
             RoundsScreen(
                 rounds = rounds,
@@ -1644,6 +1746,7 @@ fun HuginnApp(
             // does to open it, so the two cannot disagree about which is which.
             val fromRound = rounds.firstOrNull { it.lastRun?.chatId == id }
             ChatScreen(
+                overMessage = overMessage,
                 onContinueRound = fromRound
                     ?.takeIf { chatSealed && worthContinuing(it) }
                     ?.let { r -> { vm.continueRound(r) { newId -> vm.openChat(newId); dest = Dest.Chat(newId) } } },
@@ -1694,6 +1797,7 @@ fun HuginnApp(
                 // card is answerable here, there being no pane to steer to.
                 questions = chatQuestions,
                 questionDrafts = questionDrafts,
+                queuedDrafts = vm.queuedDrafts,
                 onQuestionDraft = { qid, d -> vm.setQuestionDraft(qid, d) },
                 onAnswerQuestion = { q, body -> vm.answerChatQuestion(id, q, body) },
                 questionNote = chatQuestionNote,
@@ -1864,6 +1968,7 @@ fun HuginnApp(
             }
             SessionScreen(
                 name = name,
+                overMessage = overMessage,
                 transcript = transcript,
                 // The daemon's clock, not the phone's: the rows' timestamps are
                 // the host's, and a phone minutes out would empty the strip in
@@ -1912,9 +2017,11 @@ fun HuginnApp(
                 draft = drafts[HuginnViewModel.sessionDraftKey(name)].orEmpty(),
                 onDraft = { vm.setDraft(HuginnViewModel.sessionDraftKey(name), it) },
                 onSendText = { text, enter -> vm.sendText(name, text, enter) },
+                onSendAtScreen = { text, enter -> vm.sendText(name, text, enter, atScreen = true) },
                 onSendKeys = { vm.sendKeys(name, it) },
                 onAnswerQuestion = { q, body -> vm.answerQuestion(name, q, body) },
                 questionDrafts = questionDrafts,
+                queuedDrafts = vm.queuedDrafts,
                 onQuestionDraft = { id, d -> vm.setQuestionDraft(id, d) },
                 agentRequests = agentRequests,
                 agentRequestNotes = agentRequestNotes,
@@ -2413,8 +2520,13 @@ fun HuginnApp(
                         }
                     },
                     navigationIcon = {
-                        backFrom(dest, tab)?.let { up ->
-                            IconButton(onClick = { dest = up }) {
+                        val back: (() -> Unit)? = when {
+                            dest !is Dest.Garden -> backFrom(dest, tab)?.let { up -> { dest = up } }
+                            visit.house != null -> visit::leave
+                            else -> null
+                        }
+                        back?.let { go ->
+                            IconButton(onClick = go) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                             }
                         }
@@ -2433,7 +2545,7 @@ fun HuginnApp(
                         // The chip composable is gone from `:ui` (owner decision 29);
                         // TopBarTitleTest keeps this file from growing one back.
                         if (dest !is Dest.Chat && dest !is Dest.SessionView) {
-                            IconButton(onClick = { vm.refreshAll() }) {
+                            IconButton(onClick = { vm.refreshAll(); if (dest is Dest.Garden) vm.buddy.garden.look() }) {
                                 Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
                             }
                         }
@@ -2549,34 +2661,42 @@ fun HuginnApp(
             },
             bottomBar = {
                 if (barShown) {
+                    val names = listOfNotNull("Chats", "Sessions", "Rounds", "Status", GardenWords.TITLE.takeIf { gardenTab })
                     NavigationBar {
                         NavigationBarItem(
                             colors = huginnNavColors(),
                             selected = section == 0,
                             onClick = { onTab(0) },
                             icon = { Icon(if (section == 0) Icons.AutoMirrored.Filled.Chat else Icons.AutoMirrored.Outlined.Chat, contentDescription = null) },
-                            label = { Text("Chats") },
+                            label = { TabName("Chats", names) },
                         )
                         NavigationBarItem(
                             colors = huginnNavColors(),
                             selected = section == 1,
                             onClick = { onTab(1) },
                             icon = { Icon(if (section == 1) Icons.Filled.Terminal else Icons.Outlined.Terminal, contentDescription = null) },
-                            label = { Text("Sessions") },
+                            label = { TabName("Sessions", names) },
                         )
                         NavigationBarItem(
                             colors = huginnNavColors(),
                             selected = section == 3,
                             onClick = { onTab(3) },
                             icon = { Icon(if (section == 3) Icons.Filled.Schedule else Icons.Outlined.Schedule, contentDescription = null) },
-                            label = { Text("Rounds") },
+                            label = { TabName("Rounds", names) },
                         )
                         NavigationBarItem(
                             colors = huginnNavColors(),
                             selected = section == 2,
                             onClick = { onTab(2) },
                             icon = { StatusIcon(sessionUsage) },
-                            label = { Text("Status") },
+                            label = { TabName("Status", names) },
+                        )
+                        if (gardenTab) NavigationBarItem(
+                            colors = huginnNavColors(),
+                            selected = section == GARDEN_TAB,
+                            onClick = { onTab(GARDEN_TAB) },
+                            icon = { Icon(if (section == GARDEN_TAB) Icons.Filled.Nature else Icons.Outlined.Nature, contentDescription = null) },
+                            label = { TabName(GardenWords.TITLE, names) },
                         )
                     }
                 }
@@ -2663,6 +2783,13 @@ fun HuginnApp(
                                 icon = { StatusIcon(sessionUsage) },
                                 label = { Text("Status") },
                             )
+                            if (gardenTab) NavigationRailItem(
+                                colors = huginnRailColors(),
+                                selected = section == GARDEN_TAB,
+                                onClick = { onTab(GARDEN_TAB) },
+                                icon = { Icon(if (section == GARDEN_TAB) Icons.Filled.Nature else Icons.Outlined.Nature, contentDescription = null) },
+                                label = { Text(GardenWords.TITLE) },
+                            )
                             // A GAP, NOT A WEIGHT. Inside a scroll there is no
                             // bottom to push anything to, and `weight(1f)` against an
                             // infinite height is what clipped the rail in the first
@@ -2672,9 +2799,9 @@ fun HuginnApp(
                             // Settings slot because it was "a child of Settings, not a
                             // bar item"; Settings' Devices drawer now holds only the
                             // row that opens this, so the machines are a place you go
-                            // rather than a setting you change. RAIL ONLY — the bottom
-                            // bar stays four, because giving this a bar slot would
-                            // cost one of the four a place it earns every day.
+                            // rather than a setting you change. RAIL ONLY — a slot in
+                            // the bottom bar would cost one of those that are in it a
+                            // place it earns every day.
                             NavigationRailItem(
                                 colors = huginnRailColors(),
                                 selected = section == 6,
@@ -2708,6 +2835,7 @@ fun HuginnApp(
                             is Dest.Scratchpads -> scratchpadsPane()
                             is Dest.Scratchpad -> scratchpadPane(d.id)
                             is Dest.Status -> statusPane()
+                            is Dest.Garden -> gardenPane()
                             is Dest.Projects -> projectsPane()
                             is Dest.Project -> projectPane(d.id)
                             is Dest.Apps -> appsPane()
@@ -2774,6 +2902,7 @@ fun HuginnApp(
                             // same cap+centre and are deliberately UNTOUCHED: they
                             // are four separate call sites rather than one shared
                             // modifier, and only this one was reported.
+                            is Dest.Garden -> gardenPane()
                             is Dest.Status -> Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.TopStart) {
                                 // The ONE left-snapped page, at a wider measure than
                                 // the rest (owner 10-01, same as the desktop's
@@ -2840,6 +2969,11 @@ fun HuginnApp(
                             }
                         }
                     }
+                    // One for all of the lists: it stays where it is when the tab under it changes.
+                    if (overTabs) BuddyOverTabs(
+                        vm.buddy, open = meadow, onOpen = { meadow = true },
+                        Modifier.align(androidx.compose.ui.Alignment.BottomStart).then(if (wide) Modifier.width(292.dp) else Modifier),
+                    )
                 }
             }
         }
@@ -2966,6 +3100,27 @@ private fun noChatOpenHint(listShut: Boolean) =
 private fun noSessionOpenHint(listShut: Boolean) =
     if (listShut) "The list is hidden — the notch at the top left brings it back."
     else "Pick one on the left."
+
+/**
+ * The name of a tab at the foot, on one line. With large letters, or many tabs, the longest of [all] the names has no
+ * room for that: they are all smaller then, by as much as that one has to be, instead of broken in two.
+ */
+@Composable
+internal fun TabName(words: String, all: List<String>) {
+    val style = LocalTextStyle.current
+    val measurer = rememberTextMeasurer()
+    val longest = remember(all, style, measurer) { all.maxOf { measurer.measure(it, style, softWrap = false, maxLines = 1).size.width } }
+    Text(
+        words, maxLines = 1, softWrap = false,
+        modifier = Modifier.layout { it, room ->
+            val text = it.measure(Constraints())
+            val size = (room.maxWidth / longest.toFloat()).coerceAtMost(1f)
+            layout((text.width * size).roundToInt(), (text.height * size).roundToInt()) {
+                text.placeWithLayer(0, 0) { scaleX = size; scaleY = size; transformOrigin = TransformOrigin(0f, 0f) }
+            }
+        },
+    )
+}
 
 /**
  * The selected tab sits on `primaryContainer`, the tint a selected row takes

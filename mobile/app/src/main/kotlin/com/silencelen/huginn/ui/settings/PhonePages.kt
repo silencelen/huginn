@@ -18,9 +18,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.Alerts
+import com.silencelen.huginn.data.BuddyState
 import com.silencelen.huginn.data.ClientsInfo
 import com.silencelen.huginn.data.ClaudeSettings
 import com.silencelen.huginn.data.HeadroomSettings
@@ -28,9 +30,12 @@ import com.silencelen.huginn.data.ModelChoice
 import com.silencelen.huginn.data.PushStatus
 import com.silencelen.huginn.data.QuickActions
 import com.silencelen.huginn.notify.DeliveryCopy
+import com.silencelen.huginn.ui.BuddyTownSearch
 import com.silencelen.huginn.ui.HeadroomSettingsSection
 import com.silencelen.huginn.ui.HuginnViewModel
 import com.silencelen.huginn.ui.agoWordsMs
+import com.silencelen.huginn.ui.buddy.BuddyTownRow
+import com.silencelen.huginn.ui.buddy.BuddyTownSheet
 import com.silencelen.huginn.settings.SettingsCatalog
 import com.silencelen.huginn.settings.Surface as SettingsSurface
 import com.silencelen.huginn.settings.scopeOn
@@ -574,6 +579,9 @@ fun PrivacyPage(
 
 // -------------------------------------------------------------- appearance
 
+/** From this height of the screen on, in dp, the search for a town has its title. A phone on its side needs the room for the towns. */
+private const val TITLED_FROM = 480
+
 /**
  * Nearly empty, and that is the finding rather than a gap to fill.
  *
@@ -583,7 +591,23 @@ fun PrivacyPage(
  * in both shells and a picker is a feature, not a reorganisation.
  */
 @Composable
-fun AppearancePage(fontScale: Float, onFontScale: (Float) -> Unit, highlight: String?) {
+fun AppearancePage(
+    fontScale: Float,
+    onFontScale: (Float) -> Unit,
+    highlight: String?,
+    buddyOffered: Boolean = false,
+    buddyShown: Boolean = true,
+    onBuddyShown: (Boolean) -> Unit = {},
+    buddy: BuddyState = BuddyState(),
+    /** The search for the town of its garden. Null: there is nobody to set one. */
+    townSearch: BuddyTownSearch? = null,
+    buddyLooksOut: Boolean = true,
+    onBuddyLooksOut: (Boolean) -> Unit = {},
+    buddyCalls: Boolean = true,
+    onBuddyCalls: (Boolean) -> Unit = {},
+    buddySounds: Boolean = true,
+    onBuddySounds: (Boolean) -> Unit = {},
+) {
     var live by remember(fontScale) { mutableFloatStateOf(fontScale) }
     ScopeOf("appearance.terminal-text-size")
     SettingsReadOnlyRow(
@@ -612,6 +636,58 @@ fun AppearancePage(fontScale: Float, onFontScale: (Float) -> Unit, highlight: St
             "${live.roundToInt()} sp",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    if (buddyOffered) {
+        SettingsToggleRow(
+            id = "appearance.buddy",
+            title = "Buddy",
+            summary = if (buddyShown) "The small creature that lives on this server looks over the bar of tabs, and a tap opens its meadow."
+            else "Hidden here. It carries on, on the server and on your other devices.",
+            checked = buddyShown,
+            onCheckedChange = onBuddyShown,
+            highlighted = SettingsRowStyle.isHighlighted("appearance.buddy", highlight),
+        )
+        // The one of these that is not this phone's own: the garden is the same in every app, and so is its town.
+        if (townSearch != null && buddy.takesTown != false) {
+            ScopeOf("appearance.buddy-town")
+            BuddyTownRow(
+                id = "appearance.buddy-town",
+                buddy = buddy,
+                onOpen = townSearch::open,
+                highlighted = SettingsRowStyle.isHighlighted("appearance.buddy-town", highlight),
+            )
+            BuddyTownSheet(townSearch, buddy, titled = LocalConfiguration.current.screenHeightDp >= TITLED_FROM)
+            ScopeOf("appearance.buddy-looks-out")
+        }
+        SettingsToggleRow(
+            id = "appearance.buddy-looks-out",
+            title = "Buddy in conversations",
+            summary = if (buddyLooksOut) "It looks over the message box when a prompt has waited long, when it is lonely, and about once an hour."
+            else "It stays on the lists.",
+            checked = buddyLooksOut,
+            onCheckedChange = onBuddyLooksOut,
+            enabled = buddyShown,
+            highlighted = SettingsRowStyle.isHighlighted("appearance.buddy-looks-out", highlight),
+        )
+        SettingsToggleRow(
+            id = "appearance.buddy-sounds",
+            title = "Buddy's sounds",
+            summary = if (buddySounds) "It purrs when you pet it, and hums the beginning of its tune. You hear its garden while you are in it. On a phone that is muted all of that is silent." else "It is not heard on this phone.",
+            checked = buddySounds,
+            onCheckedChange = onBuddySounds,
+            enabled = buddyShown,
+            highlighted = SettingsRowStyle.isHighlighted("appearance.buddy-sounds", highlight),
+        )
+        SettingsToggleRow(
+            id = "appearance.buddy-calls",
+            title = "Buddy's notifications",
+            summary = if (buddyCalls) "It tells you when its egg can hatch, when it has made something by itself, and when it has an idea."
+            else "It waits until you look in.",
+            checked = buddyCalls,
+            onCheckedChange = onBuddyCalls,
+            enabled = buddyShown,
+            highlighted = SettingsRowStyle.isHighlighted("appearance.buddy-calls", highlight),
         )
     }
 }

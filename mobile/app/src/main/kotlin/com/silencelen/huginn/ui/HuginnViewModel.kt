@@ -664,6 +664,9 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     fun setQuestionDraft(id: String, draft: com.silencelen.huginn.ui.QuestionDraft) = questionDraftBook.set(id, draft)
     private fun clearQuestionDraft(id: String) = questionDraftBook.clear(id)
 
+    /** What somebody is writing in messages that wait their turn: here for the same reason, and for a phone that is turned or locked. */
+    val queuedDrafts = com.silencelen.huginn.ui.QueuedDraftBook()
+
     /** Sessions ended on purpose, kept with the command that brings them back. */
     private val _archives = MutableStateFlow<List<ArchivedSession>>(emptyList())
     val archives: StateFlow<List<ArchivedSession>> = _archives.asStateFlow()
@@ -703,6 +706,18 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _fontScale = MutableStateFlow(SettingsStore.DEFAULT_FONT_SCALE)
     val fontScale: StateFlow<Float> = _fontScale.asStateFlow()
+
+    /** The server's buddy, as this phone shows it. After [_connected], which it reads as it is made. */
+    val buddy = com.silencelen.huginn.buddy.PhoneBuddy(
+        client, settings.buddyShown, settings.buddyLooksOut, _connected, viewModelScope,
+        now = android.os.SystemClock::elapsedRealtime, met = settings.buddyMet, onMet = settings::setBuddyMet,
+        tunes = com.silencelen.huginn.buddy.PhoneTunes(app), calls = settings.buddyCalls,
+        purrs = com.silencelen.huginn.buddy.PhoneVoice(app), sounds = settings.buddySounds, air = com.silencelen.huginn.buddy.PhoneAir(app),
+    )
+    fun setBuddyShown(on: Boolean) { viewModelScope.launch { settings.setBuddyShown(on) } }
+    fun setBuddyLooksOut(on: Boolean) { viewModelScope.launch { settings.setBuddyLooksOut(on) } }
+    fun setBuddyCalls(on: Boolean) { viewModelScope.launch { settings.setBuddyCalls(on) } }
+    fun setBuddySounds(on: Boolean) { viewModelScope.launch { settings.setBuddySounds(on) } }
 
     private val _notifyEnabled = MutableStateFlow(true)
     val notifyEnabled: StateFlow<Boolean> = _notifyEnabled.asStateFlow()
@@ -1640,8 +1655,18 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         if (moved) {
             routeFailures.ok()
             _connected.value = null
+            buddy.rerouted()
             refreshAll()
         }
+    }
+
+    /** Takes [tok] for the token from here on. Another one is another server's, with another buddy. */
+    private fun useToken(tok: String) {
+        val other = tok != tokenNow
+        if (other) buddy.leaves()
+        tokenNow = tok
+        _token.value = tok
+        if (other) { buddy.moved(); queuedDrafts.clear() }
     }
 
     // ---------------------------------------------------------- settings
@@ -1656,8 +1681,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             settings.setToken(tok)
             // A token registered against the previous host means nothing to the new one.
             HuginnMessagingService.syncToken(getApplication())
-            tokenNow = tok.trim()
-            _token.value = tokenNow
+            useToken(tok.trim())
             _connected.value = null
             testConnection()
         }
@@ -1748,8 +1772,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         if (tok.isBlank()) return Result.failure(IllegalStateException("Paste huginn's token first."))
         settings.setToken(tok)
         HuginnMessagingService.syncToken(getApplication())
-        tokenNow = tok.trim()
-        _token.value = tokenNow
+        useToken(tok.trim())
         _connected.value = null
         // An authenticated answer is the route working, so the witness records it
         // as the status poll does (RouteWitnessTest).
@@ -1826,8 +1849,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             // racing it would be saved over it (see [routeEdits]).
             val out = routeEdits.withLock { pairing.connect() } ?: return@launch
             if (out !is com.silencelen.huginn.data.PairOutcome.Paired) return@launch
-            tokenNow = out.token
-            _token.value = tokenNow
+            useToken(out.token)
             HuginnMessagingService.syncToken(getApplication())
             routeEdits.withLock {
                 _routeNote.value = null
@@ -3863,6 +3885,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                 .onSuccess {
                     clearDraft(sessionDraftKey(name))
                     clearAttachment(sessionDraftKey(name))
+                    queuedDrafts.drop(name)
                     _toast.value = "Ended $name"; refreshSessions()
                 }
                 .onFailure { _toast.value = errText(it) }
@@ -3908,6 +3931,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                 .onSuccess { r ->
                     clearDraft(sessionDraftKey(name))
                     clearAttachment(sessionDraftKey(name))
+                    queuedDrafts.drop(name)
                     _toast.value = when {
                         r.archived -> "Archived $name"
                         r.queued -> "$name will be archived after this turn"
@@ -4175,6 +4199,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     val carried = drafts.value[sessionDraftKey(from)].orEmpty()
                     clearDraft(sessionDraftKey(from))
                     if (carried.isNotBlank()) setDraft(sessionDraftKey(canon), carried)
+                    queuedDrafts.move(from, canon)
                     _toast.value = "Renamed to $canon"; refreshSessions()
                 }
                 .onFailure { _toast.value = errText(it) }

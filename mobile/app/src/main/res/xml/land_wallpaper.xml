@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The buddy's land in the system's list of live wallpapers. -->
+<wallpaper xmlns:android="http://schemas.android.com/apk/res/android"
+    android:thumbnail="@drawable/wall_land_preview"
+    android:description="@string/wall_land_description" />

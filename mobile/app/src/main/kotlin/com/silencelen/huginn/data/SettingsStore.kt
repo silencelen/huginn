@@ -208,8 +208,15 @@ class SettingsStore(private val context: Context) : HuginnSettings {
         private val CHAT_RUNS = stringPreferencesKey("chat_runs")
         private val HEADROOM_STALLED = stringSetPreferencesKey("headroom_stalled")
         private val HEADROOM_LADDERED = stringPreferencesKey("headroom_laddered")
+        private val ACCOUNT_STOPS = stringPreferencesKey("account_stops")
         private val APP_LOCK = booleanPreferencesKey("app_lock")
         private val LIST_COLLAPSED = booleanPreferencesKey("list_collapsed")
+        private val BUDDY_SHOWN = booleanPreferencesKey("buddy_shown")
+        private val BUDDY_LOOKS_OUT = booleanPreferencesKey("buddy_looks_out")
+        private val BUDDY_MET = booleanPreferencesKey("buddy_met")
+        private val BUDDY_CALLS = booleanPreferencesKey("buddy_calls")
+        private val BUDDY_SOUNDS = booleanPreferencesKey("buddy_sounds")
+        private val BUDDY_TOLD = stringSetPreferencesKey("buddy_told")
         private val PUSH_TOKEN = stringPreferencesKey("push_token")
         private val PUSH_TOKEN_AT = longPreferencesKey("push_token_at")
         private val LAST_PUSH_AT = longPreferencesKey("last_push_at")
@@ -414,6 +421,48 @@ class SettingsStore(private val context: Context) : HuginnSettings {
 
     suspend fun setListCollapsed(value: Boolean) {
         context.dataStore.edit { it[LIST_COLLAPSED] = value }
+    }
+
+    /** The server's buddy, on this phone. Off hides it here and changes nothing on the server. */
+    val buddyShown: Flow<Boolean> = prefs.map { it[BUDDY_SHOWN] ?: true }
+
+    suspend fun setBuddyShown(value: Boolean) {
+        context.dataStore.edit { it[BUDDY_SHOWN] = value }
+    }
+
+    /** Whether it may come up over the message box of a conversation. */
+    val buddyLooksOut: Flow<Boolean> = prefs.map { it[BUDDY_LOOKS_OUT] ?: true }
+
+    suspend fun setBuddyLooksOut(value: Boolean) {
+        context.dataStore.edit { it[BUDDY_LOOKS_OUT] = value }
+    }
+
+    /** Whether it may call its person, with a notification on this phone. */
+    val buddyCalls: Flow<Boolean> = prefs.map { it[BUDDY_CALLS] ?: true }
+
+    suspend fun setBuddyCalls(value: Boolean) {
+        context.dataStore.edit { it[BUDDY_CALLS] = value }
+    }
+
+    /** Whether it is heard on this phone when somebody pets it. */
+    val buddySounds: Flow<Boolean> = prefs.map { it[BUDDY_SOUNDS] ?: true }
+
+    suspend fun setBuddySounds(value: Boolean) {
+        context.dataStore.edit { it[BUDDY_SOUNDS] = value }
+    }
+
+    /** What it has called them for that is not over yet ([com.silencelen.huginn.notify.BuddyCalling]). Null: nobody has looked yet. */
+    val buddyTold: Flow<Set<String>?> = prefs.map { it[BUDDY_TOLD] }
+
+    suspend fun setBuddyTold(value: Set<String>) {
+        context.dataStore.edit { it[BUDDY_TOLD] = value }
+    }
+
+    /** Whether the server had a buddy when it was last asked: the garden's tab is there from the start then. */
+    val buddyMet: Flow<Boolean> = prefs.map { it[BUDDY_MET] ?: false }
+
+    suspend fun setBuddyMet(value: Boolean) {
+        context.dataStore.edit { it[BUDDY_MET] = value }
     }
 
     /** Delivery health, so "is this working?" is answerable without guessing. */

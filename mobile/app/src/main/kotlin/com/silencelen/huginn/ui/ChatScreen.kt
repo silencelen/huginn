@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -126,6 +128,7 @@ fun ChatScreen(
     /** What this chat's Claude is asking (appd 3.17: `session` requests). */
     questions: List<com.silencelen.huginn.data.SessionQuestion> = emptyList(),
     questionDrafts: Map<String, QuestionDraft> = emptyMap(),
+    queuedDrafts: QueuedDraftBook? = null,
     onQuestionDraft: (String, QuestionDraft) -> Unit = { _, _ -> },
     onAnswerQuestion: (com.silencelen.huginn.data.SessionQuestion, kotlinx.serialization.json.JsonObject) -> Unit = { _, _ -> },
     /** The daemon's refusal of the last answer, drawn under the card. */
@@ -133,6 +136,8 @@ fun ChatScreen(
     questionAnswering: Boolean = false,
     /** A long-press verb was picked, with the row's whole text. */
     onSelectionAction: (SelectionAction, String) -> Unit = { _, _ -> },
+    /** Something of its own right above the message box, as on a session ([SessionScreen]). */
+    overMessage: @Composable (LazyListState, MutableInteractionSource, free: Boolean) -> Unit = { _, _, _ -> },
 ) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -170,11 +175,18 @@ fun ChatScreen(
     // opening, took their height out of the viewport and left the newest message
     // below the fold. The desktop's fix for exactly that lives in the shared one,
     // and so do its tests.
+    val drags = remember(chatId) { MutableInteractionSource() }
+    val pendingEdits = rememberQueuedMessages(
+        chatId, chat = true,
+        onDelete = onDeletePending, onEdit = onEditPending, onAnswered = onPendingAnswered, book = queuedDrafts,
+    )
     val follow = FollowNewest(
         listState = listState,
         itemCount = itemCount,
-        revision = tailRevision(page?.nextOffset, events.size, streamingText?.length, activeTool),
+        revision = tailRevision(page?.nextOffset, events.size, streamingText?.length, activeTool, pendingEdits.says),
         key = chatId,
+        scrollbar = drags,
+        writing = pendingEdits.writing(rows, rowKeys),
     )
 
     if (voiceOpen) {
@@ -266,10 +278,6 @@ fun ChatScreen(
               // deliberate dismissal.
               androidx.compose.runtime.key(selectionReset.value) {
               androidx.compose.foundation.text.selection.SelectionContainer {
-                val pendingEdits = rememberQueuedMessages(
-                    chatId, chat = true,
-                    onDelete = onDeletePending, onEdit = onEditPending, onAnswered = onPendingAnswered,
-                )
                 androidx.compose.runtime.CompositionLocalProvider(
                     // Around the transcript ONLY: the composer is not a row.
                     LocalTranscriptSelection provides TranscriptSelectionHost { text, at ->
@@ -319,6 +327,7 @@ fun ChatScreen(
         // compact card is the answerable surface, pinned above the composer like
         // a session's and scrolling inside a cap for the same reason.
         val cardQuestion = PromptGate.cardQuestion(questions)
+        overMessage(listState, drags, cardQuestion == null && !selection.active)
         // ⚠⚠ MEASURED FROM THE BOTTOM UP (ComposerStack), as on a session: the
         // composer first, then the verbs bar, then the card inside what is left.
         ComposerStack(

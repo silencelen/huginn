@@ -28,6 +28,9 @@
          of whether it is warranted is the person who owns both the phone and the host
          it watches. Asking is all it does: the system dialogue decides. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- One of its services is a live wallpaper. A phone that has none of those can have the app all the same. -->
+    <uses-feature android:name="android.software.live_wallpaper" android:required="false" />
+
     <!-- No install permission, on purpose. The in-app self-updater used to hold
          one; Play Protect flagged each new sideloaded build as possibly harmful,
          and that permission was the strongest downloader-like signal the APK
@@ -51,6 +54,14 @@
              check answers "no recognizer" on a phone carrying Google's. -->
         <intent>
             <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <!-- The system's preview of a live wallpaper, and its list of them: whoever has neither is not offered the
+             buddy's land (LandWallpaper.preview). -->
+        <intent>
+            <action android:name="android.service.wallpaper.CHANGE_LIVE_WALLPAPER" />
+        </intent>
+        <intent>
+            <action android:name="android.service.wallpaper.LIVE_WALLPAPER_CHOOSER" />
         </intent>
         <!-- The store app that installs this app's updates (UpdateHandoff): a
              launch-intent lookup for a package not named here answers null on
@@ -185,6 +196,13 @@
             android:exported="false"
             android:enabled="true" />
 
+        <!-- The Go on / Not now buttons under what the buddy would like to make. Not
+             exported, and bounded like the ones above. -->
+        <receiver
+            android:name=".notify.BuddyAnswerReceiver"
+            android:exported="false"
+            android:enabled="true" />
+
         <!-- Receives what was typed into a notification's reply box. Not exported
              for the same reason: the PendingIntent that carries the text has to be
              mutable, but only this app can hand it out. -->
@@ -214,6 +232,34 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/fleet_widget_info" />
         </receiver>
+
+        <!-- The server's buddy, in its meadow. -->
+        <receiver
+            android:name=".widget.BuddyWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_buddy_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/buddy_widget_info" />
+        </receiver>
+
+        <!-- The land the server's buddy lives in, as a live wallpaper. Exported as every one has to be: only the system
+             holds BIND_WALLPAPER. -->
+        <service
+            android:name=".wall.LandWallpaper"
+            android:exported="true"
+            android:label="@string/wall_land_label"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/land_wallpaper" />
+        </service>
 
         <!-- The ask bar: a search-bar widget that opens AskActivity. -->
         <receiver
