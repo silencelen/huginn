@@ -1403,10 +1403,16 @@ class SessionController(
          * gets without the flag both land in [screenError], in the daemon's words.
          */
         shell: Boolean = false,
+        /**
+         * What the Screen tab showed when this was sent there: a line for the shell in it goes to it ([HuginnClient.sendLine]).
+         * Null for one sent elsewhere. A page and a `!` command are for Claude, wherever they are sent.
+         */
+        seen: Screen? = null,
     ): Boolean {
         _echo.value = LocalEcho.otherKey(_echo.value)
         return runCatching {
-            client.sendKeys(
+            if (seen != null && thenEnter && scratchpadId == null && !shell) client.sendLine(name, text, seen)
+            else client.sendKeys(
                 name,
                 text = text,
                 keys = if (thenEnter) listOf("Enter") else emptyList(),
@@ -1415,8 +1421,16 @@ class SessionController(
             )
         }
             .onSuccess { noteSend(it) }
-            .onFailure { _screenError.value = it.message ?: "could not send" }
-            .isSuccess
+            .fold(
+                onSuccess = { true },
+                onFailure = {
+                    // The text is in the pane already, or may be, so the box must not get it back. The line over the box says
+                    // so, and stays: the next frame of the pane takes [screenError] away.
+                    if (it is HuginnClient.LeftAtPromptException) _draftNotice.value = SharedQueue.leftAtPrompt(it.how, text, it.message)
+                    else _screenError.value = it.message ?: "could not send"
+                    it is HuginnClient.LeftAtPromptException
+                },
+            )
     }
 
     // ------------------------------------------------------------ the send queue
@@ -1457,6 +1471,8 @@ class SessionController(
      *
      * Cleared by [dismissDraftNotice] or by the next send — a notice about the
      * message before last is noise about something already dealt with.
+     *
+     * The same line says it when a text went to a shell and is not through there ([sendLineNow]).
      */
     val draftNotice: StateFlow<String?> = _draftNotice.asStateFlow()
 

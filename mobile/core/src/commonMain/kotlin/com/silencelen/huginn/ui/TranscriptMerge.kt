@@ -171,6 +171,8 @@ fun mergeTranscriptTail(
         permissionMode = page.permissionMode ?: current.permissionMode,
         cwd = page.cwd ?: current.cwd,
         state = page.state ?: current.state,
+        // The reason belongs to the state it came with, and goes when that one goes.
+        needs = if (page.state != null) page.needs else current.needs,
         mode = page.mode ?: current.mode,
         claudeSessionId = page.claudeSessionId ?: current.claudeSessionId,
         lastActivityTs = page.lastActivityTs ?: current.lastActivityTs,

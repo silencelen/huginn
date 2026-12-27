@@ -154,7 +154,7 @@ class WatchService : Service() {
                                 knownHash = ev.watch.hash
                                 latest = ev.watch
                                 settings.noteContact(System.currentTimeMillis())
-                                WatchNotifier.apply(applicationContext, settings, ev.watch, client)
+                                WatchNotifier.apply(applicationContext, settings, ev.watch, client, gatherMs = AccountStops.GATHER_MS)
                                 update(ongoing("Watching huginn", summary(ev.watch)))
                             }
                             // Nothing changed, but the path is proven open — which is
@@ -213,12 +213,15 @@ class WatchService : Service() {
         else "Not connected: ${failure.take(60)}"
 
     /** The ongoing notification says what is happening, not merely that we exist. */
-    private fun summary(watch: Watch): String = ongoingSummary(
-        needing = watch.sessions.count { it.value == "attention" },
-        working = watch.sessions.count { it.value == "running" },
-        chatsRunning = watch.chats.count { it.value.running },
-        total = watch.sessions.size,
-    )
+    private fun summary(watch: Watch): String {
+        val states = Fleet.states(watch).values
+        return ongoingSummary(
+            needing = states.count { it == "attention" },
+            working = states.count { it == "running" },
+            chatsRunning = watch.chats.count { it.value.running },
+            total = states.size,
+        )
+    }
 
     private fun ongoing(title: String, text: String) =
         NotificationCompat.Builder(this, CHANNEL_ONGOING)

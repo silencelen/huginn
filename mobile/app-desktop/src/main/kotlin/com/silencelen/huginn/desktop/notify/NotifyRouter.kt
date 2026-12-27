@@ -3,7 +3,10 @@ package com.silencelen.huginn.desktop.notify
 import com.silencelen.huginn.data.PanePrompt
 import com.silencelen.huginn.ui.HeadroomRules
 import com.silencelen.huginn.data.Watch
+import com.silencelen.huginn.notify.AccountStops
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -51,12 +54,18 @@ class NotifyRouter(
     private val focusedTarget: () -> NavTarget?,
     /** This process's toast nonces; [Activations.resolve] redeems them. */
     private val nonces: ActivationNonces = ActivationNonces(),
+    /** The clock that stopped sessions are held by ([AccountStops]); a test has its own. */
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
 
     private val lock = Any()
     private var baseline = WatchBaseline()
     private var generation = 0L
     private var latestSessions: Map<String, String?> = emptyMap()
+    private var latestStopped: Set<String> = emptySet()
+
+    /** The next look at the same digest, for stopped sessions that are held so that others can join them. */
+    private var heldLook: Job? = null
 
     /**
      * The key of the target an outside link with no good nonce last put the
@@ -67,15 +76,29 @@ class NotifyRouter(
     /** For the status/diagnostics surfaces: which backend is live. */
     val backendName: String get() = notifier().name
 
-    fun onDigest(watch: Watch) {
+    fun onDigest(watch: Watch) = look(watch, again = null)
+
+    /** @param again the look this one repeats, because no digest comes for it: nothing, if one came after all. */
+    private fun look(watch: Watch, again: Long?) {
         val plan: NotifyPlan
         val gen: Long
         synchronized(lock) {
+            if (again != null && again != generation) return
             generation += 1
             gen = generation
-            latestSessions = watch.sessions
-            plan = NotifyRules.plan(baseline, watch, focusedTarget(), enabled())
+            // One that stopped over its account asks nothing.
+            latestStopped = AccountStops.of(watch)
+            latestSessions = watch.sessions - latestStopped
+            val nowMs = now()
+            plan = NotifyRules.plan(baseline, watch, focusedTarget(), enabled(), nowMs)
             baseline = plan.baseline
+            heldLook?.cancel()
+            heldLook = AccountStops.waitLeft(baseline.stops, nowMs, AccountStops.GATHER_MS)?.let { ms ->
+                scope.launch {
+                    delay(ms)
+                    look(watch, again = gen)
+                }
+            }
         }
 
         // Bounded, like the phone's PROMPT_FETCH_CAP: a burst of waiting sessions
@@ -102,6 +125,23 @@ class NotifyRouter(
                 )
 
                 is NotifyDecision.Attention -> scope.launch { attention(decision.session, gen, enrich) }
+
+                is NotifyDecision.Stopped -> {
+                    val target = NotifyRules.stoppedTarget(decision.sessions)
+                    // THE GUARD of the class header, for a look that no digest had come for: one can have come since.
+                    val over = synchronized(lock) { gen != generation && decision.sessions.none { it in latestStopped } }
+                    if (!over) post(
+                        NotifyRequest(
+                            key = target.key,
+                            title = AccountStops.title(decision.sessions),
+                            body = AccountStops.text(decision.sessions, room = BODY_ROOM),
+                            // They wait for their person like a question does. There is nothing to press yet: what they
+                            // ask comes with the next message to them.
+                            urgent = true,
+                            target = target,
+                        )
+                    )
+                }
 
                 // --- headroom. All plain news except the downgrade, which is the
                 // only one of the four the reader may want to reverse.
@@ -307,6 +347,9 @@ class NotifyRouter(
     }
 
     companion object {
+        /** So much of a body is drawn wherever it is posted: a Windows toast has the least room. */
+        const val BODY_ROOM: Int = 200
+
         /** How many freshly-waiting sessions still get their question fetched. */
         const val PROMPT_FETCH_CAP: Int = 3
 

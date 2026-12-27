@@ -2,6 +2,8 @@ package com.silencelen.huginn.desktop.tray
 
 import com.silencelen.huginn.data.Watch
 import com.silencelen.huginn.desktop.notify.NotifyRules
+import com.silencelen.huginn.notify.Fleet
+import com.silencelen.huginn.ui.SessionNeeds
 
 /** What the tray icon is saying at a glance. */
 enum class TrayState { IDLE, WORKING, ATTENTION }
@@ -20,6 +22,8 @@ data class TraySummary(
     val attention: List<String>,
     val workingSessions: Int,
     val workingChats: Int,
+    /** Those that wait because they stopped over their account, and have asked nothing: see [TrayModel.attentionLabel]. */
+    val stopped: Set<String> = emptySet(),
 ) {
     val working: Int get() = workingSessions + workingChats
 }
@@ -34,8 +38,11 @@ object TrayModel {
     fun summarize(watch: Watch?): TraySummary {
         if (watch == null) return TraySummary(TrayState.IDLE, "Huginn — not connected", emptyList(), 0, 0)
 
-        val attention = watch.sessions.filterValues { it == NotifyRules.ATTENTION }.keys.toList()
-        val workingSessions = watch.sessions.values.count { it == RUNNING }
+        val sessions = Fleet.states(watch)
+        val stopped = watch.needs.filterValues { it == SessionNeeds.ACCOUNT }.keys
+        // Those that ask something first: the menu has room for few, and many can stop at once.
+        val attention = sessions.filterValues { it == NotifyRules.ATTENTION }.keys.sortedBy { it in stopped }
+        val workingSessions = sessions.values.count { it == RUNNING }
         val workingChats = watch.chats.values.count { it.running }
         val working = workingSessions + workingChats
 
@@ -56,8 +63,12 @@ object TrayModel {
         }
         val tooltip = if (parts.isEmpty()) "Huginn — idle" else "Huginn — " + parts.joinToString(" · ")
 
-        return TraySummary(state, tooltip, attention.take(MENU_ATTENTION_CAP), workingSessions, workingChats)
+        return TraySummary(state, tooltip, attention.take(MENU_ATTENTION_CAP), workingSessions, workingChats, stopped)
     }
+
+    /** One of [TraySummary.attention] in the menu: that it needs its person, or what stopped it. */
+    fun attentionLabel(summary: TraySummary, name: String): String =
+        SessionNeeds.line(name, NotifyRules.ATTENTION, SessionNeeds.ACCOUNT.takeIf { name in summary.stopped })
 
     /** The daemon's word for "Claude is working in this session". */
     private const val RUNNING = "running"

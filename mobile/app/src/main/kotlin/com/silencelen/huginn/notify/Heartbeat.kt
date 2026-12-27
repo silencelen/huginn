@@ -97,6 +97,33 @@ object Heartbeat {
         if (pushesReceived > 0L && pushesSent <= pushesReceived) RELAXED_INTERVAL_MS
         else INTERVAL_MS
 
+    /** So long after the last push that came here another one is still counted on. */
+    private const val PUSHES_COME_MS = 7 * 24 * 60 * 60 * 1000L
+
+    /**
+     * Whether it is worth waiting for a push of the server's. Not by the tally of [intervalFor]: there the one that is on its way
+     * is missing, and so is every one that was lost on some other day.
+     */
+    fun pushArrives(lastPushAt: Long, nowMs: Long): Boolean = lastPushAt > 0 && nowMs - lastPushAt < PUSHES_COME_MS
+
+    /**
+     * When to look next: after [intervalMs], or as soon as sessions that stopped have waited long enough for the server's push
+     * ([AccountStops.PUSH_MS]) and this phone has to tell of them. A wait that is over already is no reason: with the server
+     * out of reach that would be a look every moment.
+     */
+    fun nextIn(intervalMs: Long, stops: AccountStops.State, nowMs: Long): Long =
+        AccountStops.waitLeft(stops, nowMs, AccountStops.PUSH_MS)?.takeIf { it in 1 until intervalMs } ?: intervalMs
+
+    /** The same by what this phone has written down. The alarm is one: whoever sets it again asks here, or puts off those that wait. */
+    suspend fun nextIn(settings: SettingsStore, nowMs: Long): Long = nextIn(
+        intervalFor(
+            runCatching { settings.pushesSent.first() }.getOrDefault(0L),
+            runCatching { settings.pushesReceived.first() }.getOrDefault(0L),
+        ),
+        runCatching { settings.accountStops.first() }.getOrDefault(AccountStops.State()),
+        nowMs,
+    )
+
     private const val REQUEST = 4713
 
     private fun intent(context: Context) = PendingIntent.getBroadcast(
@@ -172,10 +199,7 @@ class HeartbeatReceiver : BroadcastReceiver() {
             //
             // Same PendingIntent and request code, so the refinement at the end
             // REPLACES this rather than stacking a second alarm.
-            suspend fun armFromHealth() = Heartbeat.arm(app, Heartbeat.intervalFor(
-                runCatching { settings.pushesSent.first() }.getOrDefault(0L),
-                runCatching { settings.pushesReceived.first() }.getOrDefault(0L),
-            ))
+            suspend fun armFromHealth() = Heartbeat.arm(app, Heartbeat.nextIn(settings, System.currentTimeMillis()))
             runCatching { armFromHealth() }
 
             var rearm = true

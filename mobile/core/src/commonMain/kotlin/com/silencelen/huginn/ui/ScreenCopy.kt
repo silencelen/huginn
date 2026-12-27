@@ -131,7 +131,7 @@ internal fun logicalLines(lines: List<String>, width: Int): List<String> {
 }
 
 /** Columns this text occupies in a terminal — not characters, not code points. */
-private fun displayWidth(s: String): Int {
+internal fun displayWidth(s: String): Int {
     var w = 0
     var i = 0
     while (i < s.length) {
@@ -140,6 +140,19 @@ private fun displayWidth(s: String): Int {
         w += TerminalGrid.charWidth(cp)
     }
     return w
+}
+
+/** What of [s] stands in its first [columns], with the marks on the last character there. */
+internal fun firstColumns(s: String, columns: Int): String {
+    var w = 0
+    var i = 0
+    while (i < s.length) {
+        val cp = s.codePointAt(i)
+        w += TerminalGrid.charWidth(cp)
+        if (w > columns) break
+        i += if (cp > 0xFFFF) 2 else 1
+    }
+    return s.take(i)
 }
 
 // ⚠ ESC IS IN THE NEGATED CLASS, and not only because the scan now runs on

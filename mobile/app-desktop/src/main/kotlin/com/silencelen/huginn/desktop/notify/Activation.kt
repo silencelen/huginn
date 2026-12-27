@@ -44,6 +44,12 @@ data class NavTarget(val kind: TargetKind, val id: String) {
          * "Untitled - not found" after setup (run 3).
          */
         val SETUP_TEST = NavTarget(TargetKind.CHATS, "huginn-setup-test")
+
+        /**
+         * The list of sessions itself, for a notice about several of them. No session can have this id: a tmux name has no
+         * colon.
+         */
+        val SESSION_LIST = NavTarget(TargetKind.SESSIONS, ":list")
     }
 }
 

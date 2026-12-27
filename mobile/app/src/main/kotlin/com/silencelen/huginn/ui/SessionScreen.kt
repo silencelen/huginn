@@ -85,6 +85,8 @@ fun SessionScreen(
     draft: String,
     onDraft: (String) -> Unit,
     onSendText: (String, Boolean) -> Unit,
+    /** The same from the Screen tab, where it is for whatever reads the pane, and not only for Claude. */
+    onSendAtScreen: (String, Boolean) -> Unit = onSendText,
     onSendKeys: (List<String>) -> Unit,
     onLive: (LiveInput.Op) -> Unit,
     /** Live typing turned on or off — see TerminalScreen; the lease rides on it. */
@@ -420,7 +422,9 @@ fun SessionScreen(
                     fontScale = fontScale,
                     onFontScale = onFontScale,
                     onGeometry = onGeometry,
-                    onSendText = onSendText,
+                    onSendText = onSendAtScreen,
+                    draftNotice = draftNotice,
+                    onDismissDraftNotice = onDismissDraftNotice,
                     onSendKeys = onSendKeys,
                     onLive = onLive,
                     onLiveMode = onLiveMode,
@@ -1118,7 +1122,9 @@ private fun SessionConversation(
 /** Header line shown in the app bar subtitle for a session. */
 @Composable
 fun SessionSubtitle(page: TranscriptPage?, screen: Screen?) {
-    val bits = buildList {
+    // Why it needs somebody, where that is no question, comes before the four facts: those are on the Overview tab as well.
+    val why = SessionNeeds.why(page?.state, page?.needs)
+    val bits = if (why != null) listOf(why) else buildList {
         // The readable form, which keeps the version: "Opus 4.8", not "opus".
         (page?.modelDisplay ?: page?.model)?.let { add(it) }
         page?.gitBranch?.let { add(it) }
@@ -1129,13 +1135,16 @@ fun SessionSubtitle(page: TranscriptPage?, screen: Screen?) {
     Text(
         bits.joinToString("  ·  "),
         style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = if (why != null) LocalHuginnColors.current.stateAttention else MaterialTheme.colorScheme.onSurfaceVariant,
         fontWeight = FontWeight.Normal,
         // ONE LINE. Four facts joined with a wide separator wrap on a phone, and
         // the second line grew UNDER the bar's action slot — "auto mode · 77x50"
         // reading out from behind an icon. The bar is a place for a title and a
         // hint, not for a table; what does not fit is on the Overview tab.
-        maxLines = 1,
+        // The reason stands nowhere else on this page, so it may take a second
+        // line. The bar has the height for that; where the letters are set
+        // larger it has not, and Compose gives it the one that fits.
+        maxLines = if (why != null) 2 else 1,
         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
     )
 }

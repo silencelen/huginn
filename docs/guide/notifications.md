@@ -13,6 +13,7 @@ three ways, and they are designed not to say the same thing twice:
 | Event | Computer | Android app | Server alert (push, relay) |
 |---|---|---|---|
 | A session needs you: a question or permission prompt is waiting | yes | yes, with answer buttons | yes, with the question |
+| Sessions that Claude Code stopped over their sign-in, mostly because the server's account changed | only from the desktop app | yes | yes |
 | A chat finished | yes | yes, with a reply box | yes |
 | A session that ran 5 minutes or more went idle, with no terminal attached | no | only by push | yes |
 | A session stopped at a usage limit, resumed, or was moved to another model | yes | yes | yes |
@@ -33,6 +34,22 @@ Some things never notify:
 Opening a chat or session clears its notification. The server does not send a second "needs
 you" alert for the same session within 30 minutes, unless the earlier question was answered
 first.
+
+## Sessions stopped by an account switch
+
+When the server changes its Claude account, the sessions that are at work stop one after the other
+([why](usage-limits.md#saved-logins-and-switching)). Those that stop within a minute are one
+notification that names them, such as "3 sessions need you", and not one each. What stops after that
+is in the next one, ten minutes later at the earliest, which takes the place of the last. Opening it
+leads to the list of sessions, or to the session, if it is only one. It has no answer buttons:
+nothing is asked until the next message to a session. The question that comes up then has its own
+notification, like any other, whoever sent that message. The notice goes when none of them is
+stopped any more.
+
+On Android it is the server's push. When none comes, the app shows it by itself: within a few
+minutes while **Watch continuously** is on, otherwise at its next check. On a computer the desktop
+app shows it, whenever it is the one that shows notifications (see [On a
+computer](#on-a-computer)).
 
 ## Answered elsewhere
 

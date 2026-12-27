@@ -301,7 +301,8 @@ private fun ComposerNoticeLine(notice: ComposerNotice) {
             notice.text,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 3,
+            // It can hold a whole command that stands nowhere else any more (SendQueue.leftAtPrompt).
+            maxLines = 6,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )

@@ -20,7 +20,7 @@ activity: its last message or tool call, not the last time its screen redrew.
 | State | Meaning |
 |---|---|
 | working | Claude Code is running a turn. |
-| needs you | A question or permission prompt is on screen, waiting for an answer. |
+| needs you | A question or permission prompt is on screen, waiting for an answer. Or Claude Code stopped the session over its sign-in, mostly after an account switch, and its row says so; see [Saved logins and switching](usage-limits.md#saved-logins-and-switching). |
 | waiting | Claude Code is idle, ready for your next message. |
 | shell | No Claude Code is running in the session, only a shell. |
 
@@ -69,6 +69,14 @@ typing.
   time.
 - **A terminal is attached.** The pane keeps that terminal's size, and the view says so.
   **Fit anyway** resizes it, which shrinks the other person's window.
+- **Sending to a shell.** Where Claude Code has ended and you are at the shell's prompt, a line you
+  send here runs there as a command. A message with files does not, nor does anything you send from
+  the Conversation tab or before the pane shows that prompt: those are for Claude, and you are told
+  that it is not running. Nor does a line that you send while a command runs, or a password is asked
+  for: type that with **Live** on. Lines that you send one after the other run one after the other.
+  When the connection breaks in the middle of one, you are told which line it was, and that it may
+  be at the prompt already. As long as it stands there, no other line is typed behind it: that one
+  comes back to the box.
 - **Typing.** Turn on **Live** to send keystrokes as you type. On Android a key row adds what a
   phone keyboard lacks: Esc, Shift+Tab, Tab, the arrows, Ctrl+C, Ctrl+D, Ctrl+L, Ctrl+R, Page Up
   and Page Down.

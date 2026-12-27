@@ -575,6 +575,17 @@ private fun SessionRow(
             }
         },
         detail = {
+            // Why it needs somebody, where that is no question: under the "needs you" beside its name. Always whole: beside an
+            // open session the list is a narrow column.
+            if (!restarting) SessionNeeds.why(s.state, s.needs)?.let { why ->
+                Text(
+                    why,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.stateAttention,
+                    modifier = Modifier.padding(top = Scale.s4),
+                )
+            }
+
             if (s.compacting) {
                 CompactingChip(Modifier.padding(top = Scale.s4))
             }

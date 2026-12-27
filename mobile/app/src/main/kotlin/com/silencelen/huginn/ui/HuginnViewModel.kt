@@ -69,6 +69,7 @@ import com.silencelen.huginn.notify.AppLock
 import com.silencelen.huginn.notify.Heartbeat
 import com.silencelen.huginn.notify.PushTally
 import com.silencelen.huginn.notify.HuginnMessagingService
+import com.silencelen.huginn.notify.WatchNotifier
 import com.silencelen.huginn.notify.WatchService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -752,6 +753,11 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { settings.setListCollapsed(next) }
     }
 
+    /** The list back on screen, for somebody who was sent to the list itself. Read off the store first, on a cold start. */
+    fun revealList() {
+        viewModelScope.launch { awaitReady(); if (_listCollapsed.value) toggleListCollapsed() }
+    }
+
     /** Whether the host can push, and whether THIS phone has registered to receive it. */
     private val _push = MutableStateFlow<PushStatus?>(null)
     val push: StateFlow<PushStatus?> = _push.asStateFlow()
@@ -1196,6 +1202,12 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         _lastOpenSession.value = next
         viewModelScope.launch { runCatching { settings.setLastOpenSession(next) } }
     }
+
+    /** This session is on the screen now: the notice that it has stopped is read. */
+    fun stopRead(name: String) {
+        viewModelScope.launch { runCatching { WatchNotifier.stopRead(getApplication<Application>(), settings, name) } }
+    }
+
     private var draftSaveJob: Job? = null
 
     fun setDraft(key: String, text: String) {
@@ -1338,12 +1350,18 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        // ⚠ POSTED, EACH OF THESE (`Dispatchers.Main`), OR THE APP CAN DIE AS IT STARTS. This scope begins at once, on the thread
+        // that is still making the model, and settings that were read before answer without a wait: it would go on to a field that
+        // stands further down in this class and is not there yet.
+        //
         // A project push re-reads the project the page has open (ProjectPushes):
         // a roster change that lands while the page is up has to appear on it.
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.Main) {
             com.silencelen.huginn.notify.ProjectPushes.changed.collect { id -> onProjectPushed(id) }
         }
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.Main) { com.silencelen.huginn.widget.BuddyWidget.follow(app, buddy.keeper.state, settings) }
+        viewModelScope.launch(Dispatchers.Main) { com.silencelen.huginn.wall.LandWallpaper.follow(app, buddy.keeper.state) }
+        viewModelScope.launch(Dispatchers.Main) {
             baseUrlNow = settings.baseUrl.first()
             tokenNow = settings.token.first()
             clientIdNow = settings.clientId()
@@ -1675,10 +1693,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             // At the cadence push health has earned, so a restart does not reset a
             // relaxed alarm back to waking the device every ten minutes.
-            Heartbeat.arm(app, Heartbeat.intervalFor(
-                runCatching { settings.pushesSent.first() }.getOrDefault(0L),
-                runCatching { settings.pushesReceived.first() }.getOrDefault(0L),
-            ))
+            Heartbeat.arm(app, Heartbeat.nextIn(settings, System.currentTimeMillis()))
         }
         // Created up front, not on first use: a channel Android has never seen does
         // not appear in the app's notification settings, so the two kinds could only
@@ -2020,8 +2035,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     _plan.value = null
                     refreshPlan()
                     refreshSavedAccounts()
-                    _toast.value = "Now signed in as ${it.email ?: "another account"}. " +
-                        "Running sessions keep the old one until they restart."
+                    _toast.value = AccountNotes.switched(it.email)
                 }
                 .onFailure { _toast.value = errText(it) }
             _switching.value = false
@@ -2412,8 +2426,9 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         val cancelled = WrapUpWatch.cancelled(windingDown, rows)
         windingDown = WrapUpWatch.winding(rows)
         _sessions.value = rows
+        queuedDrafts.follow(rows.associate { it.name to it.createdAt })
         if (cancelled.isEmpty()) return
-        _wrapUpNotices.value = _wrapUpNotices.value + cancelled.associateWith { WrapUpWatch.NOTICE }
+        _wrapUpNotices.value = _wrapUpNotices.value + cancelled.associateWith { name -> WrapUpWatch.notice(rows.firstOrNull { it.name == name }) }
     }
 
     /** Which sessions were winding down at the last reading. See [landSessions]. */
@@ -4699,19 +4714,21 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         agentEarlier.loadEarlier(retry)
     }
 
-    fun sendText(name: String, text: String, thenEnter: Boolean) {
+    /** @param atScreen sent on the Screen tab, where the person sees what reads the pane, as it is now: see [sendTextNow]. */
+    fun sendText(name: String, text: String, thenEnter: Boolean, atScreen: Boolean = false) {
         // ⚠ THE BOX EMPTIES NOW, NOT AFTER THE UPLOADS. Waiting with the text
         // still in it let a second tap send the same words again. See [SendPresses].
         // ⚠ AND THE STORED DRAFTS KEEP IT until the host takes it, written before
         // anything waits: see [UnsettledSends].
         val key = sessionDraftKey(name)
         val ticket = unsettled.open(key, text)
+        val seen = if (atScreen) _screen.value else null
         presses.press(viewModelScope, key, clearDraft = { clearDraft(key); keepDrafts() }) {
-            sendTextNow(name, text, thenEnter, ticket)
+            sendTextNow(name, text, thenEnter, ticket, seen)
         }
     }
 
-    private fun sendTextNow(name: String, text: String, thenEnter: Boolean, ticket: Long) {
+    private fun sendTextNow(name: String, text: String, thenEnter: Boolean, ticket: Long, seen: Screen?) {
         // The staged attachments ride this message, same contract as a chat send:
         // consumed here (and only if staged for THIS session) so they cannot ride
         // twice or cross surfaces. Claude in the pane reads the paths like any file.
@@ -4740,9 +4757,13 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         // The box was emptied at the press. Clearing it again here wiped whatever
         // was typed while the uploads settled, without sending it.
         setPadRef(padKey, null)
+        // From the Screen tab a line goes to the shell that was seen there, too ([HuginnClient.sendLine]). A `!` command, a
+        // page and files are for Claude, wherever they are sent.
+        val forThePane = seen != null && thenEnter && !shell && padId == null && taken.markers.isEmpty()
         viewModelScope.launch {
             runCatching {
-                client.sendKeys(
+                if (forThePane) client.sendLine(name, text, seen)
+                else client.sendKeys(
                     name,
                     text = text,
                     keys = if (thenEnter) listOf("Enter") else emptyList(),
@@ -4757,12 +4778,16 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                 settleSend(ticket)
                 noteSend(name, result)
             }.onFailure {
-                _toast.value = errText(it)
+                // At a shell the text can be in the pane already: back in the box it would go twice. Said over the box, where it
+                // stays: a toast about the next line would take its place at once.
+                val left = it as? HuginnClient.LeftAtPromptException
+                if (left != null) _draftNotices.value = _draftNotices.value + (name to SendQueue.leftAtPrompt(left.how, text, errText(it.cause ?: it)))
+                else _toast.value = errText(it)
                 // A refused send hands everything back: the composer was emptied
                 // on press, so without this the text and the attached page existed
                 // nowhere but a toast. Appended, never clobbered — newer typing
                 // outranks the restore, same as the chat path.
-                restoreDraft(sessionDraftKey(name), text)
+                if (left == null) restoreDraft(sessionDraftKey(name), text)
                 settleSend(ticket)
                 if (padId != null && padRefFor(padKey) == null) setPadRef(padKey, padId)
             }
@@ -4795,6 +4820,8 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
      * the queued line quietly disappearing. The daemon reports it now — on the
      * send's own answer when the delivery was synchronous, on `/typing`
      * otherwise — and this is where the reader is told.
+     *
+     * The same line says it when a text went to a shell and is not through there ([sendTextNow]).
      *
      * Cleared by [dismissDraftNotice] or by the next send into that session.
      */

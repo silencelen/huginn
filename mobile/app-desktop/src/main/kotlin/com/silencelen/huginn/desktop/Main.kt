@@ -342,6 +342,16 @@ fun main(args: Array<String>) {
     fun navigate(target: NavTarget, acknowledge: Boolean) {
         summon()
         if (target == NavTarget.SETUP_TEST) return
+        if (target == NavTarget.SESSION_LIST) {
+            // Whatever session is open there comes on screen with the list. No arrival, where the link proved nothing.
+            val open = store.sessionName.value
+            if (!acknowledge && open != null && store.view.value != View.SESSIONS) {
+                router.arrivedUnproven(NavTarget(TargetKind.SESSIONS, open))
+            }
+            store.openSessionList()
+            if (acknowledge) router.acknowledge(target)
+            return
+        }
         // Before the selection moves, so the ACKNOWLEDGEMENT effect below skips the
         // arrival this causes; and only if it will move, or there is none to skip.
         if (!acknowledge && selectedTarget() != target) router.arrivedUnproven(target)
@@ -695,7 +705,7 @@ fun main(args: Array<String>) {
                     // that answers "what is waiting on me" without opening
                     // anything.
                     for (name in summary.attention) {
-                        Item("$name needs you", onClick = { navigate(NavTarget(TargetKind.SESSIONS, name), acknowledge = true) })
+                        Item(TrayModel.attentionLabel(summary, name), onClick = { navigate(NavTarget(TargetKind.SESSIONS, name), acknowledge = true) })
                     }
                 }
 

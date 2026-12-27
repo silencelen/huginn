@@ -84,6 +84,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -92,6 +93,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -145,6 +147,7 @@ import com.silencelen.huginn.data.StatusHeadroom
 import com.silencelen.huginn.ui.AutoResumeChip
 import com.silencelen.huginn.ui.CompactingChip
 import com.silencelen.huginn.ui.fastQueuedWords
+import com.silencelen.huginn.ui.SessionNeeds
 import com.silencelen.huginn.ui.SessionStateMark
 import com.silencelen.huginn.ui.StreamPicker
 import com.silencelen.huginn.ui.StreamPickerRow
@@ -379,6 +382,7 @@ fun SessionView(
             effort = page?.effort,
             mode = screen?.liveMode ?: page?.permissionMode ?: row?.permissionMode,
             state = row?.state,
+            needs = row?.needs,
             branch = page?.gitBranch,
             // Live pane first (it moves every poll); the list row is the fallback
             // for the instant before the first screen arrives.
@@ -741,6 +745,8 @@ private fun SessionHeader(
     effort: String?,
     mode: String?,
     state: String?,
+    /** Why it needs somebody, where that is no question: see [SessionNeeds]. */
+    needs: String?,
     branch: String?,
     contextPercent: Int?,
     /** What the card behind the meter shows, and how it reads the breakdown. */
@@ -844,6 +850,31 @@ private fun SessionHeader(
                         ) {
                             Muted(name, Modifier.padding(start = 10.dp).widthIn(max = NAME_MAX))
                         }
+                    }
+                }
+                // On this line and none of its own: the height of this header is taken from the pane. What the title leaves is
+                // the reason's. Beside a long title it has the larger part of the line where that is enough for the whole of
+                // it, and else half; the tip has it whole.
+                SessionNeeds.why(state, needs)?.let { why ->
+                    val titleWants = rememberTextMeasurer().measure(title, MaterialTheme.typography.titleSmall, maxLines = 1).size.width
+                    Tip(
+                        why,
+                        // Measured before the title, which is weighted and so has the rest.
+                        Modifier.layout { reason, limits ->
+                            val larger = limits.maxWidth * 3 / 5
+                            val share = if (reason.maxIntrinsicWidth(limits.maxHeight) <= larger) larger else limits.maxWidth / 2
+                            val line = reason.measure(limits.copy(minWidth = 0, maxWidth = maxOf(limits.maxWidth - titleWants, share)))
+                            layout(line.width, line.height) { line.placeRelative(0, 0) }
+                        },
+                    ) {
+                        Text(
+                            why,
+                            style = DeskType.rowMeta,
+                            color = LocalHuginnColors.current.stateAttention,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 10.dp),
+                        )
                     }
                 }
             }
@@ -1889,6 +1920,8 @@ private fun Composer(
             // Captured before the composer is emptied: the reference belongs to
             // the message being sent, not to whatever is typed next.
             val padId = padRefId
+            // And so does what the pane shows: whoever sends from there means what is in it now.
+            val seen = if (tab == SessionTab.SCREEN) controller.screen.value else null
             onSent()
             onSent2()
             var posted = false
@@ -1909,7 +1942,10 @@ private fun Composer(
                     // Awaited, not fired-and-forgotten: the box was emptied on
                     // press, so a refusal with no answer left the text (and the
                     // attached page) existing nowhere.
-                    posted = if (full.isNotEmpty()) controller.sendLineNow(full, scratchpadId = if (shell) null else padId, shell = shell) else true
+                    // With files it is a message for Claude, wherever it is sent.
+                    posted = if (full.isNotEmpty()) controller.sendLineNow(
+                        full, scratchpadId = if (shell) null else padId, shell = shell, seen = seen.takeIf { taken.markers.isEmpty() },
+                    ) else true
                 } finally {
                     // take() parks for the whole upload on a scope that dies with
                     // this view, so leaving the session mid-upload cancels the

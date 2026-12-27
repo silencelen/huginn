@@ -49,17 +49,28 @@ object Fleet {
     private val json = Json { ignoreUnknownKeys = true }
 
     /**
+     * Each session's state as the list of sessions has it. A digest leaves one that stopped over its account the word its hook
+     * said last, mostly "idle", and names it in [Watch.needs]: it waits for its person all the same, and so does one with a
+     * reason that is not known here.
+     */
+    fun states(watch: Watch): Map<String, String?> =
+        watch.sessions.mapValues { (name, state) -> if (name in watch.needs) ATTENTION else state }
+
+    /**
      * Ranks the fleet the way a glance wants it: sessions that stopped and are
      * waiting on a person come first, then the ones actually working, then the
      * quiet remainder — alphabetical within each band so the order holds still
      * between observations instead of reshuffling under the reader's finger.
+     * A question comes before those that stopped over their account: of these
+     * there can be many at once, and a widget shows few.
      */
     fun snapshot(watch: Watch, atMs: Long): FleetSnapshot {
-        val ranked = watch.sessions.entries
+        val ranked = states(watch).entries
             .map { FleetSession(it.key, it.value) }
             .sortedWith(
                 compareBy(
                     { band(it.state) },
+                    { it.name in watch.needs },
                     { it.name.lowercase() },
                 )
             )

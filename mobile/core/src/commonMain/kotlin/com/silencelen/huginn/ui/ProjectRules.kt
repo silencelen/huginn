@@ -547,7 +547,7 @@ object ProjectRules {
      *
      * [ProjectMemberState.waitingFor] is appended when the registry said what it
      * is waiting for, because "needs you" and "needs you — input needed" are a
-     * different amount of help.
+     * different amount of help. A stop over its account has its own reason.
      */
     fun memberWords(member: ProjectMemberState): String = when {
         // Asked to wrap up (DELETE …/members/:role?end=1, or an approved roster
@@ -559,7 +559,7 @@ object ProjectRules {
         gone(member) -> "not running"
         else -> when (stateWord(member)) {
             "attention" -> {
-                val why = member.waitingFor?.trim()?.takeIf { it.isNotEmpty() }
+                val why = SessionNeeds.why("attention", member.needs) ?: member.waitingFor?.trim()?.takeIf { it.isNotEmpty() }
                 if (why == null) "needs you" else "needs you — $why"
             }
             "running" -> "working"

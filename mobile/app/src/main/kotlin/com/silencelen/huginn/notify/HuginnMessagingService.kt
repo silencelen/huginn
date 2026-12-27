@@ -202,6 +202,16 @@ class HuginnMessagingService : FirebaseMessagingService() {
         val shareAsk = com.silencelen.huginn.share.ShareRequestNotice.fromPush(kind, subject, data["payload"])
         if (shareAsk != null) posts += { com.silencelen.huginn.share.ShareRequestNotice.post(applicationContext, shareAsk) }
 
+        // Sessions stopped over their account: ONE notice for all of them. See [StopNotices].
+        val stopped = StopNotices.fromPush(kind, data["title"].orEmpty(), text, subject)
+        // Withheld, like a question, from whoever has the only one of them open.
+        val stopOnScreen = Foreground.showsSession(stopped?.session)
+        if (stopped != null && !stopOnScreen) {
+            posts += { SessionWatchWorker.post(
+                applicationContext, stopped.title, stopped.text, stopped.session, key = stopped.key, openSessions = stopped.openSessions, dress = dress,
+            ) }
+        }
+
         val idle = ProjectIdle.fromPush(kind, data["title"].orEmpty(), text, subject, data["payload"])
         if (idle != null && ProjectIdle.shows(idle)) {
             val a = ProjectIdle.postArgs(idle)
@@ -220,7 +230,7 @@ class HuginnMessagingService : FirebaseMessagingService() {
             ) }
         }
 
-        val redundant = proposal != null || headroom != null || chatAsk != null || idle != null || shareAsk != null ||
+        val redundant = proposal != null || headroom != null || chatAsk != null || idle != null || shareAsk != null || stopped != null ||
             kind == "session_resolved" || kind == "share_request" || when (kind) {
             "chat_finished" -> Foreground.showsChat(subject)
             "session_attention", "session_finished" -> Foreground.showsSession(subject)
@@ -279,6 +289,26 @@ class HuginnMessagingService : FirebaseMessagingService() {
                         runCatching {
                             val settings = SettingsStore(applicationContext)
                             settings.setNotifiedSessions(settings.notifiedSessions.first() + subject)
+                            waiting = WatchNotifier.waiting(settings).first()
+                            dress = BuddySigns.of(applicationContext).dressing(waiting.size)
+                        }
+                    }
+                    // Of several it names nobody to a program: whoever the next look finds stopped has been told of.
+                    if (stopped != null) {
+                        runCatching {
+                            val settings = SettingsStore(applicationContext)
+                            val before = settings.accountStops.first()
+                            val after = AccountStops.heardOfStops(before, stopped.session, System.currentTimeMillis())
+                            // Nothing was posted then, and what is up is about others.
+                            settings.setAccountStops(if (stopOnScreen) after.copy(notice = before.notice) else after)
+                            stopped.session?.let {
+                                // It asks nothing any more, and what it asked before it stopped can no longer be answered.
+                                settings.setNotifiedSessions(settings.notifiedSessions.first() - it)
+                                waiting = WatchNotifier.waiting(settings).first()
+                                PhoneNotices.takeDown(applicationContext, SessionWatchWorker.notificationIdFor(it))
+                            }
+                            // How many several of them are nobody knows before the next look: the sign goes in with that (BuddySigns.follow).
+                            dress = BuddySigns.of(applicationContext).dressing(waiting.size)
                         }
                     }
                     // The same claim for a ladder move, and for the same reason: the
@@ -317,10 +347,7 @@ class HuginnMessagingService : FirebaseMessagingService() {
                 if (settings.notifyEnabled.first()) {
                     // Read back AFTER recording the arrival, so this push counts
                     // toward the tally that decides the cadence.
-                    Heartbeat.arm(applicationContext, Heartbeat.intervalFor(
-                        settings.pushesSent.first(),
-                        settings.pushesReceived.first(),
-                    ))
+                    Heartbeat.arm(applicationContext, Heartbeat.nextIn(settings, now))
                 }
             }
             withTimeoutOrNull(15_000) { reconcile(applicationContext) }

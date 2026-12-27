@@ -14,6 +14,11 @@ import kotlin.math.roundToInt
  */
 object AccountNotes {
 
+    /** After a switch by hand: what new work is signed in with, and what becomes of the sessions that run. */
+    fun switched(email: String?): String =
+        "Now signed in as ${email?.takeIf { it.isNotBlank() } ?: "another account"}. " +
+            "Running sessions stop at one of their next steps, and then ask how to go on."
+
     /** A reset instant as the calendar says it; see [TimeWords.calendarWord]. */
     fun resetClock(atSec: Long?, nowMs: Long, fmt: TimeFormat): String =
         TimeWords.calendarWord(atSec?.times(1000L), nowMs, fmt)

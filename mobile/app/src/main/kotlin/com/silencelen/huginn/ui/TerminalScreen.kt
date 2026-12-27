@@ -80,6 +80,9 @@ fun TerminalScreen(
     onFontScale: (Float) -> Unit,
     onGeometry: (Int, Int) -> Unit,
     onSendText: (String, Boolean) -> Unit,
+    /** What became of a text sent from here that is not simply through, until [onDismissDraftNotice] or the next send. */
+    draftNotice: String? = null,
+    onDismissDraftNotice: () -> Unit = {},
     onSendKeys: (List<String>) -> Unit,
     onLive: (LiveInput.Op) -> Unit,
     /**
@@ -349,6 +352,7 @@ fun TerminalScreen(
                 canSend = true,
                 sendLabel = "Send and press Enter",
                 maxLines = 5,
+                notice = draftNotice?.let { com.silencelen.huginn.ui.system.ComposerNotice(it, onDismissDraftNotice) },
                 rowModifier = Modifier.imeAndSystemNavPadding(),
                 leading = {
                     DictationMicButton(

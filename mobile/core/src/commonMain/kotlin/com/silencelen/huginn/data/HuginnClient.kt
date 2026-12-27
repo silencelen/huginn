@@ -1,5 +1,7 @@
 package com.silencelen.huginn.data
 
+import com.silencelen.huginn.ui.PanePreview
+import com.silencelen.huginn.ui.SendQueue
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpSend
 import io.ktor.client.plugins.HttpTimeout
@@ -28,14 +30,17 @@ import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.io.IOException
 import kotlinx.serialization.Serializable
@@ -48,6 +53,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlin.concurrent.Volatile
 
 /**
  * Talks to huginn-appd. Every call carries the bearer token; a non-2xx response
@@ -182,7 +188,34 @@ class HuginnClient(
      */
     private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ShareCalls {
-    class HuginnException(val code: Int, override val message: String) : Exception(message)
+    class HuginnException(
+        val code: Int,
+        override val message: String,
+        /** Why, in a word for a program, where the daemon gives one; see [ApiReason]. */
+        val reason: String? = null,
+        /** The text of a refused send stands in the pane already, and must not be typed again. */
+        val typed: Boolean = false,
+    ) : Exception(message)
+
+    /**
+     * [sendLine] is not through, and its text is at the shell's prompt, or may be: [how] says what is known of it, and [message]
+     * why. Not a send that failed: whoever put the text back into its box would have it typed there twice.
+     */
+    class LeftAtPromptException(val how: Left, cause: Exception) : Exception(cause.message, cause) {
+        override val message: String get() = cause?.message ?: "no answer came"
+    }
+
+    /** What is known of a line for a shell that is not through. */
+    enum class Left {
+        /** Its text went out and no answer came: it may be at the prompt. There is no Enter behind it. */
+        MAYBE,
+
+        /** Its text is there, and its Enter is not. */
+        WITHOUT_ENTER,
+
+        /** Its text is there. Its Enter went out as well, and no answer came: it may have run. */
+        MAYBE_RUN,
+    }
 
     /**
      * Something answered at this address, and it was not huginn.
@@ -263,6 +296,9 @@ class HuginnClient(
          * while the phone slept and the app went on believing it was watching.
          */
         const val WATCH_READ_TIMEOUT_MS: Long = 60_000
+
+        /** By then the daemon has typed a text whose answer is lost ([sendLine]): that takes it some 200 ms. */
+        private const val TYPED_BY_THEN_MS: Long = 500
 
         /**
          * Route probing. Not one of the four tiers: this one is a question about
@@ -729,7 +765,8 @@ class HuginnClient(
 
     private fun errorFrom(code: Int, body: String): HuginnException {
         val msg = runCatching { json.decodeFromString<ApiError>(body).error }.getOrNull()
-        return HuginnException(code, msg ?: "HTTP $code")
+        val why = runCatching { json.decodeFromString<ApiReason>(body) }.getOrNull()
+        return HuginnException(code, msg ?: "HTTP $code", why?.reason, why?.typed == true)
     }
 
     private suspend fun call(
@@ -2076,7 +2113,109 @@ class HuginnClient(
             if (!shell) scratchpadId?.let { put("scratchpadId", JsonPrimitive(it)) }
             if (shell) put("shell", JsonPrimitive(true))
         }
-        return decode(post("/v1/sessions/${seg(name)}/keys", body = payload))
+        val message = text != null || scratchpadId != null
+        // A message goes with its Enter in one request, and the daemon types none where a shell is: it needs no turn.
+        if ("Enter" in sent && message) return type(name, payload)
+        // Nor does Esc, which has to stop a run whatever hangs before it. Only the Enter of a text goes first: behind Esc it would be another key.
+        if (!message && sent == listOf("Escape") && !turnsOf(name).enterComes) return type(name, payload)
+        return inTurn(name) { type(name, payload) }
+    }
+
+    private suspend fun type(name: String, body: Any): SendKeysResult = decode(post("/v1/sessions/${seg(name)}/keys", body = body))
+
+    /** What this app types into one session goes one after the other. */
+    private class Turns {
+        val turn = Mutex()
+
+        /** The last one that did not go through, as what is said of those that waited behind it: another one each time. */
+        @Volatile var stopped: HuginnException? = null
+
+        /** A line that may stand at the shell's prompt, as it is not through. */
+        @Volatile var left: String? = null
+
+        /** A text goes to the shell alone now, and its Enter comes after it. */
+        @Volatile var enterComes = false
+
+        fun stop() { stopped = HuginnException(0, SendQueue.notBehind(atPrompt = left != null)) }
+    }
+
+    private val turnsIn = HashMap<String, Turns>()
+
+    private fun turnsOf(name: String): Turns = synchronized(turnsIn) { turnsIn.getOrPut(name) { Turns() } }
+
+    /**
+     * Types when everything that was to be typed into the session before it is through, in the order of the calls.
+     *
+     * Not when one of those stopped while this one waited for it: behind a text that stands at a shell's prompt the two would be
+     * one command, and what is typed after a line is mostly meant to follow it.
+     */
+    private suspend fun <T> inTurn(name: String, types: suspend (Turns) -> T): T {
+        val turns = turnsOf(name)
+        val before = turns.stopped
+        return turns.turn.withLock {
+            turns.stopped?.let { if (it !== before) throw it }
+            try {
+                types(turns)
+            } catch (e: Exception) {
+                if (e !is CancellationException) turns.stop()
+                throw e
+            }
+        }
+    }
+
+    /**
+     * A line from the Screen tab, for whatever reads the pane there: [text] and its Enter, in one request.
+     *
+     * Where only a shell is left in the pane the daemon refuses that (409, reason `shell`): a message for Claude would run as a
+     * command. Whoever saw the shell when they pressed Send ([seen], what the tab showed then) means it, so the text goes once
+     * more, alone, and then its Enter: once, and for that reason only. Claude Code can end in the moment of the press: what was
+     * sent to it stays refused. So does what was typed before the refusal ([HuginnException.typed]), or it would stand there
+     * twice, and there is no Enter while it is still held ([SendKeysResult.landed]). Nothing else that is typed into the session
+     * from here gets between the two ([inTurn]). Where they are not both through it is a [LeftAtPromptException], but for a text
+     * that is certainly not there: that is a send that failed.
+     *
+     * No line is typed behind one that still stands at the prompt, whenever it is sent: the two would be one command. Whoever
+     * sends it can have seen nothing yet of what became of the last one, so the pane is looked at for that. The daemon can still
+     * be about to type that one when this app is told that the connection broke: so the next one waits a moment, and the look
+     * comes after its refusal, as the daemon goes by the order in which it is asked.
+     */
+    suspend fun sendLine(name: String, text: String, seen: Screen?): SendKeysResult = inTurn(name) { turns ->
+        if (turns.left != null) delay(TYPED_BY_THEN_MS)
+        val enter = JsonArray(listOf(JsonPrimitive("Enter")))
+        try {
+            type(name, buildJsonObject { put("text", JsonPrimitive(text)); put("keys", enter) }).also { if (it.landed) turns.left = null }
+        } catch (refused: HuginnException) {
+            if (refused.typed) turns.left = text
+            if (refused.code != 409 || refused.reason != "shell" || refused.typed || !PanePreview.showsShell(seen)) throw refused
+            turns.left?.let { if (PanePreview.standsAtCursor(screen(name), it)) throw HuginnException(0, SendQueue.notBehind(atPrompt = true)) }
+            turns.left = null
+            // Both or neither: whoever leaves the view in between would leave a command at the prompt that never runs.
+            withContext(NonCancellable) {
+                turns.enterComes = true
+                try {
+                    val typed = typeOnce(name, buildJsonObject { put("text", JsonPrimitive(text)) }, refused = null, lost = Left.MAYBE)
+                    if (typed.landed) typeOnce(name, buildJsonObject { put("keys", enter) }, refused = Left.WITHOUT_ENTER, lost = Left.MAYBE_RUN)
+                    else { turns.left = text; turns.stop() }
+                    typed
+                } catch (left: LeftAtPromptException) {
+                    turns.left = text
+                    throw left
+                } finally {
+                    turns.enterComes = false
+                }
+            }
+        }
+    }
+
+    /** One half of a line for a shell. Where it is not through the text is where [refused] says, or [lost] if it went out and no answer came. */
+    private suspend fun typeOnce(name: String, half: JsonObject, refused: Left?, lost: Left): SendKeysResult {
+        val body = OnceBody(json.encodeToString(JsonObject.serializer(), half), jsonMedia)
+        return try {
+            type(name, body)
+        } catch (e: Exception) {
+            val left = if (e is HuginnException || !body.asked) refused else lost
+            throw if (left == null) e else LeftAtPromptException(left, e)
+        }
     }
 
     /**
@@ -3308,6 +3447,24 @@ class HuginnClient(
         val resp = http().request { build("/v1/apps/${seg(id)}/icon", HttpMethod.Get, Tier.NORMAL, null) }
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, resp.bodyAsText())
         return resp.bodyAsBytes()
+    }
+
+    /**
+     * A body that is handed out ONCE, so its request cannot go out twice: OkHttp sends one again by itself when its connection
+     * breaks, though it may have arrived by then, but never one whose body is a stream (OneShotFrames has the same for the
+     * frames of a screen). [asked] says whether it was handed out: before that nothing of it has left.
+     */
+    private class OnceBody(text: String, override val contentType: ContentType) : OutgoingContent.WriteChannelContent() {
+        private val bytes = text.encodeToByteArray()
+        @Volatile var asked = false
+            private set
+
+        override val contentLength: Long = bytes.size.toLong()
+
+        override suspend fun writeTo(channel: ByteWriteChannel) {
+            asked = true
+            channel.writeFully(bytes)
+        }
     }
 
     /**

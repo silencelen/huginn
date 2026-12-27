@@ -1,6 +1,7 @@
 package com.silencelen.huginn.desktop.notify
 
 import com.silencelen.huginn.data.Watch
+import com.silencelen.huginn.notify.AccountStops
 import com.silencelen.huginn.notify.WatchCycle
 
 /**
@@ -24,12 +25,17 @@ data class WatchBaseline(
     val stalled: Set<String> = emptySet(),
     /** Sessions the ladder had moved, name → the family they were on. */
     val laddered: Map<String, String> = emptyMap(),
+    /** Who stopped over their account, and who was told. Such a session is not in [sessions]: it asks nothing yet. */
+    val stops: AccountStops.State = AccountStops.State(),
 )
 
 /** One thing to do about a digest. */
 sealed interface NotifyDecision {
     /** A session just started waiting on a question. Blocking: sound, and it stays up. */
     data class Attention(val session: String) : NotifyDecision
+
+    /** These stopped because the server's account changed. One notice for all of them, in place of the last one. */
+    data class Stopped(val sessions: List<String>) : NotifyDecision
 
     /** A chat finished a run. News: silent. */
     data class Finished(val chatId: String, val title: String?, val snippet: String?) : NotifyDecision
@@ -89,6 +95,9 @@ data class NotifyPlan(
  *   deferred — navigating away later must not make an already-seen question buzz.
  * - **`enabled = false` suppresses posts but never withdraws.** Turning
  *   notifications off must not strand whatever is currently on the screen.
+ * - **Sessions that stop over their account are one notice**, however many there
+ *   are and however long the last of them takes ([AccountStops]). They stop one
+ *   after the other, and no push gathers them for this app.
  */
 object NotifyRules {
 
@@ -96,12 +105,30 @@ object NotifyRules {
 
     fun chatKey(id: String): String = NavTarget(TargetKind.CHATS, id).key
 
+    /** Where a notice of stopped sessions leads and is filed: one alone where its question would be, several at their list. */
+    fun stoppedTarget(names: Collection<String>): NavTarget =
+        names.singleOrNull()?.let { NavTarget(TargetKind.SESSIONS, it) } ?: NavTarget.SESSION_LIST
+
     fun plan(
         previous: WatchBaseline,
         watch: Watch,
         focused: NavTarget?,
         enabled: Boolean,
+        /** Only for how long stopped sessions have been held, see [AccountStops.plan]. */
+        nowMs: Long = 0L,
     ): NotifyPlan {
+        // They have a notice of their own, and ask nothing yet, whatever the digest has as their state: what one of them asked
+        // before is over, and the question that comes up with the next message to it is as new as any (WatchCycle.asking).
+        val stopped = AccountStops.of(watch)
+        val sessions = watch.sessions - stopped
+        val stops = AccountStops.plan(
+            was = previous.stops,
+            stopped = stopped,
+            nowMs = nowMs,
+            waitMs = AccountStops.GATHER_MS,
+            seen = if (!previous.seeded || !enabled) stopped
+            else stopped.filterTo(HashSet()) { focused == NavTarget(TargetKind.SESSIONS, it) },
+        )
         val runsNow = watch.chats.mapValues { it.value.finishedRuns }
         val runningNow = watch.chats.filterValues { it.running }.keys
         // Hoisted rather than dereferenced repeatedly: `watch.headroom` is a
@@ -112,7 +139,7 @@ object NotifyRules {
         val ladderedNow = hr?.laddered.orEmpty()
         val next = WatchBaseline(
             seeded = true,
-            sessions = watch.sessions,
+            sessions = sessions,
             runs = runsNow,
             running = runningNow,
             // A daemon with no headroom block leaves both EMPTY, which is the same
@@ -120,6 +147,7 @@ object NotifyRules {
             // no headroom decision is ever reached.
             stalled = stalledNow,
             laddered = ladderedNow,
+            stops = stops.next,
         )
 
         // Absorbed silently. Note this happens even with notifications DISABLED:
@@ -138,10 +166,14 @@ object NotifyRules {
             // Not in the digest at all counts: killed, renamed, or the daemon
             // restarted. A "needs you" filed under a session that no longer exists
             // has to come down too.
-            if (watch.sessions[name] != ATTENTION) {
+            if (sessions[name] != ATTENTION) {
                 decisions += NotifyDecision.Withdraw(sessionKey(name))
             }
         }
+        // The next notice takes the place of the last where both are filed in one; else that one goes, as when it is over.
+        val over = stops.withdraw ?: previous.stops.notice?.takeIf { stops.tell.isNotEmpty() && stoppedTarget(it.names) != stoppedTarget(stops.tell) }
+        over?.let { NotifyDecision.Withdraw(stoppedTarget(it.names).key) }
+            ?.takeIf { it !in decisions }?.let { decisions += it }
 
         // A session that stopped being stalled is one the reader must not still be
         // looking at a "hit the limit" for: it resumed, it was typed into, or it
@@ -153,13 +185,14 @@ object NotifyRules {
         }
 
         // --- attention edges
-        for ((name, state) in watch.sessions) {
+        for ((name, state) in sessions) {
             if (state != ATTENTION) continue
             if (previous.sessions[name] == ATTENTION) continue
             if (!enabled) continue
             if (focused == NavTarget(TargetKind.SESSIONS, name)) continue
             decisions += NotifyDecision.Attention(name)
         }
+        if (stops.tell.isNotEmpty()) decisions += NotifyDecision.Stopped(stops.tell)
 
         // --- finishes, by counter (see the class header)
         val finished = WatchCycle.finishedSince(

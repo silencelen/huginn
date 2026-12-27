@@ -1,5 +1,7 @@
 package com.silencelen.huginn.ui
 
+import com.silencelen.huginn.data.Screen
+
 /**
  * ⚠⚠ P-14. THE ROW SHOWED A PROMPT NOBODY TYPED.
  *
@@ -70,6 +72,43 @@ object PanePreview {
     /** What a composer line SAYS, without the chevron and its gap. */
     fun composerText(line: String): String =
         line.trimStart { it.isGap() }.drop(1).trim { it.isGap() }
+
+    /** The box Claude Code is typed into: its mark (`!` for a command) and [NBSP]. A shell's `❯`, like a sent message's, has a space. */
+    private val BOX = Regex("^\\s*[❯>!]$NBSP")
+
+    /** A program that asks for a password, and shows nothing of what is typed: what was meant for the shell would be taken for one. */
+    private val PASSWORD = Regex("\\bpass(word|phrase)\\b.*:\\s*$", RegexOption.IGNORE_CASE)
+
+    /**
+     * Whether whoever looks at [screen] sees a shell that waits for a command: the cursor is behind its prompt, on the last row
+     * that has anything on it, and nothing of Claude Code's is open there, nor of a program that has the whole screen.
+     */
+    fun showsShell(screen: Screen?): Boolean {
+        val rows = screen?.lines.orEmpty().map { stripAnsi(it) }
+        val last = rows.indexOfLast { it.isNotBlank() }
+        if (screen == null || last < 0 || screen.cursorY != last || screen.cursorX == 0) return false
+        if (screen.side != null || PASSWORD.containsMatchIn(rows[last])) return false
+        // Claude Code can leave its last picture standing when it ends, box and question too. The shell is under that then, in the
+        // alternate screen as well, if it was killed there. What Claude Code itself draws under its box is indented.
+        val box = rows.indexOfLast { BOX.containsMatchIn(it) }
+        return if (box < 0) !screen.altScreen && screen.prompt == null else last > box && !rows[last][0].isWhitespace()
+    }
+
+    /**
+     * Whether [text] stands right before the cursor that [screen] shows: typed there, and not run. By its last line, and without
+     * the blanks, which are not drawn where a row ends. What a shell suggests stands behind the cursor, and is not typed.
+     */
+    fun standsAtCursor(screen: Screen, text: String): Boolean {
+        fun String.solid() = filterNot { it.isWhitespace() }
+        val typed = text.trim().lines().last().solid()
+        val rows = screen.lines.map { stripAnsi(it) }
+        // At the start of a row it is behind that text only if the text fills the row above. Else that one has run, or runs still.
+        if (screen.cursorX == 0 && displayWidth(rows.getOrNull(screen.cursorY - 1).orEmpty()) < screen.width) return false
+        var there = firstColumns(rows.getOrNull(screen.cursorY).orEmpty(), screen.cursorX).solid()
+        // A line that is wider than the pane goes on over several rows.
+        for (above in (minOf(screen.cursorY, rows.size) - 1) downTo 0) if (there.length < typed.length) there = rows[above].solid() + there
+        return typed.isNotEmpty() && there.endsWith(typed)
+    }
 
     /** The preview as rows, with the composer line marked as a hint. */
     fun rows(preview: List<String>): List<Row> =

@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.localTimeFormat
 import com.silencelen.huginn.ui.RowTimeTooltip
+import com.silencelen.huginn.ui.SessionNeeds
 import com.silencelen.huginn.ui.TimeWords
 
 /**
@@ -149,11 +150,12 @@ fun humanDuration(sec: Long): String = when {
  * @param stateSince epoch SECONDS, as the daemon reports it, or null/0 when it has
  *   recorded no transition. A missing timestamp shortens the sentence; it never
  *   invents a duration.
+ * @param needs why it needs somebody, where that is no question: see [SessionNeeds].
  */
-fun sessionStateTip(state: String?, stateSince: Long?, nowSec: Long): String {
+fun sessionStateTip(state: String?, stateSince: Long?, nowSec: Long, needs: String? = null): String {
     val what = when (state) {
         "running" -> "Working"
-        "attention" -> "Needs you"
+        "attention" -> listOfNotNull("Needs you", SessionNeeds.why(state, needs)).joinToString(" · ")
         "idle" -> "Waiting"
         null, "" -> return "No state recorded for this session yet"
         else -> state.replaceFirstChar { it.uppercase() }

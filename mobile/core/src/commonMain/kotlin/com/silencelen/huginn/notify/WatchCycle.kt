@@ -1,6 +1,7 @@
 package com.silencelen.huginn.notify
 
 import com.silencelen.huginn.data.SessionProject
+import com.silencelen.huginn.data.Watch
 import com.silencelen.huginn.ui.ProjectRules
 
 /**
@@ -30,6 +31,16 @@ object WatchCycle {
         /** True when this was the very first look and everything was absorbed silently. */
         val seeded: Boolean,
     )
+
+    /**
+     * Who asks something and waits for the answer. Kept from one observation to the next, it says whose question is new and whose
+     * is over.
+     *
+     * Not a session that stopped over its account ([AccountStops]), whatever the digest calls it: that one asks nothing yet, and
+     * is told of in another way. The question that comes with the next message to it is as new as any, for that message can be
+     * another session's, of which its person knows nothing.
+     */
+    fun asking(watch: Watch): Set<String> = watch.sessions.filterValues { it == "attention" }.keys - AccountStops.of(watch)
 
     /**
      * Which chats have finished since the previous observation.

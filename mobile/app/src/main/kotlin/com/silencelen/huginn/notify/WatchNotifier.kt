@@ -1,13 +1,14 @@
 package com.silencelen.huginn.notify
 
 import android.content.Context
-import androidx.core.app.NotificationManagerCompat
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.data.PanePrompt
 import com.silencelen.huginn.data.SessionProject
 import com.silencelen.huginn.data.SettingsStore
 import com.silencelen.huginn.data.Watch
 import com.silencelen.huginn.widget.FleetWidget
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -82,21 +83,48 @@ object WatchNotifier {
         settings: SettingsStore,
         watch: Watch,
         client: HuginnClient? = null,
-    ): WatchCycle.Outcome = guarded { applyNow(context, settings, watch, client) }
+        /**
+         * How long sessions that stop over their account wait for others to be told with them ([AccountStops]), on a phone
+         * that no push reaches. For whoever looks again at every change; who looks now and then tells at once.
+         */
+        gatherMs: Long = 0,
+        nowMs: Long = System.currentTimeMillis(),
+    ): WatchCycle.Outcome = guarded { applyNow(context, settings, watch, client, gatherMs, nowMs) }.also {
+        // The buddy last, and once the gate is open again: nothing that waits for an answer waits for its picture.
+        BuddySigns.of(context).follow(it.sessionsNeeding, hatched = watch.buddy != null, looks = watch.buddy?.sheet)
+        BuddyCaller.tell(context, settings, watch.buddy, client)
+    }
+
+    /** Everybody who waits for their person, by what this phone has heard last: those that ask something, and those that stopped over their account. */
+    fun waiting(settings: SettingsStore): Flow<Set<String>> =
+        combine(settings.notifiedSessions, settings.accountStops) { asking, stops -> asking + stops.stopped }
+
+    /** Read is dismissed: the notice of a stop ([StopNotices]) goes when [session], the only one in it, is opened. */
+    suspend fun stopRead(context: Context, settings: SettingsStore, session: String) = guarded {
+        if (settings.accountStops.first().notice?.names == setOf(session)) {
+            runCatching { PhoneNotices.takeDown(context, SessionWatchWorker.notificationIdFor(StopNotices.KEY)) }
+        }
+    }
 
     private suspend fun applyNow(
         context: Context,
         settings: SettingsStore,
         watch: Watch,
         client: HuginnClient?,
+        gatherMs: Long,
+        nowMs: Long,
     ): WatchCycle.Outcome {
+        // What there is of the buddy here is read from now on, beside all that comes before the first notice.
+        val signs = BuddySigns.of(context)
         // The widget's snapshot, recorded on EVERY observation and before the
         // seeding shortcut below: the very first look carries no transitions
         // worth announcing, but it is exactly as good a picture of the fleet as
         // any later one, and a freshly placed widget should not wait for the
         // second observation to say something.
         recordFleet(context, settings, watch)
-        val needing = watch.sessions.filterValues { it == "attention" }.keys
+        val needing = WatchCycle.asking(watch)
+        // These wait for their person as well, and have a notice of their own.
+        val stopped = AccountStops.of(watch)
         val running = watch.chats.filterValues { it.running }.keys
         val runsNow = watch.chats.mapValues { it.value.finishedRuns }
 
@@ -136,12 +164,29 @@ object WatchNotifier {
         settings.setStalledSessions(headroom.next.stalled)
         settings.setLadderedSessions(headroom.next.laddered)
 
+        // They are told together, by the server's push. Where pushes arrive this phone waits for that one, and tells of them
+        // itself only when none has come.
+        val pushArrives = Heartbeat.pushArrives(settings.lastPushAt.first(), nowMs)
+        val waitMs = if (pushArrives) AccountStops.PUSH_MS else gatherMs
+        val stopsBefore = settings.accountStops.first()
+        val stops = AccountStops.plan(
+            was = stopsBefore,
+            stopped = stopped,
+            nowMs = nowMs,
+            waitMs = waitMs,
+            // As below: what was so before the first look is no news, nor is what the reader has open.
+            seen = if (seeded) stopped.filterTo(HashSet()) { Foreground.showsSession(it) } else stopped,
+        )
+        if (stops.next != stopsBefore) settings.setAccountStops(stops.next)
+        // Nothing else may happen here until their wait is over.
+        AccountStops.waitLeft(stops.next, nowMs, waitMs)?.let { Heartbeat.arm(context, it) }
+
         if (!seeded) {
             settings.setNotifiedSessions(needing)
             settings.setRunningChats(running)
             settings.setChatRuns(runsNow)
             settings.setWatchSeeded(true)
-            return WatchCycle.Outcome(needing, running, notified = 0, seeded = true)
+            return WatchCycle.Outcome(needing + stopped, running, notified = 0, seeded = true)
         }
 
         var posted = 0
@@ -170,20 +215,29 @@ object WatchNotifier {
         }
 
         val previouslyNeeding = settings.notifiedSessions.first()
+        fun takeDown(key: String) {
+            runCatching { PhoneNotices.takeDown(context, SessionWatchWorker.notificationIdFor(key)) }
+        }
 
         // Questions that stopped waiting since the last look — answered in tmux,
         // from another device, or the session died. Their notifications come down,
         // here as well as on the push, because this is the path that runs when the
         // resolution push could not be delivered (app dead at the time) — the alarm
         // rediscovers the truth and the shade catches up.
-        for (name in previouslyNeeding - needing) {
-            runCatching {
-                NotificationManagerCompat.from(context)
-                    .cancel(SessionWatchWorker.notificationIdFor(name))
-            }
-        }
+        for (name in previouslyNeeding - needing) takeDown(name)
 
         val fresh = needing - previouslyNeeding
+        // The buddy with its sign goes in with each notice that something waits, that of the stopped ones too, if that is here
+        // already. What is not is put in once they are up (BuddySigns.follow).
+        val dress = if (fresh.isEmpty() && stops.tell.isEmpty()) null else signs.dressing((needing + stopped).size, hatched = watch.buddy != null)
+
+        if (stops.withdraw != null) takeDown(StopNotices.KEY)
+        if (stops.tell.isNotEmpty()) {
+            val a = StopNotices.postArgs(stops.tell, stops.tell.singleOrNull()?.let { projectsOf(client)[it] })
+            SessionWatchWorker.post(context, a.title, a.text, a.session, key = a.key, openSessions = a.openSessions, dress = dress)
+            posted++
+        }
+
         // Which of them are PROJECT sessions. The digest is name → state and
         // nothing else; the daemon joins the project onto the session ROWS, so
         // a cycle about to post reads them once (never when nothing is fresh).
@@ -247,10 +301,7 @@ object WatchNotifier {
         // you" for it comes down here too, for the finish no push delivered
         // (ChatAttention). Before the post below, and whether or not it posts.
         for (id in finished) {
-            runCatching {
-                NotificationManagerCompat.from(context)
-                    .cancel(SessionWatchWorker.notificationIdFor(ChatAttention.keyFor(id)))
-            }
+            runCatching { PhoneNotices.takeDown(context, SessionWatchWorker.notificationIdFor(ChatAttention.keyFor(id))) }
         }
 
         // Same rule for a chat whose finish the reader is already watching stream in.
@@ -280,7 +331,7 @@ object WatchNotifier {
         // of accumulating forever.
         if (runsNow != runsBefore) settings.setChatRuns(runsNow)
 
-        return WatchCycle.Outcome(needing, running, notified = posted, seeded = false)
+        return WatchCycle.Outcome(needing + stopped, running, notified = posted, seeded = false)
     }
 
     /**

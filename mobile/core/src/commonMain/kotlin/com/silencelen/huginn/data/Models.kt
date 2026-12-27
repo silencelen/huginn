@@ -1,10 +1,18 @@
 package com.silencelen.huginn.data
 
 import com.silencelen.huginn.ui.AppRules
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 // Wire models for huginn-appd's /v1 API. Every field the server may omit is
 // nullable with a default so an older app keeps parsing a newer server (the
@@ -258,6 +266,11 @@ data class Session(
      * NOT stale — see [SessionRuntime]. Read it as `runtime?.stale == true`.
      */
     val runtime: SessionRuntime? = null,
+    /**
+     * Why it needs somebody, beside `state: "attention"` and only there: see
+     * [com.silencelen.huginn.ui.SessionNeeds]. Null for a question, and from an older daemon.
+     */
+    val needs: String? = null,
 )
 
 @Serializable
@@ -1129,6 +1142,8 @@ data class TranscriptPage(
      * began.
      */
     val transcriptTruncated: Boolean = false,
+    /** Beside [state], as on the session's row: see [Session.needs]. */
+    val needs: String? = null,
 )
 
 /** Automatic account rotation state, held by the host. */
@@ -1337,6 +1352,16 @@ data class ChatDetail(
 
 @Serializable
 data class ApiError(@SerialName("error") val error: String? = null)
+
+/**
+ * The part of a refusal that is meant for a program, beside the sentence of [ApiError]. Read by itself: a word in a shape this
+ * client does not know must not cost the sentence.
+ *
+ * @param reason `shell`: only a shell is left in the pane, where a message would run as a command (`/keys`)
+ * @param typed and the text stands at its prompt already
+ */
+@Serializable
+internal data class ApiReason(val reason: String? = null, val typed: Boolean = false)
 
 /** A decoded SSE frame from a chat run. */
 sealed interface ChatEvent {
@@ -2358,7 +2383,33 @@ data class Watch(
      * which is not the same as none open: no card, no "Share screen".
      */
     val shares: List<Share>? = null,
+    /** This server's buddy; null when none has hatched, the daemon has none, or this client cannot read it. */
+    @Serializable(with = WatchBuddyOrNull::class)
+    val buddy: WatchBuddy? = null,
+    /**
+     * Why a session needs somebody, by name, for those where it is no question: see [Session.needs]. This alone says so in a
+     * digest: the state beside the name can be the word its hook said last. See [com.silencelen.huginn.notify.Fleet.states].
+     */
+    @Serializable(with = WatchNeeds::class)
+    val needs: Map<String, String> = emptyMap(),
 )
+
+/**
+ * [Watch.needs] as far as it can be read. A digest is decoded whole or not at all, and a reason in a shape this client does
+ * not know must not cost the sessions that wait in it.
+ */
+internal object WatchNeeds : KSerializer<Map<String, String>> {
+    private val strict = MapSerializer(String.serializer(), String.serializer())
+    override val descriptor: SerialDescriptor = strict.descriptor
+
+    override fun serialize(encoder: Encoder, value: Map<String, String>) = strict.serialize(encoder, value)
+
+    override fun deserialize(decoder: Decoder): Map<String, String> {
+        val input = decoder as? JsonDecoder ?: return strict.deserialize(decoder)
+        val sent = input.decodeJsonElement() as? JsonObject ?: return emptyMap()
+        return sent.mapNotNull { (name, word) -> (word as? JsonPrimitive)?.takeIf { it.isString }?.let { name to it.content } }.toMap()
+    }
+}
 
 /** The headroom half of a watch digest: only facts a notification acts on. */
 @Serializable
@@ -3213,6 +3264,9 @@ interface ProjectMemberState {
      * name never move. Read it through `memberLabel`, which falls back to the role.
      */
     val label: String? get() = null
+
+    /** Why it needs somebody, where that is no question: see [Session.needs]. */
+    val needs: String? get() = null
 }
 
 /**
@@ -3250,6 +3304,7 @@ data class ProjectLive(
     /** When the daemon took this observation. */
     val checkedAt: Long = 0,
     override val label: String? = null,
+    override val needs: String? = null,
 ) : ProjectMemberState
 
 /** One session the lead's manifest asks for. The daemon re-validates every field. */
@@ -3583,6 +3638,7 @@ data class ProjectDashboardMember(
     override val endedAt: Long? = null,
     override val spawnedAt: Long? = null,
     override val label: String? = null,
+    override val needs: String? = null,
 ) : ProjectMemberState
 
 /**

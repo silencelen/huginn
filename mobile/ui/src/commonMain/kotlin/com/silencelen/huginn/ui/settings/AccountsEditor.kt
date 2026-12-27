@@ -206,6 +206,8 @@ fun AccountsEditor(
                             scope.launch {
                                 busy = true
                                 runCatching { io.activateAccount(a.slug) }
+                                    // What becomes of the sessions that run is not to be seen on this page.
+                                    .onSuccess { loginNote = AccountNotes.switched(a.email) }
                                     // THE DAEMON'S OWN SENTENCE, verbatim. A 409
                                     // here carries the reason — "its login expired
                                     // on <date> — sign in again" — and the string

@@ -507,6 +507,12 @@ class AppStore(
 
     fun openChat(id: String?) { _view.value = View.CHATS; showChat(id) }
 
+    /** The list of sessions itself, on screen also where the window folds it away. What is open beside it stays open. */
+    fun openSessionList() {
+        openView(View.SESSIONS)
+        if (listCollapsedNow()) revealList()
+    }
+
     /**
      * Put [id] in the chat pane, and let go of the one that was there.
      *
@@ -2392,9 +2398,10 @@ class AppStore(
         val cancelled = WrapUpWatch.cancelled(windingDown, rows)
         windingDown = WrapUpWatch.winding(rows)
         _sessions.value = rows
+        queuedDrafts.follow(rows.associate { it.name to it.createdAt })
         sweepRestartHolds(rows)
         if (cancelled.isNotEmpty()) {
-            _wrapUpNotices.value = _wrapUpNotices.value + cancelled.associateWith { WrapUpWatch.NOTICE }
+            _wrapUpNotices.value = _wrapUpNotices.value + cancelled.associateWith { name -> WrapUpWatch.notice(rows.firstOrNull { it.name == name }) }
         }
     }
 

@@ -1,6 +1,7 @@
 package com.silencelen.huginn.ui
 
 import com.silencelen.huginn.data.CcQueue
+import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.data.IntoDraft
 import com.silencelen.huginn.data.SendKeysResult
 import com.silencelen.huginn.data.TypingState
@@ -125,6 +126,20 @@ object SendQueue {
      * only from a certain queue (an uncertain count may be stale).
      */
     fun ccQueued(queue: CcQueue?): Int = if (queue != null && queue.certain) queue.typedCount else 0
+
+    /**
+     * A line sent to the shell on the Screen tab that is not through, though its text is there, or may be ([HuginnClient.LeftAtPromptException]).
+     * With the [line] itself: the box does not have it any more, and at the prompt it may be missing.
+     */
+    fun leftAtPrompt(how: HuginnClient.Left, line: String, why: String): String = when (how) {
+        HuginnClient.Left.MAYBE -> "The text may be at the shell's prompt already"
+        HuginnClient.Left.WITHOUT_ENTER -> "The text is at the shell's prompt, but its Enter failed"
+        HuginnClient.Left.MAYBE_RUN -> "The text is at the shell's prompt, or has run already"
+    } + ": “${line.trim()}”" + why.trim().let { if (it.isEmpty()) "" else " ($it)" }
+
+    /** What waited behind something that did not go through, and was not typed for that. [atPrompt]: the text of that one may stand at a shell's prompt. */
+    fun notBehind(atPrompt: Boolean): String =
+        if (atPrompt) "Not sent: the line before it may still be at the shell's prompt." else "Not sent: what was sent before it did not go through."
 
     // ------------------------------------------- the message that went in anyway
 

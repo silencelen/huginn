@@ -316,6 +316,18 @@ class SettingsStore(private val context: Context) : HuginnSettings {
     }
 
     /**
+     * Who stopped because the server's account changed, and who was told: see [com.silencelen.huginn.notify.AccountStops].
+     * Persisted like the baselines above. Whoever waits to be told together with others waits longer than this process may live.
+     */
+    val accountStops: Flow<com.silencelen.huginn.notify.AccountStops.State> =
+        prefs.map { com.silencelen.huginn.notify.AccountStops.decode(it[ACCOUNT_STOPS]) }
+
+    suspend fun setAccountStops(value: com.silencelen.huginn.notify.AccountStops.State) {
+        val encoded = com.silencelen.huginn.notify.AccountStops.encode(value)
+        context.dataStore.edit { it[ACCOUNT_STOPS] = encoded }
+    }
+
+    /**
      * The FCM token last handed to huginn, and when.
      *
      * Recorded so the delivery panel can say whether this phone has actually

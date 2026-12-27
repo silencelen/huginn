@@ -125,6 +125,7 @@ import com.silencelen.huginn.settings.SetupStep
 import com.silencelen.huginn.desktop.ui.common.connectionTip
 import com.silencelen.huginn.desktop.ui.common.railCountTip
 import com.silencelen.huginn.ui.SessionNameRules
+import com.silencelen.huginn.ui.SessionNeeds
 import com.silencelen.huginn.ui.SessionUsageFill
 import com.silencelen.huginn.ui.UsageFill
 import com.silencelen.huginn.ui.UsageFillLine
@@ -1450,7 +1451,7 @@ private fun BoxScope.SeamNotch(collapsed: Boolean, onToggle: () -> Unit) {
  * full text on hover and a click to dismiss.
  */
 @Composable
-private fun StatusLine(
+internal fun StatusLine(
     view: View,
     route: String,
     /** The owner's name for the active pin. Empty when nothing is pinned yet. */
@@ -1471,7 +1472,8 @@ private fun StatusLine(
     onClearSelection: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val waiting = sessions.filter { it.state == "attention" }
+    // Those that ask something first, as in the tray's menu: a click opens the first of them.
+    val waiting = sessions.filter { it.state == "attention" }.sortedBy { SessionNeeds.stopped(it.state, it.needs) }
     val working = sessions.count { it.state == "running" } + chats.count { it.running }
 
     HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
@@ -1505,41 +1507,51 @@ private fun StatusLine(
         } else {
             // What is happening, in the order it matters. "Waiting on you" first,
             // because it is the only item that is about the reader.
-            if (waiting.isNotEmpty()) {
-                val names = waiting.joinToString(", ") { it.name }
-                Tip("$names\n\nClick to open the first one.") {
-                    Row(
-                        Modifier
-                            .pointerHoverIcon(PointerIcon(Cursor(Cursor.HAND_CURSOR)))
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) { onOpenSession(waiting.first().name) },
-                        verticalAlignment = Alignment.CenterVertically,
+            // It can be a whole sentence, so what stands beside it has its room first.
+            Row(
+                Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.wide),
+            ) {
+                if (waiting.isNotEmpty()) {
+                    val one = waiting.singleOrNull()?.let { SessionNeeds.line(it.name, it.state, it.needs) }
+                    Tip(
+                        (one ?: waiting.joinToString(", ") { it.name }) + "\n\nClick to open the first one.",
+                        Modifier.weight(1f, fill = false),
                     ) {
-                        Box(Modifier.size(Frame.markDot).clip(CircleShape).background(LocalHuginnColors.current.stateAttention))
-                        Spacer(Modifier.width(Space.tight))
-                        Text(
-                            if (waiting.size == 1) "${waiting.first().name} needs you"
-                            else "${waiting.size} sessions need you",
-                            style = DeskType.status,
-                            color = LocalHuginnColors.current.stateAttention,
-                        )
+                        Row(
+                            Modifier
+                                .pointerHoverIcon(PointerIcon(Cursor(Cursor.HAND_CURSOR)))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) { onOpenSession(waiting.first().name) },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(Frame.markDot).clip(CircleShape).background(LocalHuginnColors.current.stateAttention))
+                            Spacer(Modifier.width(Space.tight))
+                            Text(
+                                one ?: "${waiting.size} sessions need you",
+                                style = DeskType.status,
+                                color = LocalHuginnColors.current.stateAttention,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
-            }
-            if (working > 0) {
-                Tip("$working of the things this client watches are mid-turn right now") {
-                    Text("$working working", style = DeskType.status, color = scheme.onSurfaceVariant)
+                if (working > 0) {
+                    Tip("$working of the things this client watches are mid-turn right now") {
+                        Text("$working working", style = DeskType.status, color = scheme.onSurfaceVariant)
+                    }
                 }
-            }
-            if (waiting.isEmpty() && working == 0) {
-                Text("Idle", style = DeskType.status, color = scheme.onSurfaceVariant)
+                if (waiting.isEmpty() && working == 0) {
+                    Text("Idle", style = DeskType.status, color = scheme.onSurfaceVariant)
+                }
             }
             // NO HEADROOM PILL. It sat here from 3.0.0 and said a third time what
             // the Status pane and the fill under the rail's Status icon already say
             // — and this is the one of the three nothing navigates to on purpose.
-            Spacer(Modifier.weight(1f))
             if (selected > 1) {
                 Tip("Click to clear the selection") {
                     Text(

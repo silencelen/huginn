@@ -55,6 +55,7 @@ import com.silencelen.huginn.ui.HostBadge
 import com.silencelen.huginn.ui.OrderLock
 import com.silencelen.huginn.ui.PanePreview
 import com.silencelen.huginn.ui.ProjectRules
+import com.silencelen.huginn.ui.SessionNeeds
 import com.silencelen.huginn.data.ArchivedSession
 import com.silencelen.huginn.data.Session
 import com.silencelen.huginn.desktop.ui.common.ChatVerbs
@@ -437,7 +438,7 @@ private fun SessionRow(
     // time trailing. The frame keeps its hover and its multi-select.
     RowFrame(active = active, selected = selected, onClick = onClick, modifier = modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Tip(if (restarting) RestartWords.RESTARTING_TIP else sessionStateTip(session.state, session.stateSince, now)) {
+            Tip(if (restarting) RestartWords.RESTARTING_TIP else sessionStateTip(session.state, session.stateSince, now, session.needs)) {
                 // The one state language: working is the accent, needs-you is
                 // stateAttention (never the error red), waiting the quiet 6 dp dot.
                 DotColumn { com.silencelen.huginn.ui.theme.StateDot(if (restarting) null else session.state) }
@@ -467,6 +468,17 @@ private fun SessionRow(
             Tip(timeTip("Last activity", session.activityAt, now)) {
                 Muted(TimeWords.short(session.activityAt, now * 1000L), Modifier.padding(start = Scale.s8))
             }
+        }
+        // Why it needs somebody, where that is no question. On a line of its own: the one below shortens what it has no room for.
+        if (!restarting) SessionNeeds.why(session.state, session.needs)?.let { why ->
+            Text(
+                why,
+                style = DeskType.rowMeta,
+                color = LocalHuginnColors.current.stateAttention,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = TEXT_INDENT),
+            )
         }
         // THE ONE META LINE: what the session is about, then what it is doing.
         Row(

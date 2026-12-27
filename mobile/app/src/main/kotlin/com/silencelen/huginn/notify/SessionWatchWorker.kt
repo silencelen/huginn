@@ -109,6 +109,9 @@ class SessionWatchWorker(
         /** The server-storage notice: a tap opens Settings → Server storage. A flag, it carries no id. */
         const val EXTRA_STORAGE = "storage"
 
+        /** A notice about several sessions ([StopNotices]): a tap opens the list of them. A flag, like [EXTRA_STORAGE]. */
+        const val EXTRA_SESSIONS = "sessions"
+
         /**
          * Project proposals: a lead has sized the work and wants a yes. Their own
          * channel (brand PR 5) rather than riding "Finished", because a proposal is
@@ -236,6 +239,12 @@ class SessionWatchWorker(
                 .setGroupConversation(true)
         }
 
+        /** When the notification that is up under [id] was posted; null where none is. */
+        private fun postedAt(context: Context, id: Int): Long? = runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.activeNotifications.firstOrNull { it.id == id }?.postTime
+        }.getOrNull()
+
         /**
          * Android renders at most three action buttons, so a question with more
          * options than this keeps its first three and is finished in the app.
@@ -316,6 +325,7 @@ class SessionWatchWorker(
                 (replyChat ?: openChat)?.let { putExtra(EXTRA_CHAT, it) }
                 if (project != null) putExtra(EXTRA_PROJECT, project)
                 if (openStorage) putExtra(EXTRA_STORAGE, true)
+                if (openSessions) putExtra(EXTRA_SESSIONS, true)
             }
             val pending = PendingIntent.getActivity(
                 context,
@@ -328,12 +338,15 @@ class SessionWatchWorker(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             val notificationId = notificationIdFor(key ?: session ?: replyChat?.let { "chat:$it" } ?: project)
+            // Sessions that stop later join the notice that is up, and it does not ring again for them.
+            val joins = key == StopNotices.KEY && StopNotices.joins(postedAt(context, notificationId), System.currentTimeMillis())
             val builder = NotificationCompat.Builder(context, channel)
                 .setSmallIcon(R.drawable.ic_stat_huginn)
                 .setColor(ACCENT)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setAutoCancel(true)
+                .setOnlyAlertOnce(joins)
                 .setContentIntent(pending)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
 

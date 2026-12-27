@@ -169,6 +169,10 @@ A session that is idle at the switch is not stopped, but it asks the same with i
 and Huginn notifies you of that question. On an older Claude Code a session keeps the old account
 until it restarts.
 
+Claude Code can refuse a session's sign-in for another reason, too: it is gone, or could not be
+confirmed. The session stops in the same way then, and the last line of its conversation says what
+to do.
+
 ## Keep a window rotating
 
 The 5-hour window starts with the first request after it lapses. **Keep a window rotating**
