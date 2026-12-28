@@ -130,7 +130,7 @@ func (w *watcher) dropSharesLocked() {
 	w.offers = nil
 	sort.Strings(keys)
 	for _, k := range keys {
-		w.send(traystate.Notice{Action: "withdraw", Key: k})
+		w.noticeLocked(traystate.Notice{Action: "withdraw", Key: k}, "")
 	}
 }
 

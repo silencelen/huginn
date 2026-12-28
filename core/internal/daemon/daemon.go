@@ -106,7 +106,7 @@ func Run(ctx context.Context, o Options) error {
 
 	d := &Daemon{paths: o.Paths, st: st, secrets: sec, sel: sel, hub: ipc.NewHub(), logf: logger.Printf, lock: newLockReader(), ctx: ctx,
 		restartNow: make(chan struct{})}
-	d.watch = &watcher{d: d}
+	d.watch = &watcher{d: d, stray: true}
 	d.watch.keepTray.Store(1) // the app's default, until it says
 	d.installID = installID(st)
 	if cfg.MigratedFrom == nil && cfg.Device.ID == "" && cfg.Appd.URL == "" {
@@ -636,22 +636,28 @@ func (d *Daemon) routes(mux *http.ServeMux) {
 					// target's alerts until focusTTL ran out; nothing else ever
 					// clears it, since only the app reports focus.
 					d.watch.setFocus("")
+					d.watch.tellsLost(0)
 					d.publishGUI()
 				}
 			}()
 		}
 		d.hub.ServeHTTP(w, r)
 	})
-	// POST /core/presence {"focused":"sess:<name>"|"chat:<id>"|"app"|"", "closeToTray":bool}:
+	// POST /core/presence {"focused":"sess:<name>"|"chat:<id>"|"app"|"", "closeToTray":bool, "tells":bool, "lost":bool}:
 	// what the GUI shows, so its question is not also a toast, and its "Close
 	// to tray" for the tray's menu. "app" is the window in front and visible
 	// with no chat or session selected; "" is the window not in front
 	// (watcher.setFocus). Repeated while visible; a focus older than focusTTL
-	// is ignored.
+	// is ignored. "tells" is whether the app puts notices up itself now
+	// (watcher.setTells), repeated in the same way; "lost" goes with a false,
+	// where it would and cannot any more. The answer says whether it does:
+	// a core that does not know of it leaves it out, and the app says nothing.
 	mux.HandleFunc("POST /core/presence", func(w http.ResponseWriter, r *http.Request) {
 		var p struct {
 			Focused     *string `json:"focused"` // absent: focus unchanged (a Close-to-tray report alone)
 			CloseToTray *bool   `json:"closeToTray"`
+			Tells       *bool   `json:"tells"` // absent: unchanged
+			Lost        bool    `json:"lost"`
 		}
 		if err := decode(r, &p); err != nil {
 			ipc.WriteJSON(w, 400, map[string]string{"error": err.Error()})
@@ -669,7 +675,10 @@ func (d *Daemon) routes(mux *http.ServeMux) {
 				d.publishGUI()
 			}
 		}
-		ipc.WriteJSON(w, 200, map[string]bool{"claim": d.watch.claim()})
+		if p.Tells != nil {
+			d.watch.setTells(*p.Tells, p.Lost)
+		}
+		ipc.WriteJSON(w, 200, map[string]bool{"claim": d.watch.claim(), "tells": d.watch.told()})
 	})
 	// POST /core/tray {"cmd":"hide"}: the desktop app's "Tray icon" switch
 	// taking the icon away (it comes back at the next sign-in, or from that

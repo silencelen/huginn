@@ -50,6 +50,25 @@ type watcher struct {
 	// focusSeq counts presence reports, so a report's lapse (focusLapsed)
 	// can tell whether a newer one came since.
 	focusSeq uint64
+	// tells: the desktop app puts notices up itself (its buddy says them on
+	// the desktop), as its last report had it (setTells). left is what "needs
+	// you" was left to it meanwhile and is still so, by key: when the app goes
+	// nobody else has that on the screen (tellsLost).
+	tells    bool
+	tellsAt  time.Time
+	tellsSeq uint64
+	left     map[string]leftNotice
+	// own is what "needs you" this core put up itself and has not taken down.
+	own map[string]bool
+	// stray: a core before this one may have left its one notice for several
+	// on the screen (togetherKey), and only this one can take it down.
+	stray bool
+	// unsure: the app went while there was no digest here, or no tray to show
+	// a notice. Whoever waits is told of with the next digest then.
+	unsure bool
+	// together is who is in the one notice (togetherKey) that was posted for
+	// several who had been left to the app, by key, and what each is called.
+	together map[string]string
 	// app is the desktop app's X-Huginn-Client, learned from what the core
 	// forwards for it: a share bound to it is "your screen".
 	app string
@@ -130,6 +149,195 @@ func (w *watcher) postHeldLocked() {
 	asks, offers := notify.PlanShares(w.offers, w.last, false)
 	w.offers = offers
 	w.sendLocked(asks)
+}
+
+// leftNotice is a notice the desktop app was left to put up, and since when.
+type leftNotice struct {
+	n    traystate.Notice
+	at   time.Time
+	name string
+}
+
+// setTells is the desktop app's word (POST /core/presence) on whether it puts
+// notices up itself. While it does, none is posted here, and each is still
+// taken down: one from before may be up. Like the focus it holds for focusTTL
+// and is repeated while it is so, so an app that hung does not keep them back
+// for good.
+//
+// Said with on false it is the app's own decision, and what it had still to
+// say it says itself; unless it is lost, for then it has found that it cannot,
+// and it is as if it were gone.
+func (w *watcher) setTells(on, lost bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.tellsSeq++
+	if !on {
+		if lost {
+			w.tellsLostLocked()
+		}
+		w.tells, w.left = false, nil
+		w.unsure = w.unsure && lost
+		return
+	}
+	w.tells, w.unsure, w.tellsAt = true, false, w.clock()
+	seq := w.tellsSeq
+	w.later(focusTTL+time.Millisecond, func() { w.tellsLost(seq) })
+}
+
+// told is whether the desktop app puts notices up itself now.
+func (w *watcher) told() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.tells
+}
+
+// tellsLost: report seq is past focusTTL, or (seq 0) the app is gone. Unless a
+// newer one came since, notices are posted here again, and so is all that was
+// left to the app and still stands, however long ago that was: it may not have
+// come to that, and what it had on the screen went with it. Several who wait
+// are one notice, for they are told of in one moment.
+func (w *watcher) tellsLost(seq uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if seq != 0 && w.tellsSeq != seq {
+		return
+	}
+	w.tellsLostLocked()
+}
+
+func (w *watcher) tellsLostLocked() {
+	if !w.tells {
+		return
+	}
+	left := w.left
+	w.tells, w.left = false, nil
+	w.unsure = !w.live
+	w.handBackLocked(left)
+}
+
+// handBackLocked posts what the app was left to say, left, and whoever else
+// waits by the last digest and is told of by nobody; mu is held.
+func (w *watcher) handBackLocked(left map[string]leftNotice) {
+	// Whoever waits may have been left to the app without a note of it here:
+	// before this core began, or while the app had said for a moment that it
+	// tells of nothing.
+	all, _ := notify.Plan(notify.Baseline{Seeded: true}, notify.Watch{Sessions: w.last.Sessions}, w.focusLocked(), true)
+	for _, dc := range all {
+		n := render(dc)
+		if _, noted := left[n.Key]; noted || w.own[n.Key] {
+			continue
+		}
+		if _, in := w.together[n.Key]; in {
+			continue
+		}
+		if left == nil {
+			left = map[string]leftNotice{}
+		}
+		left[n.Key] = leftNotice{n, w.clock(), dc.Session}
+	}
+	waiting := map[string]string{}
+	keys := make([]string, 0, len(left))
+	for k := range left {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		l := left[k]
+		if strings.HasPrefix(k, traystate.ShareKeyPrefix) {
+			// It ends by itself, and soon: it is not kept waiting among others.
+			if life := l.n.Expire - int(w.clock().Sub(l.at)/time.Second); life > 0 {
+				l.n.Expire = life
+				w.send(l.n)
+			}
+			continue
+		}
+		waiting[k] = l.name
+	}
+	if len(waiting) == 0 {
+		return
+	}
+	if w.senders.Load() == 0 {
+		w.unsure = true
+		return
+	}
+	for k, name := range w.together {
+		waiting[k] = name
+	}
+	keys = keys[:0]
+	for k := range waiting {
+		keys = append(keys, k)
+	}
+	if len(keys) == 1 {
+		w.ownLocked(keys[0])
+		w.send(left[keys[0]].n)
+		return
+	}
+	sort.Strings(keys)
+	names := make([]string, len(keys))
+	for i, k := range keys {
+		names[i] = waiting[k]
+	}
+	w.together, w.stray = waiting, false
+	w.send(traystate.Notice{Action: "post", Key: togetherKey, Urgent: true, Title: fmt.Sprintf("%d are waiting for you", len(keys)),
+		Body: trunc(strings.Join(names, ", "), 200), URL: openURL(notify.Sessions, sessionList)})
+}
+
+// togetherKey is what the one notice for several who wait is filed under, and
+// sessionList where it leads: to all of them (the desktop's SESSION_LIST).
+const (
+	togetherKey = "waiting"
+	sessionList = ":list"
+)
+
+// overLocked: what is filed under key is over. The one notice for several goes
+// with the last of them.
+func (w *watcher) overLocked(key string) {
+	delete(w.left, key)
+	delete(w.own, key)
+	if _, in := w.together[key]; !in {
+		return
+	}
+	delete(w.together, key)
+	if len(w.together) == 0 {
+		w.together = nil
+		w.send(traystate.Notice{Action: "withdraw", Key: togetherKey})
+	}
+}
+
+// ownLocked: this core puts up itself that key needs somebody, where there is
+// a tray that can show it; mu is held.
+func (w *watcher) ownLocked(key string) {
+	if w.senders.Load() == 0 {
+		return
+	}
+	if w.own == nil {
+		w.own = map[string]bool{}
+	}
+	w.own[key] = true
+}
+
+// noticeLocked sends n, or leaves it to the desktop app; mu is held. name is
+// what whoever that is about is called, for a notice of several.
+func (w *watcher) noticeLocked(n traystate.Notice, name string) {
+	if n.Action != "post" {
+		w.overLocked(n.Key)
+		w.send(n)
+		return
+	}
+	if !w.tells {
+		if n.Urgent {
+			w.ownLocked(n.Key)
+		}
+		w.send(n)
+		return
+	}
+	// News is not worth saying twice, and what needs somebody is.
+	if n.Urgent {
+		if w.left == nil {
+			w.left = map[string]leftNotice{}
+		}
+		w.left[n.Key] = leftNotice{n, w.clock(), name}
+	}
 }
 
 // clientID: appd's form of a client id (lib/shares.js CLIENT_RE).
@@ -305,7 +513,25 @@ func (w *watcher) digest(wd notify.Watch) {
 	w.offers = offers
 	w.last, w.live = wd, true
 	w.publishSummary(summarizeFor(wd, w.app))
+	if w.stray && !waits(wd) {
+		w.stray = false
+		w.send(traystate.Notice{Action: "withdraw", Key: togetherKey})
+	}
 	w.sendLocked(append(decisions, asks...))
+	if w.unsure {
+		w.unsure = false
+		w.handBackLocked(nil)
+	}
+}
+
+// waits is whether anybody needs an answer.
+func waits(wd notify.Watch) bool {
+	for _, st := range wd.Sessions {
+		if st == notify.StateAttention {
+			return true
+		}
+	}
+	return false
 }
 
 // sendLocked sends decisions as notices; mu is held.
@@ -317,7 +543,7 @@ func (w *watcher) sendLocked(dcs []notify.Decision) {
 		// the fact, which appd had already sent to Telegram because no tray was
 		// there to show it. What is still true rides the summary above, which
 		// IS retained: the icon and menu name the sessions that need you.
-		w.send(render(dc))
+		w.noticeLocked(render(dc), dc.Session)
 	}
 }
 
@@ -352,6 +578,14 @@ func (w *watcher) stopped(left bool) {
 	w.publishSummary(lostSummary)
 	if left {
 		w.dropSharesLocked()
+		w.left, w.own = nil, nil
+		for k := range w.together {
+			w.overLocked(k)
+		}
+		if w.stray {
+			w.stray = false
+			w.send(traystate.Notice{Action: "withdraw", Key: togetherKey})
+		}
 	}
 }
 

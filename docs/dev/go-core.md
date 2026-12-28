@@ -169,7 +169,7 @@ curl -s --unix-socket "$XDG_RUNTIME_DIR/huginn/core.sock" \
 | `POST /core/pair`, `POST /core/unpair` | Pair with a daemon (the core proves the address with the token before keeping it), or forget it. Pairing the same daemon again keeps the device runner and its job; pairing another one, or unpairing, stops a job that is running |
 | `GET`, `POST`, `PATCH`, `DELETE /core/routes` | The route book. An edit applies to the running client in place: a job that is running carries on |
 | `GET`, `PATCH /core/device` | The device runner's state and settings |
-| `POST /core/presence` | The desktop app reports what it is showing, so the core does not notify about it |
+| `POST /core/presence` | The desktop app reports what it is showing (`focused`), so the core does not notify about it. `{"tells": true}` says that the app puts notices up itself for now: the core's tray then only takes notices down. It has to be said again within 45 seconds, and if the app falls silent or goes, the tray puts up what still waits for somebody: one notice, where that is several. The answer has `tells`; a core that does not know it leaves that out, and the app then leaves the notices to the tray |
 | `POST /core/tray` | `{"cmd": "hide"}`: the desktop app asks the tray to take its icon away |
 | `POST /core/gui` | The tray menu acting on the desktop app: `open` (with a `huginn://` target), `quit`, `closeToTray`. Delivered once, never replayed |
 | `POST /core/restart` | Exit so the supervisor restarts the new binary (used by `self-install`) |
