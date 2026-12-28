@@ -9,6 +9,22 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.32.0 — 2026-12-28
+
+### Added
+- What the buddy gets up to of its own accord, in the garden and in its houses, with what is left of it for those who
+  come later.
+- `GET /v1/sessions/<name>/screen?body=1`: what a session's question is about, such as the command that is to be
+  approved.
+- `GET /v1/garden/birth`: the birth certificate of any of the family.
+- `GET /v1/buddy/sheet`: the garden in layers under one sky (`of=garden&layers=1`), the small pictures for the buddy's
+  bubbles (`of=bubbles`), and more bushes that differ. A house says where its door opens, and a book of the library
+  what it looks like large.
+
+### Changed
+- Snow, rain, leaves and blossom fall without a pattern, the whole moon is to be seen, and the bushes of hide and seek
+  stand in the light and the weather of the land.
+
 ## 3.31.1 — 2026-12-27
 
 ### Fixed

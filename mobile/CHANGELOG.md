@@ -1,5 +1,45 @@
 # Huginn changelog
 
+## 3.31.0 — 2026-12-28
+
+### Added
+- One notification for all who wait for you, with the buddy's face and the answers. After one comes the next. "Later"
+  is a quarter of an hour.
+- Touch the buddy on your home screen and it is glad. A second touch opens its garden.
+- Stroke the buddy with a finger and you feel it purr, for as long as you do.
+- On an unfolded phone, and on a tablet, its garden is in the free half until you open a chat or a session there. From
+  then on the buddy is under your list, and now and then walks over to the message box and back.
+- The buddy gets up to things of its own accord, and you come upon it at them: it swings on the oak, jumps into a heap
+  of leaves, lets paper boats sail, looks at clouds, plays with its shadow, makes music with the rain, makes an angel
+  in the snow, has tea with the snowman, sets up its books or reads under a tent of blankets. Over days it builds a
+  cart, sews a balloon or buries a box. Come too late, and something of it is still lying there. Needs huginn-appd
+  3.32.0.
+- A map of the garden, on paper: press a place on it and you fly there over the land. The name of where you are stands
+  at the top.
+- The garden opens closer, and you can go closer still, or see all of its land.
+- A birth certificate for each of the family: how rare it is, which of its parts come from whom, and what it is like.
+- You walk up to a house: you come closer, its door opens, and you are inside.
+- Point at a book in the library and it comes out of its shelf, large, with its title.
+- "How we live": one sheet for how the buddy lives with you, in the garden and in Settings, where Buddy has a page of
+  its own. What is off for now says why.
+- The garden has sounds: wood for what you do, a music box for the big moments, and each place in its weather.
+  Settings > Buddy > "Has sounds" turns them off.
+- A line under the buddy says how it is, and why.
+
+### Changed
+- A notification that somebody waits shows what is to be approved, such as the command, and offers an answer only
+  where all of it can be read.
+- Soap bubbles round the buddy in place of menus and cards.
+- One sky over all of the garden, with one sun or moon, and what is far off goes by more slowly than the land.
+- The garden is there as you last saw it until it is painted anew.
+- What is new in a house glows, in place of stars round it.
+- What the buddy says is gone once you have had time to read it.
+- In hide and seek no two bushes side by side are the same.
+
+### Fixed
+- Whoever came back to the garden while the buddy was at something else in the same house could be left standing
+  before its door.
+
 ## 3.30.0 — 2026-12-26
 
 ### Added

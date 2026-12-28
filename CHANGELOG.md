@@ -8,6 +8,12 @@ and the daemon ([`server/appd/CHANGELOG.md`](server/appd/CHANGELOG.md)).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions use
 [SemVer](https://semver.org/).
 
+## [2.24.0] - 2026-12-28
+
+### Changed
+- While the desktop app tells you what waits, the tray posts no notifications of its own. What still waits when
+  the app goes is told of in one.
+
 ## [2.23.0] - 2026-12-26
 
 ### Added

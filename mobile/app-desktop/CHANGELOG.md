@@ -1,5 +1,48 @@
 # Huginn Desktop changelog
 
+## 2.24.0
+
+### Added
+- The buddy tells you what waits, in place of this computer's notifications, once it may come out on the desktop: it
+  climbs up from behind the taskbar and says who needs you and what the question is about, with the answers beside it.
+  One comes after the other, whoever has waited longest first. "Later" is a quarter of an hour. News that needs
+  nothing from you it only mentions. Where it cannot be seen, or is on a trip, one ordinary notification stands for
+  all of it. Settings > Buddy > "Tells you who waits" turns that off.
+- It calls when somebody waits for you: two notes in its own voice. Leave it, and it sinks down to its eyes; point at
+  it, and it is back.
+- After you have been away it holds up a sheet of paper with all that happened, and you choose what comes first.
+- The buddy gets up to things of its own accord, and you come upon it at them: it swings on the oak, jumps into a heap
+  of leaves, lets paper boats sail, looks at clouds, plays with its shadow, makes music with the rain, makes an angel
+  in the snow, has tea with the snowman, sets up its books or reads under a tent of blankets. Over days it builds a
+  cart, sews a balloon or buries a box. Come too late, and something of it is still lying there. Needs huginn-appd
+  3.32.0.
+- A map of the garden, on paper: press a place on it and you fly there over the land. The name of where you are stands
+  at the top.
+- The garden opens closer, and you can go closer still, or see all of its land.
+- A birth certificate for each of the family: how rare it is, which of its parts come from whom, and what it is like.
+- You walk up to a house: you come closer, its door opens, and you are inside.
+- Point at a book in the library and it comes out of its shelf, large, with its title.
+- "How we live": one sheet for how the buddy lives with you, in the garden and in Settings, where Buddy has a page of
+  its own. What is off for now says why.
+- The garden has sounds: wood for what you do, a music box for the big moments, and each place in its weather.
+  Settings > Buddy > "Has sounds" turns them off.
+- A line under the buddy says how it is, and why.
+
+### Changed
+- Soap bubbles round the buddy in place of menus and cards.
+- One sky over all of the garden, with one sun or moon, and what is far off goes by more slowly than the land.
+- The garden is there as you last saw it until it is painted anew.
+- What is new in a house glows, in place of stars round it.
+- What the buddy says is gone once you have had time to read it.
+- In hide and seek no two bushes side by side are the same.
+- An ordinary notification says what the question is about, and offers an answer only where all of both can be read.
+  Otherwise it has "Show me", which opens the session.
+
+### Fixed
+- An answer from a notification that did not get through is told of again.
+- Whoever came back to the garden while the buddy was at something else in the same house could be left standing
+  before its door.
+
 ## 2.23.0
 
 ### Added
