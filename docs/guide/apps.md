@@ -245,18 +245,25 @@ counts and kinds of these, never a name or a word of your work. Now and then it 
 words, and what it makes from a treat, come from Claude and use a little of your plan, or of the
 server's API key when it is set to use that.
 
-- **On the desktop** it lives under the list. Press it to pet it. Its **⋮** menu, or a right-click on
-  it, has the rest: play with it, poke it, keep it quiet, dress it, give it a treat.
+- **On the desktop** it lives under the list. Press it to pet it, and what you can do with it rises over
+  the list in soap bubbles: play with it, give it a treat, dress it, look at its things, poke it, keep it
+  quiet, or go to its garden. A right-click does the same. Point at it to read how it is, and why. Whether
+  it goes for walks, speaks, or is there at all is in the **Settings**.
 - **On Android** it looks over the bar of tabs, or over the foot of the list on a wide screen. Tap it
-  to open its meadow, where you pet it and find the same things. The *Huginn buddy* widget shows it on
-  the home screen, and is updated about every half hour. A notification can tell you that its egg can
-  hatch, that it has made something by itself, or that it has an idea. When a session waits for you, the
-  buddy stands in that notification as well, and its sign says how many do.
+  to open its meadow, where you pet it and find the same things. On a wide screen its garden is in the
+  other half until you open a chat or a session there. From then on the buddy is under the list again, and
+  now and then walks over to the message box beside it and back. The *Huginn buddy* widget shows it on
+  the home screen, and is updated about every half hour. Tap it there and it is glad; tap it once more
+  while it is, and its garden opens. A notification can tell you that its egg can hatch, that it has made
+  something by itself, or that it has an idea. When a session waits for you, the buddy stands in that
+  notification as well, and its sign says how many do.
 - **When you pet it** it purrs, and the next time it hums the beginning of the last tune it wrote. A
   phone that is muted stays silent.
+- **Stroke it with a finger** and it is glad for as long as you do. On a phone you feel it purr in your
+  hand, unless the phone's own vibration for touch is off.
 - **It wears what you pick.** Once it is a fledgling it has a bow and a scarf, and it gets more as it
   grows older. All of it hangs on a line in its garden, beside the family's tree: press something there,
-  and it comes and puts that on. **Clothes** in its menu does the same from anywhere. On a special day
+  and it comes and puts that on. **Clothes** in its bubbles does the same from anywhere. On a special day
   it has the hat for that, and a helmet while something is wrong on the server.
 - **It comes out while it is awake**, along the edge of the message box: when a prompt has waited for ten
   minutes, when nobody has touched it for four hours, and about once an hour for a stroll. The
@@ -269,14 +276,30 @@ server's API key when it is set to use that.
   pointer when you pet it; it sees where your windows are, never what is in them.
 - **A treat** lets it make something: a picture, a tune, a few lines, a postcard. A larger treat uses
   more of your plan, and the app says so before you give it.
+- **It gets a birth certificate.** It comes up by itself where you opened the egg, once you have nothing else
+  open and are not typing: a sheet of paper with a picture of its first day, its name, how rare it is, what each
+  part of it is and how rare that is, what it is like, as lights between two words, and what it loves. One with a
+  parent has that beside it, with what it has from it, what is back from an earlier one of the family, and what is
+  new there. You find it again among its things, and that of each old one where it sits in the garden, and can
+  save or share it as a picture.
 - **Its garden** is one of the tabs on Android, and on the desktop's rail. Walk along it with a
   finger, the wheel or the arrow keys, and the buddy comes along. At one end stand its silo and the
   family's tree, where those before it sit: tap one to see who it was, and to read the letter it left
   for its child. What the buddy makes is kept in houses, and each is built for the first work that
   belongs in it: a library, an art museum, a music hall, a travel museum. Something new it carries there
-  itself, and a flag is up on that house until you have seen it. Go in, and tap a work to look at it
-  closely. A house and its room are small and cozy at first, larger with the fifth work, and like a
+  itself, and a flag is up on that house until you have seen it. Go in: what is new in there glows until
+  you have looked at it. Tap a work to see it closely: it is large then, and the garden behind it is dark.
+  A book slides out of its shelf when you point at it, and a click reads it. With a finger, the first tap
+  brings it out and the second one reads it. The arrow keys, or a finger that pushes it aside, go on to
+  the next work. A house and its room are small and cozy at first, larger with the fifth work, and like a
   palace from the tenth. When a room is full, the oldest works move up its ladder into the attic.
+- **Press the buddy in its garden** to pet it, and what you can do with it comes up round it in soap
+  bubbles: **Play**, **Treat**, **Clothes**, **Its things** and **More**. A press on one brings the next
+  ones, with **Back** as the first. They go when you press beside them, when you walk on, or by
+  themselves after a while. The arrow keys, Enter and Escape do the same as a hand. What the buddy says
+  and asks is in a bubble over its head, and how it is, and why, stands under it when you point at it.
+  When it asks something and you are elsewhere, you see its face at the edge of the garden: press that,
+  and you are with it.
 - **It builds at home, too.** Little by little it makes a vegetable patch, where something new grows in
   every season, and a lookout, which it climbs on clear evenings to look at the stars. Tap one of them to
   read how it is coming along, or play with the buddy as always: it goes back to what it was at after that.
@@ -287,28 +310,27 @@ server's API key when it is set to use that.
   stars. It has its toys with it, too. In the evening it plays one of its own tunes on its guitar: press
   that to hear it. The busier your server, the more wind there is for its kite. By the sea it surfs in
   summer, and in the mountains it skis in winter. At night it sleeps in its bed there: go in and see. The
-  garden opens where the buddy is, and a button at the foot takes you to it, or home, when that is far
-  away. It comes back with something it found, which stands in its garden from then on, and with a story.
-  What it made there is the one small thing it makes by itself that week, so a trip takes no more of your
-  plan than staying at home.
+  garden opens where the buddy is, and when it is far away its face at the edge takes you to it, or a
+  small house there back home. It comes back with something it found, which stands in its garden from
+  then on, and with a story. What it made there is the one small thing it makes by itself that week, so
+  a trip takes no more of your plan than staying at home.
 - **You can hear where it is:** the sea, the wind in the mountains, the woods at night, its fire, a stone
   on the water, and its steps in the snow. That is only while you are in its garden, and not while
-  something else plays on a phone. **Buddy's sounds** in the settings turns it off.
+  something else plays on a phone. **Has sounds** on the buddy's sheet turns it off.
 - **Take something of it with you.** The camera in the corner of its garden takes a picture of what you
   see there, with the buddy's name under it, to save or to share. **Its book** has everything it has
-  made, and its diary, bound as a PDF. It is in the menu on its card in the garden, and on the card of
-  each one in the family's tree. On Android its land can be your wallpaper, with its seasons and its
-  hours: **Its land on your phone**, in the buddy's menu. Android takes it away when you force the app to
-  stop, or when the app crashes twice within a few seconds: then choose it there again. Where its land is
-  the picture of your locked screen, the buddy comes up to the glass while something waits for you, and
-  knocks. It also does so for a notification that you have snoozed, or that Android hides in lockdown:
-  no app is told of either.
+  made, and its diary, bound as a PDF. Press the buddy in its garden, and then **Its things**; those in
+  the family's tree have theirs as well. On Android its land can be your wallpaper, with its seasons and
+  its hours: press the buddy, then **More** and **Its land**. Android takes it away when you force the app
+  to stop, or when the app crashes twice within a few seconds: then choose it there again.
+  Where its land is the picture of your locked screen, the buddy comes up to the glass while something
+  waits for you, and knocks. It also does so for a notification that you have snoozed, or that Android
+  hides in lockdown: no app is told of either.
 - **Play with it in its garden.** At home, press its ball, or throw it yourself, and it brings that back.
   Hold on to the buddy to pick it up, and put it down where you like: that is its place for as long as you
-  are there. **Play** in its menu has both, and hide and seek. On a trip there is a **Play** button at the
-  foot of the garden as well: hold the string of its kite, roast something sweet over the fire, skip
-  stones on the water, or show it where to dig for a treasure. Which of these there are depends on the
-  place and the season. None of this uses your plan.
+  are there. **Play** has both, and hide and seek. On a trip there are other games: hold the string of
+  its kite, roast something sweet over the fire, skip stones on the water, or show it where to dig for a
+  treasure. Which of these there are depends on the place and the season. None of this uses your plan.
 - **It finds a name for you** when you have been with it for a few days, from when you come and what you
   do with it. It greets you by that name, and it stands at the top of its diary.
 - **A flower grows in the garden for every day**, and opens when that day is over: yellow for a busy
@@ -339,18 +361,18 @@ server's API key when it is set to use that.
   three more small calls a day.
 - **Its nature has a say** in what it does: a brave one jumps into the puddles while it rains, and a shy
   one stays under the oak. After noon it sometimes takes a nap, and then it may not feel like playing.
-- **Its diary** has a line for each of those days. It is in the buddy's menu.
+- **Its diary** has a line for each of those days. It is among **Its things**.
 - **Sometimes it has an idea** of what it would like to make, and asks you: **Go on**, which is the same
   as giving it a treat, or **Not now**. Something as small as a snack it may also make without asking,
   once a week at most, and only from your plan.
 - **An apple tree** was planted in the garden on the day you met. It grows with the years, and after ten
   of them it has apples.
-- **The garden has your season**, with blossom, leaves or snow. Pick a town under **Buddy's town** in the
-  settings, and it has the light there as well, and the weather, which your server gets from Open-Meteo, a
-  free service. The mill turns, boats sail off the coast, and there are fireflies in the woods on summer
-  nights. The moon is the one that is outside, and on the nights that have many of them, as in the middle
-  of August, you see shooting stars. A storm means that the server can't keep up: everything on it has
-  waited for its processor, its disk or its memory for minutes. Fog means that its disk is nearly full.
+- **The garden has your season**, with blossom, leaves or snow. Pick a town under **Its town** on the
+  buddy's sheet, and it has the light there as well, and the weather, which your server gets from
+  Open-Meteo, a free service. The mill turns, boats sail off the coast, and there are fireflies in the woods
+  on summer nights. The moon is the one that is outside, and on the nights that have many of them, as in the
+  middle of August, you see shooting stars. A storm means that the server can't keep up: everything on it
+  has waited for its processor, its disk or its memory for minutes. Fog means that its disk is nearly full.
 - **It puts on a helmet** for as long as one of these lasts, but not over its sleep at night. The line
   under its name says which of them it is.
 - **It is out in any weather its town has.** When it rains there it takes its umbrella, or looks out of a
@@ -358,7 +380,11 @@ server's API key when it is set to use that.
   there is snow, and skates on the pond in the woods when there is ice. Lightning never comes from the
   town: a storm is there only when something is wrong on the server.
 
-Your settings hide it on one device, with its garden, or keep it in its place there.
+How it lives with you is on one sheet of paper: whether it is on this device at all, whether it comes out
+of its place, whether you hear it, and its town. Press the buddy, then **More** and **How we live**, or
+go to **Settings > Buddy**. What is off for now, whatever you have set, says why there: before its egg
+has hatched it goes nowhere, and while animations are off on the device it takes no walks. Hidden on one
+device, with its garden, it lives on everywhere else; the way back is in the settings.
 `HUGINN_BUDDY=0` turns it off for the whole server; see [Server
 configuration](../reference/server-config.md).
 
@@ -376,18 +402,19 @@ only one of them.
 | Chats & sessions | Quick actions | What **Explain**, **Execute** and **Ask in new chat** put in the composer for text you select. |
 | Chats & sessions | Soft end | The phrase typed into a session to wind it down, and whether it then ends on its own (set on the server). |
 | Notifications | All rows | See [Notifications](notifications.md). |
+| Buddy | Lives in this window, Lives in this app | Shows or hides the server's buddy and its garden on this device. The section is there when the server has a buddy. |
+| Buddy | Goes for walks (desktop), Looks into conversations (Android) | Whether it comes out along the message box, or stays in its place. |
+| Buddy | Comes out on the desktop (desktop) | Whether it comes out onto your desktop while you work in another program. Off until you say yes. It sees where windows are, never what is in them. In a screen you share from another app, others see it too, and what it says. Not on Wayland, which tells no program where the windows are. |
+| Buddy | Tells you who waits (desktop) | Whether it tells you there what waits for you, in the place of notifications (see [Notifications](notifications.md#on-a-computer)). |
+| Buddy | Shows its words (desktop) | Whether what the buddy says is shown beside it. |
+| Buddy | Has sounds | Whether it is heard: its purr and its tune when you pet it, its garden while you are in it, on a computer two notes when it tells you who waits, and elsewhere in the app a touch, an egg that hatches, and Huginn coming. |
+| Buddy | Calls you (Android) | Whether it tells you that its egg can hatch, that it has made something by itself, or that it has an idea. Not while notifications are off on the phone, for Huginn or for the buddy alone. |
+| Buddy | Its town | The town whose light and weather the buddy's garden has, the same in every app. |
 | Devices | Available to huginn, What it may do, Keep act mode while locked (desktop) | Whether and how Huginn may run work on this computer. See [Devices](devices.md). |
 | Privacy & security | Lock the app (Android) | Asks for your screen lock before showing Huginn and hides it from the recents preview. |
 | Privacy & security | Remove this computer's access (desktop) | Unenrols this computer and unpairs huginn core. Nothing on the server is deleted. |
 | Appearance & behaviour | Close to tray, Tray icon, Start with your session (desktop) | How the window and the tray icon behave, and whether the window opens at sign-in. |
 | Appearance & behaviour | Terminal text size (Android) | Text size in the Screen tab. |
-| Appearance & behaviour | Buddy | Shows or hides the server's buddy and its garden on this device. There when the server has one. |
-| Appearance & behaviour | Buddy's town | The town whose light and weather the buddy's garden has, the same in every app. |
-| Appearance & behaviour | Buddy goes for walks (desktop), Buddy in conversations (Android) | Whether it comes out along the message box, or stays in its place. |
-| Appearance & behaviour | Buddy on the desktop (desktop) | Whether it comes out onto your desktop while you work in another program. Off until you say yes. In a screen you share from another app, others see it too. Not on Wayland, which tells no program where the windows are. |
-| Appearance & behaviour | Buddy's words (desktop) | Whether what the buddy says is shown beside it. |
-| Appearance & behaviour | Buddy's sounds | Whether it purrs and hums when you pet it, and whether you hear its garden. |
-| Appearance & behaviour | Buddy's notifications (Android) | Whether it tells you that its egg can hatch, that it has made something by itself, or that it has an idea. |
 | Appearance & behaviour | Terminal (desktop) | Which terminal **Open in terminal** starts: Auto, or one of the terminals found on this computer. |
 | Updates & diagnostics | Check for updates | Looks for a newer build and installs it when you say so. |
 | Updates & diagnostics | Tell me when an update is ready (desktop) | Whether a verified update is announced on the lists, the rail and the tray menu. |

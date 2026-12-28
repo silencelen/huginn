@@ -62,8 +62,46 @@ script never carries these withdrawals.
 
 huginn core watches the server and shows notifications through its tray icon: Windows
 notifications on Windows, your desktop's notification service on Linux. Clicking one opens that
-session or chat in the desktop app. Desktop notifications open the question; they do not carry
+session or chat in the desktop app. These notifications open the question; they do not carry
 answer buttons.
+
+**The buddy can tell you instead.** While **Settings > Buddy > Comes out on the desktop** is on and
+the desktop app runs, its window or its tray icon, [the buddy](apps.md#the-buddy) comes up from
+behind the taskbar and says what there is, and no other notification comes. **Tells you who waits**
+beside it turns only that off: it still goes for its strolls there, and notifications come as
+before. Turned off while it has something to tell, it goes at once, and one notification says that
+instead; turned on again, it takes that back. What came in between stays a notification. It shows
+what a question is about, such as the command that is to be run, and the answers stand beside it as
+soap bubbles: press one, or press what it says to open the session. Where there is more to a
+question than fits there, it has no answers, only **Show me**, which opens the session, and
+**Later**. **Later** sends it away for a quarter of an hour. When several wait, it tells you one
+after the other, the one that has waited longest first, and the names of the next ones stand beside
+it; press one of those to have it first. For news that needs nothing from you, such as a finished
+chat, it only looks over the taskbar for a moment. It comes when it is asleep, too.
+
+You hear two notes when somebody waits for you, once for each question, or once for all that come
+within a few seconds. You hear them again when **Later** is over, and when you come back to a question
+that was asked while you were away. **Has sounds** turns them off, and news is silent. When you
+don't answer within about a minute, the buddy sinks until only its eyes look over the taskbar. Point
+at them, and it comes up again with the question.
+
+After ten minutes or more away from the computer you hear them for whatever still waits, and get
+everything at once: when there is more than one thing, the buddy holds up a sheet of paper with a line
+for each. Press a line to have that one first; what the paper has no room for, it tells you after that.
+**Later** puts off whatever still waits for you, and what had no room. When nobody waits, there is
+**Got it** instead, which only puts the paper away.
+
+You get one ordinary notification for everything that waits when the buddy can't be seen or can't
+come: in front of a film, a game or anything else that fills the screen, on a locked screen, when
+nobody has touched the computer for five minutes, while you share this screen, while its garden is open
+before you, while the buddy is on a trip or quiet, and for an hour after you have sent it home. On
+Windows, when one session waits and its whole question has room there, that notification has the
+answers on it. While nobody is at the computer, news that needs nothing from you waits for your
+return instead, but not in the hour after you have sent the buddy home.
+Windows does not tell programs that **Do not disturb** is on, so the buddy comes then as well.
+
+The buddy leaves this to huginn core where the app itself has no way to show a notification, or is connected to
+another huginn than huginn core is.
 
 While its tray icon is running and your session is unlocked, huginn core tells the server it is
 delivering notifications. The server then holds back the relay script, so you get one
@@ -104,6 +142,28 @@ long labels shortened. Tapping one answers without opening the app or unlocking 
 answer carries a fingerprint of the question, and the server refuses it if the question has
 changed or was answered elsewhere; the notification then reads **The question moved on**.
 Questions that take several answers have no buttons; open the session to answer them.
+
+**With a buddy, one notification is for everybody who waits.** [The buddy](apps.md#the-buddy) stands
+in it with its sign, and it shows the one that has waited longest: who asks, what the question is
+about, such as the command that is to be run, and how many more wait. Whoever comes after that is
+heard and counted, and the one that is shown stays. After an answer, or when you open that session,
+the next one comes without a sound.
+
+- The app reads what a question is about from your server. A question that comes by push is there
+  before that, without buttons. If the server can't be reached only **Later** comes, and the answers
+  are missing until the app has heard from it again. That can take until the next background check.
+- The answers are there only where all of the question can be read beside them, and none of them is
+  shortened. For a longer one tap the notification, which opens the session. With large letters there
+  is less room, and with the largest there may be no answers at all.
+- If not all of the answers have room, two of them are there and **More…**, which opens the session.
+- An answer counts once its question has been there for a second.
+- **Later** puts a question off for a quarter of an hour, or some minutes more while the phone
+  sleeps. If no other notification of this kind is there by then, it comes back with a sound.
+- Swipe the notification away once you have seen who waits. None of those comes back by itself, and
+  the next one that is new begins another notification.
+
+Turn **Settings > Appearance & behaviour > Buddy** off on the phone, and each session has a
+notification of its own again at once.
 
 A finished chat's notification is a conversation thread. **Reply** sends your answer as the next
 message in that chat. Free text needs the phone unlocked; the answer buttons do not.
