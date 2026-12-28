@@ -27,13 +27,30 @@ internal object DeskWords {
     const val OPEN = "Open Huginn"
     const val HOME = "Send it home"
     const val KEEP = "Keep it off the desktop"
-    const val LET = "Let it out on the desktop"
 
-    /** The line under the switch. */
-    fun setting(able: DeskAble, on: Boolean): String = when {
-        able == DeskAble.WAYLAND -> "Wayland tells no program where the windows are, so it stays in Huginn's window."
-        able == DeskAble.NO -> "This computer does not say where its windows are, so it stays in Huginn's window."
-        on -> "While you work in another program it comes out when something waits for you, and for a stroll now and then. It sees where windows are, never what is in them. In a screen you share from another app, others see it too."
-        else -> "It stays in Huginn's window."
+    /** What can be said to what it tells, beside the answers there are to that. */
+    const val SHOW = "Show me"
+    const val LATER = "Later"
+
+    /** And to a paper on which nobody waits for anything. */
+    const val READ = "Got it"
+
+    /** What its bubbles there are called. */
+    const val BUBBLES = "What can be done with it"
+
+    /** How notifications reach this computer while it is the one that tells them, and what comes [otherwise]. */
+    const val TELLS = "Huginn's buddy"
+    fun telling(otherwise: String): String = "It comes up from behind the taskbar and tells you. Where it can't be seen, as in front of a film or a game, there is one ordinary notification for all of it ($otherwise)."
+
+    /** The line under the switch. [still]: animations are off on this computer. */
+    fun setting(on: Boolean, still: Boolean): String =
+        if (!on) "It stays in Huginn's window."
+        else "${if (still) "With animations off it only comes to tell you who waits." else "It sees where windows are, never what is in them."} If you share your screen from another app, others see it and what it says."
+
+    /** And why it can never come out here. Null: it can. */
+    fun whyNever(able: DeskAble): String? = when (able) {
+        DeskAble.YES -> null
+        DeskAble.WAYLAND -> "Not with Wayland, which tells no program where windows are."
+        DeskAble.NO -> "This computer does not say where its windows are."
     }
 }

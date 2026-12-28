@@ -203,14 +203,14 @@ class GardenHuginnTest : GardenRig() {
         evening(comes = true)
         show()
         watch(9_000, "it is far off") { there("huginn.far") }
-        runOnUiThread { visit.show(GardenCard.Home) }
+        runOnUiThread { visit.show(GardenCard.Elder(1)) }
         pull(12)
         settle()
         val at = looksAt()
         watch(20_000, "it sits there") { there("huginn.sits") }
         assertEquals(at, looksAt(), "they stay where they have gone")
         assertEquals(226f, column("huginn.sits"), 1f)
-        assertEquals(GardenCard.Home, visit.card)
+        assertEquals(GardenCard.Elder(1), visit.card)
         until("the server is told") { told == 1 }
     }
 
@@ -635,7 +635,8 @@ class GardenHuginnTest : GardenRig() {
         leaves()
         watch(7_000, "it leaves", look = { assertEquals(near, pixel(), "the view is what it was as it sat there") }) { flies() }
         watch(20_000, "it is gone") { !flies() }
-        pass(100)
+        // It goes there softly.
+        settle()
         assertEquals(3f, pixel(), "all of it is as large as on any evening")
     }
 
@@ -648,7 +649,9 @@ class GardenHuginnTest : GardenRig() {
         huginn = comesBy
         hears("it") { it.garden!!.huginn != null }
         repeat(30) { pass(100); assertEquals<GardenCard?>(GardenCard.Idea(7), visit.card) }
-        tap("card.close")
+        runOnUiThread { visit.back() }
+        settle()
+        assertNull(visit.card)
         watch(20_000, "it sits there") { there("huginn.sits") }
     }
 
@@ -933,8 +936,7 @@ class GardenHuginnTest : GardenRig() {
         node("card.text").assertTextEquals("It says that it rained in the hills. Skaii tells it about a book.")
         assertTrue(there("card.said.rain") && there("card.said.book"))
         assertTrue(where(SAYS) != null)
-        // It is over the card, not behind it.
-        assertTrue(feet("huginn.sits") <= node("card").fetchSemanticsNode().positionInRoot.y, "${feet("huginn.sits")}")
+        isSaidAt("huginn.sits")
         watch(3_000, "it has said that") { where(SAYS) == null && where(SITS) != null }
         // There is more to tell by now, and a card has that as well.
         huginn = huginn!!.copy(says = "It says that a mill turns there.", talk = listOf(GardenSaid(GardenSaid.HUGINN, "mill")))

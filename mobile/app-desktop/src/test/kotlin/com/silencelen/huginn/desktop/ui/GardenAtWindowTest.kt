@@ -224,6 +224,8 @@ class GardenAtWindowTest : GardenRig() {
 
     @Test
     fun `whoever is outside sees it go in at the door and stays`() = runComposeUiTest {
+        // On to the middle of the grass: the first row of that, where it goes now and then, is no lower than its door.
+        chance = 0.5f
         areOutside()
         hears(watches)
         assertTrue(there("it"))

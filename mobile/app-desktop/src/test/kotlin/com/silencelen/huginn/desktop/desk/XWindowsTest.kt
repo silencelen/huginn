@@ -28,6 +28,7 @@ class XWindowsTest {
         fun xcb_destroy_window(c: Pointer, window: Int): Int
         fun xcb_configure_window(c: Pointer, window: Int, mask: Short, values: Pointer): Int
         fun xcb_change_property(c: Pointer, mode: Byte, window: Int, property: Int, type: Int, format: Byte, length: Int, data: Pointer): Int
+        fun xcb_set_selection_owner(c: Pointer, owner: Int, selection: Int, time: Int): Int
         fun xcb_flush(c: Pointer): Int
     }
 
@@ -274,5 +275,17 @@ class XWindowsTest {
         assertFalse(windows.ownAt(200, 200))
         assertEquals(Pane(0, 0, 1000, 800), windows.work(Pane(0, 0, 1000, 800)))
         windows.close()
+    }
+
+
+    @Test
+    fun `a window can be seen through while somebody puts all of them together`() {
+        assertFalse(windows.seesThrough())
+        val somebody = make(0, 0, 1, 1, shown = false)
+        makes.xcb_set_selection_owner(c, somebody, atom("_NET_WM_CM_S0"), 0)
+        done()
+        assertTrue(windows.seesThrough())
+        close(somebody)
+        assertFalse(windows.seesThrough())
     }
 }

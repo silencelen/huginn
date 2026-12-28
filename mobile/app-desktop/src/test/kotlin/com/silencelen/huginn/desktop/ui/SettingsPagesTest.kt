@@ -150,8 +150,8 @@ class SettingsPagesTest {
         val hidden = listOf(
             "usage.keep-awake-model", "usage.keep-awake-quiet", "usage.account-switch", "usage.switch-at",
             "usage.switch-margin", "devices.scope", "devices.act-while-locked", "devices.work-folder",
-            "devices.claude-path", "appearance.tray-icon", "chats.apps", "chats.projects", "appearance.buddy",
-            "appearance.buddy-walks", "appearance.buddy-talks", "appearance.buddy-sounds", "appearance.buddy-town",
+            "devices.claude-path", "appearance.tray-icon", "chats.apps", "chats.projects", "buddy.shown",
+            "buddy.walks", "buddy.desk", "buddy.tells", "buddy.words", "buddy.sounds", "buddy.town",
         )
         assertTrue(hidden.none { it in seen.offered }, "offered while hidden: ${hidden.filter { it in seen.offered }}")
         assertTrue("devices.this-machine" in seen.offered && "usage.keep-awake" in seen.offered, "${seen.offered}")

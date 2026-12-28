@@ -33,7 +33,7 @@ import kotlin.test.assertTrue
 class GardenBusyTest : GardenRig() {
     private fun ComposeUiTest.says(words: String) = onAllNodesWithText(words, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
     private fun ComposeUiTest.focused(what: String) = there(what) && node(what).fetchSemanticsNode().config.getOrNull(SemanticsProperties.Focused) == true
-    private fun ComposeUiTest.button() = if (!there("road")) null else node("road").fetchSemanticsNode().let { all -> all.children.firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.Text)?.single()?.text } }
+    private fun ComposeUiTest.button() = if (!there("road")) null else node("road").fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single()
     /** The column of the garden in the middle of what they see. */
     private fun ComposeUiTest.looksAt() = 140 + (size.width.value / 2f - left("silo")) / PX
     private fun ComposeUiTest.isAt(column: Int) = there("it") && abs(column("it") - column) < 2
@@ -319,7 +319,7 @@ class GardenBusyTest : GardenRig() {
         assertEquals(GardenCard.Build("patch"), visit.card)
         assertEquals("Its vegetable patch", node("card").fetchSemanticsNode().config[SemanticsProperties.PaneTitle])
         assertTrue(says("Its vegetable patch") && says("Peas and radishes. It sowed them on 3 April."))
-        assertTrue(feet("build.patch") <= node("card").fetchSemanticsNode().positionInRoot.y, "it is over that, and not behind it")
+        isSaidAt("build.patch")
         assertEquals(0, pets)
         tap("card.close")
         assertFalse(there("card"))
@@ -357,7 +357,7 @@ class GardenBusyTest : GardenRig() {
         here()
         visit.show(GardenCard.Home)
         settle()
-        assertTrue(says("at its vegetable patch, digging · 64%"))
+        assertTrue(says("Skaii is at its vegetable patch, digging") && says("64% of the plan is left."))
         assertEquals("Skaii, at its vegetable patch, digging", node("it").fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single())
     }
 }

@@ -72,7 +72,7 @@ class DeskAirTest {
         assertEquals(listOf(TuneSound.RATE.toFloat(), 16, 1, false), format!!.let { listOf(it.sampleRate, it.sampleSizeInBits, it.channels, it.isBigEndian) })
         assertEquals(listOf("open", "start"), calls)
         val before = given.size
-        repeat(10) { val now = given.size; hears(1_500); until("more of it") { given.size > now } }
+        repeat(10) { val now = given.size; hears(TuneSound.RATE / 20); until("more of it") { given.size > now } }
         assertTrue(given.size > before)
         assertTrue(most <= TuneSound.RATE / 5 * 2, "$most bytes")
         // Out of silence at first, and then all of it.
@@ -80,6 +80,50 @@ class DeskAirTest {
         assertTrue(given[0].zipWithNext().all { (a, b) -> b - a in 0..3 }, "${given[0].take(20)}")
         assertTrue(given.drop(1).all { some -> some.all { it.toInt() == 1_000 } })
         stop()
+    }
+
+    @Test
+    fun `it steps back in time with what is heard before it and never at once`() {
+        val air = DeskAir { output() }
+        listening(air) { stop ->
+            full()
+            val before = given.size
+            air.back(0.5f)
+            // What it has been given already is heard as it was: that has to be little.
+            assertTrue(waits / 2 <= TuneSound.RATE / 10, "${waits / 2 * 1_000 / TuneSound.RATE} ms")
+            hears(TuneSound.RATE / 20)
+            until("more of it") { given.size > before }
+            assertEquals(1_000 to 500, given[before].first().toInt() to given[before].last().toInt())
+            assertTrue(given[before].zipWithNext().all { (a, b) -> a - b in 0..1 }, "${given[before].take(20)}")
+            air.back(1f)
+            hears(TuneSound.RATE / 20)
+            until("the next") { given.size > before + 1 }
+            assertTrue(given[before + 1].first().toInt() == 500 && given[before + 1].last() > 990, "${given[before + 1].takeLast(5)}")
+            stop()
+        }
+        // Whoever listens anew while something is heard before it hears it like that from the beginning.
+        air.back(0.5f)
+        val before = given.size
+        waits = 0
+        listening(air) { stop -> until("some of it") { given.size > before + 1 }; assertTrue(given[before + 1].all { it.toInt() == 500 }, "${given[before + 1].take(5)}"); stop() }
+    }
+
+    @Test
+    fun `each ear gets its own and it comes and goes for both of them alike`() {
+        val wide = object : EndlessSound {
+            override val channels = 2
+            override fun next(out: ShortArray) { for (i in out.indices) out[i] = if (i % 2 == 0) 1_000 else -400 }
+        }
+        listening(DeskAir { output() }, wide) { stop ->
+            until("some of it") { given.size > 1 }
+            assertEquals(2, format!!.channels)
+            assertEquals(TuneSound.RATE / 20 * 2, given[0].size, "as long as for one ear")
+            assertTrue(given[1].withIndex().all { (i, x) -> x.toInt() == if (i % 2 == 0) 1_000 else -400 })
+            val (left, right) = given[0].filterIndexed { i, _ -> i % 2 == 0 } to given[0].filterIndexed { i, _ -> i % 2 == 1 }
+            assertEquals(0 to 0, left[0].toInt() to right[0].toInt())
+            assertTrue(left.indices.all { abs(left[it] * -0.4 - right[it]) <= 1 }, "${left.take(9)} and ${right.take(9)}")
+            stop()
+        }
     }
 
     @Test
@@ -117,6 +161,21 @@ class DeskAirTest {
         hears(TuneSound.RATE)
         until("more of it") { given.size > before + 1 }
         assertTrue(given.drop(before).any { some -> some[0].toInt() == 0 && some.zipWithNext().all { (a, b) -> b - a in 0..3 } }, "${given.drop(before).map { it.take(3) }}")
+        stop()
+    }
+
+    @Test
+    fun `on a computer that has no time for it so often it has more ahead from then on`() = listening(DeskAir { output() }) { stop ->
+        full()
+        assertTrue(room < TuneSound.RATE / 5 * 2, "$room bytes")
+        hears(TuneSound.RATE)
+        until("another output") { calls.count { it == "open" } == 2 }
+        full()
+        assertEquals(TuneSound.RATE / 5 * 2, room)
+        assertEquals(1, calls.count { it == "close" })
+        hears(TuneSound.RATE)
+        full()
+        assertEquals(2, calls.count { it == "open" }, "once")
         stop()
     }
 

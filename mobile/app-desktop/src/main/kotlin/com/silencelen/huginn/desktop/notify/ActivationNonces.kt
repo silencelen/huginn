@@ -94,6 +94,15 @@ class ActivationNonces(
         return text
     }
 
+    /**
+     * A new nonce for the toast filed under [key], which is shown once more: for the same grant and the same target, and its last one
+     * is worth nothing from now on. Null: it has none that is still good for anything.
+     */
+    fun renew(key: String): String? = synchronized(lock) {
+        val was = live.lastOrNull { it.key == key && !isStale(it, now(), maxOf(ttlMs, ackTtlMs)) } ?: return null
+        issue(key, was.grant, was.opens)
+    }
+
     /** The toast filed under [key] is gone, so its buttons are too. */
     fun revoke(key: String) {
         synchronized(lock) { live.removeAll { it.key == key } }

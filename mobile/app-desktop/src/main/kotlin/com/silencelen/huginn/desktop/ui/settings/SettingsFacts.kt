@@ -13,6 +13,7 @@ import com.silencelen.huginn.desktop.AppStore
 import com.silencelen.huginn.desktop.update.UpdateState
 import com.silencelen.huginn.settings.SettingsProbe
 import com.silencelen.huginn.settings.SettingsSearch
+import com.silencelen.huginn.ui.BuddyRuleWords
 import com.silencelen.huginn.ui.HeadroomRules
 import com.silencelen.huginn.ui.groupByMachine
 
@@ -69,6 +70,11 @@ data class SettingsFacts(
     val buddyOffered: Boolean = false,
     /** Its garden can have a town — `BuddyState.takesTown`. Null: the host has not said yet. */
     val buddyTown: Boolean? = null,
+    /** How it lives in this window and out of it, as that is in effect. */
+    val buddyShown: Boolean = true,
+    val buddyWalks: Boolean = true,
+    val buddyDesk: Boolean = false,
+    val buddySounds: Boolean = true,
 )
 
 /**
@@ -189,6 +195,8 @@ object SettingsSummaries {
             f.present -> "claiming · this window"
             else -> "not claiming · other devices are alerted"
         }
+
+        "buddy" -> BuddyRuleWords.inShort(f.buddyShown, BuddyRuleWords.goes(f.buddyWalks, f.buddyDesk), f.buddySounds)
 
         "devices" -> {
             // MACHINES, not credential rows: a box that both runs work and serves

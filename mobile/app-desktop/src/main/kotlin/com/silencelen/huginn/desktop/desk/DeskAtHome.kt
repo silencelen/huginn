@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.silencelen.huginn.data.BubblePictures
 import com.silencelen.huginn.data.BuddyState
 import com.silencelen.huginn.desktop.AppStore
 import com.silencelen.huginn.ui.BuddyClock
@@ -20,13 +21,20 @@ import kotlinx.coroutines.launch
 /** What the buddy on the desktop asks of this app. */
 internal class StoreHost(private val store: AppStore) : DeskHost {
     override val state: StateFlow<BuddyState> get() = store.buddy.state
-    override suspend fun refresh() { store.buddy.refresh() }
+    override suspend fun refresh() {
+        // By the time somebody asks what can be done with it they are here.
+        store.scope.launch { store.garden.fetchBubbles() }
+        store.buddy.refresh()
+    }
+    override val pictures: StateFlow<BubblePictures?> get() = store.garden.bubbles
     override suspend fun motion() = store.readMotion().join()
     override fun pet() { store.scope.launch { store.buddy.pet() } }
     override fun acted(id: Long) = store.buddy.acted(id)
     override fun longest(waiting: Set<String>): String? =
         store.sessions.value.filter { it.name in waiting }.minByOrNull { it.stateSince ?: Long.MAX_VALUE }?.name ?: waiting.firstOrNull()
     override fun letOut(may: Boolean) { store.scope.launch { store.settings.setBuddyDesk(may) } }
+    // Never over a tune somebody listens to.
+    override fun calls() { if (store.settings.buddySounds.value && store.gardenVisit.tunes?.on == null) store.gardenSounds.calls() }
 }
 
 /**
@@ -38,7 +46,7 @@ internal fun deskBuddyOf(store: AppStore, clock: BuddyClock) = DeskBuddy(
     may = combine(store.settings.buddyDesk, store.settings.buddyShown, store.shares.captures, store.gardenOnScreen) { may, shown, shared, garden ->
         may == true && shown && shared.isEmpty() && !garden
     },
-    elsewhere = store.presence.inFront.map { !it }, still = store.still,
+    elsewhere = store.presence.inFront.map { !it }, still = store.still, wanted = store.settings.buddyTells, stands = store.coreDevice.tells,
 )
 
 /** What it asks about this computer's desktop ([DeskAsk]). Once it has begun that stands there until it is answered. */

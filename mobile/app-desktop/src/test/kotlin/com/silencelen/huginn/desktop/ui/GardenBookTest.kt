@@ -9,7 +9,6 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
@@ -142,15 +141,12 @@ class GardenBookTest : GardenRig() {
     fun `the one that lives there has its book once there is something in it`() = runComposeUiTest {
         files = host
         show()
-        card(GardenCard.Home)
-        onNodeWithContentDescription("More for Skaii").performClick()
-        settle()
-        onNodeWithText("Its book").assertDoesNotExist()
+        bubbles("things")
+        assertTrue("library" in round() && "book" !in round(), "${round()}")
         made = 3
         runOnUiThread { visit.close() }
         learns("its works") { keeper.state.value.garden!!.family.last().works == 3 }
-        card(GardenCard.Home)
-        fromMenu("Its book")
+        bubbles("things", "book")
         until("its cover") { there("card.cover") }
         node("card.name").assertTextEquals("The book of Skaii")
     }
@@ -160,16 +156,14 @@ class GardenBookTest : GardenRig() {
         files = host
         wrote = 1
         show()
-        card(GardenCard.Home)
-        fromMenu("Its book")
+        bubbles("things", "book")
         until("its cover") { there("card.cover") }
         onNodeWithText("1 day in its diary").assertExists()
         made = 4
         wrote = 7
         runOnUiThread { visit.close() }
         learns("its works") { keeper.state.value.garden!!.family.last().works == 4 }
-        card(GardenCard.Home)
-        fromMenu("Its book")
+        bubbles("things", "book")
         until("both are said") { onAllNodesWithText("4 works, and 7 days in its diary").fetchSemanticsNodes().isNotEmpty() }
     }
 

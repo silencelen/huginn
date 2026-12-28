@@ -5,6 +5,8 @@ import com.silencelen.huginn.ui.DeskBox
 import com.silencelen.huginn.ui.DeskScreen
 import java.awt.GraphicsEnvironment
 import java.awt.Rectangle
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /** A rectangle in pixels of the glass, which is how an operating system says where things are. */
@@ -34,6 +36,20 @@ data class Glass(val name: String, val box: DeskBox, val pane: Pane, val scale: 
     /** The pixel at [spot]. */
     fun pixel(spot: BuddySpot): Pair<Int, Int> =
         pane.left + ((spot.x - box.left) * scale).roundToInt() to pane.top + ((spot.y - box.top) * scale).roundToInt()
+
+    /**
+     * The window that has at least these pixels of the pane, in AWT's units.
+     *
+     * ⚠ It begins and ends where a unit and a pixel do so together: AWT has whole units only, and on a screen whose units are one and a half
+     * pixels a window and what is painted for it would not be of one size.
+     */
+    fun window(left: Int, top: Int, right: Int, bottom: Int): Rectangle {
+        val whole = (1..20).firstOrNull { n -> n * scale % 1 == 0f } ?: 1
+        fun down(pixels: Int) = floor(pixels / scale / whole).toInt() * whole
+        fun long(from: Int, to: Int, most: Float) = (ceil((to - from * scale) / scale / whole).toInt() * whole).coerceAtMost((most - from).toInt())
+        val (l, t) = down(left) to down(top)
+        return Rectangle(box.left.toInt() + l, box.top.toInt() + t, long(l, right, box.right - box.left), long(t, bottom, box.bottom - box.top))
+    }
 
     companion object {
         /**

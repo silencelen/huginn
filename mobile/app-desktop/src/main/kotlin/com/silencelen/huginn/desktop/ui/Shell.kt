@@ -56,6 +56,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import com.silencelen.huginn.ui.buddy.beside
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -425,7 +426,7 @@ fun Shell(store: AppStore) {
                 animationSpec = tween(durationMillis = 150),
                 label = "list pane",
             )
-            Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).beside(store.buddyRise).beside(store.buddyRound)) {
                 // Screen sharing, above every view: the banner with Stop for as long
                 // as a share is accepted or live, and the consent cards.
                 ShareStrip(store.shares)
@@ -528,7 +529,7 @@ fun Shell(store: AppStore) {
                                     if (view in UPDATE_NOTICE_VIEWS) {
                                         updateNotice?.let { ready -> UpdateNotice(store, ready) { copy(it) } }
                                     }
-                                    Box(Modifier.weight(1f)) {
+                                    BuddyHome(store, Modifier.weight(1f)) {
                                         when (view) {
                                             View.CHATS -> Column(Modifier.fillMaxSize()) {
                                                 // First-launch offer, once and dismissible: the
@@ -631,7 +632,6 @@ fun Shell(store: AppStore) {
                                             else -> Unit
                                         }
                                     }
-                                    BuddyHome(store)
                                 }
                             }
                         }
@@ -785,6 +785,8 @@ fun Shell(store: AppStore) {
                 )
             }
             BuddyOutside(store)
+            BuddyBirths(store)
+            BuddyRulesOnTop(store)
 
             if (namingSession) {
                 // The recents for the directory dropdown, read when the dialog

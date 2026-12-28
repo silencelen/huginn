@@ -183,7 +183,7 @@ class WindowsToastNotifier private constructor(private val script: File) : Notif
             val nonce = request.nonce
             val actions = if (fp.isNullOrEmpty() || nonce.isNullOrEmpty()) "" else request.options.take(MAX_ANSWER_BUTTONS).joinToString("") { o ->
                 val url = Activations.answerUrl(sessionOf(request), o.number, fp, nonce)
-                """<action content="${esc("${o.number}. ${o.label}".take(40))}" activationType="protocol" arguments="${esc(url)}"/>"""
+                """<action content="${esc(o.onButton().take(ANSWER_ROOM))}" activationType="protocol" arguments="${esc(url)}"/>"""
             }
             return buildString {
                 append("""<toast activationType="protocol" launch="${esc(launchUrl(request))}" scenario="reminder">""")
@@ -191,8 +191,9 @@ class WindowsToastNotifier private constructor(private val script: File) : Notif
                 append("<text>${esc(request.title.take(100))}</text>")
                 append("<text>${esc(request.body.take(200))}</text>")
                 append("</binding></visual>")
-                append("<actions>$actions</actions>")
-                append("""<audio src="ms-winsoundevent:Notification.Default"/>""")
+                // What is no answer to a question, such as going to see it, comes after those.
+                append("<actions>$actions${actionsXml(request)}</actions>")
+                append(if (request.quiet) """<audio silent="true"/>""" else """<audio src="ms-winsoundevent:Notification.Default"/>""")
                 append("</toast>")
             }
         }

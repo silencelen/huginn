@@ -5,7 +5,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
@@ -39,7 +38,7 @@ class GardenLadderTest : GardenRig() {
     private val foot = 152
     private val top = 90
 
-    private fun ComposeUiTest.button() = if (!there("road")) null else node("road").fetchSemanticsNode().let { all -> all.children.firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.Text)?.single()?.text } }
+    private fun ComposeUiTest.button() = if (!there("road")) null else node("road").fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single()
     private fun ComposeUiTest.looksAt() = 140 + (size.width.value / 2f - left("silo")) / PX
     /** So many rows are its feet over the foot of its ladder: 0 there, [HIGH] up on its lookout, and at most [GRASS] elsewhere on the grass. */
     private fun ComposeUiTest.high() = foot - (100 + (feet("it") - node("silo").fetchSemanticsNode().positionInRoot.y) / pixel())
@@ -88,7 +87,7 @@ class GardenLadderTest : GardenRig() {
         node("it").performClick()
         pass(200)
         assertEquals(1, pets, "a tap pets it, and not its lookout")
-        assertTrue(isUp() && visit.card == null)
+        assertTrue(isUp() && visit.card == GardenCard.Home, "what can be done with it is round it, and nothing is said of the lookout")
         // They walk away, and one press leads to it again.
         press(Key.MoveHome)
         until("a way there") { button() == "To Skaii" }
@@ -274,13 +273,15 @@ class GardenLadderTest : GardenRig() {
         repeat(500) { Thread.sleep(1); mainClock.advanceTimeByFrame(); assertFalse(there("tale")) }
         buddy.value = buddy.value.let { it.copy(view = it.view!!.copy(idea = BuddyIdea(7, 1_766_500_000_000, "I would like to paint the stars.", "snack"))) }
         until("its card") { visit.card == GardenCard.Idea(7) }
-        assertTrue(inView("it") && whole("it") && feet("it") <= node("card").fetchSemanticsNode().positionInRoot.y, "${feet("it")}")
+        assertTrue(inView("it") && whole("it"), "${feet("it")}")
+        isSaidAt("it")
     }
 
-    /** As [watch], where the server's answer is on its way as well. */
+    /** As [watch], where the server's answer is on its way as well: given up after fifteen seconds and a minute in the garden, as [until] is. */
     private fun ComposeUiTest.watchReally(what: String, look: () -> Unit = {}, done: () -> Boolean) {
         val end = System.nanoTime() + 15_000_000_000
-        while (!done()) { check(System.nanoTime() < end) { "waited 15 s for $what" }; Thread.sleep(1); mainClock.advanceTimeByFrame(); look() }
+        val dusk = mainClock.currentTime + 60_000
+        while (!done()) { check(System.nanoTime() < end || mainClock.currentTime < dusk) { "waited 15 s and a minute in the garden for $what" }; Thread.sleep(1); mainClock.advanceTimeByFrame(); look() }
     }
 
     private companion object {

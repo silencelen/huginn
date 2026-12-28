@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -162,31 +161,10 @@ class DeskAtHomeTest {
     }
 
     @Test
-    fun `where it cannot go out it asks nothing, and its menu says nothing of that`() = runComposeUiTest {
+    fun `where it cannot go out it asks nothing`() = runComposeUiTest {
         somebodyIsHere()
         show(store(DeskAble.WAYLAND))
         asks().assertDoesNotExist()
-        onNodeWithContentDescription("More for Skaii").performClick()
-        settle()
-        onNodeWithText("Keep it at home").assertExists()
-        onNodeWithText("Let it out on the desktop").assertDoesNotExist()
-    }
-
-    private fun ComposeUiTest.pick(item: String) {
-        onNodeWithContentDescription("More for Skaii").performClick()
-        settle()
-        onNodeWithText(item).performClick()
-        settle()
-    }
-
-    @Test
-    fun `its menu lets it out on the desktop, and keeps it off`() = runComposeUiTest {
-        val store = store()
-        show(store)
-        pick("Let it out on the desktop")
-        until("the settings file") { DesktopSettings(file).buddyDesk.value == true }
-        pick("Keep it off the desktop")
-        until("the settings file") { DesktopSettings(file).buddyDesk.value == false }
     }
 
     @Test
@@ -206,7 +184,7 @@ class DeskAtHomeTest {
     private fun ComposeUiTest.settings(store: AppStore) {
         mainClock.autoAdvance = false
         waits("the buddy's settings") { store.buddyOffered.value }
-        val state = SettingsPaneState(initial = "appearance") { }
+        val state = SettingsPaneState(initial = "buddy") { }
         setContent { HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop, rootSurface = true) { SettingsView(store, state) } }
         settle()
     }
@@ -215,20 +193,21 @@ class DeskAtHomeTest {
     fun `the settings have a switch for it, off until somebody says yes`() = runComposeUiTest {
         val store = store()
         settings(store)
-        onNodeWithTag("appearance.buddy-desk").assertExists()
-        onNodeWithText(DeskWords.setting(DeskAble.YES, on = false)).assertExists()
+        onNodeWithTag("buddy.desk").assertExists()
+        onNodeWithText(DeskWords.setting(on = false, still = false)).assertExists()
         runBlocking { store.settings.setBuddyDesk(true) }
         settle()
-        onNodeWithText(DeskWords.setting(DeskAble.YES, on = true)).assertExists()
-        assertTrue("a screen you share" in DeskWords.setting(DeskAble.YES, on = true))
+        onNodeWithText(DeskWords.setting(on = true, still = false)).assertExists()
+        for (still in listOf(false, true)) assertTrue("If you share your screen from another app" in DeskWords.setting(on = true, still = still))
+        assertTrue("never what is in them" in DeskWords.setting(on = true, still = false))
     }
 
     @Test
     fun `where it cannot go out the settings say why`() = runComposeUiTest {
         runBlocking { DesktopSettings(file).setBuddyDesk(true) }
         settings(store(DeskAble.WAYLAND))
-        onNodeWithText(DeskWords.setting(DeskAble.WAYLAND, on = true)).assertExists()
-        assertTrue("Wayland" in DeskWords.setting(DeskAble.WAYLAND, on = false))
+        onNodeWithText(DeskWords.whyNever(DeskAble.WAYLAND)!!).assertExists()
+        assertTrue("Wayland" in DeskWords.whyNever(DeskAble.WAYLAND)!!)
     }
 
     @Test

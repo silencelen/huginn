@@ -81,7 +81,7 @@ class LibnotifyNotifier internal constructor(
             cmd += "--urgency=critical"
             cmd += "--expire-time=0"
             cmd += "--icon=${ravenIcon ?: "dialog-warning"}"
-            cmd += "--hint=string:sound-name:message-new-instant"
+            cmd += if (request.quiet) "--hint=string:suppress-sound:true" else "--hint=string:sound-name:message-new-instant"
         } else {
             cmd += "--urgency=low"
             cmd += "--expire-time=8000"
@@ -91,7 +91,7 @@ class LibnotifyNotifier internal constructor(
         // "--" so a title that starts with a dash is a title and not a flag.
         cmd += "--"
         cmd += request.title.take(120)
-        cmd += request.body.take(400)
+        cmd += asItIs(request.body.take(400))
 
         // null means it could not be run, timed out, or exited non-zero — the
         // three ways this path is broken. A zero exit whose stdout does not parse
@@ -121,6 +121,13 @@ class LibnotifyNotifier internal constructor(
     }
 
     companion object {
+        /**
+         * [body] so that it is shown letter by letter: a command may have `&&`, `<` or `\n` in it. notify-send
+         * takes a backslash for the beginning of something else, and what draws the notification takes the
+         * rest for markup.
+         */
+        internal fun asItIs(body: String): String = body.replace("\\", "\\\\").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
         private const val NOTIFY_SEND = "notify-send"
         private const val GDBUS = "gdbus"
         private const val TIMEOUT_MS = 4_000L

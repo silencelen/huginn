@@ -1,10 +1,12 @@
 package com.silencelen.huginn.desktop.ui
 
-import androidx.compose.foundation.ContextMenuItem
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -12,47 +14,117 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import com.silencelen.huginn.data.BuddyKeeper
+import com.silencelen.huginn.data.BuddyState
 import com.silencelen.huginn.data.BuddyView
 import com.silencelen.huginn.desktop.AppStore
 import com.silencelen.huginn.desktop.View
-import com.silencelen.huginn.desktop.desk.DeskAble
-import com.silencelen.huginn.desktop.desk.DeskWords
 import com.silencelen.huginn.desktop.desk.deskQuestion
-import com.silencelen.huginn.desktop.ui.common.HuginnMenuItem
-import com.silencelen.huginn.desktop.ui.common.MenuButton
-import com.silencelen.huginn.desktop.ui.common.MenuSection
-import com.silencelen.huginn.desktop.ui.common.RowMenu
+import com.silencelen.huginn.desktop.ui.common.IsOpen
 import com.silencelen.huginn.desktop.ui.common.Tip
+import com.silencelen.huginn.desktop.ui.settings.HowItLives
+import com.silencelen.huginn.ui.BuddyNotNow
+import com.silencelen.huginn.ui.BuddyRuleWords
 import com.silencelen.huginn.ui.GardenGame
-import com.silencelen.huginn.ui.GardenWords
-import com.silencelen.huginn.ui.buddy.BuddyPart
+import com.silencelen.huginn.ui.buddy.BirthCertificates
+import com.silencelen.huginn.ui.buddy.BirthPapers
+import com.silencelen.huginn.ui.buddy.Bubble
+import com.silencelen.huginn.ui.buddy.BuddyRise
+import com.silencelen.huginn.ui.buddy.BuddyRisen
+import com.silencelen.huginn.ui.buddy.BuddyRulesOver
 import com.silencelen.huginn.ui.buddy.BuddySection
 import com.silencelen.huginn.ui.buddy.BuddyVerbs
-import com.silencelen.huginn.ui.buddy.buddyOffers
+import com.silencelen.huginn.ui.buddy.LocalBuddyRules
+import com.silencelen.huginn.ui.buddy.birthBubble
+import com.silencelen.huginn.ui.buddy.birthPress
+import com.silencelen.huginn.ui.buddy.buddyBubbles
 import com.silencelen.huginn.ui.buddy.buddyVerbs
+import com.silencelen.huginn.ui.buddy.callsUp
+import com.silencelen.huginn.ui.buddy.isFree
+import com.silencelen.huginn.ui.buddy.itsThings
+import com.silencelen.huginn.ui.buddy.risesOver
+import com.silencelen.huginn.ui.buddy.stepsBack
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
+import java.awt.KeyboardFocusManager
+import java.time.LocalDateTime
+import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import java.time.LocalDateTime
-import java.time.temporal.ChronoUnit
 
 /**
- * The buddy's home in this window: its section, and what can be done with it. Out for a walk
- * ([BuddyOutside]), it leaves its place empty and its words here, and a press on the place calls it back.
+ * A [list] of this window with the buddy's home under it: its section, and what can be done with it, in bubbles that rise from it
+ * over the list ([BuddyRise]).
  *
- * Nothing at all on a server without one, with the buddy hidden on this computer,
- * or before its first picture is here.
+ * Only the list on a server without a buddy, with the buddy hidden on this computer, or before its first picture is here.
  */
 @Composable
-fun BuddyHome(store: AppStore, modifier: Modifier = Modifier, keeper: BuddyKeeper = store.buddy) {
+fun BuddyHome(store: AppStore, modifier: Modifier = Modifier, keeper: BuddyKeeper = store.buddy, list: (@Composable BoxScope.() -> Unit)? = null) {
     val shown by store.settings.buddyShown.collectAsState()
     val state by keeper.state.collectAsState()
-    if (!shown || state.atHome == null) return
-    val view = state.view ?: return
+    val still by store.still.collectAsState()
+    val garden by store.gardenOffered.collectAsState()
+    val rise = store.buddyRise
+    val view = state.view?.takeIf { shown && state.atHome != null }
+    val there = view?.buddy != null && state.opening == null
+    // Hidden, or its egg opens, or there is another one: there is nobody for them to be round.
+    LaunchedEffect(there, view?.family, view?.buddy?.generation) { rise.leaves() }
+    // Another list is one they have not been called for, and nobody answers there what was asked over this one.
+    val at by store.view.collectAsState()
+    LaunchedEffect(at) { rise.leaves() }
+    DisposableEffect(rise) { onDispose { rise.leaves() } }
+    val verbs = view?.let { store.verbsOf(keeper, it, rise, garden, still) }
+    Box(modifier.risesOver(rise)) {
+        Column(Modifier.fillMaxWidth()) {
+            if (list != null) Box(Modifier.weight(1f).fillMaxWidth().stepsBack(rise, still), content = list)
+            if (view != null && verbs != null) AtHome(store, keeper, state, view, verbs, garden, still, Modifier.callsUp(rise) { there })
+        }
+        if (view != null && verbs != null) ItsBubbles(store, view, verbs, rise, garden, still)
+    }
+}
 
+/** What can be done with it from this window outside its garden. A game is played there: with the last press on [rise] that is gone to. */
+@Composable
+internal fun AppStore.verbsOf(keeper: BuddyKeeper, view: BuddyView, rise: BuddyRise, garden: Boolean, still: Boolean): BuddyVerbs =
+    buddyVerbs(keeper, view, { buddyDoes(rise, it) }, play = { kind: GardenGame.Kind -> gardenVisit.play(kind, view.family); toGarden(rise) }.takeIf { garden && !still }, dialogs = false)
+
+private fun AppStore.toGarden(rise: BuddyRise) { gardenVisit.clicks.follows(rise.clicks); openView(View.GARDEN) }
+
+/** All of that in the bubbles of [rise], over everything this is in, and what has to be answered first. */
+@Composable
+internal fun BoxScope.ItsBubbles(store: AppStore, view: BuddyView, verbs: BuddyVerbs, rise: BuddyRise, garden: Boolean, still: Boolean, under: @Composable (whyNot: String?) -> Unit = {}) {
+    val visit = store.gardenVisit
+    val pictures by store.garden.bubbles.collectAsState()
+    val birth = birthPress()
+    val rules = LocalBuddyRules.current
+    if (rise.up) IsOpen(store.open)
+    if (rise.up) LaunchedEffect(Unit) { store.garden.fetchBubbles() }
+    // It has houses for what it has made, and which there are is known once somebody has asked.
+    val houses by store.garden.houses.collectAsState()
+    val newest = view.treat?.work?.building
+    if (rise.up && garden) LaunchedEffect(view.family, newest) { store.garden.fetchHouses(view.family, newest) }
+    fun to(what: () -> Unit) { rise.close(); what(); store.toGarden(rise) }
+    BuddyRisen(
+        rise,
+        buddyBubbles(
+            view, verbs, minutesLeftToday(), go = { rise.part = it }, done = rise::close,
+            things = (if (garden) itsThings(houses?.takeIf { it.family == view.family }?.all) { house -> to { if (house == null) visit.read(view.family) else visit.goInto(house, view.family) } } else emptyList()) +
+                listOfNotNull(birth?.let { birthBubble { rise.close(); it() } }),
+            // Where nothing lays the sheet over the window, the settings have the same one.
+            more = listOf(Bubble("settings", BuddyRuleWords.TITLE, "gear", BuddyRuleWords.OPENS) { rise.close(); rules?.show() ?: store.openBuddySettings() }),
+            noPlay = if (!garden) BuddyNotNow.NO_GARDEN else if (still) BuddyNotNow.STILL else null,
+            garden = if (garden) Bubble("garden", "Its garden", "home", "Go to its garden") { to { visit.goToSight(view.family) } } else null,
+        ),
+        verbs.question, pictures, still, Modifier.matchParentSize(), under = under,
+    )
+}
+
+/** Its section. Out for a walk ([BuddyOutside]) it leaves its place empty and its words here, and a press on the place calls it back. */
+@Composable
+private fun AtHome(store: AppStore, keeper: BuddyKeeper, state: BuddyState, view: BuddyView, verbs: BuddyVerbs, garden: Boolean, still: Boolean, modifier: Modifier) {
     // Its clock: a bubble and a finished treat are only news for so long.
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(view) {
@@ -66,89 +138,84 @@ fun BuddyHome(store: AppStore, modifier: Modifier = Modifier, keeper: BuddyKeepe
     val gone by remember(walk) { combine(walk.out, desk) { here, there -> here != null || there }.distinctUntilChanged() }.collectAsState(walk.out.value != null || desk.value)
     // The egg opens here, wherever the old buddy was.
     val out = gone && state.opening == null
-    val garden by store.gardenOffered.collectAsState()
-    val still by store.still.collectAsState()
     val attended by store.presence.present.collectAsState()
-    val verbs = buddyVerbs(keeper, view, store::buddyDoes, play = { kind: GardenGame.Kind -> store.gardenVisit.play(kind, view.family); store.openView(View.GARDEN) }.takeIf { garden && !still })
-    val here = buddyHere(store)
-    val items = { buddyMenu(view, verbs, here, minutesLeftToday(), diary = { store.gardenVisit.read(view.family); store.openView(View.GARDEN) }.takeIf { garden }) }
-
-    RowMenu(items) {
-        Column(modifier.fillMaxWidth()) {
-            HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
-            BuddySection(
-                state = state,
-                nowMs = nowMs,
-                playing = store.buddyMoves,
-                onPet = { if (out) walk.call() else store.buddyDoes { keeper.pet() } },
-                onHatch = verbs.hatch,
-                onNotNow = here.hide,
-                onIdea = verbs.idea,
-                question = deskQuestion(store, state, nowMs),
-                onGarden = { store.gardenVisit.goToSight(view.family); store.openView(View.GARDEN) }.takeIf { garden },
-                onActed = keeper::acted,
-                out = out,
-                talks = here.talks,
-                place = Modifier.buddyPlace(walk),
-                still = still,
-                attended = attended,
-                onCame = { store.scope.launch { keeper.came() } },
-                onBrought = keeper::brought,
-                tip = { text, content -> Tip(text) { content() } },
-                menu = { MenuButton(items, description = "More for ${view.buddy?.name}") },
-            )
-        }
+    val talks by store.settings.buddyTalks.collectAsState()
+    val question = deskQuestion(store, state, nowMs)
+    if (question != null) IsOpen(store.open)
+    val input = LocalInputModeManager.current
+    Column(modifier.fillMaxWidth()) {
+        HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
+        BuddySection(
+            state = state,
+            nowMs = nowMs,
+            playing = store.buddyMoves,
+            onPet = {
+                if (out) { store.buddyRound.leaves(); walk.call() } else store.buddyDoes { keeper.pet() }
+                store.buddyRise.open(byKey = input.inputMode == InputMode.Keyboard)
+            },
+            onHatch = verbs.hatch,
+            onNotNow = store::hidesBuddy,
+            onIdea = verbs.idea,
+            question = question,
+            onGarden = { store.gardenVisit.goToSight(view.family); store.openView(View.GARDEN) }.takeIf { garden },
+            onActed = keeper::acted,
+            out = out,
+            talks = talks,
+            place = Modifier.buddyPlace(walk),
+            still = still,
+            attended = attended,
+            onCame = { store.scope.launch { keeper.came() } },
+            onBrought = keeper::brought,
+            onRead = keeper::read,
+            tip = { text, content -> Tip(text) { content() } },
+            rise = store.buddyRise,
+        )
     }
 }
+
+/**
+ * The birth certificates of its family, over the whole window, and by itself that of one that has hatched here: under the list, or in
+ * its garden, and with nothing open. Whoever has another window before them meets it when they turn to this one, and whoever is writing
+ * goes on with that.
+ */
+@Composable
+fun BuddyBirths(store: AppStore, papers: BirthPapers = store.births) {
+    val state by papers.keeper.state.collectAsState()
+    val seen by store.garden.state.collectAsState()
+    val still by store.still.collectAsState()
+    val visible by store.presence.visible.collectAsState()
+    val inFront by store.presence.inFront.collectAsState()
+    val onScreen by store.buddyOnScreen.collectAsState()
+    val inGarden by store.gardenOnScreen.collectAsState()
+    // Whoever goes somewhere else, as from a notification, wants to see that.
+    LaunchedEffect(papers) { store.leaves.collect { papers.close() } }
+    val comes = inFront && onScreen && !store.open.any && (!inGarden || store.gardenVisit.isFree(seen, state.born, still))
+    BirthCertificates(papers, comes, store.buddyMoves, still, seen = visible, writing = ::isWriting)
+}
+
+/** The sheet of how it lives with somebody at this computer, over the whole window. */
+@Composable
+fun BuddyRulesOnTop(store: AppStore) {
+    val shown by store.settings.buddyShown.collectAsState()
+    // Whoever goes somewhere else, as from a notification, wants to see that.
+    LaunchedEffect(store) { store.leaves.collect { store.buddyRules.close() } }
+    BuddyRulesOver(store.buddyRules, shown) { HowItLives(store, mark = null, away = store.buddyRules::close) }
+}
+
+/** Whether a text field has the keyboard: only then the window takes what a system writes with, such as accents and other scripts. */
+private fun isWriting(): Boolean = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner?.inputMethodRequests != null
 
 /** Does [verb], and says what went wrong with it. On the app's scope: what was asked for goes through even if the buddy goes from the screen. */
 internal fun AppStore.buddyDoes(verb: suspend () -> String?) { scope.launch { verb()?.let(::noteAction) } }
 
-/**
- * What its menu says of this computer: whether it may leave its place in this window, whether its words are shown there and
- * its sounds are heard, and whether it is here at all.
- *
- * @param desk whether it may go out onto the desktop. Null: it cannot, on this computer.
- */
-class BuddyHere(
-    val walks: Boolean, val letWalk: (Boolean) -> Unit, val talks: Boolean, val letTalk: (Boolean) -> Unit, val sounds: Boolean, val letSound: (Boolean) -> Unit, val hide: () -> Unit,
-    val desk: Boolean? = null, val letOut: (Boolean) -> Unit = {},
-) {
-    /** What its menu has for that: the words of each row, and what a press on it does. */
-    val rows: List<Pair<String, () -> Unit>> get() = listOfNotNull(
-        (if (walks) "Keep it at home" else "Let it go for walks") to { letWalk(!walks) },
-        desk?.let { (if (it) DeskWords.KEEP else DeskWords.LET) to { letOut(!it) } },
-        (if (talks) "Hide its words" else "Show its words") to { letTalk(!talks) },
-        (if (sounds) "No sounds from it" else "Let it purr and hum") to { letSound(!sounds) },
-        "Hide the buddy" to hide,
-    )
+/** The same for one of the bubbles of [rise]. For as long as they are up that is said there, where every other no to them is. */
+private fun AppStore.buddyDoes(rise: BuddyRise, verb: suspend () -> String?) {
+    rise.failed(null)
+    scope.launch { verb()?.let { if (!rise.failed(it)) noteAction(it) } }
 }
 
-@Composable
-internal fun buddyHere(store: AppStore) = BuddyHere(
-    walks = store.settings.buddyWalks.collectAsState().value,
-    letWalk = { on -> store.scope.launch { store.settings.setBuddyWalks(on) } },
-    talks = store.settings.buddyTalks.collectAsState().value,
-    letTalk = { on -> store.scope.launch { store.settings.setBuddyTalks(on) } },
-    sounds = store.settings.buddySounds.collectAsState().value,
-    letSound = { on -> store.scope.launch { store.settings.setBuddySounds(on) } },
-    hide = { store.scope.launch { store.settings.setBuddyShown(false) } },
-    desk = (store.settings.buddyDesk.collectAsState().value == true).takeIf { store.deskBuddy.able == DeskAble.YES },
-    letOut = { on -> store.scope.launch { store.settings.setBuddyDesk(on) } },
-)
-
-/** The buddy's menu: what it is offered now, its [diary] where there is a garden to read that in, and what is this computer's own. An egg has only the way out. */
-fun buddyMenu(view: BuddyView, verbs: BuddyVerbs, here: BuddyHere, minutesLeftToday: Int, diary: (() -> Unit)? = null): List<ContextMenuItem> = buildList {
-    var part = BuddyPart.ITSELF
-    if (view.buddy != null && diary != null) add(HuginnMenuItem(GardenWords.DIARY, onClick = diary))
-    for (offer in buddyOffers(view, verbs, minutesLeftToday)) {
-        if (offer.part != part) offer.part.title?.let { add(MenuSection(it)) }
-        part = offer.part
-        add(HuginnMenuItem(offer.words, onClick = offer.press))
-    }
-    if (view.buddy != null) add(MenuSection("This computer"))
-    for ((words, press) in if (view.buddy != null) here.rows else here.rows.takeLast(1)) add(HuginnMenuItem(words, onClick = press))
-}
+/** Its person does not want to see it at this computer. */
+internal fun AppStore.hidesBuddy() { scope.launch { settings.setBuddyShown(false) } }
 
 /** Minutes until midnight here, at least one. */
 internal fun minutesLeftToday(now: LocalDateTime = LocalDateTime.now()): Int =

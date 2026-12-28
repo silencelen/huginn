@@ -40,9 +40,11 @@ import com.silencelen.huginn.data.TlsPins
 import com.silencelen.huginn.desktop.notify.ActivationNonces
 import com.silencelen.huginn.desktop.notify.ActivationStep
 import com.silencelen.huginn.desktop.notify.Activations
+import com.silencelen.huginn.desktop.notify.DeskNotifier
 import com.silencelen.huginn.desktop.notify.NavTarget
 import com.silencelen.huginn.desktop.notify.NoNotifier
 import com.silencelen.huginn.desktop.notify.canDeliver
+import com.silencelen.huginn.desktop.notify.Notifier
 import com.silencelen.huginn.desktop.notify.NotifyRequest
 import com.silencelen.huginn.desktop.notify.NotifyRouter
 import com.silencelen.huginn.desktop.notify.Notifiers
@@ -63,6 +65,8 @@ import com.silencelen.huginn.ui.HeadroomRules
 import com.silencelen.huginn.ui.LocalAttachmentImages
 import com.silencelen.huginn.ui.LocalLinkPeek
 import com.silencelen.huginn.desktop.ui.common.DesktopLinkPeek
+import com.silencelen.huginn.desktop.ui.common.IsOpen
+import com.silencelen.huginn.desktop.ui.common.countsWhatOpens
 import com.silencelen.huginn.desktop.ui.common.openInBrowser
 import com.silencelen.huginn.desktop.ui.common.rememberLinkUriHandler
 import androidx.compose.ui.platform.LocalUriHandler
@@ -74,7 +78,9 @@ import com.silencelen.huginn.ui.LocalTranscriptMetrics
 import com.silencelen.huginn.ui.TranscriptMetrics
 import com.silencelen.huginn.ui.theme.HuginnTheme
 import com.silencelen.huginn.ui.theme.MonoStyleDesktop
+import com.silencelen.huginn.ui.buddy.LocalBirthPapers
 import com.silencelen.huginn.ui.buddy.LocalBuddyVoice
+import com.silencelen.huginn.ui.buddy.LocalGardenSounds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -82,6 +88,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
@@ -101,6 +108,7 @@ import com.silencelen.huginn.desktop.ui.padPanelFits
 import com.silencelen.huginn.desktop.ui.padPanelHasHome
 import com.silencelen.huginn.desktop.ui.padPanelShowing
 import com.silencelen.huginn.desktop.update.BuildInfo
+import com.silencelen.huginn.ui.buddy.LocalBuddyRules
 
 /**
  * The Compose Multiplatform desktop client for huginn-appd.
@@ -278,16 +286,27 @@ fun main(args: Array<String>) {
     // takes a notification down only with one (see Activations.resolve).
     val nonces = ActivationNonces()
 
+    // What this app has to say goes to the buddy, where that says it on the desktop. While the core's tray is attached the core says it, unless
+    // that has been left to the buddy.
+    val desk = DeskNotifier(notifier, store.deskBuddy.calls, store.coreDevice.tells, store.deskBuddy.telling, nonces, store.deskBuddy.keeps)
+    fun told(): Notifier = if (store.coreDevice.coreTray.value && !store.coreDevice.tells.value) desk.leaves else desk
+    // Of the same huginn, and with a way of its own to notify: one that needs a tray icon has none while the core's is there.
+    val able = flow { while (true) { emit(notifier.canDeliver() && !notifier.through.byTray); delay(5_000) } }
+    scope.launch { store.coreDevice.followTells(store.buddyTells, combine(store.viaCoreState, able) { via, able -> via != null && able }) }
+    scope.launch { desk.live() }
+
     val router = NotifyRouter(
         scope = scope,
-        notifier = { if (store.coreDevice.coreTray.value) NoNotifier else notifier },
+        notifier = ::told,
         // One-shot, no long poll: this runs on the notification path and a parked
         // request would hold the enrichment open past the moment it is worth.
-        fetchPrompt = { name -> runCatching { store.client.screen(name).prompt }.getOrNull() },
+        fetchPrompt = { name -> runCatching { store.client.screen(name, body = true).prompt }.getOrNull() },
         enabled = { settings.notifyEnabledNow() },
         focusedTarget = ::focusedTarget,
         nonces = nonces,
     )
+    scope.launch { desk.unread.collect { router.read(it) } }
+    scope.launch { desk.looksAgain(router::looksAgain) }
 
     // A share request through this app's OWN notifier: held while the window is
     // in front (focused and visible, FocusKey.inFront: the rule huginn core holds
@@ -296,19 +315,19 @@ fun main(args: Array<String>) {
     // opens the session, where the card is; the notice itself never accepts.
     val shareNotices = com.silencelen.huginn.desktop.share.ShareNotices(
         post = { key, title, body, session ->
-            notifier.post(
+            told().post(
                 router.stamped(
-                    notifier,
-                    NotifyRequest(key = key, title = title, body = body, urgent = true, target = NavTarget(TargetKind.SESSIONS, session)),
+                    told(),
+                    NotifyRequest(key = key, title = title, body = body, urgent = true, target = NavTarget(TargetKind.SESSIONS, session), ends = true),
                 )
             )
         },
-        withdraw = { notifier.withdraw(it) },
+        withdraw = { told().withdraw(it) },
     )
     scope.launch {
         // The tick takes an expired request down when nothing else changes.
         val tick = kotlinx.coroutines.flow.flow { while (true) { emit(Unit); delay(5_000) } }
-        combine(store.shares.offers, windowFocused, presence.visible, store.coreDevice.coreTray, tick) { offers, focused, shown, coreTray, _ ->
+        combine(store.shares.offers, windowFocused, presence.visible, combine(store.coreDevice.coreTray, store.coreDevice.tells) { tray, own -> tray && !own }, tick) { offers, focused, shown, coreTray, _ ->
             Triple(offers, FocusKey.inFront(focused, shown), coreTray)
         }.collect { (offers, inFront, coreTray) ->
             shareNotices.update(offers, inFront, coreTray, settings.notifyEnabledNow(), System.currentTimeMillis())
@@ -344,6 +363,8 @@ fun main(args: Array<String>) {
     fun navigate(target: NavTarget, acknowledge: Boolean) {
         summon()
         if (target == NavTarget.SETUP_TEST) return
+        // Also where that is what this window shows already.
+        store.clearsWindow()
         if (target == NavTarget.SESSION_LIST) {
             // Whatever session is open there comes on screen with the list. No arrival, where the link proved nothing.
             val open = store.sessionName.value
@@ -351,7 +372,7 @@ fun main(args: Array<String>) {
                 router.arrivedUnproven(NavTarget(TargetKind.SESSIONS, open))
             }
             store.openSessionList()
-            if (acknowledge) router.acknowledge(target)
+            if (acknowledge) { router.acknowledge(target); desk.seen() }
             return
         }
         // Before the selection moves, so the ACKNOWLEDGEMENT effect below skips the
@@ -368,21 +389,25 @@ fun main(args: Array<String>) {
     store.deskBuddy.onOpen = { session -> if (session == null) summon() else navigate(NavTarget(TargetKind.SESSIONS, session), acknowledge = true) }
 
     /** Only ever reached through [Activations.resolve], with a nonce this run issued. */
-    fun answerFromActivation(a: ActivationStep.Answer) {
+    fun answerFromActivation(a: ActivationStep.Answer, buddy: Boolean) {
+        if (!buddy) desk.pressed(NavTarget(TargetKind.SESSIONS, a.session).key, a.fingerprint)
         scope.launch {
+            var went = false
             val outcome = runCatching { store.client.answerPrompt(a.session, a.option, a.fingerprint) }
                 .fold(
-                    onSuccess = { r -> if (r.ok) "option ${a.option}" else (r.error ?: "the question moved on") },
+                    onSuccess = { r -> went = r.ok; if (r.ok) "option ${a.option}" else (r.error ?: "the question moved on") },
                     // A 409 lands here carrying the daemon's own sentence. ORDINARY:
                     // the click was right when it was offered, so it is reported and
                     // never retried.
                     onFailure = { e -> (e as? HuginnClient.HuginnException)?.message ?: "could not answer" },
                 )
+            router.answered(a.session)
             // Reported rather than swallowed — a button that may or may not have
-            // worked is worse than one that says which.
-            notifier.post(
+            // worked is worse than one that says which. The buddy jumps for joy
+            // where it was told: only what did not work is news there.
+            if (!buddy || !went) desk.post(
                 router.stamped(
-                    notifier,
+                    desk,
                     NotifyRequest(
                         key = "answer:${a.session}",
                         title = a.session,
@@ -417,9 +442,9 @@ fun main(args: Array<String>) {
                     onFailure = { e -> (e as? HuginnClient.HuginnException)?.message ?: "could not undo" },
                 )
             store.refreshHeadroom()
-            notifier.post(
+            desk.post(
                 router.stamped(
-                    notifier,
+                    desk,
                     NotifyRequest(
                         key = "ladder:${a.session}",
                         title = a.session,
@@ -432,7 +457,8 @@ fun main(args: Array<String>) {
         }
     }
 
-    fun handle(url: String?) {
+    /** @param buddy it was the buddy on the desktop that was told this */
+    fun handle(url: String?, buddy: Boolean = false) {
         when (val step = Activations.resolve(url, nonces)) {
             // A URL that was refused outright. Bringing the window up is the
             // right response: nothing was typed on the reader's behalf.
@@ -452,7 +478,7 @@ fun main(args: Array<String>) {
                 }
                 navigate(step.target, acknowledge = step.acknowledge)
             }
-            is ActivationStep.Answer -> answerFromActivation(step)
+            is ActivationStep.Answer -> { if (buddy) store.deskBuddy.walk.answered(); answerFromActivation(step, buddy) }
             is ActivationStep.Undo -> undoFromActivation(step)
             // Dismissal, and nothing else: no window, no navigation. "OK" on a
             // downgrade means "I have read that" — moving the reader somewhere is
@@ -460,13 +486,15 @@ fun main(args: Array<String>) {
             // Reached only with that toast's nonce.
             is ActivationStep.Dismiss -> {
                 nonces.revoke(step.key)
-                notifier.withdraw(step.key)
+                desk.withdraw(step.key)
             }
             // An `ack` without its toast's nonce: anything can fire one, and a
             // "needs you" that vanished unseen is the worst way to lose one.
             is ActivationStep.Ignore -> AppLog.info("notify", step.why)
         }
     }
+
+    store.deskBuddy.onAnswer = { call, answer -> desk.link(call, answer)?.let { handle(it, buddy = true) } }
 
     // An updater or the installer asking the app to quit (SingleInstance.QUIT):
     // handed to the Compose side, where quit() lives.
@@ -760,8 +788,9 @@ fun main(args: Array<String>) {
             // does nothing about it: Ctrl+1 switched views AND typed "1" into the
             // page editor, where the autosave then committed it. See [isChordDebris].
             onPreviewKeyEvent = { e ->
-                e.type != KeyEventType.KeyDown && e.type != KeyEventType.KeyUp &&
-                    isChordDebris(e.isCtrlPressed, e.isAltPressed, e.utf16CodePoint)
+                // A certificate that comes by itself waits until they have stopped, and then has Escape for itself.
+                if (e.type == KeyEventType.KeyDown) store.births.typed(e.key)
+                else e.type != KeyEventType.KeyUp && isChordDebris(e.isCtrlPressed, e.isAltPressed, e.utf16CodePoint)
             },
             onKeyEvent = { e ->
                 if (e.type != KeyEventType.KeyDown) return@Window false
@@ -987,6 +1016,10 @@ fun main(args: Array<String>) {
                     // (or against an old daemon) the rows fall back to the pill.
                     LocalAttachmentImages provides store.attachmentImages,
                     LocalBuddyVoice provides store.buddyVoice,
+                    LocalBirthPapers provides store.births,
+                    LocalBuddyRules provides store.buddyRules,
+                    *countsWhatOpens(store.open),
+                    LocalGardenSounds provides store.gardenSounds,
                     com.silencelen.huginn.ui.LocalSentFiles provides store.sentFiles,
                     // A link in an answer opens in the browser — http(s) ONLY, and
                     // never this app's own `huginn://`, which is fingerprint-gated
@@ -1016,10 +1049,13 @@ fun main(args: Array<String>) {
                     androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
                         Shell(store)
                         // Over everything, the core gate included, until the app quits.
-                        com.silencelen.huginn.desktop.ui.InstallingOverlay(store.updater.installing.collectAsState().value)
+                        val installing by store.updater.installing.collectAsState()
+                        com.silencelen.huginn.desktop.ui.InstallingOverlay(installing)
+                        if (installing != null) IsOpen(store.open)
                     }
 
                     if (paletteOpen.value) {
+                        IsOpen(store.open)
                         CommandPalette(
                             chats = store.chats.collectAsState().value,
                             sessions = store.sessions.collectAsState().value,
@@ -1118,6 +1154,7 @@ fun main(args: Array<String>) {
                     // to know when one is up.
                     val cheatsFromSettings by store.cheatsheet.collectAsState()
                     if (cheatsOpen.value || cheatsFromSettings) {
+                        IsOpen(store.open)
                         Cheatsheet {
                             cheatsOpen.value = false
                             store.closeCheatsheet()

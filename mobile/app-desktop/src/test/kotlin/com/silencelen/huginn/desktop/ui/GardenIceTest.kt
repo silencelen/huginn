@@ -101,7 +101,8 @@ class GardenIceTest : GardenRig() {
         show()
         until("on the ice with it") { there("with.skates") && inView("it") }
         visit.show(GardenCard.Home)
-        until("the card") { there("card") }
-        onNodeWithTag("buddy.page.state").assertTextEquals("on the pond, skating · 64%")
+        until("its bubbles") { "treat" in round() }
+        onNodeWithTag("buddy.page.name").assertTextEquals("Skaii is on the pond, skating")
+        onNodeWithTag("buddy.page.state").assertTextEquals("64% of the plan is left.")
     }
 }

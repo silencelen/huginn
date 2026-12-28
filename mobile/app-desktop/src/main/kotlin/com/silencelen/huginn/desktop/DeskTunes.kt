@@ -8,13 +8,19 @@ import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.Clip
 import kotlin.concurrent.thread
 
+/** As an output takes them: two bytes for each, the lower one first. */
+internal fun ShortArray.bytes(): ByteArray = ByteArray(size * 2) { i -> (this[i / 2].toInt() shr (8 * (i % 2))).toByte() }
+
+/** What it is told of them: how many there are to a second, and for so many [ears] in turn. */
+internal fun formatOf(ears: Int) = AudioFormat(TuneSound.RATE.toFloat(), 16, ears, true, false)
+
 /** Plays a tune through the computer's own sound output. */
 class DeskTunes(private val clip: () -> Clip = { AudioSystem.getClip() }) : TunePlayer {
     override fun play(samples: ShortArray): TuneRun? {
-        val bytes = ByteArray(samples.size * 2) { i -> (samples[i / 2].toInt() shr (8 * (i % 2))).toByte() }
+        val bytes = samples.bytes()
         // A computer without any sound says so in more than one way.
         val on = try {
-            clip().apply { open(AudioFormat(TuneSound.RATE.toFloat(), 16, 1, true, false), bytes, 0, bytes.size); start() }
+            clip().apply { open(formatOf(1), bytes, 0, bytes.size); start() }
         } catch (_: Exception) {
             return null
         }

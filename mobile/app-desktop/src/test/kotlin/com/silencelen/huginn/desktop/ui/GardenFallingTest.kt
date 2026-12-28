@@ -37,8 +37,8 @@ class GardenFallingTest : GardenRig() {
     }
 
     /**
-     * A night that has many of them. Each is seen whole wherever it falls: the sky ends above all that stands there, and beside the button for a
-     * picture, which lies over everything.
+     * A night that has many of them. Each is seen whole wherever it falls: the sky ends above all that stands there, and beside the buttons
+     * in the corner, which lie over everything.
      */
     private fun aNight() { night = true; late = false; falling = GardenFalling("Perseids", listOf(500, 900), "falling"); ends = List(300) { if (it < BUTTON) 66 else 0 } }
 
@@ -46,7 +46,7 @@ class GardenFallingTest : GardenRig() {
     fun `they fall one after the other from the right to the left and each of them once`() = runComposeUiTest {
         aNight()
         show()
-        assertTrue(left("camera") >= spot(BUTTON, 0).x - 1, "the button lies over the sky")
+        assertTrue(minOf(left("camera"), left("map.open")) >= spot(BUTTON, 0).x - 1, "the buttons lie over the sky")
         val all = falls(9_000)
         assertTrue(all.size >= 5, "${all.size}")
         for (one in all.drop(1).dropLast(1)) {
@@ -93,6 +93,6 @@ class GardenFallingTest : GardenRig() {
         const val STEP = 50L
 
         /** The first column that is under the button. */
-        const val BUTTON = 190
+        const val BUTTON = 170
     }
 }

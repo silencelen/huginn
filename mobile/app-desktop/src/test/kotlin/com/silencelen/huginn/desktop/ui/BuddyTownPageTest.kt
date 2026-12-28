@@ -68,7 +68,7 @@ class BuddyTownPageTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     // Never started: nothing here reaches a server.
     private val store = AppStore(DesktopSettings(File(dir, "settings.json")), Presence(), scope)
-    private val pane = SettingsPaneState(initial = "appearance") { }
+    private val pane = SettingsPaneState(initial = "buddy") { }
 
     @AfterTest
     fun cleanup() {
@@ -107,27 +107,30 @@ class BuddyTownPageTest {
         val tags = mutableListOf<String>()
         fun SemanticsNode.walk() { config.getOrNull(SemanticsProperties.TestTag)?.let(tags::add); children.forEach { it.walk() } }
         onNodeWithTag(PAGE, useUnmergedTree = true).fetchSemanticsNode().walk()
-        return tags.filter { it.startsWith("settings.scope.") || it.startsWith("appearance.buddy") }.dropWhile { it != "appearance.buddy" }
+        return tags.filter { it.startsWith("settings.scope.") || it.startsWith("buddy.") }.dropWhile { it != "buddy.shown" }
     }
 
-    /** Whether the search of the settings finds it. */
+    /** Whether the search of the settings finds it, by its name among them and by the one on the sheet. */
     private fun ComposeUiTest.found(): Boolean {
-        runOnIdle { pane.query = BuddyTownWords.TITLE }
-        settle()
-        val hits = onAllNodes(hasText(BuddyTownWords.TITLE) and hasAnyAncestor(hasTestTag(NAV)) and !hasSetTextAction(), useUnmergedTree = true).fetchSemanticsNodes()
+        val hits = listOf(IN_SEARCH, BuddyTownWords.TITLE).map { name ->
+            runOnIdle { pane.query = name }
+            settle()
+            onAllNodes(hasText(IN_SEARCH) and hasAnyAncestor(hasTestTag(NAV)) and !hasSetTextAction(), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
         runOnIdle { pane.query = "" }
         settle()
-        return hits.isNotEmpty()
+        assertEquals(1, hits.toSet().size, "by one of them only: $hits")
+        return hits.first()
     }
 
     private val with = listOf(
-        "appearance.buddy", scopeTag(SettingScope.SERVER), ROW, scopeTag(SettingScope.DEVICE),
-        "appearance.buddy-walks", "appearance.buddy-desk", "appearance.buddy-talks", "appearance.buddy-sounds",
+        "buddy.shown", "buddy.walks", "buddy.desk", "buddy.tells", "buddy.words", "buddy.sounds",
+        scopeTag(SettingScope.SERVER), ROW,
     )
-    private val without = listOf("appearance.buddy", "appearance.buddy-walks", "appearance.buddy-desk", "appearance.buddy-talks", "appearance.buddy-sounds")
+    private val without = listOf("buddy.shown", "buddy.walks", "buddy.desk", "buddy.tells", "buddy.words", "buddy.sounds")
 
     @Test
-    fun `it stands right under the buddy, under the heading of what is kept on the server`() = runComposeUiTest {
+    fun `it stands after what is this computer's own, under the heading of what is kept on the server`() = runComposeUiTest {
         says(BuddyState(available = true, view = there))
         show()
         assertEquals(with, rows())
@@ -189,7 +192,7 @@ class BuddyTownPageTest {
         runOnIdle { pane.open("about") }
         settle()
         onNodeWithTag(TOWN_FIELD_TAG).assertDoesNotExist()
-        runOnIdle { pane.open("appearance") }
+        runOnIdle { pane.open("buddy") }
         settle()
         onNodeWithTag(ROW).assertExists()
         onNodeWithTag(TOWN_FIELD_TAG).assertDoesNotExist()
@@ -216,7 +219,8 @@ class BuddyTownPageTest {
     }
 
     private companion object {
-        const val ROW = "appearance.buddy-town"
+        const val ROW = "buddy.town"
+        const val IN_SEARCH = "Buddy's town"
         const val NAV = "test.settings.nav"
         const val PAGE = "test.settings.page"
     }

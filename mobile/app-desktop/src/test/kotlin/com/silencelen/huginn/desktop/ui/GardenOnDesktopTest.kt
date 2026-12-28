@@ -153,10 +153,13 @@ class GardenOnDesktopTest {
         store.settings.setListCollapsed(true)
         store.openView(View.GARDEN)
         until("the garden") { garden.state.value.land != null }
-        assertTrue(store.buddyOnScreen.value)
+        until("it to be seen") { store.buddyOnScreen.value }
         assertEquals("GARDEN", buddyAt().value?.toString())
         store.openView(View.STATUS)
         until("nobody to be there") { !store.buddyOnScreen.value }
+        // That is known to the garden a moment later, and what was on its way until then still comes in.
+        until("the garden to know that") { visited().value == false }
+        Thread.sleep(50)
         val before = visits.get()
         garden.look()
         Thread.sleep(80)
@@ -172,6 +175,7 @@ class GardenOnDesktopTest {
         for (at in left) assertEquals("garden.leave()", store[at + 1])
     }
 
+    private fun visited() = GardenKeeper::class.java.getDeclaredField("visited").apply { isAccessible = true }.get(garden) as StateFlow<*>
     private fun buddyAt() = AppStore::class.java.getDeclaredField("buddyAt").apply { isAccessible = true }.get(store) as StateFlow<*>
 
     @Test

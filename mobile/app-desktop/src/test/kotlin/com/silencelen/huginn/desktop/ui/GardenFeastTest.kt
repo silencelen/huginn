@@ -106,7 +106,7 @@ class GardenFeastTest : GardenRig() {
     }
 
     @Test
-    fun `whoever opens a card meanwhile sees it from the beginning once that is closed`() = runComposeUiTest { comesBetween({ tap("silo") }) { tap("card.close") } }
+    fun `whoever opens a card meanwhile sees it from the beginning once that is closed`() = runComposeUiTest { comesBetween({ tap("silo") }) { runOnUiThread { visit.back() } } }
 
     @Test
     fun `so does whoever has gone into a house`() = runComposeUiTest {

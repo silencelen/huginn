@@ -24,9 +24,9 @@ class OnTopTest {
 
     @Test
     fun `none of them can have the keyboard, or is put on top by the way that asks for it`() {
-        for (file in listOf("DeskFigure", "DeskMenu")) {
+        for ((file, focus) in listOf("DeskFigure" to "isAutoRequestFocus = false", "DeskMenu" to "isAutoRequestFocus = !DeskBuddy.WINDOWS", "DeskTell" to "isAutoRequestFocus = !DeskBuddy.WINDOWS")) {
             val source = File("src/main/kotlin/com/silencelen/huginn/desktop/desk/$file.kt").readText()
-            for (must in listOf("focusableWindowState = false", "isAutoRequestFocus = false", "stayOnTop()")) assertTrue(must in source, "$file lacks $must")
+            for (must in listOf("focusableWindowState = false", focus, "stayOnTop()")) assertTrue(must in source, "$file lacks $must")
             assertFalse("AlwaysOnTop" in source, file)
         }
     }

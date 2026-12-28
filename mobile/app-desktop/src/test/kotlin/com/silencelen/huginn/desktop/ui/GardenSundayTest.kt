@@ -92,7 +92,7 @@ class GardenSundayTest : GardenRig() {
         tap("with.old-1")
         assertEquals(GardenCard.Elder(1), visit.card)
         assertEquals("Wauvimi", node("card").fetchSemanticsNode().config[SemanticsProperties.PaneTitle])
-        assertTrue(feet("with.old-1") <= node("card").fetchSemanticsNode().positionInRoot.y + 1, "it is over that, and not behind it")
+        isSaidAt("with.old-1")
         assertEquals(0, pets)
         tap("card.close")
         var tabs = 0

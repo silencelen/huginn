@@ -347,7 +347,7 @@ sealed interface PaletteItem {
     /**
      * One Settings drawer, by name.
      *
-     * The redesign's own argument, applied to the palette: nine categories is
+     * The redesign's own argument, applied to the palette: ten categories is
      * exactly the count where "open Settings and look" stops being an answer.
      * Somebody who wants the ladder should be able to type "ladder" rather than
      * knowing it lives under *Usage & headroom*.
@@ -401,7 +401,7 @@ fun paletteItems(
     pads: List<Scratchpad> = emptyList(),
     /**
      * The Settings drawers this host actually has — [SettingsCatalog.visibleCategories]
-     * for the live probe, never the raw nine. A palette row that opens a drawer
+     * for the live probe, never the raw ten. A palette row that opens a drawer
      * the list does not show is the same lie as a search hit onto a hidden row.
      */
     settings: List<SettingsCategory> = emptyList(),

@@ -131,7 +131,8 @@ class WinWindowsTest {
         val s = Stand()
         assertFalse(windows(s).busy())
         for (state in listOf(1, 2, 3, 4, 6, 7)) assertTrue(windows(s.apply { this.state = state }).busy(), "$state")
-        assertFalse(windows(s.apply { fails = -1 }).busy(), "it would not say")
+        assertEquals(listOf(1), (1..7).filter { windows(s.apply { state = it }).empty() }, "with its screen saver on")
+        assertFalse(windows(s.apply { state = 1; fails = -1 }).let { it.busy() || it.empty() }, "it would not say")
     }
 
     private companion object {

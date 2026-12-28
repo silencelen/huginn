@@ -111,7 +111,11 @@ internal class WinWindows(
         ?.let { if (it > Int.MAX_VALUE) 0L else it }
 
     /** A film, a game, a talk, or a locked computer. Whether somebody has asked for no notifications Windows does not say here. */
-    override fun busy(): Boolean = IntByReference().let { shell.SHQueryUserNotificationState(it) == 0 && it.value != QUNS_ACCEPTS_NOTIFICATIONS }
+    override fun busy(): Boolean = state().let { it != null && it != QUNS_ACCEPTS_NOTIFICATIONS }
+
+    override fun empty(): Boolean = state() == QUNS_NOT_PRESENT
+
+    private fun state(): Int? = IntByReference().let { if (shell.SHQueryUserNotificationState(it) == 0) it.value else null }
 
     private fun RECT.pane() = Pane(left, top, right, bottom)
 
@@ -125,6 +129,7 @@ internal class WinWindows(
         const val MONITOR_DEFAULTTONEAREST = 2
         const val DWMWA_EXTENDED_FRAME_BOUNDS = 9
         const val DWMWA_CLOAKED = 14
+        const val QUNS_NOT_PRESENT = 1
         const val QUNS_ACCEPTS_NOTIFICATIONS = 5
     }
 }

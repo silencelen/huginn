@@ -61,11 +61,17 @@ import com.silencelen.huginn.desktop.ui.Muted
 import com.silencelen.huginn.desktop.ui.common.openInBrowser
 import com.silencelen.huginn.desktop.update.UpdateState
 import com.silencelen.huginn.desktop.update.installThenQuit
+import com.silencelen.huginn.settings.SettingScope
 import com.silencelen.huginn.settings.SettingsCatalog
 import com.silencelen.huginn.settings.Surface as SettingsSurface
 import com.silencelen.huginn.settings.scopeOn
+import com.silencelen.huginn.ui.BuddyNow
+import com.silencelen.huginn.ui.BuddyRuleWords
 import com.silencelen.huginn.ui.BuddyTownSearch
 import com.silencelen.huginn.ui.HeadroomSettingsSection
+import com.silencelen.huginn.ui.buddy.BuddyRule
+import com.silencelen.huginn.ui.buddy.BuddyRuleScope
+import com.silencelen.huginn.ui.buddy.BuddyRulesPaper
 import com.silencelen.huginn.ui.buddy.BuddyTownDialog
 import com.silencelen.huginn.ui.buddy.BuddyTownRow
 import com.silencelen.huginn.ui.settings.AccountsEditor
@@ -80,6 +86,7 @@ import com.silencelen.huginn.ui.settings.SettingsRouteListRow
 import com.silencelen.huginn.ui.settings.SettingsScopeLabel
 import com.silencelen.huginn.ui.settings.SettingsToggleRow
 import com.silencelen.huginn.ui.settings.SettingsRowStyle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -91,10 +98,10 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /**
- * One page per category — the nine drawers of the redesigned Settings, each
+ * One page per category — the ten drawers of the redesigned Settings, each
  * holding only what it holds.
  *
- * WHY NINE FUNCTIONS AND NOT ONE SCREEN. The screen this replaces was 1200 lines
+ * WHY TEN FUNCTIONS AND NOT ONE SCREEN. The screen this replaces was 1200 lines
  * of flat scroll under eleven headers, and its defining property was that adding
  * a twelfth cost nothing: no file said what Settings contained, so nothing could
  * say it was getting crowded. The catalog in `:core` now says it, and this file
@@ -121,11 +128,13 @@ import kotlinx.serialization.json.put
  * [firstId], so a page cannot file a row under a scope the catalog does not give
  * it. `SettingsPagesTest` renders every page and checks each row it finds
  * against the nearest heading above it.
+ *
+ * @param heading how it looks, for rows that lie on a paper of their own
  */
 @Composable
-internal fun ScopeOf(firstId: String, store: AppStore) {
+internal fun ScopeOf(firstId: String, store: AppStore, heading: @Composable (SettingScope) -> Unit = { SettingsScopeLabel(it, SettingsSurface.DESKTOP) }) {
     val item = SettingsCatalog.item(firstId) ?: return
-    SettingsScopeLabel(item.scopeOn(SettingsSurface.DESKTOP, store.viaCore != null), SettingsSurface.DESKTOP)
+    heading(item.scopeOn(SettingsSurface.DESKTOP, store.viaCore != null))
 }
 
 // ------------------------------------------------------------ host & sign-in
@@ -561,17 +570,81 @@ fun ColumnScope.NotifyPage(store: AppStore, mark: String?) {
     // libnotify saw the claim toggle above and nothing else, while the startup
     // log and `Copy diagnostics` both already knew. Read-only because it is not a
     // choice: nothing in this app installs a notification daemon.
+    val buddy by store.coreDevice.tells.collectAsState()
     SettingsReadOnlyRow(
         id = Notifiers.PATH_ROW_ID,
         title = "How notifications reach this computer",
-        value = Notifiers.pathWords(AppLog.notifierName),
+        value = if (buddy) DeskWords.TELLS else Notifiers.pathWords(AppLog.notifierName),
         // The click path too: a notification that arrives and then opens a blank
         // browser tab is this row's fact as much as the posting path is.
-        summary = Notifiers.pathSummary(AppLog.notifierName, link),
+        summary = if (buddy) DeskWords.telling(Notifiers.pathWords(AppLog.notifierName)) else Notifiers.pathSummary(AppLog.notifierName, link),
         highlighted = SettingsRowStyle.isHighlighted(Notifiers.PATH_ROW_ID, mark),
         modifier = revealMark(Notifiers.PATH_ROW_ID),
     )
 }
+
+// ------------------------------------------------------------------ buddy
+
+/**
+ * How the buddy lives with somebody at this computer: one sheet of paper ([BuddyRulesPaper]), the same on this page and over the window
+ * in the buddy's own world.
+ *
+ * What is pressed is kept on the app's scope: the first of these takes the sheet away with the buddy.
+ *
+ * @param away puts it away. Null: it lies on this page.
+ */
+@Composable
+fun HowItLives(store: AppStore, mark: String?, away: (() -> Unit)? = null) {
+    val settings = store.settings
+    val now = buddyNow(store)
+    val walks by settings.buddyWalks.collectAsState()
+    val able = store.deskBuddy.able
+    val desk = settings.buddyDesk.collectAsState().value == true && able == DeskAble.YES
+    val tells by settings.buddyTells.collectAsState()
+    val talks by settings.buddyTalks.collectAsState()
+    val sounds by settings.buddySounds.collectAsState()
+    val buddy by store.buddy.state.collectAsState()
+    val town = remember(store) { BuddyTownSearch(store.buddy, store.scope) }
+    DisposableEffect(town) { onDispose(town::close) }
+    @Composable
+    fun Rule(id: String, name: String, line: String, on: Boolean, whyNot: String? = BuddyRuleWords.whyNot(now), set: suspend DesktopSettings.(Boolean) -> Unit) =
+        BuddyRule(id, name, line, on, { store.scope.launch { settings.set(it) } }, now.still, revealMark(id), whyNot, SettingsRowStyle.isHighlighted(id, mark))
+    BuddyRulesPaper(now.still, away = away) {
+        ScopeOf("buddy.shown", store) { BuddyRuleScope(it, SettingsSurface.DESKTOP) }
+        Rule("buddy.shown", BuddyRuleWords.IN_WINDOW, BuddyRuleWords.inWindow(now.shown), now.shown, whyNot = null) { setBuddyShown(it) }
+        Rule("buddy.walks", BuddyRuleWords.WALKS, BuddyRuleWords.walks(walks), walks, BuddyRuleWords.whyNoWalks(now)) { setBuddyWalks(it) }
+        Rule("buddy.desk", BuddyRuleWords.DESK, DeskWords.setting(desk, now.still), desk, DeskWords.whyNever(able) ?: BuddyRuleWords.whyNoDesk(now)) { setBuddyDesk(it) }
+        val unheard = unheard(store, tells && BuddyRuleWords.whyTellsNot(now, desk, can = true) == null)
+        Rule("buddy.tells", BuddyRuleWords.TELLS, BuddyRuleWords.tells(tells), tells, BuddyRuleWords.whyTellsNot(now, desk, can = !unheard)) { setBuddyTells(it) }
+        Rule("buddy.words", BuddyRuleWords.TALKS, BuddyRuleWords.talks(talks), talks) { setBuddyTalks(it) }
+        Rule("buddy.sounds", BuddyRuleWords.SOUNDS, BuddyRuleWords.sounds(sounds, phone = false), sounds) { setBuddySounds(it) }
+        // The one of these that is not this app's own: the garden is the same in every app, and so is its town.
+        if (buddy.takesTown != false) {
+            ScopeOf("buddy.town", store) { BuddyRuleScope(it, SettingsSurface.DESKTOP) }
+            BuddyTownRow("buddy.town", buddy, town::open, revealMark("buddy.town"), SettingsRowStyle.isHighlighted("buddy.town", mark))
+        }
+    }
+    BuddyTownDialog(town, buddy)
+}
+
+/** How it is with the buddy at this computer. */
+@Composable
+internal fun buddyNow(store: AppStore) = BuddyNow(
+    shown = store.settings.buddyShown.collectAsState().value,
+    egg = store.buddy.state.collectAsState().value.inEgg == true,
+    still = store.still.collectAsState().value,
+    notified = store.settings.notifyEnabled.collectAsState(initial = true).value,
+)
+
+/** Whether it is to tell them who waits as far as this app goes ([tells]), and huginn core has not let it. Its answer takes a moment, in which nothing is said of that. */
+@Composable
+private fun unheard(store: AppStore, tells: Boolean): Boolean {
+    val waits = tells && !store.coreDevice.tells.collectAsState().value
+    var long by remember { mutableStateOf(waits) }
+    LaunchedEffect(waits) { if (waits) delay(HEARD_MS); long = waits }
+    return waits && long
+}
+private const val HEARD_MS = 1_500L
 
 // ------------------------------------------------------------------ devices
 
@@ -800,82 +873,6 @@ fun ColumnScope.AppearancePage(store: AppStore, mark: String?) {
     // reads (`SettingsFacts.terminalChoice`), so search never offers it where it
     // is not drawn — macOS, where there is the one Terminal.
     if (TerminalLaunch.offersChoice()) TerminalRow(store, mark)
-    val buddyOffered by store.buddyOffered.collectAsState()
-    val buddyShown by store.settings.buddyShown.collectAsState()
-    if (buddyOffered) {
-        SettingsToggleRow(
-            id = "appearance.buddy",
-            title = "Buddy",
-            checked = buddyShown,
-            onCheckedChange = { on -> scope.launch { store.settings.setBuddyShown(on) } },
-            summary = if (buddyShown) "The small creature that lives on this server keeps you company in this window."
-            else "Hidden here. It carries on, on the server and on your other devices.",
-            highlighted = SettingsRowStyle.isHighlighted("appearance.buddy", mark),
-            modifier = revealMark("appearance.buddy"),
-        )
-        val buddy by store.buddy.state.collectAsState()
-        // The one of these that is not this app's own: the garden is the same in every app, and so is its town.
-        if (buddy.takesTown != false) {
-            val town = remember(store) { BuddyTownSearch(store.buddy, store.scope) }
-            DisposableEffect(town) { onDispose(town::close) }
-            ScopeOf("appearance.buddy-town", store)
-            BuddyTownRow(
-                id = "appearance.buddy-town",
-                buddy = buddy,
-                onOpen = town::open,
-                highlighted = SettingsRowStyle.isHighlighted("appearance.buddy-town", mark),
-                modifier = revealMark("appearance.buddy-town"),
-            )
-            BuddyTownDialog(town, buddy)
-            ScopeOf("appearance.buddy-walks", store)
-        }
-        val buddyWalks by store.settings.buddyWalks.collectAsState()
-        SettingsToggleRow(
-            id = "appearance.buddy-walks",
-            title = "Buddy goes for walks",
-            checked = buddyWalks,
-            enabled = buddyShown,
-            onCheckedChange = { on -> scope.launch { store.settings.setBuddyWalks(on) } },
-            summary = if (buddyWalks) "It comes out along the message box when a prompt has waited long, when it is lonely, and about once an hour."
-            else "It stays in its place under the list.",
-            highlighted = SettingsRowStyle.isHighlighted("appearance.buddy-walks", mark),
-            modifier = revealMark("appearance.buddy-walks"),
-        )
-        val desk = store.deskBuddy.able
-        val buddyDesk = store.settings.buddyDesk.collectAsState().value == true && desk == DeskAble.YES
-        SettingsToggleRow(
-            id = "appearance.buddy-desk",
-            title = "Buddy on the desktop",
-            checked = buddyDesk,
-            enabled = buddyShown && desk == DeskAble.YES,
-            onCheckedChange = { on -> scope.launch { store.settings.setBuddyDesk(on) } },
-            summary = DeskWords.setting(desk, buddyDesk),
-            highlighted = SettingsRowStyle.isHighlighted("appearance.buddy-desk", mark),
-            modifier = revealMark("appearance.buddy-desk"),
-        )
-        val buddyTalks by store.settings.buddyTalks.collectAsState()
-        SettingsToggleRow(
-            id = "appearance.buddy-talks",
-            title = "Buddy's words",
-            checked = buddyTalks,
-            enabled = buddyShown,
-            onCheckedChange = { on -> scope.launch { store.settings.setBuddyTalks(on) } },
-            summary = if (buddyTalks) "What it says is shown beside it for a while." else "Nothing it says is shown in this window.",
-            highlighted = SettingsRowStyle.isHighlighted("appearance.buddy-talks", mark),
-            modifier = revealMark("appearance.buddy-talks"),
-        )
-        val buddySounds by store.settings.buddySounds.collectAsState()
-        SettingsToggleRow(
-            id = "appearance.buddy-sounds",
-            title = "Buddy's sounds",
-            checked = buddySounds,
-            enabled = buddyShown,
-            onCheckedChange = { on -> scope.launch { store.settings.setBuddySounds(on) } },
-            summary = if (buddySounds) "It purrs when you pet it, and hums the beginning of its tune. You hear its garden while you are in it." else "It is not heard in this window.",
-            highlighted = SettingsRowStyle.isHighlighted("appearance.buddy-sounds", mark),
-            modifier = revealMark("appearance.buddy-sounds"),
-        )
-    }
     // The way back after "Hide this icon" (owner, 2026-10-17), and the way to
     // hide it from here. Only where huginn core is installed: elsewhere this
     // app's own icon follows Close to tray.

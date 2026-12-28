@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
 import java.awt.GraphicsEnvironment
 import java.awt.Window
 
-/** Shows the buddy on one screen of this computer, and its menu. For the UI thread. */
+/** Shows the buddy on one screen of this computer, and round it what it tells, or what can be done with it. For the UI thread. */
 internal class DeskStage(private val buddy: DeskBuddy, private val screen: DeskScreen) {
     /** In no list of windows, and nothing a window manager has a say in. */
     private val type = if (DeskBuddy.WINDOWS) Window.Type.UTILITY else Window.Type.POPUP
@@ -39,9 +39,24 @@ internal class DeskStage(private val buddy: DeskBuddy, private val screen: DeskS
             launch {
                 buddy.menu.collectLatest { at ->
                     if (at == null) return@collectLatest
-                    val menu = DeskMenu(buddy.rows, at, where, type) { press -> buddy.closeMenu(); press() }
-                    try { menu.left(::pointer) } finally { menu.close() }
+                    val clear = DeskMenu.clearOn(where, DeskBuddy.WINDOWS, buddy.seesThrough())
+                    val menu = DeskMenu(buddy.rows, at, glass, where, clear, type, buddy.pictures, buddy.still.first()) { press -> buddy.closeMenu(); press() }
+                    // It stands on their ground, and not under it.
+                    if (clear == null) figure.raise()
+                    val floats = launch { menu.floats() }
+                    try { menu.left(::pointer) } finally { floats.cancel(); menu.close() }
                     buddy.closeMenu()
+                }
+            }
+            launch {
+                // Its paper is one and the same, whatever is on it.
+                buddy.tells.map { t -> t?.let { Triple(it.call.takeIf { _ -> t.paper.isEmpty() }, it.at, it) } }.distinctUntilChanged { a, b -> a?.first == b?.first && a?.second == b?.second }.collect { told ->
+                    val (one, at, first) = told ?: return@collect
+                    val call = one ?: first.call
+                    val clear = DeskMenu.clearOn(where, DeskBuddy.WINDOWS, buddy.seesThrough())
+                    val tell = DeskTell(call, buddy.tells, at, { whole -> if (one != null) buddy.answers(call, whole) else buddy.answers((buddy.tells.value ?: first).paper) }, glass, where, clear, type, buddy.pictures, buddy.still.first(), onOpen = { buddy.onAnswer(call, null) }, onFirst = buddy.calls::first, onPick = if (one == null) buddy.walk::choose else null, onDrawn = { buddy.walk.drawn = it })
+                    if (clear == null) figure.raise()
+                    try { tell.shows { buddy.walk.reads = it } } finally { buddy.walk.reads = false; tell.close() }
                 }
             }
             // A window manager may have put the window that is in use now over it.
@@ -75,8 +90,10 @@ internal class DeskPlayer(private val out: StateFlow<DeskOut?>, private val stat
     private var pictures: DeskPictures? = null
 
     suspend fun follow(shown: MutableStateFlow<Pair<DeskPictures, BuddyStep>?>) =
-        combine(out.map { (it?.clip ?: BuddyClips.NOW) to (it?.runs == true) }.distinctUntilChanged(), state, still) { (clip, runs), s, still ->
-            Plays(s.act?.sheet ?: s.sheet, s.act?.clip ?: clip, s.act?.id, runs, still)
+        combine(out.map { Triple(it?.clip ?: BuddyClips.NOW, it?.runs == true, it?.peeks == true) }.distinctUntilChanged(), state, still) { (clip, runs, peeks), s, still ->
+            // What looks over the edge has no other pictures.
+            if (peeks && s.peek != null) Plays(s.peek, BuddyClips.NOW, s.act?.id, runs, still)
+            else Plays(s.act?.sheet ?: s.sheet, s.act?.clip ?: clip, s.act?.id, runs, still)
         }.distinctUntilChanged { a, b -> a.key == b.key }.collectLatest { p ->
             val steps = p.sheet?.steps(p.clip).orEmpty()
             if (p.sheet != null && steps.isNotEmpty()) {

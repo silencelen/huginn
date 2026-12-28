@@ -6,6 +6,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
@@ -218,6 +220,17 @@ class GardenMindTest : GardenRig() {
     }
 
     @Test
+    fun `nor while they are told of something out there`() = runComposeUiTest {
+        thoughts = listOf("moon")
+        show()
+        runOnUiThread { visit.show(GardenCard.Elder(1)) }
+        assertEquals(emptyList(), clouds(9_000))
+        assertEquals(GardenCard.Elder(1), visit.card)
+        runOnUiThread { visit.close() }
+        awaits(6_000, "a cloud") { there("tale") }
+    }
+
+    @Test
     fun `no name is written over its cloud`() = runComposeUiTest {
         thoughts = listOf("moon")
         stand = listOf(90, 154)
@@ -236,10 +249,12 @@ class GardenMindTest : GardenRig() {
     // ------------------------------------------------------------ what it would like to do
 
     private fun ComposeUiTest.asks(what: String) = onNodeWithTag("$BUDDY_ASKS_TAG.$what", useUnmergedTree = true)
+    /** What Escape does, and the way back of a phone. */
+    private fun ComposeUiTest.back() { runOnUiThread { visit.back() }; settle() }
     private fun ComposeUiTest.answer(what: String) { asks(what).performClick(); settle() }
 
     @Test
-    fun `it asks by itself at the foot of the garden, and is answered once`() = runComposeUiTest {
+    fun `it asks by itself over its head, and is answered once`() = runComposeUiTest {
         has(7)
         show()
         until("its card") { visit.card == GardenCard.Idea(7) }
@@ -259,31 +274,36 @@ class GardenMindTest : GardenRig() {
     }
 
     @Test
-    fun `put away it does not come up again, and is on the card of the silo still`() = runComposeUiTest {
+    fun `put away it does not come up again, and one of the bubbles round it asks still`() = runComposeUiTest {
         has(7)
         show()
         until("its card") { visit.card == GardenCard.Idea(7) }
-        tap("card.close")
+        back()
         intoLibrary()
         runOnUiThread { visit.back() }
         pass(2_000)
         assertNull(visit.card)
         assertEquals(emptyList(), answers.toList())
-        runOnUiThread { visit.show(GardenCard.Home) }
-        settle()
+        bubbles("asks")
         asks("words").assertTextEquals("I would like to paint our house by night.")
+        pass(700)
         answer("notNow")
         assertEquals(listOf(false), answers.toList())
     }
 
     @Test
-    fun `answered on the card of the silo it does not come up again`() = runComposeUiTest {
+    fun `answered by way of the silo it does not come up again`() = runComposeUiTest {
         show()
         tap("silo")
         has(7)
         pass(1_000)
+        assertFalse("asks" in round(), "nothing comes to those that are up")
+        // The next time it is with them, before it comes up by itself.
+        visit.close()
+        tap("silo")
+        bubbles("asks")
+        pass(700)
         answer("notNow")
-        tap("card.close")
         pass(1_000)
         assertEquals(listOf(false) to null, answers.toList() to visit.card)
     }
@@ -295,11 +315,11 @@ class GardenMindTest : GardenRig() {
         awaits(2_000, "its card") { there("card") }
         pass(300)
         asks("go").performClick()
-        tap("card.close")
+        back()
         assertEquals(emptyList<Boolean>() to GardenCard.Idea(7), answers.toList() to visit.card)
         answer("go")
         assertEquals(listOf(true) to GardenCard.Idea(7), answers.toList() to visit.card)
-        tap("card.close")
+        back()
         assertNull(visit.card)
     }
 
@@ -321,12 +341,18 @@ class GardenMindTest : GardenRig() {
     }
 
     @Test
-    fun `answered by the keyboard on the card of the silo, that keeps it`() = runComposeUiTest {
+    fun `answered by the keyboard by way of the silo, the garden has that then`() = runComposeUiTest {
         has(7)
         show()
         until("its card") { visit.card == GardenCard.Idea(7) }
+        // By key all the way: a hand has the keyboard nowhere.
+        press(Key.Tab)
         runOnUiThread { visit.show(GardenCard.Home) }
         settle()
+        bubble("asks").requestFocus()
+        bubble("asks").performKeyInput { pressKey(Key.Enter) }
+        settle()
+        pass(700)
         asks("notNow").requestFocus()
         asks("notNow").performKeyInput { pressKey(Key.Enter) }
         settle()
@@ -334,9 +360,8 @@ class GardenMindTest : GardenRig() {
         // The server has heard it, and there is nothing to answer any more.
         has(null)
         settle()
-        val card = node("card").fetchSemanticsNode().boundsInRoot
-        val it = onAllNodes(isFocused(), useUnmergedTree = true).fetchSemanticsNodes().single().boundsInRoot
-        assertTrue(it.top >= card.top && it.bottom <= card.bottom, "$it in $card")
+        assertNull(visit.card)
+        onNodeWithTag(GARDEN_TAG).assertIsFocused()
     }
 
     @Test
@@ -353,7 +378,7 @@ class GardenMindTest : GardenRig() {
         // Whoever closes a card is in the garden.
         has(8)
         until("the next one") { visit.card == GardenCard.Idea(8) }
-        tap("card.close")
+        back()
         onNodeWithTag(GARDEN_TAG).assertIsFocused()
     }
 
@@ -379,7 +404,8 @@ class GardenMindTest : GardenRig() {
         has(7)
         settle()
         assertEquals(GardenCard.Home, visit.card)
-        tap("card.close")
+        runOnUiThread { visit.close() }
+        settle()
         assertEquals(GardenCard.Idea(7), visit.card)
         // Whatever they touch comes first.
         runOnUiThread { visit.show(GardenCard.Elder(1)) }
@@ -387,7 +413,9 @@ class GardenMindTest : GardenRig() {
         assertEquals(GardenCard.Elder(1), visit.card)
         tap("card.close")
         assertEquals(GardenCard.Idea(7), visit.card)
-        intoLibrary()
+        // In a window as small as this one its words are before the door.
+        node("library").performSemanticsAction(SemanticsActions.OnClick)
+        until("its room") { there("room") }
         assertNull(visit.card)
         runOnUiThread { visit.back() }
         settle()
@@ -407,8 +435,9 @@ class GardenMindTest : GardenRig() {
         pass(1_500)
         assertNull(visit.card)
         tap("silo")
+        assertTrue(round().isNotEmpty() && "asks" !in round(), "${round()}")
         assertTrue(onAllNodesWithTag(BUDDY_ASKS_TAG, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
-        tap("card.close")
+        runOnUiThread { visit.close() }
         talks = true
         settle()
         assertEquals(GardenCard.Idea(7), visit.card)
@@ -432,7 +461,13 @@ class GardenMindTest : GardenRig() {
         assertNull(visit.card)
         // Whoever looks in finds it there.
         tap("silo")
+        bubbles("asks")
+        pass(1_000)
         asks("words").assertTextEquals("I would like to paint our house by night.")
+        // Until there is nothing to answer any more.
+        has(null)
+        settle()
+        assertNull(visit.card)
     }
 
     // ------------------------------------------------------------ its diary
@@ -440,9 +475,9 @@ class GardenMindTest : GardenRig() {
     private val book = (6..23).map { GardenDay("2025-12-%02d".format(it), kind = if (it == 23) null else if (it % 3 == 0) "busy" else "calm", turns = 3.0, line = if (it % 2 == 0) "What it wrote on the $it." else null) }
     private fun ComposeUiTest.row(day: Int) = node("card.diary.2025-12-%02d".format(day))
     private fun ComposeUiTest.top(day: Int) = row(day).fetchSemanticsNode().positionInRoot.y
-    /** Between the upper and the lower edge of the card. */
+    /** Between the upper and the lower edge of its paper. */
     private fun ComposeUiTest.seen(day: Int): Boolean {
-        val card = node("card").fetchSemanticsNode()
+        val card = node("card.paper").fetchSemanticsNode()
         return top(day) > card.positionInRoot.y + 50 && top(day) < card.positionInRoot.y + card.size.height - 20
     }
     private fun ComposeUiTest.says(day: Int): String = row(day).fetchSemanticsNode().children.joinToString(" / ") { n -> n.config[SemanticsProperties.Text].joinToString { it.text } }

@@ -19,6 +19,7 @@ import androidx.compose.ui.test.runComposeUiTest
 import com.silencelen.huginn.data.BuddyMood
 import com.silencelen.huginn.data.BuddyState
 import com.silencelen.huginn.data.GardenDay
+import com.silencelen.huginn.data.GardenKind
 import com.silencelen.huginn.ui.GardenGame
 import com.silencelen.huginn.ui.buddy.GARDEN_TAG
 import com.silencelen.huginn.ui.buddy.GardenCard
@@ -217,6 +218,18 @@ class GardenToysTest : GardenRig() {
         assertFalse(there("bushes") || there("seek"))
         assertTrue(inView("it"))
         assertEquals(0, pets)
+    }
+
+    @Test
+    fun `no two bushes side by side are the same, where the server has more of them`() = runComposeUiTest {
+        val colours = listOf(BUSH, "#c07020", "#20c070")
+        bushes = colours.drop(1).map { GardenKind(mapOf("h" to it), List(20) { "h".repeat(30) }, listOf(it, it)) }
+        toy()
+        hides()
+        pass(200)
+        val seen = listOf("bush0", "bush1").map { colour(middle(it)) }
+        assertEquals(2, seen.distinct().size)
+        assertTrue(colours.map { Color(0xFF000000 or it.drop(1).toLong(16)) }.containsAll(seen), "$seen")
     }
 
     @Test

@@ -27,7 +27,7 @@ import kotlin.coroutines.CoroutineContext
  * @param io where the system is asked, one question at a time
  * @param screens the screens there are, asked each time: one may have been unplugged
  * @param door its place in huginn's window, in AWT's units. Null: that is not on the screen.
- * @param locked whether the computer is locked. That may take a while: it is asked [beside] the looks, every [LOCK_MS] at most, and waited for only where nothing is known of it yet.
+ * @param locked whether the computer is locked. That may take a while: it is asked [beside] the looks, every [lockMs] at most, and waited for only where nothing is known of it yet.
  */
 internal class ThisDesktop(
     private val open: () -> WindowSystem?,
@@ -36,6 +36,7 @@ internal class ThisDesktop(
     private val screens: () -> List<Glass>,
     private val door: () -> BuddySpot? = { null },
     private val locked: suspend () -> Boolean = { false },
+    private val lockMs: Long = LOCK_MS,
     private val hand: () -> BuddySpot? = ::pointer,
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
 ) : Desktop {
@@ -58,7 +59,7 @@ internal class ThisDesktop(
 
     private suspend fun shut(): Boolean {
         val age = askedAt?.let { now() - it } ?: Long.MAX_VALUE
-        if (age >= LOCK_MS && asks?.isActive != true) {
+        if (age >= lockMs && asks?.isActive != true) {
             askedAt = now()
             asks = beside.launch { shut = locked() }
         }
@@ -69,6 +70,9 @@ internal class ThisDesktop(
     override fun pointer(screen: DeskScreen): BuddySpot? = hand()?.takeIf { it in screen.box }
 
     override suspend fun idle(): Long? = withContext(io) { ask { it.idle() } }
+
+    /** Whether somebody there puts a window together with what is behind it. */
+    suspend fun seesThrough(): Boolean = withContext(io) { ask { it.seesThrough() } } == true
 
     /** A library that is not there, or a call that fails, is no answer: it stays in, and nothing else happens. */
     private fun <T> ask(what: (WindowSystem) -> T?): T? {
@@ -109,8 +113,8 @@ private const val BREAST = 40f
  * How the desktop looks to the buddy. Null: the system cannot say, or there is no screen.
  *
  * The screen is the one that has most of the window in use, or where none is, the pointer. It is not to be out while
- * huginn's own window is that one, while a window is as large as its screen, taskbar and all, while the system says so,
- * and while nobody is there.
+ * huginn's own window is that one (but for what it has to tell), while a window is as large as its screen, taskbar and all, while the system says so,
+ * and while nobody is there. Nobody is where it is locked, or where nothing has been touched for some minutes and nothing goes on that can be watched.
  *
  * @param onFront is told which window is in use, unless it is not to be out
  */
@@ -121,7 +125,13 @@ internal fun WindowSystem.sight(screens: List<Glass>, seat: Long?, door: BuddySp
     val on = front?.takeIf { it.kind != Kind.DESKTOP }?.let { of(it.pane) }
         ?: hand?.let { h -> screens.firstOrNull { h in it.box } } ?: screens.firstOrNull() ?: return null
     val filled = front != null && front.kind != Kind.DESKTOP && (front.full || !front.largest && front.pane.covers(on.pane))
-    val quiet = shut || filled || front?.own == true || busy() || (idle() ?: 0) >= NOBODY_MS
+    val idle = idle() ?: 0
+    val busy = busy()
+    // Before a film somebody is there for hours and touches nothing.
+    val nobody = idle.takeIf { shut || it >= NOBODY_MS && (!filled && !busy || empty()) }
+    val never = nobody != null || filled || busy
+    val ours = !never && front?.own == true
+    val quiet = never || ours
     if (!quiet) onFront(id)
     fun sits(w: Long, s: Seen?): DeskWindow? = s?.takeIf { it.kind == Kind.PROGRAM && !it.own }?.let { DeskWindow(w, (of(it.pane) ?: on).box(it.pane)) }
     return DeskSight(
@@ -129,6 +139,6 @@ internal fun WindowSystem.sight(screens: List<Glass>, seat: Long?, door: BuddySp
         front = sits(id, front), seat = seat?.let { sits(it, if (it == id) front else window(it)) },
         door = door?.takeIf { it in on.box && on.pixel(it.copy(y = it.y - BREAST)).let { (x, y) -> ownAt(x, y) } },
         clockLeft = !ComponentOrientation.getOrientation(Locale.getDefault()).isLeftToRight,
-        quiet = quiet,
+        quiet = quiet, ours = ours, nobody = nobody,
     )
 }

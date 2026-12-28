@@ -73,7 +73,7 @@ class GardenTalesTest : GardenRig() {
         until("the server is told") { told == 1 }
         assertEquals("""telling {"day":"2025-12-23"}""", asked.single { it.startsWith("telling") })
         assertEquals(listOf(1, 2), guests(), "they sit there still")
-        assertTrue(feet("guest2") <= node("card").fetchSemanticsNode().positionInRoot.y + 1, "over the card, and not behind it")
+        isSaidAt("guest2")
         watch(30_000, "they are up there again") { guests().isEmpty() }
         assertTrue(there("elder1") && there("elder2"))
         assertTrue(onCard, "it is there until they have read it")
@@ -139,7 +139,7 @@ class GardenTalesTest : GardenRig() {
     }
 
     @Test
-    fun `whoever reads of something else meanwhile hears it from the beginning once that is closed`() = runComposeUiTest { comesBetween({ tap("silo") }) { tap("card.close") } }
+    fun `whoever reads of something else meanwhile hears it from the beginning once that is closed`() = runComposeUiTest { comesBetween({ tap("silo") }) { runOnUiThread { visit.back() }; settle() } }
 
     @Test
     fun `so does whoever has gone into a house`() = runComposeUiTest {

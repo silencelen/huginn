@@ -336,12 +336,12 @@ class GardenRainTest : GardenRig() {
     private fun inOslo(from: BuddyState = there) = from.copy(view = from.view!!.copy(settings = from.view!!.settings.copy(place = BuddyPlace("Oslo", country = "Norway", tz = "Europe/Oslo"))))
 
     @Test
-    fun `the card of the buddy says that it rains and where`() = runComposeUiTest {
+    fun `under the buddy is said that it rains and where`() = runComposeUiTest {
         buddy.value = inOslo()
         rains()
         show()
         visit.show(GardenCard.Home)
-        until("the card") { there("card") }
+        until("its bubbles") { "treat" in round() }
         onNodeWithTag("buddy.page.weather").assertTextEquals("It is raining in Oslo.")
         // As it clears up there is nothing to say of it.
         weather = GardenPicture.GREY

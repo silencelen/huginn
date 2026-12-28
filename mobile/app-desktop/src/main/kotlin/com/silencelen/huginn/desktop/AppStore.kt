@@ -18,6 +18,8 @@ import com.silencelen.huginn.data.Scratchpad
 import com.silencelen.huginn.data.ScratchpadSaver
 import com.silencelen.huginn.data.SessionMetaSaver
 import com.silencelen.huginn.data.TranscriptPage
+import com.silencelen.huginn.settings.SettingsCatalog
+import com.silencelen.huginn.settings.SettingsSearch
 import com.silencelen.huginn.ui.BuddyClock
 import com.silencelen.huginn.ui.BuddyWalk
 import com.silencelen.huginn.ui.RoundDraft
@@ -27,13 +29,20 @@ import com.silencelen.huginn.ui.ModelLabels
 import com.silencelen.huginn.ui.WrapUpWatch
 import com.silencelen.huginn.ui.ScratchpadRules
 import com.silencelen.huginn.ui.ProjectRules
+import com.silencelen.huginn.ui.buddy.BirthPapers
+import com.silencelen.huginn.ui.buddy.BuddyRise
+import com.silencelen.huginn.ui.buddy.BuddyRules
 import com.silencelen.huginn.ui.buddy.BuddyVoice
+import com.silencelen.huginn.ui.buddy.GardenClose
 import com.silencelen.huginn.ui.buddy.GardenVisit
 import com.silencelen.huginn.ui.toSchedule
 import com.silencelen.huginn.desktop.core.CoreDevice
 import com.silencelen.huginn.desktop.core.CoreBoot
 import com.silencelen.huginn.desktop.core.CoreDaemonTransport
+import com.silencelen.huginn.desktop.desk.DeskAble
 import com.silencelen.huginn.desktop.desk.deskBuddyOf
+import com.silencelen.huginn.desktop.notify.NavTarget
+import com.silencelen.huginn.desktop.ui.common.OpenThings
 import com.silencelen.huginn.desktop.ui.shouldProbeApps
 import com.silencelen.huginn.desktop.update.BuildInfo
 import com.silencelen.huginn.data.DraftBook
@@ -41,6 +50,7 @@ import com.silencelen.huginn.data.cleanupApi
 import com.silencelen.huginn.data.SentHistory
 import com.silencelen.huginn.ui.AttachmentImageLoader
 import com.silencelen.huginn.ui.SkiaImageBytesDecoder
+import com.silencelen.huginn.ui.SoundLevels
 import com.silencelen.huginn.data.Headroom
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.data.Plan
@@ -88,6 +98,7 @@ import com.silencelen.huginn.update.UpdateReminder
 import com.silencelen.huginn.ui.DashboardBook
 import com.silencelen.huginn.ui.FileDashboardShelf
 import java.io.File
+import java.time.LocalTime
 import com.silencelen.huginn.desktop.update.parkedThrough
 import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.isActive
@@ -491,10 +502,17 @@ class AppStore(
         openView(View.SETTINGS)
     }
 
+    /** Settings, at how the buddy lives here, with the first of that marked. */
+    fun openBuddySettings() {
+        val category = SettingsCatalog.categoryOf(BUDDY_ROW)
+        category?.items?.firstOrNull { it.id == BUDDY_ROW }?.let { settingsPane.openHit(SettingsSearch.Hit(it, category, 0)) }
+        openView(View.SETTINGS)
+    }
+
     fun openView(v: View) {
         // A SEARCH IS A WAY IN, NOT A STATE OF THE APP. Leaving Settings with
         // "token" still in the field would bring the reader back to a filtered
-        // list next time and read as nine drawers having gone missing.
+        // list next time and read as ten drawers having gone missing.
         if (_view.value == View.SETTINGS && v != View.SETTINGS) settingsPane.query = ""
         _view.value = v
         // Status is the one view the 5s list poll does not already feed, so
@@ -604,6 +622,7 @@ class AppStore(
 
     /** Escape: close the open item, or fall back to the chats list. */
     fun back() {
+        if (buddyRound.back() || buddyRise.back()) return
         when (_view.value) {
             View.CHATS -> if (_chatId.value != null) showChat(null)
             View.SESSIONS -> if (_sessionName.value != null) _sessionName.value = null
@@ -818,7 +837,7 @@ class AppStore(
     }
 
     /** The server's buddy as this window shows it. A read is a visit to it only while its person is at the desk. */
-    val buddy = BuddyKeeper(client, "desktop", present = { presence.present.value }, now = System::currentTimeMillis)
+    val buddy = BuddyKeeper(client, "desktop", peeks = true, present = { presence.present.value }, note = settings.buddyNewborn, now = System::currentTimeMillis)
 
     /** Where the buddy is to be seen here, when it is: at home under the list, or in its garden. Null: nowhere. */
     private enum class BuddyAt { HOME, GARDEN }
@@ -870,13 +889,47 @@ class AppStore(
 
     /** Its garden as this window shows it, and where in it somebody is. */
     val garden = GardenKeeper(client, buddy.state)
-    val gardenVisit = GardenVisit({ System.nanoTime() / 1_000_000 }, DeskTunes())
+
+    /** The bubbles that rise from it over the list of this window. */
+    val buddyRise = BuddyRise()
+
+    /** And those that go round it while it is out in this window, over the conversation. */
+    val buddyRound = BuddyRise(round = true)
+    val gardenVisit = GardenVisit({ System.nanoTime() / 1_000_000 }, DeskTunes(), GardenClose(settings.gardenClose) { scope.launch { settings.setGardenClose(it) } })
+
+    /** The birth certificates of its family, and which of them is open. */
+    val births = BirthPapers(buddy, scope)
+
+    /** The sheet of how it lives with somebody, over this window. */
+    val buddyRules = BuddyRules(buddy)
+
+    /** Whether somebody has something open before them in the window: nothing comes by itself then. */
+    val open = OpenThings()
+
+    /**
+     * Somebody goes somewhere else in this window: to another list, another chat or another session. Where one has only ended, or the last
+     * one is found again as the app starts, nobody has gone anywhere.
+     */
+    internal val leaves: Flow<Unit> = flow {
+        var was: Pair<View, NavTarget?>? = null
+        combine(view, chatId, sessionName) { view, chat, session -> view to FocusKey.target(view, chat, session) }.distinctUntilChanged().collect { now ->
+            val before = was
+            was = now
+            if (before != null && (now.first != before.first || before.second != null && now.second != null)) emit(Unit)
+        }
+    }
+
+    /** Puts away what of the buddy's lies over the whole window: somebody has come for something else, as from a notification. */
+    fun clearsWindow() {
+        births.close()
+        buddyRules.close()
+    }
+
+    /** What is to be heard in its garden, for as long as that is on the screen and somebody is there, and of what somebody does to it anywhere. */
+    val gardenSounds = GardenSounds(DeskAir(), DeskSmall(), night = { SoundLevels.isNight(LocalTime.now().hour) })
 
     /** What it does when it is petted. It is not heard over a tune in its garden. */
-    val buddyVoice = BuddyVoice(DeskTunes()) { settings.buddySounds.value && gardenVisit.tunes?.on == null }
-
-    /** What is to be heard in its garden, for as long as that is on the screen and somebody is there. */
-    val gardenSounds = GardenSounds(DeskAir(), DeskTunes())
+    val buddyVoice = BuddyVoice(gardenSounds.touches) { settings.buddySounds.value && gardenVisit.tunes?.on == null }
 
     /** Whether the garden has its place on the rail: where there is a buddy that is not hidden on this computer. The last word stands until there is another. */
     val gardenOffered: StateFlow<Boolean> =
@@ -888,8 +941,14 @@ class AppStore(
     internal suspend fun followBuddy(keeper: BuddyKeeper = buddy, garden: GardenKeeper = this.garden): Unit = coroutineScope {
         val seen = combine(buddyOnScreen, deskBuddy.outside) { here, desk -> here || desk }.distinctUntilChanged()
         launch { watchConnected.collect { if (it) { keeper.onReconnect(); garden.look() } } }
+        // Nobody may have looked at it yet, as when this app has begun without its window, and it is to tell what there is all the same.
+        launch { combine(watchConnected, settings.buddyDesk, settings.buddyShown) { on, may, shown -> on && may == true && shown }.collect { if (it && keeper.state.value.view == null) keeper.glance() } }
         launch { garden.followWhile(gardenOnScreen) }
         launch { seen.collectLatest { if (it) buddyVoice.follow(keeper.state) } }
+        // An egg can hatch by somebody else's hand, and Huginn comes when it likes: in an empty room nothing of that is heard.
+        launch {
+            gardenSounds.along(keeper.state, combine(seen, presence.present, settings.buddySounds, snapshotFlow { gardenVisit.tunes?.on == null }) { here, there, may, quiet -> here && there && may && quiet }) { !_still.value }
+        }
         launch {
             // Never over one of its tunes.
             gardenSounds.follow(combine(gardenOnScreen, presence.present, settings.buddySounds, snapshotFlow { gardenVisit.tunes?.on == null }) { seen, there, may, quiet -> seen && there && may && quiet })
@@ -898,6 +957,11 @@ class AppStore(
         launch { gardenOffered.collect { if (!it && _view.value == View.GARDEN) _view.value = View.CHATS } }
         keeper.followWhile(seen)
     }
+
+    /** Whether it says on the desktop of this computer what there is to say, in the place of the computer's own notifications. */
+    internal val buddyTells: Flow<Boolean> = combine(settings.buddyDesk, settings.buddyTells, settings.buddyShown, settings.notifyEnabled, buddy.state) { may, tells, shown, on, state ->
+        may == true && tells && shown && on && state.view?.let { it.hatched && it.buddy != null } == true && deskBuddy.able == DeskAble.YES
+    }.distinctUntilChanged()
 
     /**
      * Whether Settings has a buddy to show or hide. Hidden, it is not followed, so hidden
@@ -1038,7 +1102,7 @@ class AppStore(
 
     /**
      * Settings → Updates & diagnostics → Server storage is a sub-page of that
-     * drawer, not a drawer of its own (the nine are a signed-off decision): open
+     * drawer, not a drawer of its own (which there are is a signed-off decision): open
      * while this is true and the Updates drawer is the one selected.
      */
     private val _storageOpen = MutableStateFlow(false)
@@ -3241,3 +3305,6 @@ data class RestartHold(
 
 /** How long a hold is shown when the row never reports the cycle: a daemon that dropped the job. */
 internal const val RESTART_HOLD_MS: Long = 10 * 60 * 1000L
+
+/** The first of the rows about the buddy in Settings. */
+private const val BUDDY_ROW = "buddy.shown"

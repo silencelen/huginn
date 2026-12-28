@@ -76,7 +76,8 @@ class GardenComesAgainTest : GardenRig() {
         wereAtHome(busy, knows = false)
         comeAgain()
         pass(2_000)
-        assertTrue(inView("it") && there("play"), "it is there, and so is what there is to play")
+        bubbles("play")
+        assertTrue(inView("it") && round().size > 1, "it is there, and so is what there is to play: ${round()}")
     }
 
     @Test

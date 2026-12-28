@@ -42,5 +42,11 @@ interface WindowSystem : AutoCloseable {
     /** It says itself that this is no time to bother anybody. */
     fun busy(): Boolean = false
 
+    /** It says itself that nobody is there: its screen saver is on. */
+    fun empty(): Boolean = false
+
+    /** Whether a window there can be seen through. */
+    fun seesThrough(): Boolean = true
+
     override fun close() {}
 }

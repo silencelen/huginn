@@ -9,6 +9,10 @@ data class AnswerOption(val number: Int, val label: String)
  */
 const val MAX_ANSWER_BUTTONS: Int = 3
 
+/** So many letters a button of a toast has room for, and what stands on it for an answer. */
+const val ANSWER_ROOM: Int = 40
+fun AnswerOption.onButton(): String = "$number. $label"
+
 /**
  * A button that is not an answer to a pane question.
  *
@@ -56,6 +60,19 @@ data class NotifyRequest(
      */
     val fingerprint: String? = null,
     /**
+     * What [body] is a question about, as its session shows it: the command, the folder. Said with it wherever there is room for that
+     * ([com.silencelen.huginn.ui.PromptWords]).
+     */
+    val about: String = "",
+    /** There is more to the question than [about] and [body] say. */
+    val partly: Boolean = false,
+    /** What it is about has not been read: too many asked at once. */
+    val unread: Boolean = false,
+    /** It is over by itself before long. */
+    val ends: Boolean = false,
+    /** It has been heard before: it stays where it is [urgent], and makes no sound. */
+    val quiet: Boolean = false,
+    /**
      * This toast's nonce from [ActivationNonces], stamped on every link it
      * carries: its answer buttons, and the `open` its body fires, which may then
      * take it down. Null means no answer buttons either: the fingerprint says
@@ -96,6 +113,12 @@ interface Notifier {
      * here and [FallbackNotifier] moves the next one to a path that works.
      */
     val healthy: Boolean get() = true
+
+    /** What a [post] goes through now. It is another one once the first has proven that it cannot. */
+    val through: Notifier get() = this
+
+    /** Whether it needs this app's own tray icon, and shows nothing while there is none. */
+    val byTray: Boolean get() = false
 
     fun post(request: NotifyRequest)
 

@@ -245,6 +245,7 @@ class GardenCameraTest : GardenRig() {
         pass(12_000)
         assertEquals("print", who())
         // Once they go on, it goes.
+        press(Key.Tab)
         node("camera").requestFocus()
         pass(1_000)
         assertTrue(!there("print") && visit.print == null)
@@ -291,6 +292,8 @@ class GardenCameraTest : GardenRig() {
         show()
         take()
         tap("print")
+        // After a hand the first key of all is only one that says that there is a keyboard.
+        press(Key.Tab)
         enters("card.save")
         until("the file") { saved.size == 1 }
         assertEquals("card.save", who())
@@ -341,6 +344,8 @@ class GardenCameraTest : GardenRig() {
         files = host()
         show(moves = false)
         intoLibrary()
+        // After a hand the first key of all is only one that says that there is a keyboard.
+        press(Key.Tab)
         node("camera").requestFocus()
         node("camera").performKeyInput { pressKey(Key.Enter) }
         until("a picture") { there("print") }

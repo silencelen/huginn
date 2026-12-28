@@ -2,6 +2,7 @@ package com.silencelen.huginn.desktop.ui
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.click
 import androidx.compose.ui.semantics.SemanticsActions
@@ -14,7 +15,6 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onAllNodesWithContentDescription
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -240,7 +240,8 @@ class GardenFamilyTest : GardenRig() {
         handover = 2
         show()
         until("the old one") { there("old") }
-        tap("silo")
+        runOnUiThread { visit.show(GardenCard.Diary) }
+        settle()
         assertTrue(node("card").fetchSemanticsNode().positionInRoot.y < feet("old") - 10 * PX, "it covers them: ${node("card").fetchSemanticsNode().positionInRoot} ${feet("old")}")
         pass(40_000)
         assertEquals(0, climbs)
@@ -274,7 +275,7 @@ class GardenFamilyTest : GardenRig() {
 
     @Test
     fun `whoever opens a card at the tree is taken back to where they begin anew once that is closed`() = runComposeUiTest {
-        comesBetween({ tap("silo") }) { tap("card.close") }
+        comesBetween({ tap("silo") }) { runOnUiThread { visit.back() } }
     }
 
     @Test
@@ -656,20 +657,26 @@ class GardenFamilyTest : GardenRig() {
         // The fifth is at column 130 and row 160, 9 columns wide and 12 rows high.
         val at = spot(134, 165)
         assertEquals(Color(0xFFC06030), colour(at))
+        // In the corner of the meadow, which nothing lies on.
+        val meadow = Offset(2f, TALL - 2f)
+        val before = colour(meadow)
         onNodeWithTag(GARDEN_TAG).performTouchInput { down(at); up() }
         settle()
         assertEquals(GardenCard.Day("2025-12-18"), visit.card)
         node("card.name").assertTextEquals("Thursday 18 December")
         node("card.words").assertTextEquals("A busy day")
         node("card.text").assertTextEquals("Claude answered 7 times.")
-        node("flower.2025-12-18").fetchSemanticsNode().let { assertTrue(it.positionInRoot.y + it.size.height <= node("card").fetchSemanticsNode().positionInRoot.y, "it is marked out there, and over the card") }
+        assertTrue(colour(meadow).luminance() < before.luminance() / 2, "it is dark out there")
+        fun marked(day: String) = node("flower.$day").fetchSemanticsNode().let { assertTrue(it.positionInRoot.x >= 0f && it.positionInRoot.x + it.size.width <= WIDE && it.size.width == 9 * PX, "it is marked, and in view: ${it.positionInRoot}") }
+        marked("2025-12-18")
         node("card.previous").performClick()
         settle()
         node("card.name").assertTextEquals("Wednesday 17 December")
         // As far back as it goes, and the garden goes along with it.
         repeat(6) { node("card.previous").performClick(); settle() }
         node("card.name").assertTextEquals("Sunday 14 December")
-        node("flower.2025-12-14").fetchSemanticsNode().let { assertTrue(it.positionInRoot.x >= 0f && it.positionInRoot.x < WIDE, "it is in view: ${it.positionInRoot}") }
+        marked("2025-12-14")
+        assertFalse(there("flower.2025-12-18"), "the one they read of, and no other")
         repeat(9) { node("card.next").performClick(); settle() }
         node("card.words").assertTextEquals("Today, so far")
         node("card.next").performClick()
@@ -692,14 +699,11 @@ class GardenFamilyTest : GardenRig() {
     }
 
     @Test
-    fun `whoever has no hand for a flower finds its days on the card of the silo`() = runComposeUiTest {
+    fun `whoever has no hand for a flower finds its days in the bubbles round it`() = runComposeUiTest {
         days = fortnight
         show()
         tap("silo")
-        onNodeWithContentDescription("More for Skaii").performClick()
-        settle()
-        onNodeWithText("Its diary").performClick()
-        settle()
+        bubbles("things", "diary")
         assertEquals(GardenCard.Diary, visit.card)
     }
 

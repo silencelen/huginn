@@ -14,7 +14,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -34,11 +33,10 @@ import com.silencelen.huginn.desktop.ui.common.EmptyBlock
 import com.silencelen.huginn.desktop.ui.common.Space
 import com.silencelen.huginn.desktop.ui.common.Tip
 import com.silencelen.huginn.ui.GardenGame
-import com.silencelen.huginn.ui.GardenWords
 import com.silencelen.huginn.ui.buddy.GARDEN_TAG
 import com.silencelen.huginn.ui.buddy.GardenPage
+import com.silencelen.huginn.ui.buddy.GardenTitle
 import com.silencelen.huginn.ui.buddy.buddyVerbs
-import com.silencelen.huginn.ui.system.HouseMenuItem
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -74,10 +72,7 @@ fun GardenPane(store: AppStore, keeper: BuddyKeeper = store.buddy, garden: Garde
                     Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back to the garden", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            Text(
-                house?.let(GardenWords::house) ?: GardenWords.TITLE, style = DeskType.paneTitle, maxLines = 1,
-                modifier = Modifier.padding(start = if (house == null) 0.dp else Space.tight).testTag("$GARDEN_TAG.title"),
-            )
+            GardenTitle(visit, Modifier.padding(start = if (house == null) 0.dp else Space.tight).testTag("$GARDEN_TAG.title"), DeskType.paneTitle)
         }
         HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -86,13 +81,13 @@ fun GardenPane(store: AppStore, keeper: BuddyKeeper = store.buddy, garden: Garde
                 seen.missing -> EmptyBlock("No garden yet", "This server has a buddy and no garden. A newer huginn server has one.")
                 view == null || seen.land == null -> if (seen.away) EmptyBlock("Garden", "This server did not answer.")
                 else -> {
-                    val verbs = buddyVerbs(keeper, view, store::buddyDoes, play = { kind: GardenGame.Kind -> visit.play(kind) }.takeIf { !still })
-                    val here = buddyHere(store)
+                    val verbs = buddyVerbs(keeper, view, store::buddyDoes, play = { kind: GardenGame.Kind -> visit.play(kind) }.takeIf { !still }, dialogs = false)
+                    val talks by store.settings.buddyTalks.collectAsState()
                     GardenPage(
                         buddy = keeper.state, keeper = garden, visit = visit, playing = store.buddyMoves, still = still, verbs = verbs,
-                        onPet = { store.buddyDoes { keeper.pet() } }, onActed = keeper::acted, onNotNow = here.hide,
-                        now = { System.nanoTime() / 1_000_000 }, nowMs = nowMs, minutesLeftToday = minutesLeftToday(), talks = here.talks,
-                        here = listOf(HouseMenuItem("This computer", header = true) {}) + here.rows.map { (words, press) -> HouseMenuItem(words, onClick = press) },
+                        onPet = { store.buddyDoes { keeper.pet() } }, onActed = keeper::acted, onRead = keeper::read, onNotNow = store::hidesBuddy,
+                        now = { System.nanoTime() / 1_000_000 }, nowMs = nowMs, minutesLeftToday = minutesLeftToday(), talks = talks,
+                        here = listOf(store.buddyRules.opens),
                         atDesk = true, sounds = store.gardenSounds, before = before, attended = attended,
                         // Whether the server has heard of it is nothing they have to know.
                         onPlayed = { how -> store.scope.launch { keeper.played(how) } },

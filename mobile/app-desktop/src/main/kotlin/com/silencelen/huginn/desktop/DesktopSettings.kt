@@ -2,6 +2,8 @@ package com.silencelen.huginn.desktop
 
 import com.silencelen.huginn.data.AppdRoutes
 import com.silencelen.huginn.data.HuginnSettings
+import com.silencelen.huginn.data.Newborn
+import com.silencelen.huginn.data.NewbornNote
 import com.silencelen.huginn.data.RouteBook
 import com.silencelen.huginn.data.RouteGuard
 import com.silencelen.huginn.data.RouteHealth
@@ -135,11 +137,19 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
         /** Whether it may go out onto this computer's desktop. Null: it has not been answered yet, and stays in. */
         val buddyDesk: Boolean? = null,
 
+        /** Whether it says there what waits, in the place of this computer's own notifications. */
+        val buddyTells: Boolean = true,
+
         /** Whether what it says is shown here. */
         val buddyTalks: Boolean = true,
 
         /** Whether it is heard here when somebody pets it. */
         val buddySounds: Boolean = true,
+
+        /** How close its garden is seen here ([com.silencelen.huginn.ui.buddy.GardenClose]). Null: as is right for the window. */
+        val gardenClose: Float? = null,
+        /** Whoever has hatched on this computer and is still to be introduced here. */
+        val buddyNewborn: Newborn? = null,
 
         /**
          * The update the owner answered "Don't remind me" to: the notice outside
@@ -293,7 +303,7 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
         val lastSessionName: String = "",
 
         /**
-         * WHICH SETTINGS DRAWER WAS OPEN. Nine categories means a list you arrive
+         * WHICH SETTINGS DRAWER WAS OPEN. Ten categories mean a list you arrive
          * at rather than a scroll you land in the middle of, and a two-pane frame
          * that always opened on the first one would send the reader back to *Host
          * & sign-in* every time they glanced away from *Usage*.
@@ -356,8 +366,10 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
     private val _buddyShown = MutableStateFlow(stored.buddyShown)
     private val _buddyWalks = MutableStateFlow(stored.buddyWalks)
     private val _buddyDesk = MutableStateFlow(stored.buddyDesk)
+    private val _buddyTells = MutableStateFlow(stored.buddyTells)
     private val _buddyTalks = MutableStateFlow(stored.buddyTalks)
     private val _buddySounds = MutableStateFlow(stored.buddySounds)
+    private val _gardenClose = MutableStateFlow(stored.gardenClose)
     private val _updateSilencedVersion = MutableStateFlow(stored.updateSilencedVersion.takeIf { it.isNotBlank() })
     private val _updateNotify = MutableStateFlow(stored.updateNotify)
     private val _terminal = MutableStateFlow(stored.terminal)
@@ -579,6 +591,13 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
         mutate { it.copy(buddyDesk = value) }
     }
 
+    val buddyTells: StateFlow<Boolean> = _buddyTells.asStateFlow()
+
+    suspend fun setBuddyTells(value: Boolean) {
+        _buddyTells.value = value
+        mutate { it.copy(buddyTells = value) }
+    }
+
     val buddyTalks: StateFlow<Boolean> = _buddyTalks.asStateFlow()
 
     suspend fun setBuddyTalks(value: Boolean) {
@@ -591,6 +610,18 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
     suspend fun setBuddySounds(value: Boolean) {
         _buddySounds.value = value
         mutate { it.copy(buddySounds = value) }
+    }
+
+    val gardenClose: StateFlow<Float?> = _gardenClose.asStateFlow()
+
+    suspend fun setGardenClose(value: Float?) {
+        _gardenClose.value = value
+        mutate { it.copy(gardenClose = value) }
+    }
+
+    val buddyNewborn = object : NewbornNote {
+        override suspend fun read() = synchronized(lock) { stored.buddyNewborn }
+        override suspend fun write(whom: Newborn?) { if (read() != whom) mutate { it.copy(buddyNewborn = whom) } }
     }
 
     // ------------------------------------------------- this machine as a device

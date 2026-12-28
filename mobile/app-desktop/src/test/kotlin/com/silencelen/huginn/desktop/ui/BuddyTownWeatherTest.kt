@@ -32,7 +32,6 @@ import com.silencelen.huginn.data.BuddyTown
 import com.silencelen.huginn.data.BuddyView
 import com.silencelen.huginn.data.GardenPicture
 import com.silencelen.huginn.ui.buddy.BuddyInWords
-import com.silencelen.huginn.ui.buddy.BuddyVerbs
 import com.silencelen.huginn.ui.theme.HuginnTheme
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -56,7 +55,7 @@ class BuddyTownWeatherTest {
         CompositionLocalProvider(LocalUriHandler provides object : UriHandler { override fun openUri(uri: String) { opened += uri } }) {
             HuginnTheme(darkTheme = true) {
                 Box(Modifier.size(360.dp, 700.dp)) {
-                    BuddyInWords(BuddyState(available = true, view = view), 1_800_000_000_000L, minutesLeftToday = 300, BuddyVerbs({}, {}, {}, {}, {}, {}), here = emptyList(), onNotNow = {}, wrong = null, weather = weather)
+                    BuddyInWords(BuddyState(available = true, view = view), 1_800_000_000_000L, wrong = null, weather = weather, hint = HINT)
                 }
             }
         }
@@ -106,7 +105,7 @@ class BuddyTownWeatherTest {
         assertEquals("There is a storm: the server can't keep up.", said(LINE))
         // The light and what lies on the ground are the town's all the same: that is said at the end of the card, and not beside this.
         assertEquals("Weather data by Open-Meteo.com · Names by GeoNames", said(CREDIT))
-        assertTrue(onNodeWithTag(CREDIT).fetchSemanticsNode().boundsInRoot.top >= onNodeWithText("Quiet").fetchSemanticsNode().boundsInRoot.bottom)
+        assertTrue(onNodeWithTag(CREDIT).fetchSemanticsNode().boundsInRoot.top >= onNodeWithText(HINT).fetchSemanticsNode().boundsInRoot.bottom)
         town = null
         waitForIdle()
         assertEquals("There is a storm: the server can't keep up." to null, said(LINE) to said(CREDIT))
@@ -122,5 +121,7 @@ class BuddyTownWeatherTest {
     private companion object {
         const val LINE = "buddy.page.weather"
         const val CREDIT = "buddy.town.credit"
+        /** The last of all that is there to be read, but for whose data that is. */
+        const val HINT = "Tap it to see what you can do."
     }
 }

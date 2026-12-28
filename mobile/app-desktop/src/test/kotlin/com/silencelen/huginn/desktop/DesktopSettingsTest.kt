@@ -69,6 +69,19 @@ class DesktopSettingsTest {
     }
 
     @Test
+    fun `how close somebody is to the garden is there the next time, and so is that they have chosen nothing`() = runBlocking {
+        val file = freshFile()
+        assertEquals(null, DesktopSettings(file).gardenClose.value)
+        DesktopSettings(file).setGardenClose(4.5f)
+        assertEquals(4.5f, DesktopSettings(file).gardenClose.value)
+        // All of it in one view is a choice as well.
+        DesktopSettings(file).setGardenClose(0f)
+        assertEquals(0f, DesktopSettings(file).gardenClose.value)
+        DesktopSettings(file).setGardenClose(null)
+        assertEquals(null, DesktopSettings(file).gardenClose.value)
+    }
+
+    @Test
     fun `a saved token survives, over and over, on top of an existing file`() = runBlocking {
         // THE REGRESSION. The swap used File.renameTo, which on Windows does not
         // replace an existing destination and returns false — inside a

@@ -19,8 +19,8 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.Density
@@ -35,6 +35,7 @@ import com.silencelen.huginn.data.BuddyTown
 import com.silencelen.huginn.data.GardenDay
 import com.silencelen.huginn.data.GardenPicture
 import com.silencelen.huginn.ui.GardenGame
+import com.silencelen.huginn.ui.buddy.BUDDY_PAGE_TAG
 import com.silencelen.huginn.ui.buddy.BuddyPage
 import com.silencelen.huginn.ui.buddy.BuddyVerbs
 import com.silencelen.huginn.ui.buddy.GardenCard
@@ -44,7 +45,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** Whose data the sky of the garden is made from while that is in a town: the buddy's card says it whatever that sky is like, and so does a day on which it rained there. No button makes room for that. */
+/** Whose data the sky of the garden is made from while that is in a town: what stands under the buddy says it whatever that sky is like, and so does a day on which it rained there. Nothing that can be pressed is hidden by that. */
 @OptIn(ExperimentalTestApi::class)
 class BuddyTownCreditTest : GardenRig() {
     private val credit = listOf(
@@ -72,10 +73,10 @@ class BuddyTownCreditTest : GardenRig() {
     /** Phones that are held upright, and on their side, and how large their letters are. */
     private val phones = listOf(Triple(320, 480, 1f), Triple(320, 568, 1.3f), Triple(360, 640, 1f), Triple(360, 640, 2f), Triple(568, 320, 1f), Triple(640, 360, 1.3f))
 
-    // ------------------------------------------------------------ on its card
+    // ------------------------------------------------------------ under it
 
     @Test
-    fun `its card in the garden says whose sky that is whatever it is like`() = runComposeUiTest {
+    fun `what stands under it in the garden says whose sky that is whatever it is like`() = runComposeUiTest {
         buddy.value = there.town(true)
         show()
         visit.show(GardenCard.Home)
@@ -95,38 +96,31 @@ class BuddyTownCreditTest : GardenRig() {
     private val simple = there.copy(view = there.view!!.run { copy(buddy = buddy!!.copy(wardrobe = listOf("bow", "hat"))) })
     private val full = simple.copy(view = simple.view!!.copy(lines = listOf(BuddyLine(1, 1_766_400_000_000, "Two green runs before noon. I counted them twice, and then once more.")), canHatch = true))
 
-    /** Where its buttons are, from the [top] of all that is there on, and which of them are whole in view. */
-    private fun ComposeUiTest.buttons(top: Float): Pair<Map<String, Rect>, Set<String>> {
-        val all = listOf("Play", "Give a treat", "Clothes", "Quiet", "Hatch it").mapNotNull { words -> onAllNodesWithText(words).fetchSemanticsNodes().singleOrNull()?.let { words to it } }
-        return all.associate { (words, it) -> words to it.all.translate(0f, -top) } to all.filter { (_, it) -> it.isWhole }.map { it.first }.toSet()
-    }
-
     @Test
-    fun `on a small phone the buttons of its card are where they are without that`() = runComposeUiTest {
+    fun `on a small phone every bubble is whole in view with that there too, and so is all of that`() = runComposeUiTest {
         buddy.value = simple.town(false)
         show()
         for ((wide, tall, large) in phones) for ((what, on) in listOf("simple" to simple, "full" to full)) {
             size = DpSize(wide.dp, tall.dp)
             letters = large
-            // Opened anew it begins at its beginning.
-            fun now(town: Boolean): Pair<Map<String, Rect>, Set<String>> {
+            fun now(town: Boolean): List<String> {
                 runOnUiThread { visit.close() }
                 settle()
                 buddy.value = on.town(town)
                 runOnUiThread { visit.show(GardenCard.Home) }
                 settle()
-                return buttons(node("card").fetchSemanticsNode().positionInRoot.y)
+                val end = onAllNodesWithTag(CREDIT).fetchSemanticsNodes().singleOrNull()
+                assertEquals(town, end != null)
+                assertTrue(end?.isWhole != false, "$what, $wide by $tall, letters $large: ${end?.all} ${end?.boundsInRoot}")
+                for (id in round()) bubble(id).fetchSemanticsNode().let {
+                    assertTrue(it.isWhole, "$id: $what, $wide by $tall, letters $large, town $town: ${it.all} ${it.boundsInRoot}")
+                    assertTrue(end == null || !it.all.overlaps(end.all), "$id is over whose that is: $what, $wide by $tall, letters $large: ${it.all} ${end?.all}")
+                }
+                return round()
             }
-            val (place, seen) = now(town = false)
-            assertTrue(place.size >= 3, "$place")
-            val (its, still) = now(town = true)
-            assertEquals(place, its, "$what, $wide by $tall, letters $large")
-            assertTrue(still.containsAll(seen), "$what, $wide by $tall, letters $large: $seen could be seen, and now $still")
-            // At the end of all that, and it can be read there.
-            val end = onNodeWithTag(CREDIT)
-            assertTrue(end.fetchSemanticsNode().all.top >= its.values.maxOf { it.bottom } + node("card").fetchSemanticsNode().positionInRoot.y, "under all of them")
-            down()
-            assertTrue(end.fetchSemanticsNode().isWhole, "$what, $wide by $tall, letters $large")
+            val seen = now(town = false)
+            assertTrue(seen.size >= 3, "$seen")
+            assertEquals(seen, now(town = true), "$what, $wide by $tall, letters $large")
             assertEquals(whose, said(CREDIT))
         }
     }
@@ -142,20 +136,27 @@ class BuddyTownCreditTest : GardenRig() {
                         Box(Modifier.size(wide.dp, tall.dp)) {
                             BuddyPage(
                                 buddy.collectAsState().value, 1_766_500_000_000, minutesLeftToday = 60, playing, BuddyVerbs({}, {}, {}, {}, {}, {}, play = { _: GardenGame.Kind -> }), onPet = {}, onActed = {}, here = emptyList(), onNotNow = {}, tallest = (tall / 2).dp,
+                                // They do not float here: one that is somewhere else has made room for something.
+                                still = true,
                             )
                         }
                     }
                 }
             }
             settle()
-            val (place, seen) = buttons(0f)
-            assertEquals(5, place.size, "$place")
+            // With all that can be done with it there: none of that moves for whose data it is, and that is under it.
+            onNodeWithTag("$BUDDY_PAGE_TAG.it").performClick()
+            pass(800)
+            fun places() = round().associateWith { bubble(it).fetchSemanticsNode().all }
+            val place = places()
+            assertEquals(listOf("play", "treat", "clothes", "things", "more", "hatch"), place.keys.toList())
             assertNull(said(CREDIT))
             buddy.value = buddy.value.town(true)
             settle()
-            val (its, still) = buttons(0f)
-            assertEquals(place to seen, its to still, "$wide by $tall, letters $large")
+            assertEquals(place, places(), "$wide by $tall, letters $large")
             assertEquals(whose to 3, said(CREDIT) to links())
+            val end = onNodeWithTag(CREDIT).fetchSemanticsNode().all
+            assertTrue(place.values.none { it.overlaps(end) }, "$wide by $tall, letters $large: $end over $place")
             down()
             assertTrue(onNodeWithTag(CREDIT).fetchSemanticsNode().isWhole, "$wide by $tall, letters $large")
         }
@@ -191,10 +192,11 @@ class BuddyTownCreditTest : GardenRig() {
     }
 
     @Test
-    fun `on a small phone the buttons of a day are where they are without that`() = runComposeUiTest {
+    fun `on a small phone the bubbles under a day are whole in view and beside each other as they are without that`() = runComposeUiTest {
         days = listOf(dry, white, wet.copy(day = "2025-12-23", kind = null))
         buddy.value = there.town(false)
-        show()
+        // Where nothing moves they do not float either.
+        show(moves = false)
         visit.show(GardenCard.Day(white.day))
         until("the card") { there("card") }
         for ((wide, tall, large) in phones) {
@@ -203,8 +205,9 @@ class BuddyTownCreditTest : GardenRig() {
             fun now(town: Boolean): List<Rect> {
                 buddy.value = there.town(town)
                 settle()
-                val top = node("card").fetchSemanticsNode().positionInRoot.y
-                return listOf("previous", "next", "close").map { node("card.$it").fetchSemanticsNode().let { button -> assertTrue(button.isWhole, "$it, $wide by $tall, letters $large"); button.all.translate(0f, -top) } }
+                // The paper over them is as high as what is written on it.
+                val end = node("card.paper").fetchSemanticsNode().all.bottom
+                return listOf("previous", "next", "close").map { node("card.$it").fetchSemanticsNode().let { button -> assertTrue(button.isWhole, "$it, $wide by $tall, letters $large"); button.all.translate(0f, -end) } }
             }
             val without = now(town = false)
             assertEquals(without, now(town = true), "$wide by $tall, letters $large")

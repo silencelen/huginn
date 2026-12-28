@@ -23,6 +23,7 @@ class FallbackNotifier(
     override val name: String get() = "${primary.name}→${fallback.name}(${active().name})"
     override val supportsActions: Boolean get() = active().supportsActions
     override val supportsWithdraw: Boolean get() = active().supportsWithdraw
+    override val through: Notifier get() = active().through
 
     override fun post(request: NotifyRequest) = active().post(request)
 

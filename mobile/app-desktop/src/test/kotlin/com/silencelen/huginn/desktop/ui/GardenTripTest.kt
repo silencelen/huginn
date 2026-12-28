@@ -4,7 +4,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
@@ -40,7 +39,7 @@ class GardenTripTest : GardenRig() {
 
     private fun posts(what: String) = asked.count { it.startsWith("/v1/garden/$what") }
     private fun ComposeUiTest.says(words: String) = onAllNodesWithText(words, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
-    private fun ComposeUiTest.button() = if (!there("road")) null else node("road").fetchSemanticsNode().let { all -> all.children.firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.Text)?.single()?.text } }
+    private fun ComposeUiTest.button() = if (!there("road")) null else node("road").fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single()
     /** The column of the land in the middle of what they see, and whether that is about there. The silo is in the picture wherever they look. */
     private fun ComposeUiTest.looksAt() = 140 + (WIDE / 2f - left("silo")) / PX
     private fun ComposeUiTest.seesAt(column: Int) = abs(looksAt() - column) < 60
@@ -116,7 +115,7 @@ class GardenTripTest : GardenRig() {
         settle()
         trip = fires
         learns("it is out there") { keeper.state.value.garden!!.outing?.isOut == true }
-        visit.show(GardenCard.Home)
+        visit.show(GardenCard.Diary)
         open = true
         until("the picture") { there("silo") }
         assertTrue(inView("silo") && there("card"))
@@ -197,8 +196,11 @@ class GardenTripTest : GardenRig() {
         pass(400)
         assertEquals(Color(0xFF20E0E0), colour(middle("bed")), "and it goes on sleeping")
         assertFalse(there("it"))
-        // One step back is out of its door.
-        visit.back()
+        // One step back is away from what can be done with it, and the next one out of its door.
+        runOnUiThread { visit.back() }
+        settle()
+        assertTrue(there("room"))
+        runOnUiThread { visit.back() }
         settle()
         assertFalse(there("room"))
         assertTrue(seesAt(720), "${looksAt()}")
@@ -321,19 +323,21 @@ class GardenTripTest : GardenRig() {
     }
 
     @Test
-    fun `a flower they read of is not fetched again by a window of another size`() = runComposeUiTest {
+    fun `a flower they have read of is not fetched again by a window of another size`() = runComposeUiTest {
         days = (0..9).map { GardenDay("2025-12-${10 + it}", "busy", turns = 3.0) }
         show()
         press(Key.MoveHome)
         visit.show(GardenCard.Day(days[1].day))
         settle()
+        assertTrue(looksAt() < 150, "${looksAt()}")
+        tap("card.close")
         repeat(3) { pull(80); settle() }
         val at = looksAt()
         assertTrue(at > 200, "that is out of view: $at")
         size = DpSize(WIDE.dp, 440.dp)
         pass(1_500)
         assertEquals(at, looksAt(), 2f)
-        // The next one on the card is one they are taken to.
+        // The next one they read of is one they are taken to.
         visit.show(GardenCard.Day(days[2].day))
         settle()
         assertTrue(looksAt() < 150, "${looksAt()}")
@@ -343,7 +347,8 @@ class GardenTripTest : GardenRig() {
     fun `whoever reads something sees it come home after that`() = runComposeUiTest {
         far = true
         show()
-        tap("silo")
+        runOnUiThread { visit.show(GardenCard.Diary) }
+        settle()
         trip = comes
         keeper.look()
         until("it is known") { keeper.state.value.comes }
@@ -602,10 +607,11 @@ class GardenTripTest : GardenRig() {
         far = true
         story = itsStory
         show()
-        tap("silo")
+        runOnUiThread { visit.show(GardenCard.Diary) }
+        settle()
         pass(15_000)
         assertFalse(there("card.story") || there("guest1"))
-        assertEquals(GardenCard.Home, visit.card)
+        assertEquals(GardenCard.Diary, visit.card)
         tap("card.close")
         watchReal("its story") { there("card.story") }
     }
@@ -616,9 +622,9 @@ class GardenTripTest : GardenRig() {
         story = itsStory
         show()
         watchReal("its story") { there("card.story") }
-        visit.show(GardenCard.Home)
+        visit.show(GardenCard.Diary)
         pass(20_000)
-        assertEquals(GardenCard.Home, visit.card)
+        assertEquals(GardenCard.Diary, visit.card)
         assertEquals(0, posts("stories"))
         tap("card.close")
         watchReal("it is told") { posts("stories/1/heard") == 1 }

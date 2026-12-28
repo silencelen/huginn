@@ -7,15 +7,14 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.BuddyMood
 import com.silencelen.huginn.ui.GardenGame
-import com.silencelen.huginn.ui.buddy.GardenCard
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -100,31 +99,25 @@ class GardenLineTest : GardenRig() {
     }
 
     @Test
-    fun `its card has the way to that line, from wherever they are`() = runComposeUiTest {
+    fun `its bubbles have the way to that line, from wherever they are`() = runComposeUiTest {
         works = 4
         clothes()
         press(Key.MoveEnd)
         assertTrue(!inView("hangs.bow"))
-        runOnUiThread { visit.show(GardenCard.Home) }
-        settle()
-        fromMenu("Its washing line")
+        bubbles("clothes", "line")
         until("the line") { inView("hangs.bow") && !there("card") }
         // From a house as well.
         intoLibrary()
-        runOnUiThread { visit.show(GardenCard.Home) }
-        settle()
-        fromMenu("Its washing line")
+        bubbles("clothes", "line")
         until("the line again") { there("hangs.bow") && inView("hangs.bow") && !there("room") }
     }
 
     @Test
     fun `whoever has no clothes yet has no line`() = runComposeUiTest {
         show()
-        runOnUiThread { visit.show(GardenCard.Home) }
-        settle()
-        onNodeWithContentDescription("More for Skaii").performClick()
-        settle()
-        onNodeWithText("Its washing line").assertDoesNotExist()
+        bubbles()
+        assertTrue("more" in round(), "${round()}")
+        bubble("clothes").assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "It has no clothes yet."))
         assertTrue(!there("hangs.bow"))
     }
 
@@ -155,7 +148,7 @@ class GardenLineTest : GardenRig() {
     }
 
     @Test
-    fun `what they choose in its menu is what it wears, and not what they chose before that`() = runComposeUiTest {
+    fun `what they choose in its bubbles is what it wears, and not what they chose before that`() = runComposeUiTest {
         toys = true
         clothes()
         buddy.value = buddy.value.copy(view = buddy.value.view!!.copy(buddy = buddy.value.view!!.buddy!!.copy(wardrobe = listOf("bow", "scarf"))))
@@ -163,11 +156,7 @@ class GardenLineTest : GardenRig() {
         until("it is in their hand") { there("puts") }
         node("hangs.bow").performClick()
         pass(300)
-        runOnUiThread { visit.show(GardenCard.Home) }
-        settle()
-        onNodeWithText("Clothes").performClick()
-        settle()
-        onNodeWithText("Wear the scarf").performClick()
+        bubbles("clothes", "wear.scarf")
         pass(9_000)
         assertEquals(listOf<String?>("scarf"), dressed)
     }

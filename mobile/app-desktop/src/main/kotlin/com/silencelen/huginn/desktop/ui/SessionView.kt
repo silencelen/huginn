@@ -1216,24 +1216,21 @@ private fun ConversationTab(
     // the fix.
     val note = if (onAgent) streamNote else error
     if (current == null) {
-        Column(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                Box(Modifier.fillMaxSize().testTag(SESSION_CONVERSATION_TAG).padding(24.dp), contentAlignment = Alignment.Center) {
-                    when {
-                        // A session that has never prompted Claude has no transcript. That
-                        // is a fact about the session, not a failure of this client, and
-                        // rendering it as an error made every new session look broken.
-                        neverRan && !onAgent -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("No conversation yet", style = MaterialTheme.typography.titleSmall)
-                            Muted(note ?: "This session has not prompted Claude.", Modifier.padding(top = 6.dp), maxLines = 3)
-                        }
-                        note != null -> Muted(note, maxLines = 4)
-                        else -> CircularProgressIndicator(strokeWidth = 2.dp)
+        ConversationOverBuddy(store, list = null, Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().testTag(SESSION_CONVERSATION_TAG).padding(24.dp), contentAlignment = Alignment.Center) {
+                when {
+                    // A session that has never prompted Claude has no transcript. That
+                    // is a fact about the session, not a failure of this client, and
+                    // rendering it as an error made every new session look broken.
+                    neverRan && !onAgent -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("No conversation yet", style = MaterialTheme.typography.titleSmall)
+                        Muted(note ?: "This session has not prompted Claude.", Modifier.padding(top = 6.dp), maxLines = 3)
                     }
+                    note != null -> Muted(note, maxLines = 4)
+                    else -> CircularProgressIndicator(strokeWidth = 2.dp)
                 }
-                Over(null)
             }
-            BuddyRoom(store, list = null)
+            Over(null)
         }
         return
     }
@@ -1362,7 +1359,7 @@ private fun ConversationTab(
     // A refresh that started failing after a page landed is a banner, not a
     // replacement: the transcript already on screen is still the best thing known.
     // It and the strip are laid over the list ([Over]), not stacked above it.
-    Column(Modifier.fillMaxSize()) {
+    ConversationOverBuddy(store, listState, Modifier.fillMaxSize(), onScroll = { scrolls.value++ }) {
         // The ruler (D3b): a tick per message of the person over the whole
         // conversation, where its scroll bar was; none from an older daemon.
         val rulerIndex = personIndex?.takeIf { RulerMarks.shows(it, onAgent) }
@@ -1390,7 +1387,7 @@ private fun ConversationTab(
                     )
                 }
             },
-            modifier = Modifier.weight(1f).fillMaxWidth().testTag(SESSION_CONVERSATION_TAG),
+            modifier = Modifier.fillMaxSize().testTag(SESSION_CONVERSATION_TAG),
         ) {
             // The gap between rows is a density decision the shell owns, not a
             // property of a transcript row — same seam the chat view reads.
@@ -1480,7 +1477,6 @@ private fun ConversationTab(
                 }
             }
         }
-        BuddyRoom(store, listState, onScroll = { scrolls.value++ })
     }
 }
 

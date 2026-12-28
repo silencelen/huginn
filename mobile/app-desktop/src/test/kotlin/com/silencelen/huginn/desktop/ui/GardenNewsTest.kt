@@ -149,7 +149,7 @@ class GardenNewsTest : GardenRig() {
         press(Key.MoveHome)
         until("that one") { there("new.w0") }
         until("it has been seen too") { told == listOf("w9/seen", "w0/seen") }
-        assertTrue(there("new.w0"), "its stars stay while they are there")
+        assertTrue(there("new.w0"), "it glows while they are there")
         runOnUiThread { visit.back() }
         settle()
         assertTrue(there("silo") && !flagIsUp())

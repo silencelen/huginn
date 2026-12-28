@@ -4,9 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.runComposeUiTest
@@ -21,7 +19,6 @@ import com.silencelen.huginn.data.GardenWith
 import com.silencelen.huginn.ui.BuddyClips
 import com.silencelen.huginn.ui.GardenGame
 import com.silencelen.huginn.ui.buddy.GARDEN_TAG
-import com.silencelen.huginn.ui.buddy.GardenCard
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -106,11 +103,8 @@ class GardenStaysTest : GardenRig() {
         line = listOf("bow", "scarf")
         show()
         press(Key.MoveEnd)
-        runOnUiThread { visit.show(GardenCard.Home) }
-        settle()
-        onNodeWithContentDescription("More for Skaii").performClick()
-        settle()
-        onNodeWithText("Its washing line").performClick()
+        bubbles("clothes")
+        bubble("line").performClick()
         pass(120)
         check(looks() > 130) { "they are on the way: ${looks()}" }
         lays()

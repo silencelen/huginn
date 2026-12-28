@@ -31,6 +31,8 @@ internal interface Xcb : Library {
 
     fun xcb_intern_atom(c: Pointer, onlyIfExists: Byte, length: Short, name: String): Int
     fun xcb_intern_atom_reply(c: Pointer, cookie: Int, error: Pointer?): Pointer?
+    fun xcb_get_selection_owner(c: Pointer, selection: Int): Int
+    fun xcb_get_selection_owner_reply(c: Pointer, cookie: Int, error: Pointer?): Pointer?
     fun xcb_get_property(c: Pointer, delete: Byte, window: Int, property: Int, type: Int, offset: Int, length: Int): Int
     fun xcb_get_property_reply(c: Pointer, cookie: Int, error: Pointer?): Pointer?
     fun xcb_get_geometry(c: Pointer, window: Int): Int
@@ -178,6 +180,9 @@ internal class XWindows private constructor(
         }
         return false
     }
+
+    /** An X server alone draws each window over all that is behind it. Who puts them together there says so by owning this. */
+    override fun seesThrough(): Boolean = (x.xcb_get_selection_owner_reply(c, x.xcb_get_selection_owner(c, atom("_NET_WM_CM_S0")), null).reads { it.getInt(8) } ?: 0) != 0
 
     private fun process(cookie: Int): Int? = numbers(cookie).firstOrNull()
 

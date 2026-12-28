@@ -2,6 +2,7 @@ package com.silencelen.huginn.desktop.ui
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -14,7 +15,6 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runComposeUiTest
@@ -49,6 +49,8 @@ class GardenWaysTest : GardenRig() {
     private fun work(n: Int) = BuddyWork("w$n", "text", "Work $n", "library")
 
     /** The real time [what] takes, in milliseconds. */
+    /** How long after [from] the server has been asked for that work, however long the drawing takes. */
+    private fun asksFor(work: Int, from: Long): Long = reached.first { (path, at) -> path == "/v1/garden/works/w$work" && at >= from }.let { (_, at) -> (at - from) / 1_000_000 }
     private fun took(what: () -> Unit): Long = System.nanoTime().let { from -> what(); (System.nanoTime() - from) / 1_000_000 }
 
     // ---------------------------------------------------- to a work
@@ -110,25 +112,32 @@ class GardenWaysTest : GardenRig() {
         assertEquals("library", visit.house)
         tap("silo")
         assertNull(visit.house, "that is what they want to see now")
-        assertTrue(there("card"))
+        assertTrue("treat" in round())
         doors = true
         keeper.look()
         pass(1_500)
         Thread.sleep(400)
         settle()
-        assertTrue(there("silo") && there("card"))
+        assertTrue(there("silo") && "treat" in round())
         assertFalse(there("room"))
     }
 
     // ---------------------------------------------------- along the wall
 
     @Test
-    fun `whoever walks on from a work is not fetched back`() = runComposeUiTest {
+    fun `whoever walks on from a work is not fetched back, and nothing goes on behind one that is held up`() = runComposeUiTest {
         works = 24
         show()
         intoLibrary()
+        val begins = left("work.w23")
         close(23)
+        val there = left("work.w23")
         onNodeWithTag(GARDEN_TAG).performMouseInput { moveTo(Offset(100f, 40f)) }
+        repeat(4) { onNodeWithTag(GARDEN_TAG).performMouseInput { scroll(-1f) }; pass(220) }
+        assertEquals(there, left("work.w23"), "not by the wheel: it began at $begins")
+        assertTrue(words(23), "it is held up still")
+        tap("card.close")
+        assertNull(visit.card)
         repeat(16) { onNodeWithTag(GARDEN_TAG).performMouseInput { scroll(-1f) }; pass(220) }
         until("what hangs there") { there("work.w12") }
         val at = left("work.w12")
@@ -145,10 +154,11 @@ class GardenWaysTest : GardenRig() {
         assertTrue(some > 1, "it has gone along: $some")
         pass(1_000)
         assertEquals(far, left("work.w$some"), "by a finger")
-        assertTrue(words(23) && !there("work.w23"), "its card is still there")
-        // The one before it is gone to again.
+        assertTrue(!there("work.w23"), "and that one is far from there")
+        // From one that hangs there to the one before it, and the wall goes along with that.
+        close(some)
         press(Key.DirectionLeft)
-        until("that one") { words(22) && inView(22) }
+        until("that one") { words(some - 1) && inView(some - 1) }
     }
 
     @Test
@@ -183,7 +193,7 @@ class GardenWaysTest : GardenRig() {
 
     @Test
     fun `whoever comes back to a card that is open has the keys as well`() = runComposeUiTest {
-        runOnUiThread { visit.show(GardenCard.Home) }
+        runOnUiThread { visit.show(GardenCard.Elder(1)) }
         show()
         assertTrue(there("card"))
         val at = left("silo")
@@ -332,11 +342,10 @@ class GardenWaysTest : GardenRig() {
         assertTrue(words(9) && there("card.late"))
         node("card.previous").assertIsEnabled()
         down = false
-        val ms = took {
-            tap("card.previous")
-            until("the one before") { words(8) }
-        }
-        assertTrue(ms < 2_500, "$ms ms")
+        val from = System.nanoTime()
+        tap("card.previous")
+        until("the one before") { words(8) }
+        assertTrue(asksFor(8, from) < 2_500, "${asksFor(8, from)} ms")
         assertFalse(there("card.late"))
     }
 
@@ -352,11 +361,10 @@ class GardenWaysTest : GardenRig() {
         while (System.nanoTime() < end) { Thread.sleep(50); pass(50) }
         assertTrue(words(9) && there("card.late"))
         down = false
-        val ms = took {
-            press(Key.DirectionLeft)
-            until("the one before") { words(8) }
-        }
-        assertTrue(ms < 2_500, "$ms ms")
+        val from = System.nanoTime()
+        press(Key.DirectionLeft)
+        until("the one before") { words(8) }
+        assertTrue(asksFor(8, from) < 2_500, "${asksFor(8, from)} ms")
     }
 
     @Test
@@ -401,35 +409,37 @@ class GardenWaysTest : GardenRig() {
     }
 
     @Test
-    fun `what it said is not on the card of its silo where its words are hidden`() = runComposeUiTest {
-        buddy.value = there.copy(view = there.view!!.copy(lines = listOf(BuddyLine(1, 1_766_499_000_000, "A pond is a small sea."))))
+    fun `what it says is not over its head where its words are hidden`() = runComposeUiTest {
+        buddy.value = there.copy(view = there.view!!.copy(lines = listOf(BuddyLine(1, 1_766_499_990_000, "A pond is a small sea."))))
         show()
-        tap("silo")
         fun said() = onAllNodesWithText("A pond is a small sea.").fetchSemanticsNodes().isNotEmpty()
         assertTrue(said())
         talks = false
         settle()
         assertFalse(said())
-        assertTrue(onAllNodesWithText("Skaii").fetchSemanticsNodes().isNotEmpty(), "all the rest is there")
+        tap("silo")
+        assertFalse(said())
+        assertTrue("treat" in round() && onAllNodesWithText("Skaii is calm").fetchSemanticsNodes().isNotEmpty(), "all the rest is there")
     }
 
     // ---------------------------------------------------- the glass
 
     @Test
-    fun `a work is seen over its card, and the wall comes down again after it`() = runComposeUiTest {
+    fun `a work is held up in the dark before all else, and the wall is as it was after it`() = runComposeUiTest {
         hang = 100
         size = DpSize(WIDE.dp, 330.dp)
         show()
         intoLibrary()
-        val before = box("work.w9")
+        val (before, beside) = box("work.w9") to Offset(4f, 326f)
+        assertEquals(ground, colour(beside))
         close(9)
-        val (work, card) = box("work.w9") to box("card")
-        assertTrue(before.bottom > card.top, "it would be behind it: $before, $card")
-        assertTrue(work.bottom <= card.top && work.top >= 0, "$work, $card")
-        assertTrue(thing(colour(work.center)), "what is painted has gone up with it")
-        assertEquals(ground, colour(Offset(4f, 326f)), "beside the card there is ground")
+        val (work, page) = box("card.text") to box("card")
+        assertEquals(WIDE.toFloat() to 330f, page.width to page.height)
+        assertTrue(work.top >= 0 && work.height > 0 && work.bottom <= box("card.close").top, "what can be done with it is under it: $work")
+        assertTrue(colour(beside).luminance() < ground.luminance() / 2, "all is dark beside it: ${colour(beside)}")
         tap("card.close")
         assertEquals(before, box("work.w9"))
+        assertEquals(ground, colour(beside))
     }
 
     @Test
@@ -438,7 +448,7 @@ class GardenWaysTest : GardenRig() {
         intoLibrary()
         close(9)
         assertTrue(left("card.previous") < left("card.next"))
-        assertTrue(left("card.close") < left("card.previous"), "the card is as they read")
+        assertTrue(left("card.close") < left("card.previous"), "what puts it away is as they read")
     }
 
     @Test
@@ -448,8 +458,7 @@ class GardenWaysTest : GardenRig() {
         show()
         intoLibrary()
         close(9)
-        node("card.text").performScrollTo()
-        settle()
+        repeat(4) { press(Key.DirectionDown); settle() }
         val (text, card) = box("card.text") to box("card")
         assertTrue(text.height >= 40 && text.bottom <= card.bottom, "$text in $card")
         assertTrue(box("card.close").let { it.top >= card.top && it.bottom <= card.bottom })

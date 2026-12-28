@@ -3,6 +3,7 @@ package com.silencelen.huginn.desktop.ui
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -30,6 +31,7 @@ import com.silencelen.huginn.data.BuddyAct
 import com.silencelen.huginn.data.BuddyState
 import com.silencelen.huginn.data.BuddyWork
 import com.silencelen.huginn.ui.BuddyClips
+import com.silencelen.huginn.ui.DoorWay
 import com.silencelen.huginn.ui.TuneBar
 import com.silencelen.huginn.ui.TunePlayer
 import com.silencelen.huginn.ui.TuneRun
@@ -37,18 +39,18 @@ import com.silencelen.huginn.ui.TuneSound
 import com.silencelen.huginn.ui.TuneVoice
 import com.silencelen.huginn.ui.buddy.GARDEN_TAG
 import com.silencelen.huginn.ui.buddy.GardenCard
-import kotlin.test.assertNotEquals
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.launch
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 
 /** The garden and its rooms, as somebody finds them ([GardenRig]). */
 @OptIn(ExperimentalTestApi::class)
@@ -98,7 +100,7 @@ class GardenPageTest : GardenRig() {
         val half = 16f * PX
         assertTrue(middle("it").x in half..WIDE - half, "it has come along: ${middle("it")}")
         // Whatever has the keyboard, the arrows go along, and that something is gone does not end it.
-        runOnUiThread { visit.show(GardenCard.Home) }
+        runOnUiThread { visit.show(GardenCard.Diary) }
         settle()
         tap("card.close")
         assertFalse(there("card"))
@@ -152,19 +154,22 @@ class GardenPageTest : GardenRig() {
     }
 
     @Test
-    fun `the silo tells of the buddy, and a tap on the buddy pets it`() = runComposeUiTest {
+    fun `the silo and the buddy have what can be done with it round it, and a tap on the buddy pets it as well`() = runComposeUiTest {
         show()
         node("silo").assertContentDescriptionEquals("The silo, where Skaii lives")
         node("it").performClick()
         settle()
-        assertEquals(1, pets)
+        assertEquals(1 to GardenCard.Home, pets to visit.card)
+        assertTrue(visit.back())
+        settle()
         assertFalse(there("card"))
         // The silo's own place: the buddy is in front of its middle.
         node("silo").performMouseInput { moveTo(Offset(2f, 2f)); press(); release() }
         settle()
         assertEquals(GardenCard.Home, visit.card)
-        onNodeWithText("Skaii").assertExists()
-        onNodeWithText("Give a treat").assertExists()
+        onNodeWithText("Skaii is", substring = true).assertExists()
+        assertTrue("treat" in round(), "${round()}")
+        assertEquals(1, pets, "that is no hand on it")
         assertTrue(visit.back())
         settle()
         assertFalse(there("card"))
@@ -172,16 +177,20 @@ class GardenPageTest : GardenRig() {
     }
 
     @Test
-    fun `a menu on the card stands out from it`() = runComposeUiTest {
+    fun `a bubble stands out from the garden behind it`() = runComposeUiTest {
         show()
-        visit.show(GardenCard.Home)
-        settle()
-        val card = node("card").captureToImage().toPixelMap()[20, 4]
-        onNodeWithText("Quiet").performClick()
-        settle()
-        val menu = onNodeWithText("Quiet for an hour").captureToImage().toPixelMap()[0, 0]
-        assertTrue(card.alpha == 1f && menu.alpha == 1f, "$card $menu")
-        assertNotEquals(card, menu)
+        val before = onNodeWithTag(GARDEN_TAG).captureToImage().toPixelMap()
+        bubbles("more")
+        val after = onNodeWithTag(GARDEN_TAG).captureToImage().toPixelMap()
+        for (id in round()) bubble(id).fetchSemanticsNode().let { node ->
+            // All along two lines through it there is something of it that is seen against what was there: on each side its rim, and what is in it.
+            val (left, y) = node.positionInRoot.x.toInt() to (node.positionInRoot.y + 30).toInt()
+            val middle = left + node.size.width / 2
+            for ((of, line) in listOf("rim on the left" to (middle - 33..middle - 22), "inside" to (middle - 14..middle + 14), "rim on the right" to (middle + 22..middle + 33))) {
+                val most = line.maxOf { x -> listOf(y, y + 4).maxOf { contrast(before[x, it], after[x, it]) } }
+                assertTrue(most >= 1.5f, "$id, its $of: $most")
+            }
+        }
     }
 
     @Test
@@ -310,12 +319,13 @@ class GardenPageTest : GardenRig() {
     fun `a door opens onto something, and until then one stands before it`() = runComposeUiTest {
         show()
         press(Key.MoveEnd)
-        val before = middle("library")
         doors = false
-        tap("library")
-        until("it to be asked for") { "/v1/buddy/sheet 4" in asked }
+        node("library").performClick()
+        // As close as they come. They do not stand there for long.
+        pass(DoorWay.NEAR_MS)
         assertEquals("library", visit.house, "the way back is there at once")
-        assertTrue(there("silo") && thing(colour(before)), "the garden is still there")
+        assertTrue(there("silo") && thing(colour(Offset(middle("library").x, 4f))), "the garden is still there, and they are close to that house")
+        until("it to be asked for") { "/v1/buddy/sheet 4" in asked }
         assertFalse(there("room"))
         // Somebody thinks better of it, and then goes in after all.
         assertTrue(visit.back())
@@ -374,6 +384,9 @@ class GardenPageTest : GardenRig() {
         return colour(Offset(at.x + (x - place.x + wide / 2f) * PX, at.y + (y - place.y - up + 0.5f) * PX))
     }
 
+    /** Some of the pixels of its notes. */
+    private fun ComposeUiTest.score() = node("card.score").captureToImage().toPixelMap().let { all -> List(all.width * all.height / 7) { all[it * 7 % all.width, it * 7 / all.width] } }
+
     @Test
     fun `a tune is heard from its card, lights up on the wall note by note, and the buddy dances`() = runComposeUiTest {
         val player = Player()
@@ -384,14 +397,22 @@ class GardenPageTest : GardenRig() {
         tap("work.t1")
         until("the tune") { there("card.listen") }
         listenSays("Listen")
+        tap("card.close")
         // The first note of the other one is out of view: the wall has gone along to this one.
         assertEquals(List(3) { true }, listOf(note(0, 1), note(1, 0), note(1, 1)).map(::thing), "as they are painted")
+        tap("work.t1")
+        until("the tune") { there("card.score") }
+        val quiet = score()
         player.at(1)
         tap("card.listen")
         until("it to be on") { visit.tunes!!.beat == 1 }
         listenSays("Stop")
         assertEquals(TuneSound.samples(listOf(TuneBar(0, 4, 60), TuneBar(8, lasts, 64)), TuneVoice.FLUTE).toList(), player.played.single().toList())
-        // The first of its notes is heard and stands out, the second one waits its turn, and the other tune is as it was.
+        settle()
+        assertNotEquals(quiet, score(), "its notes say how far it is")
+        // Without the card it goes on. On the wall the first of its notes is heard and stands out, the second one waits its turn, and the other tune is as it was.
+        tap("card.close")
+        assertEquals("t1", visit.tunes!!.on)
         val (first, second) = Color(0xFFE2544C) to Color(0xFF3F86B8)
         assertEquals(first, note(1, 0, up = 2))
         assertTrue(note(1, 1).let { it != second && !thing(it) }, "${note(1, 1)}")
@@ -400,9 +421,6 @@ class GardenPageTest : GardenRig() {
         until("the second") { visit.tunes!!.beat == 9 }
         assertTrue(thing(note(1, 0)), "what has been heard is as it is painted")
         assertEquals(second, note(1, 1, up = 2))
-        // Without the card it goes on.
-        tap("card.close")
-        assertEquals("t1", visit.tunes!!.on)
         val seen = mutableSetOf<Int>()
         repeat(80) { pass(100); seen += middle("it").x.toInt() }
         assertTrue(seen.min() < rug - 20 * PX && seen.max() > rug + 20 * PX, "it goes to and fro about $rug: ${seen.min()} to ${seen.max()}")
@@ -509,4 +527,7 @@ class GardenPageTest : GardenRig() {
         assertFalse(there("library"))
         assertTrue(there("card"), "what they were reading they can read out here")
     }
+
+    /** How well one of these is seen on the other: 1 is not at all, and 21 black on white. */
+    private fun contrast(a: Color, b: Color): Float { val (less, more) = listOf(a.luminance(), b.luminance()).sorted(); return (more + 0.05f) / (less + 0.05f) }
 }

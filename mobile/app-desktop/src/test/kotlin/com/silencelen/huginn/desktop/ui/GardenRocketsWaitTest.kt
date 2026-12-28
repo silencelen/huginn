@@ -38,7 +38,7 @@ class GardenRocketsWaitTest : GardenRig() {
         watch(5_000, "it asks") { visit.card == wish }
         settle()
         assertTrue(there("rockets.now") && inView("rockets.now"))
-        assertTrue(feet("rockets") <= node("card").fetchSemanticsNode().positionInRoot.y, "they can be seen over that")
+        isBeside("rockets")
         assertEquals(0, told)
         tap("rockets")
         assertEquals("2025-12-22", (visit.card as? GardenCard.Rockets)?.rockets?.day)

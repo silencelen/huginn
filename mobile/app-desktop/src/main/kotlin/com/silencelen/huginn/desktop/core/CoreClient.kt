@@ -167,8 +167,25 @@ internal class CoreClient(private val socket: Path) {
         call("POST", "/core/presence", json.encodeToString(Presence(null, on)))
     }
 
+    /**
+     * Whether this app says itself what the core would otherwise have its tray put up. The answer: whether the core leaves that to it now.
+     * Null is one that does not know of this, says so (400), and goes on as before.
+     */
+    suspend fun tells(on: Boolean, lost: Boolean = false): Boolean? =
+        try {
+            json.decodeFromString<Told>(call("POST", "/core/presence", json.encodeToString(Tells(on, lost)))).tells
+        } catch (e: CoreError) {
+            if (e.status == 400) null else throw e
+        }
+
     @Serializable
     private data class Presence(val focused: String?, val closeToTray: Boolean)
+
+    @Serializable
+    private data class Tells(val tells: Boolean, val lost: Boolean)
+
+    @Serializable
+    private data class Told(val tells: Boolean? = null)
 
     /** Settings' "Tray icon" switch, turned off: the core tells its tray to go. */
     suspend fun hideTray() { call("POST", "/core/tray", """{"cmd":"hide"}""") }

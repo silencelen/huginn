@@ -21,12 +21,14 @@ import androidx.compose.ui.window.isTraySupported
 import com.silencelen.huginn.desktop.AppStore
 import com.silencelen.huginn.desktop.TerminalLaunch
 import com.silencelen.huginn.desktop.core.CoreSetup
+import com.silencelen.huginn.desktop.desk.DeskAble
 import com.silencelen.huginn.desktop.ui.common.PaneScrollbar
 import com.silencelen.huginn.desktop.ui.settings.AboutPage
 import com.silencelen.huginn.desktop.ui.settings.AppearancePage
 import com.silencelen.huginn.desktop.ui.settings.ChatsPage
 import com.silencelen.huginn.desktop.ui.settings.DevicesPage
 import com.silencelen.huginn.desktop.ui.settings.HostPage
+import com.silencelen.huginn.desktop.ui.settings.HowItLives
 import com.silencelen.huginn.desktop.ui.settings.NotifyPage
 import com.silencelen.huginn.desktop.ui.settings.PrivacyPage
 import com.silencelen.huginn.desktop.ui.settings.LocalSettingsReveal
@@ -35,17 +37,19 @@ import com.silencelen.huginn.desktop.ui.settings.SettingsPaneState
 import com.silencelen.huginn.desktop.ui.settings.SettingsSummaries
 import com.silencelen.huginn.desktop.ui.settings.UpdatesPage
 import com.silencelen.huginn.desktop.ui.settings.UsagePage
+import com.silencelen.huginn.desktop.ui.settings.buddyNow
 import com.silencelen.huginn.desktop.ui.settings.desktopProbe
 import com.silencelen.huginn.desktop.ui.settings.rememberSettingsReveal
 import com.silencelen.huginn.settings.SettingsCatalog
 import com.silencelen.huginn.settings.Surface as SettingsSurface
+import com.silencelen.huginn.ui.BuddyRuleWords
 import com.silencelen.huginn.ui.settings.SettingsCategoryPage
 import com.silencelen.huginn.ui.settings.SettingsListPane
 import com.silencelen.huginn.ui.settings.SettingsScaffoldRules
 import com.silencelen.huginn.ui.settings.SettingsSearchField
 
 /**
- * Settings, as the app's own list-plus-detail: nine drawers on the left, one page
+ * Settings, as the app's own list-plus-detail: ten drawers on the left, one page
  * at a time on the right.
  *
  * WHAT THIS REPLACED. One 1200-line composable drawing eleven `SectionHeader`
@@ -139,6 +143,7 @@ fun SettingsView(store: AppStore, state: SettingsPaneState) {
                     "usage" -> UsagePage(store, mark)
                     "chats" -> ChatsPage(store, mark)
                     "notify" -> NotifyPage(store, mark)
+                    "buddy" -> HowItLives(store, mark)
                     "devices" -> DevicesPage(store, mark)
                     "privacy" -> PrivacyPage(store, mark)
                     "appearance" -> AppearancePage(store, mark)
@@ -201,6 +206,9 @@ private fun settingsFacts(store: AppStore, state: SettingsPaneState): SettingsFa
     val claudeSettings by store.claudeSettingsAvailable.collectAsState()
     val buddyOffered by store.buddyOffered.collectAsState()
     val buddy by store.buddy.state.collectAsState()
+    val buddyNow = buddyNow(store)
+    // Where nothing moves it goes out onto the desktop only to tell something.
+    val buddyComes = !buddyNow.still || store.settings.buddyTells.collectAsState().value
     // Asked of the disk when the core's tray comes or goes, as the Appearance
     // page itself asks it: the same answer behind the row and behind the hit.
     val coreTray by store.coreDevice.coreTray.collectAsState()
@@ -230,5 +238,9 @@ private fun settingsFacts(store: AppStore, state: SettingsPaneState): SettingsFa
         claudeSettingsAvailable = claudeSettings == true,
         buddyOffered = buddyOffered,
         buddyTown = buddy.takesTown,
+        buddyShown = buddyNow.shown,
+        buddyWalks = store.settings.buddyWalks.collectAsState().value && BuddyRuleWords.whyNoWalks(buddyNow) == null,
+        buddyDesk = store.settings.buddyDesk.collectAsState().value == true && store.deskBuddy.able == DeskAble.YES && BuddyRuleWords.whyNoDesk(buddyNow) == null && buddyComes,
+        buddySounds = store.settings.buddySounds.collectAsState().value,
     )
 }

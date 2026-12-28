@@ -1,6 +1,7 @@
 package com.silencelen.huginn.desktop.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,16 +10,22 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -26,15 +33,16 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
@@ -51,19 +59,16 @@ import com.silencelen.huginn.desktop.DesktopSettings
 import com.silencelen.huginn.desktop.MotionSetting
 import com.silencelen.huginn.desktop.Presence
 import com.silencelen.huginn.desktop.View
+import com.silencelen.huginn.ui.BuddyClock
 import com.silencelen.huginn.ui.BuddyGround
 import com.silencelen.huginn.ui.BuddyWalk
 import com.silencelen.huginn.ui.FollowNewest
+import com.silencelen.huginn.ui.buddy.BUBBLE_TAG
 import com.silencelen.huginn.ui.buddy.BUDDY_SECTION_TAG
+import com.silencelen.huginn.ui.buddy.beside
 import com.silencelen.huginn.ui.theme.HuginnTheme
 import com.silencelen.huginn.ui.theme.MonoStyleDesktop
 import io.ktor.client.engine.mock.respond
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
@@ -73,6 +78,12 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 private const val TALK = "talk"
 private const val BOX = "box"
@@ -108,7 +119,7 @@ class BuddyOutsideTest {
                 respond(
                     if (r.url.encodedPath == "/v1/buddy/sheet") javaClass.getResource(if ("of=egg" in r.url.encodedQuery) "/buddy/egg.json" else "/buddy/idle.json")!!.readText()
                     else """{"family":"f1","hatched":true,"canHatch":$egg,"egg":${if (egg) """{"laidAt":5}""" else "null"},"buddy":{"name":"Skaii","generation":${if (born) 2 else 1},"stage":"grown",
-                        "mood":{"pose":"idle","mood":"content","energy":64,"popOut":$waitsLong,"wander":$waitsLong}},"sheets":{"buddy":"idle","egg":${if (egg) "\"egg\"" else "null"}}}""",
+                        "mood":{"pose":"idle","mood":"content","energy":64,"popOut":$waitsLong,"wander":$waitsLong}},"sheets":{"buddy":"idle","egg":${if (egg) "\"egg\"" else "null"}},"warnings":{"feast":"This feast uses Opus time."}}""",
                 )
             },
         ),
@@ -124,11 +135,14 @@ class BuddyOutsideTest {
     private var wheels = 0
     private var conversation by mutableStateOf(true)
     private var height by mutableStateOf(700)
+    private val pressed = mutableListOf<Int>()
+    private val round get() = store.buddyRound
     private var typed by mutableStateOf("")
     private val walk get() = store.buddyWalk
+    private val clock = BuddyClock()
 
     private fun window(test: ComposeUiTest.() -> Unit) = runSkikoComposeUiTest(Size(1000f, 700f), Density(1f)) {
-        AppStore::class.java.getDeclaredField("buddyWalk").apply { isAccessible = true }.set(store, BuddyWalk(now = { mainClock.currentTime }, chance = { 0f }))
+        AppStore::class.java.getDeclaredField("buddyWalk").apply { isAccessible = true }.set(store, BuddyWalk(now = { mainClock.currentTime }, chance = { 0f }, clock = clock))
         store.openView(View.SESSIONS)
         store.noteFrameWidth(1400f)
         presence.setVisible(true)
@@ -136,20 +150,26 @@ class BuddyOutsideTest {
         mainClock.autoAdvance = false
         setContent {
             HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop) {
-                Box(Modifier.size(1000.dp, height.dp).background(Color.Black).buddyWatches(walk)) {
+                Box(Modifier.size(1000.dp, height.dp).background(Color.Black).beside(store.buddyRise).beside(round).buddyWatches(walk)) {
                     Row(Modifier.fillMaxSize()) {
-                        Column(Modifier.width(320.dp).fillMaxHeight(), verticalArrangement = Arrangement.Bottom) { BuddyHome(store, keeper = keeper) }
+                        // Folded, the list has no width, and all that is in it is there still.
+                        val folded by store.settings.listCollapsed.collectAsState()
+                        Box(Modifier.width(if (folded) 0.dp else 320.dp).fillMaxHeight().clipToBounds()) {
+                            Column(Modifier.wrapContentWidth(Alignment.Start, unbounded = true).requiredWidth(320.dp).fillMaxHeight(), verticalArrangement = Arrangement.Bottom) { BuddyHome(store, Modifier.fillMaxSize(), keeper) { } }
+                        }
                         Column(Modifier.fillMaxSize()) {
-                            Box(Modifier.weight(1f).fillMaxWidth().testTag(TALK)) {
-                                FollowNewest(list, itemCount = ROWS + 1, revision = 0, key = 0)
-                                val whole = { list.layoutInfo.run { visibleItemsInfo.any { it.index == ROWS - 1 && it.offset + it.size <= viewportEndOffset } } }
-                                LazyColumn(Modifier.fillMaxSize().drawBehind { drawn += whole() }, list) {
-                                    items(ROWS) { Text(if (words) "Row $it" else "", Modifier.fillMaxWidth().height(30.dp).testTag("row$it")) }
-                                    // A real one ends on a row for notes, which is mostly empty.
-                                    item { Box(Modifier) }
+                            val talk = @Composable { modifier: Modifier ->
+                                Box(modifier.testTag(TALK)) {
+                                    FollowNewest(list, itemCount = ROWS + 1, revision = 0, key = 0)
+                                    val whole = { list.layoutInfo.run { visibleItemsInfo.any { it.index == ROWS - 1 && it.offset + it.size <= viewportEndOffset } } }
+                                    LazyColumn(Modifier.fillMaxSize().drawBehind { drawn += whole() }, list) {
+                                        items(ROWS) { Text(if (words) "Row $it" else "", Modifier.fillMaxWidth().height(30.dp).clickable { pressed += it }.testTag("row$it")) }
+                                        // A real one ends on a row for notes, which is mostly empty.
+                                        item { Box(Modifier) }
+                                    }
                                 }
                             }
-                            if (conversation) BuddyRoom(store, list.takeIf { told }, onScroll = { wheels++ }, keeper)
+                            if (conversation) ConversationOverBuddy(store, list.takeIf { told }, Modifier.weight(1f).fillMaxWidth(), onScroll = { wheels++ }, keeper) { talk(Modifier.fillMaxSize()) } else talk(Modifier.weight(1f).fillMaxWidth())
                             BasicTextField(typed, { typed = it }, Modifier.fillMaxWidth().height(60.dp).testTag(BOX))
                         }
                     }
@@ -354,35 +374,222 @@ class BuddyOutsideTest {
         until("the pet to be sent") { sent.isNotEmpty() }
     }
 
+    // ------------------------------------------------------------ its bubbles
+
+    private fun ComposeUiTest.bubbles(): List<String> = onAllNodes(SemanticsMatcher("a bubble") { it.config.getOrElseNullable(SemanticsProperties.TestTag) { null }?.startsWith("$BUBBLE_TAG.") == true }, useUnmergedTree = true).fetchSemanticsNodes().map { it.config[SemanticsProperties.TestTag].removePrefix("$BUBBLE_TAG.") }
+    private fun ComposeUiTest.bubble(id: String) { onNodeWithTag("$BUBBLE_TAG.$id", useUnmergedTree = true).performClick(); goOn(500) }
+    private fun ComposeUiTest.call() { onNodeWithTag(BUDDY_OUT_TAG).performMouseInput { rightClick() }; goOn(700) }
+    /** A click at [at] in the window, some time after the last one. */
+    private fun ComposeUiTest.click(at: Offset) {
+        goOn(400)
+        onRoot().performMouseInput { moveTo(at); press() }
+        goOn(48)
+        onRoot().performMouseInput { release() }
+        goOn(400)
+    }
     @Test
-    fun `its menu comes with it, and can keep it at home`() = window {
+    fun `with the other button what can be done with it is round it where it stands, and it goes nowhere meanwhile`() = window {
         comeOut()
-        onNodeWithTag(BUDDY_OUT_TAG).performMouseInput { rightClick() }
+        val at = bounds(BUDDY_OUT_TAG).center
+        call()
+        val all = bubbles()
+        assertTrue(all.size >= 5 && "play" in all && "treat" in all, "$all")
+        val pane = bounds(TALK).let { Rect(it.left, it.top, it.right, bounds(BOX).top) }
+        for (id in all) {
+            val its = bounds("$BUBBLE_TAG.$id")
+            assertTrue(its.left >= pane.left && its.right <= pane.right && its.top >= pane.top - 3 && its.bottom <= pane.bottom + 3, "$id: $its in $pane")
+            assertTrue(abs(its.center.x - at.x) < 230 && at.y - its.center.y < 330, "$id: $its round $at")
+            assertFalse(its.deflate(4f).overlaps(bounds(BUDDY_OUT_TAG).deflate(16f)), "$id: $its is over it")
+        }
+        // What it came for is over, and still they are not done with it.
+        waitsLong = false
+        runBlocking { keeper.refresh() }
+        goOn(15_000) { !isOut() }
+        assertTrue(onTheBox() && abs(bounds(BUDDY_OUT_TAG).center.x - at.x) < 1, "it has gone")
+        assertEquals(emptyList(), sent.toList(), "a right click is no pet")
+        bubble("more")
+        bubble("poke")
+        until("the poke to be sent") { sent.isNotEmpty() }
+        assertEquals(listOf("/v1/buddy/poke"), sent.toList())
+        assertTrue(isOut(), "nothing of that sends it home")
+        // Afterwards it goes where it was about to.
+        round.leaves()
+        goOn(20_000) { !isOut() }
+        assertFalse(isOut())
+    }
+
+    @Test
+    fun `however low the window is they are all in it, over the message box and not over each other`() = window {
+        comeOut()
+        for (high in listOf(700, 520, 420, 360, 320)) {
+            height = high
+            goOn(500)
+            if (!onTheBox()) { goOn(8_000) { onTheBox() } }
+            if (!onTheBox()) continue
+            call()
+            val all = bubbles().associateWith { bounds("$BUBBLE_TAG.$it") }
+            assertTrue(all.size >= 5, "$high: $all")
+            for ((id, its) in all) {
+                assertTrue(its.left >= 320 && its.right <= 1000 && its.top >= -3 && its.bottom <= high - 60 + 3, "$high: $id $its")
+                for ((other, box) in all) if (other != id) assertFalse(its.deflate(3f).overlaps(box.deflate(3f)), "$high: $id $its is over $other $box")
+            }
+            round.leaves()
+            goOn(300)
+        }
+    }
+
+    @Test
+    fun `the conversation steps back for them, and a press on it puts them away and does nothing else`() = window {
+        comeOut()
+        // Far from where they are.
+        val row = Offset(bounds(TALK).center.x, bounds(TALK).top + 40)
+        click(row)
+        assertEquals(1, pressed.size)
+        call()
+        click(row)
+        assertEquals(emptyList(), bubbles())
+        assertEquals(1, pressed.size)
+        assertTrue(isOut())
+        // Escape, which the app gives to them.
+        call()
+        assertTrue(bubbles().isNotEmpty())
+        bubble("more")
+        assertTrue("back" in bubbles())
+        store.back()
         goOn(500)
-        onNodeWithText("Keep it at home").performClick()
+        assertTrue("play" in bubbles())
+        store.back()
+        goOn(500)
+        assertEquals(emptyList(), bubbles())
+        // A press somewhere else in the window does there what it does.
+        call()
+        onNodeWithTag(BOX).performMouseInput { click() }
+        goOn(500)
+        assertEquals(emptyList(), bubbles())
+        onNodeWithTag(BOX).assertIsFocused()
+    }
+
+    @Test
+    fun `they take the keyboard from no message, and a pet sends it home with them`() = window {
+        comeOut()
+        onNodeWithTag(BOX).requestFocus()
+        call()
+        onNodeWithTag(BOX).assertIsFocused()
+        assertTrue(bubbles().isNotEmpty())
+        onNodeWithTag(BUDDY_OUT_TAG).performMouseInput { click() }
+        until("the pet to be sent") { sent.isNotEmpty() }
+        goOn(300)
+        assertEquals(emptyList(), bubbles())
+        goOn(20_000) { !isOut() }
+        assertFalse(isOut())
+        assertEquals(listOf("/v1/buddy/pet"), sent.toList())
+        onNodeWithTag(BOX).assertIsFocused()
+    }
+
+    @Test
+    fun `on its way out they come as soon as it stands there, and on its way home there`() = window {
+        onNodeWithTag(BOX).performMouseInput { moveTo(Offset(480f, 30f)) }
+        goOn(20_000) { isOut() && !onTheBox() && bounds(BUDDY_OUT_TAG).width > 0 }
+        assertTrue(isOut() && !onTheBox(), "${walk.out.value}")
+        onNodeWithTag(BUDDY_OUT_TAG).performMouseInput { rightClick() }
+        goOn(20_000) { bubbles().isNotEmpty() }
+        assertTrue(onTheBox() && round.up && !store.buddyRise.up)
+        assertEquals(emptyList(), sent.toList())
+        round.leaves()
+        goOn(300)
+        walk.call()
+        goOn(20_000) { isOut() && !onTheBox() }
+        assertTrue(isOut() && !onTheBox(), "${walk.out.value}")
+        onNodeWithTag(BUDDY_OUT_TAG).performMouseInput { rightClick() }
+        goOn(20_000) { !isOut() }
+        assertTrue(store.buddyRise.up && !round.up)
+    }
+
+    /** The other button on it while it leaps out: they are to come up as soon as it stands there. */
+    private fun ComposeUiTest.callOnItsWay() {
+        onNodeWithTag(BOX).performMouseInput { moveTo(Offset(480f, 30f)) }
+        goOn(20_000) { isOut() && !onTheBox() && bounds(BUDDY_OUT_TAG).width > 0 }
+        assertTrue(isOut() && !onTheBox(), "${walk.out.value}")
+        onNodeWithTag(BUDDY_OUT_TAG).performMouseInput { rightClick() }
+    }
+
+    @Test
+    fun `whoever calls for them on its way out and turns to something else has them not the next time`() {
+        for ((name, away) in listOf<Pair<String, () -> Unit>>("another view" to { store.openView(View.SETTINGS); conversation = false }, "no conversation" to { conversation = false })) window {
+            callOnItsWay()
+            away()
+            goOn(2_000) { !isOut() }
+            assertFalse(isOut(), name)
+            store.openView(View.SESSIONS)
+            conversation = true
+            goOn(200)
+            clock.nextAt = mainClock.currentTime
+            var came = 0
+            goOn(20_000, watch = { if (bubbles().isNotEmpty()) came++ }) { onTheBox() && abs(bounds(BUDDY_OUT_TAG).center.x - 800) < 80 }
+            assertTrue(onTheBox(), "$name: it did not come out: ${walk.out.value}")
+            assertEquals(0, came, "$name: nobody has called for them")
+            assertFalse(round.up || walk.held, name)
+        }
+    }
+
+    @Test
+    fun `whoever calls for them on its way out and then pets it, or calls it home, wants it to go home`() {
+        for ((name, home) in listOf<Pair<String, ComposeUiTest.() -> Unit>>(
+            "a pet" to { onNodeWithTag(BUDDY_OUT_TAG).performClick() }, "its empty place" to { onNodeWithTag("$BUDDY_SECTION_TAG.pet").performClick() },
+        )) window {
+            callOnItsWay()
+            home()
+            var came = 0
+            goOn(20_000, watch = { if (bubbles().isNotEmpty()) came++ }) { !isOut() }
+            assertFalse(isOut(), name)
+            assertEquals(0, came, "$name: no bubbles come up on the way")
+        }
+    }
+
+    @Test
+    fun `what costs much is asked over its head there, and whoever turns to something else has said no`() {
+        for (away in listOf<() -> Unit>({ store.openView(View.SETTINGS) }, { conversation = false }, { store.toggleList() })) window {
+            comeOut()
+            call()
+            bubble("treat")
+            bubble("feast")
+            val asked = bounds("$BUDDY_SECTION_TAG.asked")
+            assertTrue(asked.left >= 320 && asked.bottom <= bounds(BUDDY_OUT_TAG).bottom, "$asked")
+            assertTrue(round.goesBack && walk.held)
+            away()
+            goOn(500)
+            assertFalse(round.goesBack || walk.held)
+            onAllNodesWithTag("$BUDDY_SECTION_TAG.asked").assertCountEquals(0)
+            conversation = true
+            store.settings.setListCollapsed(false)
+        }
+        assertEquals(emptyList(), sent.toList())
+    }
+
+    @Test
+    fun `whoever folds the list has it home at once with all that was round it`() = window {
+        comeOut()
+        call()
+        store.toggleList()
+        until("it to be home") { !isOut() }
+        goOn(500)
+        assertEquals(emptyList(), bubbles())
+        assertFalse(round.up || walk.held)
+        store.toggleList()
+        goOn(1_000)
+        assertEquals(emptyList(), bubbles(), "nobody has called for them there")
+    }
+
+    @Test
+    fun `kept at home by the settings it comes back, and stays there`() = window {
+        comeOut()
+        runBlocking { store.settings.setBuddyWalks(false) }
         until("it to be told") { !store.settings.buddyWalks.value }
         until("it to be home") { !isOut() }
         until("the settings file") { !DesktopSettings(file).buddyWalks.value }
         goOn(5_000)
         assertFalse(isOut())
-        assertEquals(emptyList(), sent.toList(), "a right click is no pet")
-    }
-
-    @Test
-    fun `its menu stays open when what it came for is over, and it waits for that`() = window {
-        comeOut()
-        onNodeWithTag(BUDDY_OUT_TAG).performMouseInput { rightClick() }
-        goOn(500)
-        onNodeWithText("Poke").assertExists()
-        waitsLong = false
-        runBlocking { keeper.refresh() }
-        goOn(20_000) { !isOut() }
-        assertTrue(isOut())
-        onNodeWithText("Poke").performClick()
-        until("the poke to be sent") { sent.isNotEmpty() }
-        goOn(20_000) { !isOut() }
-        assertFalse(isOut(), "it goes home once the menu is closed")
-        assertEquals(listOf("/v1/buddy/poke"), sent.toList())
+        assertEquals(emptyList(), sent.toList())
     }
 
     @Test

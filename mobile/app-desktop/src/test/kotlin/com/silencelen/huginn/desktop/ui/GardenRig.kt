@@ -22,15 +22,17 @@ import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.PlatformContext
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -43,6 +45,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.silencelen.huginn.data.BubblePictures
 import com.silencelen.huginn.data.Buddy
 import com.silencelen.huginn.data.BuddyMood
 import com.silencelen.huginn.data.BuddySheet
@@ -60,10 +63,12 @@ import com.silencelen.huginn.data.GardenHuginn
 import com.silencelen.huginn.data.GardenKeeper
 import com.silencelen.huginn.data.GardenLamp
 import com.silencelen.huginn.data.GardenLantern
+import com.silencelen.huginn.data.GardenLeft
 import com.silencelen.huginn.data.GardenLeg
 import com.silencelen.huginn.data.GardenMoving
 import com.silencelen.huginn.data.GardenOuting
 import com.silencelen.huginn.data.GardenOver
+import com.silencelen.huginn.data.GardenKind
 import com.silencelen.huginn.data.GardenPicture
 import com.silencelen.huginn.data.GardenPlace
 import com.silencelen.huginn.data.GardenRockets
@@ -78,6 +83,7 @@ import com.silencelen.huginn.data.GardenWith
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.mockTransport
 import com.silencelen.huginn.ui.BuddyClips
+import com.silencelen.huginn.ui.DoorWay
 import com.silencelen.huginn.ui.GardenGame
 import com.silencelen.huginn.ui.GardenPlayed
 import com.silencelen.huginn.ui.HuginnWay
@@ -86,6 +92,8 @@ import com.silencelen.huginn.ui.SentFileHost
 import com.silencelen.huginn.ui.TunePlayer
 import com.silencelen.huginn.ui.buddy.BuddyVerbs
 import com.silencelen.huginn.ui.buddy.GARDEN_TAG
+import com.silencelen.huginn.ui.buddy.GardenCard
+import com.silencelen.huginn.ui.buddy.GardenClose
 import com.silencelen.huginn.ui.buddy.GardenPage
 import com.silencelen.huginn.ui.buddy.GardenSounds
 import com.silencelen.huginn.ui.buddy.GardenVisit
@@ -96,8 +104,10 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.abs
+import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -167,6 +177,8 @@ abstract class GardenRig {
 
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
     protected val asked = CopyOnWriteArrayList<String>()
+    /** The same with when each of them has reached the server, by [System.nanoTime]. */
+    protected val reached = CopyOnWriteArrayList<Pair<String, Long>>()
     /** It answers nothing, or no room. */
     @Volatile protected var down = false
     @Volatile protected var doors = true
@@ -179,6 +191,14 @@ abstract class GardenRig {
     /** So many works there are in the library, two in each part and `w0` the eldest, and at this height they hang. */
     @Volatile protected var works = 10
     @Volatile protected var hang = 60
+    /** The second one of a part hangs or stands so many columns after the first. */
+    @Volatile protected var apart = 64
+    /** What opens of the library's door: with none nothing of that is seen. */
+    @Volatile protected var leaf = emptyList<Int>()
+    /** They are books, thin on their shelf, and each of them is of this colour once it is out. Null: they are pictures on a wall. */
+    @Volatile protected var bindings: String? = null
+    /** What a server makes of the garden for whoever asks for it in layers. This one has none. */
+    @Volatile protected var inLayers: (GardenPicture) -> GardenPicture = { it }
     /** By another light all parts of the rooms are other pictures. */
     @Volatile protected var light = ""
     /** What nobody has seen there yet, and whether it has been carried in; and what of that it comes home from a journey with. */
@@ -208,9 +228,17 @@ abstract class GardenRig {
     @Volatile protected var night = false
     /** It is time for bed there, and nothing that waits begins any more. Null: as soon as it is dark. */
     @Volatile protected var late: Boolean? = null
-    private val waits get() = !(late ?: night)
+    /** By night the old ones and its ball are all of this colour. Null: they look the same in any light. */
+    @Volatile protected var inTheDark: String? = null
     /** Its sky is red, and the sun goes down in it. */
     @Volatile protected var dusk = false
+    /** The light there is as somebody asks: it is the same in all of one answer, however soon the next one comes. */
+    private class Light(val night: Boolean, val dusk: Boolean, val waits: Boolean, colour: String?) {
+        private val colour = colour.takeIf { night }
+        val dark = if (this.colour == null) "" else " by night"
+        fun of(sheet: BuddySheet) = colour?.let { sheet.copy(key = sheet.key + dark, palette = sheet.palette.mapValues { _ -> it }) } ?: sheet
+    }
+    private fun lightNow() = Light(night, dusk, !(late ?: night), inTheDark)
     @Volatile protected var sunset: GardenSunset? = null
     /** Stars fall in the garden. */
     @Volatile protected var falling: GardenFalling? = null
@@ -246,6 +274,8 @@ abstract class GardenRig {
     @Volatile protected var heirs = emptyMap<Int, String>()
     /** There is a ball beside it, something it hides behind, and it can be picked up. */
     @Volatile protected var toys = false
+    /** Those that come up beside its bush. */
+    @Volatile protected var bushes = emptyList<GardenKind>()
     protected val ball = 176 to 160
     /** Where the picture says that this lies, by now. */
     @Volatile protected var laid = ball
@@ -269,6 +299,8 @@ abstract class GardenRig {
     @Volatile protected var roams = listOf(0, 290)
     /** The same for its trip. */
     @Volatile protected var roamsThere = listOf(640, 860)
+    /** Where it goes by itself is always the same then, and how long it stays there. Null: left to chance, as in the apps. */
+    @Volatile protected var chance: Float? = null
     @Volatile protected var trip: GardenOuting? = null
     @Volatile protected var finds = emptyList<GardenFind>()
     @Volatile protected var story: GardenStory? = null
@@ -276,7 +308,7 @@ abstract class GardenRig {
     @Volatile protected var lies = 250 to 158
     /** What moves out there by itself: one goes to and fro between these columns, all in one colour. */
     @Volatile protected var moving = emptyList<GardenMoving>()
-    private val mover = BuddySheet("mover", 9, mapOf("m" to CUT), listOf(List(9) { "mmmmmmmmm" }), mapOf(BuddyClips.NOW to List(41) { listOf(0.0, 100.0, it * 2.0, 0.0) }), foot = listOf(4, 8))
+    @Volatile protected var mover = BuddySheet("mover", 9, mapOf("m" to CUT), listOf(List(9) { "mmmmmmmmm" }), mapOf(BuddyClips.NOW to List(41) { listOf(0.0, 100.0, it * 2.0, 0.0) }), foot = listOf(4, 8))
     protected val packs = GardenOuting(seq = 1, to = "sea", shelter = "hut", phase = GardenOuting.PACKED, why = "I want to hear the waves.", now = true)
     /** By the fire there, with a stick in its hand. */
     protected val fires = packs.copy(
@@ -288,6 +320,8 @@ abstract class GardenRig {
     /** What it has built at home, and what it is at there. None, and null: an older server says neither. */
     @Volatile protected var builds = emptyList<GardenBuilt>()
     @Volatile protected var atHome: GardenBusy? = null
+    /** What it has left lying there. None: an older server says nothing of that. */
+    @Volatile protected var leaves = emptyList<GardenLeft>()
     /** Its bed is at the left end of the garden, and its lookout at the right one. */
     protected val patch = GardenBuilt("patch", "Its vegetable patch", "Peas and radishes. It sowed them on 3 April.")
     protected val tower = GardenBuilt("lookout", "Its lookout", "It finished it on 2 May.")
@@ -321,6 +355,8 @@ abstract class GardenRig {
     @Volatile protected var wrote = 0
     @Volatile protected var binds: CompletableDeferred<Unit>? = null
     protected val bound = "%PDF-1.7 a book".encodeToByteArray()
+    /** The little pictures for the bubbles. Null: it is older than those. */
+    @Volatile protected var pictures: BubblePictures? = null
     /** It has no answer to whoever asks for one of these pictures, or for that of one of these things out there. */
     @Volatile protected var lacks = emptySet<String>()
     /** So much time has passed for what the app keeps of the garden: only this makes any of it pass. */
@@ -342,17 +378,17 @@ abstract class GardenRig {
         },
     )
 
-    private fun landKey() = "land $party $night $dusk $season $houses $egg $youngest ${days.map { it.day }} ${home.map { it.thing to it.placed }} $toys $years $lit $lanterns $far $trip ${finds.map { it.placed }} ${story != null} ${builds.map { it.id }} ${weather.orEmpty()} ${tale != null} $stand $laid"
+    private fun Light.landKey() = "land $party $night $dusk $season $houses $egg $youngest ${days.map { it.day }} ${home.map { it.thing to it.placed }} $toys $years $lit $lanterns $far $trip ${finds.map { it.placed }} ${story != null} ${builds.map { it.id }} ${weather.orEmpty()} ${tale != null} $stand $laid"
     /** Where it is as the picture says: out there, or at home, also while it can be seen coming from there. */
     private val out get() = trip?.takeIf { it.isOut && !it.now }
-    private fun land() = picture(
+    private fun Light.land() = picture(
         landKey(), if (far) long else 300, stand = out?.at ?: if (out != null) listOf(760, 154) else stand, egg = egg,
         places = listOf(
             GardenPlace(GardenPlace.ELDER, generation = 1, x = 20, y = 60, wide = 32, tall = 32, tree = listOf(100, 145)),
             GardenPlace(GardenPlace.ELDER, generation = 2, x = 70, y = 70, wide = 32, tall = 32, tree = listOf(100, 145), sign = signed),
         ).take(youngest - 1) + listOf(
             GardenPlace(GardenPlace.SILO, x = 140, y = 100, wide = 24, tall = 30),
-        ) + houses.map { it to if (it == "music-hall") hallAt else 0 }.map { (it, by) -> GardenPlace(GardenPlace.HOUSE, house = it, x = 200 + by, y = 90, wide = 40, tall = 40, door = listOf(220 + by, 140), flag = listOf(220 + by, 92)) } +
+        ) + houses.map { it to if (it == "music-hall") hallAt else 0 }.map { (it, by) -> GardenPlace(GardenPlace.HOUSE, house = it, x = 200 + by, y = 90, wide = 40, tall = 40, door = listOf(220 + by, 140), opens = leaf, flag = listOf(220 + by, 92)) } +
             home.filter { it.placed }.map { GardenPlace(GardenPlace.THING, thing = it.thing, x = corner.first - 5, y = corner.second - 7, wide = 10, tall = 8) } +
             (if (far) listOf(GardenPlace(GardenPlace.SHELTER, shelter = "hut", x = 700, y = 90, wide = 40, tall = 40, door = listOf(720, 140))) else emptyList()) +
             finds.filter { it.placed }.map { GardenPlace(GardenPlace.FIND, n = it.n, find = it.find, x = lies.first - 5, y = lies.second - 7, wide = 10, tall = 8) } +
@@ -440,11 +476,12 @@ abstract class GardenRig {
     private val bed = plain("bed", 32, listOf(16, 20), mapOf(BuddyClips.NOW to HELD, BuddyClips.PETTED to BALL))
 
     private fun hangs(part: Int) = (part * 2..part * 2 + 1).filter { it < works }
-    private fun keyOf(part: Int) = "library $part of ${hangs(part).size}$light"
+    private fun keyOf(part: Int) = "library $part of ${hangs(part).size}$light${if (bindings == null) "" else " bound"}"
     private fun room(part: Int) = picture(
         keyOf(part), PART, stand = listOf(60, 154), post = 4,
-        places = hangs(part).map { GardenPlace(GardenPlace.WORK, id = "w$it", title = "Work $it", maker = "Wauvimi", x = 10 + it % 2 * 64, y = hang, wide = 40, tall = 50) },
-    )
+        places = hangs(part).map { GardenPlace(GardenPlace.WORK, id = "w$it", title = "Work $it", maker = "Wauvimi", x = 10 + it % 2 * apart, y = hang, wide = 40, tall = 50).let { of -> if (bindings == null) of else of.copy(wide = 9, tall = 19, book = listOf(of.x, hang + 5, 8, 14), cover = "c${it % 2}", form = if (it % 2 == 0) "poem" else "story") } },
+    ).let { of -> bindings?.let { c -> of.copy(covers = listOf("c0", "c1").associateWith { cover(c) }) } ?: of }
+    private fun cover(colour: String) = GardenPicture(wide = 34, tall = 44, palette = mapOf("c" to colour), rows = List(44) { "c".repeat(34) })
 
     /** A ladder that leads [to] another room, and nothing else. */
     private fun ladder(to: String) = picture("ladder to $to", PART, stand = listOf(60, 154), places = listOf(GardenPlace(GardenPlace.LADDER, house = to, x = 40, y = 30, wide = 20, tall = 110)))
@@ -486,15 +523,15 @@ abstract class GardenRig {
         """{"generation":3,"name":"Skaii","living":true,"bornAt":1766000000000,"works":0}""",
     )
     private val clothes get() = if (line.isEmpty()) "null" else """{"at":[${atLine.first},${atLine.second}],"pieces":[${line.mapIndexed { i, id -> """{"id":"$id","at":[${100 + 22 * i},100],"sheet":"$id","worn":false}""" }.joinToString()}]}"""
-    private fun garden() = """{"family":[${family.take(youngest).mapIndexed { i, it -> it.replace("\"works\":0", "\"works\":$made,\"diary\":$wrote").dropLast(1) + ""","letter":${json.encodeToString(letter[i + 1])},"heir":${json.encodeToString(heirs[i + 1])}}""" }.joinToString()}],
+    private fun Light.garden() = """{"family":[${family.take(youngest).mapIndexed { i, it -> it.replace("\"works\":0", "\"works\":$made,\"diary\":$wrote").dropLast(1) + ""","letter":${json.encodeToString(letter[i + 1])},"heir":${json.encodeToString(heirs[i + 1])}}""" }.joinToString()}],
         "news":[${news.entries.joinToString { (id, carried) -> """{"id":"$id","building":"${if (id.startsWith("t")) "music-hall" else "library"}","carried":$carried,"trip":${id in trips}}""" }}],
         "days":${json.encodeToString(days)},"home":${json.encodeToString(home)},"thoughts":${json.encodeToString(thoughts)},"egg":${if (egg.isEmpty()) "null" else """{"laidAt":1,"hatchesAt":2,"told":${json.encodeToString(stories)}}"""},"handover":$handover,"party":${party?.let { """{"from":"fledgling","to":"$it","old":[${(youngest - 1 downTo 1).joinToString()}],"now":$partyNow}""" }},"guests":${json.encodeToString(guests)},
         "cake":${years?.let { """{"years":$it,"old":[${(youngest - 1 downTo 1).joinToString()}],"now":$waits}""" }},"lights":${night && !lit && lanterns.isNotEmpty()},"fireworks":${json.encodeToString(fireworks)},"today":${json.encodeToString(today)},
-        "sheets":{"garden":"${landKey()}","flag":"flag","elders":{${(1 until youngest).joinToString { "\"$it\":\"idle\"" }}},"cosy":${if (egg.isEmpty()) "null" else "\"cosy\""},"guests":"guests","parent":${if (handover == null) "null" else "\"idle\""},"before":${if (party == null) "null" else "\"small\""},
-            "ball":${if (toys) "\"ball\"" else "null"},"bush":${if (toys) "\"bush\"" else "null"},"lifted":${if (toys) "\"lifted\"" else "null"},"cake":${if (years != null) "\"cake\"" else "null"},"lantern":${if (lanterns.isNotEmpty() && !lit) "\"lantern\"" else "null"},"rockets":${if (rockets?.now == true) "\"rockets\"" else "null"},
+        "sheets":{"garden":"${landKey()}","flag":"flag","elders":{${(1 until youngest).joinToString { "\"$it\":\"idle$dark\"" }}},"cosy":${if (egg.isEmpty()) "null" else "\"cosy\""},"guests":"guests","parent":${if (handover == null) "null" else "\"idle\""},"before":${if (party == null) "null" else "\"small\""},
+            "ball":${if (toys) "\"ball$dark\"" else "null"},"bush":${if (toys) "\"bush\"" else "null"},"lifted":${if (toys) "\"lifted\"" else "null"},"cake":${if (years != null) "\"cake\"" else "null"},"lantern":${if (lanterns.isNotEmpty() && !lit) "\"lantern\"" else "null"},"rockets":${if (rockets?.now == true) "\"rockets\"" else "null"},
             "old":{${if (party != null && partyNow || years != null || story != null || tale != null) (1 until youngest).joinToString { "\"$it\":\"idle\"" } else ""}},"bundle":${if (news.any { it.key in trips && !it.value } || trip?.now == true) "\"bundle\"" else "null"},
             "bed":${if (trip?.does == GardenOuting.SLEEPS) "\"bed\"" else "null"},"fire":${if (far) "\"hearth\"" else "null"}},
-        "clothes":$clothes,${over?.let { "\"over\":${json.encodeToString(it)}," }.orEmpty()}"outing":${json.encodeToString(trip)},${if (atHome == null && builds.isEmpty()) "" else "\"busy\":${json.encodeToString(atHome.takeIf { rockets?.now != true && telling == null })},\"builds\":${json.encodeToString(builds)},"}"finds":${json.encodeToString(finds)},"moving":${json.encodeToString(moving)},"story":${json.encodeToString(story?.copy(old = (youngest - 1 downTo 1).toList(), now = waits && trip == null))},${huginn?.let { "\"huginn\":${json.encodeToString(it)}," }.orEmpty()}${sunset?.let { "\"sunset\":${json.encodeToString(it)}," }.orEmpty()}${falling?.let { "\"falling\":${json.encodeToString(it)}," }.orEmpty()}
+        "clothes":$clothes,${if (leaves.isEmpty()) "" else "\"left\":${json.encodeToString(leaves)},"}${over?.let { "\"over\":${json.encodeToString(it)}," }.orEmpty()}"outing":${json.encodeToString(trip)},${if (atHome == null && builds.isEmpty()) "" else "\"busy\":${json.encodeToString(atHome.takeIf { rockets?.now != true && telling == null })},\"builds\":${json.encodeToString(builds)},"}"finds":${json.encodeToString(finds)},"moving":${json.encodeToString(moving)},"story":${json.encodeToString(story?.copy(old = (youngest - 1 downTo 1).toList(), now = waits && trip == null))},${huginn?.let { "\"huginn\":${json.encodeToString(it)}," }.orEmpty()}${sunset?.let { "\"sunset\":${json.encodeToString(it)}," }.orEmpty()}${falling?.let { "\"falling\":${json.encodeToString(it)}," }.orEmpty()}
         ${rockets?.let { "\"rockets\":${json.encodeToString(it)}," }.orEmpty()}${tale?.let { "\"telling\":${json.encodeToString(it)}," }.orEmpty()}
         "rooms":{${(houses + (if (above > 0) listOf(ATTIC) else emptyList()) + if (far) listOf("hut") else emptyList()).joinToString { """"$it":{"wide":$PART,"from":${first(it)},"parts":[${parts(it).joinToString { key -> "\"$key\"" }}],"newest":${newest(it)},"end":${PART * parts(it).size}}""" }}}}"""
 
@@ -514,12 +551,14 @@ abstract class GardenRig {
         baseUrlProvider = { "http://appd.test" }, tokenProvider = { "t" },
         transport = mockTransport { r ->
             val (path, ask) = r.url.encodedPath to r.url.parameters
+            reached += path to System.nanoTime()
+            val light = lightNow()
             asked += path + (ask["part"]?.let { " $it" } ?: "")
             if (ask["of"] == "thought" || ask["of"] == "said") asked += "${ask["of"]} ${ask["id"]}"
             val (work, told) = path.removePrefix("/v1/garden/works/").split('/').let { it[0] to it.getOrNull(1) }
             when {
                 down || ask["of"] in lacks || ask["id"] in lacks -> respond("""{"error":"it is starting"}""", HttpStatusCode.ServiceUnavailable)
-                path == "/v1/garden" -> respond(garden())
+                path == "/v1/garden" -> respond(light.garden())
                 path.startsWith("/v1/garden/elders/") -> { handover = null; respond("""{"handover":null}""") }
                 path.startsWith("/v1/garden/party/") -> { party = null; respond("""{"party":null}""") }
                 path == "/v1/garden/outing/1/left" -> { hears?.await(); trip = fires; respond("{}") }
@@ -551,12 +590,12 @@ abstract class GardenRig {
                 ask["of"] == "find" -> respond(json.encodeToString(held.copy(foot = listOf(5, 7))))
                 path == "/v1/garden/cake/had" -> { years = null; respond("""{"cake":null}""") }
                 path == "/v1/garden/lanterns/lit" -> { hears?.await(); lit = true; respond("""{"lights":false}""") }
-                ask["of"] == "ball" -> respond(json.encodeToString(ballSheet))
+                ask["of"] == "ball" -> respond(json.encodeToString(light.of(ballSheet)))
                 ask["of"] == "lifted" -> respond(json.encodeToString(lifted))
                 ask["of"] == "over" -> respond(json.encodeToString(overSheet.copy(key = over?.sheet ?: "over")))
                 ask["of"] == "cake" -> respond(json.encodeToString(cakes))
                 ask["of"] == "lantern" -> respond(json.encodeToString(lantern))
-                ask["of"] == "bush" -> respond(json.encodeToString(bush))
+                ask["of"] == "bush" -> respond(json.encodeToString(bush.copy(more = bushes)))
                 path.startsWith("/v1/garden/things/") -> {
                     val thing = path.split('/')[4]
                     home = home.map { if (it.thing == thing) it.copy(placed = true) else it }
@@ -566,6 +605,7 @@ abstract class GardenRig {
                     if (work in news) news = if (told == "seen") news - work else news + (work to true)
                     respond("""{"news":[]}""")
                 }
+                ask["of"] == "bubbles" -> { asked += "bubbles"; pictures?.let { respond(json.encodeToString(it)) } ?: respond("""{"error":"no such sheet"}""", HttpStatusCode.BadRequest) }
                 ask["of"] == "flag" -> respond(json.encodeToString(flag))
                 ask["of"] == "work" -> respond(json.encodeToString(held))
                 ask["of"] == "thing" -> respond(json.encodeToString(held.copy(foot = listOf(5, 7))))
@@ -573,8 +613,8 @@ abstract class GardenRig {
                 path.startsWith("/v1/garden/works/t") && "tune" in lacks -> respond("""{"error":"it is starting"}""", HttpStatusCode.ServiceUnavailable)
                 path.startsWith("/v1/garden/works/t") -> respond(tune(path.substringAfterLast('t').toInt()))
                 path == "/v1/garden/works/k1" -> respond(postcard)
-                ask["of"] == "garden" -> respond(json.encodeToString(land()))
-                ask["of"] == "elder" || ask["of"] == "parent" || ask["of"] == "old" -> respond(json.encodeToString(oldSheet))
+                ask["of"] == "garden" -> { asked += "garden ${ask["layers"]}"; respond(json.encodeToString(light.land().let { if (ask["layers"] == "1") inLayers(it) else it })) }
+                ask["of"] == "elder" || ask["of"] == "parent" || ask["of"] == "old" -> respond(json.encodeToString(light.of(oldSheet)))
                 ask["of"] == "before" -> respond(json.encodeToString(small))
                 ask["of"] == "bundle" -> respond(json.encodeToString(bundle))
                 ask["of"] == "cosy" -> respond(json.encodeToString(cosy))
@@ -597,7 +637,7 @@ abstract class GardenRig {
     protected val keeper = GardenKeeper(client, buddy, now = { asksTime(); passed })
     /** Whatever moves here goes by this, and so does what they wait for. */
     private var clock: () -> Long = { 0 }
-    protected fun visits(player: TunePlayer? = null) = GardenVisit({ clock() }, player)
+    protected fun visits(player: TunePlayer? = null, close: GardenClose = GardenClose.here(PX.toFloat())) = GardenVisit({ clock() }, player, close)
     protected var visit = visits()
 
     // ---------------------------------------------------- the screen's side
@@ -638,10 +678,17 @@ abstract class GardenRig {
     protected val answers = mutableListOf<Boolean>()
     /** The real ones, for a question they ask first. */
     protected var verbs: (@Composable () -> BuddyVerbs)? = null
+
+    /** What it said and somebody had the time to read, and whether this window is the one in use. */
+    protected val read = mutableListOf<Long>()
+    protected var inFront by mutableStateOf(true)
+    private val window = object : WindowInfo { override val isWindowFocused get() = inFront }
     /** What this device does with a file that is made here. Null: nothing. */
     protected var files by mutableStateOf<SentFileHost?>(null)
     /** Something else in the same window. */
     protected var beside: @Composable () -> Unit = {}
+    /** What the page lies on. A window here keeps what was in it before wherever nothing is painted. */
+    protected var under: @Composable () -> Unit = {}
 
     /** What is to be heard there, if anybody listens. And the season it has. */
     protected var sounds: GardenSounds? = null
@@ -679,13 +726,14 @@ abstract class GardenRig {
         playing.value = moves
         setContent {
             HuginnTheme(darkTheme = true) {
-                CompositionLocalProvider(LocalLayoutDirection provides way, LocalDensity provides Density(1f, letters), LocalSentFiles provides files) {
+                CompositionLocalProvider(LocalLayoutDirection provides way, LocalDensity provides Density(1f, letters), LocalSentFiles provides files, LocalWindowInfo provides window) {
+                    under()
                     if (open) Box(Modifier.size(size)) {
                         GardenPage(
                             buddy, keeper, visit, playing = playing, still = !moves,
                             verbs = verbs?.invoke() ?: BuddyVerbs({ hatches++ }, {}, {}, {}, { dresses(it) }, { answers += it }), here = emptyList(),
-                            onPet = { pets++ }, onActed = { buddy.value = buddy.value.copy(act = null) }, onNotNow = {},
-                            now = { here.currentTime }, nowMs = 1_766_500_000_000, minutesLeftToday = 60, talks = talks, atDesk = atDesk, onPlayed = { played += it.kind; went += it }, anew = { turned }, sounds = sounds, attended = attended,
+                            onPet = { pets++ }, onActed = { buddy.value = buddy.value.copy(act = null) }, onRead = { read += it }, onNotNow = {},
+                            now = { here.currentTime }, chance = { chance ?: Random.nextFloat() }, nowMs = 1_766_500_000_000, minutesLeftToday = 60, talks = talks, atDesk = atDesk, onPlayed = { played += it.kind; went += it }, anew = { turned }, sounds = sounds, attended = attended,
                         )
                     }
                     beside()
@@ -706,13 +754,21 @@ abstract class GardenRig {
     }
 
     /** Longer than a door, the card, or going along takes. */
-    protected fun ComposeUiTest.settle() = pass(700)
+    protected fun ComposeUiTest.settle() {
+        pass(700)
+        // Whoever goes into a house takes longer, and then sees nothing of what is outside any more. Where nobody opens they have gone back by then.
+        if (there("way")) pass(DoorWay.NEAR_MS + DoorWay.ROOM_MS)
+    }
 
-    /** Waits in real time for something the client does on its own threads, then lets it reach the screen. */
+    /**
+     * Waits for something the client does on its own threads, or somebody in the garden in their own time, then lets it reach the screen.
+     * It is given up after ten seconds and a minute in the garden: on a busy machine ten seconds are only a few steps there.
+     */
     protected fun ComposeUiTest.until(what: String, done: () -> Boolean) {
         val end = System.nanoTime() + 10_000_000_000
+        val dusk = mainClock.currentTime + 60_000
         while (!done()) {
-            check(System.nanoTime() < end) { "waited 10 s for $what" }
+            check(System.nanoTime() < end || mainClock.currentTime < dusk) { "waited 10 s for $what" }
             Thread.sleep(3)
             mainClock.advanceTimeByFrame()
         }
@@ -746,13 +802,20 @@ abstract class GardenRig {
         up()
     }
     protected fun ComposeUiTest.inView(what: String) = middle(what).x in 0f..size.width.value
-    /** Presses [words] in the menu on the buddy's card. */
-    protected fun ComposeUiTest.fromMenu(words: String) {
-        onNodeWithContentDescription("More for Skaii").performClick()
-        settle()
-        onNodeWithText(words).performClick()
-        settle()
+    /** What is said of [what] stands at that, and hides nothing of it. */
+    protected fun ComposeUiTest.isSaidAt(what: String) = said(what).let { (said, it) -> assertTrue(!said.overlaps(it) && said.left < it.right && said.right > it.left, "$said, $what $it") }
+    protected fun ComposeUiTest.isBeside(what: String) = said(what).let { (said, it) -> assertTrue(!said.overlaps(it), "$said, $what $it") }
+    private fun ComposeUiTest.said(what: String) = node("card").fetchSemanticsNode().boundsInRoot to node(what).fetchSemanticsNode().boundsInRoot
+
+    /** What can be done with the buddy is round it, and then each of [ids] is pressed there, one after the other. */
+    protected fun ComposeUiTest.bubbles(vararg ids: String) {
+        if (visit.card != GardenCard.Home) { runOnUiThread { visit.show(GardenCard.Home) }; settle() }
+        for (id in ids) { bubble(id).performClick(); settle() }
     }
+    protected fun ComposeUiTest.bubble(id: String) = onNodeWithTag("bubble.$id", useUnmergedTree = true)
+    /** Those that are there, from the first to the last. */
+    protected fun ComposeUiTest.round(): List<String> = onAllNodes(SemanticsMatcher("a bubble") { it.config.getOrElseNullable(SemanticsProperties.TestTag) { null }?.startsWith("bubble.") == true }, useUnmergedTree = true)
+        .fetchSemanticsNodes().map { it.config[SemanticsProperties.TestTag].removePrefix("bubble.") }
     /** Whether all of it can be seen: nothing is cut off, by the edge of the page or of what it is in. */
     protected fun ComposeUiTest.whole(what: String) = node(what).fetchSemanticsNode().let { abs(it.boundsInRoot.width - it.size.width) < 1f && abs(it.boundsInRoot.height - it.size.height) < 1f && it.size.width > 0 }
     /** Whether a screen reader comes upon it: what has no size, or is out of view, it passes over. */

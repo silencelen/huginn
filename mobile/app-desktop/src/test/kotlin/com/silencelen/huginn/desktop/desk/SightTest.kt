@@ -28,6 +28,7 @@ class SightTest {
         var front: Long? = 1
         var idle: Long? = 500
         var busy = false
+        var empty = false
         var own = Pane(0, 0, 0, 0)
         var closed = false
         override fun front(): Long? = front
@@ -36,6 +37,7 @@ class SightTest {
         override fun ownAt(x: Int, y: Int): Boolean = own.holds(x, y)
         override fun idle(): Long? = idle
         override fun busy(): Boolean = busy
+        override fun empty(): Boolean = empty
         override fun close() { closed = true }
     }
 
@@ -102,6 +104,16 @@ class SightTest {
         assertTrue(quiet(shut = true))
         assertTrue(quiet({ idle = NOBODY_MS }))
         assertFalse(quiet({ idle = null }), "nobody can say")
+        fun nobody(idle: Long?, shut: Boolean = false, busy: Boolean = false) = says(1L to editor).apply { this.idle = idle; this.busy = busy }.sees(shut = shut)!!.nobody
+        assertEquals(listOf(null, null, NOBODY_MS, 20_000L, 0L, null), listOf(nobody(20_000), nobody(null), nobody(NOBODY_MS), nobody(20_000, shut = true), nobody(null, shut = true), nobody(20_000, busy = true)))
+        // Whoever is before a film touches nothing for hours. But not before a screen saver, or where it is locked.
+        val hour = 60 * 60_000L
+        fun atFilm(shut: Boolean = false, s: Seen = editor, change: Says.() -> Unit = {}) = says(1L to s).apply { idle = hour }.apply(change).sees(shut = shut)!!.nobody
+        assertEquals(hour, atFilm())
+        assertEquals(null, atFilm(s = editor.copy(full = true)))
+        assertEquals(null, atFilm { busy = true })
+        assertEquals(hour, atFilm { busy = true; empty = true })
+        assertEquals(hour, atFilm(shut = true, s = editor.copy(full = true)))
     }
 
     @Test
@@ -164,6 +176,12 @@ class SightTest {
         time += ThisDesktop.LOCK_MS
         assertTrue(desk.look(null)!!.quiet)
         assertEquals(2, asked)
+        // Where that costs next to nothing it is asked more often.
+        val quick = ThisDesktop(open = { says(1L to editor) }, io = EmptyCoroutineContext, beside = CoroutineScope(Dispatchers.Unconfined), screens = { listOf(main) }, locked = { shut }, lockMs = 1_000, hand = { null }, now = { time })
+        assertTrue(quick.look(null)!!.quiet)
+        shut = false
+        time += 1_000
+        assertFalse(quick.look(null)!!.quiet)
     }
 
     @Test

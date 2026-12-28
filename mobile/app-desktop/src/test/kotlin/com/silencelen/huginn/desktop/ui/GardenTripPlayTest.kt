@@ -7,11 +7,12 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
@@ -28,15 +29,14 @@ import com.silencelen.huginn.data.GardenLeg
 import com.silencelen.huginn.data.GardenOuting
 import com.silencelen.huginn.data.GardenToy
 import com.silencelen.huginn.data.GardenWith
-import com.silencelen.huginn.ui.BuddyClips
 import com.silencelen.huginn.ui.GardenGame
 import com.silencelen.huginn.ui.GardenPlayed
-import com.silencelen.huginn.ui.GardenRoast
 import com.silencelen.huginn.ui.TuneBar
 import com.silencelen.huginn.ui.TunePlayer
 import com.silencelen.huginn.ui.TuneRun
 import com.silencelen.huginn.ui.TuneSound
 import com.silencelen.huginn.ui.TuneVoice
+import com.silencelen.huginn.ui.buddy.BubblePart
 import com.silencelen.huginn.ui.buddy.GARDEN_TAG
 import com.silencelen.huginn.ui.buddy.GardenCard
 import java.util.concurrent.CopyOnWriteArrayList
@@ -46,7 +46,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-/** What somebody plays with the buddy where it is on its trip, by hand, by key and from a menu, and what it does there by itself. */
+/** What somebody plays with the buddy where it is on its trip, by hand, by key and from the bubbles round it, and what it does there by itself. */
 @OptIn(ExperimentalTestApi::class)
 class GardenTripPlayTest : GardenRig() {
     private val kite = GardenToy("kite", at = listOf(760, 154), roam = listOf(660, 840), sheets = mapOf("kite" to "kite"))
@@ -81,39 +81,45 @@ class GardenTripPlayTest : GardenRig() {
         keeper.look()
         until("that is known") { keeper.state.value.garden!!.outing!!.does == on.does }
     }
-    private fun ComposeUiTest.words(what: String) = onNodeWithTag("$GARDEN_TAG.$what", useUnmergedTree = true).fetchSemanticsNode().let { all -> all.children.firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text } }
+    private fun ComposeUiTest.words(what: String) = node(what).fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single()
     private fun ComposeUiTest.says(words: String) = onAllNodesWithText(words, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
     private fun ComposeUiTest.signs() = onAllNodesWithTag("$GARDEN_TAG.sign", useUnmergedTree = true)
     private fun ComposeUiTest.sign(words: String) = there("sign.$words")
 
-    /** From the menu at the foot. */
+    /** What there is to be played with it now, by the bubbles that come up as somebody presses it. Null: it cannot be pressed here, or none have come up. */
+    private fun ComposeUiTest.offers(): List<String>? {
+        if (!there("it") || !inView("it")) return null
+        node("it").performClick()
+        settle()
+        if (visit.card != GardenCard.Home) return null
+        bubbles("play")
+        return onAllNodes(isABubble, useUnmergedTree = true).fetchSemanticsNodes().takeIf { visit.part == BubblePart.PLAY }.orEmpty().map { it.config[SemanticsProperties.ContentDescription].single() }.drop(1).also { runOnUiThread { visit.close() }; settle() }
+    }
     private fun ComposeUiTest.plays(words: String) {
-        until("the button") { there("play") }
-        tap("play")
-        onNodeWithText(words).performClick()
+        until("what there is to play") { words in offers().orEmpty() }
+        node("it").performClick()
+        settle()
+        bubbles("play")
+        onNodeWithContentDescription(words, useUnmergedTree = true).performClick()
         watch(8_000, words) { there("hand") }
     }
+    private val isABubble = SemanticsMatcher("a bubble") { it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("bubble.") == true }
     private fun ComposeUiTest.ends(most: Long = 40_000) = watch(most, "the end of it") { !there("hand") && !visit.watches }
 
     // ------------------------------------------------------------ what there is to be played
 
     @Test
-    fun `whoever is with it out there finds all there is to play at the foot`() = runComposeUiTest {
+    fun `whoever is with it out there finds all there is to play round it`() = runComposeUiTest {
         away()
-        until("the button") { there("play") }
-        assertEquals("Play", words("play"))
-        tap("play")
-        for (words in listOf("Fly its kite", "Roast something sweet", "Skip stones", "Look for treasure")) assertTrue(says(words), words)
-        for (words in listOf("Throw it the ball", "Hide and seek", "Pick it up")) assertFalse(says(words), "$words: that is at home")
-        press(Key.Escape)
+        // And nothing of what there is to play at home.
+        assertEquals(listOf("Fly its kite", "Roast something sweet", "Skip stones", "Look for treasure"), offers())
         // Only what there is now.
         now(there15.copy(does = "fish", games = listOf(roast)))
-        tap("play")
-        assertTrue(says("Roast something sweet") && !says("Skip stones"))
-        press(Key.Escape)
+        assertEquals(listOf("Roast something sweet"), offers())
         // Where it cannot be seen there is nothing to be played with it.
         press(Key.MoveHome)
-        watch(3_000, "it is gone") { !there("play") }
+        pass(3_000)
+        assertFalse(inView("it"))
         assertTrue(there("road"))
     }
 
@@ -121,33 +127,39 @@ class GardenTripPlayTest : GardenRig() {
     fun `there is nothing to play where nothing moves or while it sleeps`() = runComposeUiTest {
         away(moves = false)
         pass(3_000)
-        assertFalse(there("play"))
+        assertEquals(emptyList(), offers())
+        assertTrue(inView("it"))
     }
 
     @Test
     fun `asleep it does not play`() = runComposeUiTest {
         away()
-        until("the button") { there("play") }
+        assertEquals(4, offers()!!.size)
         buddy.value = there.copy(view = there.view!!.copy(buddy = there.view!!.buddy!!.copy(mood = BuddyMood(pose = "asleep", mood = "content", energy = 64))))
-        watch(3_000, "it is gone") { !there("play") }
+        settle()
+        assertEquals(emptyList(), offers())
     }
 
     @Test
     fun `what is not all here yet is not offered and nobody waits long for it`() = runComposeUiTest {
+        // Left to chance it can have walked out of view by the time it is pressed again.
+        chance = 0.5f
         lacks = setOf("pebble")
         far = true
         trip = there15
         show()
-        until("the button") { there("play") }
-        tap("play")
-        assertTrue(says("Fly its kite") && !says("Skip stones"))
-        press(Key.Escape)
-        // From its menu they can ask for that all the same.
+        offers()!!.let { assertTrue("Fly its kite" in it && "Skip stones" !in it, "$it") }
+        // From elsewhere they can ask for that all the same.
         visit.play(GardenGame.Kind.STONES)
-        pass(500)
-        assertFalse(there("play"))
-        watch(20_000, "they can play something else") { there("play") }
+        pass(20_000)
         assertFalse(there("hand"))
+        // It is here now, and by then nobody waits for that any more.
+        lacks = emptySet()
+        keeper.look()
+        until("all of it is here") { keeper.state.value.ready(GardenGame.Kind.STONES) != null }
+        pass(3_000)
+        assertFalse(there("hand") || visit.watches)
+        offers()!!.let { assertTrue("Fly its kite" in it && "Skip stones" in it, "they can play that and something else: $it") }
     }
 
     @Test
@@ -160,16 +172,17 @@ class GardenTripPlayTest : GardenRig() {
     }
 
     @Test
-    fun `a menu somebody has open is there while the buddy goes out of view`() = runComposeUiTest {
+    fun `the bubbles somebody has round it are there while the buddy goes out of view`() = runComposeUiTest {
         away(longer)
         press(Key.DirectionLeft)
-        until("the button") { there("play") }
         watch(24_000, "it is ashore again, and has not set off") { column("it") < 741 }
-        tap("play")
+        tap("it")
+        bubbles("play")
         watch(12_000, "it is out there") { !inView("it") }
         pass(500)
-        assertTrue(says("Fly its kite"))
-        onNodeWithText("Fly its kite").performClick()
+        assertTrue("kite" in round(), "${round()}")
+        bubble("kite").fetchSemanticsNode().let { assertTrue(it.positionInRoot.x >= 0 && it.positionInRoot.x + it.size.width <= size.width.value, "at the edge where it has gone") }
+        bubbles("kite")
         watch(24_000, "they have it") { there("hand") }
         watch(6_000, "it is up") { there("kite") }
         assertTrue(inView("it") && inView("kite"))
@@ -189,7 +202,6 @@ class GardenTripPlayTest : GardenRig() {
         pass(200)
         assertFalse(there("hand") || visit.watches)
         // With a card open they have something else in hand.
-        watch(8_000, "once more") { there("play") }
         plays("Roast something sweet")
         visit.show(GardenCard.Home)
         pass(200)
@@ -232,7 +244,9 @@ class GardenTripPlayTest : GardenRig() {
     fun `taken out while it is golden it has done it just right`() = runComposeUiTest {
         away()
         plays("Roast something sweet")
-        assertFalse(there("play"), "one thing at a time")
+        node("it").performClick()
+        repeat(4) { mainClock.advanceTimeByFrame() }
+        assertEquals(emptyList(), round(), "one thing at a time")
         assertTrue(there("with.fire") && there("with.hearth"), "there is a fire for that")
         watch(6_000, "it holds something over that") { there("mallow") }
         pass(100)
@@ -247,7 +261,7 @@ class GardenTripPlayTest : GardenRig() {
         assertEquals(listOf(GardenPlayed(GardenGame.Kind.ROAST, done = "golden")), went)
         pass(4_000)
         assertFalse(there("with.fire"), "and the fire is out")
-        assertTrue(there("play"), "and once more")
+        assertTrue("Roast something sweet" in offers()!!, "and once more")
     }
 
     @Test
@@ -402,7 +416,7 @@ class GardenTripPlayTest : GardenRig() {
             // It may have been there.
             if (!there("chest")) break
             ends()
-            watch(8_000, "once more") { there("play") }
+            watch(8_000, "once more") { !offers().isNullOrEmpty() }
         }
         tap("hand")
         watch(8_000, "another one") { there("hole.1") }
@@ -461,6 +475,7 @@ class GardenTripPlayTest : GardenRig() {
         pass(200)
         assertEquals(1, pets)
         assertTrue(there("with.flying"), "it holds on to that")
+        runOnUiThread { visit.back() }
         pass(2_000)
         tap("flying")
         watch(8_000, "they have it") { there("hand") && there("kite") }
@@ -486,17 +501,20 @@ class GardenTripPlayTest : GardenRig() {
     }
 
     @Test
-    fun `a cursor that only lies where the menu was has not taken the string yet`() = runComposeUiTest {
+    fun `a cursor that only lies where the bubble was has not taken the string yet`() = runComposeUiTest {
         away()
-        onNodeWithTag(GARDEN_TAG).performMouseInput { moveTo(Offset(330f, 460f)) }
-        plays("Fly its kite")
-        onNodeWithTag(GARDEN_TAG).performMouseInput { moveTo(Offset(330f, 460f)) }
+        tap("it")
+        bubbles("play")
+        val cursor = bubble("kite").fetchSemanticsNode().boundsInRoot.center
+        bubbles("kite")
+        watch(8_000, "it is theirs") { there("hand") }
         pass(3_000)
-        val (across, down) = column("kite") to middle("kite").y
-        assertTrue(across in 735f..785f, "it flies in the middle of what they see: $across")
+        val before = middle("kite")
+        assertTrue(column("kite") in 735f..785f, "it flies in the middle of what they see: ${column("kite")}")
         onNodeWithTag(GARDEN_TAG).performMouseInput { moveBy(Offset(-2f, 0f)) }
         pass(2_500)
-        assertTrue(column("kite") > across + 20 && middle("kite").y > down + 30, "$across, $down, and then ${column("kite")}, ${middle("kite").y}")
+        // It swings: as far as the cursor on one side.
+        watch(12_000, "$cursor: $before, and then ${middle("kite")}") { abs(middle("kite").x - cursor.x) < 10 && before.x - middle("kite").x > 30 }
     }
 
     @Test
@@ -587,6 +605,21 @@ class GardenTripPlayTest : GardenRig() {
         watch(6_000, "and it is at that") { there("mallow") }
     }
 
+    @Test
+    fun `whoever waits for a game with it pets it with a press, and the game comes`() = runComposeUiTest {
+        away(surfs)
+        watch(12_000, "it is out there") { column("it") > 760 }
+        visit.play(GardenGame.Kind.ROAST)
+        watch(3_000, "it is waited for") { there("soon") && inView("it") }
+        val before = pets
+        node("it").performClick()
+        pass(60)
+        assertEquals(before + 1 to null, pets to visit.card)
+        assertEquals(emptyList(), round(), "nothing comes up between them and what they wait for")
+        assertTrue(there("soon"), "and it is still waited for")
+        watch(16_000, "it begins") { there("hand") }
+    }
+
     /** The same with a longer way out than half of what they see. */
     private val longer = surfs.copy(way = surfs.way.map { if (it.at[0] == 800) it.copy(at = listOf(840, 142)) else it })
 
@@ -608,7 +641,8 @@ class GardenTripPlayTest : GardenRig() {
         away(longer)
         watch(12_000, "it sets off") { column("it") > 745 }
         visit.show(GardenCard.Day(days[2].day))
-        settle()
+        // As long as the way home takes.
+        pass(2_000)
         val at = looks()
         assertTrue(at < 200, "$at")
         pass(12_000)
@@ -743,7 +777,8 @@ class GardenTripPlayTest : GardenRig() {
         press(Key.MoveHome)
         assertEquals(60f, looks(), 1f)
         visit.play(GardenGame.Kind.STONES)
-        pass(100)
+        // Slowly at first.
+        pass(300)
         assertTrue(looks() in 62f..600f, "${looks()}")
     }
 
@@ -900,7 +935,7 @@ class GardenTripPlayTest : GardenRig() {
         assertTrue(visit.back())
         assertFalse(visit.goesBack)
         pass(200)
-        assertTrue(!there("soon") && there("play"))
+        assertTrue(!there("soon") && !offers().isNullOrEmpty())
         nothingBegins()
         assertTrue(inView("it"))
     }
@@ -910,14 +945,16 @@ class GardenTripPlayTest : GardenRig() {
         letters = 2f
         waits()
         assertTrue(lines("As soon as it is back") <= 2, "${lines("As soon as it is back")}")
-        assertEquals(1, lines("Home"))
+        press(Key.MoveHome)
+        bubbles()
+        for (words in listOf("Its things", "Treat", "More")) assertEquals(1, lines(words), words)
     }
 
     @Test
     fun `a game that was about to begin when all of it stood still leaves no buttons there`() = runComposeUiTest {
         away(there15.copy(games = listOf(treasure.copy(area = listOf(listOf(700, 152), listOf(790, 160))))))
         for (ms in listOf(20L, 60L, 100L, 140L, 180L, 220L, 260L, 300L, 340L)) {
-            until("the button") { there("play") }
+            watch(8_000, "once more") { !offers().isNullOrEmpty() }
             // They are taken there first.
             press(Key.DirectionLeft)
             visit.play(GardenGame.Kind.TREASURE)
@@ -964,9 +1001,9 @@ class GardenTripPlayTest : GardenRig() {
         keeper.look()
         until("it is in its hut") { keeper.state.value.garden!!.outing!!.inside && !there("it") }
         pass(1_000)
-        assertFalse(visit.watches || there("hand") || there("mark") || there("play"))
+        assertFalse(visit.watches || there("hand") || there("mark") || offers() != null)
         now(there15.copy(does = "fish"))
-        until("it is out again") { there("play") }
+        until("it is out again") { !offers().isNullOrEmpty() }
     }
 
     // ------------------------------------------------------------ its guitar

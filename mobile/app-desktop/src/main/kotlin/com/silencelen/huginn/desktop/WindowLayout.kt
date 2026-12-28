@@ -258,7 +258,7 @@ object Splitter {
             // NOT here — it spans both columns like Devices, because a row already
             // carries everything there is to say about a URL.
             view == View.PROJECTS ||
-            // Settings joined them in the redesign: nine categories on the left,
+            // Settings joined them in the redesign: ten categories on the left,
             // one page at a time on the right. Through THIS answer rather than a
             // two-pane layout of its own, so the seam, the notch, Ctrl+B and the
             // narrow-window fold all mean the same thing there as everywhere else.

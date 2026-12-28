@@ -379,7 +379,7 @@ fun ChatView(
         // Bound to a local: `error` is a delegated property, which does not smart
         // cast, and `!!` on the owner's daily driver is a crash waiting for a race.
         val loadError = error
-        ConversationOverBuddy(store, listState, onScroll = { scrolls.value++ }) {
+        ConversationOverBuddy(store, listState, Modifier.weight(1f).fillMaxWidth(), onScroll = { scrolls.value++ }) {
             when {
                 // NOT the empty state. A conversation that failed to load looks
                 // identical to one that has never run, and drawing history's

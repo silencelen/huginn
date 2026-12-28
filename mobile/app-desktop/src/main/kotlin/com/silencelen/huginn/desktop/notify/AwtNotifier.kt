@@ -26,6 +26,7 @@ import androidx.compose.ui.window.TrayState
 class AwtNotifier(private val tray: TrayState) : Notifier {
 
     override val name: String = "awt-balloon"
+    override val byTray: Boolean = true
 
     override fun post(request: NotifyRequest) {
         tray.sendNotification(
@@ -35,7 +36,7 @@ class AwtNotifier(private val tray: TrayState) : Notifier {
                 // WARNING vs INFO is the only distinction the balloon API offers,
                 // and on Windows it is what decides whether the shell plays a
                 // sound. It is the nearest thing here to the urgent/news split.
-                type = if (request.urgent) Notification.Type.Warning else Notification.Type.Info,
+                type = if (request.urgent && !request.quiet) Notification.Type.Warning else Notification.Type.Info,
             )
         )
     }

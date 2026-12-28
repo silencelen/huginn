@@ -242,18 +242,19 @@ class DeskBuddyTest {
         until(21 * SECOND) { w.out != null }
         pass(2 * SECOND)
         val at = w.spot
-        w.buddy.openMenu(at)
+        // Pointed at a little beside its middle, they are round itself all the same.
+        w.buddy.openMenu(BuddySpot(at.x + 9, at.y))
         assertEquals(BuddySpot(at.x, 760f), w.buddy.menu.value, "at its feet")
         pass(8 * MINUTE)
         assertNotNull(w.out, "it waits while that is open")
-        assertEquals(listOf("Open Huginn", "Send it home", "Keep it off the desktop"), w.buddy.rows.map { it.first })
-        w.buddy.rows[0].second()
+        assertEquals(listOf("Open Huginn", "Send it home", "Keep it off the desktop"), w.buddy.rows.map { it.words })
+        w.buddy.rows[0].press()
         assertEquals(listOf<String?>(null), w.opened)
-        w.buddy.rows[2].second()
+        w.buddy.rows[2].press()
         assertEquals(listOf(false), w.words)
         w.buddy.closeMenu()
         assertNull(w.buddy.menu.value)
-        w.buddy.rows[1].second()
+        w.buddy.rows[1].press()
         until(2 * SECOND) { w.out == null }
     }
 

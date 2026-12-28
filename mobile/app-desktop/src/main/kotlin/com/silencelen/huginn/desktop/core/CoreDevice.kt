@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -273,6 +274,40 @@ class CoreDevice internal constructor(
         val c = client ?: return
         runCatching { c.presence(focusedKey, settings.closeToTrayNow()) }
     }
+
+    private val _tells = MutableStateFlow(false)
+
+    /** Whether this app says itself what there is to say, in the place of the core's tray ([followTells]). */
+    val tells: StateFlow<Boolean> = _tells.asStateFlow()
+
+    /**
+     * Keeps the core told whether this app [wants] to say itself what the core's tray would put up, as [followPresence] does for what is on
+     * screen, and for the same reasons again and again while it holds.
+     *
+     * ⚠ NEVER A MOMENT IN WHICH NOBODY SPEAKS. The app begins before the core falls silent, and ends after it speaks again. What comes in
+     * between is said twice at worst. A core that knows nothing of this says so by its answer, and goes on; then this app leaves it alone
+     * until it hears of a core anew.
+     *
+     * ⚠ NOR IS THE CORE SILENCED FOR SOMEBODY WHO CANNOT DO WHAT IT DOES. The buddy cannot always come, and then this app has to post an
+     * ordinary notification; and a core may be paired with another huginn than this app is. Where it turns out that it cannot, what it was left to
+     * say is lost with it, and the core has to be told that: it says that itself then.
+     *
+     * @param able whether this app can say all that the core's tray would
+     * @param core whether its tray is there
+     * @param send whether it says it, and, where it does not, whether that is because it cannot. Null: the core did not answer. False: it goes on as before.
+     */
+    suspend fun followTells(wants: Flow<Boolean>, able: Flow<Boolean>, core: Flow<Boolean> = coreTray, send: suspend (on: Boolean, lost: Boolean) -> Boolean? = ::sendTells) {
+        combine(wants, able, core) { wants, able, tray -> Triple(wants && (able || !tray), wants && !able, tray) }.distinctUntilChanged().collectLatest { (does, lost, tray) ->
+            if (does) _tells.value = true
+            if (tray) do {
+                if (send(does, !does && lost) == false) break
+                if (does) delay(PRESENCE_EVERY_MS)
+            } while (does)
+            _tells.value = does && !tray
+        }
+    }
+
+    private suspend fun sendTells(on: Boolean, lost: Boolean): Boolean? = client?.let { c -> runCatching { c.tells(on, lost) == on }.getOrNull() }
 
     /**
      * Settings → Remove this computer: the core forgets its pairing too.

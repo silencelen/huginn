@@ -333,6 +333,15 @@ object Activations {
     fun undoUrl(session: String, nonce: String): String =
         "${PREFIX}undo?session=${enc(session)}&nonce=${enc(nonce)}"
 
+    /** [url], one of this app's own, with this [nonce] in place of the one it has. */
+    fun with(url: String, nonce: String): String = when (val a = parse(url)) {
+        is Activation.Undo -> undoUrl(a.session, nonce)
+        is Activation.Ack -> ackUrl(a.key, nonce)
+        is Activation.Answer -> answerUrl(a.session, a.option, a.fingerprint, nonce)
+        is Activation.Open -> openUrl(a.target, nonce)
+        null -> url
+    }
+
     fun ackUrl(key: String, nonce: String): String = "${PREFIX}ack?key=${enc(key)}&nonce=${enc(nonce)}"
 
     /**

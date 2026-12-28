@@ -227,8 +227,11 @@ internal class DeskFigure(
         }
     }
 
-    /** Over a window that has come to the front meanwhile. */
-    fun raise() = window.toFront()
+    /** Over a window that has come to the front meanwhile, all of it: nobody tells it which part of it was covered. */
+    fun raise() {
+        window.toFront()
+        if (alone) show()
+    }
 
     fun close() = window.dispose()
 
