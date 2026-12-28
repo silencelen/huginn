@@ -70,6 +70,53 @@ const EGG_HATCHING = [[120, { lean: -1 }], [120, { lean: 1 }], [420, { crack: 1 
   [420, { crack: 2 }], [110, { crack: 2, lean: -1 }], [110, { crack: 2, lean: 1 }], [520, { crack: 3 }]];
 const HATCHED = [[260, { breath: true, beat: 0 }], [160, { beat: 1 }, 0, -3], [220, { breath: true, beat: 1 }], [700, { beat: 0 }]];
 
+/**
+ * What else it does while it is at something of its own (scenes.js): how it is drawn for that, over and over. A face has nothing floating round
+ * it there (`bare`), [quarters] of a turn put it on its back or upside down, and `none` of it is to be seen while it is inside something.
+ */
+const [FLAP, FALL] = [{ wings: 1 }, { wings: -1, breath: true }];
+const own = (mood, steps, o = {}) => ({ steps: steps.map(([ms, how = {}]) => [ms, { bare: true, ...how }]), as: { pose: 'idle', mood, ...o } });
+const ACTS = Object.freeze({
+  stands: own('content', [[620], [620, { breath: true }]]),
+  blinks: own('content', [[130, { blink: true }], [900]]),
+  bends: own('content', [[340, { breath: true }], [340, { breath: true, beat: 1, tail: 1 }]]),
+  digs: own('content', [[350, FLAP], [350, FALL]]),
+  sits: own('content', [[600, { breath: true }]]),
+  glad: own('pleased', [[190, FLAP], [190, FALL]]),
+  cheers: own('delighted', [[260, { ...FLAP, tall: true, ears: 1 }], [260, { wings: -1, tall: true, ears: 1 }]]),
+  rides: own('delighted', [[150, { ...FLAP, ears: -1 }], [150, { ears: -1, breath: true }]]),
+  wow: own('poked', [[400, { ears: 1 }]]),
+  low: own('tired', [[900], [900, { breath: true }]]),
+  peers: own('sleepy', [[700], [700, { breath: true }]]),
+  shut: own('resting', [[900], [900, { breath: true }]]),
+  sings: own('humming', [[380], [380, { breath: true }]]),
+  sways: own('humming', [[190, { tail: 1, ...FLAP }], [190, { breath: true }]]),
+  lies: own('content', [[900, { quarters: 3 }], [900, { quarters: 3, breath: true }], [130, { quarters: 3, blink: true }], [770, { quarters: 3 }]]),
+  liesGlad: own('pleased', [[700, { quarters: 3 }], [700, { quarters: 3, breath: true }]]),
+  liesUp: own('pleased', [[300, { ...FLAP, breath: true }]]),
+  spins: own('pleased', [0, 1, 2, 3].map((quarters) => [96, { quarters }])),
+  reads: { steps: NOW.reading, as: { pose: 'reading', mood: 'content' } },
+  hammers: { steps: [[300, { beat: 0 }], [240, { beat: 1, breath: true }]], as: { pose: 'hammering', mood: 'content' } },
+  gone: { steps: [[1_000, { none: true }]], as: { pose: 'idle', mood: 'content' } },
+});
+
+/** [canvas] by so many quarters of a turn, round the middle of what is on it. On its back it lies on the ground, wherever that has put it. */
+function turned(canvas, quarters) {
+  const all = canvas.flatMap((c, i) => (c === null ? [] : [[i % S.SIZE, Math.floor(i / S.SIZE), c]]));
+  const [xs, ys] = [0, 1].map((k) => all.map((a) => a[k]));
+  const [cx, cy] = [xs, ys].map((v) => (Math.min(...v) + Math.max(...v)) / 2);
+  const by = all.map(([x, y, c]) => { let [p, q] = [x - cx, y - cy]; for (let k = 0; k < quarters; k++) [p, q] = [-q, p]; return [Math.round(p + S.SIZE / 2 - 0.5), Math.round(q), c]; });
+  const down = Math.max(...ys) - Math.max(...by.map(([, y]) => y));
+  const out = new Array(canvas.length).fill(null);
+  for (const [x, y, c] of by) if (x >= 0 && x < S.SIZE && y + down >= 0 && y + down < S.SIZE) out[(y + down) * S.SIZE + x] = c;
+  return out;
+}
+/** The clips of those of [names] there are. */
+function actsOf(names, r, as) {
+  const draw = (by) => ({ quarters = 0, none = false, ...step }) => { if (none) return new Array(S.SIZE * S.SIZE).fill(null); const canvas = as(by)(step); return quarters ? turned(canvas, quarters) : canvas; };
+  return Object.fromEntries(names.map((name) => [name, r.clip(ACTS[name].steps, draw(ACTS[name].as))]));
+}
+
 /** Fast mode hurries it along, and an old buddy takes its time on its feet. */
 const ZOOMIES = 0.6;
 const UNHURRIED = 1.5;
@@ -120,8 +167,9 @@ function drawer(look, o) {
  * Everything a client needs to show this buddy as it is now.
  * @param look { parts, shimmer }
  * @param o { stage, pose, mood, outfit, warns, dressed, festive, sign, popOut, zoomies }   as state.view() gives them
+ * @param o.acts  what else it does just now, by the names above
  */
-function buddySheet(look, o = {}) {
+function buddySheet(look, { acts = [], ...o } = {}) {
   const r = reel(look);
   const as = drawer(look, o);
   const clips = {
@@ -129,6 +177,7 @@ function buddySheet(look, o = {}) {
     petted: r.clip(PETTED, as({ pose: 'idle', mood: 'petted' })),
     poked: r.clip(POKED, as({ pose: 'idle', mood: 'poked' })),
     ...(o.pose === 'napping' && { peeks: r.clip(PEEKS, as({ pose: 'tired', mood: 'tired' })) }),
+    ...actsOf(acts, r, as),
   };
   return { size: S.SIZE, palette: S.paletteOf(look, o.stage), frames: r.frames, clips };
 }
@@ -191,4 +240,4 @@ function still(look, o = {}) {
   return { size: S.SIZE, palette: S.paletteOf(look, o.stage), rows: S.rows(S.roles(look, o)) };
 }
 
-module.exports = { NOW, BRIM, buddySheet, peekSheet, eggSheet, elderSheet, still };
+module.exports = { NOW, ACTS, BRIM, buddySheet, peekSheet, eggSheet, elderSheet, still };

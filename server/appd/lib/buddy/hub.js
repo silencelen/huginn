@@ -39,19 +39,21 @@ const M = require('./moments');
 const F = require('./feed');
 const FR = require('./frames');
 const { meadow, indoors } = require('./meadow');
-const { garden, looksRight, shiftOf, bedFor, guestsOf, hangsAt, perchOf, snowmanSpot, sunsetSheet, sunsIn, SNOWMEN, DRESSES, LIGHTS, MOST_ELDERS } = require('./garden');
+const { garden, looksRight, shiftOf, bedFor, guestsOf, hangsAt, perchOf, snowmanSpot, sunsetSheet, sunsIn, SNOWMEN, DRESSES, LIGHTS, TO_A_TREE, MOST_ELDERS } = require('./garden');
+const { inTurns } = require('./layers');
 const { placeOf, overOf, hasIce, gamesOf, isGameIn, hopsIn, isThere, inLand, drawnAs, outsideSheet, foundOut } = require('./outside');
 const { movingIn, movingSheet, movingFrom, byTheMill } = require('./moving');
 const { ROOMS, ATTIC, WIDE: PART, partsOf, looksOut, sitsIn, drawnFrom, hasMoon: moonInRoom, room, coverOf } = require('./rooms');
 const { camp, campOf, campFrom, hasMoon: moonInCamp, bedSheet, SHELTERS } = require('./camps');
 const { held, tale, thinks, brought, flagSheet, cosySheet, guestSheet, awaySheet, bundle } = require('./things');
 const { ballSheet, bush } = require('./toys');
-const { cakeSheet, lanternSheet } = require('./festive');
+const { cakeSheet, lanternSheet, STANDS: FEASTS } = require('./festive');
 const { ravenSheet, clothSheet } = require('./raven');
 const H = require('./huginn');
 const T = require('./together');
 const R = require('./rockets');
 const { hangingSheet } = require('./clothes');
+const { bubbleSheet } = require('./bubbles');
 const { festive: HATS } = require('./art');
 const { THOUGHTS } = require('./thoughts');
 const MIND = require('./mind');
@@ -67,6 +69,7 @@ const { HOURS, clockFacts, darkFrom, isLate, minuteOf, waitsUp } = require('./cl
 const { dayOf, isUsa, yearsOn, yearsSince, midnight } = require('./calendar');
 const HV = require('./heavens');
 const { soulOf } = require('./soul');
+const { birthOf } = require('./birth');
 const { familyId, stream } = require('./rng');
 const { kept } = require('./kept');
 const { BUILDING_FOR, isWhole, beginning } = require('./works');
@@ -74,6 +77,9 @@ const { bind, fileName } = require('./book');
 const { woven, bookCover } = require('./cover');
 const { CREDIT } = require('./town');
 const SK = require('./skies');
+const DO = require('./doings');
+const { sceneOf, clipsOf, doesOf, leftBy, stillOf } = require('./scenes');
+const { propSheet } = require('./props');
 const { isTrouble, isRain, isWet, isHazy, hidesSun } = require('./sky');
 const WORLD = require('./world');
 
@@ -105,7 +111,7 @@ const NOTED_MS = 5 * MINUTE;
 const SHELL_FOR_MS = DAY;
 /** So long before the fireworks of a special day nothing else is begun in the garden in the evening. */
 const FIREWORKS_SOON_MS = 10 * MINUTE;
-/** Drawn sheets kept, so that several clients showing one buddy cost one drawing: its own, and a look round the garden, whose picture is most of a megabyte. */
+/** Drawn sheets kept, so that several clients showing one buddy cost one drawing: its own, and a look round the garden, whose picture is about a megabyte. */
 const SHEETS_KEEP = { many: 40, bytes: 8 * 1024 * 1024 };
 /** What was counted of a day goes into the state this often, and no more minutes than this are counted at one tick. */
 const COUNTED_EVERY_MS = 5 * MINUTE;
@@ -132,7 +138,7 @@ const GUESTS_OF_HONOUR = 3;
 const ROUND_A_CAKE = 8;
 /** The garden tells of so many days: about as many have their flower there. */
 const DAYS_SHOWN = 100;
-/** What is larger than this is packed for whoever can unpack it: a picture of the garden is 800 KB of letters, and 100 packed. */
+/** What is larger than this is packed for whoever can unpack it: a picture of the garden is about a megabyte of letters, and 100 to 125 KB packed. */
 const PACK_FROM = 4 * 1024;
 const gzip = promisify(zlib.gzip);
 /** Whether the other side unpacks gzip: it names it, and not with a weight of nothing. */
@@ -149,7 +155,7 @@ const LIFE_TRIES = 3;
 const ifThere = (read, other) => { try { return read(); } catch { return other; } };
 const drawnFiles = () => ifThere(() => fs.readdirSync(path.join(__dirname, 'drawn')), []).filter((f) => f.endsWith('.json')).sort().map((f) => path.join('drawn', f));
 /** Names the art this daemon draws with, so that a client's old copy of a sheet ends with the update that changed it. */
-const ART_ID = ['art.js', 'sprite.js', 'frames.js', 'rng.js', 'land.js', 'heavens.js', 'sky.js', 'ramps.js', 'drawn.js', 'meadow.js', 'garden.js', 'calendar.js', 'outing.js', 'builds.js', 'huginn.js', 'outside.js', 'moving.js', 'walls.js', 'rooms.js', 'camps.js', 'postcards.js', 'weather.js', 'things.js', 'toys.js', 'festive.js', 'raven.js', 'cover.js', 'clothes.js', 'thoughts.js', 'rockets.js', ...drawnFiles()]
+const ART_ID = ['art.js', 'sprite.js', 'frames.js', 'rng.js', 'land.js', 'heavens.js', 'sky.js', 'ramps.js', 'drawn.js', 'meadow.js', 'garden.js', 'layers.js', 'calendar.js', 'outing.js', 'builds.js', 'huginn.js', 'outside.js', 'moving.js', 'walls.js', 'rooms.js', 'camps.js', 'postcards.js', 'weather.js', 'things.js', 'toys.js', 'festive.js', 'raven.js', 'cover.js', 'clothes.js', 'thoughts.js', 'rockets.js', 'scenes.js', 'props.js', ...drawnFiles()]
   .reduce((h, f) => h.update(ifThere(() => fs.readFileSync(path.join(__dirname, f)), '')), crypto.createHash('sha1')).digest('hex').slice(0, 12);
 const BODY_MAX = 16 * 1024;
 const MODEL_WORD = Object.freeze({ snack: 'Haiku', meal: 'Sonnet', feast: 'Opus' });
@@ -165,7 +171,9 @@ const PICTURES = Object.freeze({
   cake: 'there is no cake', rockets: 'there are no rockets to light', lantern: 'there is no lantern to light', sunset: 'the sun does not go down just now', falling: 'there are no shooting stars just now',
   over: 'it has no umbrella over it just now', outside: 'it has no such thing with it now', find: 'there is no such thing to be found', moving: 'nothing like that moves out there now',
   raven: 'there is no raven on its way', cloth: 'there is no raven on its way', hanging: 'there is no such thing on its line',
+  newborn: 'there is no buddy of that generation', 'newborn-parent': 'there is no buddy of that generation, or it has no parent',
   huginn: 'Huginn does not look in just now', 'huginn-far': 'Huginn does not look in just now', 'huginn-lamp': 'Huginn does not look in just now', said: 'there is no such sign',
+  bubbles: 'there are no small pictures',
 });
 /** Where the feet of a buddy are in its own pictures. */
 const FEET = Object.freeze([16, 30]);
@@ -354,6 +362,8 @@ function createHub({
   let goesOut = false;
   /** How often it has tried to think a day over, and which. */
   const drawn = kept(SHEETS_KEEP);
+  /** What is being drawn just now, by what it is called there. */
+  const drawing = new Map();
   const pending = new Set();
 
   const safe = (fn) => { try { return fn(); } catch { return null; } };
@@ -432,6 +442,7 @@ function createHub({
       state = openPair('state', S.refusal, mend, () => S.freshState({ now: now() }));
       renew = { state: state.keep(), works: made.keep(), diary: written.keep() };
       state.value = S.endTreat(state.value, { works: made.value.works, now: now() });
+      state.value = S.noteDays(state.value, serverZone);
       state.value = M.fromBefore(state.value.talk.moments, uptime()).reduce(S.forgetMoment, state.value);
     } catch (e) {
       off = 'its files could not be read; the server log says which';
@@ -549,7 +560,7 @@ function createHub({
     // What it makes without asking is never paid for in money.
     return MIND.factsOf({
       day: days[at], before: days.slice(0, at), member: S.living(st), houses: Object.keys(housesNow()), home: st.home, taken: st.snowman && SNOWMEN[st.snowman.spot][0], names: st.family.map((m) => m.name), seed: st.seed, today: calledDay(st, day),
-      may: { ...may, make: may.make && st.settings.route === 'plan' }, trip: tripFor(st, day, t), built: [...B.didOn(st.builds, day), ...H.didOn(st.huginn, day), ...T.didOn(st.told, day, (by) => nameOf(st, by)), ...R.didOn(st.rockets, day), ...AGAIN.didOn(st.mind.turns, day)],
+      may: { ...may, make: may.make && st.settings.route === 'plan' }, trip: tripFor(st, day, t), built: [...B.didOn(st.builds, day), ...H.didOn(st.huginn, day), ...T.didOn(st.told, day, (by) => nameOf(st, by)), ...R.didOn(st.rockets, day), ...DO.didOn(st.doings, day, (at) => dayAt(st, at), (by) => nameOf(st, by)), ...AGAIN.didOn(st.mind.turns, day)],
     });
   }
 
@@ -571,7 +582,7 @@ function createHub({
     const m = S.living(st);
     const { cake } = dressOf(st, t);
     return OUT.mayGo({
-      state: st, member: m, born: S.dayKey(m.bornAt, S.offsetMinutes(st, m.bornAt, serverZone)), day, soon: soonFrom(st, day), gone: gone(t),
+      state: st, member: m, born: S.bornOn(st, m, serverZone), day, soon: soonFrom(st, day), gone: gone(t),
       made: st.mind.madeAt ? t - st.mind.madeAt : Infinity, back: backOn(st, t, S.offsetMinutes(st, t, serverZone)), open: !!cake && !cake.had, weather: isTrouble(skyAt(st, t).weather),
     });
   }
@@ -740,8 +751,7 @@ function createHub({
    * to stay with, the day has nothing else that is special, and nothing waits for its person in the garden.
    */
   function mayVisit(st, day, weather, t) {
-    const { bornAt } = S.living(st);
-    const born = S.dayKey(bornAt, S.offsetMinutes(st, bornAt, serverZone));
+    const born = S.bornOn(st, S.living(st), serverZone);
     return H.comesOn(st.seed, day) && born !== day && !st.outing && !st.trip && !st.egg && !isSpecial(day) && !awaits(st, { weather }, t);
   }
   /**
@@ -843,8 +853,42 @@ function createHub({
    * wants to know of that: { to: 'home', does, snow, castle, kinds, folk, spot, stage, house }, the last being the one it is in. Null while it is
    * free, or asleep, and while something waits for its person in the garden.
    */
-  function homeAt(st, t, { clock, abed, over, look, weather }, turn) {
-    if (abed || !canBuild(st)) return null;
+  function homeAt(st, t, how, turn) {
+    if (how.abed || !isIn(st)) return null;
+    const is = canBuild(st) ? workAt(st, t, how, turn) : null;
+    // What has its hours, and what others wait for, goes before what it gets up to by itself; and that goes before what it does because of the weather.
+    return (is && (['plays', 'snowman'].includes(is.does) || isWork(is.does)) ? null : doingAt(st, t, how, turn)) || is;
+  }
+  /** It is there, and has no egg to stay with. */
+  const isIn = (st) => !!st.hatch && !st.outing && !st.trip && !st.egg;
+  /** What it is like there for what it gets up to by itself (doings.js envOf). */
+  const envAt = (st, t, { clock, over, look, weather }) => DO.envOf({
+    look, weather, dark: clock.dark, minute: clock.minuteOfDay, ices: SK.hasIce(over, look), wind: windAt(st, t), snowman: SK.isWhole(st.snowman, t, dayAt(st, t)) ? { spot: st.snowman.spot } : null, houses: Object.keys(housesNow()), dressed: isDressed(dressOf(st, t)), genome: S.living(st).genome,
+  });
+  /** Whether something stands on the grass beneath the oak because of what day it is. */
+  const isDressed = ({ feast, cake }) => !!cake || feast in FEASTS;
+  /** How many of so many sit in the last of their trees. */
+  const inLast = (many) => many && ((many - 1) % TO_A_TREE) + 1;
+  /** The scene of what it is at (scenes.js), which is the same one for as long as it is at that. */
+  let lastScene = { key: null, scene: null };
+  function sceneNow(st, dark) {
+    const { doings: { now: is, seq }, seed } = st;
+    const { genome, generation } = S.living(st);
+    const o = { what: is.what, spot: is.spot, step: is.step, unearths: is.what === 'box' && DO.isFinding(st.doings, generation), seq, elders: inLast(eldersOf(st).length), night: dark };
+    const key = JSON.stringify([o, seed, generation]);
+    if (lastScene.key !== key) lastScene = { key, scene: { ...o, does: doesOf(o), ...sceneOf({ ...o, genome, seed }) } };
+    return lastScene.scene;
+  }
+  /** What it gets up to by itself at [t] (doings.js), in the shape of all else it does at home, with its [scene]. Null while it is at nothing of that, or has thought of something else meanwhile ([turn]). */
+  function doingAt(st, t, how, turn) {
+    const { now: is } = st.doings;
+    if (!is || turn || isTrouble(how.weather) || !DO.goesOn(st.doings, envAt(st, t, how), t, dayAt(st, t)) || awaits(st, { weather: how.weather, night: how.clock.dark }, t)) return null;
+    const scene = sceneNow(st, how.clock.dark);
+    const { house } = DO.DOINGS[is.what];
+    return { to: 'home', does: scene.does, scene, ...(house && { house }), snow: how.look === 'winter', castle: null, kinds: null };
+  }
+  /** The rest of what it does at home: all but what it gets up to by itself. */
+  function workAt(st, t, { clock, look, over, weather }, turn) {
     const { season, dark, minuteOfDay: minute } = clock;
     const at = { day: dayAt(st, t), minute, dark };
     const { snowman } = st;
@@ -971,7 +1015,7 @@ function createHub({
     if (m && ctx && ctx.mood && ctx.mood.pose === 'away') out.buddy = named(['away', sky.night], () => awaySheet(sky.night));
     else if (m && ctx && ctx.mood) {
       const look = lookOf(st, ctx.mood, m.book.stage, t, ownHat(st, t));
-      out.buddy = scene(m.genome, look, FR.buddySheet);
+      out.buddy = scene(m.genome, ctx.busy && ctx.busy.scene ? { ...look, acts: clipsOf(ctx.busy.scene) } : look, FR.buddySheet);
       out.peek = scene(m.genome, look, FR.peekSheet, 'peek');
     }
     if (!st.hatch) out.egg = scene(G.genomeFromSeed(st.seed), 'egg', FR.eggSheet);
@@ -1019,6 +1063,8 @@ function createHub({
       flowers: D.blooming(daysBy(st, t)).map(({ day, bed, kind }) => ({ day, bed, kind })), laid: !!st.egg,
       spot: isUnderTheOak(st, ctx, sky) ? 'oak' : spotNow(st, ctx) || undefined, home: st.home.map(({ thing, corner, placed }) => ({ thing, corner, placed })),
       party: !!S.partyNow(st, t, S.offsetMinutes(st, t, serverZone)), ...dressOf(st, t),
+      // The small one shows no scene: there the oak keeps the swing it has.
+      ...(!small && busy && busy.scene && busy.scene.what === 'swings' && { swings: true }),
       finds: st.outings.finds.map(({ n, find, spot, placed }) => ({ n, find, spot, placed })), 
       // What grows there goes by the season, and not by how much snow there is.
       builds: B.seenAs(st.builds, { season, at: B.shownAt(st.builds, home && home.does, { today, season }) }), tree: treeAge(st, t),
@@ -1026,12 +1072,14 @@ function createHub({
       clothes: small ? [] : onLine(st),
       // In the large one a client paints it itself.
       huginn: small && huginn && !huginn.now ? { at, lamp, n: H.SITS } : null,
-      out: out && (small || !canBeSeen(st, sky, t)) ? inLand(out, { small, free }) : null,
+      out: out && (small || !canBeSeen(st, sky, t)) ? (out.scene ? stillOf(out.scene) : inLand(out, { small, free })) : null,
     };
   }
-  function landScene(st, ctx, sky, t) {
+  /** The garden in one picture; or [inLayers], for a client that paints what is far off behind it by itself. Both go by the same key: they show the same. */
+  function landScene(st, ctx, sky, t, inLayers = false) {
     const what = landOf(st, ctx, sky, t);
-    return named(['garden', what], () => garden(what));
+    const one = named(['garden', what], () => garden(what));
+    return inLayers ? { inTurns: true, key: one.key, draw: () => inTurns(what), as: `${one.key} in layers` } : one;
   }
   /** Which of its clothes have a place on the line: all it has, and none while it is a hatchling, or while nobody has seen yet that it is none any more. */
   function onLine(st) {
@@ -1075,14 +1123,27 @@ function createHub({
       () => meadow({ ...what, sits, folk: folk.map(stands), over: over && stands({ at: [right ? -over.at[0] : over.at[0], over.at[1]], of: over.of }) }));
   }
   /** Where it is while it is out on a trip, or at something at home (outside.js placeOf). */
-  const placed = ({ out, busy }) => (out || busy ? placeOf((out || busy).to, (out || busy).does, out || busy) : { right: false });
+  const placed = ({ out, busy }) => (out || busy ? standsAt(out || busy) : { right: false });
+  /**
+   * The same of either: what it gets up to by itself has its places in its scene. That is what a client sees of it that knows of no scenes: it stands
+   * there, with what of its things looks right so. In a house it is before the door for one that knows of no houses.
+   */
+  function standsAt(o) {
+    const { scene, house } = o;
+    if (!scene) return placeOf(o.to, o.does, o);
+    if (house) return { ...placeOf('home', 'reads', { house }), way: [], things: [] };
+    return { stand: scene.at, right: scene.right, by: null, way: [], things: scene.things.filter((q) => q.plain).map(({ id, at, front }) => ({ id, at, front, held: false, rides: [] })) };
+  }
   /**
    * The umbrella it has over it while it rains, wherever it is out on the grass: { of: its scene, at: where that goes from its feet when it looks
-   * to the left }. Null while it has none: it is in a house, under the oak, or jumps into the puddles.
+   * to the left }. Null while it has none: it is in a house, under the oak, or jumps into the puddles. From what it gets up to by itself in a house
+   * it [comes] out to whoever would like to play, in the garden of a client that knows of that.
    */
-  function overIt(st, ctx, sky, t) {
+  function overIt(st, ctx, sky, t, comes = false) {
     const m = S.living(st);
-    if (!m || !ctx || !ctx.mood || !isRain(sky.weather) || st.trip || (ctx.busy && (ctx.busy.house || BARE.includes(ctx.busy.does))) || isUnderTheOak(st, ctx, sky)) return null;
+    const { busy } = ctx || {};
+    const bare = !!busy && (busy.scene && busy.house ? !comes : !!busy.house || !!busy.scene || BARE.includes(busy.does));
+    if (!m || !ctx || !ctx.mood || !isRain(sky.weather) || st.trip || bare || isUnderTheOak(st, ctx, sky)) return null;
     // As it comes home it is under way.
     const out = canBeSeen(st, sky, t) ? null : ctx.out;
     if (shelteredIn(out)) return null;
@@ -1096,12 +1157,22 @@ function createHub({
   const guestScene = () => named(['guests'], guestSheet);
   /** What it has over its shoulder when it comes home, until it has taken its postcard out of it, and as it leaves for a trip and comes back from that. */
   const bundleScene = (st) => ((st.outing && st.outing.phase !== 'there') || newsOf(st).some((n) => n.trip && !n.carried) ? named(['bundle'], bundle) : null);
+  /** One of the things it has with it for what it gets up to by itself, or has left there: in the light of the hour, or of the lamps [inside]. Its shadow is that of somebody who looks as it does. */
+  function propScene(st, { name, clip, lit = false }, sky, inside, t) {
+    const [night, weather, dusk] = inside ? [false, null, false] : [sky.night, sky.weather, !!sky.dusk];
+    const draw = (genome, look) => propSheet({ name, clip, lit }, { night, weather, dusk, inside }, look && { genome, look });
+    if (name !== null) return named(['own', name, clip, lit, night, weather, dusk, inside], () => draw());
+    const m = S.living(st);
+    const { stage, dressed, festive, shell } = { stage: m.book.stage, dressed: st.dressed, festive: ownHat(st, t), shell: false };
+    return scene(m.genome, { stage, dressed, festive, shell }, draw, 'shade', clip);
+  }
   /** One of the things it has with it out there, in the light of the hour. */
   const outsideScene = (id, out, sky) => named(['outside', drawnAs(id, out), id, ...lightOf(sky)], () => outsideSheet(id, { ...out, ...sky }));
   /** The same, or one of the old ones who play with it, by the name it has among those things. */
   function withIt(st, id, out, sky, t) {
     const who = id.startsWith('old-') && st.family.find((m) => m.generation === Number(id.slice(4)));
-    return who ? scene(who.genome, { stage: 'elder', festive: hatOf(dressOf(st, t)), pose: 'humming', mood: 'glad' }, FR.buddySheet, 'parent') : outsideScene(id, out, sky);
+    if (who) return scene(who.genome, { stage: 'elder', festive: hatOf(dressOf(st, t)), pose: 'humming', mood: 'glad' }, FR.buddySheet, 'parent');
+    return out.scene ? propScene(st, out.scene.things.find((q) => q.id === id), sky, !!out.house, t) : outsideScene(id, out, sky);
   }
   function movingScene(id, sky, t) {
     const [st, { air: is }] = [get(), overTown(get(), t)];
@@ -1288,8 +1359,15 @@ function createHub({
     return named(['room', family, drawnFrom(p, over), over, p.items.map(({ work }) => printOf(work))], () => room(p, over));
   }
 
-  /** A scene's sheet as it travels, drawn once and kept a while. */
-  const sheetOf = ({ key, draw }) => drawn(key, () => parcel({ key, ...draw() }));
+  /** A scene's sheet as it travels, drawn once and kept a while; under another name than its key where there are two of that. */
+  const sheetOf = ({ key, draw, as = key }) => drawn(as, () => parcel({ key, ...draw() }));
+  /** The same of what is not drawn in one go. Whoever asks for it meanwhile waits for that one. */
+  async function sheetInTurns({ key, draw, as = key }) {
+    if (drawn.has(as)) return drawn(as);
+    if (!drawing.has(as)) drawing.set(as, draw().finally(() => drawing.delete(as)));
+    const it = await drawing.get(as);
+    return drawn(as, () => parcel({ key, ...it }));
+  }
   /** An answer that may be large: { body, packed }, packed once somebody has asked for that. */
   const parcel = (what) => ({ body: Buffer.from(JSON.stringify(what)), packed: null });
   async function sendParcel(req, res, it) {
@@ -1638,6 +1716,29 @@ function createHub({
     const free = canBuild(st) && !out && !huginn && !busy && mood.pose !== 'asleep' && !STAYS_IN.includes(mood.pose) && !isTrouble(weather) && !awaits(st, { weather }, t);
     if (look === 'winter' && free && !clock.dark && SK.isTimeForSnowman(minute, uptime() - watched < WATCHED_MS)) set(S.buildsSnowman(get(), day, snowmanSpot(st.home), t));
   }
+  /** So long it stays with whoever has woken it. */
+  const FIRST_MS = 3_600_000;
+  /**
+   * What it gets up to by itself, as time goes by (doings.js): nobody can start any of that. It begins with something when it is free and has
+   * rested, goes on with it until that is over or cannot be done any more, and what has been lying there for long is gone.
+   */
+  function getsUpTo(ctx, t) {
+    if (!settled()) return;
+    const st = get();
+    if (!st.hatch) return;
+    const { clock, mood, home, busy, turn, out, huginn, weather } = ctx;
+    const { generation, genome, bornAt, book } = S.living(st);
+    const [env, today] = [envAt(st, t, ctx), dayAt(st, t)];
+    // In trouble nobody knows what the weather is like there.
+    let is = isTrouble(weather) ? st.doings : DO.clears(st.doings, env, today);
+    if (is.now) { if (!(home && home.scene) || mood.pose === 'asleep') is = DO.ends(is, { now: t, today, generation }); } else {
+      const free = isIn(st) && t - bornAt >= FIRST_MS && !out && !huginn && !turn && !isTrouble(weather) && !clock.bedtime && !['asleep', 'napping'].includes(mood.pose) && !STAYS_IN.includes(mood.pose)
+        && !busy && !awaits(st, { weather, night: clock.dark }, t);
+      const what = free ? DO.deals(st.seed, is, env, { genome, generation, stage: book.stage, days: Math.max(0, OUT.apart(dayAt(st, bornAt), today)) }, { now: t, today }) : null;
+      if (what) is = DO.begins(st.seed, is, what, env, { now: t });
+    }
+    set(S.getsUpTo(get(), is));
+  }
   /** Its trip number [seq] begins, or is over: seen by its person or not. */
   function leaves(seq, t) {
     const st = get();
@@ -1807,7 +1908,7 @@ function createHub({
       town: townNow(st, t),
       waits: waitsIn(st, t),
       outing: st.outing && outingNow(st, ctx, t),
-      busy: ctx && ctx.busy ? { does: doing(ctx.busy), right: placeOf('home', ctx.busy.does, ctx.busy).right, inside: ctx.busy.house || null } : null,
+      busy: ctx && ctx.busy ? { does: doing(ctx.busy), right: standsAt(ctx.busy).right, inside: ctx.busy.house || null } : null,
       speaking: !!(talker && talker.busy()),
       ready: ready(st, ctx, api),
     };
@@ -1878,7 +1979,7 @@ function createHub({
     const off = shiftOf(eldersOf(st).length);
     const here = ([x, y]) => [off + x, y];
     const sheet = (id) => withIt(st, id, out, sky, now()).key;
-    const { stand, right, by, way, things } = placeOf(out.to, out.does, out);
+    const { stand, right, by, way, things } = standsAt(out);
     const free = holds(ctx);
     return {
       off, here, sheet, at: here(stand), right, by: by && here(by),
@@ -1902,7 +2003,29 @@ function createHub({
     if (!ctx || !ctx.busy) return null;
     const { at, right, by, things, way } = placeView(st, ctx, ctx.busy, sky);
     const inside = insideOf(ctx.busy);
-    return { does: doing(ctx.busy), at, right, by, things, way, ...(ctx.busy.does === 'plays' && { tune: playsOn(st) }), ...(inside && { inside }) };
+    return { does: doing(ctx.busy), at, right, by, things, way, ...(ctx.busy.does === 'plays' && { tune: playsOn(st) }), ...(inside && { inside }), ...(ctx.busy.scene && { scene: sceneView(st, ctx.busy, sky) }) };
+  }
+  /** Where a place of a scene is: in the garden, or in the room of [house] it is in, whose places are told from where it sits there. */
+  function placesIn(st, house) {
+    if (!house) { const off = shiftOf(eldersOf(st).length); return { room: null, to: ([x, y]) => [off + x, y] }; }
+    const { room: name, at: [x0, y0] } = sitsIn(roomsIn(house));
+    return { room: name, to: ([x, y]) => [x0 - PART / 2 + x, y0 + y] };
+  }
+  /** How that goes (scenes.js sceneOf), for a client: the way it goes, over and over, each thing with its sheet, and what it does when somebody comes upon it, once for each [seq]. */
+  function sceneView(st, { scene: { seq, still, way, things, found }, house }, sky) {
+    const { room: name, to } = placesIn(st, house);
+    const legs = (all) => all.map((leg) => ({ ...leg, at: to(leg.at) }));
+    return {
+      seq, still, ...(name && { room: name }), way: legs(way),
+      things: things.map((q) => ({ id: q.id, at: q.goes ? q.at : to(q.at), front: q.front, ...(q.only && { only: true }), ...(q.goes && { goes: true }), sheet: propScene(st, q, sky, !!house, now()).key })),
+      found: { ...found, way: legs(found.way) },
+    };
+  }
+  /** What lies there of what it has done by itself, or stands there from one day to the next. */
+  const leftNow = (st) => (st.hatch ? leftBy({ left: DO.lying(st.doings), standing: DO.standing(st.doings) }, (generation) => nameOf(st, generation)).filter(({ house }) => !house || house in housesNow()) : []);
+  const leftScene = (st, { name, n, house }, sky, t) => propScene(st, { name, clip: [[n, 1_000]] }, sky, !!house, t);
+  function leftView(st, sky, t) {
+    return leftNow(st).map((x) => { const { room: name, to } = placesIn(st, x.house); return { id: x.id, at: to(x.at), room: name, says: x.says, sheet: leftScene(st, x, sky, t).key }; });
   }
   const huginnScene = (of, dark) => named([of, dark], () => ({ huginn: H.huginnSheet, 'huginn-far': H.farSheet, 'huginn-lamp': H.lampSheet })[of](dark));
   const saidScene = (id) => named(['said', id], () => H.said(id));
@@ -1977,7 +2100,7 @@ function createHub({
     }
     const summary = (w) => Object.fromEntries(SUMMARY_KEYS.filter((k) => k in w).map((k) => [k, w[k]]));
     const who = { living: (S.living(st) || {}).generation, nameOf: (generation) => nameOf(st, generation) };
-    const over = overIt(st, ctx, sky, t);
+    const over = overIt(st, ctx, sky, t, true);
     const guests = guestsNow(st, sky, t);
     const parent = parentScene(st, t);
     const party = partyFor(st, sky, t);
@@ -2002,7 +2125,7 @@ function createHub({
       buildings, works: all.slice(-200).reverse().map(summary), news: newsOf(st),
       days: daysBy(st, t).slice(-DAYS_SHOWN).map(({ bed, line, by, rain, snow, ...d }) => ({ ...d, ...(townNow(st, t) && { rain, snow }), ...special(calledDay(st, d.day)), ...(line && { line }), ...(line && parentOf(by) && { by: parentOf(by).name }) })),
       home: st.home.map(({ corner, ...h }) => ({ ...h, name: MIND.THINGS[h.thing], by: nameOf(st, h.generation) })),
-      outing: outingView(st, ctx, sky, t), busy: busyView(st, ctx, sky), huginn: huginnView(st, ctx, sky, t), builds: [...B.buildsView(st.builds, { ...who, tonight: hidesSun(sky.weather) ? null : HV.tonight(moonNow(st, t), fallsTonight(st, t)) }), st.hatch && B.treeView(new Date(metAt(st)).toISOString().slice(0, 10), treeAge(st, t), sky.season), SK.snowmanView(st.snowman, { ...who, now: t, today: dayAt(st, t) })].filter(Boolean), over: over && { sheet: over.of.key, at: over.at }, finds: findsNow(st), story, telling, moving: movingView(st, ctx, sky, t),
+      outing: outingView(st, ctx, sky, t), busy: busyView(st, ctx, sky), left: leftView(st, sky, t), huginn: huginnView(st, ctx, sky, t), builds: [...B.buildsView(st.builds, { ...who, tonight: hidesSun(sky.weather) ? null : HV.tonight(moonNow(st, t), fallsTonight(st, t)) }), st.hatch && B.treeView(new Date(metAt(st)).toISOString().slice(0, 10), treeAge(st, t), sky.season), SK.snowmanView(st.snowman, { ...who, now: t, today: dayAt(st, t) })].filter(Boolean), over: over && { sheet: over.of.key, at: over.at }, finds: findsNow(st), story, telling, moving: movingView(st, ctx, sky, t),
       thoughts: S.living(st) ? MIND.thoughtsOf(S.living(st)) : [],
       egg: st.egg && { ...S.eggView(st, t), told: st.egg.told.map(({ id }) => id).filter((id) => all.some((w) => w.id === id)) },
       handover: parent && st.handover, party, cake, lights, guests, clothes: lineView(st, sky),
@@ -2047,6 +2170,14 @@ function createHub({
   /** The one of that [generation], as a client writes it, or nothing; and what it has made so far. */
   const ofGeneration = (st, generation) => st.family.find((m) => String(m.generation) === generation);
   const worksBy = (m) => made().filter((w) => w.generation === m.generation);
+  /** Whose child that one is, if that is still known. */
+  const parentOf = (st, m) => ofGeneration(st, String(m.generation - 1)) || null;
+  /**
+   * The two pictures of a birth certificate: somebody as it was on the day it hatched, out of its shell and with nothing on, and
+   * its parent beside it on that day, which had grown old by then.
+   */
+  const newbornScene = (m) => scene(m.genome, { stage: 'hatchling', pose: 'idle', mood: 'content' }, FR.buddySheet, 'newborn');
+  const besideScene = (m) => scene(m.genome, { stage: 'elder', pose: 'idle', mood: 'content' }, FR.buddySheet, 'newborn');
   /** How that one looks in its book: while it lives with what its person has put on it, and after that as in the tree. */
   const inBook = (st, m) => (m.retiredAt === null ? { stage: m.book.stage, dressed: st.dressed } : { stage: 'elder' });
   /** The cover of it, without the words. */
@@ -2083,7 +2214,7 @@ function createHub({
     const [works, pages] = [worksBy(m), diariesOf(st, t).get(m.generation)];
     if (!works.length && !pages.length) return sendErr(res, 409, 'it has made nothing yet');
     const day = (at) => dayAt(st, at);
-    const who = { name: m.name, look: m.genome, wears: inBook(st, m), from: day(m.bornAt), until: m.retiredAt === null ? null : day(m.retiredAt) };
+    const who = { name: m.name, look: m.genome, wears: inBook(st, m), from: S.bornOn(st, m, serverZone), until: m.retiredAt === null ? null : day(m.retiredAt) };
     const book = await bind({ who, works, diary: pages, called: (d) => calledDay(st, d), day, today: day(t), log }, { gone: () => res.destroyed });
     if (!book) return undefined;
     res.writeHead(200, {
@@ -2095,7 +2226,7 @@ function createHub({
   /** What [of] names, with the rest of the question: an elder by its generation, a room by its house and the number of a part. Or nothing. */
   function pictureOf(of, query, t) {
     const st = get();
-    if (of === 'garden') { const ctx = contextOf(st, t); return landScene(st, ctx, skyOf(st, ctx, t), t); }
+    if (of === 'garden') { const ctx = contextOf(st, t); return landScene(st, ctx, skyOf(st, ctx, t), t, query.get('layers') === '1'); }
     if (of === 'flag') return flagScene(skyAt(st, t).night);
     if (of === 'elder') {
       const elders = eldersOf(st);
@@ -2105,6 +2236,11 @@ function createHub({
       return elderScene(skyOf(st, ctx, t), elders[n], n, hatOf(dressOf(st, t)), clockAt(st, t).bedtime, playNow(ctx).includes(elders[n].generation));
     }
     if (of === 'cover') { const m = ofGeneration(st, query.get('generation')); return m && (worksBy(m).length || diariesOf(st, t).get(m.generation).length) ? coverScene(st, m) : null; }
+    if (of.startsWith('newborn')) {
+      const m = ofGeneration(st, query.get('generation'));
+      const parent = m && parentOf(st, m);
+      return of === 'newborn' ? m && newbornScene(m) : parent && besideScene(parent);
+    }
     if (of === 'cosy') return st.egg || !st.hatch ? cosyScene(skyAt(st, t).night) : null;
     if (of === 'guests') return guestScene();
     if (of === 'parent') return parentScene(st, t);
@@ -2130,16 +2266,19 @@ function createHub({
       if (!work) return null;
       return of === 'tale' ? taleScene(work) : named(['held', printOf(work)], () => held(work, coverOf(work)));
     }
+    if (of === 'bubbles') { const { key, pictures } = bubbleSheet(); return { key, draw: () => ({ pictures }) }; }
     if (of === 'thought') return Object.hasOwn(THOUGHTS, query.get('id') || '') ? thoughtScene(query.get('id')) : null;
     if (of === 'said') return Object.hasOwn(H.SIGNS, query.get('id') || '') ? saidScene(query.get('id')) : null;
     if (of.startsWith('huginn')) { const ctx = contextOf(st, t); return ctx && ctx.huginn ? huginnScene(of, skyOf(st, ctx, t).night) : null; }
-    if (of === 'over') { const ctx = contextOf(st, t); const over = overIt(st, ctx, skyOf(st, ctx, t), t); return over && over.of; }
+    if (of === 'over') { const ctx = contextOf(st, t); const over = overIt(st, ctx, skyOf(st, ctx, t), t, true); return over && over.of; }
     if (of === 'outside') {
       const ctx = contextOf(st, t);
       const sky = skyOf(st, ctx, t);
       const out = outOf(st, ctx, t) || (ctx && ctx.busy);
       const id = query.get('id');
-      return out && isThere(id, { ...out, ...sky }) ? withIt(st, id, out, sky, t) : null;
+      const lies = leftNow(st).find((x) => x.id === id);
+      if (lies) return leftScene(st, lies, sky, t);
+      return out && (out.scene ? out.scene.things.some((q) => q.id === id) : isThere(id, { ...out, ...sky })) ? withIt(st, id, out, sky, t) : null;
     }
     if (of === 'moving') {
       const ctx = contextOf(st, t);
@@ -2300,6 +2439,14 @@ function createHub({
       if (req.method !== 'GET') return sendErr(res, 405, 'method not allowed');
       return sendBook(res, new URL(req.url, 'http://x').searchParams.get('generation'), t);
     }
+    if (p === '/v1/garden/birth') {
+      if (req.method !== 'GET') return sendErr(res, 405, 'method not allowed');
+      const st = get();
+      const asked = new URL(req.url, 'http://x').searchParams.get('generation');
+      // Only the family is asked: whoever has not hatched is not in it.
+      const m = asked === null ? S.living(st) : ofGeneration(st, asked);
+      return m ? sendJson(res, 200, birthOf(m, { family: st.family, day: S.bornOn(st, m, serverZone) })) : sendErr(res, 404, 'there is no buddy of that generation');
+    }
     if (p === '/v1/buddy/places') {
       if (req.method !== 'GET') return sendErr(res, 405, 'method not allowed');
       if (!town) return sendErr(res, 404, 'this server cannot look for towns');
@@ -2318,7 +2465,8 @@ function createHub({
         if (!Object.hasOwn(PICTURES, of)) return sendErr(res, 400, `of is one of ${Object.keys(PICTURES).join(', ')}`);
         const what = pictureOf(of, query, t);
         if (what && of === 'cover') await woven();
-        return what ? sendParcel(req, res, sheetOf(what)) : sendErr(res, 404, PICTURES[of]);
+        if (!what) return sendErr(res, 404, PICTURES[of]);
+        return sendParcel(req, res, what.inTurns ? await sheetInTurns(what) : sheetOf(what));
       }
       const client = query.get('client');
       if (client) visit(client, t);
@@ -2585,11 +2733,12 @@ function createHub({
       passes(ctx, t);
       comesBetween(ctx);
       turnPages();
-      const { outing, builds, snowman } = get();
+      const { outing, builds, snowman, doings } = get();
       tripGoesOn(ctx, t);
       buildsGoOn(ctx, t);
       weatherGoesOn(ctx, t);
-      if (get().outing !== outing || get().builds !== builds || get().snowman !== snowman) ctx = context(t);
+      getsUpTo(ctx, t);
+      if (get().outing !== outing || get().builds !== builds || get().snowman !== snowman || get().doings !== doings) ctx = context(t);
       set(S.letGo(M.over(ctx.snap).reduce(S.forgetMoment, get()), t));
       show(get(), ctx, t);
       if (talker.busy() || goesOut || stopped) return;

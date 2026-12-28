@@ -85,9 +85,8 @@ function baseState(snap, clock, { away, joy, risen }) {
   if (clock.night && pokedAwake) return { pose: 'idle', mood: 'sleepy', reason: 'poked-awake' };
   if (snap.server.outage) return { pose: 'huddled', mood: 'huddled', reason: 'outage' };
   if (snap.waiting.count > 0) return { pose: 'waiting', mood: 'waiting', reason: 'prompt-waiting' };
-  if ((snap.context.percent !== null && snap.context.percent >= 90) || snap.context.compactedRecently) {
-    return { pose: 'worried', mood: 'worried', reason: 'context-full' };
-  }
+  if (snap.context.percent !== null && snap.context.percent >= 90) return { pose: 'worried', mood: 'worried', reason: 'context-full' };
+  if (snap.context.compactedRecently) return { pose: 'worried', mood: 'worried', reason: 'compactions' };
   if (snap.work.failing) return { pose: 'worried', mood: 'anxious', reason: 'red-tests' };
   if (snap.work.mended) return { pose: 'glad', mood: 'glad', reason: 'green-tests' };
   if (risen) return { pose: 'stretching', mood: 'refreshed', reason: 'just-up' };
@@ -121,9 +120,10 @@ const working = ({ work: { recentTool } }) => ({ pose: POSE_FOR_TOOL[recentTool]
  * @param o.does   what it does out on a trip of its own (outing.js doesAt), or at home for what it builds there (builds.js isAt) or plays, or
  *                 null: that is all it does while nothing keeps it from that, by the light of its fire or of the stars too
  * @returns {{ pose, mood, energy, weather, outfit, warns, zoomies, sign, popOut, wander, stroll,
- *             settled, keen, intensity, liked: string[], disliked: string[], reasons: string[] }}
+ *             settled, keen, intensity, liked: string[], disliked: string[], reasons: string[], why }}
  *          `settled`: it is busy with something of its own, or reads to its egg, and stays at the place it likes best, or
- *          where it is on its trip. `keen`: it feels like playing. One that naps mostly does not
+ *          where it is on its trip. `keen`: it feels like playing. One that naps mostly does not. `why`: the one of the
+ *          reasons its mood comes from
  */
 function moodOf(snap, genome, clock, { egg = false, pastime = null, away = false, joy = false, risen = false, greets = false, does = null, keen = false } = {}) {
   if (!isSnapshot(snap)) throw new TypeError('moodOf takes a snapshot from feed.summarize()');
@@ -153,6 +153,7 @@ function moodOf(snap, genome, clock, { egg = false, pastime = null, away = false
   const untouched = (m) => m === null || m >= LONELY_MINUTES;
   // Whatever it is doing at the moment: its work comes and goes with every turn.
   // On its trip, and just before, it does not go looking for anybody.
+  const why = reasons[reasons.length - 1];
   const lonely = out && !does && around && [snap.own.hatchedMinutes, snap.own.lastPetMinutes, snap.own.lastPokeMinutes, snap.own.lastPlayMinutes].every(untouched);
   if (lonely) reasons.push('lonely');
 
@@ -179,6 +180,7 @@ function moodOf(snap, genome, clock, { egg = false, pastime = null, away = false
     liked,
     disliked,
     reasons,
+    why,
   };
 }
 

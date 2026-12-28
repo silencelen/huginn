@@ -11,6 +11,7 @@ const http = require('node:http');
 const { createHub } = require('../../lib/buddy/hub');
 const { freshState } = require('../../lib/buddy/state');
 const WORLD = require('../../lib/buddy/world');
+const DOINGS = require('../../lib/buddy/doings');
 
 const T0 = Date.UTC(2026, 11, 22, 10, 0);
 const USAGE = { inputTokens: 700, outputTokens: 20, thinkingTokens: 0 };
@@ -64,7 +65,10 @@ function fakeTalker(replies = []) {
   };
 }
 
-async function setup({ talker = fakeTalker(), dataDir = scratch(), start = T0, ...more } = {}) {
+const { deals } = DOINGS;
+/** With [doings] it gets up to something by itself every now and then, as it does outside of a test; without, it does what the test is about. */
+async function setup({ talker = fakeTalker(), dataDir = scratch(), start = T0, doings = false, ...more } = {}) {
+  DOINGS.deals = doings ? deals : () => null;
   let clock = start;
   const looks = [];
   const logs = [];

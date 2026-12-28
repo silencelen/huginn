@@ -19,7 +19,7 @@ const hut = () => board(112, 78, [44, 70], (a) => {
   const u = 84; a.way([[u + 1, F], [u - 3, F - 44]], 1.6, () => R.wood[4]); a.fill(u - 24, F - 52, u + 19, F - 33, (px, py) => { const q = (px + 0.5 - u + 2.5) / 21; return Math.abs(q) < 1 && py + 0.5 > F - 50 + 13 * q * q && py + 0.5 < F - 36 + 1.6 * Math.cos(q * Math.PI * 4); }, (px, py) => { const q = (px + 0.5 - u + 2.5) / 21; const n = Math.floor((Math.asin(q) / Math.PI + 0.5) * 7); return tone(mod(n, 2) ? R.gold : R.red, 3.8 - q * 1.2 - (py - F + 50) * 0.05); }); a.disc(u - 3, F - 51, 1.6, 1.6, R.gold[5]);
   a.poly([[u - 18, F - 1], [u - 13, F - 6], [u + 17, F - 6], [u + 12, F - 1]], (px, py) => (mod(Math.floor((px + py) / 4), 2) ? R.blue[4] : R.cream[5])); a.poly([[u - 18, F - 1], [u + 12, F - 1], [u + 12, F], [u - 18, F]], R.blue[2]);
   a.poly([[x + 25, F - 7], [x + 33, F - 7], [x + 32, F], [x + 26, F]], (px) => tone(R.gold, 4 - (px - x - 29) * 0.3)); a.way([[x + 25, F - 7], [x + 29, F - 11], [x + 33, F - 7]], 1, () => R.gold[2]); a.way([[x + 31, F - 6], [x + 36, F - 14]], 1.2, () => R.teal[3]);
-  a.cast(x + 3, F + 1.5, 24, 2.6); a.cast(u, F + 1.5, 22, 2.4); a.glow(x, F - 30, 26, 0.45); a.door = [x, F];
+  a.cast(x + 3, F + 1.5, 24, 2.6); a.cast(u, F + 1.5, 22, 2.4); a.glow(x, F - 30, 26, 0.45); a.door = [x, F]; a.leaf = [x - 6, F - 26, 12, 21, 0];
 });
 /** Under the mountains: a cabin of logs, with a fire in it. */
 const cabin = (snow = false) => board(104, 82, [48, 74], (a) => {

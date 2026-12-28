@@ -11,6 +11,8 @@
 //
 // Pure: the daemon reads the sidecar file and passes the parsed object in.
 
+const { drawnTurned } = require('./pane');
+
 /** Clip a string, tolerating non-strings. */
 function clip(s, n) { return String(s == null ? '' : s).slice(0, n); }
 /** Collapse internal whitespace so a wrapped label compares to an unwrapped one. */
@@ -169,6 +171,15 @@ function fuseAskPrompt(panePrompt, sidecar) {
 }
 
 /**
+ * Whether question `n` of the hook has more to it than its words, its answers and what those mean, as a client is told them: what is
+ * shown beside an answer (`preview`) is on the session's screen only. The same goes for words that are drawn in another order.
+ */
+function askGoesOn(sidecar, n) {
+  const q = sidecar.questions[n];
+  return q.options.some((o) => o.preview) || drawnTurned(q.question, ...q.options.flatMap((o) => [o.label, o.description || '']));
+}
+
+/**
  * The degraded card: the hook says a question is waiting but the pane scrape did
  * not find a run (a wrap/preview/tab shape lib/pane.js still cannot read). Show
  * the FIRST question's buttons so the client renders something instead of
@@ -204,6 +215,6 @@ function parsePlanSidecar(obj) {
 }
 
 module.exports = {
-  parseAskSidecar, fuseAskPrompt, degradedAskCard, parsePlanSidecar,
+  parseAskSidecar, fuseAskPrompt, askGoesOn, degradedAskCard, parsePlanSidecar,
   labelsMatch, collapse,
 };

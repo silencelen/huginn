@@ -72,6 +72,9 @@ const AIRS = {
 
 const number = (c) => parseInt(c.replace('#', ''), 16);
 const code = (n) => `#${n.toString(16).padStart(6, '0')}`;
+/** The same of one that covers only so much of what is behind it: [much] of 255, in the eight bits above the others. */
+const thin = (n, much) => (much << 24) | n;
+const codeOf = (n) => (n >>> 24 ? `${code(n & 0xffffff)}${(n >>> 24).toString(16).padStart(2, '0')}` : code(n));
 /** The colour between [a] and [b], numbers both. */
 function between(a, b, t) {
   const [r, g, u] = [(a >> 16) & 255, (a >> 8) & 255, a & 255];
@@ -84,6 +87,8 @@ const RED_ROWS = [20, 180];
 const RED_CLOUDS = new Map(Object.entries({ '#ffffff': '#ffd7bd', '#eff7fa': '#fdbda2', '#d9e9f2': '#e08f8c', '#bfd6e8': '#a96a8a' }).map((pair) => pair.map(number)));
 /** In the woods there is no sky, but light between the trees: from the one of these columns of the land to the other. */
 const WOODS = Object.freeze([1050, 1515]);
+/** Left of the one of these and right of the other there is nothing of the woods. */
+const OUTSIDE = [980, 1600];
 const redAt = (row) => { const k = Math.max(0, Math.min(1, (row - RED_ROWS[0]) / (RED_ROWS[1] - RED_ROWS[0]))) * (RED.length - 1); const i = Math.min(RED.length - 2, Math.floor(k)); return between(RED[i], RED[i + 1], k - i); };
 /** What has the colour [day] by day and [night] by night looks so in red light: not yet as dark as it will be, and warm. */
 function inRed(day, night) {
@@ -94,6 +99,20 @@ function inRed(day, night) {
 /** The same for a colour that is only known by day, `#rrggbb`, as those of what is put up in the garden for a day are. One that lies over others, with two more letters, stays as it is. */
 const redLight = (colour) => (colour.length > 7 ? colour : code(inRed(number(colour), between(number(colour), ...LATER))));
 const LATER = [number('#141a3c'), 0.38];
+/** What a colour of the day is by night, `#rrggbb` both, as the land was drawn (art/kit.js moonlit): what is painted by itself and has no light of its own stands in the same light as all that is round it. */
+function moonlight(colour) {
+  const c = number(colour);
+  const all = [(c >> 16) & 255, (c >> 8) & 255, c & 255];
+  const grey = 0.3 * all[0] + 0.59 * all[1] + 0.11 * all[2];
+  const [r, g, b] = all.map((v) => v * 0.72 + grey * 0.28);
+  return code(Math.round(r * 0.33 + 9) << 16 | Math.round(g * 0.4 + 14) << 8 | Math.round(b * 0.52 + 36));
+}
+/** What has the colour [colour], `#rrggbb`, and stands on the land, as it is seen in that [weather] by day or [night]: like a house there, or a tree. */
+function inAir(colour, weather, night) {
+  if (!weather) return colour;
+  const [other, much] = AIRS[weather][night ? 'night' : 'day'].stands;
+  return code(between(number(colour), number(other), much));
+}
 /** Whether something is lit already then: it gives light by night, and is not much brighter by day. */
 const isLitBy = (day, night) => isLamp(night) && bright(night) > bright(day) - 30;
 const bright = (n) => (n >> 16) * 0.3 + ((n >> 8) & 255) * 0.59 + (n & 255) * 0.11;
@@ -132,6 +151,42 @@ class Drawn {
     this.rows = new Map([...all].map(([colour, { many, rows, woods }]) => [colour, { row: rows / many, woods: woods / many }]));
     return this.rows;
   }
+  /**
+   * Of the land: whether one looks through each place of it to the sky and to what is far off (1), or not (0). In the woods there is only light
+   * between the trees: nothing of that is open, however far off it is.
+   */
+  open() {
+    if (this.seesThrough) return this.seesThrough;
+    const { at, wide, tall } = this.pictures.land;
+    const far = (i) => { const near = this.near[this.cells[at + i]]; return near === SKY || near === NEAR.far; };
+    const open = new Uint8Array(wide * tall);
+    const next = [];
+    const goes = (i) => { if (!open[i] && far(i)) { open[i] = 1; next.push(i); } };
+    // From both sides of the woods as far as one gets without going through a tree.
+    for (let y = 0; y < tall; y++) for (let x = 0; x < wide; x++) if (x < OUTSIDE[0] || x > OUTSIDE[1]) goes(y * wide + x);
+    while (next.length) {
+      const i = next.pop();
+      const x = i % wide;
+      if (x) goes(i - 1);
+      if (x < wide - 1) goes(i + 1);
+      if (i >= wide) goes(i - wide);
+      if (i < wide * (tall - 1)) goes(i + wide);
+    }
+    this.seesThrough = open;
+    return open;
+  }
+
+  /** The colours of the sky in this light without the sun and the stars, each at its number. */
+  plain(night, weather, dusk = false) {
+    if (dusk && !night && !weather) return this.red().rgb;
+    const key = `${night} ${weather} plain`;
+    if (!this.lights.has(key)) {
+      const [other, much] = weather ? AIRS[weather][night ? 'night' : 'day'].sky : ['#000000', 0];
+      this.lights.set(key, Int32Array.from([-1, ...this.colours.map((c) => between(number(c[night ? 'night' : 'day'][1]), number(other), much))]));
+    }
+    return this.lights.get(key);
+  }
+
   /** The colours while the sun goes down, as light() has them. That is painted by itself: it moves. */
   red() {
     if (!this.lights.has('red')) {
@@ -175,13 +230,15 @@ function file(name) {
   return is;
 }
 
-/** A picture by itself, for a sheet: how large it is, which pixel of it is its foot, and what is in each place, from the left to the right, a row at a time. */
-function piece(name, { season = 'summer', night = false, weather = null, dusk = false } = {}) {
+/** A picture by itself, for a sheet, and the [n]th of something that has several: how large it is, which pixel of it is its foot, and what is in each place, from the left to the right, a row at a time. */
+function piece(name, { season = 'summer', night = false, weather = null, dusk = false, n = 0 } = {}) {
   const s = new Scene(0, 0, { season, night, weather, dusk });
   const { from, is: { wide, tall, foot, at }, rgb } = s.of(name);
-  return { wide, tall, foot, cells: Array.from({ length: wide * tall }, (_, i) => { const n = from.cells[at + i]; return n ? code(rgb[n]) : null; }) };
+  return { wide, tall, foot, cells: Array.from({ length: wide * tall }, (_, i) => { const c = from.cells[at + n * wide * tall + i]; return c ? code(rgb[c]) : null; }) };
 }
 
+/** What covers less than this of what is behind it is not seen. */
+const FAINTEST = 1 / 255;
 /** What the shade of something in a room is mixed with. */
 const IN_SHADE = number('#24182c');
 /** What the shade of something is mixed into the ground with, by day, by night and in red light, and how much. */
@@ -196,18 +253,28 @@ const DOTS = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map((n) => (
 /** The letters of a palette, in the order they are given out: what needs no escaping in JSON, and not ".". The first take one byte, the next ones two, the others three. */
 const LETTERS = [[33, 126], [0xc0, 0x2ff], [0x370, 0x58f], [0x4e00, 0x9fff]].flatMap(([from, to]) => Array.from({ length: to - from + 1 }, (_, i) => from + i)).filter((c) => !'."\\'.includes(String.fromCharCode(c)));
 const NOTHING = '.'.charCodeAt(0);
+/** Whether what is at ([x], [y]) of a picture is far off. */
+const isFar = (from, is, x, y) => from.near[from.cells[is.at + Math.floor(y) * is.wide + Math.floor(x)]] === NEAR.far;
 /** Room for so many colours, twice. */
 const SLOTS_BITS = 14;
 const SLOTS = 1 << SLOTS_BITS;
 
-/** [wide] by [tall] places, in the light of this [season], hour and weather. All of its columns and rows are those of the land it is a part of, from [left] and [top] on; or those of a room with this [look]. */
+/**
+ * [wide] by [tall] places, in the light of this [season], hour and weather. All of its columns and rows are those of the land it is a part of, from [left] and [top] on; or those of a room with this [look].
+ *
+ * A [clear] one has nothing where one sees the sky or what is far off: that is painted behind it (layers.js). What only colours that, such as the
+ * light of a lamp, lies there half see-through.
+ */
 class Scene {
-  constructor(wide, tall, { season = 'summer', night = false, weather = null, dusk = false, left = 0, top = 0, look = null } = {}) {
-    Object.assign(this, { wide, tall, left, top, night, weather, dusk: dusk && !night && !weather, files: [file(season), file(THINGS), ...(look ? [file(ROOMS + look)] : [])] });
+  constructor(wide, tall, { season = 'summer', night = false, weather = null, dusk = false, left = 0, top = 0, look = null, clear = false } = {}) {
+    Object.assign(this, { wide, tall, left, top, clear, night, weather, dusk: dusk && !night && !weather, files: [file(season), file(THINGS), ...(look ? [file(ROOMS + look)] : [])] });
     this.cells = new Int32Array(wide * tall).fill(-1);
     this.near = new Uint8Array(wide * tall);
     this.lamps = new Uint8Array(wide * tall);
     this.glows = [];
+    // What lies half see-through where there is nothing, by its place: [red, green, blue, how much of that covers what is behind it].
+    this.veils = new Map();
+    if (clear) this.near.fill(SKY);
   }
 
   /** Whether there is a picture of this name. */
@@ -226,13 +293,16 @@ class Scene {
   spread(name, at, down = 0) {
     const { from, is, rgb, lamp } = this.of(name);
     const columns = Int32Array.from({ length: this.wide }, (_, x) => at(this.left + x));
+    const open = this.clear && from.open();
     for (let y = 0; y < this.tall; y++) for (let x = 0, to = y * this.wide, row = is.at + Math.max(0, Math.min(is.tall - 1, this.top + y + down)) * is.wide; x < this.wide; x++, to++) {
       const n = from.cells[row + columns[x]];
-      this.cells[to] = rgb[n];
       this.near[to] = from.near[n];
+      if (open && open[row - is.at + columns[x]]) continue;
+      this.cells[to] = rgb[n];
       this.lamps[to] = lamp[n];
     }
-    if (this.night || this.dusk) for (const [gx, ...more] of is.glows || []) columns.forEach((c, x) => { if (c === Math.floor(gx)) this.glows.push([this.left + x + (gx % 1), ...more]); });
+    // A light that is far off is painted with what it is on.
+    if (this.night || this.dusk) for (const [gx, gy, ...more] of is.glows || []) if (!(open && isFar(from, is, gx, gy))) columns.forEach((c, x) => { if (c === Math.floor(gx)) this.glows.push([this.left + x + (gx % 1), gy, ...more]); });
   }
 
   /**
@@ -262,9 +332,21 @@ class Scene {
     return { x: left, y: top, wide: is.wide, tall: is.tall };
   }
 
-  /** Where the sky ends in each column: the first row with something else in it than sky and clouds. */
+  /** Where the sky ends in each column: the first row with something else in it than sky and clouds. Of a clear one, the first with anything in it. */
   skyline() {
-    return Array.from({ length: this.wide }, (_, x) => { let y = 0; while (y < this.tall && this.near[y * this.wide + x] === SKY) y++; return this.top + y; });
+    const isSky = this.clear ? (i) => this.cells[i] < 0 : (i) => this.near[i] === SKY;
+    return Array.from({ length: this.wide }, (_, x) => { let y = 0; while (y < this.tall && isSky(y * this.wide + x)) y++; return this.top + y; });
+  }
+
+  /** So [much] of [colour] in what is in the place [i], or over whatever is seen through that where there is nothing. What is there becomes [how] of the two. */
+  tint(i, colour, much, how = (c) => c) {
+    if (this.cells[i] >= 0) { this.cells[i] = how(between(this.cells[i], colour, much)); return; }
+    if (!this.clear || much <= 0) return;
+    const [r, g, b, covers] = this.veils.get(i) || [0, 0, 0, 0];
+    const all = 1 - (1 - covers) * (1 - much);
+    if (all >= 1) { this.cells[i] = colour; return; }
+    const over = (was, shift) => (was * covers * (1 - much) + ((colour >> shift) & 255) * much) / all;
+    this.veils.set(i, [over(r, 16), over(g, 8), over(b, 0), all]);
   }
 
   /** The first row of a picture that has something in the column [dx] from its foot, reckoned from that. */
@@ -277,7 +359,7 @@ class Scene {
   /** Whatever is within [w] and [h] of ([cx], [cy]) is in the shade of something. */
   shade(cx, cy, w, h) {
     const with_ = SHADES[this.night ? 'night' : this.dusk ? 'dusk' : 'day'];
-    this.round(cx, cy, w, h, (i) => { this.cells[i] = between(this.cells[i], with_, SHADE); });
+    this.round(cx, cy, w, h, (i) => this.tint(i, with_, SHADE));
   }
 
   /** Does [what] to every place there is something in, within so much of ([cx], [cy]). */
@@ -285,7 +367,7 @@ class Scene {
     for (let y = Math.max(this.top, Math.floor(cy - h)); y <= Math.min(this.top + this.tall - 1, cy + h); y++) for (let x = Math.max(this.left, Math.floor(cx - w)); x <= Math.min(this.left + this.wide - 1, cx + w); x++) {
       const d = Math.hypot((x + 0.5 - cx) / w, (y + 0.5 - cy) / h);
       const i = this.at(x, y);
-      if (d < 1 && this.cells[i] >= 0) what(i, d, x, y);
+      if (d < 1 && (this.clear || this.cells[i] >= 0)) what(i, d, x, y);
     }
   }
 
@@ -296,7 +378,7 @@ class Scene {
       this.round(gx, gy, r, r, (i, d, x, y) => {
         if (this.lamps[i]) return;
         const k = Math.ceil((1 - d) * RINGS + DOTS[(y & 3) * 4 + (x & 3)]) / RINGS;
-        if (k > 0) this.cells[i] = roughly(between(this.cells[i], light, Math.min(1, k * much * (this.dusk ? DIM : 1))));
+        if (k > 0) this.tint(i, light, Math.min(1, k * much * (this.dusk ? DIM : 1)), roughly);
       });
     }
     this.glows = [];
@@ -333,12 +415,19 @@ class Scene {
     }
   }
 
-  /** Mixes the colour [what](x, y) says, if there is one, into every place of the sky that is between these. */
-  colourSky([x0, y0], [x1, y1], much, what) {
+  /** What the weather makes of a [colour] in the sky. */
+  aired(colour) {
+    if (!this.weather) return colour;
+    const [other, much] = AIRS[this.weather][this.night ? 'night' : 'day'].sky;
+    return code(between(number(colour), number(other), much));
+  }
+
+  /** Mixes the colour [what](x, y) says, if there is one, into every place of the sky that is between these. In a clear one it can go over what is [far] off as well. */
+  colourSky([x0, y0], [x1, y1], much, what, { far = false } = {}) {
     for (let y = Math.max(this.top, y0); y < Math.min(this.top + this.tall, y1); y++) for (let x = Math.max(this.left, x0); x < Math.min(this.left + this.wide, x1); x++) {
       const i = this.at(x, y);
-      const c = this.near[i] === SKY && what(x, y);
-      if (c) this.cells[i] = between(this.cells[i], number(c), much);
+      const c = (this.near[i] === SKY || (far && this.clear && this.near[i] === NEAR.far && this.cells[i] < 0)) && what(x, y);
+      if (c) this.tint(i, number(c), much);
     }
   }
 
@@ -350,28 +439,30 @@ class Scene {
     return code([...many].reduce((a, b) => (b[1] > a[1] ? b : a))[0]);
   }
 
-  /** What is on a board of land.js over what is here, with its left upper corner at ([x], [y]). */
+  /** What is on a board of land.js over what is here, with its left upper corner at ([x], [y]). A colour with two more letters is mixed into what is here. */
   lay(board, x = 0, y = 0) {
     const seen = new Map();
     const [dx, dy] = [this.left - x, this.top - y];
     for (let j = Math.max(0, dy); j < Math.min(board.tall, dy + this.tall); j++) for (let i = Math.max(0, dx); i < Math.min(board.wide, dx + this.wide); i++) {
       const c = board.cells[j * board.wide + i];
       if (!c) continue;
-      if (!seen.has(c)) seen.set(c, number(c));
+      if (!seen.has(c)) seen.set(c, [number(c.slice(0, 7)), c.length > 7 ? parseInt(c.slice(7), 16) / 255 : 1]);
       const to = this.at(x + i, y + j);
-      this.cells[to] = seen.get(c);
+      const [colour, much] = seen.get(c);
+      if (much < 1) { this.tint(to, colour, much); continue; }
+      this.cells[to] = colour;
       this.near[to] = 0;
     }
   }
 
-  /** So much of it as such a board, for what is drawn on that and then laid back. There is nothing where it goes beyond this part. */
-  cut(x, y, wide, tall) {
+  /** So much of it as such a board, for what is drawn on that and then laid back. There is nothing where it goes beyond this part. Where there is nothing in this one there is [empty]. */
+  cut(x, y, wide, tall, empty = null) {
     const b = new Board(wide, tall);
     const seen = new Map();
     for (let j = 0; j < tall; j++) for (let i = 0; i < wide; i++) {
       if (x + i < this.left || y + j < this.top || x + i >= this.left + this.wide || y + j >= this.top + this.tall) continue;
       const c = this.cells[this.at(x + i, y + j)];
-      if (!seen.has(c)) seen.set(c, code(c));
+      if (!seen.has(c)) seen.set(c, c < 0 ? empty : code(c));
       b.cells[j * wide + i] = seen.get(c);
     }
     return b;
@@ -379,7 +470,9 @@ class Scene {
 
   /** The palette and the rows of it, as those of such a board. */
   pack() {
-    const { cells, wide, tall } = this;
+    const { wide, tall, veils } = this;
+    const cells = veils.size ? this.cells.slice() : this.cells;
+    for (const [i, [r, g, b, covers]] of veils) if (cells[i] < 0 && covers >= FAINTEST) cells[i] = thin(roughly(Math.round(r) << 16 | Math.round(g) << 8 | Math.round(b)), Math.min(254, Math.round(covers * 255)));
     // Which colours there are, and how many of each. A table of our own: this looks at every place in it.
     const [keys, many, letters] = [new Int32Array(SLOTS).fill(-2), new Uint32Array(SLOTS), new Uint16Array(SLOTS)];
     const is = new Uint16Array(cells.length);
@@ -395,16 +488,16 @@ class Scene {
       many[slot]++;
       is[i] = slot;
     }
-    const colours = found.filter((slot) => keys[slot] >= 0).sort((a, b) => many[b] - many[a]);
+    const colours = found.filter((slot) => keys[slot] !== -1).sort((a, b) => many[b] - many[a]);
     found.forEach((slot) => { letters[slot] = NOTHING; });
     colours.forEach((slot, i) => { letters[slot] = LETTERS[i]; });
     for (let i = 0; i < is.length; i++) is[i] = letters[is[i]];
     const text = Buffer.from(is.buffer);
     return {
-      palette: Object.fromEntries(colours.map((slot) => [String.fromCharCode(letters[slot]), code(keys[slot])])),
+      palette: Object.fromEntries(colours.map((slot) => [String.fromCharCode(letters[slot]), codeOf(keys[slot])])),
       rows: Array.from({ length: tall }, (_, y) => text.toString('utf16le', y * wide * 2, (y + 1) * wide * 2)),
     };
   }
 }
 
-module.exports = { Scene, piece, redLight, INSIDE, WOODS };
+module.exports = { Scene, piece, redLight, moonlight, inAir, NEAR, INSIDE, WOODS };

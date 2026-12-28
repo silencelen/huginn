@@ -1,8 +1,8 @@
 'use strict';
 /**
  * The moon as it is after each sixteenth of its month, and the way it lays on the water under it. Where it is in the sky, and which of
- * these it is tonight, the garden says (lib/buddy/garden.js). That also paints what of it has no sun, which is hardly another colour than
- * the sky it is in: here there is nothing of that, and nothing at all in the first picture.
+ * these it is tonight, the garden says (lib/buddy/garden.js). What of it has no sun is painted there too, in a faint light over whatever sky it
+ * is in (lib/buddy/heavens.js discOf): here there is nothing of that, and nothing at all in the first picture.
  */
 const { frames, tone, at } = require('./kit');
 

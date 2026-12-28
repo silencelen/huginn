@@ -139,7 +139,7 @@ function previewLines(lines, max = 3) {
  * matching is deliberately strict: options must be numbered from 1, contiguous,
  * and at a consistent indent.
  */
-function detectNumberedPrompt(lines) {
+function detectNumberedPrompt(lines, { body = false } = {}) {
   const plain = lines.map((l) => stripAnsi(l).replace(/\s+$/, ''));
   let lastContent = -1;
   for (let i = plain.length - 1; i >= 0; i--) {
@@ -318,7 +318,8 @@ function detectNumberedPrompt(lines) {
   }
   if (!question) question = questionFallback;
   const recommended = consentRecommended(plain, opts);
-  const bodyDigest = dialogBodyDigest(plain, firstIdx, optRows);
+  const shows = dialogBody(plain, firstIdx, optRows);
+  const bodyDigest = bodyDigestOf(shows.rows);
   return {
     question,
     options: opts,
@@ -333,6 +334,7 @@ function detectNumberedPrompt(lines) {
     // A short digest rather than the text, because it rides every /screen poll;
     // promptFingerprint folds it in (see dialogBodyRows for why it exists).
     ...(bodyDigest ? { bodyDigest } : {}),
+    ...(body ? bodySaid(shows, optionsSaid(plain, optRows), opts.map((o) => o.label)) : {}),
   };
 }
 
@@ -420,26 +422,108 @@ function dialogTop(plain, firstIdx, optIndent) {
  *                 so the minimum over the run does not move with the caret)
  */
 function dialogBodyRows(plain, firstIdx, optRows) {
-  const rows = (optRows && optRows.length ? optRows : [firstIdx]).map((k) => indentOf(plain[k]));
-  const optIndent = Math.min(...rows);
+  return dialogBody(plain, firstIdx, optRows).rows;
+}
+
+/**
+ * The same, with the places in them where the dialog leaves a gap or draws a rule (`gaps`), and whether its top border is on the
+ * pane (`whole`): without that nobody can say what else belongs to it.
+ */
+function dialogBody(plain, firstIdx, optRows) {
+  const indents = (optRows && optRows.length ? optRows : [firstIdx]).map((k) => indentOf(plain[k]));
+  const optIndent = Math.min(...indents);
   const top = dialogTop(plain, firstIdx, optIndent);
-  const out = [];
+  const rows = [];
+  const gaps = new Set();
+  // The tab strip is the first thing under the border, and stands by itself. Any other row that looks like one is somebody's list of
+  // things to do, or a question that begins with a box.
+  let strip = top + 1;
+  while (strip < firstIdx && !plain[strip].trim()) strip++;
+  if (top < 0 || !HEADER_RE.test(plain[strip]) || (plain[strip + 1] || '').trim()) strip = -1;
   for (let k = top + 1; k < firstIdx; k++) {
     const row = plain[k];
-    if (!row.trim()) continue;
     // The dialog's own rules, whose width is the pane's and nothing else's.
-    if (RULE_RE.test(row) && indentOf(row) < optIndent) continue;
-    if (HEADER_RE.test(row)) continue;
-    out.push(row);
+    if (!row.trim() || (RULE_RE.test(row) && indentOf(row) < optIndent)) { gaps.add(rows.length); continue; }
+    if (k === strip) continue;
+    rows.push(row);
   }
-  return out;
+  return { rows, gaps, whole: top >= 0 };
 }
 
 /** The body as a short digest, or null when the dialog draws nothing above its options. */
-function dialogBodyDigest(plain, firstIdx, optRows) {
-  const rows = dialogBodyRows(plain, firstIdx, optRows);
+function bodyDigestOf(rows) {
   if (!rows.length) return null;
   return createHash('sha1').update(rows.join('\n')).digest('hex').slice(0, 12);
+}
+
+// ---- the body in words, for whoever is asked away from the screen -----------
+//
+// "Do you want to proceed?" says nothing about what it is that would proceed, so
+// a client that offers a Yes outside the session's screen has to show that too,
+// or it must not offer the Yes. The digest above only names the body; this is it.
+//
+// It rides a /screen answer only when it was asked for (`?body=1`): the frame
+// already carries the same rows among its lines, and the apps poll it for hours.
+
+/** So much of a body is said in words. More than that is read on the screen. */
+const BODY_ROWS_MAX = 40;
+const BODY_CHARS_MAX = 4000;
+/** Claude Code's own note that it draws less than there is. */
+const BODY_MORE_RE = /^\s*(?:…|\.\.\.)\s*(?:\+\s*)?\d+\s+(?:more\s+)?lines?\b/i;
+/** These have what stands beside them drawn in another order than it is in. */
+const BODY_TURNED_RE = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+const drawnTurned = (...texts) => texts.some((t) => BODY_TURNED_RE.test(t));
+/** What it advertises over a command, about the row below. It says nothing of what is asked. */
+const BODY_TIP = 'Tip: auto mode handles these prompts for you — choose "switch to auto mode" below';
+const BODY_TIP_ROWS = 6;
+/** The margin it draws beside a command of more than one row. */
+const BODY_MARGIN_RE = /^(\s*)│ ?/;
+/** Whether an answer is ticked says nothing of what it is. */
+const BODY_TICK_RE = /^(\s*(?:[❯>]\s*)?\d+\.\s+)\[[ xX✔✓]\]\s+/;
+const withoutMargin = (row) => row.replace(BODY_MARGIN_RE, '$1');
+/** Under the last option: which keys do what. */
+const BODY_KEYS_RE = /enter to select|to navigate|esc to cancel|tab\/arrows|shift\+tab to /i;
+
+/**
+ * The options that go on in the rows under them, as those are drawn: the rest of a long answer, or what it means. A button has only
+ * the first row of that, so whoever presses it has to be told of the others.
+ */
+function optionsSaid(plain, optRows) {
+  const at = [...optRows].sort((a, b) => a - b);
+  return at.flatMap((k, n) => {
+    const last = n === at.length - 1;
+    const under = [];
+    for (let j = k + 1; j < (last ? plain.length : at[n + 1]); j++) {
+      const none = !plain[j].trim() || RULE_RE.test(plain[j]);
+      if (last && (none || BODY_KEYS_RE.test(plain[j]))) break;
+      if (!none) under.push(plain[j]);
+    }
+    const pad = Math.min(...under.map(indentOf));
+    return under.length ? [plain[k].replace(BODY_TICK_RE, '$1').replace(/^\s*(?:[❯>]\s*)?/, ''), ...under.map((r) => `   ${r.slice(pad)}`)] : [];
+  });
+}
+
+/**
+ * What a dialog shows above its options: the command, the diff, the folder, and its question. `body` is its rows as they are
+ * drawn, without the indent that all of them have and with an empty row where it leaves a gap, and after those what belongs to
+ * its `options` (optionsSaid). `bodyCut`: there is more to it than that, or may be, or it is not in the order in which it is drawn,
+ * which goes for the `labels` of its options as well.
+ */
+function bodySaid({ rows, gaps, whole }, options = [], labels = []) {
+  const parts = [[]];
+  rows.forEach((row, k) => { if (gaps.has(k) && parts.at(-1).length) parts.push([]); parts.at(-1).push(row); });
+  // Only the very words, and only in the part that comes before the command: a command may say the same.
+  const first = parts[0];
+  const tip = first.findIndex((r) => r.trim().startsWith('Tip: '));
+  for (let n = 1; tip >= 0 && n <= BODY_TIP_ROWS; n++) {
+    if (first.slice(tip, tip + n).map((r) => r.trim()).join(' ') === BODY_TIP) { first.splice(tip, n); break; }
+  }
+  const said = parts.filter((p) => p.length).map((p) => (p.every((r) => BODY_MARGIN_RE.test(r)) ? p.map(withoutMargin) : p));
+  const pad = Math.min(...said.flat().map(indentOf));
+  const lines = [...said.map((p) => p.map((r) => r.slice(pad))), ...(options.length ? [options] : [])].reduce((all, p) => (all.length ? [...all, '', ...p] : p), []);
+  const body = lines.slice(0, BODY_ROWS_MAX).join('\n').slice(0, BODY_CHARS_MAX);
+  const cut = !whole || body.length < lines.join('\n').length || [...rows, ...options].some((r) => BODY_MORE_RE.test(withoutMargin(r))) || drawnTurned(...rows, ...options, ...labels);
+  return { ...(body ? { body } : {}), ...(cut ? { bodyCut: true } : {}) };
 }
 
 // ---- the folder-trust dialog, unnumbered ------------------------------------
@@ -467,7 +551,7 @@ function dialogBodyDigest(plain, firstIdx, optRows) {
 const TRUST_ROW_RE = /^\s*(❯)?\s*(No, exit|Yes, I trust this folder)\s*$/;
 const TRUST_QUESTION_RE = /Is this a project you created or one you trust\?|^Trust this folder\?$/;
 
-function detectTrustDialog(lines) {
+function detectTrustDialog(lines, { body = false } = {}) {
   const plain = (lines || []).map((l) => stripAnsi(l).replace(/\s+$/, ''));
   let i = plain.length - 1;
   while (i >= 0 && !plain[i].trim()) i--;
@@ -486,10 +570,12 @@ function detectTrustDialog(lines) {
   const q = plain.slice(Math.max(0, rows[0] - 20), rows[0]).map((t) => t.trim()).find((t) => TRUST_QUESTION_RE.test(t));
   if (!q) return null;
   // The folder it asks about is in the body: a trust answer binds to the path.
-  const bodyDigest = dialogBodyDigest(plain, rows[0], rows);
+  const shows = dialogBody(plain, rows[0], rows);
+  const bodyDigest = bodyDigestOf(shows.rows);
   return {
     question: q.slice(0, 240), options, multiSelect: false, unnumbered: true,
     ...(bodyDigest ? { bodyDigest } : {}),
+    ...(body ? bodySaid(shows) : {}),
   };
 }
 
@@ -572,7 +658,7 @@ function accountDialogUp(lines) {
   return !!foot && (ACCOUNT_FOOT_RE.test(foot.says) || accountDialogAt(plain) !== null);
 }
 
-function detectAccountDialog(lines) {
+function detectAccountDialog(lines, { body = false } = {}) {
   const plain = plainRows(lines);
   const at = accountDialogAt(plain);
   if (!at) return null;
@@ -600,19 +686,25 @@ function detectAccountDialog(lines) {
   if (options.length < 2 || options.filter((o) => o.selected).length !== 1) return null;
   if (new Set(options.map((o) => o.label)).size !== options.length) return null;
   // The two accounts it names are half of what is asked: an answer binds to them.
-  const body = plain.slice(at.body, first).filter((r) => r.trim());
-  const bodyDigest = body.length ? createHash('sha1').update(body.join('\n')).digest('hex').slice(0, 12) : null;
+  const rows = plain.slice(at.body, first).filter((r) => r.trim());
+  const bodyDigest = bodyDigestOf(rows);
+  const shows = { rows: [plain[at.body - 1], ...rows], gaps: new Set([1]), whole: true };
   return {
     question: ACCOUNT_QUESTION, options, multiSelect: false, unnumbered: true,
     ...(bodyDigest ? { bodyDigest } : {}),
+    ...(body ? bodySaid(shows) : {}),
   };
 }
 
-/** The question on this pane: the account question, a numbered selector, or the unnumbered trust dialog. */
-function detectPrompt(lines) {
+/**
+ * The question on this pane: the account question, a numbered selector, or the unnumbered trust dialog.
+ *
+ * @param opts.body also what it is about, in words (bodySaid)
+ */
+function detectPrompt(lines, opts) {
   // The account question first: it is the last thing on the pane or it is not up at all, while a
   // numbered list in the conversation above it can look like a selector.
-  return detectAccountDialog(lines) || detectNumberedPrompt(lines) || detectTrustDialog(lines);
+  return detectAccountDialog(lines, opts) || detectNumberedPrompt(lines, opts) || detectTrustDialog(lines, opts);
 }
 
 // ---- any other unnumbered selector -------------------------------------------
@@ -1478,7 +1570,7 @@ function exitDialog(lines) {
 module.exports = {
   boxTopRule,
   screenHash, stripAnsi, previewLines, detectPrompt, promptFingerprint, multiToggleDigits,
-  detectTrustDialog, detectUnnumberedSelector, detectAccountDialog, accountDialogUp, dialogBodyRows, drawsAskRows,
+  detectTrustDialog, detectUnnumberedSelector, detectAccountDialog, accountDialogUp, dialogBodyRows, drawsAskRows, drawnTurned,
   consentRecommended,
   sameConsent,
   parseModelPicker, modelPickerShown,

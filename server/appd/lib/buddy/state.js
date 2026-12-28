@@ -42,8 +42,9 @@
  *
  * Its works are kept apart (the hub's works store), since they only grow.
  *
- * ⚠ THE SOUL STAYS HIDDEN. view() is the only shape that leaves for a client, and it
- * carries looks, mood and words; never personality, voice, likes or the soul.
+ * ⚠ THE SOUL STAYS HIDDEN. view() is the only shape of it that leaves for a client, and it
+ * carries looks, mood and words; never personality, voice, likes or the soul. What it is like
+ * is on its birth certificate (birth.js), for those who ask for that, and only once it has hatched.
  */
 
 const { isDeepStrictEqual } = require('util');
@@ -58,6 +59,7 @@ const B = require('./builds');
 const T = require('./together');
 const R = require('./rockets');
 const SK = require('./skies');
+const DO = require('./doings');
 const { THOUGHTS } = require('./thoughts');
 const { KINDS } = require('./works');
 const { LEARNED_MAX, appendLearned, familySaying } = require('./soul');
@@ -79,6 +81,8 @@ const TREAT_SIZES = ['snack', 'meal', 'feast'];
 const TREAT_STATES = ['cooking', 'done', 'failed'];
 /** What the hub keeps of its own words and notes. */
 const LINES_KEEP = 30;
+/** Of its last so many it says none in nearly the same words again. */
+const NEAR_KEEP = 8;
 const MEMORY_KEEP = 40;
 const NEWS_KEEP = 40;
 /** Play counts toward its life at most this often per kind (a held-down pet is one pet). */
@@ -143,6 +147,7 @@ function freshState({ seed = newSeed(), now = Date.now() } = {}) {
     odd: null,
     weather: null,
     snowman: null,
+    doings: DO.none(),
     party: null,
     feasts: newFeasts(),
     settings: { route: 'plan', tz: null, place: null },
@@ -270,8 +275,8 @@ function normalMember(raw, generation, { grown, born, full, from, repairs }) {
   if (!upTo(NAME_MAX)(genome.name)) { genome.name = grown.name; mended.push('its name'); }
   if (mended.length) repairs.push(`generation ${generation}: ${mended.length > 5 ? 'its genes were' : `${mended.join(', ')} ${mended.length > 1 ? 'were' : 'was'}`} grown again`);
   const lost = [];
-  const { name, bornAt, retiredAt, saying, wrote, heir, calls, book, ways, wish, mind } = readParts(m, full && from ? { ...from, book: null } : from, {
-    name: [upTo(NAME_MAX), genome.name], bornAt: [count, born], retiredAt: [orNull(count), null], saying: [orNull(upTo(LINE_MOST)), null], wrote: [orNull(upTo(MIND.LETTER_MAX)), null],
+  const { name, bornAt, bornOn, retiredAt, saying, wrote, heir, calls, book, ways, wish, mind } = readParts(m, full && from ? { ...from, book: null } : from, {
+    name: [upTo(NAME_MAX), genome.name], bornAt: [count, born], bornOn: [orNull(isDay), null], retiredAt: [orNull(count), null], saying: [orNull(upTo(LINE_MOST)), null], wrote: [orNull(upTo(MIND.LETTER_MAX)), null],
     heir: [orNull(upTo(NAME_MAX)), null], calls: [orNull(soundCalls), null],
     ways: [soundWays, newWays()], wish: [orNull(soundWish), null], mind: [(v) => Array.isArray(v) && v.every(oneOf(THOUGHTS)), []],
     book: [(b) => isObj(b) && count(b.pages) && b.pages <= L.BOOK_PAGES, { pages: full ? L.BOOK_PAGES : 0 }],
@@ -283,6 +288,7 @@ function normalMember(raw, generation, { grown, born, full, from, repairs }) {
     genome,
     name,
     bornAt,
+    bornOn,
     retiredAt,
     book: { pages: book.pages, stage: L.stageAt(book.pages), full: book.pages >= L.BOOK_PAGES },
     learned: readList('learned', m.learned, from && from.learned, upTo(LINE_MOST), lost).slice(-LEARNED_MAX),
@@ -437,6 +443,7 @@ function normalize(raw, { now = Date.now(), seed, repairs = [], spare = null } =
   s.weather = only(['of', 'at', 'is', 'ices', 'since', 'rained', 'dry'], readParts(raw, from, { weather: [orNull(SK.isKept), null] }, lost).weather);
   const { snowman } = readParts(raw, from, { snowman: [orNull(soundSnowman), null] }, lost);
   s.snowman = snowman && { ...only(['by', 'on', 'at', 'spot', 'melts'], snowman), rests: count(snowman.rests) ? snowman.rests : null };
+  s.doings = normalDoings(raw.doings, from && from.doings, lost);
   s.rockets = readParts(raw.rockets, from && from.rockets, { day: [orNull(isDay), null], long: [orNull(isDay), null], lit: [orNull(isDay), null], why: [orNull((v) => ['project', 'day'].includes(v)), null], many: [count, 0], asked: [count, 0], heard: [(v) => Array.isArray(v) && v.length <= R.HEARD && v.every(count), []] }, lost, 'rockets.');
   if (alive) s.party = only(['from', 'to', 'at', 'seen'], readParts(own, from, { party: [orNull(soundParty), null] }, lost).party);
   for (const k of ['route', 'tz', 'place']) {
@@ -513,6 +520,16 @@ function normalOutings(raw, from, lost) {
     finds, story: only(['seq', 'to', 'day', 'generation', 'text'], story),
   };
 }
+/** What it gets up to by itself, each of what takes days by itself, and each line of what it has done and of what lies there. */
+function normalDoings(raw, from, lost) {
+  const is = isObj(raw) ? raw : {};
+  const lines = (v) => (isObj(v) ? Object.entries(v) : v === undefined ? v : null);
+  const tally = (k) => Object.fromEntries(readList(`doings.${k}`, lines(is[k]), from && lines(from[k]), DO.isCounted, lost, ([what]) => what));
+  return {
+    ...readParts(raw, from, DO.PARTS, lost, 'doings.'), big: readParts(is.big, from && from.big, DO.LARGE, lost, 'doings.big.'), last: tally('last'), often: tally('often'),
+    left: readList('doings.left', is.left, from && from.left, DO.isLeft, lost, ({ what }) => what).slice(-DO.LEFT_MOST),
+  };
+}
 const soundBuild = (steps) => (v) => isObj(v) && isNumber(v.by) && isDay(v.on) && isNumber(v.step) && v.step <= steps;
 const soundCrop = (v) => isObj(v) && isDay(v.day) && B.isKinds(v.kinds) && oneOf(B.CROPS)(v.season) && Number.isInteger(v.grown) && v.grown >= 0 && v.grown <= B.RIPE;
 const soundBasket = (v) => isObj(v) && B.isKinds(v.kinds) && isDay(v.until);
@@ -585,12 +602,13 @@ function living(state) {
   return m && m.retiredAt === null ? m : null;
 }
 
-function newMember(genome, { now, saying = null }) {
+function newMember(genome, { now, day, saying = null }) {
   return {
     generation: genome.generation,
     genome,
     name: genome.name,
     bornAt: now,
+    bornOn: day,
     retiredAt: null,
     book: L.newBook(),
     learned: [],
@@ -605,6 +623,23 @@ function newMember(genome, { now, saying = null }) {
     mind: [],
     stats: newStats(),
   };
+}
+
+/** The day on which [m] hatched, one of the family of [state]: what was noted there and then, whatever clock they live by now. */
+const bornOn = (state, m, serverZone = null) => m.bornOn || dayKey(m.bornAt, offsetMinutes(state, m.bornAt, serverZone));
+
+/**
+ * That day noted for whoever hatched before it was, by the clock they live by now: from then on it stays. The first one hatched on the day
+ * its family and its person met.
+ */
+function noteDays(state, serverZone = null) {
+  if (!state.hatch || (state.hatch.day && state.family.every((m, i) => (i ? m.bornOn : m.bornOn === state.hatch.day)))) return state;
+  const s = structuredClone(state);
+  const [first] = s.family;
+  s.hatch.day ||= dayKey(s.hatch.at, offsetMinutes(s, s.hatch.at, serverZone));
+  first.bornOn = s.hatch.day;
+  for (const m of s.family) m.bornOn = bornOn(s, m, serverZone);
+  return s;
 }
 
 /**
@@ -629,12 +664,13 @@ function hatch(state, { client, now = Date.now(), tz, told = [], brought = null,
   s.rest = { seenAt: now, abedAt: 0, upAt: 0, joyAt: 0, ahead: 0 };
   s.trip = null;
   s.party = null;
+  // The day it is for them there and then, wherever they are in the years after that.
+  const day = dayKey(now, offsetMinutes(s, now, serverZone));
   if (!s.hatch) {
-    const m = newMember(G.genomeFromSeed(s.seed), { now });
+    const m = newMember(G.genomeFromSeed(s.seed), { now, day });
     m.memory.push(PERSON.hatched);
     s.family = [m];
-    // The day it is for them there and then, wherever they are in the years after that.
-    s.hatch = { at: now, client, day: dayKey(now, offsetMinutes(s, now, serverZone)) };
+    s.hatch = { at: now, client, day };
     s.egg = null;
     return { state: s, events: ['hatched'] };
   }
@@ -642,7 +678,7 @@ function hatch(state, { client, now = Date.now(), tz, told = [], brought = null,
   const genome = childOf(parent);
   const saying = familySaying(parent.learned, genome.seed);
   parent.retiredAt = now;
-  const child = newMember(genome, { now, saying });
+  const child = newMember(genome, { now, day, saying });
   child.heard = told.map((w) => w.id);
   // As far back as it can remember.
   for (const w of told) child.memory.push(cleanLine(`In my egg ${parent.name} told me of ${w.title}, a ${w.kind} by ${w.maker}.`, 160));
@@ -774,7 +810,7 @@ const leaveDays = (state) => ({ ...state, days: state.days.slice(-D.KEEP) });
  */
 function lastDays(state, now, offset, { before = null, many = DAYS_TOLD } = {}) {
   const m = living(state);
-  const born = dayKey(m.bornAt, offset);
+  const born = m.bornOn || dayKey(m.bornAt, offset);
   return daysBy(state, now, offset).filter((d) => d.kind !== null && d.day >= born && (!before || d.day < before)).slice(-many).flatMap((d) => {
     const on = WEEKDAYS[new Date(`${d.day}T00:00:00Z`).getUTCDay()];
     return d.line && d.by === m.generation ? [`On ${on} I wrote in my diary: ${d.line}`] : DAY_WORDS[d.kind] ? [`${on} ${DAY_WORDS[d.kind]}`] : [];
@@ -1030,9 +1066,11 @@ function snowGoes(state, today, now = Date.now()) {
 const litRockets = (state, due, today) => ({ ...state, rockets: R.litOn(state.rockets, due, today) });
 /** The projects that were over at these [times] have been counted. */
 const heardOfProjects = (state, times) => ({ ...state, rockets: R.heardOf(state.rockets, times) });
-/** No day of all that, of its rockets, of its snowman and of what it has thought of since is one still to come on [today], where that is certain. */
+/** What it gets up to by itself, and what lies there of that (doings.js). */
+const getsUpTo = (state, doings) => (doings === state.doings ? state : { ...state, doings });
+/** No day of all that, of its rockets, of its snowman, of what it gets up to and of what it has thought of since is one still to come on [today], where that is certain. */
 function daysRight(state, today, now = Date.now()) {
-  const right = { builds: B.rightOn(state.builds, today), rockets: R.rightOn(state.rockets, today, now), snowman: SK.rightOn(state.snowman, today, now), mind: { ...state.mind, turns: AGAIN.rightOn(state.mind.turns, today, now) } };
+  const right = { builds: B.rightOn(state.builds, today), rockets: R.rightOn(state.rockets, today, now), snowman: SK.rightOn(state.snowman, today, now), doings: DO.rightOn(state.doings, today, now), mind: { ...state.mind, turns: AGAIN.rightOn(state.mind.turns, today, now) } };
   return Object.keys(right).every((k) => isDeepStrictEqual(right[k], state[k])) ? state : { ...state, ...right };
 }
 
@@ -1458,7 +1496,15 @@ function linesOf(state) {
 
 /** What is left of a line that is said in another way: its letters. A short one, "Hm?", may come as often as it likes. */
 const lettersOf = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-const saidAlready = (state, text) => lettersOf(text).length > 12 && linesOf(state).some((l) => lettersOf(l.text) === lettersOf(text));
+const wordsOf = (text) => new Set(text.toLowerCase().replace(/['’]/g, '').match(/[\p{L}\p{N}]+/gu) || []);
+/** Two lines are the same to whoever hears them if more than two thirds of all their words are in both. */
+function nearly(a, b) {
+  const [x, y] = [wordsOf(a), wordsOf(b)];
+  const both = [...x].filter((w) => y.has(w)).length;
+  return both * 3 > (x.size + y.size - both) * 2;
+}
+const saidAlready = (state, text) => lettersOf(text).length > 12
+  && linesOf(state).some((l, n, all) => lettersOf(l.text) === lettersOf(text) || n >= all.length - NEAR_KEEP && nearly(l.text, text));
 
 /**
  * A line as a client is shown it. One that is [over] (moments.js isOver) has no words any more: clients show the last one for some minutes, and none
@@ -1504,7 +1550,7 @@ function view(state, ctx = {}) {
       ...looksOf(m),
       mood: mood ? {
         pose: mood.pose, mood: mood.mood, energy: mood.energy, weather: mood.weather, outfit: mood.outfit,
-        zoomies: mood.zoomies, sign: mood.sign, popOut: mood.popOut, wander: mood.wander, stroll: mood.stroll, settled: mood.settled, keen: mood.keen, intensity: mood.intensity,
+        zoomies: mood.zoomies, sign: mood.sign, popOut: mood.popOut, wander: mood.wander, stroll: mood.stroll, settled: mood.settled, keen: mood.keen, intensity: mood.intensity, why: mood.why,
       } : null,
       dressed: state.dressed,
       wardrobe: wardrobe(state),
@@ -1533,8 +1579,8 @@ function familyView(state) {
 
 module.exports = {
   STATE_VERSION, CLIENTS, HATCHES_IN, ROUTES, TREAT_SIZES, GAMES, AT_HOME, OUT_THERE, PLAYED, newPlayed, wentOf, LINES_KEEP, MEMORY_KEEP, PLAY_EVERY_MS, WARDROBE, EGG_RESTS_MS, TO_BED_MS, AWAY_MS, JOURNEY_MS, TOLD_MAX,
-  triesOf, tried, lately, freshState, refusal, normalize, endTreat, living, linesOf, lineView, saidAlready, childOf, hatch, hatches, comes, came, eggView, tellEgg, climbed, countDay, daysBy, leaveDays, lastDays, writeLife, partyNow, partied, hadCake, litLanterns, sawFireworks, lived, play, addLine, note, markMoment, forgetMoment, learn,
+  triesOf, tried, lately, freshState, refusal, normalize, endTreat, living, linesOf, lineView, saidAlready, childOf, bornOn, noteDays, hatch, hatches, comes, came, eggView, tellEgg, climbed, countDay, daysBy, leaveDays, lastDays, writeLife, partyNow, partied, hadCake, litLanterns, sawFireworks, lived, play, addLine, note, markMoment, forgetMoment, learn,
   mayDecide, think, unthink, turns, turned, unturned, askedIdea, endIdea, letGo, placed, packs, unpacks, readySince, leaves, findsThere, turnsBack, comesHome, stands, heardStory, mayMakeThere, setHush, hushed, wardrobe, dress, patchSettings, placeFrom, goneFor, setRight, inBed, comesBy, upAgain, nightGoesOn, mayTravel, hemisphereOf, zoneBy, offsetMinutes, theirOffset, dayKey, startTreat, wantsToMake, unstart, treatOf, treatView, finishTreat, noteNews,
   view, familyView,
-  grows, begins, builds, looksUp, daysRight, huginnCame, heardTale, litRockets, heardOfProjects, did, hearsWeather, buildsSnowman, keepsSnowman, snowGoes, SNOWMEN_MANY,
+  grows, begins, builds, looksUp, daysRight, huginnCame, heardTale, litRockets, heardOfProjects, did, hearsWeather, buildsSnowman, keepsSnowman, snowGoes, getsUpTo, SNOWMEN_MANY,
 };

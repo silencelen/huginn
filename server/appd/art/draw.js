@@ -27,6 +27,8 @@ const builds = require('./builds');
 const { YEARS, apple } = require('./apple');
 const { moons, ways } = require('./heaven');
 const { weather } = require('./weather');
+const { doings } = require('./doings');
+const { toys } = require('./toys');
 
 const OUT = path.join(__dirname, '..', 'lib', 'buddy', 'drawn');
 
@@ -54,7 +56,8 @@ function inOne(season) {
 function draw(out = OUT) {
   fs.mkdirSync(out, { recursive: true });
   const { fire, sails, clouds, boats, gull } = moves;
-  write(out, 'things', { nest: nest(), fire: fire(), sails: sails(), gull: gull(), ...Object.fromEntries(clouds().map((a, i) => [`cloud ${i}`, a])), ...Object.fromEntries(boats().map((a, i) => [`boat ${i}`, a])), ...outside(), moon: moons(), 'moon way': ways(), raven: raven(), 'raven far': distant(), 'raven lantern': lantern(), cloth: cloth(), ...clothesline(), ...builds.builds(), ...weather() });
+  const { 'hole earth': hole, chest } = toys();
+  write(out, 'things', { nest: nest(), fire: fire(), sails: sails(), gull: gull(), ...Object.fromEntries(clouds().map((a, i) => [`cloud ${i}`, a])), ...Object.fromEntries(boats().map((a, i) => [`boat ${i}`, a])), ...outside(), moon: moons(), 'moon way': ways(), raven: raven(), 'raven far': distant(), 'raven lantern': lantern(), cloth: cloth(), ...clothesline(), ...builds.builds(), ...weather(), ...doings({ hole, chest: chest[1] }) });
   for (const season of SEASONS) write(out, season, inOne(season));
   for (const look of Object.keys(LOOKS)) write(out, `rooms-${look}`, rooms(look));
   write(out, 'rooms-away', camps());

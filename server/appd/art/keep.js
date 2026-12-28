@@ -39,6 +39,7 @@ function write(out, name, all) {
       ...(first.seats && { seats: first.seats }),
       ...(first.hangs && { hangs: first.hangs }),
       ...(first.door && { door: [first.door[0] - fx, first.door[1] - fy] }),
+      ...(first.leaf && { leaf: [first.leaf[0] - fx, first.leaf[1] - fy, ...first.leaf.slice(2)] }),
       ...(first.lamps?.length && { lamps: first.lamps.map(([x, y, ...more]) => [+(x - x0).toFixed(2), +(y - y0).toFixed(2), ...more]) }),
       ...(first.bare !== undefined && { bare: first.bare - x0 }),
       ...(first.shades.length && { shades: first.shades.map(([x, y, w, h]) => [+(x - x0).toFixed(2), +(y - y0).toFixed(2), w, h]) }),

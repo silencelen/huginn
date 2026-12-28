@@ -35,6 +35,8 @@ function round(it, cx, cy, r, { frame = R.cream, cross = true } = {}) {
 function door(it, cx, foot, w, h, ramp = R.wood, { frame = R.stone, step = true, arch = w / 2, light = false, lamp = 0 } = {}) {
   const x = Math.round(cx - w / 2);
   it.door = [cx, foot];
+  // What opens of it, from its first column and row on, and how high its round top is.
+  it.leaf = [x, foot - h, w, h, Math.floor(arch)];
   it.fill(x - 2, foot - h - 2, x + w + 1, foot, arched(x - 2, foot - h - 2, w + 4, h + 2, arch + 1.5), (px, py) => tone(frame, (px < cx ? 4 : 2.6) - (at(Math.floor(px / 3), Math.floor(py / 4), 5) > 0.7 ? 0.8 : 0)));
   it.fill(x, foot - h, x + w, foot, arched(x, foot - h, w, h, arch), light ? (px, py) => tone(R.gold, 3 + (py - foot + h) / h) : planks(ramp, { w: 3, t: 3.1, lit: (px) => -(px - cx) * 0.12 }), light ? HOT : null);
   if (!light) { it.set(x + w - 2, foot - Math.floor(h * 0.42), R.gold[4]); it.set(x + w - 2, foot - Math.floor(h * 0.42) + 1, R.gold[2]); it.rect(x, foot - h + arch, 1, h - arch, ramp[1]); }

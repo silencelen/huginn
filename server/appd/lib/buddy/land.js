@@ -20,16 +20,16 @@ const NIGHT = {
   blue: ['#5f86b4', '#3a5f94', '#243f6b'], red: ['#c06a70', '#96404c', '#662a3a'], plum: ['#8d78bd', '#655092', '#45346c'], teal: ['#4f9a8e', '#2f6f69', '#1f4e4d'],
   gold: ['#f6dc8c', '#c99a3c', '#8a6326'], rose: ['#c5aab6', '#a78897', '#7d6476'], sand: ['#c9bba6', '#a99a87', '#7c705f'],
 };
-/** What a season changes of that; summer is as they are. [leaves] is for bushes that are not all alike, [bloom] is blossom on them, and [snow] lies on everything. */
+/** What a season changes of that; summer is as they are. [snow] lies on everything. [leaves] and [bloom], blossom, are on bushes: those have no colours for the night here, but are in the light of the land then (toys.js). */
 const SEASONS = {
   spring: {
     day: { leaf: ['#cdec90', '#8ccc5c', '#4f9444'], bloom: ['#ffd3de', '#ffb3c1', '#fff1f4'] },
-    night: { leaf: ['#4a9a6c', '#33785a', '#235443'], bloom: ['#b58aa6', '#9a7396', '#c9adc2'] },
+    night: { leaf: ['#4a9a6c', '#33785a', '#235443'] },
   },
   summer: { day: {}, night: {} },
   autumn: {
     day: { leaves: [['#ffd97a', '#e8b23a', '#a8781f'], ['#ffb45e', '#e07b2a', '#9c4a1c'], ['#ee8a62', '#c9482f', '#842a24']] },
-    night: { leaves: [['#a8905a', '#80683a', '#54442c'], ['#a5744c', '#7c5034', '#502f2a'], ['#9a5c4e', '#74403c', '#4a2a32']] },
+    night: {},
   },
   winter: {
     day: { leaf: ['#a9c8a8', '#5f9a72', '#3d7058'], snow: ['#ffffff', '#e3eef4'] },
@@ -53,7 +53,18 @@ const inkOn = (ground) => { const [dark, pale] = INKS; return contrast(dark, gro
 /** The letters of a palette, in the order they are given out: what needs no escaping in JSON, and not "."; and after those some that take two bytes, so that no picture runs out of them. */
 const LETTERS = [...Array.from({ length: 94 }, (_, i) => 33 + i), ...Array.from({ length: 64 }, (_, i) => 192 + i)].map((c) => String.fromCharCode(c)).filter((c) => !'."\\'.includes(c));
 
-const mix = (a, b, t) => `#${[1, 3, 5].map((i) => { const [p, q] = [a, b].map((c) => parseInt(c.slice(i, i + 2), 16)); return Math.round(p + (q - p) * t).toString(16).padStart(2, '0'); }).join('')}`;
+/** Two letters of a colour, from [0] to [1]. */
+const letters = (much) => Math.round(much * 255).toString(16).padStart(2, '0');
+/** So much of [b] over [a], of which two more letters say how much it covers of what is behind it: that is more then. */
+function over(a, b, t) {
+  const was = parseInt(a.slice(7), 16) / 255;
+  const all = 1 - (1 - was) * (1 - t);
+  return all > 0 ? `${mix(a.slice(0, 7), b, t / all)}${all < 1 ? letters(all) : ''}` : a;
+}
+/** The colour between [a] and [b], which has [t] of the second. */
+const mix = (a, b, t) => (a.length > 7 ? over(a, b, t) : `#${[1, 3, 5].map((i) => { const [p, q] = [a, b].map((c) => parseInt(c.slice(i, i + 2), 16)); return Math.round(p + (q - p) * t).toString(16).padStart(2, '0'); }).join('')}`);
+/** There is nothing here, but what shines on it lies there half see-through. */
+const NOTHING = '#00000000';
 
 /** The line round things by day and by night, and what is mixed into the colour of something for its edge. */
 const LINES = [DAY.line, NIGHT.line];
@@ -209,4 +220,4 @@ function snow(b, T) {
   }
 }
 
-module.exports = { DAY, NIGHT, SEASONS: Object.keys(SEASONS), WEATHERS, colours, inkOn, Board, mix, snow };
+module.exports = { DAY, NIGHT, SEASONS: Object.keys(SEASONS), WEATHERS, colours, inkOn, Board, NOTHING, mix, snow };

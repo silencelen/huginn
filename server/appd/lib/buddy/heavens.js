@@ -6,6 +6,7 @@
 
 const { Board } = require('./land');
 const { framed } = require('./things');
+const { piece } = require('./drawn');
 
 const DAY = 24 * 3600_000;
 
@@ -32,6 +33,29 @@ function moonSeen(nowMs, hemisphere = 'north') {
 }
 /** How much of it shines in that picture, from 0 to 1. */
 const litIn = (n) => (1 - Math.cos((n / MONTH) * 2 * Math.PI)) / 2;
+/**
+ * All of it is there, however little of it shines: there is light from the earth on the rest, so that one sees how round it is. So large it is,
+ * and so much of that light is over whatever sky it is in. The brighter it is round it, the more that takes; a new one is only just to be seen.
+ */
+const RADIUS = 11;
+const MOONLIGHT = '#8b9bd6';
+const discOf = (n) => [RADIUS, n ? 0.28 + 0.26 * litIn(n) : 0.12];
+/** The same light in a red sky, where it would be a dark ball in that colour, and how much less of it there is. */
+const IN_RED = Object.freeze(['#ffe0c8', 0.6]);
+/**
+ * Picture [n] of it by itself, for any sky: a sheet with its foot in the middle, by night or while the sky is red. The rest of it lies over what
+ * is behind it, and the light round it is not in it.
+ */
+function moonSheet(n, { dusk = false } = {}) {
+  const [r, much] = discOf(n);
+  const [colour, less] = dusk ? IN_RED : [MOONLIGHT, 1];
+  const rest = `${colour}${Math.round(much * less * 255).toString(16).padStart(2, '0')}`;
+  const b = new Board(2 * r, 2 * r);
+  for (let i = 0; i < b.cells.length; i++) if (Math.hypot((i % b.wide) + 0.5 - r, Math.floor(i / b.wide) + 0.5 - r) < r) b.cells[i] = rest;
+  const { wide, foot, cells } = piece('moon', { night: true, n });
+  cells.forEach((c, i) => { if (c) b.put(r - foot[0] + (i % wide), r - foot[1] + Math.floor(i / wide), c); });
+  return { size: 2 * r, foot: [r, r], ...framed([b]), clips: { now: [[0, 1_000]] } };
+}
 /** What there is of it in words. */
 function moonIn(n) {
   const lit = litIn(n);
@@ -104,4 +128,4 @@ function fallingSheet() {
 /** What there is to be seen of all that tonight, in a sentence: with picture [n] of the moon, and what [falls]. */
 const tonight = (n, falls) => `Tonight there is ${moonIn(n)}${falls ? `, and there are shooting stars: the ${falls.name}` : ''}.`;
 
-module.exports = { MONTH, moonAt, moonSeen, litIn, moonIn, SHOWERS, fallsOn, fallingSheet, tonight };
+module.exports = { MONTH, MOONLIGHT, moonAt, moonSeen, litIn, discOf, moonSheet, moonIn, SHOWERS, fallsOn, fallingSheet, tonight };

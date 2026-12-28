@@ -160,6 +160,11 @@ const AT_HOME = Object.freeze({
   dig: 'I am digging over a bed for my vegetables.', boards: 'I am putting boards round my vegetable bed.', sow: 'I am sowing my vegetables.', water: 'I am watering my vegetables.', pick: 'I am bringing in my vegetables.',
   lookout: 'I am building a lookout for the stars.', stars: 'I am up on my lookout, and look at the stars.',
   watches: 'I stand at the window of the library and watch the rain.', shelters: 'I sit under the oak, and wait until the rain is over.', splashes: 'I am jumping into the puddles.', snowman: 'I am building a snowman.', skates: 'I am skating on the pond.',
+  // And what it gets up to by itself (doings.js, by scenes.js doesOf).
+  swings: 'I sit on my swing in the oak.', leaps: 'I am jumping into a heap of leaves.', boats: 'I fold paper boats, and let them go on the water.', gazes: 'I lie in the grass and look at the clouds.',
+  shadow: 'I am playing with my shadow, by the light of my lamp.', rainmusic: 'I have put my pots out into the rain, and listen to what they play.', angel: 'I am making an angel in the snow.', tea: 'I am having tea with the snowman.',
+  books: 'I am in the library, and set up all of my books in a row.', hideout: 'I sit under my blankets in the library, and read.', cart: 'I am at work on my cart.', rides: 'I am riding down the path in my cart.',
+  balloon: 'I am at work on my balloon.', floats: 'I am up in my balloon.', box: 'I am burying a box, for whoever comes after me.', unearths: 'I have found a box in the ground.',
   walks: 'I walk about in the garden.', plays: 'I am making music with the old ones.', talks: 'Huginn has come, and we tell each other about the day.',
 });
 /** What it does on a trip (outing.js doesAt): in its [shelter], or out there, with what its castle is made [of]. */

@@ -16,6 +16,9 @@
 // and a dislike (all things the buddy's feed can show it), and a main and minor
 // proclivity. The soul (soul.js) turns these into words; nothing here is shown
 // to a model directly.
+//
+// A part in parts.json has its `words`, with which the buddy tells of it in its
+// soul, and a short `name` for its birth certificate (birth.js).
 
 const crypto = require('node:crypto');
 const CATALOGUE = require('./parts.json');
@@ -71,6 +74,7 @@ function catalogueProblems(cat = CATALOGUE) {
       ids.add(p.id);
       if (!cat.tiers.includes(p.tier)) out.push(`${slot}/${p.id}: unknown tier ${p.tier}`);
       if (typeof p.words !== 'string') out.push(`${slot}/${p.id}: words must be a string`);
+      if (typeof p.name !== 'string' || !p.name) out.push(`${slot}/${p.id}: a part needs a name`);
     }
     for (const t of cat.tiers) {
       if (!parts.some((p) => p.tier === t)) out.push(`${slot}: no ${t} part`);
@@ -190,6 +194,16 @@ function rollTier(r) {
 function rollPart(r, slot, tier) {
   const p = r.pick(partsAt(slot, tier));
   return { id: p.id, tier: p.tier };
+}
+
+/**
+ * In how many of a hundred first ones that very part of [slot] is the one that is rolled, for a part of that [tier]: its tier has to be
+ * rolled, and then it among the others of that tier there, as rollPart does it. With two decimals.
+ */
+function chanceOf(slot, tier) {
+  const { tierWeights } = CATALOGUE;
+  const share = tierWeights[TIERS.indexOf(tier)] / tierWeights.reduce((a, b) => a + b, 0);
+  return Math.round((10_000 * share) / partsAt(slot, tier).length) / 100;
 }
 
 function rollAxis(r) { return r.weighted(AXIS_WEIGHTS); }
@@ -326,6 +340,6 @@ module.exports = {
   GENOME_VERSION, SLOTS, TIERS, AXES, VOICES, LIKES, DISLIKES, PROCLIVITIES,
   SHIMMER_ODDS, SHIMMER_ODDS_FROM_SHIMMERING_PARENT,
   CATALOGUE, partById, partsAt, catalogueProblems,
-  scoreDistribution, overallCutoffs, rarityOf,
+  scoreDistribution, overallCutoffs, rarityOf, chanceOf,
   genomeFromSeed, childGenome, nameFrom, unfit, mend,
 };

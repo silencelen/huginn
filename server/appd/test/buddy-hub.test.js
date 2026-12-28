@@ -283,6 +283,23 @@ test('pets and pokes: every pet counts, a poke is answered at most once a minute
   } finally { await w.close(); }
 });
 
+test('it does not say nearly the same as it has just said, and says it again when other things have been said since', async () => {
+  const w = await setup();
+  const says = ['Hey! That tickles my left ear.', 'Hey, that tickles my ear!', 'Do you hear the rain on the roof?', 'Hm?', 'Hm?', 'The ducks are late today.', 'I want soup now.', 'My lantern needs oil.', 'There is a snail on the bridge.',
+    'Look, a feather!', 'I think that it smells of snow.', 'Hey, that tickles my ear!'];
+  try {
+    await w.call('POST', '/v1/buddy/hatch', { client: 'desktop' });
+    const seq = w.hub.state().talk.seq;
+    for (const [n, text] of says.entries()) {
+      w.at(T0 + (n + 1) * 61_000);
+      w.talker.next.push({ ok: true, text, usage: { inputTokens: 10, outputTokens: 5 } });
+      assert.strictEqual((await w.call('POST', '/v1/buddy/poke')).body.speaking, true);
+      await w.hub.settle();
+    }
+    assert.deepStrictEqual(w.hub.state().talk.lines.filter((l) => l.seq > seq).map((l) => l.text), says.filter((_, n) => n !== 1));
+  } finally { await w.close(); }
+});
+
 test('hushed, it says nothing by itself', async () => {
   const w = await setup();
   try {

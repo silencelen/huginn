@@ -240,6 +240,24 @@ test('a house says where its door is, and where on its roof a flag is put up', (
   }
 });
 
+test('and all of that door is known, for whoever comes so close that it opens', () => {
+  for (const size of [0, 1, 2]) for (const night of [false, true]) {
+    const p = garden({ houses: all(size), night });
+    for (const q of p.places.filter((o) => ['house', 'shelter'].includes(o.of))) {
+      const what = `${q.house || q.shelter}, size ${size}`;
+      // A tent has only a flap of cloth, and in the music hall they play with the doors open.
+      if (q.shelter === 'tent' || q.house === 'music-hall') { assert.ok(!('opens' in q), what); continue; }
+      const [x, y, wide, tall, round] = q.opens;
+      assert.ok(q.opens.every(Number.isInteger), `${what}: ${q.opens}`);
+      assert.ok(wide >= 9 && wide <= 12 && tall >= 13 && tall <= 21 && round >= 0 && round <= tall / 2, `${what}: ${q.opens}`);
+      assert.ok(Math.abs(x + wide / 2 - q.door[0]) <= 1 && y > q.y && y + tall <= q.door[1] && y + tall >= q.door[1] - (q.shelter === 'hut' ? 8 : 5), `${what}: ${q.opens} at ${q.door}`);
+      // The hut stands a little over the ground. Something else is all round it: a frame, and nothing of the door goes on over that.
+      const [left, right] = [x - 1, x + wide].map((at) => colourAt(p, at, y + tall - 4));
+      assert.ok(![left, right].includes(colourAt(p, x + 1, y + tall - 4)), `${what}: ${[left, right]}`);
+    }
+  }
+});
+
 /** A flower in every bed: of each kind some, and now and then a bud. */
 const inEveryBed = BEDS.map((_, bed) => ({ day: `day ${bed}`, bed, kind: [...KINDS, null][bed % 6] }));
 /** Something brought home in every corner, all of it in its place: another thing there with every [turn]. */
@@ -459,7 +477,7 @@ test('the tree grows a branch with every generation, and none of its nests moves
   const by = seven.wide - six.wide;
   assert.deepStrictEqual(seven.places.filter((q) => q.of === 'elder').slice(0, 6), before);
   const on = ([x, y]) => [x + by, y];
-  const along = (q) => ({ ...q, x: q.x + by, ...(q.door && { door: on(q.door) }), ...(q.flag && { flag: on(q.flag) }) });
+  const along = (q) => ({ ...q, x: q.x + by, ...(q.door && { door: on(q.door) }), ...(q.opens && { opens: [q.opens[0] + by, ...q.opens.slice(1)] }), ...(q.flag && { flag: on(q.flag) }) });
   assert.deepStrictEqual(seven.places.filter((q) => q.of !== 'elder'), six.places.filter((q) => q.of !== 'elder').map(along));
   assert.deepStrictEqual([seven.stand[0], seven.walk[1]], [six.stand[0] + by, six.walk[1] + by]);
 });

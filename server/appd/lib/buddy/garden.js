@@ -41,7 +41,7 @@ const { isTrouble, isHazy, hidesSun } = require('./sky');
 const F = require('./festive');
 const { found, FOUND_FOOT } = require('./thoughts');
 const { framed } = require('./things');
-const { litIn } = require('./heavens');
+const { litIn, discOf, MOONLIGHT } = require('./heavens');
 
 /** How long the land is and how high, and how much of it is home (art/walk.js). */
 const LAND = Object.freeze({ wide: 2645, tall: 300, home: 1060 });
@@ -281,17 +281,24 @@ function perchOf(houses, on = null) {
 const CLOUDS = { many: [230, 80, 52], covered: 34, rows: [40, 122], clear: 54 };
 /** Where the rainbows end, on their left side, and how far that is from their middle: over home, and over the sea. */
 const BOWS = Object.freeze([[404, 104], [beyond(1180), 86]]);
+/** So much of its colours there is in the sky. */
+const BRIGHT = 0.62;
 /** Where the sun is in it, which none of them hides: over home, the mountains and the sea. */
 const SUNS = [348, beyond(574), beyond(1262)];
 /** And the moon, by the middle of it: there as well, only low over the sea and beside the hut, where one sees it from in there; and beside the lookout, from where it is looked at. */
 const MOONS = Object.freeze([[348, 114], [990, 101], [beyond(575), 120], [beyond(1212), 158]].map(Object.freeze));
 /** The light round it, in rings: how far each of them goes, and how much of that there is in the sky when it is full. */
 const HALO = Object.freeze([[30, 0.08], [22, 0.11], [15, 0.16]]);
-const MOONLIGHT = '#8b9bd6';
-/** All of it is there every night, and what has no sun is only just to be seen: so large it is, and so much of that colour is in it. */
-const DISC = Object.freeze([11, 0.12]);
 /** The first row of the water of the sea. */
 const SEA = TURF - 29;
+/** The clouds in so [wide] a sky: { which, x, y } each, its picture, and the column and the row of its foot. In a mist there are none. */
+function cloudsOver(wide, { weather = null, clouds = 1, trees = 1 } = {}) {
+  const all = [];
+  if (isHazy(weather)) return all;
+  const r = stream('clouds', trees);
+  for (let x = r.int(40); x < wide; x += Math.round((hidesSun(weather) ? CLOUDS.covered : CLOUDS.many[clouds]) * (0.7 + r.int(60) / 100))) all.push({ x, which: r.int(3), y: CLOUDS.rows[0] + r.int(CLOUDS.rows[1] - CLOUDS.rows[0]) });
+  return all;
+}
 /** Whether a cloud over that column of the land would hide one of them. */
 const hidesOne = (x) => [...SUNS, ...MOONS.map(([mx]) => mx)].some((it) => Math.abs(x - it) < CLOUDS.clear);
 /**
@@ -302,7 +309,7 @@ function moonOver(s, n, dx = 0, dy = 0) {
   const lit = litIn(n);
   for (const [mx, my] of MOONS) {
     const [x, y] = [mx + dx, my + dy];
-    for (const [r, much] of [...HALO.map(([far, most]) => [far, most * Math.sqrt(lit)]), DISC]) s.colourSky([x - r, y - r], [x + r, y + r], much, (px, py) => Math.hypot(px + 0.5 - x, py + 0.5 - y) < r && MOONLIGHT);
+    for (const [r, much] of [...HALO.map(([far, most]) => [far, most * Math.sqrt(lit)]), discOf(n)]) s.colourSky([x - r, y - r], [x + r, y + r], much, (px, py) => Math.hypot(px + 0.5 - x, py + 0.5 - y) < r && MOONLIGHT);
     s.stamp('moon', x, y, { n, sky: true });
   }
   if (lit > 0.1) s.stamp('moon way', MOONS.at(-1)[0] + dx, SEA + dy, { n: Math.min(2, Math.floor(lit * 3)), water: true });
@@ -373,6 +380,7 @@ function paintBuilds(s, off, { patch, lookout }) {
  * @param finds   { n, find, spot, placed } of what it brought from its trips: it stands in one of the places SHOWN once it is placed
  * @param clothes the names of those that have their place on the line. None: there is no line. What hangs there is not in the picture, only its pegs are
  * @param builds  what it has built at home, and how that looks now (builds.js seenAs)
+ * @param swings  whether it is on its swing: that hangs in the tree beside the silo then, in place of the one that tree has (scenes.js)
  * @param tree    how many years old its apple tree is, or null: there is none before they have met
  * @param moon    which picture of the moon there is (heavens.js moonSeen), or null while nobody can see it
  * @param snowman { spot, n } of the one that stands there: in which place, and which of its pictures. Or null
@@ -390,11 +398,12 @@ function paintBuilds(s, off, { patch, lookout }) {
  *   egg       [x, y] where an egg lies
  *   ball      [x, y] where its ball does: beside where it stands at home, and on no flower
  *   tree      [x, y] the foot of the tree the youngest of the elders has its nest in: up there it climbs
- *   places    what is where: { of: 'silo' }, { of: 'house', house, door, flag }, { of: 'elder', generation },
- *             { of: 'shelter', shelter, door }, { of: 'build', build }, { of: 'flower', day, kind }, { of: 'thing', thing } and { of: 'find', n, find }, each with x, y, wide and tall. An elder's is where its
+ *   places    what is where: { of: 'silo' }, { of: 'house', house, door, opens, flag }, { of: 'elder', generation },
+ *             { of: 'shelter', shelter, door, opens }, { of: 'build', build }, { of: 'flower', day, kind }, { of: 'thing', thing } and { of: 'find', n, find }, each with x, y, wide and tall. An elder's is where its
  *             picture goes, pixel for pixel, its tree the foot of the one its nest is in: [x, y], and its sign where its name goes: the
  *             column in the middle of that, and its first row. The door is where
- *             somebody goes in, and the flag where one is put up: [x, y], the last row of the roof under its pole
+ *             somebody goes in, and the flag where one is put up: [x, y], the last row of the roof under its pole. With a
+ *             door that opens, opens is its leaf: [x, y, wide, tall, so many rows of a round top]
  *   corners   { thing: [x, y] } where the foot of each is to go that is not placed yet
  *   finds     { n: [x, y] } the same for what it brings from a trip
  *   tells     { at, seats } where it stands when it tells of one, and where the old ones sit down
@@ -412,9 +421,10 @@ function garden(o = {}) {
 }
 /**
  * The same before it is a picture, with the board [s] it is on: all of it, or only the part of it that [part] says, told where
- * the buddy stands: { left, top, wide, tall, bare }. Between the two columns of [bare] no flower grows.
+ * the buddy stands: { left, top, wide, tall, bare }. Between the two columns of [bare] no flower grows. A [clear] one has no sky
+ * and nothing that is far off: those are painted behind it (layers.js).
  */
-function compose({ night = false, season = 'summer', weather = null, dusk = false, houses = {}, elders = [], flowers = [], laid = false, spot = 'silo', home = [], party = false, feast = null, cake = null, lit = false, finds = [], clothes = [], builds = {}, tree: apple = null, moon = null, snowman = null, huginn = null, out = null, clouds = 1, much = 1, flakes = true, pools = false, bow = false, ices = season === 'winter' } = {}, part = null) {
+function compose({ night = false, season = 'summer', weather = null, dusk = false, houses = {}, elders = [], flowers = [], laid = false, spot = 'silo', home = [], party = false, feast = null, cake = null, lit = false, finds = [], clothes = [], builds = {}, swings = false, tree: apple = null, moon = null, snowman = null, huginn = null, out = null, clouds = 1, much = 1, flakes = true, pools = false, bow = false, ices = season === 'winter' } = {}, part = null, clear = false) {
   // Behind clouds nobody sees the sun go down.
   if (night || weather) dusk = false;
   const T = L.colours({ night, season });
@@ -425,26 +435,24 @@ function compose({ night = false, season = 'summer', weather = null, dusk = fals
   const [sx, sy] = out ? out.stand : own;
   const land = { left: 0, top: 0, wide: off + LAND.wide, tall: LAND.tall };
   const { wide, tall, bare = null, ...from } = part ? part([off + sx, sy]) : land;
-  const s = new D.Scene(wide, tall, { season, night, weather, dusk, ...from });
+  const s = new D.Scene(wide, tall, { season, night, weather, dusk, clear, ...from });
   // What is drawn here has the colours it has by day or by night, and in red light others.
   const now = (b) => (dusk ? b.turn(D.redLight) : b);
   const places = [];
   const crowns = [];
   s.spread('land', (x) => landAt(x - off));
-  if (night && moon !== null) moonOver(s, moon, off);
+  if (night && moon !== null && !clear) moonOver(s, moon, off);
   // In a picture that stays as it is it is half way down.
   if (dusk && part) for (const [x, from, to] of SETS) for (const [r, colour, much] of SUN) { const [cx, cy] = [off + x, (from + to) >> 1]; s.colourSky([cx - r, cy - r], [cx + r, cy + r], much, (px, py) => Math.hypot(px + 0.5 - cx, py + 0.5 - cy) < r && colour); }
   if (pools) for (const [[x, y], n] of POOLS) s.stamp(`puddle ${n}`, off + x, y);
-  if (!isHazy(weather)) {
-    const [r, covered] = [stream('clouds', trees), hidesSun(weather)];
-    for (let x = r.int(40); x < land.wide; x += Math.round((covered ? CLOUDS.covered : CLOUDS.many[clouds]) * (0.7 + r.int(60) / 100))) {
-      const [which, y, at] = [r.int(3), CLOUDS.rows[0] + r.int(CLOUDS.rows[1] - CLOUDS.rows[0]), landAt(x - off)];
-      if (at > D.WOODS[0] && at < D.WOODS[1]) continue;
-      if (covered || !hidesOne(at)) s.stamp(`cloud ${which}`, x, y, { sky: true });
-    }
+  if (!clear) for (const { which, x, y } of cloudsOver(land.wide, { weather, clouds, trees })) {
+    const at = landAt(x - off);
+    if (at > D.WOODS[0] && at < D.WOODS[1]) continue;
+    if (hidesSun(weather) || !hidesOne(at)) s.stamp(`cloud ${which}`, x, y, { sky: true });
   }
-  if (bow) for (const [x, r] of BOWS) { const { from: a, to: z, colour } = F.rainbow(off + x, TURF, r); s.colourSky(a, z, 0.62, colour); }
-  if (feast === 'patrick' && !cake && !night && !weather) { const { from: a, to: z, colour } = F.rainbow(off + TREE + FESTIVE.at[0], TURF, 58); s.colourSky(a, z, 0.62, colour); }
+  if (bow && !clear) for (const [x, r] of BOWS) { const { from: a, to: z, colour } = F.rainbow(off + x, TURF, r); s.colourSky(a, z, BRIGHT, colour); }
+  // This one ends where something stands in the grass, and goes along with that.
+  if (feast === 'patrick' && !cake && !night && !weather) { const { from: a, to: z, colour } = F.rainbow(off + TREE + FESTIVE.at[0], TURF, 58); s.colourSky(a, z, BRIGHT, colour, { far: true }); }
   if (part) for (const [name, [x, y]] of [['sails', SAILS], ...BOATS.map((at, n) => [`boat ${n}`, at])]) s.stamp(name, off + x, y);
   const standing = Object.keys(PLACES).filter((house) => houses[house] !== undefined);
   const hung = feast || (party || cake ? 'party' : null);
@@ -453,7 +461,7 @@ function compose({ night = false, season = 'summer', weather = null, dusk = fals
     const here = elders.slice(i * TO_A_TREE, (i + 1) * TO_A_TREE);
     const [x, last] = [TREE + i * NEXT_TREE, i === trees - 1];
     const tree = `oak ${here.length}`;
-    crowns.push(s.stamp(here.length > 1 && !last ? `${tree} plain` : tree, x, FOOT));
+    crowns.push(s.stamp(here.length > 1 && (!last || swings) ? `${tree} plain` : tree, x, FOOT));
     fronts.push([`${tree} front`, x]);
     const { seats = [] } = s.of(tree).is;
     here.forEach((generation, n) => {
@@ -467,14 +475,16 @@ function compose({ night = false, season = 'summer', weather = null, dusk = fals
   for (const id of clothes) s.stamp(`pegs ${id}`, ...hangsAt(id, season));
   // How far beside the middle of a house its door is.
   const doorOf = (name) => s.of(name).is.door[0];
+  // And what opens of it, where it is not a flap of cloth and does not stand open anyway.
+  const opens = (name, x) => { const { leaf } = s.of(name).is; return leaf && { opens: [x + leaf[0], DOORS + leaf[1], ...leaf.slice(2)] }; };
   // It has grown with the largest of its houses.
   places.push({ of: 'silo', ...s.stamp(`silo ${Math.max(0, ...standing.map((house) => houses[house]))}`, off + SILO, DOORS) });
   for (const house of standing) {
     const [x, name] = [off + PLACES[house], `${house} ${houses[house]}`];
     const pole = POLES[house][houses[house]];
-    places.push({ of: 'house', house, ...s.stamp(name, x, DOORS), door: [x + doorOf(name), DOORS], flag: [x + pole, DOORS + s.roof(name, pole)] });
+    places.push({ of: 'house', house, ...s.stamp(name, x, DOORS), door: [x + doorOf(name), DOORS], ...opens(name, x), flag: [x + pole, DOORS + s.roof(name, pole)] });
   }
-  for (const [shelter, x] of Object.values(AWAY)) places.push({ of: 'shelter', shelter, ...s.stamp(shelter, off + x, DOORS), door: [off + x + doorOf(shelter), DOORS] });
+  for (const [shelter, x] of Object.values(AWAY)) places.push({ of: 'shelter', shelter, ...s.stamp(shelter, off + x, DOORS), door: [off + x + doorOf(shelter), DOORS], ...opens(shelter, off + x) });
   s.stamp(ices ? 'pond ice' : 'pond', off + POND[0], POND[1]);
   const built = paintBuilds(s, off, builds);
   places.push(...built);
@@ -519,11 +529,14 @@ function compose({ night = false, season = 'summer', weather = null, dusk = fals
   if (hung) {
     // What hangs there throws its light on all that is round it.
     const [left, wide] = [TREE - 20, SILO - TREE + 40];
-    const near = dusk ? new L.Board(wide, LAND.tall) : s.cut(off + left, 0, wide, LAND.tall);
-    if (!cake) F.shines(near, T, feast, fx - left, fy, night);
     const [x0, y0] = elders.length ? STRING.from : STRING.small;
-    lanterns = F.string(near, T, hung, [TREE + x0 - left, y0], [SILO + STRING.to[0] - left, STRING.to[1]], STRING.sag, night, { lit }).map((q) => ({ ...q, x: off + left + q.x }));
-    s.lay(now(near.soften()), off + left);
+    const hangs = (near) => {
+      if (!cake) F.shines(near, T, feast, fx - left, fy, night);
+      lanterns = F.string(near, T, hung, [TREE + x0 - left, y0], [SILO + STRING.to[0] - left, STRING.to[1]], STRING.sag, night, { lit }).map((q) => ({ ...q, x: off + left + q.x }));
+      return now(near.soften());
+    };
+    if (dusk) s.lay(hangs(new L.Board(wide, LAND.tall)), off + left);
+    else s.lay(hangs(s.cut(off + left, 0, wide, LAND.tall, L.NOTHING)), off + left);
   }
   // The nearest over what is behind them.
   const grass = new L.Board(LAND.home, LAND.tall);
@@ -602,4 +615,4 @@ function guestsOf({ hour = '', season = 'summer', rains = false, day = '', house
 /** Whether the [n]th of the elders sits left of the trunk, and so looks right: they take turns. */
 const looksRight = (n) => n % 2 === 0;
 
-module.exports = { LAND, beyond, TURF, DOORS, PLACES, BUILDS, POND, POOLS, SNOWMEN, snowmanSpot, SAILS, BOATS, UNDER, SUNS, TO_A_TREE, MOST_ELDERS, BEDS, STANDS, UNDER_THE_OAK, CORNERS, SHOWN, FESTIVE, AWAY, DRESSES, LIGHTS, APPLE, GROWN, MOONS, moonOver, seesMoon, hangsAt, perchOf, sunsetSheet, sunsIn, garden, compose, shiftOf, bedFor, guestsOf, looksRight };
+module.exports = { LAND, NEXT_TREE, beyond, TURF, DOORS, PLACES, BUILDS, POND, POOLS, SNOWMEN, snowmanSpot, SAILS, BOATS, UNDER, SUNS, TO_A_TREE, MOST_ELDERS, BEDS, STANDS, UNDER_THE_OAK, CORNERS, SHOWN, FESTIVE, AWAY, DRESSES, LIGHTS, APPLE, GROWN, MOONS, SEA, BOWS, BRIGHT, landAt, moonOver, cloudsOver, seesMoon, hangsAt, perchOf, sunsetSheet, sunsIn, garden, compose, shiftOf, bedFor, guestsOf, looksRight };

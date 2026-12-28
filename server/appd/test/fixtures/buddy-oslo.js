@@ -21,13 +21,13 @@ const DAY_1 = '2027-01-20';
 
 /**
  * A grown one whose garden is in Oslo, from [start] on: [town].says is what it is like there by now, and is told every half hour while
- * somebody looks. It has these [houses], this [nature] where it is not to be the one it was born with, and has done what there is to be built on
+ * somebody looks. With fewer [tokens] it is younger, and a [fresh] one has just hatched. It has these [houses], this [nature] where it is not to be the one it was born with, and has done what there is to be built on
  * the first day.
  */
-async function inOslo({ start = TEN, is = says(), houses = [], place = OSLO, nature = {}, ways = {}, more = {}, builds = B.newBuilds(), ...rig } = {}) {
-  const born = start - 40 * DAY;
+async function inOslo({ start = TEN, tokens = GROWN, fresh = false, is = says(), houses = [], place = OSLO, nature = {}, ways = {}, more = {}, builds = B.newBuilds(), ...rig } = {}) {
+  const born = start - (fresh ? 5 * MIN : 40 * DAY);
   const { state } = S.hatch(S.freshState({ now: born, seed: SEED }), { client: 'desktop', now: born, tz: 'UTC', serverZone: 'UTC' });
-  const own = S.lived(state, { inputTokens: GROWN, outputTokens: 0 }, born).state;
+  const own = S.lived(state, { inputTokens: fresh ? 0 : tokens, outputTokens: 0 }, born).state;
   const [m] = own.family;
   Object.assign(m.genome.personality, nature);
   Object.assign(m.ways, ways);

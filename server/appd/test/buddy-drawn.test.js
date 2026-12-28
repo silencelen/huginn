@@ -44,11 +44,17 @@ const ALWAYS = {
   // What grows in its bed, one of each to bring in, and what it has in its paws as it builds.
   ...Object.fromEntries([...GROWS, ...KINDS.map((kind) => `one ${kind}`)].map((name) => [name, 1])),
   basket: 1, 'basket front': 1, spade: 7, pit: 1, 'pit snow': 1, boards: 1, seeds: 6, can: 1, pours: 6, rail: 1,
+  // What it has with it for what it gets up to by itself, and what it leaves lying there.
+  ...Object.fromEntries(Object.entries({
+    'ropes 0': 25, 'swing 0': 25, 'ropes 1': 25, 'swing 1': 25, 'bough 0': 1, 'bough 1': 1, 'bough 2': 1, heap: 2, leaf: 3, flurry: 18, 'boat 0': 1, 'boat 1': 1, 'boat 2': 1, 'cloud ship': 3, 'cloud self': 3, 'cloud cup': 3,
+    screen: 1, lamp: 1, crown: 1, parasol: 1, pots: 1, 'drip 0': 5, 'drip 1': 5, 'drip 2': 5, 'drip 3': 5, 'drip 4': 5, angel: 6, steam: 6, dots: 3, talk: 2, table: 1, books: 18, tent: 4,
+    planks: 1, wheel: 3, cart: 4, cloth: 1, needle: 2, half: 2, breath: 3, balloon: 1, basket: 1, tether: 16, mark: 1, spark: 2, dirt: 7, dust: 7, lay: 1, evening: 1, opened: 1,
+  }).map(([name, many]) => [`own ${name}`, many])),
   // What there is because of the weather.
   umbrella: 4, rings: 8, splash: 7, skates: 2, snowball: 4, ...Object.fromEntries([...upTo(7).map((n) => `snowman ${n - 1}`), ...upTo(3).map((n) => `puddle ${n - 1}`)].map((name) => [name, 1])),
 };
 /** What is as small as that: some grains, a thin moon, or the trail of a star. */
-const SMALL = { moon: 10, ...Object.fromEntries(CLOTHES.map((id) => [`pegs ${id}`, 10])), brush: 15, falling: 10, 'digging sand': 3, 'digging earth': 3, 'digging snow': 3, rings: 5, splash: 15 };
+const SMALL = { moon: 10, ...Object.fromEntries(CLOTHES.map((id) => [`pegs ${id}`, 10])), brush: 15, falling: 10, 'digging sand': 3, 'digging earth': 3, 'digging snow': 3, rings: 5, splash: 15, ...Object.fromEntries(Object.entries({ leaf: 12, needle: 13, talk: 8, dirt: 7, dust: 8, flurry: 4, steam: 4, breath: 3, spark: 3, 'drip 0': 5, 'drip 1': 5, 'drip 2': 5, 'drip 3': 5, 'drip 4': 5 }).map(([name, least]) => [`own ${name}`, least])) };
 /** And of the rooms, in each of their looks: every part there is one of, and what stands on boards where no book is yet. */
 const TRINKETS = upTo(17).map((n) => `thing ${n - 1}`);
 /** The inside of the shelters has a file of its own, and in that what goes over whoever sleeps there, and where something was that it has with it. */

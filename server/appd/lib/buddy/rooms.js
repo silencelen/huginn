@@ -20,7 +20,7 @@
 
 const { Scene } = require('./drawn');
 const { LAND, moonOver, seesMoon } = require('./garden');
-const { mix } = require('./land');
+const { mix, Board } = require('./land');
 const R = require('./ramps');
 const C = require('./postcards');
 const { speck } = require('./rng');
@@ -176,13 +176,14 @@ function spine(p, { work, x, y, wide }) {
   p.box(x, y - 2, wide, 1, R.gold[4]);
   if (wide > 6) p.box(x + 1, top + 4, wide - 2, 3, R.cream[4]);
   if (wide > 9) p.box(x + 3, top + 5, wide - 6, 1, R.stone[1]);
-  return above(x, y, wide + 1);
+  return { ...above(x, y, wide + 1), book: [x, top, wide, tall], cover: boundAs(work), form: formOf(work) };
 }
 /** What is on a cover, one of these for each book. */
 const SIGNS = [
   ['..#..', '.###.', '#####', '.###.', '.#.#.'], ['.#.#.', '#####', '#####', '.###.', '..#..'], ['.###.', '##...', '##...', '##...', '.###.'],
   ['..#..', '.##..', '.###.', '.###.', '..#..'], ['#.#.#', '.###.', '#####', '.###.', '#.#.#'], ['..#..', '.#.#.', '#####', '..#..', '..#..'],
 ];
+const signOf = ({ id }) => SIGNS[Math.floor(hash(id) / 64) % SIGNS.length];
 function cover(p, { work, x, y }) {
   const ramp = shades(coverOf(work));
   const [left, top, tall] = [x - (COVER >> 1), y - 16, 17];
@@ -190,9 +191,45 @@ function cover(p, { work, x, y }) {
   p.box(left, top, COVER, tall, (px, py) => ramp[px < left + 2 ? 1 : px === left + 2 || py === top ? 3 : px === left + COVER - 1 || py === y ? 1 : 2]);
   p.box(left + 4, top + 2, COVER - 6, 1, R.gold[4]);
   p.box(left + 4, y - 2, COVER - 6, 1, R.gold[4]);
-  const sign = SIGNS[Math.floor(hash(work.id) / 64) % SIGNS.length];
+  const sign = signOf(work);
   p.box(left + 5, top + 5, 5, 5, (px, py) => (sign[py - top - 5][px - left - 5] === '#' ? R.gold[5] : null));
-  return above(left, y, COVER + 1);
+  return { ...above(left, y, COVER + 1), book: [left, top, COVER, tall], cover: boundAs(work), form: formOf(work) };
+}
+
+/** What is in a book: a poem has short lines, and more than two of them. All else that it writes tells something. */
+function formOf({ body = '' }) {
+  const lines = body.split('\n').map((l) => l.trim().length).filter(Boolean);
+  return lines.length > 2 && lines.filter((n) => n > VERSE).length * 5 <= lines.length ? 'poem' : 'story';
+}
+/** A line of a poem is no longer than so many letters, but for one in five. */
+const VERSE = 60;
+
+/** A book that somebody has before them, and not on its shelf: so large, and its sign as many times. */
+const LARGE = [34, 44];
+const MORE = 3;
+const covers = new Map();
+/** Books of one colour with one sign are bound alike, and have one name for that. */
+const boundAs = (work) => `${BOOKS.indexOf(coverOf(work))}-${SIGNS.indexOf(signOf(work))}`;
+/** The cover of all that are bound like [work], large: { wide, tall, palette, rows }. */
+function large(work) {
+  const name = boundAs(work);
+  if (!covers.has(name)) {
+    const [wide, tall] = LARGE;
+    const [b, ramp, sign] = [new Board(wide, tall), shades(coverOf(work)), signOf(work)];
+    // On paper there is no gold to be seen.
+    const gold = coverOf(work) === R.cream[5] || coverOf(work) === '#fffaf0' ? R.gold[2] : R.gold[5];
+    b.box(0, 0, wide, tall, ramp[2]);
+    b.box(0, 0, 4, tall, ramp[1]);
+    b.box(4, 0, 1, tall, ramp[3]);
+    b.box(0, 0, wide, 1, ramp[3]);
+    b.box(wide - 1, 1, 1, tall - 1, ramp[1]);
+    b.box(1, tall - 1, wide - 1, 1, ramp[1]);
+    for (const y of [3, tall - 4]) b.box(7, y, wide - 10, 1, gold);
+    const [x0, y0] = [4 + ((wide - 4 - 5 * MORE) >> 1), (tall - 5 * MORE) >> 1];
+    sign.forEach((row, y) => [...row].forEach((c, x) => { if (c === '#') b.box(x0 + x * MORE, y0 + y * MORE, MORE, MORE, gold); }));
+    covers.set(name, { wide, tall, ...b.pack() });
+  }
+  return covers.get(name);
 }
 /** On a board from [x0] to [x1], or where a cover is still to come, things until there are books. */
 function trinkets(s, p, x0, x1, y, seed) {
@@ -358,7 +395,7 @@ const INKS = { cosy: R.gold[5], bright: R.iron[1], grand: R.gold[4], attic: R.go
 
 /** What a client is told of a part of a room that is on the scene [s] now, whose first row is [cut]: its columns, and its rows from there on. */
 function seenAs(s, { cut, crown, seen, lowest, stand, bare, ink, night, places, more = {} }) {
-  const down = ({ y, notes, at, ...of }) => ({ ...of, y: y - cut, ...(at && { at: [at[0], at[1] - cut] }), ...(notes && { notes: notes.map(([x, row, wide]) => [x, row - cut, wide]) }) });
+  const down = ({ y, notes, at, book, ...of }) => ({ ...of, y: y - cut, ...(book && { book: [book[0], book[1] - cut, book[2], book[3]] }), ...(at && { at: [at[0], at[1] - cut] }), ...(notes && { notes: notes.map(([x, row, wide]) => [x, row - cut, wide]) }) });
   return {
     wide: WIDE, tall: TALL - cut, line: FLOOR - cut, crown, bare, seen: [seen - cut, lowest - cut], stand: [stand[0], stand[1] - cut],
     ground: s.most(FLOOR + 44, TALL), ink, shade: SHADES[night ? 1 : 0], places: places.map(down), ...more, ...s.pack(),
@@ -371,7 +408,10 @@ function seenAs(s, { cut, crown, seen, lowest, stand, bare, ink, night, places, 
  *   crown     how many rows of the ceiling stay at the top of a view, whatever it leaves out below them
  *   bare      a column with nothing before the wall and the floor: what there is to show of a part that has not come yet
  *   places    { of: 'work', id, title, maker, x, y, wide, tall } for each work in it, and with a tune the notes it has
- *             there; { of: 'ladder', house, … } for a ladder, with the name of the room it goes to
+ *             there; { of: 'ladder', house, … } for a ladder, with the name of the room it goes to. A book is only a part
+ *             of its place: book is [x, y, wide, tall] of that, cover how it is bound, and form
+ *             whether it is a 'story' or a 'poem'
+ *   covers    each of those, large: { wide, tall, palette, rows }
  */
 function room(p, { season = 'summer', night = false, weather = null, dusk = false, moon = null } = {}) {
   const look = p.up ? UNDER_THE_ROOF : p.look;
@@ -381,11 +421,12 @@ function room(p, { season = 'summer', night = false, weather = null, dusk = fals
   const name = pictureOf(p);
   s.stamp(name, 0, 0);
   const places = [];
+  const bound = p.house === 'library' && p.items.length ? { covers: Object.fromEntries(p.items.map(({ work }) => [boundAs(work), large(work)])) } : {};
   if (p.ladder) places.push({ of: 'ladder', house: p.up ? p.house : p.house + ATTIC, ...(p.up ? { x: LADDER - 17, y: FLOOR - 26, wide: 34, tall: 38 } : { x: LADDER - 9, y: seen, wide: 19, tall: FLOOR + 10 - seen }) });
   else if (p.items.length) ROOMS[p.house](s, pen(s), p, WALLS[p.look][p.house].works[p.kind]).forEach((box, i) => { const { id, title, maker } = p.items[i].work; places.push({ of: 'work', id, title, maker, ...box }); });
   if (s.has(`${name} over`)) s.stamp(`${name} over`, 0, 0);
   if (night) s.lamplight([[p.left, -WIDE], [name, 0], [p.right, WIDE]].flatMap(([of, dx]) => ((of && s.of(of).is.lamps) || []).map(([x, y, ...more]) => [x + dx, y + cut, ...more])));
-  return seenAs(s, { cut, crown, seen, lowest: LOWEST, stand: STAND, bare: s.of(name).is.bare, ink: INKS[look], night, places });
+  return seenAs(s, { cut, crown, seen, lowest: LOWEST, stand: STAND, bare: s.of(name).is.bare, ink: INKS[look], night, places, more: bound });
 }
 
 /** Where it is in a room of a house (partsOf) while it reads there, paints or takes a nap, in the same way: on the rug of the part with the newest work. */

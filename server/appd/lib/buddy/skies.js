@@ -152,6 +152,8 @@ function snowmanSeen(snowman, now, today) {
   const left = snowman.melts === null ? -1 : Math.max(0, apart(snowman.melts, today));
   return left < 0 ? STEPS : MELTS[left] ?? null;
 }
+/** Whether it is done, and stands as it was built. */
+const isWhole = (snowman, now, today) => snowmanSeen(snowman, now, today) === STEPS;
 /** Whether nothing of it is left. */
 const isGone = (snowman, today, now) => snowman.melts !== null && (buildsSnowman(snowman, now) !== null || apart(snowman.melts, today) >= MELTS.length);
 
@@ -186,5 +188,5 @@ const dated = (day) => `${Number(day.slice(8))} ${MONTHS[Number(day.slice(5, 7))
 
 module.exports = {
   AIR_MS, GROUND_MS, POOLS_MS, JUMPS_MS, BOW_MS, STEP_MS, STEPS, SNOWMAN, DOES,
-  heard, isKept, known, lookOf, weatherOf, seenIn, hasIce, skatesOn, isTimeForSnowman, buildsSnowman, keepsSnowman, rightOn, snowmanSeen, isGone, isAt, snowmanView,
+  heard, isKept, known, lookOf, weatherOf, seenIn, hasIce, skatesOn, isTimeForSnowman, buildsSnowman, keepsSnowman, rightOn, snowmanSeen, isWhole, isGone, isAt, snowmanView,
 };

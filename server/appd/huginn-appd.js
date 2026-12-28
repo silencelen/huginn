@@ -40,7 +40,7 @@ const {
   extractLoginUrl, parseStatusLine, loginPaneState, parseModelPicker, modelPickerShown, sameConsent,
   parseBackgroundHint, exitDialog, accountDialogUp,
 } = require('./lib/pane');
-const { parseAskSidecar, fuseAskPrompt, degradedAskCard, parsePlanSidecar } = require('./lib/ask');
+const { parseAskSidecar, fuseAskPrompt, askGoesOn, degradedAskCard, parsePlanSidecar } = require('./lib/ask');
 const {
   readTranscript, liveActivity, unwrapPasted, lastWorkAt, lastWorkAtAsync, sentMessageSinceAsync, transcriptHead,
   transcriptHeadAsync, readTranscriptTailAsync, accountStopAt, lastTurnAt,
@@ -11976,10 +11976,11 @@ const paneLib = require('./lib/pane');
  * it (a wrap/preview/tab shape), returns a DEGRADED card so the client shows
  * something rather than nothing. Also surfaces a pending plan approval.
  *
- * Returns { prompt, ask, planPending } — prompt carries its own fingerprint.
+ * Returns { prompt, ask, planPending } — prompt carries its own fingerprint, and
+ * with `body` what it is about in words (lib/pane.js bodySaid).
  */
-function promptFor(name, lines) {
-  const panePrompt = detectPrompt(lines);
+function promptFor(name, lines, { body = false } = {}) {
+  const panePrompt = detectPrompt(lines, { body });
   promptSettling(name, lines).catch(() => {});
   noteArrow(name, lines, panePrompt);
   const sidecar = parseAskSidecar(readSidecar('ask', name));
@@ -12015,8 +12016,8 @@ function promptFor(name, lines) {
         // drawing the TUI's own AskUserQuestion rows hands its identity to the
         // hook's exact text — which is what keeps a fused question width-stable.
         const keep = panePrompt.bodyDigest && !paneLib.drawsAskRows(panePrompt)
-          ? { bodyDigest: panePrompt.bodyDigest } : {};
-        const base = { ...fused.prompt, ...keep };
+          ? { bodyDigest: panePrompt.bodyDigest, ...(panePrompt.body ? { body: panePrompt.body } : {}), ...(panePrompt.bodyCut ? { bodyCut: true } : {}) } : {};
+        const base = { ...fused.prompt, ...keep, ...(body && askGoesOn(sidecar, fused.questionIndex) ? { bodyCut: true } : {}) };
         prompt = { ...base, fingerprint: promptFingerprint(base) };
       }
     }
@@ -12116,7 +12117,7 @@ function hashWithQuestions(hash, questions) {
  * @param opts.force      resize even though another client is attached
  */
 async function captureScreen(name, {
-  cols = null, rows = null, history = 0, force = false, live = false, clientId = '',
+  cols = null, rows = null, history = 0, force = false, live = false, clientId = '', body = false,
 } = {}, pre = null) {
   const histWant = Math.max(0, Math.min(2000, Math.floor(history)));
   // `pre`: a capture already made of this pane with these options (the long
@@ -12199,7 +12200,7 @@ async function captureScreen(name, {
     // promptFor fuses the hook sidecar in (correct, width-stable labels) and adds
     // the degraded card / pending-plan fields.
     ...(() => {
-      const pf = promptFor(name, lines);
+      const pf = promptFor(name, lines, { body });
       // A look without the answered question on it ends that answer's memo.
       forgetAnsweredIfGone(name, pf.prompt);
       return {
@@ -25094,6 +25095,8 @@ async function handleRequest(req, res) {
         // typing sends it.
         live: q.get('live') === '1',
         clientId: String(req.headers['x-huginn-client'] || '').trim().slice(0, 64),
+        // For whoever says the question somewhere else than on this screen: what it is about goes with it.
+        body: q.get('body') === '1',
       };
       // Long poll: hold the request until the screen actually differs from what
       // the phone already has. An idle session then costs one parked request

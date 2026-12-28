@@ -487,7 +487,7 @@ function roles(look, o = {}, memo = newMemo()) {
   for (const w of worn) if (w.front) wear(w, w.front);
 
   // What it holds: what its mood shows, its tool, a raised hand.
-  for (const name of [o.warns === 'hand' && 'trouble', ...face.props, ART.poses[o.pose], o.wave && 'wave']) {
+  for (const name of [o.warns === 'hand' && 'trouble', ...(o.bare ? [] : face.props), ART.poses[o.pose], o.wave && 'wave']) {
     const p = ART.props[name];
     if (p) add(shapes(memo, p.beats ? p.beats[(o.beat || 0) % p.beats.length] : p.ops, o, o.sign), P[p.anchor], { k: p.tool && scale < 0.8 ? scale : 1, ...cast(p) });
   }

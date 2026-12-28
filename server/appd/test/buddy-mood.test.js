@@ -287,3 +287,19 @@ test('it has nothing on by itself, whatever model is at work; fast mode gives it
 test('moodOf refuses anything that is not a feed snapshot', () => {
   assert.throws(() => moodOf({ usage: { fiveHour: 50 } }, NEUTRAL, DAYTIME), TypeError);
 });
+
+test('it is said why it feels as it does: by what its mood comes from, and never that it is lonely', () => {
+  const why = (events, genome = NEUTRAL, clock = DAYTIME, o = {}) => moodOf(snap([room(60), ...events]), genome, clock, o).why;
+  assert.strictEqual(why([]), 'calm');
+  assert.strictEqual(why([{ kind: 'context.used', at: at(1), percent: 93 }]), 'context-full');
+  assert.strictEqual(why([{ kind: 'context.compacted', at: at(5) }]), 'compactions', 'one that has been made smaller is not full any more');
+  assert.strictEqual(why([{ kind: 'prompt.waiting', at: at(1), count: 1, oldestMinutes: 3 }]), 'prompt-waiting');
+  assert.strictEqual(why([{ kind: 'work.running', at: at(0), count: 1 }]), 'working-turns');
+  const clear = { kind: 'server.alerts', at: at(1), count: 0, severity: 'none' };
+  assert.strictEqual(why([clear], GENOME), 'liked-clear-skies');
+  assert.strictEqual(why([clear, { kind: 'tests.now', at: at(1), failing: 1, passing: 2, streak: 2 }], GENOME), 'disliked-red-streaks');
+  // Something it likes does not make it any less worried, and is not why it is.
+  assert.strictEqual(why([clear, { kind: 'context.used', at: at(1), percent: 93 }], GENOME), 'context-full');
+  const lonely = moodOf(snap([room(60), { kind: 'client.opened', client: 'android', at: at(1) }]), NEUTRAL, DAYTIME);
+  assert.deepStrictEqual([lonely.reasons, lonely.why], [['calm', 'lonely'], 'calm']);
+});

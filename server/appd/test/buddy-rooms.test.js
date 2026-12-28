@@ -296,6 +296,42 @@ test('a tune says where each of its notes hangs, in the order they are heard', (
   assert.deepStrictEqual(room(partsOf('library', works('library', 3))[0].parts[0]).places.map((q) => 'notes' in q), [false, false, false]);
 });
 
+test('a book says where it is on its shelf, and how it is bound: large as well, for whoever takes it out', () => {
+  for (const [look, some] of Object.entries({ ...LOOKS, attic: [MANY.library] })) for (const n of some) {
+    const rooms = partsOf('library', works('library', n));
+    for (const sky of [{}, NIGHT]) for (const p of withWorks(rooms.at(-1))) {
+      const it = room(p, sky);
+      const what = `${look}, ${n} books`;
+      for (const q of it.places.filter((o) => o.of === 'work')) {
+        const [x, y, wide, tall] = q.book;
+        assert.ok(x >= q.x && y >= q.y && x + wide <= q.x + q.wide && y + tall <= q.y + q.tall && wide >= 4 && tall >= 11, `${what}: ${JSON.stringify(q)}`);
+        assert.ok(['story', 'poem'].includes(q.form), what);
+        const large = it.covers[q.cover];
+        assert.deepStrictEqual([large.wide, large.tall, large.rows.length, large.rows.every((row) => row.length === large.wide)], [34, 44, 44, true], what);
+        // Every pixel of it has a colour: there is no hole in a book.
+        assert.ok(large.rows.every((row) => [...row].every((c) => /^#[0-9a-f]{6}$/.test(large.palette[c]))), what);
+      }
+      // And no other: a shelf does not say how the books of another one are bound.
+      assert.deepStrictEqual(Object.keys(it.covers).sort(), [...new Set(it.places.filter((q) => q.cover).map((q) => q.cover))].sort(), what);
+    }
+  }
+  // What hangs on a wall is large enough as it is.
+  for (const house of HOUSES.filter((h) => h !== 'library')) {
+    const it = room(partsOf(house, works(house, 3))[0].parts[0]);
+    assert.deepStrictEqual([it.covers, it.places.some((q) => q.book || q.cover || q.form)], [undefined, false], house);
+  }
+});
+
+test('a poem is told from a story by its lines', () => {
+  const [one] = works('library', 1);
+  const form = (body) => room(partsOf('library', [{ ...one, body }])[0].parts.find((p) => p.items.length)).places.find((q) => q.of === 'work').form;
+  assert.strictEqual(form('Rain on the roof,\nrain on the pond,\nand under the leaf\na snail counts on.'), 'poem');
+  assert.strictEqual(form('Rain on the roof,\nrain on the pond,\n\nand under the leaf\nof the old round lily that nobody but the frog has ever sat upon in the morning\na snail\ncounts on.'), 'poem', 'one long line does not make a story of it');
+  assert.strictEqual(form('Today I went as far as the pond, and there was a leaf on it that looked like a boat.\nI sat down.\nIt did not come to me, however long I waited there with my feet in the water.'), 'story');
+  assert.strictEqual(form('There was a fox.\nIt asked twice.'), 'story', 'two lines are no poem yet');
+  assert.strictEqual(form('A long day.'), 'story');
+});
+
 test('under a tune hangs what it is played on', () => {
   const signs = INSTRUMENTS.map((instrument) => inEach('music-hall', { ...works('music-hall', 1)[0], id: 'w1000', instrument }).map(({ it, q }) => Array.from({ length: 6 }, (_, y) => Array.from({ length: 15 }, (_x, x) => colourAt(it, q.x + Math.round(q.wide / 2) - 7 + x, q.y + q.tall - 6 + y)).join()).join('\n')));
   for (const look of [0, 1, 2]) assert.strictEqual(new Set(signs.map((s) => s[look])).size, INSTRUMENTS.length);
