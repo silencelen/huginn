@@ -26,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -79,6 +80,7 @@ private const val ROOM_MS = 320
  * @param onScroll somebody turned the wheel here
  * @param drags where a finger that drags [list] from here is told of
  * @param usable false while it is not to come here, whatever room there would be
+ * @param there false where it does not come at all. Where it does it leaves on foot when this is no longer [usable], if it has come like that
  * @param content the buddy while it stands here, with its feet where it is told ([BuddyStanding])
  */
 @Composable
@@ -89,6 +91,7 @@ fun BuddyRoom(
     onScroll: () -> Unit = {},
     drags: MutableInteractionSource? = null,
     usable: Boolean = true,
+    there: Boolean = usable,
     content: @Composable BoxScope.(feet: Density.() -> IntOffset?) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -111,13 +114,15 @@ fun BuddyRoom(
             }
         }
     }
-    val may by rememberUpdatedState(usable)
+    val foot = walk.foot.collectAsState()
+    val afoot by remember(walk) { derivedStateOf { foot.value != null } }
+    val may by rememberUpdatedState(usable || there && afoot)
     var line by remember { mutableStateOf<BuddyLedge?>(null) }
-    LaunchedEffect(walk, usable) { walk.ledge.value = line.takeIf { usable } }
+    LaunchedEffect(walk, usable, may) { walk.welcome.value = usable; walk.ledge.value = line.takeIf { may } }
     val needed by rememberUpdatedState(tall)
     DisposableEffect(walk) {
         walk.roomy = { height >= needed }
-        onDispose { walk.ledge.value = null; walk.roomy = { true } }
+        onDispose { walk.ledge.value = null; walk.welcome.value = true; walk.roomy = { true } }
     }
     AsDrawn {
         Box(
@@ -131,7 +136,8 @@ fun BuddyRoom(
                 .clipToBounds()
                 .then(list?.let { Modifier.turns(it, onScroll, drags) } ?: Modifier),
         ) {
-            val stands by remember(walk) { derivedStateOf { out.value?.on == BuddyGround.LEDGE && ledge.value != null } }
+            // On foot it comes in over the near end of this, and goes out over that. Through the air it does so before the frame of the window.
+            val stands by remember(walk) { derivedStateOf { ledge.value != null && out.value?.on.let { it == BuddyGround.LEDGE || it == BuddyGround.END && foot.value != null } } }
             if (stands) content {
                 val on = ledge.value ?: return@content null
                 // Its feet are on the lower edge of this very box, wherever that is by now.
@@ -143,7 +149,16 @@ fun BuddyRoom(
 
 /** A scene, which is no text: for somebody who reads from the right it is not the other way round. */
 @Composable
-internal fun AsDrawn(content: @Composable () -> Unit) = CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr, content = content)
+internal fun AsDrawn(content: @Composable () -> Unit) = CompositionLocalProvider(LocalReading provides reading(), LocalLayoutDirection provides LayoutDirection.Ltr, content = content)
+
+/** Words that stand in such a scene are for whoever reads them, from their own side. */
+@Composable
+internal fun AsRead(content: @Composable () -> Unit) = CompositionLocalProvider(LocalLayoutDirection provides reading(), content = content)
+
+/** The way they read, also in the middle of a scene. */
+@Composable
+internal fun reading(): LayoutDirection = LocalReading.current ?: LocalLayoutDirection.current
+private val LocalReading = staticCompositionLocalOf<LayoutDirection?> { null }
 
 /**
  * Has the wheel turn [list] here as far as it does over the list itself.
@@ -189,6 +204,7 @@ private fun Density.ledgeUnder(room: LayoutCoordinates, list: LazyListState?): B
  * @param hand is given to what is drawn of it, and to no more: beside it is the window's own
  * @param around a shell's wrap for that
  * @param air as in [BuddyFigure]
+ * @param pixel as in [BuddySprite]
  */
 @Composable
 fun BuddyStanding(
@@ -204,18 +220,20 @@ fun BuddyStanding(
     over: Boolean = false,
     around: @Composable (content: @Composable () -> Unit) -> Unit = { it() },
     air: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    pixel: Float? = null,
 ) {
     val density = LocalDensity.current
-    val pixel = with(density) { buddyPixel(size.toPx(), sheet.size) }
+    val large = pixel ?: with(density) { buddyPixel(size.toPx(), sheet.size).toFloat() }
+    fun long(many: Int) = (many * large).roundToInt()
     // As large as it is, also in a room that has not grown to that yet.
-    Box(Modifier.wrapContentSize(Alignment.TopStart, unbounded = true).offset { (feet() ?: IntOffset.Zero) - IntOffset(pixel * sheet.size / 2, pixel * sheet.ground()) }) {
+    Box(Modifier.wrapContentSize(Alignment.TopStart, unbounded = true).offset { (feet() ?: IntOffset.Zero) - IntOffset((sheet.size * large / 2).toInt(), long(sheet.ground())) }) {
         AsDrawn {
             Box {
-                BuddyFigure(state, clip, playing, onActed, size = size, mirrored = mirrored, over = over, air = air)
+                BuddyFigure(state, clip, playing, onActed, size = size, mirrored = mirrored, over = over, air = air, pixel = pixel)
                 val body = remember(sheet, clip) { sheet.extent(BuddyClips.NOW, BuddyClips.WALK) ?: sheet.extent(clip) } ?: return@Box
-                Box(Modifier.offset { IntOffset((if (mirrored) sheet.size - body.right else body.left) * pixel, body.top * pixel) }) {
+                Box(Modifier.offset { IntOffset(long(if (mirrored) sheet.size - body.right else body.left), long(body.top)) }) {
                     around {
-                        Box(hand.size(with(density) { ((body.right - body.left) * pixel).toDp() }, with(density) { ((sheet.ground() - body.top) * pixel).toDp() }))
+                        Box(hand.size(with(density) { long(body.right - body.left).toDp() }, with(density) { long(sheet.ground() - body.top).toDp() }))
                     }
                 }
             }

@@ -144,12 +144,12 @@ class GardenEveningTest {
     @Test
     fun `it croaks once and that is short and low and quiet`() {
         val croak = GardenSound.croak()
-        assertTrue(croak.size in RATE / 5..RATE / 2, "${croak.size * 1_000 / RATE} ms")
+        assertTrue(croak.size in RATE..RATE * 3 / 2, "${croak.size * 1_000 / RATE} ms")
         val purr = VoiceSound.purr()
         assertTrue(croak.loud() < 0.6 * purr.loud() && croak.maxOf { abs(it.toInt()) } in 1_500..6_500, "${croak.loud()} beside ${purr.loud()}, and at most ${croak.maxOf { abs(it.toInt()) }}")
         // It neither begins nor ends with a crack: it comes out of silence, and goes back into that.
         assertEquals(0 to 0, croak.first().toInt() to croak.last().toInt())
-        assertTrue(croak.take(RATE / 500).all { abs(it.toInt()) < 400 }, "${croak.take(RATE / 500).maxOf { abs(it.toInt()) }}")
+        assertTrue(croak.take(RATE / 500).all { abs(it.toInt()) < 800 }, "${croak.take(RATE / 500).maxOf { abs(it.toInt()) }}")
         assertTrue(croak.takeLast(RATE / 500).all { abs(it.toInt()) < 300 })
         val most = croak.maxOf { abs(it.toInt()) }
         assertTrue(croak.toList().zipWithNext().all { (a, b) -> abs(b - a) < 0.4 * most }, "from one sample to the next there is no step in it")

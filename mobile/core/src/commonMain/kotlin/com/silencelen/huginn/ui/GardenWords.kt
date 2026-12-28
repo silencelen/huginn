@@ -5,6 +5,7 @@ import com.silencelen.huginn.data.GardenFind
 import com.silencelen.huginn.data.GardenKin
 import com.silencelen.huginn.data.GardenOuting
 import com.silencelen.huginn.data.GardenPicture
+import com.silencelen.huginn.data.GardenPlace
 import com.silencelen.huginn.data.GardenRockets
 import com.silencelen.huginn.data.GardenTelling
 import com.silencelen.huginn.data.GardenThing
@@ -59,6 +60,9 @@ object GardenWords {
     /** What a press on one of them does, on the line, and on the empty place of what it wears; and the way there. */
     const val PUT_ON = "Put it on"
     const val TAKE_OFF = "Take it off"
+
+    /** What is said of the piece it has on, among all it has. */
+    const val WORN = "It is wearing this"
     const val LINE = "Its washing line"
     fun worn(id: String): String = "${called(piece(id))}, which it wears"
 
@@ -144,6 +148,24 @@ object GardenWords {
     fun to(name: String): String = "To ${name.ifEmpty { "it" }}"
     const val HOME = "Home"
 
+    /** The map of the garden: what opens it, and what is on it. */
+    const val MAP = "Map"
+    const val OPENS_MAP = "Open the map"
+    const val SHUTS_MAP = "Put the map away"
+    const val GARDEN_MAP = "Map of the garden"
+    fun stop(stop: GardenStop): String = when (stop) {
+        GardenStop.HOME -> HOME
+        GardenStop.HOUSES -> "Houses"
+        GardenStop.PATCH -> "Vegetable patch"
+        GardenStop.WOODS -> "Woods"
+        GardenStop.MOUNTAINS -> "Mountains"
+        GardenStop.SEA -> "Sea"
+    }
+
+    /** `Woods, the buddy is here, something new`: one of its places, for whoever does not see it. */
+    fun onMap(stop: GardenStop, buddy: Boolean, new: Boolean, here: Boolean): String =
+        listOfNotNull(stop(stop), "you are here".takeIf { here }, "the buddy is here".takeIf { buddy }, "something new".takeIf { new }).joinToString(", ")
+
     /** What there is to play with it, as a person says it: at home, and where it is on a trip. */
     fun play(game: GardenGame.Kind): String = when (game) {
         GardenGame.Kind.BALL -> "Throw it the ball"
@@ -153,6 +175,17 @@ object GardenWords {
         GardenGame.Kind.ROAST -> "Roast something sweet"
         GardenGame.Kind.STONES -> "Skip stones"
         GardenGame.Kind.TREASURE -> "Look for treasure"
+    }
+
+    /** The same in a word or two, under the bubble for that. */
+    fun game(game: GardenGame.Kind): String = when (game) {
+        GardenGame.Kind.BALL -> "Ball"
+        GardenGame.Kind.HIDE -> "Hide & seek"
+        GardenGame.Kind.LIFT -> "Pick it up"
+        GardenGame.Kind.KITE -> "Kite"
+        GardenGame.Kind.ROAST -> "Roast"
+        GardenGame.Kind.STONES -> "Skip stones"
+        GardenGame.Kind.TREASURE -> "Treasure"
     }
 
     /** What can be pressed while they play that. */
@@ -289,6 +322,9 @@ object GardenWords {
 
     /** `Huginn, on the roof of the library`: what a screen reader says of it, by the house it sits [on]. Null: on none. */
     fun huginn(on: String?): String = "$HUGINN, on the " + (on?.let { "roof of the ${house(it).lowercase()}" } ?: "fence")
+
+    /** What is in a book. Null: nobody has said. */
+    fun form(form: String, new: Boolean): String? = when (form) { "" -> null; GardenPlace.POEM -> if (new) "a new poem" else "a poem"; else -> if (new) "a new story" else "a story" }
 
     /** What a screen reader says of a house, with something [new] in it or not. */
     fun inside(house: String, new: Boolean): String = if (new) "${house(house)}, with something new" else house(house)

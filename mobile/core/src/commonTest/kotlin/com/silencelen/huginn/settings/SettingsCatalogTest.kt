@@ -31,7 +31,7 @@ class SettingsCatalogTest {
         accountSwitchOn = true, deviceOn = true, workScope = true, coreInstalled = true,
         apps = true, projects = true, signedIn = true, alertsRelayOn = true,
         deviceNotify = true, pushKnown = true, appLockOn = true, terminalChoice = true, claudeSettings = true,
-        viaCore = true,
+        viaCore = true, buddy = true,
     )
 
     /**
@@ -84,11 +84,11 @@ class SettingsCatalogTest {
         }
     }
 
-    /** The nine the owner signed off. Eight would be a different decision. */
+    /** The ten that were decided on. Eleven would be a different decision. */
     @Test
-    fun theNineCategoriesInOrder() {
+    fun theTenCategoriesInOrder() {
         assertEquals(
-            listOf("host", "usage", "chats", "notify", "devices", "privacy", "appearance", "updates", "about"),
+            listOf("host", "usage", "chats", "notify", "buddy", "devices", "privacy", "appearance", "updates", "about"),
             SettingsCatalog.categories.map { it.id },
         )
     }

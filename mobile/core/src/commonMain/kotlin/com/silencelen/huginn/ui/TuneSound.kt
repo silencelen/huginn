@@ -31,6 +31,9 @@ object TuneSound {
     const val STEP = 0.118
     private const val ECHO = 0.13
 
+    /** A string or a tooth that is cut off falls silent within so many seconds. */
+    private const val CUT = 0.02
+
     /** All of [bars], and what rings on after the last of them. */
     fun samples(bars: List<TuneBar>, voice: TuneVoice): ShortArray {
         if (bars.isEmpty()) return ShortArray(0)
@@ -61,6 +64,7 @@ object TuneSound {
         swing(2 * hertz * 2.756, 0.26, dies = 9.0)
         swing(2 * hertz * 5.404, 0.1, dies = 20.0)
         rise(0.002)
+        fall(CUT)
     }
 
     /** A pulse a quarter wide, of no more overtones than can be heard here. */
@@ -96,6 +100,7 @@ object TuneSound {
         // The wood of it.
         swing(104.0, 0.12, dies = 26.0)
         rise(0.0025)
+        fall(CUT)
     }
 
     /** Adds a tone of [hertz], this [loud], that gets quieter as fast as it [dies]: one turn after the other, without a sine for each sample. */
@@ -117,12 +122,36 @@ object TuneSound {
     private fun DoubleArray.rise(seconds: Double) {
         for (i in 0 until min(size, ceil(seconds * RATE).toInt())) this[i] *= min(1.0, i / (seconds * RATE))
     }
+
+    /** It rings still where its time is over: it is gone softly, in the last [seconds] of that. */
+    private fun DoubleArray.fall(seconds: Double) {
+        val many = min(size, (seconds * RATE).toInt())
+        for (i in 0 until many) this[size - 1 - i] *= smooth(i / many.toDouble())
+    }
 }
 
 /** What a device plays sound with. */
 interface TunePlayer {
     /** Plays [samples] ([TuneSound.RATE] of them a second), from now on. It may take a moment. Null: nothing can be heard here just now. */
     fun play(samples: ShortArray): TuneRun?
+
+    /**
+     * Plays something small that has been made before, at so much of how [loud] it was made, and as soon as this device can: somebody has
+     * just touched something. A player that knows nothing of two ears, or of that, plays it as any other.
+     */
+    fun play(sound: SmallSound, loud: Float = 1f): TuneRun? = play(sound.mono())
+
+    /** The same, but where it cannot be heard [within] so many milliseconds it is not heard at all. A player that cannot tell plays it as any other. */
+    fun play(sound: SmallSound, loud: Float, within: Long): TuneRun? = play(sound, loud)
+
+    /**
+     * Plays [sound] where [was] is heard, which goes softly for that within [TuneRun.GIVES_MS]. Where there is no room for another one just now that one
+     * goes on, and is what comes back. Null: nothing is heard now.
+     */
+    fun instead(was: TuneRun?, sound: SmallSound): TuneRun? { was?.fades(TuneRun.GIVES_MS); return play(sound) }
+
+    /** Something small may be wanted at any moment from now on, or ([soon] is false) not any more: whatever takes a player long can be done before that. */
+    fun ready(soon: Boolean) {}
 }
 
 /** A tune that is on its way. */
@@ -130,4 +159,12 @@ interface TuneRun {
     /** How many samples have been heard. Null: that was all, or it has been stopped. */
     fun heard(): Int?
     fun stop()
+
+    /** The same, but softly: nothing of it is heard after so many milliseconds. It does not take that long to say so, and nobody has to [stop] it after that. */
+    fun fades(ms: Int) = stop()
+
+    companion object {
+        /** Whoever has to give its place to another one is gone after this. */
+        const val GIVES_MS = 80
+    }
 }

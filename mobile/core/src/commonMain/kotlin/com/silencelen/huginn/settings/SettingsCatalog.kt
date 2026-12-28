@@ -1,5 +1,8 @@
 package com.silencelen.huginn.settings
 
+import com.silencelen.huginn.ui.BuddyRuleWords
+import com.silencelen.huginn.ui.BuddyTownWords
+
 /**
  * ONE list of every setting this product has, in :core, so the two shells stop
  * disagreeing about what settings exist.
@@ -17,7 +20,7 @@ package com.silencelen.huginn.settings
  * now", and the shell draws whatever control that setting actually is. It is
  * also not a registry the shells read to build themselves — a toggle still
  * needs its state and its callback, which only a shell has. What the catalog
- * owns is the IA: which nine drawers exist, what is in each, in what order, and
+ * owns is the IA: which ten drawers exist, what is in each, in what order, and
  * what makes a row disappear.
  *
  * ⚠ ADDING A SETTING MEANS ADDING AN ITEM HERE FIRST. A control drawn by a shell
@@ -729,6 +732,99 @@ object SettingsCatalog {
         ),
     )
 
+    // ----------------------------------------------------------------- buddy
+
+    /**
+     * How the buddy lives with somebody, on one sheet of paper ([com.silencelen.huginn.ui.BuddyRuleWords]) that lies on this page and comes
+     * up in the buddy's own world. A row there is called in few words what it is, "Has sounds"; here, among all other settings, each says
+     * whose it is, and is found by those words too.
+     */
+    private val buddy = SettingsCategory(
+        id = "buddy",
+        title = "Buddy",
+        blurb = "The small creature that lives on this server, and how it lives with you.",
+        items = listOf(
+            SettingsItem(
+                id = "buddy.shown",
+                title = "Buddy",
+                summary = "Whether the small creature that lives on this server keeps you company here.",
+                keywords = listOf("buddy", "pet", "creature", "egg", "hatch", "company", "hide", "show", "animal", "meadow", BuddyRuleWords.TITLE, BuddyRuleWords.IN_WINDOW, BuddyRuleWords.IN_APP),
+                availability = { it.buddy },
+                scope = SettingScope.DEVICE,
+            ),
+            SettingsItem(
+                id = "buddy.walks",
+                title = "Buddy goes for walks",
+                summary = "Whether the buddy comes out along the message box now and then, or stays in its place.",
+                keywords = listOf("buddy", "walk", "stroll", "wander", "cursor", "follow", "home", "stay", "motion", BuddyRuleWords.WALKS),
+                surface = Surface.DESKTOP,
+                availability = { it.buddy },
+                scope = SettingScope.DEVICE,
+            ),
+            SettingsItem(
+                id = "buddy.desk",
+                title = "Buddy on the desktop",
+                summary = "Whether the buddy comes out onto your desktop while you work in another program.",
+                keywords = listOf("buddy", "desktop", "window", "taskbar", "walk", "stroll", "stay", "motion", BuddyRuleWords.DESK),
+                surface = Surface.DESKTOP,
+                availability = { it.buddy },
+                scope = SettingScope.DEVICE,
+            ),
+            SettingsItem(
+                id = "buddy.tells",
+                title = "Buddy tells you who waits",
+                summary = "Whether the buddy says on your desktop what waits for you, in the place of this computer's own notifications.",
+                keywords = listOf("buddy", "notification", "notify", "alert", "sign", "waiting", "desktop", "toast", "say", BuddyRuleWords.TELLS),
+                surface = Surface.DESKTOP,
+                availability = { it.buddy },
+                scope = SettingScope.DEVICE,
+            ),
+            SettingsItem(
+                id = "buddy.words",
+                title = "Buddy's words",
+                summary = "Whether what the buddy says is shown beside it.",
+                keywords = listOf("buddy", "talk", "speech", "bubble", "say", "words", "mute", "quiet", "silent", BuddyRuleWords.TALKS),
+                surface = Surface.DESKTOP,
+                availability = { it.buddy },
+                scope = SettingScope.DEVICE,
+            ),
+            SettingsItem(
+                id = "buddy.looks-out",
+                title = "Buddy in conversations",
+                summary = "Whether the buddy looks over the message box now and then, or stays on the lists.",
+                keywords = listOf("buddy", "peek", "look", "stroll", "conversation", "message", "chat", "motion", BuddyRuleWords.LOOKS_OUT),
+                surface = Surface.PHONE,
+                availability = { it.buddy },
+                scope = SettingScope.DEVICE,
+            ),
+            SettingsItem(
+                id = "buddy.calls",
+                title = "Buddy's notifications",
+                summary = "Whether the buddy tells you that its egg can hatch, that it has made something by itself, or that it has an idea.",
+                keywords = listOf("buddy", "notification", "notify", "call", "alert", "egg", "hatch", "idea", "work", "silent", BuddyRuleWords.CALLS),
+                surface = Surface.PHONE,
+                availability = { it.buddy },
+                scope = SettingScope.DEVICE,
+            ),
+            SettingsItem(
+                id = "buddy.sounds",
+                title = "Buddy's sounds",
+                summary = "Whether the buddy is heard: its purr and its tune when you pet it, its garden, a touch, an egg that hatches, and Huginn coming.",
+                keywords = listOf("buddy", "sound", "purr", "hum", "voice", "audio", "volume", "mute", "quiet", "silent", "pet", "garden", "sea", "wind", BuddyRuleWords.SOUNDS),
+                availability = { it.buddy },
+                scope = SettingScope.DEVICE,
+            ),
+            SettingsItem(
+                id = "buddy.town",
+                title = "Buddy's town",
+                summary = "The town whose light and weather the buddy's garden has.",
+                keywords = listOf("buddy", "town", "city", "place", "location", "country", "garden", "weather", "rain", "snow", "sun", "sunrise", "sunset", "daylight", BuddyTownWords.TITLE),
+                availability = { it.buddy && it.buddyTown != false },
+                scope = SettingScope.SERVER,
+            ),
+        ),
+    )
+
     // --------------------------------------------------------------- devices
 
     /**
@@ -974,78 +1070,6 @@ object SettingsCatalog {
                 availability = { it.terminalChoice },
                 scope = SettingScope.DEVICE,
             ),
-            SettingsItem(
-                id = "appearance.buddy",
-                title = "Buddy",
-                summary = "Whether the small creature that lives on this server keeps you company here.",
-                keywords = listOf("buddy", "pet", "creature", "egg", "hatch", "company", "hide", "show", "animal", "meadow"),
-                surface = Surface.BOTH,
-                availability = { it.buddy },
-                scope = SettingScope.DEVICE,
-            ),
-            SettingsItem(
-                id = "appearance.buddy-town",
-                title = "Buddy's town",
-                summary = "The town whose light and weather the buddy's garden has.",
-                keywords = listOf("buddy", "town", "city", "place", "location", "country", "garden", "weather", "rain", "snow", "sun", "sunrise", "sunset", "daylight"),
-                surface = Surface.BOTH,
-                availability = { it.buddy && it.buddyTown != false },
-                scope = SettingScope.SERVER,
-            ),
-            SettingsItem(
-                id = "appearance.buddy-looks-out",
-                title = "Buddy in conversations",
-                summary = "Whether the buddy looks over the message box now and then, or stays on the lists.",
-                keywords = listOf("buddy", "peek", "look", "stroll", "conversation", "message", "chat", "motion"),
-                surface = Surface.PHONE,
-                availability = { it.buddy },
-                scope = SettingScope.DEVICE,
-            ),
-            SettingsItem(
-                id = "appearance.buddy-sounds",
-                title = "Buddy's sounds",
-                summary = "Whether the buddy purrs and hums when you pet it, and whether you hear its garden.",
-                keywords = listOf("buddy", "sound", "purr", "hum", "voice", "audio", "volume", "mute", "quiet", "silent", "pet", "garden", "sea", "wind"),
-                surface = Surface.BOTH,
-                availability = { it.buddy },
-                scope = SettingScope.DEVICE,
-            ),
-            SettingsItem(
-                id = "appearance.buddy-calls",
-                title = "Buddy's notifications",
-                summary = "Whether the buddy tells you that its egg can hatch, that it has made something by itself, or that it has an idea.",
-                keywords = listOf("buddy", "notification", "notify", "call", "alert", "egg", "hatch", "idea", "work", "silent"),
-                surface = Surface.PHONE,
-                availability = { it.buddy },
-                scope = SettingScope.DEVICE,
-            ),
-            SettingsItem(
-                id = "appearance.buddy-walks",
-                title = "Buddy goes for walks",
-                summary = "Whether the buddy comes out along the message box now and then, or stays in its place.",
-                keywords = listOf("buddy", "walk", "stroll", "wander", "cursor", "follow", "home", "stay", "motion"),
-                surface = Surface.DESKTOP,
-                availability = { it.buddy },
-                scope = SettingScope.DEVICE,
-            ),
-            SettingsItem(
-                id = "appearance.buddy-desk",
-                title = "Buddy on the desktop",
-                summary = "Whether the buddy comes out onto your desktop while you work in another program.",
-                keywords = listOf("buddy", "desktop", "window", "taskbar", "walk", "stroll", "out", "sign", "waiting", "stay", "motion"),
-                surface = Surface.DESKTOP,
-                availability = { it.buddy },
-                scope = SettingScope.DEVICE,
-            ),
-            SettingsItem(
-                id = "appearance.buddy-talks",
-                title = "Buddy's words",
-                summary = "Whether what the buddy says is shown beside it.",
-                keywords = listOf("buddy", "talk", "speech", "bubble", "say", "words", "mute", "quiet", "silent"),
-                surface = Surface.DESKTOP,
-                availability = { it.buddy },
-                scope = SettingScope.DEVICE,
-            ),
         ),
     )
 
@@ -1068,8 +1092,8 @@ object SettingsCatalog {
             // The server's disk (the cleanup contract, appd 3.23.0): ONE row
             // that opens ONE page — the disk bar, what the nightly rules removed,
             // the approval list and the transcripts block are read together. Here
-            // rather than a tenth drawer: it is the host's upkeep, next to the
-            // client's own, and the nine drawers are a signed-off decision.
+            // rather than in a drawer of its own: it is the host's upkeep, next to
+            // the client's own, and which drawers there are is a signed-off decision.
             SettingsItem(
                 id = "updates.server-storage",
                 title = "Server storage",
@@ -1189,9 +1213,9 @@ object SettingsCatalog {
         ),
     )
 
-    /** The nine, in the order both shells list them. */
+    /** The ten, in the order both shells list them. */
     val categories: List<SettingsCategory> =
-        listOf(host, usage, chats, notify, devices, privacy, appearance, updates, about)
+        listOf(host, usage, chats, notify, buddy, devices, privacy, appearance, updates, about)
 
     /** Every item, flattened, in catalog order — the order search ranks stably by. */
     val items: List<SettingsItem> = categories.flatMap { it.items }
@@ -1211,11 +1235,20 @@ object SettingsCatalog {
      * field until routes made the address a property of a pin, and a search hit
      * or a saved destination carrying that id has to keep arriving somewhere
      * real rather than onto a blank page. `updates.cli-sync` named the CLI
-     * sync that huginn core replaced, so it arrives at the core's row.
+     * sync that huginn core replaced, so it arrives at the core's row. The
+     * rows about the buddy are ones of `appearance` to older versions.
      */
     val aliases: Map<String, String> = mapOf(
         "host.base-url" to "host.route",
         "updates.cli-sync" to "updates.core",
+        "appearance.buddy" to "buddy.shown",
+        "appearance.buddy-town" to "buddy.town",
+        "appearance.buddy-walks" to "buddy.walks",
+        "appearance.buddy-desk" to "buddy.desk",
+        "appearance.buddy-talks" to "buddy.words",
+        "appearance.buddy-looks-out" to "buddy.looks-out",
+        "appearance.buddy-calls" to "buddy.calls",
+        "appearance.buddy-sounds" to "buddy.sounds",
     )
 
     /** The id that actually names a row today — see [aliases]. */

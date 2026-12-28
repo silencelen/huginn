@@ -1,12 +1,20 @@
 package com.silencelen.huginn.ui
 
 import com.silencelen.huginn.data.GardenBusy
+import com.silencelen.huginn.data.GardenFound
 import com.silencelen.huginn.data.GardenLeg
 import com.silencelen.huginn.data.GardenOuting
+import com.silencelen.huginn.data.GardenScene
 import kotlin.math.roundToInt
 
-/** A stretch of a way: from [at] it is where the next one begins after [ms], in a straight line. In the middle of that it is so many pixels [up] in the air. It goes by this [clip]. */
-data class GardenStretch(val at: Pair<Int, Int>, val ms: Long, val up: Int = 0, val clip: String = BuddyClips.NOW)
+/**
+ * A stretch of a way: from [at] it is where the next one begins after [ms], in a straight line. In the middle of that it is so many pixels [up] in the air.
+ * It goes by this [clip]. One that takes no time at all is no way: it is there at once.
+ *
+ * @param high so many pixels over that row it is all the time, on its swing
+ * @param right which way it looks on it. Null: where it goes.
+ */
+data class GardenStretch(val at: Pair<Int, Int>, val ms: Long, val up: Int = 0, val clip: String = BuddyClips.NOW, val high: Int = 0, val right: Boolean? = null)
 
 /**
  * A way that ends where it began, and which the buddy goes along again and again by itself, as when it rides a wave.
@@ -17,7 +25,8 @@ class GardenWay(val all: List<GardenStretch>, private val right: Boolean) {
     /** Once along all of it takes so long. */
     val long: Long = all.sumOf { it.ms }
 
-    private fun ends(n: Int): Pair<Int, Int> = all[(n + 1) % all.size].at
+    private fun next(n: Int): GardenStretch = all[(n + 1) % all.size]
+    private fun ends(n: Int): Pair<Int, Int> = next(n).at
 
     /** So long it stays at the very beginning: there it can stop. Where it does not stay at all it has only that moment for it. */
     val rests: Long = all.indices.takeWhile { ends(it) == all.first().at }.sumOf { all[it].ms }.coerceAtLeast(MOMENT_MS)
@@ -53,7 +62,7 @@ class GardenWay(val all: List<GardenStretch>, private val right: Boolean) {
         val back = ms >= long && ms % long < rests
         return GardenSpot(
             from.first + ((to.first - from.first) * f).roundToInt(), from.second + ((to.second - from.second) * f).roundToInt(), all[n].clip,
-            mirrored = if (back) looks.last() else looks[n], up = arc(f, all[n].up).roundToInt(), leg = n,
+            mirrored = all[n].right ?: if (back) looks.last() else looks[n], up = arc(f, all[n].up).roundToInt() + (all[n].high + (next(n).high - all[n].high) * f).roundToInt(), leg = n,
         )
     }
 
@@ -66,9 +75,17 @@ class GardenWay(val all: List<GardenStretch>, private val right: Boolean) {
         fun of(on: GardenOuting): List<GardenStretch> = of(on.way, on.at)
 
         /** The one it goes along at home, beside what it has built, by the same rules. */
-        fun of(busy: GardenBusy): List<GardenStretch> = of(busy.way, busy.at)
+        fun of(busy: GardenBusy): List<GardenStretch> = of(busy.scene?.takeIf { it.room == null }?.way ?: busy.way, busy.at)
 
-        private fun of(way: List<GardenLeg>, at: List<Int>?): List<GardenStretch> = way.map { GardenStretch(it.at.place() ?: return emptyList(), it.ms.coerceAtLeast(0), it.up.coerceAtLeast(0), it.clip) }
+        /** The one of what it gets up to by itself, which begins wherever it says. In a room that begins [from] that column of it. */
+        fun of(scene: GardenScene, from: Int = 0): List<GardenStretch> = scene.way.shifted(from).let { of(it, it.firstOrNull()?.at) }
+
+        /** What it does once when somebody comes upon it: that begins and ends somewhere else. */
+        fun of(found: GardenFound, from: Int = 0): List<GardenStretch> = found.way.shifted(from).let { of(it, it.firstOrNull()?.at) }
+
+        private fun List<GardenLeg>.shifted(from: Int): List<GardenLeg> = if (from == 0) this else map { leg -> leg.copy(at = leg.at.mapIndexed { n, v -> if (n == 0) v - from else v }) }
+
+        private fun of(way: List<GardenLeg>, at: List<Int>?): List<GardenStretch> = way.map { GardenStretch(it.at.place() ?: return emptyList(), it.ms.coerceAtLeast(0), it.up.coerceAtLeast(0), it.clip, it.high.coerceAtLeast(0), it.right) }
             .takeIf { it.size > 1 && it.first().at == at?.place() && it.sumOf(GardenStretch::ms) >= LEAST_MS }.orEmpty()
     }
 }

@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -32,6 +33,9 @@ data class BuddyLedge(val left: Float, val right: Float, val y: Float) {
     /** So far along, from 0 at its left end to 1. */
     fun along(part: Float): Float = left + (right - left) * part
 }
+
+/** Where its place is with a list beside its ledge, in dp: over the [edge] under that list, with its middle [at] so far along the window. */
+data class BuddyFoot(val edge: BuddyLedge, val at: Float)
 
 /** What it comes out for, the most pressing first. */
 enum class BuddyErrand {
@@ -58,6 +62,8 @@ enum class BuddyGround {
     END,
     /** On the ledge, in the room it has there. */
     LEDGE,
+    /** On foot along the edge under a list, where its place is, and past the end of that. */
+    FOOT,
 }
 
 /**
@@ -75,7 +81,7 @@ data class BuddyOut(
 ) {
     /** Where it stands now: on the ledge it moves with that. Null: the ledge has just gone from under it. */
     fun place(ledge: BuddyLedge?): BuddySpot? = when {
-        on == BuddyGround.AIR -> at
+        on == BuddyGround.AIR || on == BuddyGround.FOOT -> at
         ledge == null -> null
         else -> BuddySpot(if (on == BuddyGround.END) at.x else ledge.clamp(at.x), ledge.y)
     }
@@ -99,11 +105,12 @@ private fun BuddyState.who() = view?.let { it.family to it.buddy?.generation }
  * It keeps to the edge of the message box, in a room of its own above it ([room]): the conversation ends a
  * little higher meanwhile, and it is never in front of that. It comes when a prompt has waited long and when it
  * is lonely, after the cursor both times, and about once an hour for a stroll. Until it goes home it stands still
- * for a cursor that is on it, and always while its menu is open ([held]). A pet sends it home ([call]), and so
+ * for a cursor that is on it, and always while what can be done with it is round it ([held]). A pet sends it home ([call]), and so
  * does its own patience ([STAY_MS]). It comes once for each thing, and again after about an hour if that still
  * stands.
  *
- * On a phone it does all that too, looking over the edge ([BuddyWay.RISE]).
+ * On a phone it does all that too, looking over the edge ([BuddyWay.RISE]). With a list beside the conversation it has a place under
+ * that ([foot]), and goes over to the message box from there on foot, behind the seam between the two, and home the same way.
  *
  * Everything is in dp and in time that passes, so a test can walk it without a window. It moves
  * by one pixel of its picture at a time, as fast as the feet in its pictures go, and while it
@@ -123,11 +130,21 @@ class BuddyWalk(
     val home = MutableStateFlow<BuddySpot?>(null)
     val ledge = MutableStateFlow<BuddyLedge?>(null)
 
+    /** On a phone, its place under a list beside its ledge: it goes from there and back on foot. Null: it has none, and comes up where the ledge is. */
+    val foot = MutableStateFlow<BuddyFoot?>(null)
+
+    /** Whether it may be on its ledge now. With a place to go to it leaves that on foot, and at a run. */
+    val welcome = MutableStateFlow(true)
+
     /** Where the cursor is; null until it has been seen. */
     var cursor: BuddySpot? = null
 
-    /** Its menu is open, and would not come along. */
+    /** What can be done with it is round it, and would not come along. */
     var held = false
+
+    /** It has left the ledge for its place, and nobody stops it on that way. */
+    var leaves = false
+        private set
 
     /** Whether its room is as high as it needs by now. Where nobody makes it any, nobody says otherwise. */
     var roomy: () -> Boolean = { true }
@@ -177,6 +194,7 @@ class BuddyWalk(
         _out.value = null
         _room.value = false
         held = false
+        leaves = false
     }
 
     /** Between two outings, about an hour. */
@@ -209,10 +227,10 @@ class BuddyWalk(
     /** Waits until there is something to go out for, and a way to go. */
     @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun due(state: StateFlow<BuddyState>): BuddyErrand =
-        combine(state, home, ledge) { s, place, line ->
+        combine(state, home, ledge, foot, welcome) { s, place, line, _, may ->
             val wishes = s.wishes()
             heard.retainAll(wishes)
-            if (!there(place, line) || !s.free()) emptySet() else wishes
+            if (!may || !there(place, line) || !s.free()) emptySet() else wishes
         }.distinctUntilChanged().mapLatest { wishes ->
             val errand = wishes.minByOrNull(::dueAt) ?: awaitCancellation()
             // Also a moment for the window to come to rest, when it has only just been opened.
@@ -224,9 +242,13 @@ class BuddyWalk(
     @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun lost(state: StateFlow<BuddyState>) {
         val who = state.value.who()
-        combine(state, home, ledge) { s, place, line ->
+        val afoot = foot.value != null
+        combine(state, home, ledge, foot, _out.map { it?.on }.distinctUntilChanged()) { s, place, line, under, on ->
             when {
-                s.opening != null || s.who() != who -> 0L
+                // The list it has its place under is gone, or there is one now and it is under that.
+                s.opening != null || s.who() != who || (under != null) != afoot -> 0L
+                // Under the list it has what it walks on, whatever becomes of the conversation.
+                on == BuddyGround.FOOT -> null
                 // One conversation closes before the next one opens.
                 !there(place, line) -> LOST_MS
                 else -> null
@@ -236,22 +258,84 @@ class BuddyWalk(
 
     private suspend fun trip(first: BuddyErrand, state: StateFlow<BuddyState>) {
         called = false
+        foot.value?.let { return across(it, first, state) }
         val end = when (way) {
             BuddyWay.LEAP -> home.value?.x ?: return
             BuddyWay.RISE -> (ledge.value ?: return).left + RISE_AT
         }
         _room.value = true
         if (way == BuddyWay.LEAP) arrive(end, state) else rise(end, state)
+        stays(first, state)
+        if (way == BuddyWay.LEAP) leave(end, state) else sink(state)
+    }
+
+    /** What it has come for, and whatever comes up meanwhile. */
+    private suspend fun stays(first: BuddyErrand, state: StateFlow<BuddyState>) {
         var errand: BuddyErrand? = first
         while (errand != null) {
             heard += errand
             last[errand] = now()
             if (errand == BuddyErrand.STROLL) stroll(state) else visit(errand, state)
-            errand = if (called) null else pressing(state)
+            errand = if (called || !welcome.value) null else pressing(state)
         }
         // Its answer to the hand that sent it home comes first.
-        while (state.value.waitsUp()) stand(state, LOOK_MS)
-        if (way == BuddyWay.LEAP) leave(end, state) else sink(state)
+        while (welcome.value && state.value.waitsUp()) stand(state, LOOK_MS)
+    }
+
+    /**
+     * From its [place] under the list to the ledge beside that and home again, all of it on foot. Past the end of the one it is out of sight,
+     * and it comes in over the near end of the other from behind the seam: there it climbs, and its room opens.
+     */
+    private suspend fun across(place: BuddyFoot, first: BuddyErrand, state: StateFlow<BuddyState>) {
+        val line = ledge.value ?: return
+        val right = line.left + line.right > place.edge.left + place.edge.right
+        val half = HALF / STEP * pixel
+        fun past(edge: BuddyLedge) = if (right) edge.right + half else edge.left - half
+        fun before(edge: BuddyLedge) = if (right) edge.left - half else edge.right + half
+        // Something more pressing on the way is over there as well.
+        val goesOn = { !called && welcome.value && ledge.value != null && (first in state.value.wishes() || pressing(state) != null) }
+        val seam = { foot.value?.edge?.let { BuddySpot(past(it), it.y) } }
+        val end = { ledge.value?.let { BuddySpot(it.clamp(before(it)), it.y) } }
+
+        _out.value = BuddyOut(BuddySpot(place.at, place.edge.y), BuddyClips.NOW, on = BuddyGround.FOOT)
+        if (goes(BuddyGround.FOOT, state, goesOn, seam) && climbs(state, goesOn)) {
+            ledge.value?.let { _out.value = BuddyOut(BuddySpot(before(it), it.y), BuddyClips.WALK, on = BuddyGround.END) }
+            if (goes(BuddyGround.END, state, goesOn, end)) {
+                _out.value = _out.value?.copy(on = BuddyGround.LEDGE)
+                stays(first, state)
+                goes(BuddyGround.LEDGE, state, { true }, end)
+            }
+            goes(BuddyGround.END, state, { true }) { ledge.value?.let { BuddySpot(before(it), it.y) } }
+            _out.value = seam()?.let { BuddyOut(it, BuddyClips.WALK, on = BuddyGround.FOOT) }
+            _room.value = false
+            if (welcome.value) delay(CLIMB_MS)
+        }
+        _room.value = false
+        goes(BuddyGround.FOOT, state, { true }) { foot.value?.let { BuddySpot(it.at, it.edge.y) } }
+    }
+
+    /** Behind the seam, where nobody sees it: until its room is there, and for a moment at least. Whether it still wants to go there. */
+    private suspend fun climbs(state: StateFlow<BuddyState>, goesOn: () -> Boolean): Boolean {
+        _room.value = true
+        val until = now() + CLIMB_MS
+        while (goesOn() && (now() < until || !roomy())) stand(state, FRAME_MS)
+        return goesOn()
+    }
+
+    /** Along [on] to where [to] says, over the end of that too, for as long as [goesOn]. Where it is not to be it runs. Whether it has come there. */
+    private suspend fun goes(on: BuddyGround, state: StateFlow<BuddyState>, goesOn: () -> Boolean, to: () -> BuddySpot?): Boolean {
+        while (goesOn()) {
+            val runs = !welcome.value
+            val end = to()
+            if (end == null || !runs && state.value.waitsUp()) { stand(state, if (end == null) FRAME_MS else LOOK_MS); continue }
+            val x = _out.value?.at?.x ?: return false
+            val far = end.x - x
+            if (far == 0f) return true
+            val step = (if (runs) RUNS * pixel else pixel).coerceAtMost(abs(far))
+            _out.value = BuddyOut(BuddySpot(if (far < 0) x - step else x + step, end.y), BuddyClips.WALK, mirrored = far > 0 && state.canTurn(), on = on)
+            delay(if (runs) FRAME_MS else state.value.pace())
+        }
+        return false
     }
 
     /** It comes down beside the conversation and runs in: over that there is only the room it has. */
@@ -266,6 +350,7 @@ class BuddyWalk(
     private suspend fun leave(end: Float, state: StateFlow<BuddyState>) {
         walk(state, { true }) { it.clamp(end) }
         while (state.value.waitsUp()) stand(state, LOOK_MS)
+        leaves = true
         run(state) { it.brink }
         val here = _out.value?.place(ledge.value) ?: return
         _room.value = false
@@ -293,7 +378,7 @@ class BuddyWalk(
         _out.value = BuddyOut(BuddySpot(line.clamp(x), line.y), BuddyClips.NOW, mirrored = turned, low = part * WHOLE * pixel)
     }
 
-    /** Whether it stays where it is: for its answer to a touch, or because its menu is open. */
+    /** Whether it stays where it is: for its answer to a touch, or because of what is round it. */
     private fun BuddyState.waitsUp() = act != null || held
 
     /** Whether the cursor is on it, which is how a touch begins. */
@@ -308,7 +393,7 @@ class BuddyWalk(
         state.value.wishes().firstOrNull { it != BuddyErrand.STROLL && it !in heard }
 
     private fun goesOn(errand: BuddyErrand, state: StateFlow<BuddyState>): Boolean =
-        !called && errand in state.value.wishes() && pressing(state) == null
+        !called && welcome.value && errand in state.value.wishes() && pressing(state) == null
 
     /** After the cursor, as far as the box goes, until what it came for is over or its patience is. */
     private suspend fun visit(errand: BuddyErrand, state: StateFlow<BuddyState>) {
@@ -353,10 +438,12 @@ class BuddyWalk(
             val far = line.clamp(goal(line)) - x
             if (abs(far) < pixel) return
             _out.value = BuddyOut(BuddySpot(if (far < 0) x - pixel else x + pixel, line.y), BuddyClips.WALK, mirrored = far > 0 && state.canTurn())
-            // A pixel of its picture is a pixel of its picture, however large it is drawn.
-            delay((state.value.legs().sumOf { it.ms } * STEP / STRIDE).toLong().coerceAtLeast(FRAME_MS))
+            delay(state.value.pace())
         }
     }
+
+    /** How long it takes for one pixel of its picture, which is that however large it is drawn. */
+    private fun BuddyState.pace(): Long = (legs().sumOf { it.ms } * STEP / STRIDE).toLong().coerceAtLeast(FRAME_MS)
 
     private suspend fun stand(state: StateFlow<BuddyState>, ms: Long) {
         _out.value = _out.value?.let { it.copy(clip = BuddyClips.NOW, mirrored = it.mirrored && state.canTurn()) }
@@ -430,6 +517,10 @@ class BuddyWalk(
         const val RISE_AT = 88f
         const val RISE_MS = 520L
         const val WHOLE = 31f
+
+        /** What it takes to climb from the foot of the list to the message box, behind the seam, and so many pixels of its picture at a time it runs. */
+        const val CLIMB_MS = 240L
+        const val RUNS = 7
 
         /** It looks round when it is up, and then goes to where it is in full view. */
         const val ROUND_MS = 1_500L

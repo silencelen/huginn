@@ -19,31 +19,40 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.testTag
 import com.silencelen.huginn.data.BuddyState
 import com.silencelen.huginn.ui.BuddyClips
+import com.silencelen.huginn.ui.SoundLevels
 import com.silencelen.huginn.ui.TuneBar
 import com.silencelen.huginn.ui.TunePlayer
 import com.silencelen.huginn.ui.TuneRun
-import com.silencelen.huginn.ui.TuneSound
 import com.silencelen.huginn.ui.VoiceSound
+import com.silencelen.huginn.ui.WorldPiece
+import com.silencelen.huginn.ui.WorldSound
 import com.silencelen.huginn.ui.hummed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
  * What it does when somebody pets it on this device: it purrs, and the next time it hums, once there is a tune of its own to
- * hum. The app keeps it and has it [follow] the buddy.
+ * hum. Each touch is answered at once: whoever goes on petting it hears it purr anew, each time in another way, and what it was at is
+ * gone softly as that begins. Touched twice in a moment it goes on with the first of these. The app keeps it and has it [follow] the buddy.
  *
  * @param player what this device plays that with
+ * @param pieces what is heard at all ([SoundLevels.HEARD]). One that never hums purrs each time
  * @param may whether it may be heard here just now. It is seen all the same.
  */
 @Stable
-class BuddyVoice(private val player: TunePlayer, private val may: suspend () -> Boolean) {
+class BuddyVoice(private val player: TunePlayer, private val pieces: Set<WorldPiece> = SoundLevels.HEARD, private val may: suspend () -> Boolean) {
     /** What it does now: the notes it [hums], or none while it purrs, and for how [long] in milliseconds. */
     internal class Sound(val hums: List<TuneBar>, val long: Long)
 
@@ -51,56 +60,89 @@ class BuddyVoice(private val player: TunePlayer, private val may: suspend () -> 
         private set
     private var purred = false
 
+    /** What is heard of that, if anything is, and how much of it is still to come. */
+    private var run: TuneRun? = null
+    private var left = 0L
+
+    /** It is at one of these, or was only stopped in it by the next touch. */
+    private var busy = false
+
     /** Whose touch that was. */
     private var family: String? = null
 
     /** The last touch it has answered. */
     private var last: Long? = null
-    private val purr by lazy(VoiceSound::purr)
+    private val purrs = List(WorldPiece.PET.versions) { lazy { WorldSound.of(WorldPiece.PET, it) } }
 
-    /** Listens for whoever pets the buddy of [state], until cancelled. While it is at one of these nothing begins anew. For whoever has just come it purrs first. */
-    suspend fun follow(state: StateFlow<BuddyState>) {
+    /** So often it has purred: each time in another way than the last. */
+    private var times = 0
+
+    /** Listens for whoever pets the buddy of [state], until cancelled. For whoever has just come it purrs first. */
+    suspend fun follow(state: StateFlow<BuddyState>): Unit = coroutineScope {
         purred = false
-        state.map { it.act }.distinctUntilChanged().collect { act ->
-            // Whoever has petted it meanwhile, and is not at it any more, has done that for this one.
-            if (act == null || act.clip != BuddyClips.PETTED || act.id == last) return@collect
-            last = act.id
-            val now = state.value
-            // There is only a sign.
-            if (now.travels) return@collect
-            val whose = now.view?.family
-            if (whose != family) { family = whose; purred = false }
-            // Asleep it only purrs.
-            val tune = now.view?.buddy?.hummed().orEmpty().takeIf { purred && !now.asleep }.orEmpty()
+        busy = false
+        // The first touch is to be answered as soon as the others are. Whoever has only just opened this has something else to wait for.
+        if (WorldPiece.PET in pieces) launch(Dispatchers.Default) { delay(SETTLES_MS); for (one in purrs) { ensureActive(); one.value } }
+        try {
+            state.map { it.act }.distinctUntilChanged().filter { it != null && it.clip == BuddyClips.PETTED && it.id != last }.collectLatest { act ->
+                last = act?.id
+                val now = state.value
+                // There is only a sign.
+                if (now.travels) { hushes(); return@collectLatest }
+                val whose = now.view?.family
+                if (whose != family) { hushes(); family = whose; purred = false }
+                // Asleep it only purrs, and so it does for whoever goes on petting it.
+                begins(now.view?.buddy?.hummed().orEmpty().takeIf { WorldPiece.HUM in pieces && purred && !now.asleep && !busy }.orEmpty())
+                lasts { state.value.view?.family == whose }
+                busy = false
+                hushes()
+            }
+        } finally { hushes() }
+    }
+
+    /** It hums [tune], or purrs. What it is at goes softly for that, or goes on where it has only just begun. */
+    private suspend fun begins(tune: List<TuneBar>) {
+        busy = true
+        val made = withContext(Dispatchers.Default) { if (tune.isNotEmpty()) WorldSound.hum(tune) else if (WorldPiece.PET in pieces) purrs[times % purrs.size].value else null }
+        // Whoever stops this meanwhile stops it once what is heard and what is seen are one again.
+        withContext(NonCancellable) {
+            val was = run
+            if (made != null && may()) withContext(Dispatchers.Default) { run = player.instead(was, made) } else { was?.fades(FADES_MS); run = null }
+            if (was != null && run === was) return@withContext
+            if (tune.isEmpty()) times++
             purred = tune.isEmpty()
-            sounds(tune) { state.value.view?.family == whose }
+            left = made?.ms ?: SILENT_MS
+            sound = Sound(tune, left)
         }
     }
 
-    /** It is over at once where [here] says that this one is not there any more, and not heard any longer once it may not be. */
-    private suspend fun sounds(tune: List<TuneBar>, here: () -> Boolean) {
-        var run: TuneRun? = null
-        try {
-            val samples = withContext(Dispatchers.Default) { if (tune.isEmpty()) purr else VoiceSound.hum(tune) }
-            // Whoever stops this meanwhile has it stopped below.
-            if (may()) withContext(Dispatchers.Default + NonCancellable) { run = player.play(samples) }
-            val long = samples.size * 1_000L / TuneSound.RATE
-            sound = Sound(tune, long)
-            var left = long
-            while (left > 0 && here()) {
-                if (run != null && !may()) { run?.stop(); run = null }
-                delay(minOf(left, LOOKS_MS))
-                left -= LOOKS_MS
-            }
-        } finally {
-            sound = null
-            run?.stop()
+    /** Until that is over, or [here] says that this one is not there any more. It is not heard any longer once it may not be. */
+    private suspend fun lasts(here: () -> Boolean) {
+        while (left > 0 && here()) {
+            if (run != null && !may()) { run?.fades(FADES_MS); run = null }
+            delay(minOf(left, LOOKS_MS))
+            left -= LOOKS_MS
         }
+    }
+
+    private fun hushes() {
+        sound = null
+        run?.fades(FADES_MS)
+        run = null
     }
 }
 
 /** So often it looks whether it may still be heard. */
 private const val LOOKS_MS = 100L
+
+/** What is not heard to its end is gone within this. */
+private const val FADES_MS = TuneRun.GIVES_MS
+
+/** So long it is seen to purr where none of that is ever heard. */
+private const val SILENT_MS = 3_000L
+
+/** Its purrs are made so long after somebody has first seen it, unless they are wanted before that. */
+private const val SETTLES_MS = 4_000L
 
 /** What it does when it is petted, for whatever shows it. Null: nothing is to be seen of that. */
 val LocalBuddyVoice = staticCompositionLocalOf<BuddyVoice?> { null }
@@ -114,7 +156,7 @@ val LocalBuddyVoice = staticCompositionLocalOf<BuddyVoice?> { null }
  * @param mirrored it looks to the right: the notes come from there
  */
 @Composable
-internal fun Sounding(voice: BuddyVoice, pixel: Int, feet: Pair<Int, Int>, air: Color, mirrored: Boolean) {
+internal fun Sounding(voice: BuddyVoice, pixel: Float, feet: Pair<Int, Int>, air: Color, mirrored: Boolean) {
     val sound = voice.sound ?: return
     var ms by remember(sound) { mutableLongStateOf(0) }
     LaunchedEffect(sound) { val from = withFrameMillis { it }; while (true) withFrameMillis { ms = it - from } }
@@ -128,17 +170,17 @@ internal fun Sounding(voice: BuddyVoice, pixel: Int, feet: Pair<Int, Int>, air: 
     }
 }
 
-private fun DrawScope.box(x: Int, y: Int, wide: Int, tall: Int, colour: Color, alpha: Float, pixel: Int) =
-    drawRect(colour, Offset((x * pixel).toFloat(), (y * pixel).toFloat()), Size((wide * pixel).toFloat(), (tall * pixel).toFloat()), alpha)
+private fun DrawScope.box(x: Int, y: Int, wide: Int, tall: Int, colour: Color, alpha: Float, pixel: Float) =
+    drawRect(colour, Offset(x * pixel, y * pixel), Size(wide * pixel, tall * pixel), alpha)
 
 /** A note with its head at ([x], [y]). */
-private fun DrawScope.note(x: Int, y: Int, colour: Color, alpha: Float, pixel: Int) {
+private fun DrawScope.note(x: Int, y: Int, colour: Color, alpha: Float, pixel: Float) {
     box(x - 3, y - 2, 7, 5, EDGE, alpha, pixel); box(x + 1, y - 10, 3, 10, EDGE, alpha, pixel)
     box(x - 2, y - 1, 5, 3, colour, alpha, pixel); box(x + 2, y - 9, 1, 9, colour, alpha, pixel); box(x + 3, y - 9, 2, 2, colour, alpha, pixel)
 }
 
 /** Three on each side of whoever stands at ([x], [y]), on their way out from it. */
-private fun DrawScope.waves(x: Int, y: Int, ms: Long, long: Long, pixel: Int, air: Color) {
+private fun DrawScope.waves(x: Int, y: Int, ms: Long, long: Long, pixel: Float, air: Color) {
     if (ms >= long) return
     for (side in listOf(-1, 1)) for (i in 0 until 3) {
         val out = (ms / 90f + i * 5) % 15

@@ -60,8 +60,8 @@ import com.silencelen.huginn.ui.system.ListRow
  * pages stay in the shells, which is also what keeps this file from growing a
  * third 41-parameter signature.
  *
- * SEARCH IS ALWAYS VISIBLE, on both shells — the owner's answer to Q1. Nine
- * categories is exactly the count where search stops being decoration, and an
+ * SEARCH IS ALWAYS VISIBLE, on both shells. Ten categories are about the
+ * count where search stops being decoration, and an
  * action icon costs a tap to discover the one thing that helps somebody who does
  * not know where a setting lives.
  *
@@ -267,7 +267,7 @@ fun SettingsListPane(
 }
 
 /**
- * The nine (or fewer) drawers, each with the shell's live one-liner under it.
+ * The ten (or fewer) drawers, each with the shell's live one-liner under it.
  *
  * The selected one is marked with a dot and a tint — the same vernacular as a
  * live session in the rail and an active account in the list. NOT a bar.

@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -17,6 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
@@ -34,16 +36,20 @@ import com.silencelen.huginn.ui.BuddyClips
 import com.silencelen.huginn.ui.at
 import com.silencelen.huginn.ui.paintable
 import com.silencelen.huginn.ui.pixels
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /*
- * What tells somebody in the garden that something is new, there and on the server: the flag on a house, the stars round
+ * What tells somebody in the garden that something is new, there and on the server: the flag on a house, the light round
  * a work on the wall, and the weather.
  */
 
@@ -56,7 +62,7 @@ internal fun GardenView.Flag(place: GardenPlace, sheet: BuddySheet, goesUp: Bool
     BuddySprite(
         sheet, if (going) BuddyClips.UP else BuddyClips.NOW,
         Modifier.offset { IntOffset(across(x - footX), down(y - footY)) }.testTag("$GARDEN_TAG.flag.${place.house}"),
-        size = with(LocalDensity.current) { (sheet.size * fit.pixel).toDp() }, playing = playing, onEnd = if (going) { { going = false } } else null,
+        size = with(LocalDensity.current) { (sheet.size * fit.pixel).toDp() }, playing = playing, onEnd = if (going) { { going = false } } else null, pixel = fit.pixel,
     )
     if (goesUp) Sparks(x + footX, y - footY)
 }
@@ -79,40 +85,58 @@ private fun GardenView.Sparks(x: Int, y: Int) {
             val long = 24 * far * (0.6 + i % 3 * 0.2)
             val side = if (t < 0.6f && i % 2 == 1) 2 else 1
             drawRect(
-                BRIGHT[i % BRIGHT.size], Offset((cos(way) * long).roundToInt() * fit.pixel.toFloat(), (sin(way) * long + 9 * t * t).roundToInt() * fit.pixel.toFloat()),
-                Size(side * fit.pixel.toFloat(), side * fit.pixel.toFloat()), alpha = 1 - t * t * t,
+                BRIGHT[i % BRIGHT.size], Offset((cos(way) * long).roundToInt() * fit.pixel, (sin(way) * long + 9 * t * t).roundToInt() * fit.pixel),
+                Size(side * fit.pixel, side * fit.pixel), alpha = 1 - t * t * t,
             )
         }
     }
 }
 
-/** Where the stars round a work are, from its left or right end and from its top or foot, and how they come and go: a few of so many turns. */
-private val STARS = listOf(Triple(-4, -3, 0), Triple(3, 6, 3), Triple(-6, 2, 5), Triple(4, -5, 7))
-private const val STAR_TURNS = 10
-private const val STAR_MS = 170L
-private val STAR = Color(0xFFFFFFFF)
-private val STAR_RAY = Color(0xFFFFC93C)
-private val STAR_RIM = Color(0xFF7A4B12)
+/** So far round a new work there is light, in the picture's pixels, and that is stronger and weaker again. */
+private const val GLOW_FAR = 16
+private const val GLOW_MS = 500f
+private const val GLOW_STEP_MS = 50L
+private val GLOW = Color(0xFFFFE282)
 
-/** Stars that come and go round the work at [place], from column [at] on: it is new. */
+/** The small lights that rise from it: where each of them begins, from its middle, and how long one is on its way. */
+private val LIGHTS = listOf(-9, 7, -4, 10, 2, -12)
+private const val SPARK_HALF = 12f
+private const val SPARK_MS = 1_900f
+private const val SPARK_RISES = 22
+private val SPARK = Color(0xFFFFF6CF)
+private val SPARK_RAY = Color(0xFFFFD766)
+
+/** The work at [place], from column [at] on, is new: it glows a little, and small lights rise from it. Where nothing moves they stand. */
 @Composable
-internal fun GardenView.Twinkle(place: GardenPlace, at: Int, playing: StateFlow<Boolean>) {
-    var turn by remember { mutableIntStateOf(1) }
-    LaunchedEffect(playing) { while (true) { playing.first { it }; delay(STAR_MS); turn = (turn + 1) % STAR_TURNS } }
+internal fun GardenView.Glows(place: GardenPlace, at: Int, playing: StateFlow<Boolean>, still: Boolean) {
+    var ms by remember { mutableLongStateOf(STILL_MS) }
+    if (!still) LaunchedEffect(playing) { while (true) { playing.first { it }; delay(GLOW_STEP_MS); ms += GLOW_STEP_MS } }
+    // A book is only a part of its place.
+    val (left, top, wide, tall) = place.book.takeIf { it.size > 3 } ?: listOf(place.x, place.y, place.wide, place.tall)
     Canvas(Modifier.fillMaxSize().testTag("$GARDEN_TAG.new.${place.id}")) {
-        fun box(x: Int, y: Int, wide: Int, tall: Int, colour: Color) = drawRect(colour, Offset(across(at + x).toFloat(), down(y).toFloat()), Size((wide * fit.pixel).toFloat(), (tall * fit.pixel).toFloat()))
-        STARS.forEachIndexed { i, (dx, dy, from) ->
-            // Small, large, and small again.
-            val large = when ((turn - from).mod(STAR_TURNS)) { 1, 2 -> 2; 0, 3 -> 1; else -> return@forEachIndexed }
-            val x = place.x + if (i % 2 == 0) dx else place.wide + dx - 1
-            val y = place.y + if (i < 2) dy else place.tall + dy - 1
-            box(x - large, y - 1, 2 * large + 1, 3, STAR_RIM)
-            box(x - 1, y - large, 3, 2 * large + 1, STAR_RIM)
-            if (large > 1) { box(x - 1, y, 3, 1, STAR_RAY); box(x, y - 1, 1, 3, STAR_RAY) }
-            box(x, y, 1, 1, STAR)
+        if (at + left + wide / 2 !in near()) return@Canvas
+        fun box(x: Int, y: Int, colour: Color, alpha: Float) = drawRect(colour, Offset(across(at + x).toFloat(), down(y).toFloat()), Size(fit.pixel, fit.pixel), alpha)
+        val work = Rect(across(at + left).toFloat(), down(top).toFloat(), across(at + left + wide).toFloat(), down(top + tall).toFloat())
+        val far = (maxOf(wide, tall) / 2f + GLOW_FAR) * fit.pixel
+        val strong = 0.9f * (0.55f + 0.45f * sin(ms / GLOW_MS)) + 0.1f
+        // The light is behind it.
+        clipRect(work.left, work.top, work.right, work.bottom, ClipOp.Difference) {
+            drawCircle(Brush.radialGradient(listOf(GLOW.copy(alpha = strong * 0.9f), GLOW.copy(alpha = 0f)), work.center, far), far, work.center)
+        }
+        LIGHTS.forEachIndexed { i, from ->
+            val rises = (ms / SPARK_MS + i / LIGHTS.size.toFloat()) % 1
+            val x = left + wide / 2 + (from * (wide / 2 + GLOW_FAR / 2) / SPARK_HALF).roundToInt()
+            val y = top + tall - 2 - (rises * (tall / 2 + SPARK_RISES)).roundToInt()
+            val shows = sin(rises * PI).toFloat()
+            box(x, y, SPARK, shows)
+            for ((dx, dy) in RAYS) box(x + dx, y + dy, SPARK_RAY, shows * 0.6f)
         }
     }
 }
+private val RAYS = listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)
+
+/** A moment in which the light is strong, and some of the small ones are seen well. */
+private const val STILL_MS = 700L
 
 // ------------------------------------------------------------ the weather
 
@@ -121,6 +145,10 @@ private const val AIR_MS = 33L
 
 /** How much lighter all of it is while there is lightning. */
 private const val FLASH = 0.16f
+
+/** Each layer of what falls or drifts over a picture, with its image. They are unpacked beside each other. */
+internal suspend fun List<GardenAir>.unpacked(): List<Pair<GardenAir, ImageBitmap>> =
+    withContext(Dispatchers.Default) { paintable().map { async { it to bitmapOf(it.pixels(), it.wide, it.tall) } }.awaitAll() }
 
 /**
  * What falls or drifts over a picture. It is as far away as that, and goes along with it.
@@ -132,10 +160,22 @@ private const val FLASH = 0.16f
  */
 @Composable
 internal fun Air(
-    air: List<GardenAir>, pixel: Int, hills: Int, busy: List<IntRange>, playing: StateFlow<Boolean>, modifier: Modifier = Modifier,
+    air: List<GardenAir>, pixel: () -> Float, hills: Int, busy: List<IntRange>, playing: StateFlow<Boolean>, modifier: Modifier = Modifier,
     corner: () -> IntOffset, seen: DrawScope.() -> Rect = { Rect(Offset.Zero, size) },
 ) {
-    val layers = remember(air) { air.paintable().map { it to bitmapOf(it.pixels(), it.wide, it.tall) } }
+    // They are unpacked beside the window's own thread, so that nothing stands still meanwhile. Until they are there nothing is in the air: least
+    // of all what was there under another sky.
+    var layers by remember(air) { mutableStateOf(emptyList<Pair<GardenAir, ImageBitmap>>()) }
+    LaunchedEffect(air) { layers = air.unpacked() }
+    Falls(layers, pixel, hills, busy, playing, modifier, corner, seen)
+}
+
+/** The same with all [layers] of it unpacked. */
+@Composable
+internal fun Falls(
+    layers: List<Pair<GardenAir, ImageBitmap>>, pixel: () -> Float, hills: Int, busy: List<IntRange>, playing: StateFlow<Boolean>, modifier: Modifier = Modifier,
+    corner: () -> IntOffset, seen: DrawScope.() -> Rect = { Rect(Offset.Zero, size) },
+) {
     if (layers.isEmpty()) return
     var spots by remember(layers) { mutableStateOf(layers.map { (it, _) -> it.at(0) }) }
     LaunchedEffect(layers, playing) {
@@ -151,13 +191,13 @@ internal fun Air(
         val view = seen()
         val from = corner()
         clipRect(view.left, view.top, view.right, view.bottom) {
-            layers.forEachIndexed { i, (layer, image) -> spots.getOrNull(i)?.let { draw(layer, image, it, pixel, hills, busy, from, view) } }
+            layers.forEachIndexed { i, (layer, image) -> spots.getOrNull(i)?.let { draw(layer, image, it, pixel(), hills, busy, from, view) } }
         }
     }
 }
 
-private fun DrawScope.draw(layer: GardenAir, image: ImageBitmap, at: AirSpot, pixel: Int, hills: Int, busy: List<IntRange>, from: IntOffset, view: Rect) {
-    val (wide, tall) = layer.wide * pixel to layer.tall * pixel
+private fun DrawScope.draw(layer: GardenAir, image: ImageBitmap, at: AirSpot, pixel: Float, hills: Int, busy: List<IntRange>, from: IntOffset, view: Rect) {
+    val (wide, tall) = (layer.wide * pixel).roundToInt().coerceAtLeast(1) to (layer.tall * pixel).roundToInt().coerceAtLeast(1)
     fun one(x: Int, y: Int) = drawImage(image, dstOffset = IntOffset(x, y), dstSize = IntSize(wide, tall), filterQuality = FilterQuality.None)
     val strikes = at.strikes
     if (strikes != null) {
@@ -166,11 +206,11 @@ private fun DrawScope.draw(layer: GardenAir, image: ImageBitmap, at: AirSpot, pi
         // Not in front of what stands there, or of as little of it as can be.
         val x = (0 until PLACES_TRIED).map { first + ((strikes + it * 0.618f) % 1 * (last - first)).toInt() }
             .minBy { x -> busy.sumOf { (minOf(it.last + 1, x + layer.wide) - maxOf(it.first, x)).coerceAtLeast(0) } }
-        return one(from.x + x * pixel, from.y + (hills - layer.tall) * pixel)
+        return one(from.x + (x * pixel).roundToInt(), from.y + ((hills - layer.tall) * pixel).roundToInt())
     }
-    var y = (view.top.toInt()).let { it - (it - from.y - at.y * pixel).mod(tall) }
+    var y = (view.top.toInt()).let { it - (it - from.y - (at.y * pixel).roundToInt()).mod(tall) }
     while (y < view.bottom) {
-        var x = (view.left.toInt()).let { it - (it - from.x - at.x * pixel).mod(wide) }
+        var x = (view.left.toInt()).let { it - (it - from.x - (at.x * pixel).roundToInt()).mod(wide) }
         while (x < view.right) { one(x, y); x += wide }
         y += tall
     }

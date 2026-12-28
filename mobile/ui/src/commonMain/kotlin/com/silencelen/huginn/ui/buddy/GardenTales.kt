@@ -1,8 +1,6 @@
 package com.silencelen.huginn.ui.buddy
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -12,9 +10,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -81,11 +76,10 @@ internal fun GardenView.Rockets(sheet: BuddySheet, at: Pair<Int, Int>, now: Stat
     if (!there) return
     val pictures = remember(sheet) { Pictures(sheet) }
     val (x, y) = sheet.foot.place() ?: (sheet.size / 2 to sheet.ground())
-    val size = with(LocalDensity.current) { (sheet.size * fit.pixel).toDp() }
     // ⚠ BY THE SAME CLOCK as what goes up from there: by its own it would stand there still as that is on its way.
-    Canvas(Modifier.offset { IntOffset(across(at.first - x), down(at.second - y)) }.requiredSize(size).testTag("$GARDEN_TAG.rockets.lit")) {
+    Canvas(Modifier.over({ IntOffset(across(at.first - x), down(at.second - y)) }) { long(sheet.size).let { IntSize(it, it) } }.testTag("$GARDEN_TAG.rockets.lit")) {
         val step = now.value?.lit?.let { steps[steps.on(it).first] } ?: return@Canvas
-        drawImage(pictures[step.frame], dstSize = IntSize(sheet.size * fit.pixel, sheet.size * fit.pixel), filterQuality = FilterQuality.None)
+        drawImage(pictures[step.frame], dstSize = IntSize(long(sheet.size), long(sheet.size)), filterQuality = softly)
     }
 }
 
@@ -132,10 +126,10 @@ internal fun GardenState.band(): Band? {
 
 /** The old ones who play, [all] of them, each where it stands. A press pets one, and [onPress] hears which that was. */
 @Composable
-internal fun GardenView.Players(all: List<Player>, name: (Int) -> String, shade: String, ring: Color, playing: StateFlow<Boolean>, onPress: (Int) -> Unit) {
+internal fun GardenView.Players(all: List<Player>, name: (Int) -> String, shade: String, playing: StateFlow<Boolean>, onPress: (Int) -> Unit) {
     for (one in all) key(one.generation) {
         val at = remember(one.at) { { GardenSpot(one.at.first, one.at.second) } }
-        Old(one.sheet, at, name(one.generation), waits = true, shade, ring, playing, tag = "$GARDEN_TAG.with.$OLD${one.generation}") { onPress(one.generation) }
+        Old(one.sheet, at, name(one.generation), waits = true, shade, playing, tag = "$GARDEN_TAG.with.$OLD${one.generation}") { onPress(one.generation) }
     }
 }
 

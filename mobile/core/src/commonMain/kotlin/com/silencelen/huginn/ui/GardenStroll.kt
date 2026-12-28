@@ -41,6 +41,12 @@ data class GardenDressing(val piece: String?, val at: Pair<Int, Int>)
  */
 data class GardenErrand(val what: String, val house: String?, val to: Pair<Int, Int>)
 
+/** The time of what it gets up to by itself ([GardenScene]): so many [ms] after the beginning of its way. [its]: the buddy is at that, and not found at it just now, nor somewhere else. */
+data class GardenTime(val ms: Long, val its: Boolean)
+
+/** They have come upon it at what it gets up to by itself, for the time number [seq] of that: it goes this [way] once, and is at it again from [rest] on. */
+class GardenFinding(val seq: Long, val way: List<GardenStretch>, val rest: Long)
+
 /** It leaves for its trip number [seq], and goes on foot [to] a column that is far away. */
 data class GardenGoing(val seq: Long, val to: Int)
 
@@ -54,12 +60,13 @@ data class GardenGoing(val seq: Long, val to: Int)
  * @param away this is out there on a trip: nobody comes home here, however early it hears that it does
  * @param way where it goes along by itself from there, and back, over and over. None: it stays.
  * @param ladder the one that leads up to [stand], which is the one place it has then ([stops]). Null: that is on the grass.
+ * @param still where nothing moves it is as far on that way, so many milliseconds after its beginning. Null: where that begins.
  * @param door [stand] is before a door, and it is in there: whoever sees it on its way there sees it go in. As this is over it comes out
  *   again by the same door.
  */
 data class GardenGround(
     val stand: Pair<Int, Int>, val across: IntRange, val down: IntRange, val stops: List<Int> = emptyList(), val right: Boolean? = null, val away: Boolean = false, val way: List<GardenStretch> = emptyList(),
-    val ladder: GardenLadder? = null, val door: Boolean = false,
+    val ladder: GardenLadder? = null, val door: Boolean = false, val still: Long? = null,
 ) {
     /** Whether column [x] is one it can be at here, for a while. */
     internal fun has(x: Int): Boolean = x == stand.first || x in across.first - GardenStroll.BODY..across.last + GardenStroll.BODY
@@ -83,7 +90,8 @@ data class GardenGround(
  * journey it comes home in at the right end of what they see. Out there it can have a way of its own ([GardenWay]), which it
  * goes along to its end whatever comes between. And whenever somebody plays with it ([GardenGame]) it does that.
  *
- * Where it builds something at home it is at that and nowhere else, as out there; but a way along that it leaves wherever it is.
+ * Where it builds something at home it is at that and nowhere else, as out there; but a way along that it leaves wherever it is. So it is with
+ * what it gets up to by itself; and whoever comes upon it at that is noticed first ([GardenFinding]).
  * Is its place up a ladder ([GardenLadder]), it goes to the foot of that and climbs, a rung at a time, and looks after each of them
  * whether there is something else to do. For whatever that is it comes down the same way first.
  *
@@ -183,6 +191,20 @@ class GardenStroll(private val now: () -> Long, private val chance: () -> Float 
     var rocketsAt: Int? = null
         private set
 
+    /** Somebody has come upon it at what it gets up to by itself, and it has not noticed them yet. Null: nobody has, or it has. */
+    var finds: () -> GardenFinding? = { null }
+
+    /** It has noticed them, the time number so many of that. */
+    var found: (Long) -> Unit = {}
+
+    /** The time that has, while it goes on. */
+    private val _time = MutableStateFlow(GardenTime(0, its = false))
+    val time: StateFlow<GardenTime> = _time.asStateFlow()
+
+    /** It has noticed them just now, for as long as it shows that. */
+    private val _noticed = MutableStateFlow(false)
+    val noticed: StateFlow<Boolean> = _noticed.asStateFlow()
+
     /** What somebody plays with it, while they do. */
     private val _play = MutableStateFlow<GardenGame.Moment?>(null)
     val play: StateFlow<GardenGame.Moment?> = _play.asStateFlow()
@@ -241,6 +263,9 @@ class GardenStroll(private val now: () -> Long, private val chance: () -> Float 
     /** ⚠ However far that is from where it goes about: in a wide window it would be there all at once in the middle of the meadow. */
     private fun edge() = view.last + BODY
 
+    /** It is about to come home before their eyes, and is not here yet. */
+    val comes: Boolean get() = coming
+
     /** They look at something else from now on, or at nothing: what they have seen of its leaving by then is that it has left, and what they have played with it by then is what they have. */
     fun letsGo() { watched = false; leaves(); playing.value?.let { tells(it) } }
     private fun leaves(): Boolean = outward?.let { outward = null; gone(it) } != null
@@ -258,6 +283,9 @@ class GardenStroll(private val now: () -> Long, private val chance: () -> Float 
         _at.value = GardenSpot(if (stays || ground.stops.isEmpty() && (seen.isEmpty() || x in seen)) x else ground.near(middle()), y)
             .let { it.copy(mirrored = it.x == x && ground.right == true, leg = if (ground.way.isEmpty() || it.x != x) null else 0, ladder = ground.ladder, inside = ground.door && it.x == x) }
         if (ground.door) within = ground.stand
+        val poses = ground.still?.takeIf { ground.way.isNotEmpty() && _at.value?.let { it.x to it.y } == ground.stand }
+        if (poses != null) _at.value = GardenWay(ground.way, ground.right == true).at(poses).let { it.copy(mirrored = it.mirrored && turns()) }
+        goesAt(poses ?: 0, its = poses != null)
     }
 
     /**
@@ -327,7 +355,7 @@ class GardenStroll(private val now: () -> Long, private val chance: () -> Float 
             val on = riding
             if (on != null && !on.free) { rides(state, ground); continue }
             // At home it stops wherever it is when there is something else. Nobody has looked for a while: it is at that.
-            if (on != null && (on.way.all != ground.way || state.value.stays)) if (now() - on.seen > UNSEEN_MS) put(ground, state.value.stays) else stopsGoing()
+            if (on != null && (on.of != ground.way || state.value.stays)) if (now() - on.seen > UNSEEN_MS) put(ground, state.value.stays) else stopsGoing()
             while (state.value.act != null || state.value.legs().isEmpty() || view.isEmpty() || now() < standsUntil || listens() || held) {
                 // Behind the edge of what they see, or on a way that is over, nobody would find it. Nor does it sleep in the woods.
                 if (unseen && !homes() || state.value.stays && _at.value.let { it != null && (it.inside || !ground.has(it.x)) }) put(ground, state.value.stays)
@@ -375,7 +403,7 @@ class GardenStroll(private val now: () -> Long, private val chance: () -> Float 
             val climbs = climbs(ground)
             if (climbs != null) { climb(state, climbs.first, climbs.second); continue }
             val along = riding
-            if (along != null) { goesOn(state, along); continue }
+            if (along != null) { goesOn(state, notices(along, ground)); continue }
             // In there it stays, wherever they look out here.
             if (ground.door) { if (isWithin) stand(state, LOOK_MS) else goesIn(state, ground); continue }
             val goal = goal(ground)
@@ -396,10 +424,11 @@ class GardenStroll(private val now: () -> Long, private val chance: () -> Float 
     /**
      * On a way of its own, and since when. At home it is [free]: it stands still where it is for whoever pets it, and has [gone] for
      * so long along that without what it has stood. Somebody has seen it there at [seen] the last time.
+     *
+     * It has noticed somebody, and goes this way once: then it is at its way at home again ([of]), from [rest] on.
      */
-    private class Riding(val way: GardenWay, private val from: Long, val free: Boolean) {
+    private class Riding(val way: GardenWay, private val from: Long, val free: Boolean, var gone: Long = 0, val of: List<GardenStretch> = way.all, val rest: Long? = null) {
         var seen = from
-        var gone = 0L
         fun ms(now: Long): Long = if (free) gone else now - from
     }
     private var riding: Riding? = null
@@ -426,16 +455,41 @@ class GardenStroll(private val now: () -> Long, private val chance: () -> Float 
         stopsGoing()
     }
 
+    /** It goes on along its way at home, unless it has noticed somebody just now, or is done with that. */
+    private fun notices(on: Riding, ground: GardenGround): Riding {
+        val now = now()
+        val here = _at.value
+        val finding = finds().takeIf { on.free && on.rest == null && here != null }
+        val then = when {
+            finding != null && here != null -> {
+                found(finding.seq)
+                // From wherever it is, on its swing or in the leaves, with a hop to where it does that; and at the end to where it goes on from.
+                val back = GardenWay(ground.way, ground.right == true).at(finding.rest)
+                val way = listOf(GardenStretch(here.x to here.y, NOTICES_MS, NOTICES_UP, finding.way.first().clip, high = here.up, right = here.mirrored)) + finding.way +
+                    GardenStretch(back.x to back.y, 0, clip = back.clip, high = back.up, right = back.mirrored)
+                Riding(GardenWay(way, here.mirrored), now, free = true, of = ground.way, rest = finding.rest)
+            }
+            on.rest != null && on.gone >= on.way.long -> Riding(GardenWay(ground.way, ground.right == true), now, free = true, gone = on.rest)
+            else -> return on
+        }
+        riding = then
+        return then
+    }
+
+    /** All that goes by the time of what it gets up to by itself is as at [ms]. */
+    private fun goesAt(ms: Long, its: Boolean, noticed: Boolean = false) { _time.value = GardenTime(ms, its); _noticed.value = noticed }
+
     /** A moment of that. */
     private suspend fun goesOn(state: StateFlow<BuddyState>, it: Riding) {
         val from = now()
         it.seen = from
         _at.value = it.way.at(it.ms(from)).let { spot -> spot.copy(mirrored = spot.mirrored && state.value.canTurn()) }
+        if (it.rest != null) goesAt(it.rest, its = false, noticed = true) else goesAt(it.ms(from) % it.way.long, its = true)
         delay(if (_at.value?.x in view.first - FAR..view.last + FAR) BuddyWalk.FRAME_MS else LOOK_MS)
         it.gone += now() - from
     }
 
-    private fun stopsGoing() { riding = null; putDown() }
+    private fun stopsGoing() { riding = null; goesAt(0, its = false); putDown() }
 
     // ------------------------------------------------------------ up its ladder
 
@@ -644,6 +698,7 @@ class GardenStroll(private val now: () -> Long, private val chance: () -> Float 
     fun begin(state: BuddyState, comes: Boolean = true, make: (at: GardenSpot, pace: Float) -> GardenGame): Boolean {
         val here = _at.value?.takeIf { plays(state) } ?: return false
         riding = null
+        goesAt(0, its = false)
         val (left, right) = view.first - BODY to view.last + BODY
         // Up its ladder for whoever sees it there. Where they do not, it comes in to them on the grass.
         val x = if (comes) here.x.coerceIn(left, right) else here.x
@@ -989,6 +1044,9 @@ class GardenStroll(private val now: () -> Long, private val chance: () -> Float 
         const val DRESSED_HIGH = 9
         const val SHOWS_IT_MS = 2_500L
         const val FIRST_LOOK_MS = 1_500L
+        /** With a hop as high as that, and so quick, it is where it shows that it has noticed them. */
+        const val NOTICES_MS = 240L
+        const val NOTICES_UP = 6
 
         /** Nobody has looked at a goodbye, or at a party, for this long: they do not see it. */
         const val UNSEEN_MS = 1_200L

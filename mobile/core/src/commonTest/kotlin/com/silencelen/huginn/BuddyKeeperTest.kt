@@ -1,15 +1,17 @@
 package com.silencelen.huginn
 
+import com.silencelen.huginn.data.Buddy
 import com.silencelen.huginn.data.BuddyIdea
 import com.silencelen.huginn.data.BuddyKeeper
 import com.silencelen.huginn.data.BuddyLine
+import com.silencelen.huginn.data.BuddyState
 import com.silencelen.huginn.data.BuddyTreat
 import com.silencelen.huginn.data.BuddyView
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.data.WatchBuddy
 import com.silencelen.huginn.data.WatchEvent
-import com.silencelen.huginn.data.localZone
 import com.silencelen.huginn.data.isNews
+import com.silencelen.huginn.data.localZone
 import com.silencelen.huginn.ui.BuddyClips
 import com.silencelen.huginn.ui.GardenGame
 import com.silencelen.huginn.ui.GardenPlayed
@@ -18,6 +20,14 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Duration
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -30,14 +40,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
-import kotlin.time.Duration
-import kotlin.time.TimeSource
 
 /** A client following a buddy, against a small stand-in for the server's side of it. */
 class BuddyKeeperTest {
@@ -95,9 +97,10 @@ class BuddyKeeperTest {
             tokenProvider = { "test-token" },
             transport = mockTransport("test-token") { r ->
                 val p = r.url.encodedPath
+                // Whoever waits for so many reads asks then when they were.
+                if (p == "/v1/buddy") readAt.update { it + clock.elapsedNow() }
                 log.update { it + "${r.method.value} $p${r.url.encodedQuery.let { q -> if (q.isEmpty()) "" else "?$q" }}" }
                 (r.body as? TextContent)?.let { bodies += it.text }
-                if (p == "/v1/buddy") readAt.update { it + clock.elapsedNow() }
                 val answer = if (p == "/v1/buddy") view() else ""
                 if (p == "/v1/buddy") gate?.let { g -> gate = null; g.await() }
                 if (p == "/v1/buddy/pet" || p == "/v1/buddy/poke") touchGate?.let { g -> touchGate = null; g.await() }
@@ -990,6 +993,50 @@ class BuddyKeeperTest {
     }
 
     @Test
+    fun `what it has asked is not news once more after the answer`() {
+        val text = "I would like to paint our house by night."
+        fun view(idea: BuddyIdea? = null, family: String = "f1", vararg said: String) = BuddyView(family = family, buddy = Buddy(name = "Skaii"), idea = idea, lines = said.mapIndexed { n, it -> BuddyLine(n + 1L, 1_000, it) })
+        fun BuddyState.then(next: BuddyView) = copy(view = next, asked = askedBy(next))
+        val open = BuddyState().then(view(BuddyIdea(7, 5, text, "snack"), "f1", text))
+        assertEquals(text, open.said(2_000)?.text, "as long as it is open that is what it says")
+        val over = open.then(view(null, "f1", text))
+        assertNull(over.said(2_000), "and not once that is over")
+        assertNull(over.then(view(null, "f1", text)).said(2_000))
+        val news = over.then(view(null, "f1", text, "All green."))
+        assertEquals("All green.", news.said(2_000)?.text)
+        // It may ask the same again another day, and another family has its own.
+        assertEquals(text, over.then(view(BuddyIdea(9, 5, text, "snack"), "f1", text)).said(2_000)?.text)
+        assertEquals(text, over.then(view(null, "f2", text)).said(2_000)?.text)
+    }
+
+    @Test
+    fun `what it has taken from somebody here is said once each time and what it only asks about is not`() = runTest {
+        server.generation = 1
+        server.egg = null
+        server.idea = 7
+        server.warning = "This uses Opus time."
+        val k = keeper()
+        k.refresh()
+        assertNull(k.state.value.gift)
+        k.treat("feast")
+        k.idea(7, go = true)
+        assertNull(k.state.value.gift, "it has only asked")
+        k.idea(7, go = true, confirmed = true)
+        val idea = assertNotNull(k.state.value.gift)
+        k.dress("bow")
+        val bow = assertNotNull(k.state.value.gift)
+        k.poke()
+        k.treat("feast", confirmed = true)
+        val feast = assertNotNull(k.state.value.gift)
+        assertEquals(listOf(false, true, false), listOf(idea, bow, feast).map { it.clothes })
+        assertEquals(3, listOf(idea, bow, feast).map { it.id }.toSet().size)
+        server.down = true
+        k.treat("snack")
+        k.dress(null)
+        assertEquals(feast, k.state.value.gift, "it has not had that")
+    }
+
+    @Test
     fun `not now, and it is gone here at once, as is one that is over already`() = runTest {
         server.generation = 1
         server.egg = null
@@ -999,6 +1046,7 @@ class BuddyKeeperTest {
         assertNull(k.idea(7, go = false).second)
         assertNull(k.state.value.view?.idea)
         assertNull(k.state.value.view?.treat)
+        assertEquals("I would like to paint our house by night.", k.state.value.asked)
         server.idea = 8
         k.refresh()
         // Another client was first, and this one has not heard of that.

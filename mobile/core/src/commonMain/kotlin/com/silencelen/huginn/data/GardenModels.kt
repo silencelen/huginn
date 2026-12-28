@@ -25,6 +25,8 @@ data class Garden(
     val outing: GardenOuting? = null,
     /** What it is at at home. Null: nothing, or this server has no word of it. */
     val busy: GardenBusy? = null,
+    /** What lies there of what it has got up to by itself, or stands there from one day to the next. */
+    val left: List<GardenLeft> = emptyList(),
     /** What it has over it for as long as it rains, wherever it is out on the grass. Null: nothing. */
     val over: GardenOver? = null,
     /** What it has built there, or has begun to. */
@@ -189,11 +191,14 @@ data class GardenOuting(
  *   the same way. Null: there is none.
  * @property inside where it is in one of its houses: then [at] is before the door of that. Null: it is out of doors.
  * @property tune the work it plays there. Null: none.
+ * @property scene how that goes, where it is something it gets up to by itself: that is to be seen then in place of its [things] and
+ *   its [way]. Null: it is something else.
  */
 @Serializable
 data class GardenBusy(
     val does: String = "", val at: List<Int>? = null, val right: Boolean = false, val by: List<Int>? = null,
     val things: List<GardenWith> = emptyList(), val way: List<GardenLeg> = emptyList(), val inside: GardenInside? = null, val tune: String? = null,
+    val scene: GardenScene? = null,
 ) {
     /** It is at a window of the house it is in, and hears what is out there. Else it is on a rug in there. */
     val atWindow: Boolean get() = does == WATCHES || does == LOOKS
@@ -210,6 +215,9 @@ data class GardenBusy(
 
         /** It looks out of a window of one of its houses with its spyglass. */
         const val LOOKS = "looks"
+
+        /** What it gets up to by itself in one of its houses: all its books in a row, and a tent of its blankets. It leaves that for whoever would like to play with it. */
+        val LEAVES = setOf("books", "hideout")
     }
 }
 
@@ -289,9 +297,40 @@ data class GardenWith(val id: String = "", val at: List<Int> = emptyList(), val 
     }
 }
 
+/**
+ * Something the buddy gets up to by itself. Nobody can start that: whoever looks comes upon it.
+ *
+ * All of it goes by the time of its [way], which it goes along over and over: each of its [things] keeps time with that.
+ *
+ * @property seq another one each time: whoever has come upon it once does not come upon it again
+ * @property still where nothing is to move all of it is as it is so many milliseconds after its beginning
+ * @property room the house it is in: all places are columns and rows of that room then ([GardenInside.at]). Null: it is out of doors.
+ */
+@Serializable
+data class GardenScene(
+    val seq: Long = 0, val still: Long = 0, val room: String? = null, val way: List<GardenLeg> = emptyList(), val things: List<GardenProp> = emptyList(), val found: GardenFound? = null,
+)
+
+/**
+ * What it has with it for that, by the key of its [sheet], with its foot [at] a column and a row. It is painted over the buddy, or not ([front]).
+ *
+ * @property only it is there only while the buddy is at that, such as its shadow: not while that is found, or somewhere else
+ * @property goes its place is told from the one where the buddy is on the ground
+ */
+@Serializable
+data class GardenProp(val id: String = "", val at: List<Int> = emptyList(), val front: Boolean = false, val only: Boolean = false, val goes: Boolean = false, val sheet: String = "")
+
+/** What it does once when somebody comes upon it: it goes this [way], and [says] that, or nothing. Its things are as at [rest] meanwhile, and from there it goes on. */
+@Serializable
+data class GardenFound(val says: String? = null, val rest: Long = 0, val way: List<GardenLeg> = emptyList())
+
+/** What lies there still, by the key of its [sheet], with its foot [at] a column and a row of the garden, or of a [room] ([GardenScene.room]). What that is it [says] in words. */
+@Serializable
+data class GardenLeft(val id: String = "", val at: List<Int> = emptyList(), val room: String? = null, val says: String = "", val sheet: String = "")
+
 /** A stretch of the way it goes along by itself: from [at] it is where the next one begins after [ms], and in the middle of that so many pixels [up] in the air. By this [clip]. */
 @Serializable
-data class GardenLeg(val at: List<Int> = emptyList(), val ms: Long = 0, val up: Int = 0, val clip: String = "now")
+data class GardenLeg(val at: List<Int> = emptyList(), val ms: Long = 0, val up: Int = 0, val clip: String = "now", val high: Int = 0, val right: Boolean? = null)
 
 /**
  * What somebody can play with it on its trip, by the server's word for that game ([id]), with the keys of the [sheets] it takes.
@@ -392,6 +431,72 @@ data class GardenRoom(
 )
 
 /**
+ * What a garden in layers has behind it (`?of=garden&layers=1`), the furthest away first. Its pictures are in the garden's own pixels;
+ * where they go is for [com.silencelen.huginn.ui.goes] and its like.
+ */
+@Serializable
+data class GardenBehind(
+    /** A few columns of the sky from the top of the garden down to the grass, which go on beside themselves. */
+    val sky: GardenPicture = GardenPicture(),
+    val stars: GardenStars? = null,
+    /** One of these at most, with its light round it, and its middle at its foot. */
+    val moon: GardenPicture? = null,
+    val sun: GardenPicture? = null,
+    /** A rainbow: its foot is under the middle of it. */
+    val bow: GardenPicture? = null,
+    val clouds: GardenClouds? = null,
+    /** Hills, mountains and the sea. */
+    val far: List<GardenFar> = emptyList(),
+    /** The way of the moon on the water. */
+    val way: GardenPicture? = null,
+)
+
+/** The stars over [wide] columns, after which they come again: for each colour the column and the row of each, one after the other. */
+@Serializable
+data class GardenStars(val wide: Int = 0, val at: Map<String, List<Int>> = emptyMap())
+
+/** The clouds over [wide] columns, after which they come again. */
+@Serializable
+data class GardenClouds(
+    val wide: Int = 0,
+    /** So many columns they go on in a second by themselves, and by such a share of the way somebody goes along they stay behind the land. */
+    val goes: Float = 0f,
+    val lags: Float = 0f,
+    val pictures: List<GardenPicture> = emptyList(),
+    /** The number of its picture, and the column and the row of its foot. */
+    val at: List<List<Int>> = emptyList(),
+)
+
+/** Something that is far off: [rows] are [tall] strings of [wide] letters, more columns of it than one sees at a time. */
+@Serializable
+data class GardenFar(
+    /** Its first column is this one of the garden, and its first row that one, while column [rests] is in the middle of a view. */
+    val from: Int = 0,
+    val top: Int = 0,
+    val rests: Int = 0,
+    /** It stays behind the land by such a share of the way from there. */
+    val lags: Float = 0f,
+    /** The columns of the garden, from and to, of which a view shows none without it. */
+    val covers: List<Int> = emptyList(),
+    /** From and to which column of the garden it is to be seen, from the third of these, a row, on down. */
+    val seen: List<Int> = emptyList(),
+    /** It goes no further to the left than this. */
+    val least: Int? = null,
+    /** Where there is water in it, the first row of that in the garden, or 0, for each of its columns. */
+    val water: List<Int> = emptyList(),
+    /** Of what [moves][Garden.moving] in the garden these are on it, by their ids: they go along with it, and not with the land. */
+    val carries: List<String> = emptyList(),
+    val wide: Int = 0,
+    val tall: Int = 0,
+    val palette: Map<String, String> = emptyMap(),
+    val rows: List<String> = emptyList(),
+)
+
+/** The same thing in another shape: what is not as in the [GardenPicture] it comes with. */
+@Serializable
+data class GardenKind(val palette: Map<String, String> = emptyMap(), val rows: List<String> = emptyList(), val leaves: List<String> = emptyList())
+
+/**
  * `GET /v1/buddy/sheet?of=garden` and `?of=room`: a picture somebody goes along, and what in it is where.
  * [rows] are [tall] strings of [wide] letters, each a colour of [palette]. A small one, such as that of a postcard,
  * has no more than those.
@@ -440,6 +545,8 @@ data class GardenPicture(
     val lanterns: List<GardenLantern> = emptyList(),
     /** Of a bush: the light and the dark colour of its leaves. */
     val leaves: List<String> = emptyList(),
+    /** Of a bush too: others to stand beside it. They are as large, and have their foot where it has its own. */
+    val more: List<GardenKind> = emptyList(),
     /** Of a cloud over somebody's head: the pixel of it that goes there. Of a thing: the one that stands on the ground. */
     val foot: List<Int> = emptyList(),
     /** Where the foot of each thing goes that is not in its corner yet, and of what it brought from its trips, by [GardenFind.n]. */
@@ -447,6 +554,8 @@ data class GardenPicture(
     val finds: Map<String, List<Int>> = emptyMap(),
     /** Of a part of a room: where the fire burns in it. */
     val fire: List<Int> = emptyList(),
+    /** Of a part with books: each kind of binding in it, large, for the one that somebody takes out. */
+    val covers: Map<String, GardenPicture> = emptyMap(),
     /** The colour of the plain ground, one for words on it, and one for the ground under its feet. */
     val ground: String = "",
     val ink: String = "",
@@ -459,6 +568,8 @@ data class GardenPicture(
     val places: List<GardenPlace> = emptyList(),
     val palette: Map<String, String> = emptyMap(),
     val rows: List<String> = emptyList(),
+    /** What is painted behind it, where there is nothing in it: the sky, and what is far off. Null: all of that is in it. */
+    val behind: GardenBehind? = null,
 ) {
     companion object {
         /** It lies under snow. A winter without any is [BARE]: the trees are, and the grass is brown. */
@@ -531,6 +642,8 @@ data class GardenPlace(
     val tall: Int = 0,
     /** Of a house: the column and row where somebody goes in, and those of the roof that the pole of a flag stands on. */
     val door: List<Int> = emptyList(),
+    /** What opens of that door: its first column and row, how wide and how high it is, and how high its round top. None: nothing does, or it stands open. */
+    val opens: List<Int> = emptyList(),
     val flag: List<Int> = emptyList(),
     /** Of an elder: the foot of the tree its nest is in. */
     val tree: List<Int> = emptyList(),
@@ -538,6 +651,10 @@ data class GardenPlace(
     val sign: List<Int> = emptyList(),
     /** Of a tune: where each of its notes that sound is on the wall, as column, row and how many columns. They are two rows high. */
     val notes: List<List<Int>> = emptyList(),
+    /** Of a book: where it is itself in its place, as column, row, how wide and how high; how it is bound ([GardenPicture.covers]); and whether it is a [POEM] or a story. */
+    val book: List<Int> = emptyList(),
+    val cover: String = "",
+    val form: String = "",
     /** Of a flower: its day ([GardenDay.day]). */
     val day: String = "",
     val thing: String = "",
@@ -565,6 +682,7 @@ data class GardenPlace(
         const val TOY = "toy"
         const val BED = "bed"
         const val BUILD = "build"
+        const val POEM = "poem"
     }
 }
 
@@ -594,3 +712,7 @@ data class GardenWork(
     val tale: String = "",
     val picture: GardenPicture? = null,
 )
+
+/** The small pictures that go in the bubbles round the buddy, by their names: `GET /v1/buddy/sheet?of=bubbles`. The [key] says which these are. */
+@Serializable
+data class BubblePictures(val key: String = "", val pictures: Map<String, GardenPicture> = emptyMap())

@@ -1642,6 +1642,9 @@ class HuginnClient(
 
     /** The garden itself, one of the elders in its tree, and one part of the room behind a door. */
     suspend fun gardenLand(): GardenPicture = decode(call("/v1/buddy/sheet?of=garden"))
+
+    /** The same with the sky and what is far off [behind][GardenPicture.behind] it. A server that has no layers answers with the one picture. */
+    suspend fun gardenInLayers(): GardenPicture = decode(call("/v1/buddy/sheet?of=garden&layers=1"))
     suspend fun gardenElder(generation: Int): BuddySheet = decode(call("/v1/buddy/sheet?of=elder&generation=$generation"))
     suspend fun gardenRoom(house: String, part: Int): GardenPicture = decode(call("/v1/buddy/sheet?of=room&house=${seg(house)}&part=$part"))
 
@@ -1660,6 +1663,9 @@ class HuginnClient(
     /** A work in a cloud, for whoever tells of it, and something that is on the buddy's mind. */
     suspend fun gardenTale(id: String): GardenPicture = decode(call("/v1/buddy/sheet?of=tale&id=${seg(id)}"))
     suspend fun gardenThought(id: String): GardenPicture = decode(call("/v1/buddy/sheet?of=thought&id=${seg(id)}"))
+
+    /** The small pictures for the bubbles round it. An older server has none, and says so. */
+    suspend fun buddyBubbles(): BubblePictures = decode(call("/v1/buddy/sheet?of=bubbles"))
 
     /** Something the buddy brings home, in its hands; and that it has put that where it belongs. */
     suspend fun gardenThing(thing: String): GardenPicture = decode(call("/v1/buddy/sheet?of=thing&id=${seg(thing)}"))
@@ -1700,6 +1706,13 @@ class HuginnClient(
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, resp.bodyAsText())
         return resp.bodyAsBytes()
     }
+
+    /** The birth certificate of the buddy of this [generation]. Null where there is none: on an older server, and of whoever has not hatched. */
+    suspend fun gardenBirth(generation: Int): Birth? = probeGet("/v1/garden/birth?generation=$generation")?.let { decode<Birth>(it) }
+
+    /** How it looked on the day it hatched, and its [parent] on that day. */
+    suspend fun gardenNewborn(generation: Int, parent: Boolean = false): BuddySheet =
+        decode(call("/v1/buddy/sheet?of=${if (parent) "newborn-parent" else "newborn"}&generation=$generation"))
 
     /** Somebody has heard what it had to tell of that. */
     suspend fun gardenHeard(seq: Long) { post("/v1/garden/stories/$seq/heard") }
@@ -1934,6 +1947,8 @@ class HuginnClient(
      *   ([ScreenQueueFeed.echo]), sent as `qheld`: appd 3.29+ then leaves
      *   [Screen.ccQueue] out while the queue is unchanged. Null (nothing held) asks
      *   as before: the items on every frame.
+     * @param body       the question is to be shown somewhere else than on this
+     *   screen: what it is about comes with it ([PanePrompt.body]).
      */
     suspend fun screen(
         name: String,
@@ -1945,6 +1960,7 @@ class HuginnClient(
         force: Boolean = false,
         live: Boolean = false,
         queueHash: String? = null,
+        body: Boolean = false,
     ): Screen {
         val q = buildList {
             if (cols != null && rows != null) { add("cols=$cols"); add("rows=$rows") }
@@ -1958,6 +1974,7 @@ class HuginnClient(
             // ABSENT, not `live=0`, for the negative case: absent is what every
             // client built before this sends, so one spelling covers both.
             if (live) add("live=1")
+            if (body) add("body=1")
         }.joinToString("&")
         val path = "/v1/sessions/${seg(name)}/screen" + if (q.isEmpty()) "" else "?$q"
         // A long poll outlives the normal read timeout but must still time out.

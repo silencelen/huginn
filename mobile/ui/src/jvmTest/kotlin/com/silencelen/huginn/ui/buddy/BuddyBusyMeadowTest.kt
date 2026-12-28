@@ -14,12 +14,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.center
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.Buddy
@@ -87,15 +91,36 @@ class BuddyBusyMeadowTest {
     }
 
     @Test
-    fun `the panel says it in the room it has`() = runComposeUiTest {
+    fun `the panel says it in the room it has, and how it is to whoever points at it`() = runComposeUiTest {
         mainClock.autoAdvance = false
-        setContent { HuginnTheme(darkTheme = true, rootSurface = true) { Box { Box(Modifier.width(200.dp).testTag("pane")) { BuddySection(state, t, still, onPet = {}, onHatch = {}, onNotNow = null, onActed = {}) } } } }
+        var wide by mutableStateOf(200)
+        setContent { HuginnTheme(darkTheme = true, rootSurface = true) { Box { Box(Modifier.width(wide.dp).testTag("pane")) { BuddySection(state, t, still, onPet = {}, onHatch = {}, onNotNow = null, onActed = {}) } } } }
         mainClock.advanceTimeByFrame()
-        for ((busy, words) in listOf(BuddyBusy("stars", right = true) to "on its lookout, looking at the stars · 64%", BuddyBusy("builds") to "building something · 64%", BuddyBusy("knits") to "calm · 64%", null to "calm · 64%")) {
-            now(busy)
-            onNodeWithTag("$BUDDY_SECTION_TAG.state").assertTextEquals(words)
-            val (pane, line) = listOf("pane", "$BUDDY_SECTION_TAG.state").map { onNodeWithTag(it).getUnclippedBoundsInRoot() }
+        val all = listOf(BuddyBusy("stars", right = true) to "on its lookout, looking at the stars", BuddyBusy("builds") to "building something", BuddyBusy("knits") to null, null to null)
+        fun isIn(what: String) {
+            val (pane, line) = listOf("pane", "$BUDDY_SECTION_TAG.$what").map { onNodeWithTag(it).getUnclippedBoundsInRoot() }
             assertTrue(line.left >= pane.left && line.right <= pane.right, "$line in $pane")
+        }
+        for ((busy, words) in all) {
+            now(busy)
+            onNodeWithTag("$BUDDY_SECTION_TAG.name").assertTextEquals("Skaii")
+            if (words == null) onAllNodesWithTag("$BUDDY_SECTION_TAG.state").assertCountEquals(0) else { onNodeWithTag("$BUDDY_SECTION_TAG.state").assertTextEquals(words); isIn("state") }
+        }
+        onNodeWithTag("pane").performMouseInput { moveTo(center) }
+        // Where there is no room for all of that it is what it feels like.
+        now(all.first().first)
+        mainClock.advanceTimeByFrame()
+        onNodeWithTag("$BUDDY_SECTION_TAG.name").assertTextEquals("Skaii is calm")
+        isIn("name")
+        wide = 320
+        mainClock.advanceTimeByFrame()
+        for ((busy, words) in all) {
+            now(busy)
+            mainClock.advanceTimeByFrame()
+            onNodeWithTag("$BUDDY_SECTION_TAG.name").assertTextEquals("Skaii is ${words ?: "calm"}")
+            onNodeWithTag("$BUDDY_SECTION_TAG.state").assertTextEquals("64% of the plan is left.")
+            isIn("name")
+            isIn("state")
         }
     }
 }

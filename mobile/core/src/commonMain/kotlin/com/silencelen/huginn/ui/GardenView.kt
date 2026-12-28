@@ -2,6 +2,7 @@ package com.silencelen.huginn.ui
 
 import com.silencelen.huginn.data.Buddy
 import com.silencelen.huginn.data.GardenPicture
+import com.silencelen.huginn.data.GardenState
 import com.silencelen.huginn.data.GardenPlace
 import com.silencelen.huginn.data.GardenRoom
 import com.silencelen.huginn.data.GardenSeats
@@ -22,7 +23,7 @@ const val GARDEN_TALL_MAX = 1024
 
 /** Whether there is a picture here to paint, with ground in it. */
 fun GardenPicture.paintable(): Boolean =
-    wide in 1..GARDEN_WIDE_MAX && tall in 1..GARDEN_TALL_MAX && rows.isNotEmpty() && line in 1 until tall
+    wide in 1..GARDEN_WIDE_MAX && tall in 1..GARDEN_TALL_MAX && rows.isNotEmpty() && line in 1 until tall && behind?.paintable() != false
 
 /** The picture as `0xAARRGGBB`, row by row. */
 fun GardenPicture.pixels(): IntArray = coloured(rows, palette, wide, tall)
@@ -187,4 +188,21 @@ private fun List<List<JsonPrimitive>>.sounding(): List<TuneBar> {
         at += long
         note.getOrNull(0)?.contentOrNull?.let(::pitchOf)?.takeIf { long > 0 }?.let { TuneBar(from, long, it) }
     }
+}
+
+/**
+ * This garden with all that is there in the light it had in the [last] that was seen: until its land is painted what looks another way by night
+ * than by day looks as it did, and then all of it changes at once. What was not there yet comes as it is, but for what moves by itself: that waits.
+ */
+fun GardenState.inTheLightOf(last: GardenState): GardenState {
+    val (now, was) = (land ?: return this) to (last.land ?: return this)
+    if (now.night == was.night && now.dusk == was.dusk && now.weather == was.weather) return this
+    fun <K, V> Map<K, V>.by(those: Map<K, V>) = mapValues { (of, it) -> those[of] ?: it }
+    return copy(
+        garden = garden?.copy(moving = last.garden?.moving.orEmpty()), moving = last.moving,
+        elders = elders.by(last.elders), old = old.by(last.old), things = things.by(last.things), hanging = hanging.by(last.hanging), held = held.by(last.held),
+        flag = flag?.let { last.flag ?: it }, cosy = cosy?.let { last.cosy ?: it }, guests = guests?.let { last.guests ?: it }, parent = parent?.let { last.parent ?: it },
+        cake = cake?.let { last.cake ?: it }, lantern = lantern?.let { last.lantern ?: it }, rockets = rockets?.let { last.rockets ?: it }, ball = ball?.let { last.ball ?: it },
+        bush = bush?.let { last.bush ?: it }, lifted = lifted?.let { last.lifted ?: it }, bed = bed?.let { last.bed ?: it }, fire = fire?.let { last.fire ?: it },
+    )
 }

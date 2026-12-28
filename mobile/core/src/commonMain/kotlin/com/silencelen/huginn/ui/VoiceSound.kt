@@ -33,7 +33,8 @@ object VoiceSound {
         val back = (ECHO * RATE).roundToInt()
         for (i in out.lastIndex downTo back) out[i] += 0.14 * out[i - back]
         val peak = out.maxOf { abs(it) }.takeIf { it > 0 } ?: 1.0
-        return ShortArray(out.size) { (out[it] * LOUD / peak * Short.MAX_VALUE).roundToInt().toShort() }
+        // A half goes away from nothing on both sides, so that the loudest is as loud whichever side it is on.
+        return ShortArray(out.size) { val v = (abs(out[it]) * LOUD / peak * Short.MAX_VALUE).roundToInt(); (if (out[it] < 0) -v else v).toShort() }
     }
 
     /** A breath: when it begins and how long it takes, how many beats a second there are in it, and how high they are. */
@@ -42,9 +43,20 @@ object VoiceSound {
     /** What rings in each beat, how loud, and how soon that is over. A phone cannot play the lowest of a real purr. */
     private class Ring(val hertz: Double, val loud: Double, val dies: Double)
 
-    /** In, and out, and in again. */
-    fun purr(): ShortArray {
-        val breaths = listOf(Breath(0.02, 0.82, 27, 1.08), Breath(0.92, 1.0, 23, 0.94), Breath(2.02, 0.86, 27, 1.06))
+    /** In, and out, and in again, in as many ways as it has. */
+    private val PURRING = listOf(
+        listOf(Breath(0.02, 0.82, 27, 1.08), Breath(0.92, 1.0, 23, 0.94), Breath(2.02, 0.86, 27, 1.06)),
+        listOf(Breath(0.02, 0.98, 24, 0.97), Breath(1.08, 0.8, 28, 1.1), Breath(1.96, 0.94, 23, 0.92)),
+        listOf(Breath(0.02, 0.7, 29, 1.13), Breath(0.8, 1.14, 22, 0.9), Breath(2.02, 0.88, 26, 1.03)),
+    )
+    val PURRS = PURRING.size
+
+    /** Whoever pets it hears it at once: so soon it is as loud as it gets, in seconds. */
+    private const val AT_ONCE = 0.035
+
+    /** A purr, by its number: they take equally long. */
+    fun purr(which: Int = 0): ShortArray {
+        val breaths = PURRING[which]
         val rings = listOf(Ring(172.0, 0.9, 16.0), Ring(344.0, 0.75, 20.0), Ring(610.0, 0.5, 26.0), Ring(905.0, 0.28, 34.0))
         return made(2.95) { t ->
             val breath = breaths.firstOrNull { t >= it.from && t < it.from + it.long } ?: return@made 0.0
@@ -52,7 +64,8 @@ object VoiceSound {
             val beat = u % (1.0 / breath.beats)
             val rung = rings.sumOf { it.loud * exp(-it.dies * beat) * sin(TAU * it.hertz * breath.high * beat) }
             val air = 0.1 * sin(u * 9301.7 + 3 * sin(u * 7411.3)) * exp(-30 * beat)
-            sin(PI * u / breath.long).coerceAtLeast(0.0).pow(0.7) * min(1.0, beat / 0.002) * (rung + air)
+            val drawn = if (breath === breaths[0] && u < breath.long / 2) min(1.0, u / AT_ONCE) else sin(PI * u / breath.long).coerceAtLeast(0.0).pow(0.7)
+            drawn * min(1.0, beat / 0.002) * (rung + air)
         }
     }
 
@@ -81,11 +94,15 @@ object VoiceSound {
                 t < to(i) -> 1.0
                 else -> 0.0
             }
-            // It opens and closes its mouth in a moment, not at once.
-            loud += (sounds - loud) / (0.02 * RATE)
-            loud * (0.72 + 0.28 * min(1.0, u.coerceAtLeast(0.0) / 0.06)) * (sin(TAU * turns) + 0.34 * sin(2 * TAU * turns) + 0.1 * sin(3 * TAU * turns))
+            // Each note begins a little softer. It opens and closes its mouth in a moment, not at once.
+            loud += (sounds * (0.72 + 0.28 * min(1.0, u.coerceAtLeast(0.0) / 0.06)) - loud) / (0.02 * RATE)
+            loud * (sin(TAU * turns) + 0.34 * sin(2 * TAU * turns) + 0.1 * sin(3 * TAU * turns))
         }
     }
+
+    /** A hum as it is played: a plain tone is louder to the ear than a purr with the same peaks. */
+    fun softly(hum: ShortArray): ShortArray = ShortArray(hum.size) { (hum[it] * SOFTLY).roundToInt().toShort() }
+    private const val SOFTLY = 0.4
 
     /** Its voice is about here: the E over the middle C. */
     private const val ITS_OWN = 64.0

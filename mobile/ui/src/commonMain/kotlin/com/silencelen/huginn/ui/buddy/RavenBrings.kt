@@ -67,11 +67,15 @@ internal fun RavenBrings(brings: BuddyBrings, egg: BuddySheet, size: Dp, at: Dp,
     val end by rememberUpdatedState { if (!told[1]) { told[1] = true; onEnd() } }
     val ends = remember(brings) { brings.way(0, 0).ends }
     DisposableEffect(brings) { onDispose { if (told[0]) end() } }
+    val sounds = LocalGardenSounds.current
+    val fromLeft = remember(brings) { booleanArrayOf(false) }
     LaunchedEffect(brings, playing) {
         var last = -1L
         while (ms < ends) {
             if (!playing.value) { last = -1; playing.first { it } }
+            val was = ms
             withFrameMillis { now -> if (last >= 0) ms += (now - last).coerceIn(0, FRAME_MOST_MS); last = now }
+            sounds?.brings(was, ms, fromLeft[0])
             if (ms >= RavenComes.DOWN_MS) down()
         }
         end()
@@ -84,6 +88,7 @@ internal fun RavenBrings(brings: BuddyBrings, egg: BuddySheet, size: Dp, at: Dp,
         val now = brings.way((minOf(left, right) / pixel).toInt(), (maxOf(left, right) / pixel).toInt()).at(ms)
         val foot = Offset(left, this.size.height)
         val back = left < right
+        fromLeft[0] = back
         // Beyond this on all sides but the lower one: what hangs from its claws as it leaves comes up from behind that.
         clipRect(-BEYOND, -BEYOND, this.size.width + BEYOND, foot.y) {
             paint(egg, pictures.third, now.egg, foot, pixel, back)

@@ -55,6 +55,7 @@ import com.silencelen.huginn.data.BuddyView
 import com.silencelen.huginn.data.GardenGuest
 import com.silencelen.huginn.data.GardenKeeper
 import com.silencelen.huginn.data.GardenLantern
+import com.silencelen.huginn.data.GardenPicture
 import com.silencelen.huginn.data.GardenPlace
 import com.silencelen.huginn.data.GardenState
 import com.silencelen.huginn.ui.BuddyClips
@@ -63,6 +64,7 @@ import com.silencelen.huginn.ui.GardenParty
 import com.silencelen.huginn.ui.GardenSpot
 import com.silencelen.huginn.ui.GardenStroll
 import com.silencelen.huginn.ui.GardenWords
+import com.silencelen.huginn.ui.WorldPiece
 import com.silencelen.huginn.ui.argbOf
 import com.silencelen.huginn.ui.at
 import com.silencelen.huginn.ui.brow
@@ -71,7 +73,6 @@ import com.silencelen.huginn.ui.pixels
 import com.silencelen.huginn.ui.place
 import com.silencelen.huginn.ui.shadeUnder
 import com.silencelen.huginn.ui.steps
-import com.silencelen.huginn.ui.system.Scale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -96,7 +97,7 @@ internal fun GardenView.Standing(
     sheet: BuddySheet, clip: String, at: Pair<Int, Int>, playing: StateFlow<Boolean>, modifier: Modifier = Modifier, run: Long = 0, onEnd: (() -> Unit)? = null,
 ) {
     val (x, y) = sheet.foot.place() ?: (sheet.size / 2 to sheet.ground())
-    BuddySprite(sheet, clip, Modifier.offset { IntOffset(across(at.first - x), down(at.second - y)) }.then(modifier), size = wide(sheet.size), playing = playing, run = run, onEnd = onEnd)
+    BuddySprite(sheet, clip, Modifier.offset { IntOffset(across(at.first - x), down(at.second - y)) }.then(modifier), size = wide(sheet.size), playing = playing, run = run, onEnd = onEnd, pixel = fit.pixel)
 }
 
 // ------------------------------------------------------------ the egg
@@ -115,7 +116,7 @@ private const val LIT = "lit"
  */
 @Composable
 internal fun GardenView.Egg(
-    state: BuddyState, sheet: BuddySheet, opening: Boolean, at: Pair<Int, Int>, cosy: BuddySheet?, whenReady: String?, playing: StateFlow<Boolean>, ring: Color,
+    state: BuddyState, sheet: BuddySheet, opening: Boolean, at: Pair<Int, Int>, cosy: BuddySheet?, whenReady: String?, playing: StateFlow<Boolean>,
     onActed: (Long) -> Unit, onHatch: () -> Unit,
 ) {
     val hand = remember { MutableInteractionSource() }
@@ -126,18 +127,19 @@ internal fun GardenView.Egg(
     var glows by remember { mutableStateOf(false) }
     var says by remember { mutableStateOf(false) }
     LaunchedEffect(touched) { if (touched > 0) { says = true; delay(SAYS_MS); says = false } }
+    val sounds = LocalGardenSounds.current
     val words = if (opening) BuddyWords.HATCHING else state.view?.let(BuddyWords::egg) ?: BuddyWords.EGG_WAITS
     BuddyStanding(
         if (opening) state else BuddyState(view = BuddyView(), egg = sheet), sheet, BuddyClips.WAITING, playing, onActed,
         feet = { IntOffset(across(at.first), down(at.second)) },
         hand = Modifier.semantics { contentDescription = listOfNotNull(words, whenReady).joinToString(". ") }
             .then(
-                if (opening) Modifier else Modifier.then(if (focused && points()) Modifier.ringed(ring, Scale.radiusCard) else Modifier)
+                if (opening) Modifier else Modifier.then(if (focused && points()) Modifier.outlined(null) { fit.pixel } else Modifier)
                     .hoverable(hand).pointerHoverIcon(PointerIcon.Hand)
-                    .pressable(if (whenReady == null) "Hatch it" else "Light the lamp", hand) { touched++; glows = true; if (whenReady == null) onHatch() },
+                    .pressable(if (whenReady == null) "Hatch it" else "Light the lamp", hand) { touched++; glows = true; sounds?.play(WorldPiece.TAP); if (whenReady == null) onHatch() },
             )
             .testTag("$GARDEN_TAG.egg"),
-        size = wide(sheet.size),
+        size = wide(sheet.size), pixel = fit.pixel,
     )
     if (cosy != null) Standing(
         cosy, if (glows && cosy.steps(LIT).isNotEmpty()) LIT else BuddyClips.NOW, at, playing, Modifier.testTag("$GARDEN_TAG.cosy"),
@@ -205,24 +207,25 @@ private const val SHADE_UP = 10
  */
 @Composable
 internal fun GardenView.Old(
-    sheet: BuddySheet, at: () -> GardenSpot?, name: String, waits: Boolean, shade: String, ring: Color, playing: StateFlow<Boolean>, tag: String = "$GARDEN_TAG.old", onPress: () -> Unit,
+    sheet: BuddySheet, at: () -> GardenSpot?, name: String, waits: Boolean, shade: String, playing: StateFlow<Boolean>, tag: String = "$GARDEN_TAG.old", onPress: () -> Unit,
 ) {
+    val purrs = purring(onPress)
     var strokes by remember { mutableLongStateOf(0) }
     var petted by remember { mutableStateOf(false) }
     val spot by remember(at) { derivedStateOf { at() } }
     val here = spot ?: return
     val dark = Color(argbOf(shade))
-    val feet: Density.() -> IntOffset = { IntOffset(across(here.x), down(here.y) - here.up * fit.pixel) }
+    val feet: Density.() -> IntOffset = { IntOffset(across(here.x), down(here.y) - long(here.up)) }
     if (here.up < SHADE_UP) Canvas(Modifier.offset { IntOffset(across(here.x), down(here.y)) }) {
-        val px = fit.pixel.toFloat()
+        val px = fit.pixel
         for ((row, column, columns) in shadeUnder(0, 0)) drawRect(dark, Offset(column * px, row * px), Size(columns * px, px))
     }
-    Box(Modifier.offset { feet() - IntOffset(fit.pixel * sheet.size / 2, fit.pixel * sheet.ground()) }) {
+    Box(Modifier.offset { feet() - IntOffset((fit.pixel * sheet.size / 2).toInt(), long(sheet.ground())) }) {
         val clip = if (petted) BuddyClips.PETTED else here.clip
-        BuddySprite(sheet, clip, size = wide(sheet.size), playing = playing, run = strokes, mirrored = here.mirrored, onEnd = if (petted) { { petted = false } } else null)
+        BuddySprite(sheet, clip, size = wide(sheet.size), playing = playing, run = strokes, mirrored = here.mirrored, onEnd = if (petted) { { petted = false } } else null, pixel = fit.pixel)
         Box(
             Modifier.requiredSize(wide(sheet.size)).testTag(tag).semantics { contentDescription = name }
-                .then(if (waits) Modifier.pointerHoverIcon(PointerIcon.Hand).pressable("Pet $name", ring) { strokes++; petted = true; onPress() } else Modifier),
+                .then(if (waits) Modifier.pointerHoverIcon(PointerIcon.Hand).pressable("Pet $name", remember(sheet) { sheet.shape(BuddyClips.NOW) }.takeIf { !here.mirrored && here.clip == BuddyClips.NOW }, { fit.pixel }) { strokes++; petted = true; purrs() } else Modifier),
         )
     }
 }
@@ -253,10 +256,10 @@ internal fun DrawScope.hearts(view: GardenView, x: Int, y: Int, ms: Long) = with
  * confetti when the candles are out. They all sit nearer than that one stands.
  */
 @Composable
-internal fun GardenView.Feast(now: State<GardenParty.Moment?>, old: Map<Int, BuddySheet>, name: (Int) -> String, shade: String, ring: Color, playing: StateFlow<Boolean>) {
+internal fun GardenView.Feast(now: State<GardenParty.Moment?>, old: Map<Int, BuddySheet>, name: (Int) -> String, shade: String, playing: StateFlow<Boolean>) {
     val there by remember(now) { derivedStateOf { now.value?.old?.keys.orEmpty() } }
     for ((n, sheet) in old) if (n in there) key(n) {
-        Old(sheet, remember(now) { { now.value?.old?.get(n) } }, name(n), waits = false, shade, ring, playing, tag = "$GARDEN_TAG.guest$n") {}
+        Old(sheet, remember(now) { { now.value?.old?.get(n) } }, name(n), waits = false, shade, playing, tag = "$GARDEN_TAG.guest$n") {}
     }
     val glitters by remember(now) { derivedStateOf { now.value?.run { glitters != null || (cake ?: -1) >= 0 } == true } }
     if (glitters) Canvas(Modifier.fillMaxSize().testTag("$GARDEN_TAG.glitter")) {
@@ -370,7 +373,7 @@ private const val BESIDE_IT = 3
  * @param name what is written over one a cursor is on
  */
 @Composable
-internal fun GardenView.Flowers(flowers: List<GardenPlace>, chosen: String?, ring: Color, name: (GardenPlace) -> String, onPick: (GardenPlace) -> Unit) {
+internal fun GardenView.Flowers(flowers: List<GardenPlace>, chosen: String?, land: GardenPicture, name: (GardenPlace) -> String, onPick: (GardenPlace) -> Unit) {
     val all by rememberUpdatedState(flowers)
     val pick by rememberUpdatedState(onPick)
     var pointed by remember { mutableStateOf<GardenPlace?>(null) }
@@ -398,7 +401,7 @@ internal fun GardenView.Flowers(flowers: List<GardenPlace>, chosen: String?, rin
             }
             .then(if (pointed != null) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier),
     )
-    flowers.firstOrNull { it.day == chosen }?.let { Box(over(it).ringed(ring, Scale.radiusChip).testTag("$GARDEN_TAG.flower.${it.day}")) }
+    flowers.firstOrNull { it.day == chosen }?.let { Box(over(it).outlined(land.shapeOf(it, asked = true)) { fit.pixel }.testTag("$GARDEN_TAG.flower.${it.day}")) }
     pointed?.let { Sign(name(it), it.x + it.wide / 2, it.y - 1, above = true) }
 }
 
@@ -426,11 +429,11 @@ internal fun GardenView.Guests(guests: List<GardenGuest>, sheet: BuddySheet?, pl
     }
     if (sheet == null || all == null || here.isEmpty() && were.isEmpty()) return
     Canvas(Modifier.fillMaxSize().testTag("$GARDEN_TAG.guests")) {
-        val side = sheet.size * fit.pixel
+        val side = long(sheet.size)
         for ((some, much) in listOf(were to 1 - come.value, here to come.value)) if (much > 0) some.forEachIndexed { n, guest ->
             val step = sheet.steps(guest.kind).at(ms) ?: return@forEachIndexed
             val at = guest.at(n, ms)
-            val corner = IntOffset(across(at.x - footX), down(at.y - footY) - at.up * fit.pixel)
+            val corner = IntOffset(across(at.x - footX), down(at.y - footY) - long(at.up))
             scale(if (at.mirrored) -1f else 1f, 1f, pivot = Offset(across(at.x) + fit.pixel / 2f, 0f)) {
                 drawImage(all[step.frame], dstOffset = corner, dstSize = IntSize(side, side), alpha = much, filterQuality = FilterQuality.None)
             }

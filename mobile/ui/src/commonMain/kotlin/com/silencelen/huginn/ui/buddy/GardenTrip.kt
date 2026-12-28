@@ -1,5 +1,6 @@
 package com.silencelen.huginn.ui.buddy
 
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
@@ -9,9 +10,9 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.testTag
@@ -20,6 +21,7 @@ import androidx.compose.ui.semantics.semantics
 import com.silencelen.huginn.data.BuddySheet
 import com.silencelen.huginn.data.BuddyState
 import com.silencelen.huginn.data.GardenBusy
+import com.silencelen.huginn.data.GardenFar
 import com.silencelen.huginn.data.GardenMoving
 import com.silencelen.huginn.data.GardenOuting
 import com.silencelen.huginn.data.GardenPicture
@@ -37,6 +39,7 @@ import com.silencelen.huginn.ui.extent
 import com.silencelen.huginn.ui.place
 import com.silencelen.huginn.ui.steps
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.roundToInt
 
 /*
  * The buddy's trips, to be seen: what is there with it by the sea, in the woods or in the mountains, it in its bed there, and
@@ -90,7 +93,8 @@ internal class There(
     val at: Pair<Int, Int>, val things: List<GardenWith>, val way: List<GardenStretch>, val right: Boolean, val sheets: Map<String, BuddySheet>, val tune: String? = null, val ladder: GardenLadder? = null,
 ) {
     constructor(on: GardenOuting, at: Pair<Int, Int>, sheets: Map<String, BuddySheet>) : this(at, on.things, GardenWay.of(on), on.right, sheets, tune = on.tune)
-    constructor(on: GardenBusy, at: Pair<Int, Int>, sheets: Map<String, BuddySheet>) : this(at, on.things, GardenWay.of(on), on.right, sheets, tune = on.tune, ladder = GardenLadder.of(on.by?.place(), at))
+    /** With something it gets up to by itself there is all of that in place of these things ([Doing]). */
+    constructor(on: GardenBusy, at: Pair<Int, Int>, sheets: Map<String, BuddySheet>) : this(at, if (on.scene == null) on.things else emptyList(), GardenWay.of(on), on.right, sheets, tune = on.tune, ladder = GardenLadder.of(on.by?.place(), at))
 }
 
 /** The same, to be seen. Null: or it sleeps, or in this [visit] somebody has taken it away from that and put it down somewhere else. */
@@ -136,16 +140,16 @@ internal fun GardenView.With(there: There, front: Boolean, spot: State<GardenSpo
  * @param onTune somebody would like to hear that. Null: nobody can here.
  */
 @Composable
-internal fun GardenView.WithToTouch(there: There, spot: State<GardenSpot?>, plays: State<Boolean>, ring: Color, offers: (GardenGame.Kind) -> Boolean, onPlay: (GardenGame.Kind) -> Unit, onTune: (() -> Unit)?) {
+internal fun GardenView.WithToTouch(there: There, spot: State<GardenSpot?>, plays: State<Boolean>, offers: (GardenGame.Kind) -> Boolean, onPlay: (GardenGame.Kind) -> Unit, onTune: (() -> Unit)?) {
     val here by remember(there.at, spot, plays) { derivedStateOf { !plays.value && spot.value?.let { !it.inside && it.x to it.y == there.at } == true } }
     if (!here) return
     for (thing in there.things) key(thing.id) {
         val place = remember(thing, there.sheets[thing.id]) { there.sheets[thing.id]?.let { thing.place(it) } }
         if (place != null) when (thing.id) {
             // Not its string: that goes down to the buddy.
-            FLYING -> if (offers(GardenGame.Kind.KITE)) Touch(place.copy(tall = minOf(place.tall, KITE_HIGH)), "Its kite", "Take the string", ring, "$GARDEN_TAG.flying") { onPlay(GardenGame.Kind.KITE) }
-            "fire" -> if (offers(GardenGame.Kind.ROAST)) Touch(place, "Its fire", "Hold something sweet over it", ring, "$GARDEN_TAG.roast") { onPlay(GardenGame.Kind.ROAST) }
-            "guitar" -> if (onTune != null) Touch(place, "Its guitar", "Hear its tune", ring, "$GARDEN_TAG.guitar") { onTune() }
+            FLYING -> if (offers(GardenGame.Kind.KITE)) Touch(place.copy(tall = minOf(place.tall, KITE_HIGH)), "Its kite", "Take the string", "$GARDEN_TAG.flying") { onPlay(GardenGame.Kind.KITE) }
+            "fire" -> if (offers(GardenGame.Kind.ROAST)) Touch(place, "Its fire", "Hold something sweet over it", "$GARDEN_TAG.roast") { onPlay(GardenGame.Kind.ROAST) }
+            "guitar" -> if (onTune != null) Touch(place, "Its guitar", "Hear its tune", "$GARDEN_TAG.guitar") { onTune() }
         }
     }
 }
@@ -163,22 +167,27 @@ private const val FLYING = "flying"
 /** So high is a kite, with a little air. */
 private const val KITE_HIGH = 44
 
-/** What moves out there by itself, [all] of it. What is far from the view on its whole way is not there: it costs nothing then. */
+/**
+ * What moves out there by itself, [all] of it. What is far from the view on its whole way is not there: it costs nothing then.
+ *
+ * What is on the sea of this [land] goes along with that, as slowly as it does, and is behind all that stands on the land.
+ */
 @Composable
-internal fun GardenView.Moving(all: List<GardenMoving>, sheets: Map<String, BuddySheet>, playing: StateFlow<Boolean>) {
+internal fun GardenView.Moving(all: List<GardenMoving>, sheets: Map<String, BuddySheet>, playing: StateFlow<Boolean>, land: GardenPicture) {
     for (one in all) key(one.id, one.clip) {
         val sheet = sheets[one.id]
         val at = one.at.place()
-        if (sheet != null && at != null) Moves(one, sheet, at, playing)
+        val sea = land.behind?.far?.firstOrNull { one.id in it.carries }
+        if (sheet != null && at != null) if (sea == null) Moves(one, sheet, at, playing) else On(sea, land) { Moves(one, sheet, at, playing, sea) }
     }
 }
 
 @Composable
-private fun GardenView.Moves(one: GardenMoving, sheet: BuddySheet, at: Pair<Int, Int>, playing: StateFlow<Boolean>) {
-    val near by remember(this, sheet, one.clip, at) {
+private fun GardenView.Moves(one: GardenMoving, sheet: BuddySheet, at: Pair<Int, Int>, playing: StateFlow<Boolean>, on: GardenFar? = null) {
+    val near by remember(this, sheet, one.clip, at, on) {
         val steps = sheet.steps(one.clip)
         val way = at.first + (steps.minOfOrNull { it.dx } ?: 0) - sheet.size..at.first + (steps.maxOfOrNull { it.dx } ?: 0) + sheet.size
-        derivedStateOf { looks().let { way.first <= it.last && way.last >= it.first } }
+        derivedStateOf { (on?.let { (goes(it) / fit.pixel).roundToInt() } ?: 0).let { by -> looks().let { way.first + by <= it.last && way.last + by >= it.first } } }
     }
     if (near) Standing(sheet, one.clip, at, playing, Modifier.testTag("$GARDEN_TAG.moves.${one.id}"))
 }
@@ -190,21 +199,31 @@ internal fun GardenView.Hearth(part: GardenPicture, from: Int, sheet: BuddySheet
     if (sheet != null) Standing(sheet, BuddyClips.NOW, from + x to y, playing, Modifier.testTag("$GARDEN_TAG.fire"))
 }
 
-/** It in its [bed], in a part of its room there that begins at column [from]. A press pets it, and it goes on sleeping. */
+/** It in its [bed], in a part of its room there that begins at column [from]. A press pets it, and so does a finger that strokes it, and it goes on sleeping. [onPressed] is what else comes of a press. */
 @Composable
-internal fun GardenView.InBed(bed: GardenPlace, from: Int, sheet: BuddySheet, words: String, name: String, ring: Color, playing: StateFlow<Boolean>, onPet: () -> Unit) {
+internal fun GardenView.InBed(bed: GardenPlace, from: Int, sheet: BuddySheet, words: String, name: String, playing: StateFlow<Boolean>, onPet: () -> Unit, onPressed: () -> Unit) {
     val (x, y) = bed.at.place() ?: return
     var strokes by remember { mutableLongStateOf(0) }
     var petted by remember { mutableStateOf(false) }
-    val glad = petted && sheet.steps(BuddyClips.PETTED).isNotEmpty()
-    key(glad) {
-        Standing(sheet, if (glad) BuddyClips.PETTED else BuddyClips.NOW, from + x to y, playing, run = strokes, onEnd = if (glad) { { petted = false } } else null)
-    }
+    Dozes(sheet, petted && sheet.steps(BuddyClips.PETTED).isNotEmpty(), from + x to y, playing, strokes) { petted = false }
+    LocalGardenLens.current?.let { lens -> Among(lens.bodies, remember(this, bed, from) { { _ -> seenAt(bed, from) } }) }
+    val scope = rememberCoroutineScope()
+    val fling = ScrollableDefaults.flingBehavior()
     Box(
         over(bed, from).pointerHoverIcon(PointerIcon.Hand).semantics { contentDescription = words }
-            .pressable("Pet $name", ring) { strokes++; petted = true; onPet() }
+            .isAsked().pressable("Pet $name", null, { fit.pixel }) { strokes++; petted = true; onPet(); onPressed() }
+            .strokable(bed, remember(this, fling) { passing(scope, fling) }, rests = true, over = { !petted }, onLaid = onPressed) { strokes++; petted = true; onPet() }
             .testTag("$GARDEN_TAG.bed"),
     )
+}
+
+/**
+ * It as it sleeps, or is [glad] in its sleep until that is [onOver]. ⚠ In a part of its own: whatever comes after a [key] in the same one is
+ * begun anew whenever that changes, and a hand that strokes it would not be heard any more.
+ */
+@Composable
+private fun GardenView.Dozes(sheet: BuddySheet, glad: Boolean, at: Pair<Int, Int>, playing: StateFlow<Boolean>, run: Long, onOver: () -> Unit) {
+    key(glad) { Standing(sheet, if (glad) BuddyClips.PETTED else BuddyClips.NOW, at, playing, run = run, onEnd = if (glad) onOver else null) }
 }
 
 /** The cloud over its head as it tells its story: [clouds] one after the other, as far as it has come [now]. [high] is from the ground to the top of its head. */

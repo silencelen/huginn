@@ -15,12 +15,12 @@ import kotlinx.coroutines.launch
 
 /** What is said of the town the buddy's garden is in, and in the search for one. */
 object BuddyTownWords {
-    const val TITLE = "Buddy's town"
+    const val TITLE = "Its town"
     const val NOT_SET = "Not set"
 
     /** Under the title: while the server has not said yet, without a town, and with one. */
     const val WHAT = "The town whose light and weather its garden has."
-    const val WITHOUT = "Its garden goes by your server's clock and the seasons. Give it a town, and it has the light and the weather there."
+    const val WITHOUT = "Its garden goes by your server's clock and the seasons."
     const val WITH = "Its garden has the light and the weather of this town."
 
     const val FIELD = "Name of a town"
@@ -29,7 +29,7 @@ object BuddyTownWords {
 
     /** The way to take the town away, and what its garden goes by then. */
     const val NO_TOWN = "No town"
-    const val CLOCK = "Its garden goes by your server's clock and the seasons."
+    const val CLOCK = WITHOUT
 
     /** What is told to whom, before anybody types. */
     const val TOLD = "The weather comes from Open-Meteo, a free service. Your server tells it the name you look for and roughly where the town is, and nothing else."

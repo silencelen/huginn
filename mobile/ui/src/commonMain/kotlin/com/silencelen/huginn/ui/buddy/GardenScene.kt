@@ -1,13 +1,13 @@
 package com.silencelen.huginn.ui.buddy
 
 import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.DragInteraction
@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -27,11 +26,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,20 +79,26 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.silencelen.huginn.data.BuddySheet
 import com.silencelen.huginn.data.BuddyState
+import com.silencelen.huginn.data.GardenAir
+import com.silencelen.huginn.data.GardenBehind
 import com.silencelen.huginn.data.GardenPicture
+import com.silencelen.huginn.data.GardenState
 import com.silencelen.huginn.data.GardenPlace
 import com.silencelen.huginn.ui.BuddyClips
 import com.silencelen.huginn.ui.BuddyWords
 import com.silencelen.huginn.ui.GardenDressing
 import com.silencelen.huginn.ui.GardenErrand
 import com.silencelen.huginn.ui.GardenFit
+import com.silencelen.huginn.ui.GardenFrame
 import com.silencelen.huginn.ui.GardenGoing
 import com.silencelen.huginn.ui.GardenGround
 import com.silencelen.huginn.ui.GardenLeaving
@@ -99,23 +106,28 @@ import com.silencelen.huginn.ui.GardenLighting
 import com.silencelen.huginn.ui.GardenPartying
 import com.silencelen.huginn.ui.GardenPlayed
 import com.silencelen.huginn.ui.GardenRocketing
+import com.silencelen.huginn.ui.GardenSight
 import com.silencelen.huginn.ui.GardenSpot
 import com.silencelen.huginn.ui.GardenSteps
 import com.silencelen.huginn.ui.GardenStroll
+import com.silencelen.huginn.ui.GardenTreetops
 import com.silencelen.huginn.ui.argbOf
 import com.silencelen.huginn.ui.bareWall
 import com.silencelen.huginn.ui.brow
 import com.silencelen.huginn.ui.buddyPixel
 import com.silencelen.huginn.ui.fit
+import com.silencelen.huginn.ui.inTheLightOf
 import com.silencelen.huginn.ui.ground
 import com.silencelen.huginn.ui.pixels
 import com.silencelen.huginn.ui.place
 import com.silencelen.huginn.ui.shadeUnder
 import com.silencelen.huginn.ui.system.Scale
+import com.silencelen.huginn.ui.treetops
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
@@ -123,11 +135,16 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /*
@@ -139,16 +156,52 @@ import kotlin.math.roundToInt
 /** Pixels across one of the buddy's pictures. */
 private const val ART = 32
 
-/** What is seen of the garden, and where the picture's pixels are in it. [still]: nothing goes anywhere, it is there. */
+/** What is seen of the garden, and where the picture's pixels are in it. [still]: nothing goes anywhere, it is there. [frame] is what it can be seen like, closer and from further away. Null: only like this. */
 @Stable
-internal class GardenView(fit: GardenFit, val scroll: ScrollState, internal val wide: Int, internal val still: Boolean) {
-    /** Its right end goes further along when something new comes there: that is no other view, and nothing in it moves. */
+internal class GardenView(fit: GardenSight, val scroll: ScrollState, internal val wide: Int, internal val still: Boolean, frame: GardenFrame? = null) {
+    constructor(fit: GardenFit, scroll: ScrollState, wide: Int, still: Boolean) : this(GardenSight(fit), scroll, wide, still)
+
+    /** Its right end goes further along when something new comes there, and somebody goes closer to it: that is no other view. */
     var fit by mutableStateOf(fit)
+    var frame by mutableStateOf(frame)
 
-    /** The column in the middle of the view. */
-    val middle: Float get() = fit.from + (scroll.value + wide / 2f) / fit.pixel
+    /** What goes closer to it, and the highest row that is to be seen because somebody is there. */
+    var zooms: Zooming? = null
+    var up: Int? = null
 
-    fun looks(): IntRange = fit.from + scroll.value / fit.pixel..fit.from + (scroll.value + wide - 1) / fit.pixel
+    /** What goes on in it higher up than where they look, each with its column and its highest row. */
+    val high = mutableStateListOf<() -> Pair<Int, Int>?>()
+
+    /** The clouds in it, and how much of the way of the land they stay behind: they come nearer with that. */
+    var clouds: Pair<Drift, Float>? = null
+
+    /** So far along it is to be once it is as wide as at this scale: there is no moment in which it is somewhere else. */
+    private var aim by mutableStateOf<Int?>(null)
+    val gone: Int get() = aim ?: scroll.value
+
+    /** As wide as all of it is. */
+    val long: Int get() = long(fit.across).coerceAtLeast(wide)
+
+    /** [sight] of it from now on, with column [left] at the left edge of the view, or as near to that as it goes. */
+    fun shows(sight: GardenSight, left: Float) {
+        val was = long
+        fit = sight
+        aim = ((left - sight.from) * sight.pixel).roundToInt().coerceIn(0, long - wide)
+        if (long == was) comes()
+    }
+
+    /** It is as wide as that by now. */
+    fun comes() {
+        val to = aim ?: return
+        if (scroll.value != to) scroll.dispatchRawDelta((to - scroll.value).toFloat())
+        aim = null
+    }
+
+    /** The column in the middle of the view, and the one that is so many of the screen's pixels from its left edge. */
+    val middle: Float get() = columnAt(wide / 2f)
+    fun columnAt(x: Float): Float = fit.from + (gone + x) / fit.pixel
+
+    fun looks(): IntRange = floor(columnAt(0f)).toInt()..floor(columnAt(wide - 1f)).toInt()
 
     /** Whether all of the buddy is seen where it stands on column [x], and not only the middle of it. */
     fun shows(x: Int): Boolean = looks().let { seen -> x - GardenStroll.BODY in seen && x + GardenStroll.BODY in seen }
@@ -157,48 +210,58 @@ internal class GardenView(fit: GardenFit, val scroll: ScrollState, internal val 
     fun near(): IntRange = looks().let { seen -> (seen.last - seen.first).let { seen.first - it..seen.last + it } }
 
     /** [left], or as near to that as something of this [width] is whole in the view, with [air] on both sides. */
-    fun whole(left: Int, width: Int, air: Int): Int = left.coerceAtMost(scroll.value + wide - width - air).coerceAtLeast(scroll.value + air)
-
-    /** Everything under the crown is this many rows further up than it would be. */
-    var lifted by mutableIntStateOf(0)
-        private set
+    fun whole(left: Int, width: Int, air: Int): Int = left.coerceAtMost(gone + wide - width - air).coerceAtLeast(gone + air)
 
     /** What a cloud over somebody's head is before, while there is one: no name is written over that. */
     var cloud by mutableStateOf<IntRect?>(null)
 
-    fun across(x: Int): Int = (x - fit.from) * fit.pixel
-    fun down(y: Int): Int = (fit.down(y) - if (y < fit.crown) 0 else lifted) * fit.pixel
+    /** Where the buddy is over and over for as long as it gets up to something by itself: no name is written over that all the while, and not only when it is there. */
+    var ways by mutableStateOf(emptyList<IntRect>())
+
+    fun across(x: Int): Int = ((x - fit.from) * fit.pixel).roundToInt()
+    fun down(y: Int): Int = (fit.down(y) * fit.pixel).roundToInt()
+
+    /** So many of the screen's pixels are so many of its own. */
+    fun long(many: Int): Int = (many * fit.pixel).roundToInt()
+    fun long(many: Float): Int = (many * fit.pixel).roundToInt()
 
     /** How far along it has to be for column [x] to be in the middle, or as near to that as it goes. */
-    fun centred(x: Float): Int = ((x - fit.from) * fit.pixel - wide / 2f).roundToInt().coerceIn(0, (fit.across * fit.pixel - wide).coerceAtLeast(0))
+    fun centred(x: Float): Int = ((x - fit.from) * fit.pixel - wide / 2f).roundToInt().coerceIn(0, long - wide)
 
     /** The last to move it were they themselves: by a finger, the wheel, or a key. */
     var byThem = false
 
+    /** They walk along it, and whoever has to hear of that does. */
+    var walks: () -> Unit = {}
+
     /** They do that just now, or a flick of theirs goes on still. */
     val led: Boolean get() = byThem && scroll.isScrollInProgress
 
-    /** Goes along until column [x] is in the middle, or somebody takes hold of the garden: then it has not come so far, and says so. */
-    suspend fun goTo(x: Float): Boolean {
+    /**
+     * Flies over the land until column [x] is in the middle, or somebody takes hold of the garden: then it has not come so far, and says so.
+     * [after] somebody who is on the way there it does not begin slowly, or that one would be out of view.
+     */
+    suspend fun goTo(x: Float, after: Boolean = false): Boolean {
         val was = led
         byThem = false
         onTheWay++
         try {
             // Whoever had hold of it before has that still.
-            if (!unlessHeld { if (still) scroll.scrollTo(centred(x)) else scroll.animateScrollTo(centred(x)) } && was) byThem = true
+            if (!unlessHeld { scroll.scroll { flies(x, after) } } && was) byThem = true
         } finally { onTheWay-- }
-        return abs(scroll.value - centred(x)) <= fit.pixel
+        return abs(gone - centred(x)) <= fit.pixel
     }
 
     /** So many of those are not there yet. */
-    private var onTheWay = 0
+    private var onTheWay by mutableIntStateOf(0)
+    val taken: Boolean get() = onTheWay > 0
 
     /** Column [x] is about in the middle, or as near to that as it goes. */
-    fun sees(x: Float): Boolean = abs(scroll.value - centred(x)) <= wide / 4
+    fun sees(x: Float): Boolean = abs(gone - centred(x)) <= wide / 4
 
     /** A step or two towards that: somebody goes along with what is at column [x] by now. While they are taken somewhere it would end that on the way. */
     suspend fun follow(x: Int) {
-        if (onTheWay == 0) unlessHeld { scroll.scrollTo(scroll.value + (centred(x + 0.5f) - scroll.value).coerceIn(-FOLLOWS * fit.pixel, FOLLOWS * fit.pixel)) }
+        if (!taken && zooms?.follows(x + 0.5f, FOLLOWS) != true) unlessHeld { zooms?.comesDown(FOLLOWS); scroll.scrollTo(scroll.value + (centred(x + 0.5f) - scroll.value).coerceIn(-long(FOLLOWS), long(FOLLOWS).coerceAtLeast(1))) }
     }
 
     /** A finger that takes hold of the garden just then ends this [step], and not whoever makes them. False: one did. */
@@ -207,13 +270,7 @@ internal class GardenView(fit: GardenFit, val scroll: ScrollState, internal val 
 
     /** [wide] by [tall] of the picture's pixels in one [colour], from column [x] and row [y] on. */
     fun DrawScope.box(x: Int, y: Int, wide: Int, tall: Int, colour: Color, alpha: Float = 1f) =
-        drawRect(colour, Offset(across(x).toFloat(), down(y).toFloat()), Size((wide * fit.pixel).toFloat(), (tall * fit.pixel).toFloat()), alpha)
-
-    /** Lifts it as far as it takes for [place] to be whole in the upper [free] pixels of the view, and no further. Null: down again. */
-    suspend fun lift(place: GardenPlace?, free: Int) {
-        val to = if (place == null) 0 else lifted.coerceAtLeast(fit.down(place.y + place.tall) - free / fit.pixel).coerceAtMost(fit.down(place.y) - fit.crown).coerceAtLeast(0)
-        if (still) lifted = to else animate(lifted.toFloat(), to.toFloat(), animationSpec = tween(CARD_MS)) { it, _ -> lifted = it.roundToInt() }
-    }
+        drawRect(colour, Offset(across(x).toFloat(), down(y).toFloat()), Size(wide * fit.pixel, tall * fit.pixel), alpha)
 }
 
 /** So many columns a view goes along at once while it follows somebody: more than they do, so that it catches up. */
@@ -230,6 +287,8 @@ private const val FOLLOWS = 3
  * @param onWalk somebody goes along by themselves
  * @param onTab somebody goes from one thing to the next with the keyboard
  * @param up the highest row of whoever is there besides, and is to be seen as well. Null: nobody is.
+ * @param comes how much of it is there while it comes in, all of it alike: 1 when it has
+ * @param close how close somebody is to it, and whether they can come closer and go further away. Null: it is a room.
  */
 @Composable
 internal fun GardenScene(
@@ -246,42 +305,48 @@ internal fun GardenScene(
     onWalk: () -> Unit = {},
     onTab: () -> Unit = onWalk,
     up: Int? = null,
+    comes: () -> Float = { 1f },
+    close: GardenClose? = null,
     content: @Composable GardenView.() -> Unit,
 ) {
     val density = LocalDensity.current
     BoxWithConstraints(modifier.fillMaxSize().clipToBounds()) {
         val (wide, tall) = constraints.maxWidth to constraints.maxHeight
         if (wide <= 0 || tall <= 0) return@BoxWithConstraints
-        val wanted = with(density) { buddyPixel(BUDDY_SIZE.toPx(), ART) }
-        val fit = like.fit(wide, tall, wanted, columns, walk, up)
         // Another size of the window is another view: it opens where the last one was, and not a frame later.
-        val view = remember(fit.copy(across = 0), wide, still) {
-            val at = GardenView(fit, ScrollState(0), wide, still).run { centred(middle() ?: openAt()) }
-            GardenView(fit, ScrollState(at), wide, still)
+        val view = if (close != null) closeTo(close, remember(like.key, wide, tall, columns, walk) { GardenFrame(like, wide, tall, columns, walk) }, still, up) { middle() ?: openAt() } else {
+            val fit = like.fit(wide, tall, with(density) { buddyPixel(BUDDY_SIZE.toPx(), ART) }, columns, walk, up)
+            remember(fit.copy(across = 0), wide, still) {
+                val at = GardenView(fit, ScrollState(0), wide, still).run { centred(middle() ?: openAt()) }
+                GardenView(fit, ScrollState(at), wide, still)
+            }.also { it.fit = GardenSight(fit) }
         }
-        view.fit = fit
         LocalGardenLens.current?.let { Among(it.views, view) }
         val walked by rememberUpdatedState(onWalk)
         val walks = remember(view) { { view.byThem = true; walked() } }
+        SideEffect { view.walks = walks }
         val tabs by rememberUpdatedState(onTab)
         LaunchedEffect(view) {
             // Where somebody has gone to, not where a window of this size can show it: at an end that is not the same.
             if (middle() == null) onMiddle(view.openAt())
             launch { view.scroll.interactionSource.interactions.collect { if (it is DragInteraction) walks() } }
-            snapshotFlow { view.scroll.value }.drop(1).collect { onMiddle(view.middle) }
+            snapshotFlow { view.middle }.drop(1).collect { onMiddle(it) }
         }
         val scope = rememberCoroutineScope()
         val turning = remember(view) { Turning(view.scroll, scope, still, walks) }
         val notch = with(density) { NOTCH.toPx() }
+        val zooms = view.zooms
         Among(keys.places, remember(turning, onStep) {
             { event: KeyEvent ->
                 // It is not for this to take that key: whoever has it only goes along with nobody any more.
                 if (event.key == Key.Tab && event.type == KeyEventType.KeyDown) tabs()
-                turning.onKey(event, wide * KEY_PART, onStep)
+                zooms?.onKey(event) == true || turning.onKey(event, wide * KEY_PART, onStep)
             }
         })
+        if (zooms != null) Among(keys.zooms, zooms)
+        Among(keys.wheels, remember(turning, notch) { { by: Float -> turning.by(by * notch) } })
         Box(
-            Modifier.fillMaxSize()
+            Modifier.fillMaxSize().graphicsLayer { alpha = comes() }.then(if (zooms == null) Modifier else Modifier.zoomed(zooms).looked(zooms))
                 .pointerInput(turning, notch) {
                     awaitPointerEventScope {
                         while (true) {
@@ -293,9 +358,11 @@ internal fun GardenScene(
                         }
                     }
                 }
+                // As wide as it is at this scale, and where it is to be then: both in the same frame.
+                .layout { it, limits -> view.long; it.measure(limits).let { all -> view.comes(); layout(all.width, all.height) { all.place(0, 0) } } }
                 .horizontalScroll(view.scroll),
         ) {
-            Box(Modifier.requiredSize(with(density) { (fit.across * fit.pixel).toDp() }, with(density) { tall.toDp() })) { view.content() }
+            Box(Modifier.layout { it, _ -> it.measure(Constraints.fixed(view.long, tall)).let { all -> layout(all.width, all.height) { all.place(0, 0) } } }) { view.content() }
         }
     }
 }
@@ -311,10 +378,20 @@ internal fun <T> Among(all: MutableList<T>, it: T) = DisposableEffect(all, it) {
 internal class GardenKeys {
     /** The places that are there just now. */
     val places = mutableListOf<(KeyEvent) -> Boolean>()
-    fun on(event: KeyEvent): Boolean = places.lastOrNull()?.invoke(event) == true
+    /** With Ctrl it is only closer and further away: all else that is pressed together with another key is not for the garden. */
+    fun on(event: KeyEvent): Boolean = if (event.withAnother) zooms.lastOrNull()?.onKey(event) == true else places.lastOrNull()?.invoke(event) == true
+
+    /** What the wheel does in each of them, by so many notches: also where something that belongs to nobody in there is over it. */
+    val wheels = mutableListOf<(Float) -> Unit>()
+
+    /** The same with Ctrl, which goes closer to it and further away. */
+    val zooms = mutableListOf<Zooming>()
 
     /** Up and down on the card, for as long as there is more of that. */
     var read: (KeyEvent) -> Boolean = { false }
+
+    /** The bubbles round the buddy, while they are there, hear of them before all else: they go from one to the next. */
+    var rings: BubbleKeys? = null
 
     /** What somebody plays with the buddy hears of them before the place does. */
     var plays: (KeyEvent) -> Boolean = { false }
@@ -387,35 +464,84 @@ internal class Turning(private val scroll: ScrollState, private val scope: Corou
 
 // ------------------------------------------------------------ the pictures
 
+/**
+ * A [picture] as it is painted: its own [image], what falls over that, and what is behind it. Null: nothing is. All of it is there before any of it
+ * is shown, so that one gives way to the next in one frame. The letters it came in are not kept beside its pixels.
+ *
+ * @param tops where its woods end
+ */
+internal class Painting(val picture: GardenPicture, val image: ImageBitmap, val falls: List<Pair<GardenAir, ImageBitmap>>, val back: Backdrop?, val tops: GardenTreetops? = null) {
+    val many: Int get() = image.width * image.height + falls.sumOf { (_, it) -> it.width * it.height } + (back?.many ?: 0)
+    /** Somebody has seen it already. Else it fades in, however long ago it was painted. */
+    var shown = false
+}
+
+private fun GardenAir.unwritten() = copy(rows = emptyList())
+private fun GardenPicture.unwritten(): GardenPicture = copy(rows = emptyList(), air = air.map { it.unwritten() }, behind = behind?.unwritten())
+internal fun GardenBehind.unwritten() = copy(
+    sky = sky.unwritten(), moon = moon?.unwritten(), sun = sun?.unwritten(), bow = bow?.unwritten(), way = way?.unwritten(),
+    clouds = clouds?.let { all -> all.copy(pictures = all.pictures.map { it.unwritten() }) }, far = far.map { it.copy(rows = emptyList()) },
+)
+
 /** Pictures that have been painted, by their keys: a room is not painted again each time somebody comes back. */
 @Stable
 class GardenPaint {
-    private val made = LinkedHashMap<String, ImageBitmap>()
+    private val made = LinkedHashMap<String, Painting>()
     private var many = 0
+    /** Those that are being painted: whoever wants one of them as well waits for it. */
+    private val busy = HashMap<String, Mutex>()
 
-    internal operator fun get(key: String): ImageBitmap? = made[key]
+    /** The land that was seen last, how the garden was by then, and whose that is. */
+    private class Seen(val whose: String, val land: Painting, val garden: GardenState)
+    private var last: Seen? = null
 
-    internal suspend fun of(picture: GardenPicture): ImageBitmap = made[picture.key] ?: run {
-        val image = withContext(Dispatchers.Default) { bitmapOf(picture.pixels(), picture.wide, picture.tall) }
-        // Another one may have painted it as well meanwhile.
-        if (made.put(picture.key, image) == null) many += image.width * image.height
-        while (many > KEEP && made.size > 1) made.remove(made.keys.first())?.let { many -= it.width * it.height }
-        image
+    internal operator fun get(key: String): Painting? = made[key]
+
+    /** The land called [key]. Until that is painted it is the one that was seen last in the same garden: whoever comes back to it does not stand in the dark. */
+    internal fun land(key: String, whose: String): Painting? = made[key] ?: last?.takeIf { it.whose == whose }?.land
+
+    /** This [garden] as it is seen over [land], the painting that is there: with all of it in the light of that. */
+    internal fun lit(garden: GardenState, whose: String, land: Painting?): GardenState {
+        if (land != null && land.picture.key == garden.land?.key) last = Seen(whose, land, garden.copy(land = land.picture, parts = emptyMap())) else last?.takeIf { it.land === land }?.let { return garden.inTheLightOf(it.garden) }
+        return garden
     }
 
-    internal fun clear() { made.clear(); many = 0 }
+    internal suspend fun of(picture: GardenPicture): Painting {
+        made[picture.key]?.let { return it }
+        val alone = busy.getOrPut(picture.key) { Mutex() }
+        try { return alone.withLock { made[picture.key] ?: painted(picture) } } finally { if (!alone.isLocked && busy[picture.key] === alone) busy.remove(picture.key) }
+    }
 
-    /** So many pixels of them: five times all of the land, or more parts of rooms than anybody goes along. */
-    private companion object { const val KEEP = 4_000_000 }
+    private suspend fun painted(picture: GardenPicture): Painting {
+        val painting = withContext(Dispatchers.Default) {
+            val image = async { bitmapOf(picture.pixels(), picture.wide, picture.tall) }
+            val falls = async { picture.air.unpacked().map { (air, falls) -> air.unwritten() to falls } }
+            val back = picture.behind?.let { painted(it) }
+            Painting(picture.unwritten(), image.await(), falls.await(), back, picture.treetops())
+        }
+        made[picture.key] = painting
+        many += painting.many
+        while (many > KEEP && made.size > 1) made.remove(made.keys.first())?.let { many -= it.many }
+        return painting
+    }
+
+    internal fun clear() { made.clear(); many = 0; last = null }
+
+    /** So many pixels of them: some four times all of the land with what is behind it, or more parts of rooms than anybody goes along. */
+    private companion object { const val KEEP = 5_000_000 }
 }
 
 /** [picture], whose first column is column [at] of the whole. The one before it stays until this one is painted, which [onPainted] hears of. */
 @Composable
 internal fun GardenView.Painted(picture: GardenPicture, at: Int, paint: GardenPaint, onPainted: () -> Unit = {}) {
-    var image by remember { mutableStateOf(paint[picture.key]) }
-    LaunchedEffect(picture.key) { image = paint.of(picture); onPainted() }
-    Canvas(Modifier.fillMaxSize()) { image?.let { draw(it, 0, it.width, at, it.width, this@Painted) } }
+    var image by remember { mutableStateOf(paint[picture.key]?.image) }
+    LaunchedEffect(picture.key) { image = paint.of(picture).image; onPainted() }
+    Laid(at) { image }
 }
+
+/** This [image], whose first column is column [at] of the whole. */
+@Composable
+internal fun GardenView.Laid(at: Int, image: () -> ImageBitmap?) = Canvas(Modifier.fillMaxSize()) { image()?.let { draw(it, 0, it.width, at, it.width, this@Laid) } }
 
 /** The wall and the floor of a part that is not here yet, [wide] columns from column [at] on, as they are in [like]. */
 @Composable
@@ -424,63 +550,72 @@ internal fun GardenView.Bare(like: GardenPicture, at: Int, wide: Int) {
     Canvas(Modifier.fillMaxSize()) { draw(image, 0, 1, at, wide, this@Bare) }
 }
 
-/** [many] columns of [image] from [from] on, over [wide] of them in the view from [at] on. */
-private fun DrawScope.draw(image: ImageBitmap, from: Int, many: Int, at: Int, wide: Int, view: GardenView) {
+/** [many] columns of [image] from [from] on, over [wide] of them in the view from [at] on. [more]: its first row goes on over it, and its last one under it. */
+internal fun DrawScope.draw(image: ImageBitmap, from: Int, many: Int, at: Int, wide: Int, view: GardenView, more: Boolean = true) {
     val fit = view.fit
-    fun rows(first: Int, some: Int, to: Int, high: Int = some) {
+    fun rows(first: Int, some: Int, to: Int, high: Int) {
         if (some > 0 && high > 0) drawImage(
             image,
             srcOffset = IntOffset(from, first), srcSize = IntSize(many, some),
-            dstOffset = IntOffset(view.across(at), to * fit.pixel), dstSize = IntSize(wide * fit.pixel, high * fit.pixel),
-            filterQuality = FilterQuality.None,
+            dstOffset = IntOffset(view.across(at), to), dstSize = IntSize(view.across(at + wide) - view.across(at), high),
+            filterQuality = view.softly,
         )
     }
-    rows(0, fit.crown, 0)
-    val top = fit.top + view.lifted
-    val need = fit.rows - fit.crown
-    val some = need.coerceAtMost(image.height - top)
-    rows(top, some, fit.crown)
-    // Lifted further than there is ground under it: more of the last of that.
-    rows(image.height - 1, 1, fit.crown + some, high = need - some)
+    // Rows that lie in the picture.
+    val top = floor(fit.top).toInt().coerceIn(fit.crown, image.height)
+    val end = ceil(fit.top + fit.rows - fit.crown).toInt().coerceIn(top, image.height)
+    rows(top, end - top, view.down(top), view.down(end) - view.down(top))
+    if (fit.crown > 0) rows(0, fit.crown, 0, view.long(fit.crown))
+    if (more && view.down(top) > view.long(fit.crown)) rows(top, 1, view.long(fit.crown), view.down(top) - view.long(fit.crown))
+    if (more && view.down(end) < size.height) rows(image.height - 1, 1, view.down(end), size.height.toInt() - view.down(end))
 }
+
+/** Where its own pixels are smaller than the screen's some of them would go missing: then they are blended. */
+internal val GardenView.softly: FilterQuality get() = if (fit.pixel < 1) FilterQuality.Medium else FilterQuality.None
 
 // ------------------------------------------------------------ what stands in them
 
 /** Over what is at [place] in the picture, and exactly that. */
 @Composable
 internal fun GardenView.over(place: GardenPlace, at: Int = 0): Modifier {
-    val density = LocalDensity.current
-    return Modifier.offset { IntOffset(across(at + place.x), down(place.y)) }
-        .requiredSize(with(density) { (place.wide * fit.pixel).toDp() }, with(density) { (place.tall * fit.pixel).toDp() })
+    return remember(this, place, at) { Modifier.over({ IntOffset(across(at + place.x), down(place.y)) }) { IntSize(long(place.wide), long(place.tall)) } }
 }
+
+/** At a place, and as large, as is said while it is laid out: whoever goes closer has none of it composed anew. */
+internal fun Modifier.over(at: () -> IntOffset, size: () -> IntSize): Modifier =
+    layout { it, _ -> size().let { (w, h) -> it.measure(Constraints.fixed(w, h)) }.let { all -> layout(all.width, all.height) { all.place(at()) } } }
 
 /**
  * Something that can be gone to: its [name] is what a screen reader calls it, and stands over it while a cursor or
- * the keyboard is on it.
+ * the keyboard is on it. A cursor on its way to the bubbles round somebody has no names in its way.
  *
  * @param verb what a press does
- * @param chosen it is what the card at the foot is about
+ * @param chosen it is what they are told of now
  * @param sign false: its name does not stand over it
  * @param hold what else a hand can do with it
  * @param up its name stands so many rows higher than right over it
+ * @param picture the one it is in: with that, there is a line along its own shape while it is chosen, or the keyboard is on it, and else a soft light
+ * @param onTap what a press by hand does, where that is something else than any other one
  */
 @Composable
 internal fun GardenView.Touch(
-    place: GardenPlace, name: String, verb: String, ring: Color, tag: String, at: Int = 0, chosen: Boolean = false, sign: Boolean = true, hold: Modifier = Modifier, on: Boolean = true, up: Int = 0, onPress: () -> Unit,
+    place: GardenPlace, name: String, verb: String, tag: String, at: Int = 0, chosen: Boolean = false, sign: Boolean = true, hold: Modifier = Modifier, on: Boolean = true, up: Int = 0,
+    picture: GardenPicture? = null, hand: MutableInteractionSource = remember { MutableInteractionSource() }, onTap: (() -> Unit)? = null, onPress: () -> Unit,
 ) {
-    val hand = remember { MutableInteractionSource() }
     val pointed by hand.collectIsHoveredAsState()
     val focused by hand.collectIsFocusedAsState()
+    Reveals(hand, place)
     val points = points()
+    val lit = on && points && (chosen || focused)
+    val shape = picture.shapeOf(place, asked = lit)
     Box(
-        over(place, at)
-            .then(if (on && points && (chosen || focused)) Modifier.ringed(ring, Scale.radiusChip) else Modifier)
+        over(place, at).then(if (lit) Modifier.outlined(shape) { fit.pixel } else Modifier)
             .hoverable(hand).pointerHoverIcon(if (on) PointerIcon.Hand else PointerIcon.Default)
             .semantics { contentDescription = name; if (!on) disabled() }
-            .pressable(verb, hand, onPress).then(hold)
+            .pressable(verb, hand, onTap, onPress).then(hold)
             .testTag(tag),
     )
-    if (sign && on && points && (pointed || focused)) Sign(name, at + place.x + place.wide / 2, place.y - 1 - up, above = true)
+    if (sign && on && points && !chosen && (focused || pointed && LocalGardenLens.current?.ringed != true)) Sign(name, at + place.x + place.wide / 2, place.y - 1 - up, above = true)
 }
 
 /**
@@ -491,6 +626,8 @@ internal fun GardenView.Touch(
 internal fun GardenView.Sign(words: String, x: Int, y: Int, above: Boolean = false, letter: Boolean = false, shown: Float = 1f, from: Int? = null) {
     // The nests stay as far apart as they are: with larger letters than these one name would be in front of the next.
     val letters = LocalDensity.current.fontScale.let { it.coerceAtMost(SIGN_MOST) / it }
+    val rightwards = reading() == LayoutDirection.Ltr
+    val lens = LocalGardenLens.current
     Text(
         words,
         color = SIGN_INK, fontSize = 12.5.sp * letters, lineHeight = 14.sp * letters, fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic.takeIf { letter }, maxLines = 1,
@@ -500,8 +637,15 @@ internal fun GardenView.Sign(words: String, x: Int, y: Int, above: Boolean = fal
                 val sign = it.measure(Constraints())
                 layout(0, 0) {
                     val left = maxOf(across(x) - sign.width / 2, from?.let(::across) ?: Int.MIN_VALUE)
-                    // A name under its nest goes out of the view with that. What somebody is pointing at is read whole.
-                    sign.place(if (above) whole(left, sign.width, Scale.s4.roundToPx()) else left, down(y) - if (above) sign.height else 0)
+                    // A name under its nest goes out of the view with that. What somebody is pointing at is read whole, also where that is taller than what they see.
+                    if (!above) sign.place(left, down(y)) else {
+                        val edge = Scale.s4.roundToPx()
+                        val from = whole(left, sign.width, edge)
+                        // What is in the upper corner is in front of it: there it is under that.
+                        val (broad, high) = (lens?.corner ?: DpSize.Zero).run { width.roundToPx() to height.roundToPx() }
+                        val cornered = if (rightwards) from + sign.width > gone + wide - broad else from < gone + broad
+                        sign.place(from, (down(y) - sign.height).coerceAtLeast(if (cornered) maxOf(high, edge) else edge))
+                    }
                 }
             }
             // Whoever is asked by a screen reader says the same.
@@ -521,7 +665,7 @@ private const val SIGN_MOST = 1.15f
  */
 @Composable
 internal fun GardenView.Says(words: String, tag: String) =
-    Box(Modifier.offset { IntOffset(scroll.value, 0) }.size(SAYS).semantics { liveRegion = LiveRegionMode.Polite; contentDescription = words }.testTag("$GARDEN_TAG.$tag"))
+    Box(Modifier.offset { IntOffset(gone, 0) }.size(SAYS).semantics { liveRegion = LiveRegionMode.Polite; contentDescription = words }.testTag("$GARDEN_TAG.$tag"))
 private val SAYS = 48.dp
 
 /** So high is a sign, and so many rows there are for one from a nest to those in the next one. */
@@ -531,11 +675,13 @@ private const val SIGN_ROWS = 12
 /** About so many columns has half of one. */
 private const val SIGN_HALF = 14
 
-/** The [name] of whoever is in this [nest], where the picture has room for that, but for as long as a cloud is up there. */
+/** The [name] of whoever is in this [nest], where the picture has room for that, but for as long as a cloud or the buddy is up there, something is said or done down here, or all is dark. */
 @Composable
 internal fun GardenView.Name(name: String, nest: GardenPlace) {
     val (x, y) = nest.sign.place() ?: (nest.x + nest.wide / 2 to nest.y + nest.tall + 2)
-    val hides by remember(this, x, y) { derivedStateOf { cloud?.overlaps(IntRect(x - SIGN_HALF, y, x + SIGN_HALF, y + SIGN_ROWS)) == true } }
+    val lens = LocalGardenLens.current
+    val sign = IntRect(x - SIGN_HALF, y, x + SIGN_HALF, y + SIGN_ROWS)
+    val hides by remember(this, sign) { derivedStateOf { lens?.hushed == true || lens?.dark == true || cloud?.overlaps(sign) == true || ways.any(sign::overlaps) } }
     val shown by animateFloatAsState(if (hides) 0f else 1f, tween(CLOUD_COMES_MS))
     // One that stands beside its nest does not lie over who sits there, however long it is and however small the pixels are.
     if (shown > 0f) Sign(name, x, y, shown = shown, from = (x - SIGN_HALF).takeIf { it > nest.x + nest.wide / 2 })
@@ -543,7 +689,11 @@ internal fun GardenView.Name(name: String, nest: GardenPlace) {
 
 /** Whether the names of those in the tree have room under their nests: in a view that is very low they would hide the next ones. */
 @Composable
-internal fun GardenView.roomForNames(): Boolean = with(LocalDensity.current) { (SIGN_HIGH * fontScale.coerceIn(1f, SIGN_MOST)).toPx() } <= SIGN_ROWS * fit.pixel
+internal fun GardenView.roomForNames(): Boolean {
+    val high = with(LocalDensity.current) { (SIGN_HIGH * fontScale.coerceIn(1f, SIGN_MOST)).toPx() }
+    val room by remember(this, high) { derivedStateOf { high <= SIGN_ROWS * fit.pixel } }
+    return room
+}
 private val SIGN = Color(0xFFFFFAF0)
 private val PAPER_EDGE = Color(0xFFC9B48E)
 private val SIGN_INK = Color(0xFF1D2A2A)
@@ -606,6 +756,9 @@ internal class Errands(
     private companion object { const val RESTS_MS = 1_000L }
 }
 
+/** So wide is it to each side of its feet: what is beside it does not touch it. */
+private const val HALF = 13
+
 /** It goes in at a door, and comes out again. */
 private const val IN_MS = 160
 
@@ -617,12 +770,14 @@ private const val SHADE_LESS = 7
  *
  * @param from where it has just come out of its egg. Null: it was here.
  * @param shade the colour of the ground under its feet
+ * @param onPet somebody pets it, with a press or a finger that strokes it, and [onPressed] is what else comes of a press
  * @param music whether there is some just now: it dances to that
  * @param errands what it has to do here first. Null: nothing.
  * @param small how it looks here for as long as nobody has seen that it has grown. Null: as it does everywhere.
  * @param lifted how it looks in somebody's hand, and [hold] is what takes it into that
  * @param onStep it sets down a foot, where they can see that
  * @param umbrella it has that over it wherever it is out here: not in somebody's hand, nor behind something, nor up a ladder. Null: it has none.
+ * @param looked as [playing], and also while it only stands still for a while, wherever it is
  * @param over what is to be seen over its head, or over its umbrella: where it is, and how many pixels that is over the ground
  */
 @Composable
@@ -635,6 +790,7 @@ internal fun GardenView.Living(
     ring: Color,
     playing: StateFlow<Boolean>,
     onPet: () -> Unit,
+    onPressed: () -> Unit,
     onActed: (Long) -> Unit,
     music: () -> Boolean = { false },
     errands: Errands? = null,
@@ -643,6 +799,8 @@ internal fun GardenView.Living(
     hold: Modifier = Modifier,
     onStep: (() -> Unit)? = null,
     umbrella: Umbrella? = null,
+    looked: StateFlow<Boolean> = playing,
+    told: (BuddyState) -> BuddyState = { it },
     over: @Composable GardenView.(at: () -> GardenSpot?, high: Int) -> Unit = { _, _ -> },
 ) {
     val now by buddy.collectAsState()
@@ -674,18 +832,29 @@ internal fun GardenView.Living(
         }
         if (stroll.at.value == null) {
             val stays = state.asleep || state.travels
-            if (errands?.comes?.invoke() == true && !ground.away && !stays && playing.value) stroll.comesHome(ground) else if (from != null) stroll.hatched(from) else stroll.put(ground, stays)
+            if (errands?.comes?.invoke() == true && !ground.away && !stays && looked.value) stroll.comesHome(ground) else if (from != null) stroll.hatched(from) else stroll.put(ground, stays)
         }
     }
     LaunchedEffect(stroll, this, ground) {
-        playing.collectLatest { moves ->
-            if (moves) stroll.live(buddy, ground)
-            // Once they are where they wanted to go: it is there as well.
-            else combine(snapshotFlow { looks().takeIf { !scroll.isScrollInProgress } }, buddy.map { it.asleep || it.travels }.distinctUntilChanged(), ::Pair).collect { (seen, stays) -> if (seen != null) stroll.keepUp(ground, stays, pauses = !still) }
+        // Once they are where they wanted to go: it is there as well.
+        val there = combine(snapshotFlow { looks().takeIf { !scroll.isScrollInProgress } }, buddy.map { it.asleep || it.travels }.distinctUntilChanged(), ::Pair)
+        // Null: for a while only, and it stays where it is. Whoever comes while that is so finds it where it is by now, or on its way still.
+        var here = false
+        combine(playing, looked) { moves, looks -> if (looks && !moves) null else looks }.distinctUntilChanged().collectLatest { lives ->
+            val come = !here
+            here = true
+            when (lives) {
+                true -> stroll.live(buddy, ground)
+                false -> there.collect { (seen, stays) -> if (seen != null) stroll.keepUp(ground, stays, pauses = !still) }
+                null -> if (come && !stroll.comes) there.first { (seen) -> seen != null }.let { (_, stays) -> stroll.keepUp(ground, stays, pauses = true) }
+            }
         }
     }
     val at = stroll.at.collectAsState()
-    LocalGardenLens.current?.let { lens -> Among(lens.spots, remember(at) { { at.value } }) }
+    // From the ground to the top of its head.
+    val high = remember(sheet) { sheet.ground() - sheet.brow() }
+    val lens = LocalGardenLens.current
+    if (lens != null) Among(lens.spots, remember(at) { { at.value } })
     if (onStep != null) LaunchedEffect(stroll, this, onStep) {
         val steps = GardenSteps()
         snapshotFlow { at.value }.collect { if (steps.at(it) && it != null && it.x in looks()) onStep() }
@@ -717,7 +886,7 @@ internal fun GardenView.Living(
             if (look == null) return@collect
             if (was == null || errands.rests() && !scroll.isScrollInProgress && look in looks()) errands.along = true
             // Where they set off from can be at the very edge of the view.
-            if (errands.along && !errands.reads()) if (was == null) goTo(look + 0.5f) else follow(look)
+            if (errands.along && !errands.reads()) if (was == null) goTo(look + 0.5f, after = true) else follow(look)
         }
     }
     // The same on its long way out there, or home.
@@ -734,23 +903,31 @@ internal fun GardenView.Living(
     }
     val density = LocalDensity.current
     val dark = Color(argbOf(shade))
-    // From the ground to the top of its head.
-    val high = remember(sheet) { sheet.ground() - sheet.brow() }
     val spot = remember(at) { { at.value } }
     // In a house it is only not to be seen: what has the keyboard here keeps it.
     val shown by animateFloatAsState(if (inside) 0f else 1f, tween(IN_MS))
     // Where it has gone in to stay there is nothing of it out here, for no hand and for no key.
     val gone by remember(stroll, ground.door) { derivedStateOf { ground.door && inside && shown == 0f } }
-    if (gone) return
     val grounded by remember(stroll) { derivedStateOf { at.value?.ladder == null } }
     val its = umbrella?.takeIf { !air && !hides && grounded }
+    val scope = rememberCoroutineScope()
+    val fling = ScrollableDefaults.flingBehavior()
+    // Where nobody can lift it a finger that lies on it strokes it. Its sign is not stroked.
+    val strokes = if (state.travels) Modifier else Modifier.strokable(stroll, remember(this, fling) { passing(scope, fling) }, rests = hold === Modifier, over = { now.act == null }, onHold = { stroll.held = it }, onLaid = onPressed, onStroke = onPet)
+    val held = carries?.let { errands?.held?.invoke(it) }
+    if (lens != null) {
+        // With what it has over its head: nothing that is said is before that.
+        val all = maxOf(high + (held?.tall ?: 0), its?.high ?: 0)
+        Among(lens.bodies, remember(this, at, all) { { out -> at.value?.takeIf { !(out && it.inside) }?.let { seenAt(it.x - HALF, it.y - it.up - all, it.x + HALF + 1, it.y - it.up + 1) } } })
+    }
+    if (gone) return
     Box(
         // ⚠ NO LAYER OF ITS OWN: that would be as large as the whole land.
         Modifier.fillMaxSize().graphicsLayer { alpha = shown; compositingStrategy = CompositingStrategy.ModulateAlpha }
             .drawWithContent { play.value?.under?.let { row -> clipRect(bottom = down(row).toFloat().coerceAtLeast(0f)) { this@drawWithContent.drawContent() } } ?: drawContent() },
     ) {
         if (!hides && stands) Canvas(Modifier.offset { at.value?.let { IntOffset(across(it.x), down(it.y)) } ?: IntOffset.Zero }) {
-            val px = fit.pixel.toFloat()
+            val px = fit.pixel
             // The higher it is in the air the less there is of that.
             val less = if (air) (at.value?.up ?: 0) / SHADE_LESS else 0
             for ((row, column, columns) in shadeUnder(0, 0)) (columns - 2 * less).takeIf { it > 0 }?.let { drawRect(dark, Offset((column + less) * px, row * px), Size(it * px, px)) }
@@ -760,13 +937,13 @@ internal fun GardenView.Living(
         if (pack) errands?.pack?.invoke()?.let { Small(it, "$GARDEN_TAG.pack", mirrored = mirrored) { at.value?.let { it.x to it.y - it.x / 5 % 2 } } }
         BuddyStanding(
             state, sheet, if (climbs && BuddyClips.CLIMB in sheet.clips) BuddyClips.CLIMB else clip.takeIf { it in sheet.clips } ?: BuddyClips.NOW, playing, onActed,
-            feet = { at.value?.let { IntOffset(across(it.x), down(it.y) - it.up * fit.pixel) } },
-            hand = if (hides) Modifier.testTag("$GARDEN_TAG.it") else Modifier.pointerHoverIcon(PointerIcon.Hand).semantics { contentDescription = BuddyWords.picture(view) }
-                .pressable("Pet ${view.buddy?.name.orEmpty()}", ring, onPet).then(hold).testTag("$GARDEN_TAG.it"),
-            size = with(density) { (ART * fit.pixel).toDp() }, mirrored = mirrored, air = ring,
+            feet = { at.value?.let { IntOffset(across(it.x), down(it.y) - long(it.up)) } },
+            hand = if (hides) Modifier.testTag("$GARDEN_TAG.it") else Modifier.pointerHoverIcon(PointerIcon.Hand).semantics { contentDescription = BuddyWords.picture(told(state).view ?: view) }
+                .isAsked().pressable("Pet ${view.buddy?.name.orEmpty()}", null, { fit.pixel }) { onPet(); onPressed() }.then(hold).then(strokes).testTag("$GARDEN_TAG.it"),
+            size = with(density) { (ART * fit.pixel).toDp() }, mirrored = mirrored, air = ring, pixel = fit.pixel,
         )
         // On its head, and up and down with every other step.
-        carries?.let { errands?.held?.invoke(it) }?.let { thing -> Small(thing, "$GARDEN_TAG.held") { at.value?.let { it.x to it.y - high - it.x / 5 % 2 } } }
+        held?.let { thing -> Small(thing, "$GARDEN_TAG.held") { at.value?.let { it.x to it.y - high - it.x / 5 % 2 } } }
         over(spot, if (its == null) high else maxOf(high, its.high))
     }
 }
@@ -774,15 +951,13 @@ internal fun GardenView.Living(
 /** A small [picture], with its foot, or else the middle of its lower edge, where [at] says: that is read while it is drawn. [mirrored] it is so about its foot. */
 @Composable
 internal fun GardenView.Small(picture: GardenPicture, tag: String, modifier: Modifier = Modifier, mirrored: Boolean = false, at: () -> Pair<Int, Int>?) {
-    val density = LocalDensity.current
     val image = remember(picture) { bitmapOf(picture.pixels(), picture.wide, picture.tall) }
     val (x, y) = picture.foot.place() ?: (picture.wide / 2 to picture.tall - 1)
     Canvas(
-        Modifier.offset { at()?.let { (column, row) -> IntOffset(across(column - x), down(row - y)) } ?: IntOffset.Zero }
-            .requiredSize(with(density) { (picture.wide * fit.pixel).toDp() }, with(density) { (picture.tall * fit.pixel).toDp() }).then(modifier).testTag(tag),
+        Modifier.over({ at()?.let { (column, row) -> IntOffset(across(column - x), down(row - y)) } ?: IntOffset.Zero }) { IntSize(long(picture.wide), long(picture.tall)) }.then(modifier).testTag(tag),
     ) {
         scale(if (mirrored) -1f else 1f, 1f, pivot = Offset((x + 0.5f) * fit.pixel, 0f)) {
-            drawImage(image, dstSize = IntSize(picture.wide * fit.pixel, picture.tall * fit.pixel), filterQuality = FilterQuality.None)
+            drawImage(image, dstSize = IntSize(long(picture.wide), long(picture.tall)), filterQuality = softly)
         }
     }
 }
@@ -798,13 +973,13 @@ internal fun GardenView.Cloud(picture: GardenPicture, tag: String, modifier: Mod
     Small(picture, tag, modifier, at = at)
 }
 
-/** The weather of this picture, over all that is seen of it. */
+/** The weather of the land that is painted, over all that is seen of it. */
 @Composable
-internal fun GardenView.Weather(land: GardenPicture, playing: StateFlow<Boolean>) = Air(
-    land.air, fit.pixel, land.line - HILLS, remember(land) { land.places.filter { it.of != GardenPlace.FLOWER }.map { it.x until it.x + it.wide } }, playing, Modifier.fillMaxSize(),
+internal fun GardenView.Weather(of: Painting, playing: StateFlow<Boolean>, land: GardenPicture = of.picture) = Falls(
+    of.falls, { fit.pixel }, land.line - HILLS, remember(land) { land.places.filter { it.of != GardenPlace.FLOWER }.map { it.x until it.x + it.wide } }, playing, Modifier.fillMaxSize(),
     // Of a view that is less high some rows of the sky are left out: it falls onto the land, and goes by that.
-    corner = { IntOffset(across(0), down(land.line) - land.line * fit.pixel) },
-    seen = { Rect(Offset(scroll.value.toFloat(), 0f), Size(minOf(wide.toFloat(), size.width - scroll.value), size.height)) },
+    corner = { IntOffset(across(0), down(land.line) - long(land.line)) },
+    seen = { Rect(Offset(gone.toFloat(), 0f), Size(minOf(wide.toFloat(), size.width - gone), size.height)) },
 )
 
 /** So far over the first grass are the hills that are the nearest. */

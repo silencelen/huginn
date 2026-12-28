@@ -2,10 +2,12 @@ package com.silencelen.huginn.data
 
 import com.silencelen.huginn.ui.BuddyBrings
 import com.silencelen.huginn.ui.BuddyClips
+import com.silencelen.huginn.ui.BuddyWords
 import com.silencelen.huginn.ui.GardenPlayed
 import com.silencelen.huginn.ui.paintable
 import com.silencelen.huginn.ui.steps
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +19,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
+import kotlin.time.Clock
 
 /** What a client shows of this server's buddy. */
 data class BuddyState(
@@ -30,13 +33,37 @@ data class BuddyState(
     val peek: BuddySheet? = null,
     val meadow: BuddyMeadow? = null,
     val act: BuddyAct? = null,
+    /** What somebody here has given it last. */
+    val gift: BuddyGift? = null,
     /** Huginn is about to bring the first egg, or is at it: the egg has no place of its own until that is over ([BuddyKeeper.brought]). */
     val brings: BuddyBrings? = null,
     /** How many acts there have been, so that each has its own [BuddyAct.id]. */
     val acts: Long = 0,
     /** The server did not answer the last read: this is how it was before. */
     val away: Boolean = false,
+    /** Whether this server writes birth certificates. Null: nobody has asked it yet ([BuddyKeeper.certify]). */
+    val certifies: Boolean? = null,
+    /** Those of the family that have been read here, by generation. */
+    val births: Map<Int, BirthCertificate> = emptyMap(),
+    /** Who is to be introduced to somebody here ([BuddyKeeper.introduced]), of whatever family that is. */
+    val newborn: Newborn? = null,
+    /** What it has asked last, once that is answered or over: the same sentence is the last thing it said, and is not news once more. */
+    val asked: String? = null,
+    /** Up to which line somebody has had the time to read here what it says ([BuddyKeeper.read]). */
+    val read: Long? = null,
 ) {
+    /** That, as [next] comes after this. */
+    internal fun askedBy(next: BuddyView): String? = if (next.family != view?.family) null else view.idea?.text?.takeIf { it != next.idea?.text } ?: asked
+
+    /** That, as [next] comes after this: another family has lines of its own, and so has one that begins anew. */
+    internal fun readBy(next: BuddyView): Long? = read?.takeIf { next.family == view?.family && it <= (next.lines.lastOrNull()?.seq ?: 0) }
+
+    /** The bubble with the last thing it said, while that is news and until it has been read here. Not what it asks: that has a place of its own for as long as it is open, and is over after that. */
+    fun said(nowMs: Long): BuddyLine? = view?.let { v -> BuddyWords.said(v, nowMs)?.takeIf { (it.text != asked || it.text == v.idea?.text) && (read == null || it.seq > read) } }
+
+    /** The generation of the one that has hatched here, once its egg is open, until it has been introduced. */
+    val born: Int? get() = newborn?.generation?.takeIf { it == view?.buddy?.generation && newborn.family == view.family && opening == null }
+
     /**
      * Who stands at home now: an egg while it opens, the buddy, or the egg of a server that
      * has none yet. Null: there is nothing to show. A buddy whose picture did not come is not
@@ -61,12 +88,18 @@ data class BuddyState(
     /** What it would like to make, while it asks about that by itself: not in its sleep, nor when it is to be quiet. */
     val asks: BuddyIdea? get() = view?.takeIf { !asleep && it.hush == null }?.idea
 
+    /** There is an egg, and what comes out of that is not there yet. Null: nobody knows yet. */
+    val inEgg: Boolean? get() = view?.let { it.buddy == null || !it.hatched }
+
     /** Whether its garden can have a town: once somebody has hatched, on a server that has towns. Null: that is not known yet. */
     val takesTown: Boolean? get() = if (available == false) false else view?.let { it.hatched && it.settings.zone != BuddySettings.UNSAID }
 }
 
 /** Something it does once, over whatever it was doing: its answer to a touch, or the egg opening. */
 data class BuddyAct(val id: Long, val clip: String, val sheet: BuddySheet)
+
+/** Something it has been given on this device, and has taken: [clothes] to put on or to take off, or a treat. Each has its own [id]. */
+data class BuddyGift(val id: Long, val clothes: Boolean)
 
 /**
  * Whether the digest's buddy [b] is something a client showing [view] has not seen yet.
@@ -103,6 +136,12 @@ class BuddyKeeper(
     private val pollMs: Long = POLL_MS,
     /** This client shows the buddy looking over an edge, and in its meadow. */
     private val looksOut: Boolean = false,
+    /** The first of those alone. */
+    private val peeks: Boolean = looksOut,
+    /** Where this device keeps who is to be introduced here. Null: it is forgotten with the app. */
+    private val note: NewbornNote? = null,
+    /** The time of day, which is not what [now] has to be. */
+    private val clock: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     private val now: () -> Long,
 ) {
     private val _state = MutableStateFlow(BuddyState())
@@ -124,6 +163,10 @@ class BuddyKeeper(
     private val held = LinkedHashMap<String, BuddySheet>()
     /** The server knows, for this visit, in which zone its person is. */
     private var zoned = false
+    /** Whether [note] has been read. */
+    private var noted = false
+    /** Whose certificate this server was asked for and did not have: that of the living one, in its family. */
+    private var without: Newborn? = null
     /** Held while a pet is on its way to the server. */
     private val petting = Mutex()
     private var petSentAt = 0L
@@ -171,7 +214,7 @@ class BuddyKeeper(
             failed.value = Failed()
             readFor.value = null
             zoned = false
-            _state.update { BuddyState(acts = it.acts) }
+            _state.update { BuddyState(acts = it.acts, newborn = it.newborn) }
         }
         news.trySend(Unit)
     }
@@ -240,7 +283,7 @@ class BuddyKeeper(
         if (r.isSuccess) readAt = now()
         val view = r.getOrNull()
         if (view != null) { show(view); if (here) isHere(view) else if (visit) zoned = false } else if (r.isSuccess) {
-            _state.update { BuddyState(available = false, acts = it.acts) }
+            _state.update { BuddyState(available = false, acts = it.acts, newborn = it.newborn) }
             // Should it have one again, the digest that says so may be the one of before.
             readFor.value = null
         }
@@ -271,7 +314,7 @@ class BuddyKeeper(
         val same = last != null && last.view?.buddy?.generation == view.buddy?.generation
         val sheet = view.sheets.buddy?.let { sheetFor(it, "buddy") }
         val egg = view.sheets.egg?.let { sheetFor(it, "egg") }
-        val peek = view.sheets.peek?.takeIf { looksOut }?.let { sheetFor(it, "peek") }
+        val peek = view.sheets.peek?.takeIf { peeks }?.let { sheetFor(it, "peek") }
         val meadow = view.sheets.meadow?.takeIf { looksOut }?.let { meadowFor(it) }
         // It hatched since the last answer, here or on another client: the egg that
         // was on screen opens before the new buddy is shown.
@@ -284,6 +327,7 @@ class BuddyKeeper(
             last?.egg == null && egg != null -> brings(view)
             else -> null
         }
+        meets(view)
         _state.update {
             val next = it.copy(
                 available = true, view = view,
@@ -292,10 +336,28 @@ class BuddyKeeper(
                 egg = egg ?: last?.egg?.takeIf { view.sheets.egg != null },
                 peek = peek ?: last?.peek?.takeIf { same && view.sheets.peek != null },
                 meadow = meadow ?: last?.meadow,
-                act = if (same) it.act else null, brings = brings,
+                act = if (same) it.act else null, brings = brings, asked = it.askedBy(view), read = it.readBy(view),
+                // Of another family there are other certificates.
+                certifies = it.certifies.takeIf { last != null }, births = if (last != null) it.births else emptyMap(),
             )
             if (opening != null) next.acting(BuddyClips.HATCHING, opening) else next
         }
+    }
+
+    /**
+     * Whether whoever is to be introduced here is there, as this [view] says. Nobody is any more where the press on its egg came to
+     * nothing, where there is one after it by now, or where all that was longer ago than [NEWS_MS]. One of another family waits for that.
+     */
+    private suspend fun meets(view: BuddyView) {
+        if (!noted) { noted = true; attempt { note?.read() }.getOrNull()?.let { was -> _state.update { it.copy(newborn = it.newborn ?: was) } } }
+        val whom = _state.value.newborn?.takeIf { it.family == view.family } ?: return
+        val at = view.buddy?.bornAt ?: 0
+        if (whom.generation != (view.buddy?.generation ?: 0) || at > 0 && clock() - at > NEWS_MS) introduces(null)
+    }
+
+    private suspend fun introduces(whom: Newborn?) {
+        _state.update { it.copy(newborn = whom) }
+        attempt { note?.write(whom) }
     }
 
     /** The family whose first egg has been seen to come here. */
@@ -342,8 +404,71 @@ class BuddyKeeper(
 
     private fun BuddyState.acting(clip: String, sheet: BuddySheet) = copy(acts = acts + 1, act = BuddyAct(acts + 1, clip, sheet))
 
+    /** Line [seq] has been before somebody here for as long as it takes to read it: it need not stand there any longer. */
+    fun read(seq: Long) = _state.update { if (seq > (it.read ?: 0)) it.copy(read = seq) else it }
+
     /** The clip of act [id] has been shown to its end. */
     fun acted(id: Long) = _state.update { if (it.act?.id == id) it.copy(act = null) else it }
+
+    /** Whoever hatched here has been introduced: its certificate comes by itself once, and not again. */
+    suspend fun introduced() = introduces(null)
+
+    /**
+     * Finds out whether this server writes birth certificates, by what is written on that of the living one, which is the one that is
+     * asked for next: where it has none nothing is to hint at one. Its answer is waited for ([insisting]). A server that has them is not
+     * asked again, one that has not is with the next buddy.
+     */
+    suspend fun certify() {
+        val living = _state.value.view?.let { v -> v.buddy?.let { Newborn(v.family, it.generation) } } ?: return
+        if (_state.value.certifies != true && without != living) insisting { birth(living.generation, pictures = false) }
+    }
+
+    /** What the server answers to [ask] in the end. One that does not is asked again, and less and less often. Null: it has none. */
+    suspend fun <T> insisting(ask: suspend () -> Pair<T?, String?>): T? {
+        var pause = AGAIN_MS
+        while (true) {
+            val (got, why) = ask()
+            if (why == null) return got
+            delay(pause)
+            pause = (pause * 2).coerceAtMost(ABSENT_MS)
+        }
+    }
+
+    /**
+     * The birth certificate of the one of this [generation], and why it cannot be had. Neither: this server has none of it, or has been
+     * left meanwhile. What is on one does not change, so it is read once, and its [pictures] when somebody is to see them. Like [towns] it
+     * takes no [turn]: nothing the buddy does waits for it.
+     */
+    suspend fun birth(generation: Int, pictures: Boolean = true): Pair<BirthCertificate?, String?> {
+        val asked = _state.value
+        val held = asked.births[generation]
+        if (held != null && (held.whole || !pictures)) return held to null
+        val server = way.value.server
+        while (true) {
+            val on = way.value
+            if (on.server != server) return null to null
+            val r = goingBy(way, on) { certificate(generation, held, pictures) }
+            if (r.wasLeft && way.value != on) continue
+            r.exceptionOrNull()?.let { return null to why(it) }
+            val got = r.getOrNull()
+            // The living one has one on every server that has any.
+            val known = got != null || generation == asked.view?.buddy?.generation
+            if (got == null && known) asked.view?.let { without = Newborn(it.family, generation) }
+            _state.update { s ->
+                if (s.view?.family != asked.view?.family || !known) s
+                else s.copy(certifies = got != null, births = if (got != null) s.births + (generation to got) else s.births)
+            }
+            return got to null
+        }
+    }
+
+    /** As much of it as is not [held]. */
+    private suspend fun certificate(generation: Int, held: BirthCertificate?, pictures: Boolean): BirthCertificate? {
+        val birth = held?.birth ?: client.gardenBirth(generation)?.takeIf { it.generation == generation } ?: return null
+        if (!pictures) return BirthCertificate(birth)
+        suspend fun picture(parent: Boolean) = attempt { client.gardenNewborn(generation, parent) }.getOrNull()?.takeIf { it.paintable() && it.steps(BuddyClips.NOW).isNotEmpty() }
+        return BirthCertificate(birth, own = held?.own ?: picture(parent = false), parent = if (birth.parent == null) null else held?.parent ?: picture(parent = true))
+    }
 
     /**
      * Petting it. Seen at once, every time; told to the server once in a while, and not
@@ -373,15 +498,22 @@ class BuddyKeeper(
 
     /**
      * Hatching the egg, with the zone it is to keep its days and nights by. One that another
-     * client has hatched meanwhile is no failure: it is what was asked for.
+     * client has hatched meanwhile is no failure: it is what was asked for. Whoever comes out of it is introduced here, and nowhere else.
      */
-    suspend fun hatch(): String? = verb { client.buddyHatch(kind, localZone()) }?.takeIf { _state.value.view?.canHatch != false }
+    suspend fun hatch(): String? = verb {
+        // Noted first: its answer can get lost, and the app can be closed before there is one.
+        _state.value.view?.let { introduces(Newborn(it.family, (it.buddy?.generation ?: 0) + 1)) }
+        client.buddyHatch(kind, localZone())
+    }?.takeIf { _state.value.view?.canHatch != false }
 
     /** Quiet for [minutes], or talking again when null. */
     suspend fun hush(minutes: Int?): String? = verb { client.buddyHush(minutes) }
 
     /** Puts on [outfit], or takes its clothes off when null. */
-    suspend fun dress(outfit: String?): String? = verb { client.buddyDress(outfit) }
+    suspend fun dress(outfit: String?): String? = verb { client.buddyDress(outfit) }.also { if (it == null) takes(clothes = true) }
+
+    /** It has been given that. Without a buddy there is nobody to take it: the server has been left meanwhile. */
+    private fun takes(clothes: Boolean) = _state.update { if (it.view?.buddy == null) it else it.copy(acts = it.acts + 1, gift = BuddyGift(it.acts + 1, clothes)) }
 
     /** Its garden is in [place] from now on, or in no town when null. */
     suspend fun place(place: BuddyPlace?): String? = verb { client.buddyPlace(place) }
@@ -406,11 +538,14 @@ class BuddyKeeper(
      * before the same treat is asked for again with [confirmed]; the second value is
      * why nothing happened. Neither, when its server has been left meanwhile.
      */
-    suspend fun treat(size: String, confirmed: Boolean = false): Pair<BuddyTreatAnswer?, String?> = given { client.buddyTreat(size, confirmed) }
+    suspend fun treat(size: String, confirmed: Boolean = false): Pair<BuddyTreatAnswer?, String?> = given { client.buddyTreat(size, confirmed) }.also { (answer) -> if (answer?.needsConfirm == false) takes(clothes = false) }
 
     /** The answer to its idea [seq]: [go], and it makes that now, as from a treat. Or it lets it be: one that is over already is just that, and no failure. */
     suspend fun idea(seq: Long, go: Boolean, confirmed: Boolean = false): Pair<BuddyTreatAnswer?, String?> =
-        given { client.buddyIdea(seq, go, confirmed) }.let { (answer, why) -> answer to why?.takeIf { go || _state.value.view?.idea?.seq == seq } }
+        given { client.buddyIdea(seq, go, confirmed) }.let { (answer, why) ->
+            if (go && answer?.needsConfirm == false) takes(clothes = false)
+            answer to why?.takeIf { go || _state.value.view?.idea?.seq == seq }
+        }
 
     private suspend fun given(call: suspend () -> BuddyTreatAnswer): Pair<BuddyTreatAnswer?, String?> {
         val r = here { call() } ?: return null to null
@@ -439,6 +574,10 @@ class BuddyKeeper(
         const val BUSY_MS = 3_000L
         /** On a server without a buddy: it may be updated while this client is open. */
         const val ABSENT_MS = 5 * 60_000L
+        /** What had no answer is asked for again after so long the first time. */
+        const val AGAIN_MS = 4_000L
+        /** For so long whoever has hatched is news. */
+        const val NEWS_MS = 24 * 60 * 60_000L
         /** Stroking it is many pets a second on screen, and one to the server. */
         const val PET_EVERY_MS = 3_000L
         const val SHEETS_KEEP = 10

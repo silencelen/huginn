@@ -1,6 +1,8 @@
 package com.silencelen.huginn.ui.buddy
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,20 +16,16 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -60,6 +58,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -67,6 +66,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
@@ -87,7 +87,6 @@ import com.silencelen.huginn.data.BuddyState
 import com.silencelen.huginn.ui.BuddyTownSearch
 import com.silencelen.huginn.ui.BuddyTownWords
 import com.silencelen.huginn.ui.LinkableText
-import com.silencelen.huginn.ui.settings.SettingsRowStyle
 import com.silencelen.huginn.ui.system.ListRow
 import com.silencelen.huginn.ui.system.LocalRowMetrics
 import com.silencelen.huginn.ui.system.Scale
@@ -96,7 +95,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
 /*
- * The town of the buddy's garden, in the settings of both apps: the row that says which it is, and the search a press on
+ * The town of the buddy's garden, in both apps: the row that says which it is, and the search a press on
  * that opens. A thumb gets the search as a sheet and a pointer as a dialog; what is in it is the same.
  */
 
@@ -116,7 +115,8 @@ private val LIST_TALL = 264.dp
 private const val WINDOW_MS = 500L
 
 /**
- * The row of the town in the settings, and beside it whose data its light and its weather are.
+ * The row of the town on the sheet of how the buddy lives with somebody ([BuddyRulesPaper]), and under it whose data its light and its
+ * weather are.
  *
  * @param id its id in the settings catalog
  */
@@ -124,41 +124,31 @@ private const val WINDOW_MS = 500L
 fun BuddyTownRow(id: String, buddy: BuddyState, onOpen: () -> Unit, modifier: Modifier = Modifier, highlighted: Boolean = false) {
     val view = buddy.view
     val place = view?.settings?.place
-    val metrics = LocalRowMetrics.current
-    Column(Modifier.widthIn(max = SettingsRowStyle.ROW_MAX_WIDTH).fillMaxWidth()) {
-        ListRow(
-            title = BuddyTownWords.TITLE,
-            meta = if (view == null) BuddyTownWords.WHAT else if (place == null) BuddyTownWords.WITHOUT else BuddyTownWords.WITH,
-            // In large letters it takes as many lines as it takes.
-            metaMaxLines = Int.MAX_VALUE,
-            selected = highlighted,
-            onClick = onOpen,
-            modifier = modifier.testTag(id).clip(RoundedCornerShape(Scale.radiusCard)),
-            trailingShares = true,
-            trailing = {
-                if (view != null) {
-                    Text(
-                        place?.let(BuddyTownWords::where) ?: BuddyTownWords.NOT_SET,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.End,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                }
-                Icon(
-                    Icons.Outlined.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = Scale.s8).size(Scale.iconLarge),
-                )
-            },
+    val hand = remember { MutableInteractionSource() }
+    val large = largeLetters
+    val side = ruleSide
+    @Composable
+    fun Which(modifier: Modifier) {
+        if (view != null) Text(
+            place?.let(BuddyTownWords::where) ?: BuddyTownWords.NOT_SET,
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = if (large) TextAlign.Start else TextAlign.End,
+            maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = modifier,
         )
-        if (place != null) {
-            BuddyCredits(view?.town?.credit.orEmpty(), Modifier.padding(start = metrics.inset, end = metrics.inset, top = Scale.s4, bottom = metrics.vertical), after = BuddyTownWords.DRAWN)
-        }
     }
+    Column(Modifier.fillMaxWidth()) {
+        RuleRow(
+            BuddyTownWords.TITLE, if (view == null) BuddyTownWords.WHAT else if (place == null) BuddyTownWords.WITHOUT else BuddyTownWords.WITH,
+            highlighted, hand, modifier.testTag(id).clickable(hand, indication = null, role = Role.Button, onClick = onOpen),
+            under = if (large) { { Which(Modifier.padding(top = Scale.s4)) } } else null,
+        ) { if (!large) Which(Modifier.atMostHalf()) }
+        if (place != null) BuddyCredits(view?.town?.credit.orEmpty(), Modifier.padding(start = side, end = side, top = Scale.s4), after = BuddyTownWords.DRAWN)
+    }
+}
+
+/** However long it is, what stands before it has the other half. */
+private fun Modifier.atMostHalf(): Modifier = layout { it, room ->
+    val placed = it.measure(room.copy(minWidth = 0, maxWidth = room.maxWidth / 2))
+    layout(placed.width, placed.height) { placed.place(0, 0) }
 }
 
 /**

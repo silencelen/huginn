@@ -607,6 +607,6 @@ class BuddyTownPickerTest {
     }
 
     private companion object {
-        const val ROW = "appearance.buddy-town"
+        const val ROW = "buddy.town"
     }
 }

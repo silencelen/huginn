@@ -11,19 +11,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.material3.Text
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.toAwtImage
@@ -36,20 +40,21 @@ import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
-import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -88,7 +93,6 @@ import com.silencelen.huginn.ui.GardenGame
 import com.silencelen.huginn.ui.argbOf
 import com.silencelen.huginn.ui.extent
 import com.silencelen.huginn.ui.ground
-import com.silencelen.huginn.ui.system.HouseMenuItem
 import com.silencelen.huginn.ui.theme.HuginnTheme
 import java.io.File
 import javax.imageio.ImageIO
@@ -463,16 +467,23 @@ class BuddyPhoneTest {
     private val did = mutableListOf<String>()
     /** Whether anything moves here: else there is nothing to play. */
     private var plays by mutableStateOf(false)
+    /** What has to be answered first. */
+    private var asked by mutableStateOf<BuddyConfirm?>(null)
     private fun verbs() = BuddyVerbs(
         hatch = { did += "hatch" }, poke = { did += "poke" }, treat = { did += "treat $it" }, hush = { did += "hush $it" }, dress = { did += "dress $it" },
-        idea = { did += "idea $it" }, play = { it: GardenGame.Kind -> did += "play $it"; Unit }.takeIf { plays },
+        idea = { did += "idea $it" }, play = { it: GardenGame.Kind -> did += "play $it"; Unit }.takeIf { plays }, question = asked,
     )
     private var wrong by mutableStateOf<String?>(null)
     /** Whether there is a garden here to go to. */
     private var garden by mutableStateOf(true)
+    private var things by mutableStateOf(emptyList<Bubble>())
+    private var letters by mutableStateOf(1f)
+    private var still by mutableStateOf(false)
+    private lateinit var rise: BuddyRise
 
-    private fun onPage(tallest: Dp = Dp.Infinity, height: Dp = 800.dp, wide: Dp = 411.dp, letters: Float = 1f, test: ComposeUiTest.() -> Unit) = runComposeUiTest {
+    private fun onPage(tallest: Dp = Dp.Infinity, height: Dp = 800.dp, wide: Dp = 411.dp, test: ComposeUiTest.() -> Unit) = runComposeUiTest {
         mainClock.autoAdvance = false
+        rise = BuddyRise(round = true)
         setContent { CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, letters)) {
             HuginnTheme(darkTheme = true, rootSurface = true) {
                 // The root surface hands its child the whole window; the outer box lets the page be itself.
@@ -480,8 +491,8 @@ class BuddyPhoneTest {
                     Box(Modifier.size(wide, height)) {
                         BuddyPage(
                             state, t, minutesLeftToday = 300, playing, verbs(), onPet = { did += "pet" }, onActed = { acted += it },
-                            here = listOf(HouseMenuItem("This phone", header = true) {}, HouseMenuItem("Hide the buddy") { did += "hide" }),
-                            onNotNow = { did += "not now" }, tallest = tallest, wrong = wrong, onGarden = { did += "garden"; Unit }.takeIf { garden },
+                            here = listOf(BuddyOwn("Hide the buddy", "Hide it", "away") { did += "hide" }), onNotNow = { did += "not now" },
+                            tallest = tallest, still = still, wrong = wrong, onGarden = { did += "garden"; Unit }.takeIf { garden }, things = things, rise = rise,
                         )
                     }
                 } }
@@ -491,15 +502,23 @@ class BuddyPhoneTest {
         test()
     }
 
-    private fun ComposeUiTest.press(words: String) { onNodeWithText(words).performClick(); pass(400) }
-    private fun ComposeUiTest.has(words: String) = onAllNodesWithText(words).fetchSemanticsNodes().isNotEmpty()
+    private fun ComposeUiTest.press(words: String) { onNodeWithText(words, useUnmergedTree = true).performClick(); pass(400) }
+    private fun ComposeUiTest.has(words: String) = onAllNodesWithText(words, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+
+    /** What is up round it now, in their order, and a press on one of them. */
+    private fun ComposeUiTest.round(): List<String> = onAllNodes(SemanticsMatcher("a bubble") { it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("$BUBBLE_TAG.") == true }).fetchSemanticsNodes().map { it.config[SemanticsProperties.TestTag].removePrefix("$BUBBLE_TAG.") }
+    private fun ComposeUiTest.bubble(id: String) { onNodeWithTag("$BUBBLE_TAG.$id").performClick(); pass(600) }
+    /** All of them, as they have come up round it. */
+    private fun ComposeUiTest.call() { onNodeWithTag("$PAGE_TAG.it").performClick(); pass(700); did.clear() }
+    private fun ComposeUiTest.saysOf(id: String): String? = onNodeWithTag("$BUBBLE_TAG.$id").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription)
 
     @Test
     fun `it stands in its meadow, and a tap pets it`() = onPage {
         val it = bounds("$PAGE_TAG.it")
         // Three dp to a pixel: the meadow is as high as its 96 rows, and its feet are on row 84.
         assertEquals(84f * 3, it.bottom)
-        assertTrue(abs(it.center.x - 49 * 3) < 12, "$it")
+        // On either side of it there is room for what comes up round it.
+        assertTrue(it.center.x in 160f..251f, "$it")
         val sky = onRoot().captureToImage().toPixelMap()
         assertEquals(Color(0xFF8FD3EF), sky[4, 30])
         assertEquals(sky[4, 30], sky[5, 31], "its pixels are three by three")
@@ -508,9 +527,76 @@ class BuddyPhoneTest {
         pass(100)
         assertEquals(listOf("pet"), did)
         onNodeWithTag("$PAGE_TAG.state").assertTextEquals("calm · 64%")
-        onNodeWithTag("$PAGE_TAG.said").assertTextEquals("Two green runs before noon. I counted them twice.")
-        assertTrue(has("3h ago"), "what it said is old, and says so")
+        onNodeWithTag("$PAGE_TAG.last").assertTextEquals("3h ago: “Two green runs before noon. I counted them twice.”")
         shot("meadow")
+    }
+
+    @Test
+    fun `with that all that can be done with it comes up round it in the picture, and goes again`() {
+        val touch = listOf(Triple(411, 800, 1f), Triple(360, 640, 1f), Triple(320, 568, 1.3f), Triple(411, 860, 2f), Triple(673, 841, 1f), Triple(860, 411, 1f), Triple(640, 360, 1.3f))
+        for ((wide, high, large) in touch) for (many in listOf(false, true)) {
+            letters = large
+            plays = true
+            things = if (many) listOf(birthBubble { did += "birth" }) else emptyList()
+            state = if (many) there.copy(view = view.copy(buddy = view.buddy!!.copy(wardrobe = listOf("bow", "scarf", "hat", "cap", "spectacles", "cloak", "heirloom", "circlet")))) else there
+            onPage(tallest = (high * 0.6f).dp, wide = wide.dp, height = high.dp) {
+                val what = "$wide by $high, letters $large, many $many"
+                assertEquals(emptyList(), round(), what)
+                assertTrue(has("Tap it to see what you can do."), what)
+                val body = bounds("$PAGE_TAG.it")
+                val words = bounds("$PAGE_TAG.name")
+                val whole = onNodeWithTag(PAGE_TAG).fetchSemanticsNode().size
+                call()
+                assertEquals(listOf("play", "treat", "clothes", "things", "more", "garden"), round(), what)
+                // A sheet is as high as what is in it: one line less, and all of the picture would jump.
+                if (bounds("$BUBBLE_TAG.play").bottom < words.top) assertEquals(words to whole, bounds("$PAGE_TAG.name") to onNodeWithTag(PAGE_TAG).fetchSemanticsNode().size, what)
+                else assertTrue(high < 500, what)
+                assertFalse(has("Tap it to see what you can do."), what)
+                shot("ring-$wide-$high-$large-$many")
+                for (part in listOf("play", "treat", "clothes", "more")) {
+                    val first = round()
+                    for (id in first) allOfIt(id, body, what)
+                    bubble(part)
+                    assertEquals("back", round().first(), "$what: $part")
+                    for (id in round()) allOfIt(id, body, "$what: $part")
+                    shot("ring-$wide-$high-$large-$many-$part")
+                    bubble("back")
+                    assertEquals(first, round(), what)
+                }
+                assertEquals(emptyList(), did, what)
+                // One more tap on it pets it, and one beside them puts them away.
+                onNodeWithTag("$PAGE_TAG.it").performClick()
+                pass(600)
+                assertEquals(listOf("pet") to 6, did.toList() to round().size, what)
+                onNodeWithTag(PAGE_TAG).performTouchInput { down(Offset(3f, 3f)); up() }
+                pass(600)
+                assertEquals(emptyList(), round(), what)
+            }
+        }
+    }
+
+    /** It is on the page with all of its name, can be pressed wherever that is, and is not before the buddy. */
+    private fun ComposeUiTest.allOfIt(id: String, body: Rect, what: String) {
+        val node = onNodeWithTag("$BUBBLE_TAG.$id").fetchSemanticsNode()
+        val all = Rect(node.positionInRoot, Size(node.size.width.toFloat(), node.size.height.toFloat()))
+        assertTrue(all.left >= 0 && all.right <= onNodeWithTag(PAGE_TAG).fetchSemanticsNode().size.width && all.top >= 0, "$what: $id at $all")
+        // Its head, and not the air round that.
+        assertFalse(all.overlaps(Rect(body.center.x - 20, body.center.y - 10, body.center.x + 20, body.bottom - 4)), "$what: $id at $all is before it at $body")
+        val others = round().filter { it != id }.map { onNodeWithTag("$BUBBLE_TAG.$it").fetchSemanticsNode().run { Rect(positionInRoot, Size(size.width.toFloat(), size.height.toFloat())) } }
+        // They float, each by a little.
+        assertTrue(others.none { it.deflate(4f).overlaps(all) }, "$what: $id at $all, the others at $others")
+        val laid = mutableListOf<TextLayoutResult>()
+        onAllNodes(SemanticsMatcher("its name") { it.config.getOrNull(SemanticsActions.GetTextLayoutResult) != null && generateSequence(it.parent) { up -> up.parent }.any { up -> up.id == node.id } }, useUnmergedTree = true)
+            .fetchSemanticsNodes().forEach { it.config[SemanticsActions.GetTextLayoutResult].action!!(laid) }
+        for (it in laid) assertTrue(!it.didOverflowHeight && (0 until it.lineCount).none(it::isLineEllipsized), "$what: the name of $id is cut")
+    }
+
+    @Test
+    fun `its page says why it feels like that, where the server does`() = onPage {
+        assertFalse(there("$PAGE_TAG.why"), "an old one does not")
+        state = there.copy(view = view.copy(buddy = view.buddy!!.copy(mood = BuddyMood(pose = "worried", mood = "worried", energy = 64, why = "context-full"))))
+        pass(400)
+        assertTrue(has("A session is almost full."))
     }
 
     @Test
@@ -552,10 +638,11 @@ class BuddyPhoneTest {
             press("Go on")
             press("Not now")
             assertEquals(listOf("idea true", "idea false"), did)
-            // What it has said since stands over that.
+            // What it has said since stands under it, and that is over its head still.
             state = there.copy(view = view.copy(idea = idea, lines = view.lines + BuddyLine(9, t, idea.text) + BuddyLine(10, t, "All green.")))
             pass(50)
-            assertTrue(has("All green.") && has(idea.text))
+            assertTrue(has("just now: “All green.”") && has(idea.text))
+            assertTrue(bounds("$BUDDY_ASKS_TAG").bottom <= bounds("$PAGE_TAG.it").center.y, "over its head")
         }
     }
 
@@ -563,125 +650,207 @@ class BuddyPhoneTest {
     fun `what waits for them in the garden is on its page, where there is a garden to go to`() {
         state = there.copy(view = view.copy(waits = BuddyView.PARTY))
         onPage {
-            press("There is a party in the garden")
+            // A bubble beside it leads there.
+            assertTrue(has("There is a party in the garden"))
+            press("Its garden")
             assertEquals(listOf("garden"), did)
             state = there.copy(view = view.copy(waits = BuddyView.GOODBYE))
             pass(50)
-            press("An old one waits in the garden to say goodbye")
+            assertTrue(has("An old one waits in the garden to say goodbye"))
+            press("Its garden")
             assertEquals(2, did.size)
             shot("waits")
             garden = false
             pass(50)
             assertFalse(has("An old one waits in the garden to say goodbye"))
+            assertFalse(has("Its garden"))
         }
     }
 
     @Test
-    fun `under its buttons are its treats, its clothes and some quiet`() = onPage {
-        press("Give a treat")
-        press("Give a meal")
-        assertFalse(has("Give a snack"), "the menu has closed")
-        press("Clothes")
-        press("Wear the bow")
-        press("Clothes")
-        press("Take off the hat")
-        press("Quiet")
-        press("Quiet for an hour")
-        onNodeWithContentDescription("More for Skaii").performClick()
-        pass(400)
-        press("Poke")
-        onNodeWithContentDescription("More for Skaii").performClick()
-        pass(400)
-        assertTrue(has("This phone"))
-        press("Hide the buddy")
-        assertEquals(listOf("treat meal", "dress bow", "dress null", "hush 60", "poke", "hide"), did)
+    fun `round it are its treats, its clothes, its things and some quiet`() = onPage {
+        things = listOf(birthBubble { did += "birth"; rise.close() })
+        pass(50)
+        call()
+        bubble("treat")
+        bubble("meal")
+        assertEquals("play", round().first(), "those again it has begun with")
+        bubble("clothes")
+        // What it wears is there with the others, and says so.
+        assertEquals(listOf("back", "wear.bow", "wear.hat"), round())
+        assertEquals("It is wearing this" to null, saysOf("wear.hat") to saysOf("wear.bow"))
+        bubble("wear.bow")
+        bubble("wear.hat")
+        bubble("back")
+        bubble("things")
+        bubble("birth")
+        call0("more")
+        bubble("quiet")
+        call0("more")
+        // More than once, and it is seen what comes of that.
+        bubble("poke")
+        assertEquals("back", round().first())
+        assertTrue(has("Hide it"))
+        bubble("here.0")
+        assertEquals(emptyList(), round())
+        assertEquals(listOf("treat meal", "dress bow", "dress null", "birth", "hush 60", "poke", "hide"), did.filter { it != "pet" })
+    }
+    /** They are put up once more, and what is there under one of them. */
+    private fun ComposeUiTest.call0(part: String) {
+        if (round().isEmpty()) { onNodeWithTag("$PAGE_TAG.it").performClick(); pass(700) }
+        bubble(part)
     }
 
     @Test
-    fun `what can be played with it is the first of four buttons, two and two`() = onPage {
-        assertFalse(has("Play"))
+    fun `what can be played with it is the first of them, and what cannot be says why`() = onPage {
+        call()
+        // Nothing moves here.
+        bubble("play")
+        onNodeWithTag("$PAGE_TAG.told").assertTextEquals("Nothing moves here, so it cannot play.")
+        assertEquals("Nothing moves here, so it cannot play.", saysOf("play"))
         plays = true
         pass(50)
-        val (play, treat, clothes, quiet) = listOf("Play", "Give a treat", "Clothes", "Quiet").map { onNodeWithText(it).fetchSemanticsNode().boundsInRoot }
-        assertEquals(play.top to clothes.top, treat.top to quiet.top)
-        assertTrue(clothes.top >= play.bottom && play.right < treat.left && clothes.right < quiet.left, "$play $treat $clothes $quiet")
-        press("Play")
-        for (it in listOf("Throw it the ball", "Hide and seek", "Pick it up")) assertTrue(has(it), it)
-        press("Hide and seek")
-        assertEquals(listOf("play HIDE"), did)
+        assertFalse(there("$PAGE_TAG.told"), "that is over")
+        bubble("play")
+        for (it in listOf("ball", "hide", "lift")) assertTrue(it in round(), "$it: ${round()}")
+        bubble("hide")
+        assertEquals(listOf("play HIDE") to emptyList(), did to round())
         shot("play")
-        // Nobody plays with one that sleeps, or is not there: the button waits.
-        for (pose in listOf("asleep", "away")) {
+        // Nobody plays with one that sleeps, or is not there.
+        for ((pose, why) in listOf("asleep" to "It is asleep.", "away" to "It is on a trip.")) {
             state = there.copy(view = view.copy(buddy = view.buddy!!.copy(mood = BuddyMood(pose = pose, mood = "content", energy = 64))))
             pass(50)
-            did.clear()
-            press("Play")
-            assertFalse(has("Hide and seek"), pose)
-            assertTrue(did.isEmpty(), "$did")
+            call()
+            bubble("play")
+            assertFalse("hide" in round(), pose)
+            onNodeWithTag("$PAGE_TAG.told").assertTextEquals(why)
+            assertEquals(emptyList(), did)
+            onNodeWithTag("$PAGE_TAG.it").performClick()
+            pass(600)
         }
+        garden = false
+        plays = false
+        state = there
+        pass(50)
+        call()
+        assertEquals("There is no garden to play in.", saysOf("play"))
     }
 
     @Test
     fun `on its trip there are the games of that place, and not those at home`() = onPage {
         plays = true
-        val (home, away) = listOf("Throw it the ball", "Hide and seek", "Pick it up") to listOf("Fly its kite", "Roast something sweet", "Skip stones", "Look for treasure")
+        val (home, away) = listOf("ball", "hide", "lift") to listOf("kite", "roast", "stones", "treasure")
         fun on(phase: String, vararg games: String) { state = there.copy(view = view.copy(outing = BuddyOuting(1, "woods", phase, "look", plays = games.toList()))) }
         on("there", "roast", "treasure", "chess")
         pass(50)
-        press("Play")
-        assertEquals(emptyList<String>() to listOf("Roast something sweet", "Look for treasure"), home.filter { has(it) } to away.filter { has(it) })
-        press("Look for treasure")
+        call()
+        bubble("play")
+        assertEquals(emptyList<String>() to listOf("roast", "treasure"), home.filter { it in round() } to away.filter { it in round() })
+        bubble("treasure")
         assertEquals(listOf("play TREASURE"), did)
         // About to go it is at home still, and what there will be to play is no matter yet.
         on("packed", "kite")
         pass(50)
-        press("Play")
-        assertEquals(home to emptyList<String>(), home.filter { has(it) } to away.filter { has(it) })
-        press("Pick it up")
+        call()
+        bubble("play")
+        assertEquals(home to emptyList<String>(), home.filter { it in round() } to away.filter { it in round() })
+        bubble("lift")
         // In its hut there is none.
         on("there")
         pass(50)
-        did.clear()
-        press("Play")
-        assertTrue((home + away).none { has(it) } && did.isEmpty(), "$did")
+        call()
+        bubble("play")
+        assertTrue((home + away).none { it in round() } && did.isEmpty(), "$did")
     }
 
     @Test
-    fun `no word is broken on a button, however large the letters are`() {
-        plays = true
-        // Three of them, as in the garden, and all four.
-        for ((ready, words) in listOf(false to listOf("Play", "Clothes", "Quiet"), true to listOf("Play", "Give a treat", "Clothes", "Quiet"))) {
-            state = there.copy(view = view.copy(ready = ready))
-            for ((wide, letters, rows) in listOf(Triple(411, 1f, if (ready) 2 else 1), Triple(320, 1f, if (ready) 2 else 1), Triple(320, 1.5f, 2), Triple(320, 2f, if (ready) 4 else 2), Triple(600, 1f, 1))) onPage(wide = wide.dp, letters = letters) {
-                val at = words.map { one -> onNodeWithText(one, useUnmergedTree = true).fetchSemanticsNode() }
-                for ((one, node) in words zip at) {
-                    val laid = mutableListOf<TextLayoutResult>()
-                    node.config[SemanticsActions.GetTextLayoutResult].action!!(laid)
-                    assertEquals(1, laid.single().lineCount, "$one, $wide wide, letters $letters")
-                }
-                assertEquals(rows, at.map { it.positionInRoot.y }.distinct().size, "$wide wide, letters $letters, ${words.size} of them")
+    fun `what cannot be done now waits, and says why`() {
+        state = there.copy(view = view.copy(treat = BuddyTreat(1, "meal", "cooking", t), hush = BuddyHush(t + 60_000), buddy = view.buddy!!.copy(wardrobe = emptyList(), dressed = null)))
+        onPage {
+            call()
+            onNodeWithTag("$PAGE_TAG.state").assertTextEquals("making something…")
+            for ((id, why) in listOf("treat" to "It is still at its meal.", "clothes" to "It has no clothes yet.", "things" to "It has nothing to show yet.")) {
+                assertEquals(why, saysOf(id))
+                bubble(id)
+                onNodeWithTag("$PAGE_TAG.told").assertTextEquals(why)
             }
+            bubble("more")
+            assertFalse("quiet" in round())
+            bubble("talk")
+            assertEquals(listOf("hush null"), did)
+            // Its words have no way to come: it takes no treat, and says so.
+            state = there.copy(view = view.copy(ready = false))
+            pass(50)
+            call()
+            assertEquals("It cannot make anything now.", saysOf("treat"))
+            wrong = "This server did not answer"
+            pass(50)
+            onNodeWithTag("$PAGE_TAG.wrong").assertTextEquals("This server did not answer")
         }
     }
 
     @Test
-    fun `a button waits while it cannot be used, and goes where there is nothing under it`() {
-        state = there.copy(view = view.copy(treat = BuddyTreat(1, "meal", "cooking", t), hush = BuddyHush(t + 60_000), buddy = view.buddy!!.copy(wardrobe = emptyList(), dressed = null)))
+    fun `what a treat costs is asked over its head, and whatever is no yes is a no`() = onPage {
+        fun asks() { asked = BuddyConfirm("Give Skaii a feast?", "This feast uses Opus time.", "Give it", "Not now", "feast", onYes = { did += "yes"; asked = null }, onNo = { did += "no"; asked = null }) }
+        val ways = listOf<Pair<String, ComposeUiTest.() -> Unit>>(
+            "the no" to { press("Not now") }, "a press beside it" to { onNodeWithTag("$PAGE_TAG.name").performTouchInput { down(center); up() } }, "a step back" to { runOnUiThread { assertTrue(rise.goesBack && rise.back()) } },
+            "Escape" to { onNodeWithText("Not now", useUnmergedTree = true).performKeyInput { pressKey(Key.Escape) } }, "leaving" to { runOnUiThread { rise.leaves() } },
+        )
+        for ((way, turn) in ways) {
+            call()
+            bubble("treat")
+            runOnUiThread { asks() }
+            pass(700)
+            // Alone there, and over its head.
+            assertEquals(emptyList(), round(), way)
+            assertTrue(has("Give Skaii a feast?") && has("This feast uses Opus time."), way)
+            assertTrue(bounds("$BUDDY_SECTION_TAG.asked").bottom <= bounds("$PAGE_TAG.it").center.y, way)
+            shot("asked")
+            turn()
+            pass(700)
+            assertEquals(listOf("no"), did, way)
+            assertFalse(has("Give Skaii a feast?"), way)
+            // The treats are there again: somebody may have meant another one.
+            if (rise.up) runOnUiThread { rise.close() }
+            pass(400)
+        }
+        call()
+        runOnUiThread { asks() }
+        pass(700)
+        press("Give it")
+        assertEquals(listOf("yes"), did)
+    }
+
+    @Test
+    fun `a step back leads from the treats to the first of them, and from there to its page`() = onPage {
+        assertFalse(rise.goesBack)
+        call()
+        bubble("treat")
+        runOnUiThread { assertTrue(rise.goesBack && rise.back()) }
+        pass(600)
+        assertEquals("play", round().first())
+        runOnUiThread { assertTrue(rise.goesBack && rise.back()) }
+        pass(600)
+        assertEquals(emptyList(), round())
+        assertFalse(rise.goesBack)
+        runOnUiThread { assertFalse(rise.back()) }
+    }
+
+    @Test
+    fun `what it says is over its head for as long as that is new, and then under it`() {
+        val now = BuddyLine(9, t - 1_000, "All green.")
+        state = there.copy(view = view.copy(lines = view.lines + now))
         onPage {
-            onNodeWithText("Give a treat").assertIsNotEnabled()
-            onNodeWithTag("$PAGE_TAG.state").assertTextEquals("making something…")
-            assertFalse(has("Clothes"))
-            assertFalse(has("Quiet"))
-            onNodeWithText("Let it talk").assertIsEnabled()
-            press("Let it talk")
-            assertEquals(listOf("hush null"), did)
-            // Its words have no way to come: it takes no treat, and nothing there says it would.
-            state = there.copy(view = view.copy(ready = false))
-            pass(50)
-            assertFalse(has("Give a treat"))
-            wrong = "This server did not answer"
-            pass(50)
-            onNodeWithTag("$PAGE_TAG.wrong").assertTextEquals("This server did not answer")
+            assertTrue(has("All green."))
+            assertFalse(there("$PAGE_TAG.last"), "not twice")
+            assertTrue(bounds("$PAGE_TAG.said").bottom <= bounds("$PAGE_TAG.it").center.y, "over its head: ${bounds("$PAGE_TAG.said")}")
+            shot("says")
+            // While something can be done with it that has the place.
+            call()
+            assertFalse(there("$PAGE_TAG.said"))
+            state = there.copy(view = view.copy(lines = listOf(now.copy(at = t - 30 * 3_600_000L))))
+            pass(100)
+            assertFalse(there("$PAGE_TAG.last"), "that was yesterday")
         }
     }
 
@@ -691,9 +860,11 @@ class BuddyPhoneTest {
         onPage {
             assertTrue(has("An egg is waiting"))
             onNodeWithTag("$PAGE_TAG.it").performClick()
-            pass(100)
-            press("Hatch it")
-            press("Not now")
+            pass(600)
+            // They are there by themselves: there is nothing else to be done with an egg.
+            assertEquals(listOf("hatch", "notNow"), round())
+            bubble("hatch")
+            bubble("notNow")
             assertEquals(listOf("hatch", "hatch", "not now"), did)
             shot("meadow-egg")
             // It opens, and then there it is.
@@ -717,9 +888,52 @@ class BuddyPhoneTest {
             assertEquals(old.bottom, young.bottom)
             onNodeWithTag("$PAGE_TAG.egg").performClick()
             pass(100)
-            press("Hatch it")
-            assertEquals(listOf("hatch", "hatch"), did)
+            assertEquals(listOf("hatch"), did)
+            assertTrue(has("Hatch it"), "and that is written under it")
             shot("meadow-old")
+            // Without a garden it is among all that can be done as well.
+            garden = false
+            pass(50)
+            call()
+            bubble("hatch")
+            assertEquals(listOf("hatch"), did)
+        }
+    }
+
+    @Test
+    fun `a press on the words under its egg is one on the egg`() {
+        state = there.copy(view = view.copy(canHatch = true, egg = BuddyEgg(t)), egg = sheet("egg"))
+        onPage {
+            val young = bounds("$PAGE_TAG.egg")
+            for (down in listOf(8f, 16f)) onRoot().performTouchInput { click(Offset(young.center.x, young.bottom + down)) }
+            pass(100)
+            assertEquals(listOf("hatch", "hatch"), did)
+            // Beside them there is only grass.
+            onRoot().performTouchInput { click(Offset(young.center.x - 80, young.bottom + 12)) }
+            pass(100)
+            assertEquals(2, did.size)
+        }
+    }
+
+    @Test
+    fun `that it is to be quiet can be seen on its page, and a press on that leads to what ends it`() {
+        state = there.copy(view = view.copy(hush = BuddyHush(t + 3_600_000)))
+        onPage {
+            val sign = onNodeWithTag("$PAGE_TAG.quiet").fetchSemanticsNode()
+            assertTrue(sign.config[SemanticsProperties.ContentDescription].single().startsWith("It is quiet until "))
+            val (itself, body) = sign.boundsInRoot to bounds("$PAGE_TAG.it")
+            assertFalse(itself.overlaps(body), "$itself $body")
+            shot("quiet")
+            onNodeWithTag("$PAGE_TAG.quiet").performClick()
+            pass(700)
+            assertTrue("talk" in round(), "${round()}")
+            assertFalse(there("$PAGE_TAG.quiet"), "one thing at a time in its picture")
+            bubble("talk")
+            assertEquals(listOf("hush null"), did)
+            state = there
+            runOnUiThread { rise.close() }
+            pass(700)
+            assertFalse(there("$PAGE_TAG.quiet"))
         }
     }
 
@@ -729,11 +943,13 @@ class BuddyPhoneTest {
         val it = bounds("$PAGE_TAG.it")
         assertEquals(150f - 12 * 3, it.bottom)
         assertTrue(it.top >= 0)
-        onRoot().performTouchInput { down(Offset(200f, 250f)); repeat(10) { moveBy(Offset(0f, -40f)) }; up() }
+        // There is no room round it: they come up under its picture, and the page goes up until all of them can be seen.
+        call()
+        for (id in round()) assertTrue(onNodeWithTag("$BUBBLE_TAG.$id").fetchSemanticsNode().run { positionInRoot.y >= bounds("$PAGE_TAG.it").bottom && positionInRoot.y + size.height <= 300 }, id)
+        onRoot().performTouchInput { down(Offset(200f, 280f)); repeat(10) { moveBy(Offset(0f, -40f)) }; up() }
         pass(1_000)
-        onNodeWithText("Quiet").performClick()
-        pass(400)
-        assertTrue(has("Quiet for an hour"))
+        bubble("more")
+        assertTrue("quiet" in round())
     }
 
     @Test
@@ -747,6 +963,67 @@ class BuddyPhoneTest {
             pass(100)
             val line = onNodeWithTag("$PAGE_TAG.wrong").fetchSemanticsNode()
             assertTrue(line.positionInRoot.y >= 0 && line.positionInRoot.y + line.size.height <= 300, "it is at ${line.positionInRoot.y}, end $end")
+        }
+    }
+
+    /** Its page in a sheet over a list, as on a phone, with the questions its verbs ask. [turn] makes all of that anew, as a phone does that is turned. */
+    @OptIn(ExperimentalMaterial3Api::class)
+    private fun inSheet(about: BuddyState, test: ComposeUiTest.(turn: () -> Unit) -> Unit) = runComposeUiTest {
+        mainClock.autoAdvance = false
+        val questions = BuddyQuestions()
+        var made by mutableStateOf(0)
+        open = true
+        setContent {
+            key(made) {
+                Phone {
+                    Box(Modifier.fillMaxSize())
+                    val verbs = buddyVerbs(BuddyKeeper(HuginnClient({ "" }, { "" }), "android") { 0 }, about.view!!, { did += "asked" }, questions, dialogs = !open)
+                    if (open) ModalBottomSheet({ open = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), dragHandle = null) {
+                        BuddyPage(
+                            about, t, minutesLeftToday = 300, playing, verbs, onPet = {}, onActed = {}, here = emptyList(), onNotNow = {}, tallest = 400.dp,
+                            onGarden = {}, rise = remember { BuddyRise(round = true).also { rise = it } },
+                        )
+                    }
+                }
+            }
+        }
+        pass(1_000)
+        test { made++; pass(1_000) }
+    }
+    private var open by mutableStateOf(true)
+
+    /** All that can be asked on its page, what leads to that, and what is asked. */
+    private val asks = listOf<Triple<String, BuddyState, ComposeUiTest.() -> Unit>>(
+        Triple("Give Skaii a feast?", there.copy(view = view.copy(warnings = mapOf("feast" to "This feast uses Opus time.")))) { call(); bubble("treat"); bubble("feast") },
+        Triple("Shall it go on?", there.copy(view = view.copy(idea = BuddyIdea(7, t, "I would like to paint the whole family.", "feast"), warnings = mapOf("feast" to "This feast uses Opus time.")))) { pass(1_000); press("Go on") },
+        Triple("Hatch the egg?", there.copy(view = view.copy(canHatch = true, egg = BuddyEgg(t)), egg = sheet("egg"))) { onNodeWithTag("$PAGE_TAG.egg").performClick(); pass(700) },
+    )
+
+    @Test
+    fun `whoever closes its sheet has said no to what is asked there`() {
+        for ((title, about, leads) in asks) inSheet(about) {
+            leads()
+            assertTrue(has(title), title)
+            // Beside the sheet, on what is over it.
+            onAllNodes(isRoot()).onLast().performTouchInput { click(Offset(200f, 20f)) }
+            pass(1_500)
+            assertFalse(open, "$title: it is closed")
+            assertFalse(has(title), "$title: and that is asked nowhere else")
+            open = true
+            pass(1_500)
+            assertFalse(has(title), "$title: nor the next time")
+            assertEquals(emptyList(), did)
+        }
+    }
+
+    @Test
+    fun `what is asked in its sheet is asked there still once the phone has been turned`() {
+        for ((title, about, leads) in asks) inSheet(about) { turn ->
+            leads()
+            assertTrue(has(title), title)
+            turn()
+            assertTrue(has(title), title)
+            assertTrue(there("$BUDDY_SECTION_TAG.asked"), "$title: over its head")
         }
     }
 
@@ -837,7 +1114,7 @@ class BuddyPhoneTest {
             // The app's own button is at this end now.
             assertTrue(abs(bounds(BUDDY_PEEK_TAG).center.x - (411 - BuddyWalk.RISE_AT)) < 6, "${bounds(BUDDY_PEEK_TAG)}")
         }
-        onPage { assertTrue(abs(bounds("$PAGE_TAG.it").center.x - 49 * 3) < 12, "on its shade: ${bounds("$PAGE_TAG.it")}") }
+        onPage { assertTrue(abs(bounds("$PAGE_TAG.it").center.x - 160) < 12, "on its shade: ${bounds("$PAGE_TAG.it")}") }
         state = waits
         inConversation {
             pass(9_000)

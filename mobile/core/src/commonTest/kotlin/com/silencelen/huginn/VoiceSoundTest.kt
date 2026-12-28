@@ -57,6 +57,48 @@ class VoiceSoundTest {
         assertTrue(hum.toList().zipWithNext().all { (a, b) -> abs(a - b) < 3_500 }, "${hum.toList().zipWithNext().maxOf { (a, b) -> abs(a - b) }}")
     }
 
+    /** What is as sharp as a tick between these, in seconds: the third difference of the samples leaves hardly anything of a note. */
+    private fun ShortArray.sharp(from: Double, to: Double): Int =
+        ((from * TuneSound.RATE).toInt().coerceAtLeast(3) until (to * TuneSound.RATE).toInt().coerceAtMost(size)).maxOf { abs(this[it] - 3 * this[it - 1] + 3 * this[it - 2] - this[it - 3]) }
+
+    @Test
+    fun one_hummed_note_goes_over_into_the_next_without_a_tick() {
+        val bars = listOf(TuneBar(0, 4, 64), TuneBar(4, 4, 67), TuneBar(8, 4, 69), TuneBar(12, 4, 62))
+        val hum = VoiceSound.hum(bars)
+        fun at(bar: TuneBar, part: Double) = VoiceSound.FIRST + (bar.from + bar.long * part) * VoiceSound.STEP
+        val within = bars.maxOf { hum.sharp(at(it, 0.4), at(it, 0.9)) }
+        for (bar in bars.drop(1)) assertTrue(hum.sharp(at(bar, 0.0) - 0.004, at(bar, 0.0) + 0.004) < 1.6 * within, "$bar: ${hum.sharp(at(bar, 0.0) - 0.004, at(bar, 0.0) + 0.004)} where they meet, and $within within them")
+    }
+
+    @Test
+    fun a_purr_is_there_as_soon_as_it_is_petted() {
+        for (which in 0 until VoiceSound.PURRS) {
+            val purr = VoiceSound.purr(which)
+            assertTrue(purr.loud(0.02, 0.09) > 0.5 * purr.loud(0.25, 0.65), "$which: ${purr.loud(0.02, 0.09)}, and then ${purr.loud(0.25, 0.65)}")
+        }
+    }
+
+    @Test
+    fun no_purr_is_quite_like_another() {
+        val all = List(VoiceSound.PURRS) { VoiceSound.purr(it) }
+        assertTrue(all.size >= 3)
+        assertEquals(1, all.map { it.size }.toSet().size, "one takes as long as another")
+        for (purr in all) assertEquals((0.5 * Short.MAX_VALUE).roundToInt(), purr.maxOf { abs(it.toInt()) })
+        for (i in all.indices) for (j in 0 until i) {
+            val (a, b) = all[i] to all[j]
+            val alike = a.indices.sumOf { a[it].toDouble() * b[it] } / sqrt(a.sumOf { it.toDouble() * it } * b.sumOf { it.toDouble() * it })
+            assertTrue(abs(alike) < 0.6, "$i and $j are alike: $alike")
+        }
+    }
+
+    @Test
+    fun a_hum_as_it_is_played_is_no_louder_than_a_purr() {
+        val hum = VoiceSound.softly(VoiceSound.hum(listOf(TuneBar(0, 4, 64), TuneBar(4, 4, 67), TuneBar(8, 8, 69))))
+        val purr = VoiceSound.purr()
+        assertTrue(hum.loud(0.1, 1.5) < purr.loud(0.25, 0.65), "${hum.loud(0.1, 1.5)} beside ${purr.loud(0.25, 0.65)}")
+        assertTrue(hum.loud(0.1, 1.5) > 0.3 * purr.loud(0.25, 0.65), "and still to be heard")
+    }
+
     @Test
     fun nothing_to_hum_is_no_sound() {
         assertEquals(0, VoiceSound.hum(emptyList()).size)

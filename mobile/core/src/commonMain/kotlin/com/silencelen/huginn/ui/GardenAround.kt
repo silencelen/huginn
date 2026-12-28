@@ -50,11 +50,15 @@ class GardenMusic(val id: String, internal val samples: ShortArray) {
     }
 }
 
+/** The lands of this picture, and the column that each of them begins at. */
+internal fun GardenPicture.lands(): List<Pair<GardenLand, Int>> {
+    val doors = places.filter { it.of == GardenPlace.SHELTER }.associate { it.shelter to (it.door.place()?.first ?: (it.x + it.wide / 2)) }
+    return GardenLand.entries.filter { it == GardenLand.HOME || it.shelter in doors }.map { land -> land to (doors[land.shelter]?.let { it - land.before } ?: 0) }
+}
+
 /** How it is there for whoever sees the columns [seen] of this picture, with a [fire] in them or without. */
 fun GardenPicture.around(seen: IntRange, fire: Boolean): GardenAround {
-    val doors = places.filter { it.of == GardenPlace.SHELTER }.associate { it.shelter to (it.door.place()?.first ?: (it.x + it.wide / 2)) }
-    val there = GardenLand.entries.filter { it == GardenLand.HOME || it.shelter in doors }
-    val from = there.map { land -> doors[land.shelter]?.let { it - land.before } ?: 0 }
+    val (there, from) = lands().unzip()
     val many = (seen.last - seen.first + 1).coerceAtLeast(1)
     val lands = there.withIndex().associate { (i, land) ->
         // What is over the edges of the picture is more of what is at them.

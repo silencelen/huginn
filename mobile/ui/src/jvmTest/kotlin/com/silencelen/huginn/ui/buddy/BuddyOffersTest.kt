@@ -38,6 +38,11 @@ class BuddyOffersTest {
     }
 
     @Test
+    fun `from what it gets up to by itself in there it comes out for them`() {
+        for (does in listOf("books", "hideout")) assertEquals(listOf(BALL, HIDE, LIFT), games(busy = BuddyBusy(does, inside = "library")), does)
+    }
+
+    @Test
     fun `while it naps it does not hide, and a ball can be thrown all the same`() {
         assertEquals(listOf(BALL, LIFT), games("napping", keen = false))
         assertEquals(listOf(BALL, HIDE, LIFT), games("napping"), "one that gets up for it")

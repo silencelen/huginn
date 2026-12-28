@@ -256,9 +256,9 @@ class SettingsAvailabilityTest {
 
     @Test
     fun theBuddySwitchesNeedABuddy() {
-        for (id in listOf("appearance.buddy", "appearance.buddy-walks", "appearance.buddy-talks", "appearance.buddy-sounds")) {
-            assertTrue(id !in shown("appearance", all.copy(buddy = false), Surface.DESKTOP))
-            assertTrue(id in shown("appearance", all, Surface.DESKTOP))
+        for (id in listOf("buddy.shown", "buddy.walks", "buddy.desk", "buddy.tells", "buddy.words", "buddy.sounds")) {
+            assertTrue(id !in shown("buddy", all.copy(buddy = false), Surface.DESKTOP))
+            assertTrue(id in shown("buddy", all, Surface.DESKTOP))
         }
     }
 

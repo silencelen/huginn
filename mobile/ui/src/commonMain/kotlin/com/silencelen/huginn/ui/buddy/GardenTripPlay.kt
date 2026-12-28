@@ -68,6 +68,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -121,7 +122,7 @@ private const val PULL_Y = 9f
 /** The column that is to be in the middle for one of these, with the buddy on column [at]. */
 internal fun GardenView.middleOf(toy: GardenToy, at: Int): Float {
     val place = toy.at.place()?.first ?: at
-    val half = wide / fit.pixel / 2
+    val half = (wide / fit.pixel / 2).toInt()
     return 0.5f + when (GardenGame.Kind.of(toy.id)) {
         GardenGame.Kind.STONES -> toy.hops.mapNotNull { it.place()?.first }.let { all -> (minOf(place, all.min()) + maxOf(place, all.max())) / 2 }
         GardenGame.Kind.TREASURE -> toy.area.mapNotNull { it.place()?.first }.let { (from, to) -> 
@@ -285,7 +286,7 @@ internal fun GardenView.tripGames(stroll: GardenStroll, garden: GardenState, vis
                         Box(Modifier.fillMaxSize().pointerHoverIcon(PointerIcon.Hand).pointerInput(Unit) { detectTapGestures { view.run { column(it.x).toInt() to row(it.y).toInt() }.let { (x, y) -> digs(x, y) } } }.testTag("$GARDEN_TAG.ground"))
                     }
                     else -> here.toy.at.place()?.let { (x, y) ->
-                        Touch(GardenPlace(x = x - if (here.toy.right) 16 else 52, y = y - 44, wide = 68, tall = 46), "What is over the fire", GardenWords.TAKE_OUT, ring, "$GARDEN_TAG.sweet", sign = false) { visit.atHand?.first?.second?.invoke() }
+                        Touch(GardenPlace(x = x - if (here.toy.right) 16 else 52, y = y - 44, wide = 68, tall = 46), "What is over the fire", GardenWords.TAKE_OUT, "$GARDEN_TAG.sweet", sign = false) { visit.atHand?.first?.second?.invoke() }
                     }
                 }
             }
@@ -295,10 +296,10 @@ internal fun GardenView.tripGames(stroll: GardenStroll, garden: GardenState, vis
 
 /** The column, and the row, of the picture that is so many of the glass's pixels from the left end of all of it, and from its upper edge. */
 private fun GardenView.column(x: Float): Float = fit.from + x / fit.pixel
-private fun GardenView.row(y: Float): Float = (y / fit.pixel).let { if (it < fit.crown) it else it - fit.crown + fit.top + lifted }
+private fun GardenView.row(y: Float): Float = (y / fit.pixel).let { if (it < fit.crown) it else it - fit.crown + fit.top }
 
 /** The first row of the sky from which on there is no gap down to the ground. */
-private fun GardenView.top(): Int = (fit.top + lifted).let { if (it == fit.crown) 0 else it }
+private fun GardenView.top(): Int = floor(fit.top).toInt().let { if (it <= fit.crown) 0 else it }
 
 /** Hears where a finger is while it is down, and a cursor once it has gone anywhere: nothing goes along under that. */
 @Composable
@@ -306,7 +307,7 @@ private fun Modifier.held(onHold: (x: Float, y: Float) -> Unit): Modifier {
     val hold by rememberUpdatedState(onHold)
     return pointerInput(Unit) {
         awaitPointerEventScope {
-            // Where the cursor has been all the time, as over the menu this was chosen from: there it has not taken hold of anything yet.
+            // Where the cursor has been all the time, as over the bubble this was chosen with: there it has not taken hold of anything yet.
             var rests: Offset? = null
             var holds = false
             while (true) {
@@ -476,7 +477,7 @@ internal fun GardenView.Goes(sheet: BuddySheet, clip: String, playing: StateFlow
             val left = if (mirrored) x - (sheet.size - 1 - footX) else x - footX
             IntOffset(((left - fit.from) * fit.pixel).roundToInt(), down(y.toInt() - footY) + ((y - y.toInt()) * fit.pixel).roundToInt())
         }.then(modifier),
-        size = with(density) { (sheet.size * fit.pixel).toDp() }, playing = playing, mirrored = mirrored, since = since,
+        size = with(density) { (sheet.size * fit.pixel).toDp() }, playing = playing, mirrored = mirrored, since = since, pixel = fit.pixel,
     )
 }
 

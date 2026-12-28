@@ -576,22 +576,22 @@ class BuddyTownTest {
     // ------------------------------------------------------------ its place in the settings
 
     @Test
-    fun `it stands right under the buddy, is kept on the server, and is found by what it is for`() {
+    fun `it stands last, as on the sheet, is kept on the server, and is found by what it is for`() {
         for (surface in listOf(Surface.PHONE, Surface.DESKTOP)) {
-            val rows = SettingsCatalog.itemsOf("appearance", SettingsProbe(buddy = true), surface).map { it.id }
-            assertEquals("appearance.buddy-town", rows.getOrNull(rows.indexOf("appearance.buddy") + 1), "$surface: $rows")
+            val rows = SettingsCatalog.itemsOf("buddy", SettingsProbe(buddy = true), surface).map { it.id }
+            assertEquals("buddy.town", rows.last(), "$surface: $rows")
             for (word in listOf("town", "city", "weather", "sunset", "location"))
-                assertTrue(SettingsSearch.hits(word, SettingsProbe(buddy = true), surface).any { it.item.id == "appearance.buddy-town" }, "$surface: $word")
+                assertTrue(SettingsSearch.hits(word, SettingsProbe(buddy = true), surface).any { it.item.id == "buddy.town" }, "$surface: $word")
         }
-        val item = assertNotNull(SettingsCatalog.item("appearance.buddy-town"))
+        val item = assertNotNull(SettingsCatalog.item("buddy.town"))
         assertEquals(SettingScope.SERVER, item.scope)
         assertEquals(Surface.BOTH, item.surface)
-        assertEquals(BuddyTownWords.TITLE, item.title)
+        assertEquals("Buddy's town", item.title, "among all other settings it says whose it is")
     }
 
     @Test
     fun `it is there where a town can be set, or where that is not known yet`() {
-        val item = assertNotNull(SettingsCatalog.item("appearance.buddy-town"))
+        val item = assertNotNull(SettingsCatalog.item("buddy.town"))
         assertTrue(item.availability(SettingsProbe(buddy = true, buddyTown = true)))
         assertTrue(item.availability(SettingsProbe(buddy = true)))
         assertFalse(item.availability(SettingsProbe(buddy = true, buddyTown = false)))

@@ -117,8 +117,8 @@ class GardenSoundTest {
 
     @Test
     fun by_night_there_are_crickets_and_an_owl_but_nothing_sings_in_the_snow() {
-        fun chirps(now: GardenAround) = heard(9.0) { now }.let { maxOf(it.at(4_300.0), it.at(3_850.0)) }
-        fun hoots(now: GardenAround) = heard(40.0) { now }.let { all -> (370..410 step 5).maxOf { all.at(it.toDouble()) } }
+        fun chirps(now: GardenAround) = heard(9.0) { now }.let { it.at(3_136.0) - maxOf(it.at(2_965.0), it.at(3_328.0)) }
+        fun hoots(now: GardenAround) = heard(40.0) { now }.let { all -> (370..410 step 5).maxOf { all.at(it.toDouble()) } - listOf(310.0, 330.0, 455.0, 480.0).maxOf { all.at(it) } }
         val night = chirps(on(WOODS, night = true))
         assertTrue(chirps(on(HOME, night = true)) in 0.3 * night..0.8 * night)
         for (none in listOf(on(WOODS, night = true, winter = true), on(HOME, night = true, winter = true), on(SEA, night = true), on(WOODS, night = true, weather = "storm")))

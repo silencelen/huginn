@@ -7,8 +7,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -18,17 +16,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.PhotoCamera
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,7 +45,6 @@ import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.testTag
@@ -67,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
@@ -74,16 +67,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.silencelen.huginn.data.GardenPlace
 import com.silencelen.huginn.data.SentFile
+import com.silencelen.huginn.ui.BubbleBox
 import com.silencelen.huginn.ui.GardenShot
 import com.silencelen.huginn.ui.GardenSpot
 import com.silencelen.huginn.ui.GardenWords
 import com.silencelen.huginn.ui.system.Scale
-import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.ceil
 
 /*
  * A picture of the garden, as it is in that moment, for somebody to keep or to show. Its button is in the corner; the
@@ -96,19 +90,56 @@ class GardenPrint internal constructor(internal val name: String, internal val d
     internal val file: SentFile get() = "$name, $day.png".let { SentFile(id = it, name = it, mime = "image/png", image = true) }
 }
 
-/** What takes one: it sees what the view of the garden sees, and knows where the buddy is in that, and who else is there. */
+/**
+ * What takes one: it sees what the view of the garden sees, and knows where the buddy is in that, and who else is there. So what
+ * is said over the garden, or comes up there, finds whom it belongs to.
+ */
 @Stable
 internal class GardenLens {
     /** The views that are there just now, where the buddy is in each that has it, and where somebody else is. */
-    val views = mutableListOf<GardenView>()
-    val spots = mutableListOf<() -> GardenSpot?>()
-    val others = mutableListOf<() -> GardenPlace?>()
+    val views = mutableStateListOf<GardenView>()
+    val spots = mutableStateListOf<() -> GardenSpot?>()
+    val others = mutableStateListOf<() -> GardenPlace?>()
     val view: GardenView? get() = views.lastOrNull()
+
+    /** So much of the upper corner is taken by what can be pressed there. */
+    var corner by mutableStateOf(DpSize.Zero)
     private fun at(): GardenSpot? = spots.lastOrNull()?.invoke()
+    internal fun spot(): GardenSpot? = at()
+
+    /** All of the buddy in each of those views, and of what they are told about: null where there is none. The first are asked whether that is only for as long as it can be seen there. */
+    val bodies = mutableStateListOf<(out: Boolean) -> BubbleBox?>()
+    val abouts = mutableStateListOf<() -> BubbleBox?>()
+
+    /** Where the buddy is, in the pixels of what they see, also far outside of that. With [out] only where it can be seen: not while it is in one of its houses. */
+    fun itself(out: Boolean = false): BubbleBox? = bodies.lastOrNull()?.invoke(out)
+    fun about(): BubbleBox? = abouts.lastOrNull()?.invoke()
+
+    /** The middle of [it] is in what they see. */
+    fun sees(it: BubbleBox): Boolean = view.let { at -> at != null && it.x in 0 until at.wide }
+
+    /** Somewhere outside of that, on their [left] or on their right, a little over the ground. */
+    fun beyond(left: Boolean): BubbleBox? = view?.run { (if (left) -wide else 2 * wide).let { x -> long(fit.rows * 3f / 5).let { y -> BubbleBox(x, y, x + 1, y + 1) } } }
+
+    /** There are bubbles round somebody out here, or something is said: the names under the nests make room for that. */
+    var hushed by mutableStateOf(false)
+
+    /** There are bubbles round somebody: what a cursor crosses on its way to one of them is not named meanwhile. */
+    var ringed by mutableStateOf(false)
+
+    /** How near they are to a door they go in at, and the books that are out of their shelves. */
+    val nearer = Nearer { views.firstOrNull() }
+    val books = BooksOut()
+
+    /** Somebody points at the buddy, or has the keyboard on it: they are told how it is. */
+    var pointed by mutableStateOf(false)
+
+    /** They have something before them, and all of this is dark behind it: no key goes to anything in here. */
+    var dark by mutableStateOf(false)
 
     /** Where in this view the other one is, if all of that is in it. */
     private fun GardenView.other(): GardenShot.With? = others.lastOrNull()?.invoke()?.takeIf { shows(it.x until it.x + it.wide) }?.let {
-        GardenShot.With(across(it.x) - scroll.value, down(it.y), across(it.x + it.wide) - scroll.value, down(it.y + it.tall))
+        GardenShot.With(across(it.x) - gone, down(it.y), across(it.x + it.wide) - gone, down(it.y + it.tall))
     }
 
     /** All that is drawn is to be kept as well, and that has been done. */
@@ -130,8 +161,9 @@ internal class GardenLens {
             if (!seen) return null
             // What is not to be on it ([points]) may go only with the next one.
             withFrameNanos { }
-            val feet = at()?.takeIf { !it.inside && it.x in view.looks() }?.let { view.across(it.x) - view.scroll.value + view.fit.pixel / 2 to view.down(it.y) }
-            shot = GardenShot.of(layer.size.width, layer.size.height, view.fit.pixel, (-view.scroll.value).mod(view.fit.pixel), feet, view.other()) ?: return null
+            val feet = at()?.takeIf { !it.inside && it.x in view.looks() }?.let { view.across(it.x) - view.gone + (view.fit.pixel / 2).toInt() to view.down(it.y) }
+            val pixel = ceil(view.fit.pixel).toInt()
+            shot = GardenShot.of(layer.size.width, layer.size.height, pixel, (-view.gone).mod(pixel), feet, view.other()) ?: return null
             return readable(layer.toImageBitmap())
         } finally { looks = false }
     }
@@ -139,11 +171,15 @@ internal class GardenLens {
     private companion object { const val FRAMES = 10 }
 }
 
+/** Over the columns [left] to [right] of the picture and from row [top] down to [bottom]: where that is in what they see. */
+internal fun GardenView.seenAt(left: Int, top: Int, right: Int, bottom: Int): BubbleBox = BubbleBox(across(left) - gone, down(top), across(right) - gone, down(bottom))
+internal fun GardenView.seenAt(place: GardenPlace, at: Int = 0): BubbleBox = seenAt(at + place.x, place.y, at + place.x + place.wide, place.y + place.tall)
+
 internal val LocalGardenLens = staticCompositionLocalOf<GardenLens?> { null }
 
-/** Whether something is to say what the keyboard or the cursor is at: a frame, or a name. Not while a picture is taken, which would have it on it. */
+/** Whether something is to say what the keyboard or the cursor is at: a frame, or a name. Not while a picture is taken, which would have it on it, nor on the way in at a door. */
 @Composable
-internal fun points(): Boolean = LocalGardenLens.current?.looks != true
+internal fun points(): Boolean = LocalGardenLens.current.let { it == null || !it.looks && it.nearer.place == null }
 
 /** Whatever is drawn here goes to [layer] as well, for as long as [lens] looks. */
 internal fun Modifier.seenBy(lens: GardenLens, layer: GraphicsLayer): Modifier = drawWithContent {
@@ -158,9 +194,10 @@ internal fun Modifier.seenBy(lens: GardenLens, layer: GraphicsLayer): Modifier =
  * opens where somebody presses it.
  *
  * @param name whose garden it is, and [day] what day it is there
+ * @param button it is there to be pressed. Whoever asks for a picture elsewhere ([GardenVisit.snaps]) gets it all the same.
  */
 @Composable
-internal fun GardenCamera(visit: GardenVisit, lens: GardenLens, layer: GraphicsLayer, name: String, day: String, still: Boolean, modifier: Modifier = Modifier) {
+internal fun GardenCamera(visit: GardenVisit, lens: GardenLens, layer: GraphicsLayer, name: String, day: String, still: Boolean, modifier: Modifier = Modifier, button: Boolean = true) {
     val scope = rememberCoroutineScope()
     val measurer = rememberTextMeasurer()
     val letters = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
@@ -179,11 +216,10 @@ internal fun GardenCamera(visit: GardenVisit, lens: GardenLens, layer: GraphicsL
             }
         }
     }
+    // They have asked for one elsewhere, and that is of how it is now.
+    LaunchedEffect(visit.snaps) { if (visit.snaps) { visit.snaps = false; take() } }
     Column(modifier, horizontalAlignment = Alignment.End) {
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerHighest, contentColor = MaterialTheme.colorScheme.onSurface, shape = CircleShape,
-            border = BorderStroke(1.dp, LocalHuginnColors.current.outlineHairline), modifier = Modifier.padding(Scale.s12),
-        ) { IconButton(take, Modifier.size(48.dp).testTag("$GARDEN_TAG.camera")) { Icon(Icons.Outlined.PhotoCamera, contentDescription = GardenWords.TAKE, modifier = Modifier.size(Scale.iconLarge)) } }
+        if (button) Ball("camera", GardenWords.TAKE, Modifier.padding(Scale.s12).testTag("$GARDEN_TAG.camera"), onPress = take)
         val print = visit.print
         // On the card there is all of it.
         val out = print != null && visit.card == null
@@ -232,12 +268,12 @@ internal fun GardenFlash(lens: GardenLens, still: Boolean) {
         val size = Size(shot.wide.toFloat(), shot.tall.toFloat())
         if (!still) drawRect(Color.White, at, size, alpha = FLASH * (1 - gone.value * 2).coerceAtLeast(0f))
         // A shade of their own behind them: on snow they would not be seen.
-        corners(at + Offset(pixel.toFloat(), pixel.toFloat()), size, pixel, Color.Black.copy(alpha = 0.35f))
+        corners(at + Offset(pixel, pixel), size, pixel, Color.Black.copy(alpha = 0.35f))
         corners(at, size, pixel, Color.White)
     }
 }
 
-private fun DrawScope.corners(at: Offset, size: Size, pixel: Int, colour: Color) {
+private fun DrawScope.corners(at: Offset, size: Size, pixel: Float, colour: Color) {
     val (long, thick) = size.width / CORNER to 2f * pixel
     for (right in listOf(false, true)) for (low in listOf(false, true)) {
         val (x, y) = (if (right) at.x + size.width - long else at.x) to (if (low) at.y + size.height - thick else at.y)

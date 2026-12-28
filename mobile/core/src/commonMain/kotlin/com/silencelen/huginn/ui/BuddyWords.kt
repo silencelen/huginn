@@ -32,6 +32,14 @@ object BuddyWords {
         "It can hatch " + if (it > nowMs) TimeWords.ready(it, nowMs, fmt) else "any moment now"
     }
 
+    /** That somebody has told it to be quiet, and until when. Null: nobody has, or that is over. */
+    fun quiet(view: BuddyView, nowMs: Long, fmt: TimeFormat): String? = view.hush?.until?.takeIf { it > nowMs }?.let { until ->
+        // For the rest of the day is until about midnight.
+        if (TimeWords.dayDelta(until + ABOUT_MS, nowMs, fmt) == 1L && TimeWords.dayDelta(until - ABOUT_MS, nowMs, fmt) == 0L) "It is quiet for today"
+        else "It is quiet until " + TimeWords.ready(until, nowMs, fmt).removePrefix("today at ")
+    }
+    private const val ABOUT_MS = 90_000L
+
     /** What it made is worth mentioning for this long. */
     const val MADE_FOR_MS = 30 * 60_000L
 
@@ -70,8 +78,30 @@ object BuddyWords {
         return listOfNotNull(feels(m, on, busy).ifEmpty { null }, m.energy?.let { "$it%" }, if (why) trouble(m) else null).joinToString(" · ")
     }
 
+    /**
+     * What there is to say of it while nobody asks how it is: how many wait for an answer, or where it is and what it does there, and
+     * what is wrong on the server. Null: nothing.
+     */
+    fun rest(view: BuddyView): String? {
+        val b = view.buddy ?: return null
+        val m = b.mood ?: return b.stage.ifEmpty { null }
+        if (m.mood == "waiting" && (m.sign ?: 0) > 0) return state(b, view.outing, busy = view.busy)
+        return listOfNotNull(if (place(view) == null) null else feels(m, view.outing, view.busy).ifEmpty { null }, trouble(m)).joinToString(" · ").ifEmpty { null }
+    }
+
+    /** The same in fewer words each time, for where there is little room: without what it does there, and what is wrong by itself. */
+    fun rests(view: BuddyView): List<String> {
+        val all = rest(view) ?: return emptyList()
+        val wrong = view.buddy?.mood?.let(::trouble)
+        val at = place(view)?.takeIf { it != all && all.startsWith(it) }
+        return listOfNotNull(all, at?.let { listOfNotNull(it, wrong).joinToString(" · ") }, wrong ?: at).distinct()
+    }
+
+    /** What is left for all that is done here, and for its treats. Null: nobody knows. */
+    fun left(m: BuddyMood?): String? = m?.energy?.let { if (it > 0) "$it% of the plan is left." else null }
+
     /** `calm`, `taking a nap`, `by the sea, fishing`, `by the sea, waiting for you`. */
-    private fun feels(m: BuddyMood, on: BuddyOuting?, busy: BuddyBusy?): String {
+    internal fun feels(m: BuddyMood, on: BuddyOuting?, busy: BuddyBusy?): String {
         val there = on?.let(::place) ?: return busy?.let { atHome(m, it) } ?: if (m.pose == BuddyMood.NAPPING) NAPS else mood(m.mood)
         val does = if (m.pose != BuddyMood.IDLE) mood(m.mood) else if (on.comes) "" else if (on.does == INSIDE) outOf(m) else DOES[on.does] ?: mood(m.mood)
         return listOf(there, does).filter { it.isNotEmpty() }.joinToString(", ")
@@ -117,6 +147,12 @@ object BuddyWords {
         GardenBusy.WATCHES to ("at a window of its library" to "watching the rain"), "splashes" to ("" to "jumping into the puddles"), "snowman" to ("" to "building a snowman"), "skates" to ("on the pond" to "skating"),
         "shelters" to ("under the oak" to "waiting for the rain to stop"),
         GardenBusy.PLAYS to ("by the music hall" to "playing music"),
+        // What it gets up to by itself.
+        "swings" to ("under the oak" to "on its swing"), "leaps" to ("under the oak" to "jumping into the leaves"), "boats" to ("by the pond in the woods" to "sailing paper boats"),
+        "gazes" to ("in the grass" to "looking at the clouds"), "shadow" to ("by its lamp" to "playing with its shadow"), "rainmusic" to ("in the rain" to "listening to its pots"),
+        "angel" to ("in the snow" to "making an angel"), "tea" to ("by its snowman" to "having tea"), "books" to ("" to "setting up all its books"), "hideout" to ("" to "reading under its blankets"),
+        "cart" to ("" to "building a cart"), "rides" to ("" to "out in its cart"), "balloon" to ("" to "sewing something large"), "floats" to ("" to "up in its balloon"),
+        "box" to ("" to "burying a box"), "unearths" to ("" to "digging something up"),
         // In one of its houses: which of them that is the server says beside this.
         "reads" to ("" to "reading"), "paints" to ("" to "painting"), "hums" to ("" to "humming a tune"), "naps" to ("" to NAPS), GardenBusy.LOOKS to ("" to "looking through its spyglass"),
     )
@@ -141,6 +177,11 @@ object BuddyWords {
     fun said(view: BuddyView, nowMs: Long): BuddyLine? =
         view.lines.lastOrNull()?.takeIf { it.text.isNotBlank() && nowMs - it.at < SAID_FOR_MS }
 
+    /** The last thing it said, for a day, and how long ago that was: `5m ago: “All green.”`. Null: nothing since then. */
+    fun last(view: BuddyView, nowMs: Long): String? =
+        view.lines.lastOrNull()?.takeIf { it.text.isNotBlank() && nowMs - it.at < LAST_FOR_MS }?.let { "${TimeWords.agoMs(it.at, nowMs)}: “${it.text}”".removePrefix(": ") }
+    private const val LAST_FOR_MS = 24 * 60 * 60_000L
+
     /** The one line about its treat: being made, just made, or gone wrong. Null once it is old news, and where nobody waits for anything. */
     fun treat(t: BuddyTreat?, nowMs: Long): String? = when (t?.state) {
         "cooking" -> "making something…"
@@ -148,6 +189,9 @@ object BuddyWords {
         "failed" -> if (!t.own && nowMs - t.doneAt < SAID_FOR_MS) "made nothing this time" else null
         else -> null
     }
+
+    /** The same in fewer words, without what that is called. */
+    fun treatInBrief(t: BuddyTreat?, nowMs: Long): String? = if (t?.state == "done") treat(t, nowMs)?.let { "made a ${t.work?.kind}" } else treat(t, nowMs)
 
     /** That line with the reason it made nothing, where the server gave one. Null: the line says it all. */
     fun treatWithReason(t: BuddyTreat?, nowMs: Long): String? =
@@ -174,6 +218,9 @@ object BuddyWords {
     /** What the card is called on which it asks. */
     fun idea(view: BuddyView?): String = idea(view?.buddy?.name.orEmpty())
     private fun idea(name: String): String = "$name has an idea".trim()
+
+    /** What its face says at the edge of a window that it is not in, while it asks something. */
+    fun wants(view: BuddyView?): String = "${view?.buddy?.name.orEmpty().ifEmpty { "It" }} would like to ask you something"
 
     /** What it calls its person for, and what else there is to say of that. */
     fun call(c: BuddyCall): Pair<String, String?> = when (c.kind) {

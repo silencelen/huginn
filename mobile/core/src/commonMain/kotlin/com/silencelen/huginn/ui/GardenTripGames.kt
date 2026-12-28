@@ -276,8 +276,9 @@ class GardenDig(private val child: GardenSpot, private val across: IntRange, pri
      * @param digs what flies there now, on the right of it (true) or on its left
      * @param near how near that last one was
      * @param shown how much is still to be seen of all that, from 1 to 0
+     * @param at how near the hole is that it digs just now: that is heard before it is said
      */
-    data class Now(val holes: List<Pair<Int, Int>> = emptyList(), val digs: Boolean? = null, val near: Near? = null, val chest: Chest? = null, val shown: Float = 1f) : GardenGame.Toy
+    data class Now(val holes: List<Pair<Int, Int>> = emptyList(), val digs: Boolean? = null, val near: Near? = null, val chest: Chest? = null, val shown: Float = 1f, val at: Near? = null) : GardenGame.Toy
 
     /** It sets off for the place [at] so long after it began, and stands [beside] that. */
     private class Hole(val at: Pair<Int, Int>, val from: GardenSpot, val beside: Pair<Int, Int>, val sets: Long, goes: Long, val near: Near) {
@@ -352,7 +353,7 @@ class GardenDig(private val child: GardenSpot, private val across: IntRange, pri
         val left = enough?.let { ms - it }
         val now = Now(
             done, digs = hole?.right.takeIf { hole != null && ms in hole.begins until hole.ends }, near = hole?.near.takeIf { hole != null && ms >= hole.ends },
-            shown = if (left == null) 1f else (1 - left / FADES_MS.toFloat()).coerceIn(0f, 1f),
+            shown = if (left == null) 1f else (1 - left / FADES_MS.toFloat()).coerceIn(0f, 1f), at = hole?.near.takeIf { hole != null && ms in hole.begins until hole.ends },
         )
         return GardenGame.Moment(it, toy = now, over = left != null && left >= FADES_MS)
     }

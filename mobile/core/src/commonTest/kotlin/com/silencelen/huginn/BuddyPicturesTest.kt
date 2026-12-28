@@ -2,9 +2,11 @@ package com.silencelen.huginn
 
 import com.silencelen.huginn.data.BuddyMeadow
 import com.silencelen.huginn.data.BuddySheet
+import com.silencelen.huginn.ui.BUDDY_SIZE_MAX
 import com.silencelen.huginn.ui.BUDDY_STEP_MIN_MS
 import com.silencelen.huginn.ui.BuddyCut
 import com.silencelen.huginn.ui.BuddyStep
+import com.silencelen.huginn.ui.argbOf
 import com.silencelen.huginn.ui.buddyPixel
 import com.silencelen.huginn.ui.cut
 import com.silencelen.huginn.ui.magnified
@@ -60,7 +62,7 @@ class BuddyPicturesTest {
             ),
         )
         assertEquals(
-            listOf(BuddyStep(1, BUDDY_STEP_MIN_MS), BuddyStep(0, BUDDY_STEP_MIN_MS), BuddyStep(0, 60_000, 3, -3)),
+            listOf(BuddyStep(1, BUDDY_STEP_MIN_MS), BuddyStep(0, BUDDY_STEP_MIN_MS), BuddyStep(0, 60_000, BUDDY_SIZE_MAX, -BUDDY_SIZE_MAX)),
             odd.steps("now"),
         )
     }
@@ -190,5 +192,21 @@ class BuddyPicturesTest {
         assertEquals(1, buddyPixel(0f, 32))
         assertEquals(1, buddyPixel(Float.NaN, 32))
         assertEquals(1, buddyPixel(96f, 0))
+    }
+
+    @Test
+    fun `each step of a clip can be the still, and one that it does not have is nobody`() {
+        val meadow = BuddyMeadow(key = "m", wide = 60, tall = 50, turf = 30, stand = 30, ground = "#00ff00", ink = "#000000", shade = "", palette = mapOf("g" to "#00ff00"), rows = List(50) { "g".repeat(60) })
+        val sheet = BuddySheet(
+            key = "s", size = 4, palette = mapOf("a" to "#111111", "b" to "#222222"), frames = listOf(listOf("aa", "aa"), listOf("bb", "bb")),
+            clips = mapOf("petted" to listOf(listOf(0.0, 100.0), listOf(1.0, 100.0, 1.0, -2.0))),
+        )
+        val cut = meadow.cut(20, 20, under = 5, below = 3)
+        fun inks(step: Int) = meadow.still(cut, sheet, "petted", step = step).withIndex().filter { it.value != argbOf("#00ff00") }
+        assertEquals(setOf(argbOf("#111111")), inks(0).map { it.value }.toSet())
+        assertEquals(setOf(argbOf("#222222")), inks(1).map { it.value }.toSet())
+        assertEquals(inks(0).map { it.index + 1 - 2 * 20 }, inks(1).map { it.index }, "with its move")
+        assertEquals(emptyList(), inks(2))
+        assertEquals(emptyList(), inks(-1))
     }
 }

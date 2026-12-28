@@ -19,8 +19,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
@@ -167,10 +165,11 @@ internal class HuginnHere(private val visit: GardenVisit) {
  * @param there they have been taken to where it will sit, and nothing else is in its way. It comes as soon as they look there
  * @param attended somebody is there to see that. Where nothing moves it sits there all the same, and has not come yet
  * @param isNow this is the view of where they are
+ * @param looked as [playing], and also while it only stands still for a while: on its way it stays where it is then
  * @param onCame it is there from now on. True: they have seen it sit down
  */
 @Composable
-internal fun GardenView.Flies(here: HuginnHere, told: Perch?, fresh: Boolean, later: Boolean, night: Boolean, there: () -> Boolean, attended: () -> Boolean, isNow: () -> Boolean, playing: StateFlow<Boolean>, onCame: (Boolean) -> Unit) {
+internal fun GardenView.Flies(here: HuginnHere, told: Perch?, fresh: Boolean, later: Boolean, night: Boolean, there: () -> Boolean, attended: () -> Boolean, isNow: () -> Boolean, playing: StateFlow<Boolean>, looked: StateFlow<Boolean>, onCame: (Boolean) -> Unit) {
     val ready by rememberUpdatedState(there)
     val seen by rememberUpdatedState(attended)
     val shown by rememberUpdatedState(isNow)
@@ -182,7 +181,7 @@ internal fun GardenView.Flies(here: HuginnHere, told: Perch?, fresh: Boolean, la
         val on = here.flight
         when {
             // On its way in it sits down first.
-            told == null -> if (later || !night || still || !playing.value) here.settles(null) else if (on == null) here.was?.let { here.sets(it, looks(), leaves = true) }
+            told == null -> if (later || !night || still || !looked.value) here.settles(null) else if (on == null) here.was?.let { here.sets(it, looks(), leaves = true) }
             // It is wanted here again before it is out of sight, or its roof is another one by now.
             on != null -> if (on.leaves || !on.on.isAt(told)) { here.settles(told); came(false) }
             here.sits(told, still) != null -> {
@@ -196,9 +195,12 @@ internal fun GardenView.Flies(here: HuginnHere, told: Perch?, fresh: Boolean, la
         }
     }
     if (flight != null) LaunchedEffect(flight) {
-        launch { playing.first { !it }; here.arrives(flight) { came(false) } }
+        launch { looked.first { !it }; here.arrives(flight) { came(false) } }
         var last = -1L
-        while (!flight.over) withFrameMillis { now -> if (last >= 0) flight.ms += (now - last).coerceIn(0, FRAME_MOST_MS); last = now }
+        while (!flight.over) {
+            if (!playing.value) { last = -1; playing.first { it } }
+            withFrameMillis { now -> if (last >= 0) flight.ms += (now - last).coerceIn(0, FRAME_MOST_MS); last = now }
+        }
         here.arrives(flight) { came(true) }
     }
     // Whoever goes while it is on its way has seen it come.
@@ -220,7 +222,7 @@ internal fun GardenView.FarOff(here: HuginnHere, land: GardenPicture) {
     if (!there) return
     val sheet = flight.on.sheets.far
     val pictures = remember(sheet) { Pictures(sheet) }
-    Canvas(Modifier.fillMaxSize().testTag("$GARDEN_TAG.huginn.far")) {
+    Canvas(Modifier.fillMaxSize().then(Behind.IN_THE_AIR.of(land)).testTag("$GARDEN_TAG.huginn.far")) {
         val on = flight.moment.far ?: return@Canvas
         val steps = sheet.steps(on.clip)
         val step = steps.getOrNull(steps.on(on.since).first) ?: return@Canvas
@@ -248,7 +250,7 @@ internal fun GardenView.Huginn(here: HuginnHere, sits: Perch?, land: GardenPictu
             // From one of the garden's pixels to the next it goes by those of the glass.
             val x = across(step.dx - footX) + (now.x * pixel).roundToInt()
             val y = row(land, step.dy - footY) + (now.y * pixel).roundToInt()
-            drawImage(pictures[step.frame], dstOffset = IntOffset(x, y), dstSize = IntSize(sheet.size * pixel, sheet.size * pixel), filterQuality = FilterQuality.None)
+            drawImage(pictures[step.frame], dstOffset = IntOffset(x, y), dstSize = IntSize(long(sheet.size), long(sheet.size)), filterQuality = softly)
         }
         return
     }
@@ -302,6 +304,6 @@ internal fun HuginnHere.over(what: GardenPlace, on: Perch): Int = (what.y - on.p
 
 /** It as somebody can go to it. A press has it say something, and opens its card. */
 @Composable
-internal fun GardenView.Listen(here: HuginnHere, on: Perch, land: GardenPicture, ring: Color, visit: GardenVisit) = Touch(
-    on.place, GardenWords.huginn(land.under(on.at)?.house), GardenWords.LISTENS, ring, "$GARDEN_TAG.huginn", chosen = visit.card == GardenCard.Huginn, up = here.over(on.place, on),
+internal fun GardenView.Listen(here: HuginnHere, on: Perch, land: GardenPicture, visit: GardenVisit) = Touch(
+    on.place, GardenWords.huginn(land.under(on.at)?.house), GardenWords.LISTENS, "$GARDEN_TAG.huginn", chosen = visit.card == GardenCard.Huginn, up = here.over(on.place, on),
 ) { here.begins(); visit.show(GardenCard.Huginn) }

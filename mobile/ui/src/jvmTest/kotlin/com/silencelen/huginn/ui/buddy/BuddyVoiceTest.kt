@@ -7,9 +7,11 @@ import com.silencelen.huginn.data.BuddySheet
 import com.silencelen.huginn.data.BuddyState
 import com.silencelen.huginn.data.BuddyView
 import com.silencelen.huginn.ui.BuddyClips
+import com.silencelen.huginn.ui.SoundLevels
 import com.silencelen.huginn.ui.TunePlayer
 import com.silencelen.huginn.ui.TuneRun
 import com.silencelen.huginn.ui.VoiceSound
+import com.silencelen.huginn.ui.WorldPiece
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -31,11 +33,12 @@ import kotlin.test.assertTrue
 class BuddyVoiceTest {
     private class Player : TunePlayer {
         val played = mutableListOf<Int>()
+        val heard = mutableListOf<ShortArray>()
         @Volatile var stopped = 0
         @Volatile var mute = false
         override fun play(samples: ShortArray): TuneRun? {
             if (mute) return null
-            synchronized(played) { played += samples.size }
+            synchronized(played) { played += samples.size; heard += samples }
             return object : TuneRun {
                 override fun heard(): Int = 0
                 override fun stop() { stopped++ }
@@ -75,24 +78,94 @@ class BuddyVoiceTest {
         until("the first") { voice.sound != null }
         assertEquals("purrs", there(::kind))
         assertEquals(listOf(VoiceSound.purr().size), player.played)
-        // Whoever goes on petting it does that for this one.
+        // Whoever goes on petting it hears it purr anew.
         there { act() }
+        until("the next one") { player.played.size == 2 }
+        assertEquals("purrs", there(::kind))
         there { state.value = state.value.copy(act = null) }
         quiet()
         Thread.sleep(80)
         assertNull(there(::kind))
-        assertEquals(1, player.stopped)
+        assertEquals(2, player.stopped)
         there { act() }
-        until("the second") { voice.sound != null }
-        assertEquals("hums", there(::kind))
-        assertEquals(2, there { voice.sound!!.hums.size })
+        // That is over in half a second.
+        var second: BuddyVoice.Sound? = null
+        until("the second") { second = voice.sound; second != null }
+        assertEquals(2, second!!.hums.size, "it hums")
         // They are at it still when that is over: it purrs again.
         there { act() }
         until("the third") { kind() == "purrs" }
-        assertEquals(3, player.played.size)
+        assertEquals(4, player.played.size)
         life.cancel()
         until("it to be quiet when nobody sees it any more") { voice.sound == null }
-        assertEquals(3, player.stopped)
+        assertEquals(4, player.stopped)
+    }
+
+    @Test
+    fun `each touch is answered at once and what it was at goes softly within that time`() {
+        val ends = mutableListOf<Pair<Int, Long>>()
+        val begins = mutableListOf<Long>()
+        val player = object : TunePlayer {
+            override fun play(samples: ShortArray): TuneRun = synchronized(ends) {
+                val n = begins.size
+                begins += System.nanoTime()
+                heard += samples
+                object : TuneRun {
+                    override fun heard(): Int = 0
+                    override fun stop() = error("cut off")
+                    override fun fades(ms: Int) { assertTrue(ms in 1..80); synchronized(ends) { ends += n to System.nanoTime() } }
+                }
+            }
+            val heard = mutableListOf<ShortArray>()
+        }
+        val voice = BuddyVoice(player) { true }
+        val life = scope.launch { voice.follow(state) }
+        repeat(5) { n -> there { act() }; until("purr $n") { synchronized(ends) { begins.size == n + 1 } } }
+        assertEquals("purrs", there { voice.sound!!.let { if (it.hums.isEmpty()) "purrs" else "hums" } }, "and does not hum in between")
+        assertEquals(listOf(0, 1, 2, 3), synchronized(ends) { ends.map { it.first } })
+        for ((n, at) in ends) assertTrue(at <= begins[n + 1], "the last one is on its way out before the next one begins")
+        assertTrue(player.heard.zipWithNext().none { (a, b) -> a.contentEquals(b) }, "each time in another way")
+        life.cancel()
+        until("the end") { synchronized(ends) { ends.size == 5 } }
+    }
+
+    @Test
+    fun `it never purrs twice in the same way`() {
+        there { state.value = buddy(hums = null) }
+        repeat(VoiceSound.PURRS + 1) { n ->
+            val life = scope.launch { voice.follow(state) }
+            there { act() }
+            until("purr $n") { player.heard.size == n + 1 }
+            life.cancel()
+            quiet()
+        }
+        val heard = there { player.heard.toList() }
+        for ((one, next) in heard.zipWithNext()) assertTrue(!one.contentEquals(next), "the same one twice")
+        assertTrue(heard.first().contentEquals(heard.last()), "and then from the beginning")
+    }
+
+    @Test
+    fun `one whose hum somebody has left out purrs each time and without its purr it is only seen`() {
+        val purrs = BuddyVoice(player, SoundLevels.HEARD - WorldPiece.HUM) { true }
+        val life = scope.launch { purrs.follow(state) }
+        repeat(2) { n ->
+            there { act() }
+            until("purr $n") { purrs.sound != null }
+            assertEquals(0, there { purrs.sound!!.hums.size })
+            assertEquals(n + 1, player.played.size)
+            there { state.value = state.value.copy(act = null) }
+            until("the end of it") { purrs.sound == null }
+        }
+        life.cancel()
+        val hums = BuddyVoice(player, SoundLevels.HEARD - WorldPiece.PET) { true }
+        scope.launch { hums.follow(state) }
+        there { act() }
+        until("it to be seen") { hums.sound != null }
+        assertEquals(2, player.played.size, "and nothing is heard")
+        until("the end of that") { hums.sound == null }
+        there { act() }
+        until("it to hum") { hums.sound?.hums?.size == 2 }
+        assertEquals(3, player.played.size)
     }
 
     @Test
@@ -137,6 +210,8 @@ class BuddyVoiceTest {
         scope.launch { voice.follow(state) }
         there { act() }
         until("it to purr") { kind() == "purrs" }
+        there { state.value = state.value.copy(act = null) }
+        quiet()
         there { act() }
         until("it to hum") { kind() == "hums" && player.played.size == 2 }
         there { state.value = state.value.copy(act = null) }

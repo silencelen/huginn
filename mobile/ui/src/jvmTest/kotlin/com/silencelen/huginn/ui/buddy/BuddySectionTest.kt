@@ -6,23 +6,30 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.center
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
@@ -35,6 +42,8 @@ import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.rightClick
 import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
@@ -52,17 +61,18 @@ import com.silencelen.huginn.data.BuddyTreat
 import com.silencelen.huginn.data.BuddyView
 import com.silencelen.huginn.data.BuddyWork
 import com.silencelen.huginn.ui.BuddyClips
+import com.silencelen.huginn.ui.extent
 import com.silencelen.huginn.ui.pixels
 import com.silencelen.huginn.ui.steps
 import com.silencelen.huginn.ui.theme.HuginnTheme
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.serialization.json.Json
 import java.io.File
 import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.json.Json
 
 /**
  * The buddy's section, painted from sheets the server really drew (`resources/buddy`).
@@ -83,6 +93,9 @@ class BuddySectionTest {
     )
     private val home = BuddyState(available = true, view = view, sheet = sheet("idle"))
     private val withEgg = home.copy(view = view.copy(canHatch = true, egg = BuddyEgg(t)), egg = sheet("egg"))
+    /** So much is under its feet: they are on that, and not on the edge of the window. */
+    private val FLOOR = 8.dp
+
     /** The longest line the daemon keeps. */
     private val longLine = "Two prompts have waited nine minutes, the rain has not stopped, and I have eaten all of the crumbs you left me"
 
@@ -248,10 +261,10 @@ class BuddySectionTest {
         state = withEgg.copy(view = withEgg.view!!.copy(lines = listOf(BuddyLine(1, t - 1000, longLine))))
         repeat(3) { mainClock.advanceTimeByFrame() }
         val talking = onNodeWithTag("pane").getUnclippedBoundsInRoot().height
-        assertTrue(quiet <= 112.dp && talking <= 160.dp, "quiet $quiet, talking $talking")
+        assertTrue(quiet <= FLOOR + 112.dp && talking <= FLOOR + 168.dp, "quiet $quiet, talking $talking")
         onNodeWithTag("$BUDDY_SECTION_TAG.hatch").assertExists()
         onNodeWithTag("$BUDDY_SECTION_TAG.said").assertTextEquals(longLine)
-        assertTrue(longLine in tips, "a pointer can ask for the rows that are not shown")
+        assertEquals(emptyList(), cut(), "all of it is there to read")
         shot("old-with-egg-talking")
         val state0 = "$BUDDY_SECTION_TAG.state"
         onAllNodesWithTag(state0).assertCountEquals(0)
@@ -268,8 +281,8 @@ class BuddySectionTest {
     }
 
     @Test
-    fun `what does not fit is whole for whoever points at it, and a treat that made nothing says why`() = runComposeUiTest {
-        val work = BuddyWork("w1", "postcard", "The Long Winter of the Forgotten Lighthouse Keeper and Their Cat", "travel-museum")
+    fun `what there is no room for is whole for whoever points at it, and a treat that made nothing says why to whoever points at it`() = runComposeUiTest {
+        val work = BuddyWork("w1", "postcard", "The Long Winter of the Forgotten Lighthouse Keeper and Their Cat, Who Never Once Complained of It", "travel-museum")
         var state by mutableStateOf(BuddyState())
         show({ state })
         /** What a pointer can ask for, once [view] is on screen. */
@@ -282,6 +295,11 @@ class BuddySectionTest {
             return tips.filter { it.isNotEmpty() }.distinct()
         }
         assertEquals(listOf("made a postcard: ${work.title}"), toAsk(view.copy(treat = BuddyTreat(1, "feast", "done", t - 9000, t - 1000, work))))
+        onNodeWithTag("$BUDDY_SECTION_TAG.state").assertTextEquals("made a postcard")
+        assertEquals(emptyList(), cut())
+        assertEquals(emptyList(), toAsk(view.copy(treat = BuddyTreat(1, "feast", "done", t - 9000, t - 1000, work.copy(title = "The Long Winter")))))
+        onNodeWithTag("$BUDDY_SECTION_TAG.state").assertTextEquals("made a postcard: The Long Winter")
+        assertEquals(emptyList(), cut())
         shot("made")
         assertEquals(
             listOf("made nothing this time: it took too long"),
@@ -289,7 +307,9 @@ class BuddySectionTest {
         )
         onNodeWithText("made nothing this time").assertExists()
         onNode(hasContentDescription("made nothing this time: it took too long")).assertExists()
-        assertEquals(listOf("Bartholomew the Exceedingly Fluffy"), toAsk(view.copy(buddy = view.buddy!!.copy(name = "Bartholomew the Exceedingly Fluffy"))))
+        assertEquals(emptyList(), toAsk(view.copy(buddy = view.buddy!!.copy(name = "Bartholomew the Exceedingly Fluffy"))))
+        onNodeWithTag("$BUDDY_SECTION_TAG.name").assertTextEquals("Bartholomew the Exceedingly Fluffy")
+        assertEquals(emptyList(), cut())
         assertEquals(emptyList(), toAsk(view), "all of it is there to read")
     }
 
@@ -364,9 +384,18 @@ class BuddySectionTest {
         show({ state }, width = 200)
         state = home.copy(view = view.copy(outing = BuddyOuting(seq = 1, to = "sea", phase = "there", does = "fish", right = true)))
         mainClock.advanceTimeByFrame()
-        onNodeWithTag("$BUDDY_SECTION_TAG.state").assertTextEquals("by the sea, fishing · 64%")
-        val (pane, words) = listOf("pane", "$BUDDY_SECTION_TAG.state").map { onNodeWithTag(it).getUnclippedBoundsInRoot() }
-        assertTrue(words.left >= pane.left && words.right <= pane.right, "$words in $pane")
+        fun says(name: String, state: String?) {
+            onNodeWithTag("$BUDDY_SECTION_TAG.name").assertTextEquals(name)
+            if (state == null) onNodeWithTag("$BUDDY_SECTION_TAG.state").assertDoesNotExist() else onNodeWithTag("$BUDDY_SECTION_TAG.state").assertTextEquals(state)
+            val (pane, words) = listOf("pane", "$BUDDY_SECTION_TAG." + if (state == null) "name" else "state").map { onNodeWithTag(it).getUnclippedBoundsInRoot() }
+            assertTrue(words.left >= pane.left && words.right <= pane.right, "$words in $pane")
+        }
+        says("Skaii", "by the sea, fishing")
+        onNodeWithTag("pane").performMouseInput { moveTo(center) }
+        repeat(3) { mainClock.advanceTimeByFrame() }
+        // There is no room for more here. In a panel as it opens there is.
+        says("Skaii is by the sea, fishing", null)
+        assertTrue("64% of the plan is left." in tips, "whoever points at that finds it")
         shot("trip")
         state = home.copy(view = view.copy(waits = BuddyView.LEAVING, outing = BuddyOuting(seq = 2, to = "mountains", phase = "packed")))
         mainClock.advanceTimeByFrame()
@@ -450,18 +479,18 @@ class BuddySectionTest {
             tips.clear()
             var state by mutableStateOf(home)
             show({ state }, width = width)
-            assertEquals(104.dp, onNodeWithTag("pane").getUnclippedBoundsInRoot().height, "quiet, at $width")
+            assertEquals(FLOOR + 104.dp, onNodeWithTag("pane").getUnclippedBoundsInRoot().height, "quiet, at $width")
             state = home.copy(view = view.copy(lines = listOf(BuddyLine(1, t - 1000, "Hello."))))
             mainClock.advanceTimeByFrame()
-            assertEquals(104.dp, onNodeWithTag("pane").getUnclippedBoundsInRoot().height, "a short line, at $width")
+            assertEquals(FLOOR + 104.dp, onNodeWithTag("pane").getUnclippedBoundsInRoot().height, "a short line, at $width")
             assertEquals("", tips.last(), "all of it is there to read")
             state = home.copy(view = view.copy(lines = listOf(BuddyLine(2, t - 1000, line))))
             repeat(3) { mainClock.advanceTimeByFrame() }
             val height = onNodeWithTag("pane").getUnclippedBoundsInRoot().height
-            assertTrue(height <= 160.dp, "$height at $width")
+            assertTrue(height <= FLOOR + if (width == 320) 160.dp else 184.dp, "$height at $width")
             onNodeWithTag("$BUDDY_SECTION_TAG.said").assertTextEquals(line)
-            // Whole in the panel as it opens; in the narrowest a pointer can ask for the rest.
-            assertEquals(if (width == 320) "" else line, tips.last(), "at $width")
+            // Whole in the narrowest panel as well.
+            assertEquals("" to emptyList(), tips.last() to cut(), "at $width")
             shot("long-line-$width")
         }
     }
@@ -522,7 +551,8 @@ class BuddySectionTest {
         shot("hatching")
         state = state.copy(act = null)
         mainClock.advanceTimeByFrame()
-        onNodeWithText("Skaii").assertExists()
+        // Whoever has just pressed that is pointing at it still, and is told how it is.
+        onNodeWithTag("$BUDDY_SECTION_TAG.name").assertTextContains("Skaii", substring = true)
     }
 
     @Test
@@ -546,5 +576,89 @@ class BuddySectionTest {
         mainClock.advanceTimeByFrame()
         onNodeWithText("2 prompts waiting").assertExists()
         shot("waiting")
+    }
+
+    /** The words that are not there to their end. */
+    private fun ComposeUiTest.cut(): List<String> = onAllNodes(SemanticsMatcher("words") { SemanticsActions.GetTextLayoutResult in it.config }, useUnmergedTree = true).fetchSemanticsNodes().mapNotNull { node ->
+        val all = mutableListOf<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!(it) }
+        node.config[SemanticsProperties.Text].single().text
+            // Not hasVisualOverflow: that says yes to words that fit.
+            .takeIf { all.any { on -> on.didOverflowHeight || (0 until on.lineCount).any { line -> on.isLineEllipsized(line) || on.getLineRight(line) > on.size.width + 1 } } }
+    }
+    private fun ComposeUiTest.words(of: String): String? = onAllNodesWithTag("$BUDDY_SECTION_TAG.$of").fetchSemanticsNodes().singleOrNull()?.config?.get(SemanticsProperties.Text)?.single()?.text
+
+    @Test
+    fun `it is as high in a wide list as in a narrow one, and as high while somebody points at it, and nothing in it is cut off`() {
+        val states = mapOf(
+            "calm" to view, "full" to feels("tired", "context-full"), "a long name" to view.copy(buddy = view.buddy!!.copy(name = "Wauvimiraldo", mood = view.buddy!!.mood!!.copy(why = "context-full"))),
+            "a trip" to view.copy(outing = BuddyOuting(seq = 1, to = "mountains", phase = "there", does = "fish")),
+            "made" to view.copy(treat = BuddyTreat(1, "feast", "done", t - 9000, t - 1000, BuddyWork("w1", "postcard", "The Long Winter of the Forgotten Lighthouse Keeper and Their Cat, Who Never Once Complained of It", "travel-museum"))),
+        )
+        var width by mutableStateOf(220)
+        runComposeUiTest {
+            var state by mutableStateOf(home)
+            mainClock.autoAdvance = false
+            setContent {
+                HuginnTheme(darkTheme = true, rootSurface = true) { Box { Box(Modifier.width(width.dp).testTag("pane")) { BuddySection(state, t, unseen, onPet = {}, onHatch = {}, onActed = {}) } } }
+            }
+            for ((what, its) in states) for (wide in listOf(220, 236, 260, 280, 300, 320, 360, 440, 560)) for (pointed in listOf(false, true)) {
+                width = wide
+                state = home.copy(view = its)
+                onNodeWithTag("pane").performMouseInput { moveTo(if (pointed) center else Offset(center.x, -40f)) }
+                repeat(3) { mainClock.advanceTimeByFrame() }
+                val at = "$what, $wide wide, ${if (pointed) "pointed at" else "alone"}"
+                assertEquals(FLOOR + 104.dp, onNodeWithTag("pane").getUnclippedBoundsInRoot().height, at)
+                assertEquals(emptyList(), cut(), at)
+                val name = words("name")!!
+                assertTrue(name.startsWith(its.buddy!!.name) && (!pointed || name.length > its.buddy!!.name.length + 4), "$at: $name")
+                // What there is room for in a list as it is to begin with is there.
+                if (wide >= 320 && pointed && what != "made") assertTrue(words("state") != null, at)
+            }
+        }
+    }
+    private fun feels(mood: String, why: String) = view.copy(buddy = view.buddy!!.copy(mood = view.buddy!!.mood!!.copy(mood = mood, why = why)))
+
+    @Test
+    fun `with letters twice as large nothing moves either as somebody points at it`() = runComposeUiTest {
+        mainClock.autoAdvance = false
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                HuginnTheme(darkTheme = true, rootSurface = true) { Box { Box(Modifier.width(260.dp).testTag("pane")) { BuddySection(home.copy(view = feels("worried", "context-full")), t, unseen, onPet = {}, onHatch = {}, onActed = {}) } } }
+            }
+        }
+        val heights = listOf(-40f, 40f, -40f).map { y ->
+            onNodeWithTag("pane").performMouseInput { moveTo(Offset(center.x, y)) }
+            repeat(3) { mainClock.advanceTimeByFrame() }
+            assertEquals(emptyList(), cut())
+            onNodeWithTag("pane").getUnclippedBoundsInRoot().height to words("name")
+        }
+        assertEquals(1, heights.map { it.first }.distinct().size, "$heights")
+        assertEquals(listOf("Skaii", "Skaii is worried", "Skaii"), heights.map { it.second })
+    }
+
+    @Test
+    fun `what it says stands beside it where there is room for that, and else over it, and never over its head`() = runComposeUiTest {
+        var width by mutableStateOf(320)
+        var words by mutableStateOf("Hello.")
+        mainClock.autoAdvance = false
+        setContent {
+            HuginnTheme(darkTheme = true, rootSurface = true) {
+                Box { Box(Modifier.width(width.dp).testTag("pane")) { BuddySection(home.copy(view = view.copy(lines = listOf(BuddyLine(1, t - 1000, words)))), t, unseen, onPet = {}, onHatch = {}, onActed = {}) } }
+            }
+        }
+        val sheet = home.sheet!!
+        for (wide in listOf(220, 260, 320, 440)) for (line in listOf("Hello.", "Seven commits today, and it is not even noon.", longLine)) {
+            width = wide
+            words = line
+            repeat(3) { mainClock.advanceTimeByFrame() }
+            val (said, pet) = listOf("said", "pet").map { onNodeWithTag("$BUDDY_SECTION_TAG.$it").fetchSemanticsNode().boundsInRoot }
+            val at = "$wide wide, ${line.length} letters"
+            assertEquals(emptyList(), cut(), at)
+            // The topmost row of it that is drawn at all.
+            val head = pet.top + sheet.extent(BuddyClips.NOW)!!.top * 3
+            assertTrue(said.left >= pet.right || said.bottom <= head, "$at: $said, its head is at $head")
+            assertTrue(said.left >= 0f && said.right <= wide, at)
+            if (line == "Hello.") assertTrue(said.left >= pet.right, at)
+        }
     }
 }

@@ -341,6 +341,12 @@ data class PanePrompt(
      * see [com.silencelen.huginn.ui.PromptGate.paneOnlyMultiQuestion].
      */
     val headers: List<PromptHeader> = emptyList(),
+    /** Stands for what the dialog shows above its options, where it shows anything there: the [fingerprint] is over that too. */
+    val bodyDigest: String? = null,
+    /** That itself, the question included, row by row. Only where it was asked for ([HuginnClient.screen]), and from a server that can say it. */
+    val body: String? = null,
+    /** There is more to it than [body], or may be. */
+    val bodyCut: Boolean = false,
 )
 
 /** One tab of a multi-question dialog's header strip. */

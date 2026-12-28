@@ -104,8 +104,11 @@ data class BuddyOuting(val seq: Long = 0, val to: String = "", val phase: String
  */
 @Serializable
 data class BuddyBusy(val does: String = "", val right: Boolean = false, val inside: String? = null) {
-    /** It is in one of its houses, where nobody plays with it. One that looks out of a window is, whatever the server says of that. */
+    /** It is in one of its houses. One that looks out of a window is, whatever the server says of that. */
     val isInside: Boolean get() = inside != null || does == GardenBusy.WATCHES
+
+    /** The same, and nobody plays with it: it does not come out for that. */
+    val staysInside: Boolean get() = isInside && does !in GardenBusy.LEAVES
 }
 
 @Serializable
@@ -162,6 +165,8 @@ data class BuddyMood(
     val settled: Boolean = false,
     /** It feels like playing. While it takes a nap it mostly does not: then it looks at its ball, and that is all. */
     val keen: Boolean = true,
+    /** Why it feels as it does, as the server's word for that. Empty: this server does not say. */
+    val why: String = "",
 ) {
     /** What it does of its own, by its [pose], at the place it has thought of for that: as it begins something else that can be another place. Null: it goes about. */
     val own: String? get() = pose.takeIf { settled }

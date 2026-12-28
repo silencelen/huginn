@@ -52,7 +52,7 @@ class BuddyHuginnMeadowTest {
     private data class Seen(val rows: IntRange, val buddy: Int)
 
     /** On a page whose picture has [half] of the screen, while the two tell each other about the day or not. */
-    private fun ComposeUiTest.seen(half: Dp, talks: Boolean): Seen {
+    private fun ComposeUiTest.seen(half: Dp, talks: Boolean, pixel: Int = 3): Seen {
         this@BuddyHuginnMeadowTest.half = half
         state = state.copy(view = view.copy(busy = BuddyBusy("talks", right = true).takeIf { talks }))
         repeat(2) { mainClock.advanceTimeByFrame() }
@@ -61,9 +61,9 @@ class BuddyHuginnMeadowTest {
         val rowOf = letters.withIndex().associate { (row, letter) -> ink(meadow.palette.getValue(letter)) to row }
         // Down its left edge nothing stands before it.
         val rows = (0 until all.height).mapNotNull { rowOf[all[1, it]] }
-        assertEquals((rows.first()..rows.last()).flatMap { row -> List(3) { row } }, rows, "row by row")
+        assertEquals((rows.first()..rows.last()).flatMap { row -> List(pixel) { row } }, rows, "row by row")
         val middle = onNodeWithTag("$BUDDY_PAGE_TAG.it").getUnclippedBoundsInRoot().let { (it.left + it.right).value / 2 }.toInt()
-        return Seen(rows.first()..rows.last(), (0 until all.height).count { all[middle, it] == ink(its) } / 3)
+        return Seen(rows.first()..rows.last(), (0 until all.height).count { all[middle, it] == ink(its) } / pixel)
     }
 
     @Test
@@ -81,7 +81,10 @@ class BuddyHuginnMeadowTest {
         assertEquals(Seen(44..149, 32), seen(320.dp, talks = false))
         assertEquals(Seen(11..138, 32), seen(320.dp, talks = true))
         // Where there is room for more than that anyhow nothing is another way, nor where there is none for both of them, nor where a picture may be as high as it likes.
-        for (high in listOf(480.dp, 180.dp, Dp.Infinity)) assertEquals(seen(high, talks = false), seen(high, talks = true), "$high")
+        for (high in listOf(180.dp, Dp.Infinity)) assertEquals(seen(high, talks = false), seen(high, talks = true), "$high")
+        assertEquals(Seen(0..159, 32), seen(480.dp, talks = true))
+        // On any other evening it is seen from nearer there instead.
+        assertEquals(Seen(30..149, 32), seen(480.dp, talks = false, pixel = 4))
         assertEquals(Seen(0..149, 32), seen(Dp.Infinity, talks = true))
     }
 }

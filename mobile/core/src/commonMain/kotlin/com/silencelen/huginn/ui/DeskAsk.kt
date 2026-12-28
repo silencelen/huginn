@@ -23,6 +23,6 @@ object DeskAsk {
         val buddy = view.buddy ?: return false
         return answer == null && able && here && buddy.bornAt > 0 && nowMs - buddy.bornAt >= AFTER_MS && buddy.mood?.stroll == true &&
             !state.away && !state.asleep && !state.travels && state.act == null && view.hush == null &&
-            view.idea == null && !view.canHatch && BuddyWords.said(view, nowMs) == null
+            view.idea == null && !view.canHatch && state.said(nowMs) == null
     }
 }

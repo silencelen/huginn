@@ -37,6 +37,21 @@ class TuneSoundTest {
         }
     }
 
+    /** A string or a tooth rings on where the time of its note is over, and a steady voice does not. */
+    @Test fun a_note_whose_time_is_over_is_not_cut_off() {
+        for (voice in listOf(TuneVoice.MUSIC_BOX, TuneVoice.GUITAR)) for (pitch in listOf(48, 64, 79)) {
+            val all = TuneSound.samples(listOf(TuneBar(0, 1, pitch)), voice)
+            // Without the small room round it there is only that note.
+            val dry = DoubleArray(all.size)
+            val back = (0.13 * TuneSound.RATE).roundToInt()
+            for (i in dry.indices) dry[i] = all[i] - if (i < back) 0.0 else 0.16 * dry[i - back]
+            val ends = ((TuneSound.STEP + voice.tail) * TuneSound.RATE).roundToInt()
+            fun most(from: Double, to: Double) = (ends - (from * TuneSound.RATE).toInt() until ends - (to * TuneSound.RATE).toInt()).maxOf { abs(dry[it]) }
+            assertTrue(most(0.04, 0.02) > 60, "$voice $pitch rings still: ${most(0.04, 0.02)}")
+            assertTrue(most(0.001, 0.0) < 0.05 * most(0.04, 0.02) + 3, "$voice $pitch: ${most(0.001, 0.0)} at its end, and ${most(0.04, 0.02)} shortly before that")
+        }
+    }
+
     @Test fun nothing_to_play_is_no_sound() = assertEquals(0, TuneSound.samples(emptyList(), TuneVoice.FLUTE).size)
 
     @Test fun a_tune_sounds_on_what_it_was_made_for() =

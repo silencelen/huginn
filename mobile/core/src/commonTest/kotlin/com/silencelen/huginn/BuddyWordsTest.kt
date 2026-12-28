@@ -1,6 +1,8 @@
 package com.silencelen.huginn
 
 import com.silencelen.huginn.data.Buddy
+import com.silencelen.huginn.data.BuddyBusy
+import com.silencelen.huginn.data.BuddyHush
 import com.silencelen.huginn.data.BuddyLine
 import com.silencelen.huginn.data.BuddyMood
 import com.silencelen.huginn.data.BuddyOuting
@@ -11,6 +13,7 @@ import com.silencelen.huginn.data.GardenFind
 import com.silencelen.huginn.data.GardenOuting
 import com.silencelen.huginn.ui.BuddyWords
 import com.silencelen.huginn.ui.GardenWords
+import com.silencelen.huginn.ui.TimeFormat
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -28,6 +31,20 @@ class BuddyWordsTest {
         assertNull(BuddyWords.treatWithReason(failed.copy(error = null), t + 1000))
         assertNull(BuddyWords.treatWithReason(failed, t + BuddyWords.SAID_FOR_MS))
         assertNull(BuddyWords.treatWithReason(BuddyTreat(1, "meal", "cooking"), t))
+    }
+
+    @Test
+    fun `that it is to be quiet is said with when that ends`() {
+        // Ten in the morning, by a clock of 24 hours.
+        val (fmt, ten) = TimeFormat() to 1_799_971_200_000L + 10 * 3_600_000L
+        fun until(ms: Long, now: Long = ten) = BuddyWords.quiet(BuddyView(hush = BuddyHush(ms)), now, fmt)
+        assertNull(BuddyWords.quiet(BuddyView(), ten, fmt))
+        assertNull(until(ten), "that is over")
+        assertEquals("It is quiet until 11:00", until(ten + 3_600_000))
+        // For the rest of the day: that is so many whole minutes.
+        val midnight = ten + 14 * 3_600_000L
+        for (off in listOf(-59_000L, 0L, 59_000L)) assertEquals("It is quiet for today", until(midnight + off))
+        assertEquals("It is quiet until tomorrow at 00:30", until(midnight + 30 * 60_000, now = midnight - 30 * 60_000))
     }
 
     @Test
@@ -145,5 +162,60 @@ class BuddyWordsTest {
         assertEquals("An egg", BuddyWords.picture(BuddyView()))
         assertEquals("Skaii, calm", BuddyWords.picture(BuddyView(buddy = Buddy(name = "Skaii", mood = BuddyMood(mood = "content")))))
         assertEquals("Skaii", BuddyWords.picture(BuddyView(buddy = Buddy(name = "Skaii"))))
+    }
+
+    @Test
+    fun `while nobody asks how it is there is only what somebody has to know`() {
+        fun rests(mood: BuddyMood?, on: BuddyOuting? = null, busy: BuddyBusy? = null) = BuddyWords.rest(BuddyView(buddy = Buddy(name = "Skaii", stage = "grown", mood = mood), outing = on, busy = busy))
+        val calm = BuddyMood(pose = "idle", mood = "content", energy = 64)
+        assertNull(rests(calm))
+        assertNull(rests(calm.copy(mood = "anxious")))
+        assertEquals("2 prompts waiting", rests(calm.copy(pose = "waiting", mood = "waiting", sign = 2)))
+        assertEquals("disk nearly full", rests(calm.copy(outfit = "helmet", weather = "fog")))
+        assertEquals("by the sea, fishing", rests(calm, on = BuddyOuting(1, "sea", "there", "fish")))
+        assertEquals("at its vegetable patch, watering", rests(calm, busy = BuddyBusy("waters")))
+        assertEquals("taking a nap · server can't keep up", rests(calm.copy(pose = "napping", outfit = "helmet", weather = "storm")))
+        assertNull(BuddyWords.rest(BuddyView()))
+    }
+
+    @Test
+    fun `what is left of the plan is said in words`() {
+        assertEquals("64% of the plan is left.", BuddyWords.left(BuddyMood(energy = 64)))
+        assertNull(BuddyWords.left(BuddyMood(energy = 0)), "that nothing is left is why it is worn out")
+        assertNull(BuddyWords.left(BuddyMood()))
+        assertNull(BuddyWords.left(null))
+    }
+
+    @Test
+    fun `what it said last is there for a day, with how long ago that was`() {
+        fun said(ago: Long, text: String = "All green.") = BuddyWords.last(BuddyView(lines = listOf(BuddyLine(1, t - 99, "Before."), BuddyLine(2, t - ago, text))), t)
+        assertEquals("just now: “All green.”", said(5_000))
+        assertEquals("5m ago: “All green.”", said(5 * 60_000))
+        assertEquals("23h ago: “All green.”", said(24 * 3_600_000 - 1))
+        assertNull(said(24 * 3_600_000))
+        assertNull(said(0, " "))
+        assertNull(BuddyWords.last(BuddyView(), t))
+    }
+
+    @Test
+    fun `its face at the edge says that it would like to ask something`() {
+        assertEquals("Skaii would like to ask you something", BuddyWords.wants(BuddyView(buddy = Buddy(name = "Skaii"))))
+        assertEquals("It would like to ask you something", BuddyWords.wants(null))
+    }
+
+    @Test
+    fun `where there is little room it says the same in fewer words`() {
+        fun rests(mood: BuddyMood, on: BuddyOuting? = null, busy: BuddyBusy? = null) = BuddyWords.rests(BuddyView(buddy = Buddy(name = "Skaii", mood = mood), outing = on, busy = busy))
+        assertEquals(emptyList(), rests(BuddyMood(pose = "idle", mood = "content")))
+        assertEquals(listOf("on its lookout, looking at the stars", "on its lookout"), rests(BuddyMood(pose = "idle", mood = "content"), busy = BuddyBusy("stars")))
+        assertEquals(
+            listOf("by the sea, fishing · disk nearly full", "by the sea · disk nearly full", "disk nearly full"),
+            rests(BuddyMood(pose = "idle", mood = "content", weather = "fog", outfit = BuddyMood.HELMET), on = BuddyOuting(1, "sea", GardenOuting.THERE, "fish")),
+        )
+        assertEquals(listOf("2 prompts waiting"), rests(BuddyMood(pose = "waiting", mood = "waiting", sign = 2)))
+        val made = BuddyTreat(1, "meal", "done", doneAt = t, work = BuddyWork("w1", "postcard", "The long winter", "travel-museum"))
+        assertEquals("made a postcard: The long winter" to "made a postcard", BuddyWords.treat(made, t) to BuddyWords.treatInBrief(made, t))
+        assertEquals("making something…", BuddyWords.treatInBrief(BuddyTreat(1, "meal", "cooking"), t))
+        assertNull(BuddyWords.treatInBrief(made, t + BuddyWords.MADE_FOR_MS))
     }
 }

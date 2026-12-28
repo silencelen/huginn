@@ -2,12 +2,16 @@ package com.silencelen.huginn.ui
 
 import com.silencelen.huginn.data.BuddyState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
@@ -42,6 +46,8 @@ data class DeskWindow(val id: Long, val box: DeskBox)
  * @param door its place in huginn's own window, if that can be seen on this screen
  * @param clockLeft the clock is on the left there, and so is its side
  * @param quiet this is no time to be out: something is as large as the screen, or nobody is there
+ * @param ours it is so only because huginn's own window is the one in use. What it has to tell it tells all the same.
+ * @param nobody so many milliseconds ago somebody was last there, where nobody is now. Null: somebody is
  */
 data class DeskSight(
     val screen: DeskScreen,
@@ -52,6 +58,8 @@ data class DeskSight(
     val door: BuddySpot? = null,
     val clockLeft: Boolean = false,
     val quiet: Boolean = false,
+    val ours: Boolean = false,
+    val nobody: Long? = null,
 )
 
 /** What it can ask of the desktop. It does so while it is out there, and once when it is about to go. */
@@ -72,16 +80,27 @@ interface Desktop {
  *
  * @param low how far down behind the lower edge it is still, or is again, in dp
  * @param runs it is faster than it walks, and so are its legs
+ * @param peeks no more of it is there than what looks over the lower edge ([BuddyState.peek])
  */
-data class DeskOut(val at: BuddySpot, val clip: String, val mirrored: Boolean = false, val low: Float = 0f, val screen: DeskScreen, val runs: Boolean = false) {
+data class DeskOut(val at: BuddySpot, val clip: String, val mirrored: Boolean = false, val low: Float = 0f, val screen: DeskScreen, val runs: Boolean = false, val peeks: Boolean = false) {
     /** Whether [point] is on its picture, or as good as that. */
-    fun covers(point: BuddySpot): Boolean = abs(point.x - at.x) <= DeskWalk.BROAD && at.y - point.y in -DeskWalk.STEP..DeskWalk.HIGH - low
+    fun covers(point: BuddySpot): Boolean = abs(point.x - at.x) <= DeskWalk.BROAD && at.y - point.y in -DeskWalk.STEP..DeskWalk.HIGH - maxOf(low, if (peeks) DeskWalk.EYES else 0f)
 }
+
+/**
+ * What it tells now, standing [at] that place: [call], and who else waits for a turn after that ([next]).
+ *
+ * @param paper it holds up a sheet of paper with all of these on it, and its person chooses which of them is told first ([DeskWalk.choose])
+ */
+data class DeskTells(val call: DeskCall, val next: List<DeskCall>, val at: BuddySpot, val paper: List<DeskCall> = emptyList())
 
 /** What a press on it is. */
 enum class DeskPress {
-    /** Not meant for it: it has only just come there, or it has come to the pointer and not the pointer to it. */
+    /** Not meant for it: it, or what it tells, has only just come there, or it has come to the pointer and not the pointer to it. */
     NONE,
+
+    /** It is telling something, and somebody wants to see that. */
+    CALL,
 
     /** Its sign is up, and somebody wants to see what waits. */
     SIGN,
@@ -100,6 +119,11 @@ enum class DeskPress {
  * rides along, or to a few places on the lower edge where there is nothing to sit on. Petted, it runs after the
  * pointer for a while ([play]). It is gone at once when the desktop is not to be disturbed ([DeskSight.quiet]).
  *
+ * What it has to tell ([DeskCalls]) goes before all of that. It climbs up from behind the lower edge at once: first its eyes, and
+ * for somebody who waits then all of it, with a hop, and it calls its person. For news it only looks over the edge until that has been read. Asleep it comes
+ * all the same, half asleep. Where nobody answers it goes down again until only its eyes are there, and comes up as soon as somebody points
+ * at it, or somebody else asks. To whoever comes back after a long time it shows all there is on a sheet of paper.
+ *
  * Where the pointer rests somebody is about to press what is there. So it comes up, lands and stands right beside that,
  * stops short of it on its way, and does not stay where the pointer has come to rest on it. A press is only for the
  * buddy once the pointer has come to it, and not in its first moment at a place ([meant]).
@@ -108,6 +132,7 @@ enum class DeskPress {
  * while it is out, more often while the window under it moves.
  *
  * @param refresh has the server asked how it feels: what was heard last may be old while no window shows it
+ * @param voice it calls its person
  */
 class DeskWalk(
     private val now: () -> Long,
@@ -115,8 +140,10 @@ class DeskWalk(
     private val clock: BuddyClock = BuddyClock(),
     private val chance: () -> Float = { Random.nextFloat() },
     private val refresh: suspend () -> Unit = {},
+    private val absence: DeskAbsence = DeskAbsence(now),
+    private val voice: () -> Unit = {},
 ) {
-    private enum class Errand { SIGN, STROLL }
+    private enum class Errand { TELL, SIGN, STROLL }
 
     /** It cannot stay out for another moment. */
     private class Gone : CancellationException("home at once")
@@ -124,12 +151,68 @@ class DeskWalk(
     private val _out = MutableStateFlow<DeskOut?>(null)
     val out: StateFlow<DeskOut?> = _out.asStateFlow()
 
-    /** Its menu is open, and would not come along. */
+    private val _tells = MutableStateFlow<DeskTells?>(null)
+    /** What it tells just now. Null: nothing. */
+    val tells: StateFlow<DeskTells?> = _tells.asStateFlow()
+
+    private val _telling = MutableStateFlow<Boolean?>(null)
+    /** Whether it can tell what there is: it is at that, or on its way (true), or it has looked and cannot come just now (false). Null: there is nothing, or it has not looked yet. */
+    val telling: StateFlow<Boolean?> = _telling.asStateFlow()
+
+    /** There are bubbles round it, which would not come along. */
     var held = false
+
+    /** Somebody has the pointer on what it tells. */
+    var reads = false
+
+    /** What of the paper it holds up can be read there, by the keys: whoever draws that knows what it has room for. Null: all of it. */
+    var drawn: Set<String>? = null
 
     private var state: StateFlow<BuddyState> = MutableStateFlow(BuddyState())
     private var waiting: StateFlow<Set<String>> = MutableStateFlow(emptySet())
     private var still = false
+
+    /** What there is to tell, when it looks next whether it can, and what goes on while it does. */
+    private var calls: DeskCalls? = null
+    private var tellAt = 0L
+    private var tries = 0
+    private lateinit var beside: CoroutineScope
+    private var glad = false
+
+    /**
+     * For what it has called its person, by the keys: which question that was and what it asks, since when somebody had waited there, and when it
+     * called. Nobody may have been there to hear that ([unheard]), and then it calls [again], but no third time. And when it last did for anybody.
+     */
+    private class Rang(var nth: Long, var asks: String, var since: Long?, val at: Long, val again: Boolean) { var unheard = false }
+    private val called = HashMap<String, Rang>()
+    private var calledAt: Long? = null
+
+    /** When its person was last seen to be back. And that was only something that has bumped into the table: nobody has touched anything since this. */
+    private var cameBack: Long? = null
+    private var bumped: Long? = null
+
+    /** News that it has shown then, and that is over the next time. */
+    private var unseen = emptySet<DeskCall>()
+
+    /** Nobody has answered, and no more than its eyes are there: it is there with those just now, or will be when it comes next. */
+    private var lurks = false
+
+    /** It goes down to its eyes, or there is no more of it than those: a press there only fetches it. And there was one, where a pointer may not have come first. */
+    private var low = false
+        set(value) { if (value && !field) wakes = false; field = value }
+    private var wakes = false
+
+    /** What it told last, by its key and since when that waited. Nobody has minded that since then, and it is there for no longer than this. */
+    private var toldOf: Pair<String, Long?>? = null
+    private var aloneAt = 0L
+    private var patience = MINDS_MS
+
+    /** All there is stands on the paper it holds up, and this is what was on that last, by the keys. */
+    private var paper = false
+    private var laid = emptySet<String>()
+
+    /** When it began to tell what it tells now. */
+    private var toldAt = 0L
 
     /** What waits, and since when it knows of that here. */
     private val since = mutableMapOf<String, Long>()
@@ -181,7 +264,12 @@ class DeskWalk(
 
     /** A press on it, at [at] of its screen. */
     fun press(at: BuddySpot): DeskPress {
-        if (!meant(at)) return DeskPress.NONE
+        if (low) wakes = true
+        if (!meant(at) || low) return DeskPress.NONE
+        // Who presses in the first moment has meant what it told before.
+        if (_tells.value != null) return if (now() - toldAt >= MEANT_MS) DeskPress.CALL else DeskPress.NONE
+        // It is just coming up with that, or going down again. Nothing of it can be read yet.
+        if (_telling.value == true) return DeskPress.NONE
         if (state.value.view?.buddy?.mood?.sign != null) {
             sent = true
             return DeskPress.SIGN
@@ -204,7 +292,36 @@ class DeskWalk(
     }
 
     /** Its person does not want it there now: it goes down where it is, and nothing fetches it for an hour. What waits by then it leaves alone for longer. */
-    fun sendHome() { sent = true; times = RARELY; homeUntil = now() + HOME_MS }
+    fun sendHome() { sent = true; times = RARELY; homeUntil = now() + HOME_MS; if (_tells.value != null || low) later() }
+
+    /** What it tells is to wait for a while, and then its person is called again. What it has shown of the news has been read. */
+    fun later() { read(); calls?.later(); called.clear() }
+
+    /** On the paper it holds up somebody has chosen [key]: that comes next, and after it whoever else asks. */
+    fun choose(key: String) { read(key); calls?.first(key); called[key]?.since = calls?.since(key) }
+
+    /** On that there is nothing to choose, and somebody has read it. */
+    fun putsAway() = read()
+
+    /** The paper is put away. The news on it have been read there, but for [key] and for what it had no room for: that is still to be told. */
+    private fun read(key: String? = null) {
+        if (!paper) return
+        paper = false
+        calls?.laidOut?.value = false
+        calls?.told(news().filter { it.key != key })
+    }
+
+    /** The news that can be read on the paper it holds up. */
+    private fun news(): List<DeskCall> = _tells.value?.paper.orEmpty().filter { !it.asks && drawn?.contains(it.key) != false }
+
+    /** What it tells has got its answer. */
+    fun answered() { glad = true }
+
+    /**
+     * It is not to tell anything any more, and is not at that ([follow] without calls). Where it is to again it begins with all of it, and
+     * not with no more than its eyes. Whom it has called for it knows still: nobody is called for the same twice.
+     */
+    fun hushed() { paper = false; lurks = false }
 
     /**
      * Lives on the desktop for as long as another program has the keyboard and it may go there. Cancelled, it is at
@@ -212,11 +329,15 @@ class DeskWalk(
      *
      * @param waiting what waits for its person, each by a name of its own
      * @param still nothing moves on this computer: it does not stroll, and what waits it shows standing at its place
+     * @param calls what it has to tell, for which it goes at once
      */
-    suspend fun follow(state: StateFlow<BuddyState>, waiting: StateFlow<Set<String>>, still: Boolean = false) {
+    suspend fun follow(state: StateFlow<BuddyState>, waiting: StateFlow<Set<String>>, still: Boolean = false, calls: DeskCalls? = null) {
         this.state = state
         this.waiting = waiting
         this.still = still
+        this.calls = calls
+        tellAt = 0
+        tries = 0
         if (clock.nextAt == null) clock.nextAt = now() + rest()
         // While its person was in huginn's window nothing waited for them unseen, and now they are here.
         since.clear()
@@ -224,12 +345,14 @@ class DeskWalk(
         refused = 0
         try {
             coroutineScope {
+                beside = this
                 launch { waiting.collect { note(it) } }
-                delay(AWAY_MS)
+                withTimeoutOrNull(AWAY_MS) { if (calls == null) delay(AWAY_MS) else calls.turns.first { it.isNotEmpty() } }
                 while (true) {
                     val errand = due()
+                    val walks = clock.nextAt ?: now()
                     // Also when it is cut off: it does not start over each time its person turns away again.
-                    clock.nextAt = now() + rest()
+                    if (errand != Errand.TELL) clock.nextAt = now() + rest()
                     coroutineScope {
                         val outing = launch { trip(errand) }
                         val end = launch { lost(); outing.cancel() }
@@ -237,7 +360,8 @@ class DeskWalk(
                         end.cancel()
                     }
                     atHome()
-                    clock.nextAt = now() + rest()
+                    // Whoever has much to tell goes for its walks all the same, only not right after that.
+                    clock.nextAt = if (errand == Errand.TELL) maxOf(walks, now() + PUT_OFF_MS) else now() + rest()
                     laterAt = now() + LATER_MS
                 }
             }
@@ -249,8 +373,11 @@ class DeskWalk(
     private fun atHome() {
         if (shows) shownAt = now()
         shows = false
+        _tells.value = null
+        _telling.value = null
         _out.value = null
         held = false
+        reads = false
         seat = null
     }
 
@@ -290,14 +417,70 @@ class DeskWalk(
     /** From one time to the next for the same: ten minutes at first, then twice that, and so on. */
     private fun pause(): Long = BuddyWalk.AGAIN_MS shl (times - 1).coerceIn(0, RARELY - 1)
 
+    /** What it is to tell now. */
+    private fun told(): DeskCall? = calls?.due()?.firstOrNull()
+
+    /** How it looks there now. Whoever has been away for long is called again, and shown all of it. After a short while it is as it was. */
+    private suspend fun looks(seat: Long?): DeskSight? {
+        val sight = desktop.look(seat)
+        if (sight == null) { absence.blind(); return null }
+        val nobody = sight.nobody ?: bumped?.let { at -> desktop.idle()?.takeIf { now() - it <= at } }
+        if (nobody == null) {
+            bumped = null
+            if (absence.gone.value) cameBack = now()
+        }
+        if (absence.saw(nobody, film = nobody == null && sight.quiet && !sight.ours)) { called.clear(); lurks = false }
+        // After some minutes they have not heard what it called for since they had gone.
+        absence.wentAt?.let { went -> for (it in called.values) if (it.at > went && !it.again) it.unheard = true }
+        return if (nobody == sight.nobody) sight else sight.copy(quiet = true, ours = false, nobody = nobody)
+    }
+
+    /**
+     * [news] that nobody can have seen is not over: nothing has been touched since somebody seemed to be back. It goes home with that until somebody
+     * is. That is so once for each of them, as it comes again only when something has been touched.
+     */
+    private suspend fun unlessUnseen(news: List<DeskCall>) {
+        val back = cameBack ?: return
+        if (desktop.idle()?.let { now() - it <= back } != true) return
+        val first = news - unseen
+        if (first.isEmpty()) return
+        calls?.told(news - first.toSet())
+        unseen = unseen.intersect(calls?.each().orEmpty().toSet()) + first
+        bumped = back
+        throw Gone()
+    }
+
+    /** Whether it can: also asleep, and where its server does not answer just now. Not from a trip or a journey, nor while somebody wants it to be quiet. */
+    private fun BuddyState.speaks(): Boolean = view?.let { it.buddy != null && it.hush == null && it.outing?.isOut != true } == true && !travels && opening == null && sheet?.steps(BuddyClips.NOW).orEmpty().isNotEmpty()
+
     /** Waits until there is something to go out for, and nothing against it. */
     private suspend fun due(): Errand {
+        var last: List<DeskCall>? = null
         while (true) {
             val names = waiting.value
+            val told = calls?.due().orEmpty()
+            if (told != last) { last = told; tellAt = 0; tries = 0 }
+            keepsPaper()
+            if (told.isEmpty()) { _telling.value = null; lurks = false }
+            else if (homeUntil > now()) _telling.value = false
+            else if (tellAt <= now()) {
+                if (may(Errand.TELL)) { _telling.value = true; return Errand.TELL }
+                _telling.value = false
+                tellAt = now() + (TELL_AGAIN_MS shl tries++.coerceAtMost(2))
+                continue
+            }
             val signAt = signAt()
-            val at = minOf(signAt ?: Long.MAX_VALUE, if (still || state.value.available == false) Long.MAX_VALUE else maxOf(clock.nextAt ?: now(), homeUntil))
+            val at = minOf(
+                signAt ?: Long.MAX_VALUE, if (still || state.value.available == false) Long.MAX_VALUE else maxOf(clock.nextAt ?: now(), homeUntil),
+                if (told.isEmpty()) Long.MAX_VALUE else maxOf(tellAt, homeUntil),
+            )
             if (at > now()) {
-                if (at == Long.MAX_VALUE) waiting.first { it != names } else withTimeoutOrNull(at - now()) { waiting.first { it != names } }
+                val news = merge(waiting.filter { it != names }, calls?.turns?.filter { it != told } ?: emptyFlow())
+                // Whoever comes back is told at once. Whether anything has been used there is asked much more easily than how it looks.
+                val empty = told.isNotEmpty() && homeUntil <= now() && absence.gone.value
+                val until = if (empty) minOf(at, now() + BACK_MS) else at
+                if (until == Long.MAX_VALUE) news.first() else withTimeoutOrNull(until - now()) { news.first() }
+                if (empty && (desktop.idle() ?: Long.MAX_VALUE) < BACK_MS) tellAt = minOf(tellAt, now())
                 continue
             }
             val errand = if (signAt == at) Errand.SIGN else Errand.STROLL
@@ -309,7 +492,16 @@ class DeskWalk(
 
     /** Looks out first, and asks the server only when it could go. */
     private suspend fun may(errand: Errand): Boolean {
-        if (desktop.look(null)?.quiet != false) return false
+        val sight = looks(null) ?: return false
+        if (sight.quiet && !(errand == Errand.TELL && sight.ours)) return false
+        if (errand == Errand.TELL) {
+            // It could go, and is about to: until it knows how it is nobody else has to say it.
+            _telling.value = null
+            // Nobody who waits is to wait for that as well: what is new of it is there with its next picture.
+            val asked = beside.launch { refresh() }
+            withTimeoutOrNull(if (state.value.speaks()) ASKED_MS else ASKED_LONG_MS) { asked.join() }
+            return state.value.speaks()
+        }
         refresh()
         val s = state.value
         return s.act == null && if (errand == Errand.SIGN) signs() else s.well() && s.strolls()
@@ -336,14 +528,19 @@ class DeskWalk(
         feltAt = -1
         met = false
         found = null
-        here = desktop.look(null)?.takeIf { !it.quiet } ?: return
+        here = looks(null)?.takeIf { !it.quiet || first == Errand.TELL && it.ours } ?: return
         lookedAt = now()
+        glad = false
+        if (first == Errand.TELL) return tell()
         if (still) return post()
         val door = here.door
         if (door == null) rise() else { put(door, BuddyClips.NOW); land(HUMP, ::floor) { door.x } }
         if (first == Errand.SIGN) show() else stroll()
         if (first == Errand.STROLL && !sent && signDue()) show()
-        leave()
+        while (waitsUp()) stand(LOOK_MS)
+        if (sent || told() == null || !state.value.speaks()) return leave()
+        if (seat != null) down { !sent }
+        tell()
     }
 
     /** Up from behind the lower edge, slower the more of it can be seen, and a look round before it goes anywhere. Where there is no room beside the pointer it does not come. */
@@ -358,12 +555,12 @@ class DeskWalk(
     /** Down behind it again where it is. */
     private suspend fun sink() {
         val was = _out.value ?: return
-        during(RISE_MS) { t -> _out.value = was.copy(clip = BuddyClips.NOW, low = t * t * TALL) }
+        during(RISE_MS) { t -> _out.value = was.copy(clip = BuddyClips.NOW, low = maxOf(was.low, t * t * TALL)) }
     }
 
     private suspend fun leave() {
         while (waitsUp()) stand(LOOK_MS)
-        val walks = { !sent && !strayed() && state.value.legs().isNotEmpty() }
+        val walks = { !sent && !strayed() && state.value.legs().isNotEmpty() && told() == null }
         if (seat != null) down(walks)
         if (walks()) {
             val door = here.door
@@ -380,6 +577,193 @@ class DeskWalk(
         cameAt = now()
         put(BuddySpot(x, line.y), BuddyClips.NOW)
         showing { stand(LOOK_MS) }
+    }
+
+    // ---- with something to tell
+
+    /** Tells all there is, one after the other, and goes down again where it is. */
+    private suspend fun tell() {
+        _telling.value = true
+        try {
+            patience = MINDS_MS
+            while (!sent && state.value.speaks()) {
+                val first = told() ?: break
+                calls?.laidOut?.value = lays()
+                if (strayed()) {
+                    sink()
+                    here = other?.second ?: here
+                    feltAt = -1
+                    other = null
+                    _out.value = null
+                }
+                // Somebody asks who has not asked before, or nobody does any more: then there is nothing to keep quiet about.
+                if (fresh() || !first.asks) lurks = false
+                low = lurks
+                if (_out.value == null) { climb(slowly = state.value.asleep, briefly = lurks || !first.asks && !lays()); aloneAt = now() }
+                if (lurks) { waits(); continue }
+                // Only now: a computer that wakes hears of one thing a moment after the other.
+                val call = told() ?: break
+                paper = lays()
+                if (paper) { absence.told(); laid = keysOf(calls?.each()) }
+                calls?.laidOut?.value = paper
+                rings()
+                if (call.asks || paper) hop()
+                if (paper) holds() else tell(call)
+                if (glad) { glad = false; if (!still && !sent && !state.value.asleep) jump(GLAD) }
+                low = lurks
+                if (lurks) { if (!still) sink(); climb(slowly = state.value.asleep, briefly = true) }
+                else if (told() != null) stays(BETWEEN_MS)
+            }
+            if (told() == null) { paper = false; lurks = false }
+        } finally { low = false; calls?.laidOut?.value = false }
+        if (!still) sink()
+    }
+
+    /** Whether all there is goes on a paper: for whoever is back after a long time, and again where it had to leave that for a while. Not for one thing alone. */
+    private fun lays(): Boolean = (paper || absence.back) && calls?.each().orEmpty().size > 1
+
+    /** The paper is for whoever has been away: it does not stay for one thing alone, nor for others than were on it. */
+    private fun keepsPaper() { if (paper) keysOf(calls?.each()).let { all -> paper = all.size > 1 && all.any { it in laid } } }
+    private fun keysOf(all: List<DeskCall>?): Set<String> = all.orEmpty().mapTo(HashSet()) { it.key }
+
+    /** Whether somebody asks for whom it has not called its person. */
+    private fun fresh(): Boolean = calls?.due().orEmpty().any(::isNew)
+
+    /**
+     * Whether it has not called for what [call] asks. It is the same question for as long as it says the same but for the numbers in it, as where a
+     * clock goes on, and where only now somebody could read it. Another one of a session that has waited all the time has to wait until a minute
+     * after the last call: some questions read another way each time.
+     */
+    private fun isNew(call: DeskCall): Boolean {
+        if (!call.asks) return false
+        val was = called[call.key] ?: return true
+        val since = calls?.since(call.key) ?: return false
+        if (was.unheard) return true
+        val asks = asks(call)
+        if (was.nth != call.nth && (was.since != since || was.asks != asks)) return was.since != since || now() - was.at >= ONCE_MS
+        was.nth = call.nth
+        was.asks = asks
+        was.since = since
+        return false
+    }
+
+    /** What [call] asks, but for the numbers in it. */
+    private fun asks(call: DeskCall): String = (listOf(call.words, call.about) + call.answers.map { it.words }).joinToString("\n").filterNot { it.isDigit() }
+
+    /** It calls its person for whoever asks: for each of them once, and once for all who ask within a few seconds. */
+    private fun rings() {
+        val fresh = calls?.due().orEmpty().filter(::isNew)
+        if (fresh.isNotEmpty() && calledAt?.let { now() - it < CALLS_MS } != true) { calledAt = now(); voice() }
+        if (fresh.isNotEmpty()) { aloneAt = now(); patience = MINDS_MS }
+        for (it in fresh) called[it.key] = Rang(it.nth, asks(it), calls?.since(it.key), now(), again = called[it.key]?.unheard == true)
+    }
+
+    /** Only its eyes are there, and somebody still waits: until somebody points at it for a moment, or there is something new. */
+    private suspend fun waits() {
+        var since: Long? = null
+        while (!sent && !strayed() && state.value.speaks() && !fresh() && told()?.asks == true) {
+            keepsPaper()
+            point()
+            since = if (met && !waitsUp()) since ?: now() else null
+            if (wakes || since != null && now() - since >= POINTS_MS) { lurks = false; aloneAt = now(); patience = AGAIN_MS; return }
+            stays(HAND_MS)
+        }
+    }
+
+    /** Whether nobody has minded what it tells for long enough. Whoever reads so many [letters] of it may be at that for a while. */
+    private fun alone(letters: Int): Boolean {
+        if (reads || waitsUp()) aloneAt = now()
+        return now() - aloneAt >= patience + letters * LETTER_MS
+    }
+
+    /** Up from behind the lower edge at its side. Awake it looks over that first, and not for long where that is all there is to come. */
+    private suspend fun climb(slowly: Boolean, briefly: Boolean) {
+        val line = floor()
+        val side = line.clamp(if (here.clockLeft) line.left + RISE_AT else line.right - RISE_AT)
+        val at = BuddySpot(beside(side, line) ?: side, line.y)
+        cameAt = now()
+        val looks = state.value.peek?.steps(BuddyClips.NOW).orEmpty().isNotEmpty()
+        if (still) return put(at, BuddyClips.NOW, low = if (lurks && !looks) EYES else 0f, peeks = briefly && looks)
+        // Half asleep all of it comes at once, if any of it has to be there for longer.
+        val peeks = looks && (briefly || !slowly)
+        val end = if (peeks || slowly && !briefly) 0f else EYES
+        during(if (slowly) WAKES_MS else PEEKS_MS) { t -> cameAt = now(); put(at, BuddyClips.NOW, low = end + (1 - t) * (1 - t) * (TALL - end), peeks = peeks) }
+        if (!slowly) stays(if (briefly) BETWEEN_MS else EYES_MS)
+    }
+
+    /** All of it, where it has only looked over the edge until now. */
+    private suspend fun hop() {
+        val o = _out.value ?: return
+        if (!o.peeks && o.low == 0f) return
+        aloneAt = now()
+        val sleeps = state.value.asleep
+        if (still) put(o.at, BuddyClips.NOW)
+        else {
+            during(if (sleeps) WAKES_MS else STEPS_UP_MS) { t -> put(o.at, BuddyClips.NOW, low = (1 - t) * EYES) }
+            if (!sleeps) jump(HOP)
+        }
+        // Whoever has pressed on its eyes, and once more because nothing seemed to come of that, has not seen what it tells.
+        cameAt = now()
+    }
+
+    /** Until that is over, or for news until it has been read. What it tells stands beside it, so it stays where it is. */
+    private suspend fun tell(call: DeskCall) {
+        var left = READS_MS + (call.title.length + call.words.length) * LETTER_MS + if (call.answers.isEmpty()) 0 else CHOOSES_MS
+        val of = call.key to calls?.since(call.key)
+        val news = if (call.of == listOf(call.key)) listOf(call) else calls?.each().orEmpty().filter { !it.asks && it.key in call.of }
+        if (toldOf != of) { toldOf = of; aloneAt = now(); patience = MINDS_MS }
+        try {
+            while (!sent && !strayed() && state.value.speaks()) {
+                val all = calls?.due().orEmpty()
+                if (all.firstOrNull() != call) return
+                if (left <= 0) { unlessUnseen(news); absence.told(); calls?.told(news); return }
+                if (fresh()) rings()
+                if (call.asks && alone(call.about.length + call.words.length)) { lurks = true; return }
+                says(DeskTells(call, all.drop(1).filter { it.asks }, _out.value?.at ?: return))
+                // They have begun with one of them, and go on like that. News is no beginning: more may come right after it.
+                if (call.asks) absence.told()
+                stays(LOOK_MS)
+                if (!call.asks && !reads && !waitsUp()) left -= LOOK_MS
+            }
+        } finally {
+            _tells.value = null
+            reads = false
+        }
+    }
+
+    private fun says(it: DeskTells) {
+        if (_tells.value == null) toldAt = now()
+        _tells.value = it
+    }
+
+    /** Holds up the paper with all there is, until somebody has chosen from it, or where nobody asks anything until it has been read. */
+    private suspend fun holds() {
+        aloneAt = now()
+        try {
+            while (paper && !sent && !strayed() && state.value.speaks()) {
+                val all = calls?.each().orEmpty()
+                if (all.isEmpty()) return
+                if (fresh()) rings()
+                if (alone(all.sumOf { it.words.length })) {
+                    lurks = all.any { it.asks }
+                    if (!lurks) { unlessUnseen(news()); read() }
+                    return
+                }
+                laid = keysOf(all)
+                says(DeskTells(all.first(), all.drop(1), _out.value?.at ?: return, paper = all))
+                stays(LOOK_MS)
+            }
+        } finally {
+            _tells.value = null
+            reads = false
+            drawn = null
+        }
+    }
+
+    /** As it is for [ms], also where the pointer rests. */
+    private suspend fun stays(ms: Long) {
+        _out.value?.let { if (it.clip != BuddyClips.NOW) be(it.copy(clip = BuddyClips.NOW, runs = false)) }
+        pass(ms)
     }
 
     // ---- with its sign
@@ -408,7 +792,7 @@ class DeskWalk(
         }
     }
 
-    private fun goesOn(): Boolean = !sent && signs()
+    private fun goesOn(): Boolean = !sent && signs() && told() == null
 
     /** Has [what] go on for as long as it shows its sign, and remembers for what it did. */
     private suspend fun showing(what: suspend () -> Unit) {
@@ -459,7 +843,7 @@ class DeskWalk(
         }
     }
 
-    private fun strolling(): Boolean = state.value.let { it.well() && (it.strolls() || signs()) } && !signDue()
+    private fun strolling(): Boolean = state.value.let { it.well() && (it.strolls() || signs()) } && !signDue() && told() == null
 
     /** Another window has been in front of the one it is on for some seconds. */
     private fun passed(): Boolean = passedAt?.let { now() - it >= OTHER_MS } == true
@@ -558,7 +942,7 @@ class DeskWalk(
         var askedAt = 0L
         var usedAt = 0L
         var uses = 0
-        while (!sent && !strayed() && state.value.well() && !signDue()) {
+        while (!sent && !strayed() && state.value.well() && !signDue() && told() == null) {
             if (plays) {
                 plays = false
                 until = now() + PLAY_MS
@@ -669,7 +1053,7 @@ class DeskWalk(
 
     private fun x(): Float = _out.value?.at?.x ?: 0f
 
-    /** Whether it stays where it is: for its answer to a touch, or because its menu is open. */
+    /** Whether it stays where it is: for its answer to a touch, or because there are bubbles round it. */
     private fun waitsUp(): Boolean = state.value.act != null || held
 
     private fun floor(): BuddyLedge = here.work.let { BuddyLedge(it.left, it.right, it.bottom) }
@@ -683,9 +1067,9 @@ class DeskWalk(
         return edge.takeIf { it.right - it.left >= WIDE && it.y - work.top >= TALL && work.bottom - it.y >= TALL }
     }
 
-    private fun put(at: BuddySpot, clip: String, mirrored: Boolean = false, low: Float = 0f, runs: Boolean = false) {
+    private fun put(at: BuddySpot, clip: String, mirrored: Boolean = false, low: Float = 0f, runs: Boolean = false, peeks: Boolean = false) {
         // Its sign has a number on it, which would be back to front.
-        be(DeskOut(at, clip, mirrored && state.value.view?.buddy?.mood?.sign == null, low, here.screen, runs))
+        be(DeskOut(at, clip, mirrored && state.value.view?.buddy?.mood?.sign == null, low, here.screen, runs, peeks))
     }
 
     /** Stands for [ms], and not where the pointer rests. */
@@ -796,9 +1180,9 @@ class DeskWalk(
 
     private suspend fun see() {
         val on = seat
-        val sight = desktop.look(on?.id)
+        val sight = looks(on?.id)
         lookedAt = now()
-        if (sight == null || sight.quiet || here.screen !in sight.screens) throw Gone()
+        if (sight == null || sight.quiet && !(sight.ours && _telling.value == true) || here.screen !in sight.screens) throw Gone()
         if (sight.screen == here.screen) { here = sight; other = null } else other = (other?.first ?: now()) to sight
         var x = x()
         if (on != null) {
@@ -824,6 +1208,43 @@ class DeskWalk(
         /** One pixel of its picture here, and how much of that is above the ground at most. */
         const val STEP = 2f
         const val TALL = 31 * STEP
+
+        /** It could not go and tell something, and looks again after this, then after twice that and four times that. */
+        const val TELL_AGAIN_MS = 5_000L
+
+        /** The server has this long to say how it feels before it goes to tell something, and longer where nobody has asked that yet. */
+        const val ASKED_MS = 600L
+        const val ASKED_LONG_MS = 3_000L
+
+        /** It looks over the edge within this, and for so long before all of it comes, with a hop so high. No more than its eyes are there while so much of it is behind the edge. */
+        const val PEEKS_MS = 420L
+        const val EYES_MS = 900L
+        const val STEPS_UP_MS = 130L
+        const val HOP = 32f
+        const val EYES = 17 * STEP
+
+        /** Half asleep it takes this long. And so long is it from one thing to the next. */
+        const val WAKES_MS = 1_200L
+        const val BETWEEN_MS = 350L
+
+        /** News stays for this long, so much longer for each letter, and for this if there is something to choose. */
+        const val READS_MS = 4_000L
+        const val LETTER_MS = 60L
+        const val CHOOSES_MS = 16_000L
+
+        /** Where nobody minds what it tells for this long, only its eyes stay there. Somebody has to point at those for so long, and then it stays up for this. */
+        const val MINDS_MS = 60_000L
+        const val POINTS_MS = 200L
+        const val AGAIN_MS = 20_000L
+
+        /** It calls once for all who ask within this. */
+        const val CALLS_MS = 5_000L
+
+        /** And for one session once in this at most, for as long as that waits. */
+        const val ONCE_MS = 60_000L
+
+        /** So often it asks whether somebody is back. */
+        const val BACK_MS = 3_000L
 
         /** So far to either side of its middle, and so far over its feet, the pointer is on it: on some screens its pixels are a little larger than that. */
         const val BROAD = 40f

@@ -49,8 +49,9 @@ fun BuddySheet.steps(clip: String): List<BuddyStep> = clips[clip].orEmpty().mapN
     BuddyStep(
         frame = frame,
         ms = ms.toLong().coerceIn(BUDDY_STEP_MIN_MS, BUDDY_STEP_MAX_MS),
-        dx = (s.getOrNull(2) ?: 0.0).toInt().coerceIn(-size, size),
-        dy = (s.getOrNull(3) ?: 0.0).toInt().coerceIn(-size, size),
+        // Something small can go as far as the largest picture does, such as a drop of rain.
+        dx = (s.getOrNull(2) ?: 0.0).toInt().coerceIn(-BUDDY_SIZE_MAX, BUDDY_SIZE_MAX),
+        dy = (s.getOrNull(3) ?: 0.0).toInt().coerceIn(-BUDDY_SIZE_MAX, BUDDY_SIZE_MAX),
     )
 }
 
@@ -98,7 +99,7 @@ data class BuddyCut(val left: Int, val top: Int, val wide: Int, val tall: Int, v
 /** So many rows under the turf are its feet, for what it has with it there. Null: this server does not say. */
 val BuddyMeadow.under: Int? get() = (feet - turf).takeIf { it > 0 }
 
-/** On either side of the buddy there is this much of the meadow, at least. */
+/** On either side of the buddy there is this much of the meadow, where nobody needs more. */
 private const val BESIDE_IT = 28
 
 /**
@@ -108,12 +109,14 @@ private const val BESIDE_IT = 28
  *
  * With [onIt] it is what is around the buddy, which is then always in the middle: a picture may be wider
  * than the meadow, that goes on to both sides ([still]).
+ *
+ * @param beside on either side of the buddy there is this much of it, at least
  */
-fun BuddyMeadow.cut(wide: Int, tall: Int, under: Int, below: Int, onIt: Boolean = false): BuddyCut {
+fun BuddyMeadow.cut(wide: Int, tall: Int, under: Int, below: Int, onIt: Boolean = false, beside: Int = BESIDE_IT): BuddyCut {
     val w = if (onIt) wide.coerceAtLeast(1) else wide.coerceIn(1, this.wide)
     val h = tall.coerceIn(1, this.tall)
-    val beside = minOf(BESIDE_IT, (w - 1) / 2)
-    val left = if (onIt) stand - w / 2 else ((this.wide - w) / 2).coerceIn(stand - (w - 1 - beside), stand - beside).coerceIn(0, this.wide - w)
+    val most = minOf(beside, (w - 1) / 2)
+    val left = if (onIt) stand - w / 2 else ((this.wide - w) / 2).coerceIn(stand - (w - 1 - most), stand - most).coerceIn(0, this.wide - w)
     val feet = (turf + under).coerceAtMost(this.tall - 1)
     val top = (feet + below - h).coerceIn(0, this.tall - h)
     return BuddyCut(left, top, w, h, stand - left, feet - top)
@@ -127,20 +130,20 @@ fun BuddyMeadow.shaded(cut: BuddyCut): List<Triple<Int, Int, Int>> =
     if (argbOf(shade) == 0) emptyList() else shadeUnder(cut.x, cut.y)
 
 /**
- * [cut] of this meadow with [sheet]'s first picture of [clip] standing in it, as `0xAARRGGBB`, [BuddyCut.wide]
+ * [cut] of this meadow with the picture [sheet] has of [step] of [clip] standing in it, as `0xAARRGGBB`, [BuddyCut.wide]
  * to a row: a still, for where nothing can move. Beyond its sides the meadow goes on as it looks in a mirror,
  * and so without a seam. [mirrored] the buddy looks to the right.
  */
-fun BuddyMeadow.still(cut: BuddyCut, sheet: BuddySheet?, clip: String, mirrored: Boolean = false): IntArray {
+fun BuddyMeadow.still(cut: BuddyCut, sheet: BuddySheet?, clip: String, mirrored: Boolean = false, step: Int = 0): IntArray {
     val all = pixels()
     val columns = IntArray(cut.wide) { (cut.left + it).mod(2 * wide).let { x -> if (x < wide) x else 2 * wide - 1 - x } }
     val out = IntArray(cut.wide * cut.tall) { all[(cut.top + it / cut.wide) * wide + columns[it % cut.wide]] }
     fun dot(x: Int, y: Int, ink: Int) { if (ink != 0 && x in 0 until cut.wide && y in 0 until cut.tall) out[y * cut.wide + x] = ink }
-    val step = sheet?.takeIf { it.paintable() }?.steps(clip)?.firstOrNull() ?: return out
+    val shown = sheet?.takeIf { it.paintable() }?.steps(clip)?.getOrNull(step) ?: return out
     for ((row, from, columns) in shaded(cut)) for (x in from until from + columns) dot(x, row, argbOf(shade))
-    sheet.pixels(step.frame).forEachIndexed { i, ink ->
-        val x = (i % sheet.size + step.dx).let { if (mirrored) sheet.size - 1 - it else it }
-        dot(cut.x - sheet.size / 2 + x, cut.y - sheet.ground() + i / sheet.size + step.dy, ink)
+    sheet.pixels(shown.frame).forEachIndexed { i, ink ->
+        val x = (i % sheet.size + shown.dx).let { if (mirrored) sheet.size - 1 - it else it }
+        dot(cut.x - sheet.size / 2 + x, cut.y - sheet.ground() + i / sheet.size + shown.dy, ink)
     }
     return out
 }

@@ -11,7 +11,6 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -27,7 +26,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.changedToUp
@@ -99,17 +97,18 @@ private const val ROOM = 34
  * @param across the columns it can come to rest in
  * @param awake there is somebody to throw it for: else it only lies there
  * @param may whether it can be thrown now
- * @param onWish somebody wants to throw it while the buddy hides from them: that is over first
+ * @param comes the buddy is in one of its houses, and comes out for this
+ * @param onWish somebody wants to throw it while the buddy hides from them, or is in there: that is over first
  */
 @Composable
 internal fun GardenView.TheBall(
-    sheet: BuddySheet, lies: Pair<Int, Int>, play: State<GardenGame.Moment?>, from: () -> Int?, across: IntRange, awake: Boolean, ring: Color, playing: StateFlow<Boolean>, may: () -> Boolean, onThrow: (GardenThrow) -> Unit, onWish: () -> Unit,
+    sheet: BuddySheet, lies: Pair<Int, Int>, play: State<GardenGame.Moment?>, from: () -> Int?, across: IntRange, awake: Boolean, playing: StateFlow<Boolean>, may: () -> Boolean, comes: Boolean, onThrow: (GardenThrow) -> Unit, onWish: () -> Unit,
 ) {
     val density = LocalDensity.current
     // How far it has gone with their hand, and how far along the garden was as that took it: whoever turns the wheel meanwhile has it still.
     var held by remember(lies) { mutableStateOf<Offset?>(null) }
     var since by remember { mutableIntStateOf(0) }
-    fun goneTo(by: Offset) = lies.first + (by.x + scroll.value - since) / fit.pixel
+    fun goneTo(by: Offset) = lies.first + (by.x + gone - since) / fit.pixel
     val can by rememberUpdatedState(may)
     val throws by rememberUpdatedState(onThrow)
     val at: () -> Pair<Float, Float> = {
@@ -122,7 +121,7 @@ internal fun GardenView.TheBall(
     BuddySprite(
         sheet, if (rolls && sheet.clips.containsKey(ROLLS)) ROLLS else BuddyClips.NOW,
         Modifier.offset { at().let { (x, y) -> IntOffset(((x - footX - fit.from) * fit.pixel).roundToInt(), down(y.toInt() - footY) + ((y - y.toInt()) * fit.pixel).roundToInt()) } }.testTag("$GARDEN_TAG.ball.it"),
-        size = with(density) { (sheet.size * fit.pixel).toDp() }, playing = playing,
+        size = with(density) { (sheet.size * fit.pixel).toDp() }, playing = playing, pixel = fit.pixel,
     )
     if (!awake) return
     // One game at a time. A keyboard that has thrown it is still there when it is back.
@@ -130,12 +129,11 @@ internal fun GardenView.TheBall(
     val hides by remember(play) { derivedStateOf { play.value?.hides == true } }
     // On its way it is in front of whatever it flies over, and a tap on it is not for that.
     if (!rests) Box(
-        Modifier.offset { at().let { (x, y) -> IntOffset(((x - footX - ROUND_IT - fit.from) * fit.pixel).roundToInt(), down(y.toInt() - footY - ROUND_IT)) } }
-            .requiredSize(with(density) { ((sheet.size + 2 * ROUND_IT) * fit.pixel).toDp() }).pointerInput(Unit) { detectTapGestures { } }.testTag("$GARDEN_TAG.ball.flies"),
+        Modifier.over({ at().let { (x, y) -> IntOffset(((x - footX - ROUND_IT - fit.from) * fit.pixel).roundToInt(), down(y.toInt() - footY - ROUND_IT)) } }) { long(sheet.size + 2 * ROUND_IT).let { IntSize(it, it) } }.pointerInput(Unit) { detectTapGestures { } }.testTag("$GARDEN_TAG.ball.flies"),
     )
     // ⚠ THIS STAYS WHERE IT LAY while they have it in their hand: how fast that goes is reckoned from here.
     Touch(
-        GardenPlace(x = lies.first - footX - ROUND_IT, y = lies.second - footY - ROUND_IT, wide = sheet.size + 2 * ROUND_IT, tall = sheet.size + 2 * ROUND_IT), "A ball", "Throw it", ring, "$GARDEN_TAG.ball", on = rests || hides,
+        GardenPlace(x = lies.first - footX - ROUND_IT, y = lies.second - footY - ROUND_IT, wide = sheet.size + 2 * ROUND_IT, tall = sheet.size + 2 * ROUND_IT), "A ball", "Throw it", "$GARDEN_TAG.ball", on = rests || hides,
         hold = Modifier.pointerInput(this, lies) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -144,7 +142,7 @@ internal fun GardenView.TheBall(
                 var gone = Offset.Zero
                 val first = awaitTouchSlopOrCancellation(down.id) { change, over -> if (can()) { change.consume(); gone = over } } ?: return@awaitEachGesture
                 speed.addPointerInputChange(first)
-                since = scroll.value
+                since = this@TheBall.gone
                 held = gone
                 val let = try {
                     drag(first.id) { change -> speed.addPointerInputChange(change); gone += change.positionChange(); held = gone; change.consume() }
@@ -159,7 +157,7 @@ internal fun GardenView.TheBall(
                 throws(GardenThrow(x.roundToInt(), up, to, (-v.y / fit.pixel * FLIES_UP).roundToInt().coerceIn(LOWEST, HIGHEST)))
             }
         },
-    ) { if (can()) throws(thrown(lies, from(), across)) else if (hides) onWish() }
+    ) { if (can()) throws(thrown(lies, from(), across)) else if (hides || comes) onWish() }
 }
 
 /** Where a ball comes to rest that lay at [lies] and flies as far as column [x]: in view, and among those [across] which it can. */
@@ -194,22 +192,25 @@ internal fun GardenView.bushes(wide: Int, row: Int, across: IntRange): List<Pair
 internal fun GardenView.Bushes(bush: GardenPicture, play: State<GardenGame.Moment?>) {
     val some by remember(play) { derivedStateOf { play.value?.bushes.orEmpty().isNotEmpty() } }
     if (!some) return
-    val image = remember(bush) { bitmapOf(bush.pixels(), bush.wide, bush.tall) }
+    // No two that stand side by side are the same, where this server has more than one.
+    val kinds = remember(bush) { (listOf(bush) + bush.more.map { bush.copy(palette = it.palette, rows = it.rows, leaves = it.leaves) }).map { bitmapOf(it.pixels(), it.wide, it.tall) to it.leaves.map { Color(argbOf(it)) }.ifEmpty { LEAVES } } }
     val (footX, footY) = bush.foot.place() ?: (bush.wide / 2 to bush.tall - 1)
-    val leaves = remember(bush) { bush.leaves.map { Color(argbOf(it)) }.ifEmpty { LEAVES } }
     Canvas(Modifier.fillMaxSize().testTag("$GARDEN_TAG.bushes")) {
         val all = play.value?.bushes.orEmpty()
-        for (it in all) {
+        // Which ones they are goes by where that is.
+        val first = all.firstOrNull()?.let { it.x / bush.wide } ?: 0
+        for ((n, it) in all.withIndex()) {
             // What of it has come up out of the grass is the upper part of it.
             val rows = ((footY + 1) * it.grown).roundToInt()
             if (rows <= 0) continue
             val shakes = it.shaken?.takeIf { ms -> ms < GardenSeek.SHAKE_MS }?.let { ms -> if (ms / 60 % 2 == 1L) 1 else -1 } ?: 0
             drawImage(
-                image, srcSize = IntSize(bush.wide, rows), dstOffset = IntOffset(across(it.x - footX + shakes), down(it.y - rows + 1)), dstSize = IntSize(bush.wide * fit.pixel, rows * fit.pixel),
-                filterQuality = FilterQuality.None,
+                kinds[(first + n).mod(kinds.size)].first, srcSize = IntSize(bush.wide, rows), dstOffset = IntOffset(across(it.x - footX + shakes), down(it.y - rows + 1)), dstSize = IntSize(long(bush.wide), long(rows)),
+                filterQuality = softly,
             )
         }
-        for (it in all) it.leaves?.let { ms ->
+        for ((n, it) in all.withIndex()) it.leaves?.let { ms ->
+            val leaves = kinds[(first + n).mod(kinds.size)].second
             val k = ms / GardenSeek.LEAVES_MS.toFloat()
             for (i in 0 until 9) {
                 val way = PI + i / 8.0 * PI
@@ -222,7 +223,7 @@ internal fun GardenView.Bushes(bush: GardenPicture, play: State<GardenGame.Momen
 
 /** What can be touched of them while it is behind one of them. Whoever cannot see it is told what became of that. [onGone]: one of them had the keyboard, and they are not there any more. */
 @Composable
-internal fun GardenView.BushesToTouch(bush: GardenPicture, play: State<GardenGame.Moment?>, ring: Color, onGone: () -> Unit, onTouch: (Int) -> Unit) {
+internal fun GardenView.BushesToTouch(bush: GardenPicture, play: State<GardenGame.Moment?>, onGone: () -> Unit, onTouch: (Int) -> Unit) {
     val hides by remember(play) { derivedStateOf { play.value?.hides == true } }
     val found by remember(play) { derivedStateOf { play.value?.before == true } }
     val at = remember(play) { derivedStateOf { play.value?.bushes.orEmpty().map { it.x to it.y } } }.value
@@ -237,7 +238,7 @@ internal fun GardenView.BushesToTouch(bush: GardenPicture, play: State<GardenGam
         at.forEachIndexed { n, (x, y) ->
             // It looks out over one of them: that is on it as well.
             val name = BUSHES[n % BUSHES.size]
-            Touch(GardenPlace(x = x - footX, y = y - footY - OVER_IT, wide = bush.wide, tall = bush.tall + OVER_IT), name, "Look behind it", ring, "$GARDEN_TAG.bush$n", sign = false) {
+            Touch(GardenPlace(x = x - footX, y = y - footY - OVER_IT, wide = bush.wide, tall = bush.tall + OVER_IT), name, "Look behind it", "$GARDEN_TAG.bush$n", sign = false) {
                 said = ""
                 onTouch(n)
                 said = "It is not behind ${name.replaceFirstChar(Char::lowercase)}"
@@ -291,19 +292,26 @@ internal fun Modifier.liftable(on: Any, onHold: (Boolean) -> Unit, onLift: () ->
     }
 }
 
-/** [lift] stays under the hand that has it, whatever goes along under that: the wheel does that, and an arrow key. Whoever carries it to an end of the view goes along as well. */
+/** [lift] stays under the hand that has it, whatever goes along under that, or comes closer: the wheel does that, and an arrow key. Whoever carries it to an end of the view goes along as well. */
 @Composable
-internal fun GardenView.CarriesAlong(lift: GardenLift?, at: () -> Int?) {
+internal fun GardenView.CarriesAlong(lift: GardenLift?, at: () -> Pair<Int, Int>?) {
     if (lift != null) LaunchedEffect(this, lift) {
         var last = withFrameNanos { it }
-        var was = scroll.value
-        fun comes() { (scroll.value - was).let { if (it != 0) lift.by(it / fit.pixel.toFloat(), 0f) }; was = scroll.value }
+        // Where it hangs on the glass, and what was behind it there.
+        var hand = Offset.Zero
+        fun behind() = Offset(columnAt(hand.x), rowAt(hand.y))
+        var was = behind()
+        fun comes() {
+            (behind() - was).let { if (it != Offset.Zero) lift.by(it.x, it.y) }
+            at()?.let { (x, y) -> hand = Offset((across(x) - gone).toFloat(), down(y).toFloat()) }
+            was = behind()
+        }
         while (true) {
             val now = withFrameNanos { it }
             val seconds = ((now - last) / 1e9f).coerceAtMost(0.1f)
             last = now
             comes()
-            val x = (across(at() ?: continue) - scroll.value) / wide.toFloat()
+            val x = (across((at() ?: continue).first) - gone) / wide.toFloat()
             // The nearer to the edge the faster.
             val fast = if (x < EDGE) (x - EDGE) / EDGE else if (x > 1 - EDGE) (x - 1 + EDGE) / EDGE else 0f
             if (fast != 0f) { scroll.scrollBy(fast.coerceIn(-1f, 1f) * ALONG * fit.pixel * seconds); comes() }

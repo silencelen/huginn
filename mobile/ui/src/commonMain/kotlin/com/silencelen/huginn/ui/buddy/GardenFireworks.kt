@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -114,7 +115,10 @@ private val GLOWS = floatArrayOf(1.2f, 0.8f, 0.42f)
 /** The last of them are still there for so long. */
 private val BURNS_MS = UP_MS + Opens.entries.maxOf { it.ms }
 
-/** Fireworks over this [land] for as long as the clock [now] is within [on]: whoever comes in the middle of them sees what is there by then. */
+/**
+ * Fireworks over this [land] for as long as the clock [now] is within [on]: whoever comes in the middle of them sees what is there by then.
+ * Where the sky is behind the land they are in that, and stay in the view with it.
+ */
 @Composable
 internal fun GardenView.Fireworks(land: GardenPicture, on: LongRange, now: () -> Long, playing: StateFlow<Boolean>) {
     // Each answer of the server says once more when they are: that does not begin them anew.
@@ -130,31 +134,37 @@ internal fun GardenView.Fireworks(land: GardenPicture, on: LongRange, now: () ->
         ms = -1
     }
     val lit by remember { derivedStateOf { ms >= 0 } }
-    if (lit) Canvas(Modifier.fillMaxSize().testTag("$GARDEN_TAG.fireworks")) {
-        // They open high up in as much of the sky as there is.
-        val top = fit.top + lifted
-        val sky = (land.line - top).coerceAtLeast(1)
-        val wide = (sky * 0.2f).roundToInt().coerceIn(LEAST, WIDE)
-        val seen = looks()
-        // They are behind all that stands there. Only their light falls on it.
-        fun ends(x: Int) = land.skyEnds(x)
-        fun shows(where: Rocket, r: Rocket, along: Int, t: Long, aside: Boolean) {
-            if (t !in 0 until UP_MS + r.opens.ms) return
-            val y = top + wide + 2 + (sky * 0.3f * where.down).roundToInt()
-            // Every other one of those that would open behind a tree opens beside it.
-            val x = if (!aside || ends(along) > y) along else listOf(along + STRETCH / 2, along - STRETCH / 2).firstOrNull { ends(it) > y } ?: along
-            if (x !in seen.first - 2 * wide..seen.last + 2 * wide) return
-            if (t < UP_MS) rises(this, x, y, land.line, ends(x), t / UP_MS.toFloat()) else opens(this, r, x, y, wide, (t - UP_MS) / r.opens.ms.toFloat(), ms, ::ends)
-        }
-        for (n in Math.floorDiv(seen.first, STRETCH) - 1..Math.floorDiv(seen.last, STRETCH) + 1) {
-            // No two stretches beside each other look the same.
-            for ((i, r) in SALUTE.withIndex()) shows(r, SALUTE[(i + 2 * n).mod(SALUTE.size)], n * STRETCH + r.along + (n * 17).mod(23) - 11, ms - r.from - n.mod(3) * 170, i % 2 == 1)
-            for ((i, r) in ROCKETS.withIndex()) {
-                val (since, round) = ms - SALUTE_MS + n * 3_100L to SALVO_MS + r.opens.ms
-                val t = since.mod(round) - r.from
-                if (ms - t !in SALUTE_MS..at.last - at.first) continue
-                shows(r, r, n * STRETCH + r.along + (Math.floorDiv(since, round) * 17 + r.along).mod(SWAY.toLong()).toInt() - SWAY / 2, t, i % 2 == 1)
-            }
+    if (!lit) return
+    // They are behind all that stands there. Only their light falls on it.
+    val inSky = land.behind != null
+    if (inSky) Canvas(Behind.FIREWORKS.of(land).inSky(land, this)) { salvos(this@Fireworks, land, at, ms, sparks = true, light = false) }
+    Canvas(Modifier.inSky(land, this).testTag("$GARDEN_TAG.fireworks")) { salvos(this@Fireworks, land, at, ms, sparks = !inSky, light = true) }
+}
+
+/** What of them there is in the view [ms] after they began. */
+private fun DrawScope.salvos(view: GardenView, land: GardenPicture, on: LongRange, ms: Long, sparks: Boolean, light: Boolean) = with(view) {
+    // They open high up in as much of the sky as there is.
+    val top = floor(fit.top).toInt()
+    val sky = (land.line - top).coerceAtLeast(1)
+    val wide = (sky * 0.2f).roundToInt().coerceIn(LEAST, WIDE)
+    val seen = if (land.behind != null) fit.from.toInt().let { it until it + columns } else looks()
+    fun ends(x: Int) = if (land.behind != null) Int.MAX_VALUE else land.skyEnds(x)
+    fun shows(where: Rocket, r: Rocket, along: Int, t: Long, aside: Boolean) {
+        if (t !in 0 until UP_MS + r.opens.ms) return
+        val y = top + wide + 2 + (sky * 0.3f * where.down).roundToInt()
+        // Every other one of those that would open behind a tree opens beside it.
+        val x = if (!aside || ends(along) > y) along else listOf(along + STRETCH / 2, along - STRETCH / 2).firstOrNull { ends(it) > y } ?: along
+        if (x !in seen.first - 2 * wide..seen.last + 2 * wide) return
+        if (t >= UP_MS) opens(this@salvos, r, x, y, wide, (t - UP_MS) / r.opens.ms.toFloat(), ms, sparks, light, ::ends) else if (sparks) rises(this@salvos, x, y, land.line, ends(x), t / UP_MS.toFloat())
+    }
+    for (n in Math.floorDiv(seen.first, STRETCH) - 1..Math.floorDiv(seen.last, STRETCH) + 1) {
+        // No two stretches beside each other look the same.
+        for ((i, r) in SALUTE.withIndex()) shows(r, SALUTE[(i + 2 * n).mod(SALUTE.size)], n * STRETCH + r.along + (n * 17).mod(23) - 11, ms - r.from - n.mod(3) * 170, i % 2 == 1)
+        for ((i, r) in ROCKETS.withIndex()) {
+            val (since, round) = ms - SALUTE_MS + n * 3_100L to SALVO_MS + r.opens.ms
+            val t = since.mod(round) - r.from
+            if (ms - t !in SALUTE_MS..on.last - on.first) continue
+            shows(r, r, n * STRETCH + r.along + (Math.floorDiv(since, round) * 17 + r.along).mod(SWAY.toLong()).toInt() - SWAY / 2, t, i % 2 == 1)
         }
     }
 }
@@ -175,16 +185,21 @@ internal fun GardenView.Bursts(land: GardenPicture, all: List<GardenBurst>, gras
             Triple(x, y, Rocket(x, 0f, one.goes, opensInto(one.into), colour(0, GOLD), colour(1, WARM)))
         }
     }
-    Canvas(Modifier.fillMaxSize().testTag("$GARDEN_TAG.bursts")) {
-        val ms = lit() ?: return@Canvas
-        val top = fit.top + lifted
-        val wide = ((land.line - top) * 0.2f).roundToInt().coerceIn(LEAST, WIDE)
-        for ((x, row, r) in rockets) {
-            val y = row.coerceAtLeast(top + wide + 2)
-            val t = ms - r.from
-            if (t in 0 until UP_MS) rises(this, x, y, grass, Int.MAX_VALUE, t / UP_MS.toFloat())
-            else if (t in UP_MS until UP_MS + r.opens.ms) opens(this, r, x, y, wide, (t - UP_MS) / r.opens.ms.toFloat(), ms) { land.skyEnds(it) }
-        }
+    // They go up before the land, and open behind it. Their light is on all of it.
+    val inSky = land.behind != null
+    if (inSky) Canvas(Modifier.fillMaxSize().then(Behind.IN_THE_AIR.of(land))) { bursts(this@Bursts, land, rockets, grass, lit() ?: return@Canvas, sparks = true, others = false) }
+    Canvas(Modifier.fillMaxSize().testTag("$GARDEN_TAG.bursts")) { bursts(this@Bursts, land, rockets, grass, lit() ?: return@Canvas, sparks = !inSky, others = true) }
+}
+
+/** Their [sparks] as they are open, and the [others]: what goes up, and their light. */
+private fun DrawScope.bursts(view: GardenView, land: GardenPicture, rockets: List<Triple<Int, Int, Rocket>>, grass: Int, ms: Long, sparks: Boolean, others: Boolean) = with(view) {
+    val top = floor(fit.top).toInt()
+    val wide = ((land.line - top) * 0.2f).roundToInt().coerceIn(LEAST, WIDE)
+    for ((x, row, r) in rockets) {
+        val y = row.coerceAtLeast(top + wide + 2)
+        val t = ms - r.from
+        if (t in 0 until UP_MS && others) rises(this@bursts, x, y, grass, Int.MAX_VALUE, t / UP_MS.toFloat())
+        else if (t in UP_MS until UP_MS + r.opens.ms) opens(this@bursts, r, x, y, wide, (t - UP_MS) / r.opens.ms.toFloat(), ms, sparks, others) { if (land.behind != null) Int.MAX_VALUE else land.skyEnds(it) }
     }
 }
 
@@ -198,23 +213,23 @@ private fun GardenView.rises(on: DrawScope, x: Int, y: Int, line: Int, ends: Int
 }
 
 /**
- * One that has opened at [x], [y], as [wide] as they do here, [k] of its time so far: its light in the sky, and its sparks, each
+ * One that has opened at [x], [y], as [wide] as they do here, [k] of its time so far: its [glows], the light in the sky, and its [sparks], each
  * with its tail, for as long as they are above where the sky [ends] in their column.
  */
-private fun GardenView.opens(on: DrawScope, r: Rocket, x: Int, y: Int, wide: Int, k: Float, ms: Long, ends: (Int) -> Int) = with(on) {
+private fun GardenView.opens(on: DrawScope, r: Rocket, x: Int, y: Int, wide: Int, k: Float, ms: Long, sparks: Boolean, glows: Boolean, ends: (Int) -> Int) = with(on) {
     val light = GLOW * (1 - k) * (1 - k)
-    if (light > 0.01f) for (part in GLOWS) {
+    if (glows && light > 0.01f) for (part in GLOWS) {
         val round = (wide * part * (0.4f + 0.6f * reaches(k))).roundToInt()
         for (j in -round..round) { val half = sqrt((round * round - j * j).toFloat()).roundToInt(); box(x - half, y + j, 2 * half + 1, 1, r.colour, light) }
     }
     val left = if (k < FADES) 1f else (1 - k) / (1 - FADES)
-    val sparks = r.opens.sparks
+    val all = if (sparks) r.opens.sparks else emptyList()
     fun bit(s: Spark, k: Float, large: Int, colour: Color, alpha: Float) {
         val (px, py) = x + (s.across * wide * reaches(k)).roundToInt() to y + ((s.down * reaches(k) + r.opens.sinks * k * k) * wide).roundToInt()
         if (py < ends(px)) box(px, py, large, large, colour, alpha)
     }
-    for (i in sparks.indices) {
-        val spark = sparks[i]
+    for (i in all.indices) {
+        val spark = all[i]
         val colour = if (k < BRIGHT) Color.White else if (spark.second) r.second else r.colour
         for (j in r.opens.tail downTo 1) if (k > j * STEP) bit(spark, k - j * STEP, 1, colour, left * 0.75f * (1 - j / (r.opens.tail + 1f)))
         // It twinkles before it goes out: not all of them at once.

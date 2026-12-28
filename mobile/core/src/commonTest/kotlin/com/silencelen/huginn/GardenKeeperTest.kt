@@ -47,6 +47,8 @@ class GardenKeeperTest {
         var partKey: (Int) -> String = { parts[it] }
         var down = emptySet<String>()
         var hasGarden = true
+        /** Its answer with the small pictures for the bubbles. Null: it knows of none. */
+        @Volatile var bubbles: String? = null
         /** What is new, and whether it has been carried; and what it has been told of that. */
         @Volatile var news = listOf<Pair<String, Boolean>>()
         val told = MutableStateFlow(emptyList<String>())
@@ -153,6 +155,8 @@ class GardenKeeperTest {
                         "cake":${cake?.let { """{"at":[2,1],"stand":[1,2],"seats":[[3,2],[0,2]]}""" }},"lanterns":[${if (lights) """{"x":1,"y":0,"colour":"red"},{"x":3,"y":1,"colour":"gold"}""" else ""}],
                         "party":${party?.let { """{"at":[2,2],"seats":[[3,2],[0,2],[1,1]]}""" }},"corners":{${home.filter { !it.second }.joinToString { "\"${it.first}\":[3,1]" }}},
                         "tells":{"at":[2,2],"seats":[[3,2],[0,2]]},"finds":{${finds.filter { !it.second }.joinToString { "\"${it.first}\":[1,2]" }}}"""))
+                    of == "bubbles" && bubbles != null -> respond(bubbles!!)
+                    of == "bubbles" -> respond("""{"error":"not found"}""", HttpStatusCode.BadRequest)
                     of == "flag" -> respond(sheet("flag"))
                     of == "bundle" || of == "bush" && of in more -> respond("""{"key":"${more[of]}","wide":2,"tall":1,"palette":{"a":"#010203"},"rows":["aa"]}""")
                     of in more -> respond(sheet(more.getValue(of!!)))
@@ -1082,5 +1086,81 @@ class GardenKeeperTest {
             later.cancelAndJoin()
             life.cancelAndJoin()
         }
+    }
+
+    private fun bubbles(key: String, vararg of: String) =
+        """{"key":"$key","pictures":{${of.joinToString { """"$it":{"wide":2,"tall":1,"palette":{"a":"#010203"},"rows":["a."]}""" }},"broken":{"wide":0,"tall":1,"rows":[]}}}"""
+
+    @Test
+    fun `the small pictures for the bubbles come once, and stay the same for as long as they are`() = GardenKeeper(server.client, buddy, pollMs = 40).let { quick ->
+        following(quick) {
+            server.bubbles = bubbles("one", "ball", "kite")
+            server.down = setOf("bubbles")
+            val asked = async { quick.fetchBubbles() }
+            until("it goes on asking a server that has trouble") { server.asked.count { it == "bubbles" } >= 2 }
+            server.down = emptySet()
+            asked.await()
+            val had = quick.bubbles.value
+            assertEquals(setOf("ball", "kite"), had?.pictures?.keys, "and what cannot be painted is left out")
+            val times = server.asked.count { it == "bubbles" }
+            repeat(3) { quick.fetchBubbles() }
+            assertEquals(times, server.asked.count { it == "bubbles" }, "whatever is here is not asked for again")
+            assertTrue(had === quick.bubbles.value, "they are not painted anew")
+            // It has been away, as for something new in it: then its key says whether it has other ones.
+            buddy.value = view()
+            suspend fun comesBack() {
+                server.down = setOf("garden")
+                until("it to be away") { quick.state.value.away }
+                server.down = emptySet()
+                until("it to be back") { !quick.state.value.away }
+                quick.fetchBubbles()
+            }
+            comesBack()
+            assertEquals(times + 1, server.asked.count { it == "bubbles" })
+            assertTrue(had === quick.bubbles.value, "the same ones are not painted anew")
+            server.bubbles = bubbles("two", "ball")
+            comesBack()
+            assertEquals("two", quick.bubbles.value?.key)
+        }
+    }
+
+    @Test
+    fun `an older server has none of those pictures, is asked once, and those that are here stay`() = following {
+        keeper.fetchBubbles()
+        assertNull(keeper.bubbles.value)
+        assertEquals(1, server.asked.count { it == "bubbles" })
+        server.bubbles = bubbles("one", "ball")
+        keeper.fetchBubbles()
+        server.bubbles = null
+        keeper.fetchBubbles()
+        assertEquals("one", keeper.bubbles.value?.key)
+    }
+
+    @Test
+    fun `nothing of the garden asks for the pictures of the bubbles by itself`() {
+        buddy.value = view()
+        runBlocking { keeper.refresh() }
+        assertEquals(0, server.asked.count { it == "bubbles" })
+    }
+
+    @Test
+    fun `whoever is not in its garden can ask which houses there are`() = runBlocking {
+        buddy.value = view()
+        val before = keeper.state.value
+        fun asked() = server.asked.count { it == "garden" }
+        assertNull(keeper.houses.value, "nobody has asked")
+        keeper.fetchHouses("f1")
+        assertEquals("f1" to setOf("library"), keeper.houses.value?.let { it.family to it.all })
+        assertEquals(before, keeper.state.value, "and nothing of it is shown for that")
+        // They are kept, and not asked for each time. Has it hung something in one that is not among them, they are looked up again.
+        val times = asked()
+        repeat(3) { keeper.fetchHouses("f1", "library") }
+        assertEquals(times, asked())
+        keeper.fetchHouses("f1", "music-hall")
+        assertEquals(times + 1, asked())
+        // Of another family nothing is known, and a server without a garden has none to tell of.
+        server.hasGarden = false
+        keeper.fetchHouses("f2")
+        assertEquals("f1", keeper.houses.value?.family)
     }
 }

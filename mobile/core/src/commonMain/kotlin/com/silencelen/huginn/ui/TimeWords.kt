@@ -234,6 +234,12 @@ object TimeWords {
         return "${DAY_LONG[at.dow]} ${at.day} ${MONTH_LONG[at.month - 1]}" + if (at.year == civil(nowMs, fmt).year) "" else " ${at.year}"
     }
 
+    /** The same without its weekday and always with its year, for what is kept: `22 December 2026`. */
+    fun date(day: String): String? {
+        val at = civil(PlanFormat.parseIsoToEpochMs("${day}T00:00Z") ?: return null, TimeFormat())
+        return "${at.day} ${MONTH_LONG[at.month - 1]} ${at.year}"
+    }
+
     /** When there will be something: `today at 14:20`, `tomorrow at 09:10`, `Fri 09:10`. */
     fun ready(atMs: Long, nowMs: Long, fmt: TimeFormat): String = when (dayDelta(atMs, nowMs, fmt)) {
         0L -> "today at ${clock(civil(atMs, fmt), fmt)}"

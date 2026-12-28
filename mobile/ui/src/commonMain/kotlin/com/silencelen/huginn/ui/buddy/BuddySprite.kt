@@ -36,6 +36,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlin.math.roundToInt
 
 /** How big a buddy is drawn beside text: three screen pixels to one of its own. */
 val BUDDY_SIZE: Dp = 96.dp
@@ -57,6 +58,7 @@ private val ALWAYS: StateFlow<Boolean> = MutableStateFlow(true)
  *   this is taken off the screen before that: somebody who left the page has seen the end of it
  * @param since the clip has begun so many milliseconds ago, by the clock of what this goes along with: asked as it begins
  *   to play here, and again when it goes on after nobody could see it
+ * @param pixel so many of the screen's pixels are one of its own, whatever [size] says: it goes along with what it stands in, at any scale
  */
 @Composable
 fun BuddySprite(
@@ -69,6 +71,7 @@ fun BuddySprite(
     mirrored: Boolean = false,
     onEnd: (() -> Unit)? = null,
     since: (() -> Long)? = null,
+    pixel: Float? = null,
 ) {
     val steps = remember(sheet, clip) { sheet.steps(clip) }
     val pictures = remember(sheet) { Pictures(sheet) }
@@ -95,16 +98,17 @@ fun BuddySprite(
         }
         finish()
     }
-    val pixel = with(LocalDensity.current) { buddyPixel(size.toPx(), sheet.size) }
-    Canvas(modifier.size(spriteSize(sheet, size))) {
+    val density = LocalDensity.current
+    val large = pixel ?: with(density) { buddyPixel(size.toPx(), sheet.size).toFloat() }
+    Canvas(modifier.size(with(density) { (large * sheet.size).toDp() })) {
         val step = steps.getOrNull(at) ?: return@Canvas
-        val side = pixel * sheet.size
+        val side = (large * sheet.size).roundToInt()
         scale(if (mirrored) -1f else 1f, 1f) {
             drawImage(
                 image = pictures[step.frame],
-                dstOffset = IntOffset(step.dx * pixel, step.dy * pixel),
+                dstOffset = IntOffset((step.dx * large).roundToInt(), (step.dy * large).roundToInt()),
                 dstSize = IntSize(side, side),
-                filterQuality = FilterQuality.None,
+                filterQuality = if (large < 1) FilterQuality.Medium else FilterQuality.None,
             )
         }
     }
@@ -134,6 +138,7 @@ fun BuddyFigure(
     mirrored: Boolean = false,
     over: Boolean = false,
     air: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    pixel: Float? = null,
 ) {
     val act = if (over) state.opening else state.act
     val sheet = act?.sheet ?: (if (over) state.onEdge else state.atHome) ?: return
@@ -144,13 +149,13 @@ fun BuddyFigure(
             BuddySprite(
                 sheet, act?.clip ?: clip,
                 size = size, playing = playing, mirrored = mirrored,
-                onEnd = act?.let { a -> { onActed(a.id) } },
+                onEnd = act?.let { a -> { onActed(a.id) } }, pixel = pixel,
             )
         }
         val voice = LocalBuddyVoice.current?.takeIf { !over && state.view?.buddy != null && state.opening == null } ?: return@Box
         val moves by playing.collectAsState()
-        val pixel = with(LocalDensity.current) { buddyPixel(size.toPx(), sheet.size) }
-        if (moves) Sounding(voice, pixel, sheet.size / 2 to sheet.ground(), air, mirrored)
+        val large = pixel ?: with(LocalDensity.current) { buddyPixel(size.toPx(), sheet.size).toFloat() }
+        if (moves) Sounding(voice, large, sheet.size / 2 to sheet.ground(), air, mirrored)
     }
 }
 

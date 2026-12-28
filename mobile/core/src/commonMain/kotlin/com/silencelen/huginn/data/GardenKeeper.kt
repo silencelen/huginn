@@ -38,6 +38,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.TimeSource
 
+/** All the houses that the buddies of this [family] have by now. */
+class GardenHouses(val family: String, val all: Set<String>)
+
 /** What a client shows of the garden. */
 data class GardenState(
     val garden: Garden? = null,
@@ -224,8 +227,9 @@ private const val UNDER_THEM = 8
 /** Where the feet are of whoever sits in this nest. */
 private fun GardenPlace.feet(): Pair<Int, Int> = x + wide / 2 to y + tall - 1
 
-/** What it has with it, on its trip or for what it is at at home: the keys of those sheets, by what they are of. */
-private fun Garden.looks(): Map<String, String> = outing.looks() + busy?.things.orEmpty().associate { it.id to it.sheet }.filterValues { it.isNotEmpty() }
+/** What it has with it, on its trip or for what it is at at home, and what lies there of that: the keys of those sheets, by what they are of. */
+private fun Garden.looks(): Map<String, String> =
+    outing.looks() + (busy?.things.orEmpty().map { it.id to it.sheet } + busy?.scene?.things.orEmpty().map { it.id to it.sheet } + left.map { it.id to it.sheet }).filter { it.second.isNotEmpty() }
 
 /** What all that is there with it looks like, and what can be played with there: the keys of those sheets, by what they are of. */
 private fun GardenOuting?.looks(): Map<String, String> =
@@ -316,7 +320,7 @@ class GardenKeeper(private val client: HuginnClient, private val buddy: StateFlo
     private suspend fun keepUp() = buddy.map { it.inGarden() }.distinctUntilChanged().collectLatest { news ->
         // Of another server's garden nothing is shown under this one's buddy, nor while nobody knows whose this is.
         val family = news?.first()
-        if (family != shownFor) { marks.value = emptyMap(); all.forEach { it.clear() }; evening = null; _state.update { GardenState(reads = it.reads) }; shownFor = family }
+        if (family != shownFor) { marks.value = emptyMap(); all.forEach { it.clear() }; evening = null; flat = null; _state.update { GardenState(reads = it.reads) }; shownFor = family }
         if (news == null) return@collectLatest
         var failed = 0
         while (true) {
@@ -391,6 +395,9 @@ class GardenKeeper(private val client: HuginnClient, private val buddy: StateFlo
     /** Somebody has seen [work] in its house, or close: it is not new any more. */
     fun seen(work: String) = mark(Now.SEEN) { s -> s.news.filter { it.id == work }.map { it.id } }
 
+    /** Which time of what it gets up to by itself it was when somebody came upon it here last ([GardenScene.seq]): once each time is enough. */
+    var metAt = 0L
+
     /** The buddy has put these [things] in their corners, or what it [GardenFind.what] on its trips in its place. */
     fun placed(things: List<String>) = mark(Now.PLACED) { s ->
         (s.garden?.home.orEmpty().filter { !it.placed }.map { it.thing } + s.garden?.finds.orEmpty().filter { !it.placed }.map { it.what }).filter { it in things }
@@ -399,14 +406,15 @@ class GardenKeeper(private val client: HuginnClient, private val buddy: StateFlo
     private fun mark(now: Now, those: (GardenState) -> List<String>) {
         val shown = _state.value
         val what = those(shown).ifEmpty { return }
-        marks.update { it + what.associateWith { Mark(now, shown.server) } }
-        _state.update { s -> s.copy(garden = s.garden?.asHere()) }
+        val these = what.associateWith { Mark(now, shown.server) }
+        marks.update { it + these }
+        // The server may have heard of them by now, and a read may have dropped them again: what is shown is from before that.
+        _state.update { s -> s.copy(garden = s.garden?.asHere(these + marks.value)) }
     }
 
-    private fun List<GardenNews>.marked(): List<GardenNews> = marks.value.let { all ->
+    private fun List<GardenNews>.marked(all: Map<String, Mark>): List<GardenNews> =
         mapNotNull { n -> when (all[n.id]?.now) { null, Now.PLACED -> n; Now.SEEN -> null; Now.CARRIED -> n.copy(carried = true) } }
-    }
-    private fun isPlaced(what: String): Boolean = marks.value[what]?.now == Now.PLACED
+    private fun Map<String, Mark>.isPlaced(what: String): Boolean = this[what]?.now == Now.PLACED
 
     /** What there is to be seen here once and has been, which the server may not know yet, as with a [Mark]. */
     private data class Once<T : Any>(val what: T, val server: Int, val told: Int? = null)
@@ -490,8 +498,8 @@ class GardenKeeper(private val client: HuginnClient, private val buddy: StateFlo
     }
 
     /** What the server says of it, with what has become of it here since. */
-    private fun Garden.asHere(): Garden = copy(
-        news = news.marked(), home = home.map { if (isPlaced(it.thing)) it.copy(placed = true) else it }, finds = finds.map { if (isPlaced(it.what)) it.copy(placed = true) else it },
+    private fun Garden.asHere(all: Map<String, Mark> = marks.value): Garden = copy(
+        news = news.marked(all), home = home.map { if (all.isPlaced(it.thing)) it.copy(placed = true) else it }, finds = finds.map { if (all.isPlaced(it.what)) it.copy(placed = true) else it },
         handover = handover?.takeIf { it != climbed.what }, party = party?.takeIf { it.to != partied.what },
         cake = cake?.takeIf { it.years != had.what }, lights = lights && lit.what == null, outing = outing?.asHere(), story = story?.takeIf { it.seq != heard.what },
         huginn = huginn?.takeIf { it.day.isNotEmpty() && it.at.place() != null && it.lamp.at.place() != null }?.let { if (it.day == came.what) it.copy(now = false) else it },
@@ -564,6 +572,7 @@ class GardenKeeper(private val client: HuginnClient, private val buddy: StateFlo
             all.forEach { it.forget(now) }
         }
         val garden = answer.getOrNull()?.asHere()
+        garden?.let { g -> buddy.value.view?.family?.let { _houses.value = GardenHouses(it, g.rooms.keys) } }
         garden?.telling?.let { evening = it.day }
         val was = _state.value.away
         _state.update { it.copy(away = answer.isFailure, missing = answer.isSuccess && garden == null) }
@@ -573,7 +582,7 @@ class GardenKeeper(private val client: HuginnClient, private val buddy: StateFlo
         val key = garden.sheets.garden
         // All of these at once: nobody waits longer for the land than that takes by itself.
         val (land, before, bird) = coroutineScope {
-            val land = async { _state.value.land?.takeIf { it.key == key } ?: attempt { client.gardenLand() }?.takeIf { it.key.isNotBlank() && it.paintable() } }
+            val land = async { _state.value.land?.takeIf { it.key == key } ?: landOf(key) }
             // With it how small the buddy is out there: nobody sees it grow and shrink again.
             val before = async { garden.sheets.before?.let { small -> _state.value.before?.takeIf { it.key == small } ?: attempt { client.gardenSheet("before") }?.takeIf { it.lives() } } }
             // And with it what Huginn looks like: nobody hears of that one before it can be painted, wherever it is by then.
@@ -628,6 +637,22 @@ class GardenKeeper(private val client: HuginnClient, private val buddy: StateFlo
         // The last, as nothing waits for these.
         return each(garden.moving.associate { it.id to it.sheet }, { it.moving }, client::gardenMoving) { s, it -> s.copy(moving = it) } and
             each(garden.clothes?.pieces.orEmpty().associate { it.id to it.sheet }, { it.hanging }, client::gardenHanging) { s, it -> s.copy(hanging = it) } and whole
+    }
+
+    /** The key of a land whose layers have been here, and were of no use. */
+    private var flat: String? = null
+
+    /** The land called [key], in layers; where this client can make nothing of those, in one picture, and they are not asked for again under that key. Null: it could not be had. */
+    private suspend fun landOf(key: String): GardenPicture? {
+        fun GardenPicture.shows() = takeIf { it.key.isNotBlank() && it.paintable() }
+        if (flat != key) {
+            val answer = asked { client.gardenInLayers() }
+            answer.getOrNull()?.shows()?.let { return it }
+            // One that has not come says nothing of what is in it.
+            if (answer.isFailure && answer.exceptionOrNull() !is HuginnClient.NotHuginnException) return null
+            flat = key
+        }
+        return attempt { client.gardenLand() }?.shows()
     }
 
     /** Huginn's sheets as they came, also while one of them is still to come. */
@@ -700,6 +725,37 @@ class GardenKeeper(private val client: HuginnClient, private val buddy: StateFlo
     /** The book itself, a PDF; what went wrong with that is for whoever has asked for it. */
     suspend fun book(generation: Int): ByteArray = asked { client.gardenBook(generation) }.getOrThrow()
 
+    private val _bubbles = MutableStateFlow<BubblePictures?>(null)
+
+    /** The small pictures for the bubbles round the buddy, once they are here. They are the same on every server that has them. Null: there are none yet. */
+    val bubbles: StateFlow<BubblePictures?> = _bubbles.asStateFlow()
+
+    /** The server that has been asked for those, and so often it had come back by then: until it is another, or has been away, it has no new ones. */
+    private var pictured: Pair<Int, Int>? = null
+
+    /**
+     * Has those fetched, and goes on until they are here: called for by whatever shows them. Nothing is asked for once they are. A server that says it has
+     * none is not asked again before the next time.
+     */
+    suspend fun fetchBubbles() {
+        var failed = 0
+        while (true) {
+            val here = way.value.server to answers.value
+            if (_bubbles.value != null && pictured == here) return
+            val before = wanted.value to answers.value
+            val answer = asked { client.buddyBubbles() }
+            val has = answer.getOrNull()
+            if (has != null) {
+                // The same ones stay the same object: nothing is painted anew for them.
+                _bubbles.update { was -> if (was?.key == has.key) was else has.copy(pictures = has.pictures.filterValues { it.small() }).takeIf { it.pictures.isNotEmpty() } ?: was }
+                pictured = here
+                return
+            }
+            if ((answer.exceptionOrNull() as? HuginnClient.HuginnException)?.code in 400..499) return
+            again(++failed, before)
+        }
+    }
+
     private suspend fun cloud(id: String, call: suspend () -> GardenPicture) {
         if (id in _state.value.tales) return
         val tale = attempt(call)?.takeIf { it.small() } ?: return
@@ -727,6 +783,17 @@ class GardenKeeper(private val client: HuginnClient, private val buddy: StateFlo
             }
             again(++failed, before)
         }
+    }
+
+    private val _houses = MutableStateFlow<GardenHouses?>(null)
+
+    /** The houses it has by now, for whoever is not in its garden. Null: nobody has asked yet. */
+    val houses: StateFlow<GardenHouses?> = _houses.asStateFlow()
+
+    /** Has those of [family] looked up, unless they are known already, and [newest] is one of them: that is where its last work hangs. */
+    suspend fun fetchHouses(family: String, newest: String? = null) {
+        if (_houses.value?.let { it.family == family && (newest.isNullOrEmpty() || newest in it.all) } == true) return
+        asked { client.garden() }.getOrNull()?.let { _houses.value = GardenHouses(family, it.rooms.keys) }
     }
 
     /** One work, whole, as soon as it can be had. Null: there is no such work. */

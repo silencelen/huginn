@@ -1,19 +1,21 @@
 package com.silencelen.huginn.ui.buddy
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,7 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,13 +37,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
@@ -50,7 +53,16 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.isOutOfBounds
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -59,14 +71,20 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.silencelen.huginn.data.Buddy
 import com.silencelen.huginn.data.BuddyState
+import com.silencelen.huginn.data.BuddyView
 import com.silencelen.huginn.data.localTimeFormat
 import com.silencelen.huginn.ui.BuddyBrings
 import com.silencelen.huginn.ui.BuddyClips
+import com.silencelen.huginn.ui.BuddyMoodWords
 import com.silencelen.huginn.ui.BuddyWords
+import com.silencelen.huginn.ui.extent
 import com.silencelen.huginn.ui.system.Scale
 import kotlinx.coroutines.flow.StateFlow
 
@@ -74,13 +92,6 @@ const val BUDDY_SECTION_TAG = "buddy"
 
 /** Narrower than this there is no room for an old buddy's egg beside it. */
 private val ROOM_FOR_TWO = 280.dp
-
-/** The most rows of a line its bubble shows, and with an egg to hatch below it. */
-private const val SAID_ROWS = 5
-private const val SAID_ROWS_OVER_EGG = 3
-
-/** What it asks is read whole before it is answered. */
-private const val ASKED_ROWS = 12
 
 /**
  * This server's buddy at home: the creature, its name and how it feels, and what it
@@ -105,7 +116,8 @@ private const val ASKED_ROWS = 12
  * @param attended false while this is on a screen nobody sits at: the first egg waits to be brought until somebody does
  * @param onCame somebody has seen the first egg brought ([com.silencelen.huginn.data.BuddyKeeper.came]), and [onBrought] that is over
  * @param tip how this shell lets words that did not fit be read whole ([Words])
- * @param menu the shell's own menu button, at the end of the name's row
+ * @param onRead what it says has been before somebody for long enough to be read ([com.silencelen.huginn.data.BuddyKeeper.read])
+ * @param rise what rises from it with a press: the keyboard goes back to the buddy after that, and how it is stands there meanwhile
  */
 @Composable
 fun BuddySection(
@@ -129,7 +141,8 @@ fun BuddySection(
     onCame: () -> Unit = {},
     onBrought: () -> Unit = {},
     tip: @Composable (text: String, content: @Composable () -> Unit) -> Unit = { _, content -> content() },
-    menu: @Composable () -> Unit = {},
+    rise: BuddyRise? = null,
+    onRead: (Long) -> Unit = {},
 ) {
     val view = state.view ?: return
     val sheet = state.atHome ?: return
@@ -137,38 +150,62 @@ fun BuddySection(
     val buddy = view.buddy?.takeIf { !opening }
     // Until it has come its place is empty, and nothing is said of it.
     val brings = broughtHere(state, still, onCame, onBrought, attended)
+    ReadInTime(state.said(nowMs)?.takeIf { talks && buddy != null && it.text != view.idea?.text }, attended, onRead)
     val keyboard = remember { MutableInteractionSource() }
     val focused by keyboard.collectIsFocusedAsState()
 
-    BoxWithConstraints(modifier.fillMaxWidth()) {
-        val roomForTwo = maxWidth >= ROOM_FOR_TWO
-        Row(
-            // Room for a line of two rows, so that speaking does not move what is above.
-            Modifier.fillMaxWidth().heightIn(min = size + Scale.s8).padding(horizontal = Scale.s12).testTag(BUDDY_SECTION_TAG),
-            verticalAlignment = Alignment.Bottom,
+    // Whoever points at it is told how it is.
+    val hand = remember { MutableInteractionSource() }
+    val pointed = hand.collectIsHoveredAsState().value || focused || rise?.there == true
+
+    // Its feet are on the floor of this, and that is not the edge of the window.
+    BoxWithConstraints(modifier.fillMaxWidth().then(if (rise == null) Modifier else Modifier.homeOf(rise)).padding(bottom = Scale.s8).hoverable(hand)) {
+        // An old buddy's egg waits beside it, or rests, and says until when.
+        val beside = state.egg?.takeIf { buddy != null && maxWidth >= ROOM_FOR_TWO }
+        val (itsWide, eggWide) = spriteSize(sheet, size) to (beside?.let { spriteSize(it, size / 2) } ?: 0.dp)
+        val whole = maxWidth - Scale.s12 * 2
+        val wide = whole - itsWide - eggWide - Scale.s8
+        val asked = (rise?.asking) != null
+        val says = if (buddy == null) null else spoken(state, view, talks, nowMs, question, onIdea)
+        val lines = if (buddy == null) null else {
+            val making = BuddyWords.treat(view.treat, nowMs)
+            // With something to say and an egg to hatch, how it feels gives up its row to them. News does not.
+            val quiet = says != null && beside != null && view.canHatch && making == null && buddy.mood?.sign == null
+            sectionLines(buddy, view, nowMs, pointed, rise?.told, little = says != null || view.canHatch, quiet = quiet, eggWaits = view.canHatch && beside == null)
+        }
+        val air = (itsWide / sheet.size) * remember(sheet) { ((sheet.extent(BuddyClips.NOW)?.top ?: 0) - 1).coerceAtLeast(0) }
+        val waits = if (onGarden == null || buddy == null) null else BuddyWords.waits(view)
+        val plan = lines?.let { fitted(it, says, buttons = listOf(view.canHatch, waits != null).count { on -> on }, wide, whole, air) }
+        SectionPlaces(
+            Modifier.fillMaxWidth().heightIn(min = size + Scale.s8).padding(horizontal = Scale.s12).testTag(BUDDY_SECTION_TAG), over = plan?.over == true, air = air,
+            figure = {
+                Box(
+                    Modifier
+                        // A press is answered by the buddy itself; a keyboard has to see where it is.
+                        .then(if (focused) Modifier.border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(Scale.radiusCard)) else Modifier)
+                        .standing(size)
+                        .then(if (rise == null) Modifier else Modifier.risesFrom(rise))
+                        .then(if (brings != null) Modifier else Modifier.semantics { contentDescription = if (opening) BuddyWords.HATCHING else BuddyWords.picture(view, out) })
+                        .then(if (buddy == null) Modifier else Modifier.pressable(if (out) "Call ${buddy.name} home" else "Pet ${buddy.name}", keyboard, onPet).testTag("$BUDDY_SECTION_TAG.pet"))
+                        .then(place),
+                ) {
+                    if (out || brings != null) Spacer(Modifier.size(itsWide))
+                    else BuddyFigure(state, if (buddy != null) BuddyClips.NOW else BuddyClips.WAITING, playing, onActed, size = size)
+                }
+            },
+            egg = {
+                if (beside != null) {
+                    val words = listOfNotNull(BuddyWords.egg(view), BuddyWords.hatches(view, nowMs, localTimeFormat(nowMs))).joinToString(". ")
+                    val its = Modifier.standing(size / 2).semantics { contentDescription = words }.testTag("$BUDDY_SECTION_TAG.egg")
+                    tip(if (view.canHatch) "" else words) { BuddySprite(beside, BuddyClips.WAITING, its, size = size / 2, playing = playing) }
+                }
+            },
+            bubble = {
+                // One bubble at a time: while something is asked over its head its own words wait, and their room is kept.
+                if (says != null) SpeechBubble(says.text, if (asked) Modifier.layout { it, room -> it.measure(room).run { layout(width, height) { } } } else Modifier, over = plan?.over == true) { says.answers() }
+            },
         ) {
-            Box(
-                Modifier
-                    // A press is answered by the buddy itself; a keyboard has to see where it is.
-                    .then(if (focused) Modifier.border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(Scale.radiusCard)) else Modifier)
-                    .standing(size)
-                    .then(if (brings != null) Modifier else Modifier.semantics { contentDescription = if (opening) BuddyWords.HATCHING else BuddyWords.picture(view, out) })
-                    .then(if (buddy == null) Modifier else Modifier.pressable(if (out) "Call ${buddy.name} home" else "Pet ${buddy.name}", keyboard, onPet).testTag("$BUDDY_SECTION_TAG.pet"))
-                    .then(place),
-            ) {
-                if (out || brings != null) Spacer(Modifier.size(spriteSize(sheet, size)))
-                else BuddyFigure(state, if (buddy != null) BuddyClips.NOW else BuddyClips.WAITING, playing, onActed, size = size)
-            }
-            // An old buddy's egg waits beside it, or rests, and says until when.
-            if (buddy != null && roomForTwo) state.egg?.let { egg ->
-                val words = listOfNotNull(BuddyWords.egg(view), BuddyWords.hatches(view, nowMs, localTimeFormat(nowMs))).joinToString(". ")
-                val beside = Modifier.standing(size / 2).semantics { contentDescription = words }.testTag("$BUDDY_SECTION_TAG.egg")
-                tip(if (view.canHatch) "" else words) { BuddySprite(egg, BuddyClips.WAITING, beside, size = size / 2, playing = playing) }
-            }
-            Column(
-                Modifier.weight(1f).padding(start = Scale.s8, top = Scale.s8, bottom = Scale.s8),
-                verticalArrangement = Arrangement.spacedBy(Scale.s4),
-            ) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Scale.s4)) {
                 if (brings != null) {
                     // Nothing yet.
                 } else if (opening) {
@@ -176,44 +213,40 @@ fun BuddySection(
                 } else if (buddy == null) {
                     Text(BuddyWords.EGG_WAITS, style = MaterialTheme.typography.titleSmall)
                     Answers("Hatch it" to onHatch, onNotNow?.let { "Not now" to it }, "hatch")
-                } else {
-                    val news = if (talks) BuddyWords.said(view, nowMs)?.text else null
-                    // What it asks stays there until it is answered, under whatever is news. Its egg comes first.
-                    val asks = state.asks?.takeIf { talks && !view.canHatch && (news == null || news == it.text) }
-                    val said = news ?: asks?.text
-                    val wants = question?.takeIf { said == null && talks && !view.canHatch }
-                    val making = BuddyWords.treat(view.treat, nowMs)
-                    val quiet = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    said?.let { SpeechBubble(it, rows = if (asks != null) ASKED_ROWS else if (view.canHatch) SAID_ROWS_OVER_EGG else SAID_ROWS, tip = tip) }
-                    if (asks != null) meant(asks.seq).let { meant -> Answers("Go on" to { if (meant()) onIdea(true) }, "Not now" to { if (meant()) onIdea(false) }, "idea") }
-                    if (wants != null) {
-                        SpeechBubble(wants.words, rows = ASKED_ROWS, tip = tip)
-                        meant(wants.words).let { meant -> Answers("Yes" to { if (meant()) wants.onAnswer(true) }, "No" to { if (meant()) wants.onAnswer(false) }, "question") }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Words(buddy.name, "name", MaterialTheme.typography.titleSmall, rows = 1, tip = tip)
-                            // With something to say and an egg to hatch, how it feels gives up its row to them. News does not.
-                            if (said == null || !view.canHatch || making != null || buddy.mood?.sign != null) Words(
-                                making ?: BuddyWords.state(buddy, view.outing, busy = view.busy), "state", quiet, rows = 2,
-                                more = BuddyWords.treatWithReason(view.treat, nowMs), tip = tip,
-                            )
-                        }
-                        menu()
-                    }
-                    if (onGarden != null) BuddyWords.waits(view)?.let { waits ->
+                } else if (plan != null) {
+                    plan.Shown(BuddyWords.treatWithReason(view.treat, nowMs), tip)
+                    if (onGarden != null && waits != null) {
                         TextButton(onGarden, Modifier.offset(x = (-12).dp).testTag("$BUDDY_SECTION_TAG.garden")) { Text(waits) }
                     }
-                    if (view.canHatch) {
-                        if (!roomForTwo) Text(BuddyWords.EGG_WAITS, style = quiet)
-                        Answers("Hatch it" to onHatch, null, "hatch")
-                    }
+                    if (view.canHatch) Answers("Hatch it" to onHatch, null, "hatch")
                 }
             }
         }
         if (brings != null) RavenBrings(brings, sheet, size, Scale.s12 + spriteSize(sheet, size) / 2, playing, onCame, onBrought, Modifier.matchParentSize().testTag("$BUDDY_SECTION_TAG.raven"), attended)
     }
 }
+
+/** Where all of that is: the buddy with its egg beside it, the words at the right of them, and what it says over those, or [over] all of it as far down as there is [air] over its head. */
+@Composable
+private fun SectionPlaces(modifier: Modifier, over: Boolean, air: Dp, figure: @Composable () -> Unit, egg: @Composable () -> Unit, bubble: @Composable () -> Unit, words: @Composable () -> Unit) =
+    Layout(listOf(figure, egg, bubble, words), modifier) { (figures, eggs, bubbles, texts), room ->
+        val pad = Scale.s8.roundToPx()
+        val itself = figures.first().measure(Constraints())
+        val its = eggs.firstOrNull()?.measure(Constraints())
+        val left = itself.width + (its?.width ?: 0) + pad
+        val wide = (room.maxWidth - left).coerceAtLeast(0)
+        val beside = texts.first().measure(Constraints.fixedWidth(wide))
+        val said = bubbles.firstOrNull()?.measure(Constraints(maxWidth = if (over) room.maxWidth else wide))
+        val high = pad * 2 + beside.height + if (over || said == null) 0 else said.height + Scale.s4.roundToPx()
+        val row = maxOf(room.minHeight, itself.height, high)
+        val all = if (over && said != null) said.height + row - air.roundToPx().coerceIn(0, row - high) else row
+        layout(room.maxWidth, all) {
+            itself.place(0, all - itself.height)
+            its?.place(itself.width, all - its.height)
+            beside.place(left, all - pad - beside.height)
+            if (over) said?.place(0, 0, zIndex = 1f) else said?.place(left, all - high + pad)
+        }
+    }
 
 /** What Huginn brings the first egg with, while it is to be seen here. Where nothing moves that is over at once: whoever looks has their egg. */
 @Composable
@@ -233,6 +266,10 @@ private fun Modifier.standing(size: Dp): Modifier = offset(y = size / 32)
  */
 internal val LocalHeir = staticCompositionLocalOf<((gone: () -> Boolean) -> Unit)?> { null }
 
+/** The same by hand and by any other way: see below. */
+@Composable
+internal fun Modifier.pressable(what: String, keyboard: MutableInteractionSource, onPress: () -> Unit): Modifier = pressable(what, keyboard, null, onPress)
+
 /**
  * Pressed by hand, or by a keyboard that has walked to it: while a screen is being touched there is none, and a
  * page that opens would hand it the focus nobody asked for. A press by hand leaves the
@@ -240,17 +277,37 @@ internal val LocalHeir = staticCompositionLocalOf<((gone: () -> Boolean) -> Unit
  * as a `clickable` does.
  *
  * @param what the press does, for a screen reader
+ * @param onTap what a press by hand does, where that is something else
+ * @param behind whatever lies under this hears of the finger as well, and comes first: a press is this one's where nobody else has taken it
  */
 @Composable
-internal fun Modifier.pressable(what: String, keyboard: MutableInteractionSource, onPress: () -> Unit): Modifier {
+internal fun Modifier.pressable(what: String, keyboard: MutableInteractionSource, onTap: (() -> Unit)?, onPress: () -> Unit, behind: Boolean = false): Modifier {
     val press by rememberUpdatedState(onPress)
+    val tap by rememberUpdatedState(onTap)
     var down by remember { mutableStateOf(false) }
     val input = LocalInputModeManager.current
     val heir = LocalHeir.current
+    // Nobody goes to something with the keyboard that is behind what they have before them.
+    val lens = LocalGardenLens.current
     val (had, gone) = remember { booleanArrayOf(false) to booleanArrayOf(false) }
     if (heir != null) DisposableEffect(heir) { onDispose { gone[0] = true; if (had[0]) heir { true } } }
     return semantics { role = Role.Button; onClick(what) { press(); true } }
-        .pointerInput(Unit) { detectTapGestures { press() } }
+        .letsThrough(behind)
+        .pointerInput(behind) {
+            // By the last pass everybody has said what is theirs.
+            if (behind) awaitEachGesture {
+                var free = !awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final).isConsumed
+                while (free) {
+                    val now = awaitPointerEvent(PointerEventPass.Final).changes
+                    if (now.all { it.changedToUp() }) { (tap ?: press)(); break }
+                    free = now.none { it.isConsumed || it.isOutOfBounds(size, extendedTouchPadding) }
+                }
+            } else detectTapGestures(onPress = { at ->
+                val on = PressInteraction.Press(at)
+                keyboard.emit(on)
+                keyboard.emit(if (tryAwaitRelease()) PressInteraction.Release(on) else PressInteraction.Cancel(on))
+            }) { (tap ?: press)() }
+        }
         .onKeyEvent { e ->
             val key = e.key == Key.Enter || e.key == Key.NumPadEnter || e.key == Key.Spacebar
             if (key && down && e.type == KeyEventType.KeyUp) press()
@@ -258,16 +315,40 @@ internal fun Modifier.pressable(what: String, keyboard: MutableInteractionSource
             key
         }
         .onFocusChanged { if (had[0] && !it.isFocused) heir?.invoke { gone[0] }; had[0] = it.isFocused }
-        .focusProperties { canFocus = input.inputMode != InputMode.Touch }
+        .focusProperties { canFocus = input.inputMode != InputMode.Touch && lens?.dark != true }
         .focusable(interactionSource = keyboard)
 }
 
 /** The same out in the open: a keyboard that has walked to it sees that by a frame in [ring]. */
 @Composable
-internal fun Modifier.pressable(what: String, ring: Color, onPress: () -> Unit): Modifier {
+internal fun Modifier.pressable(what: String, ring: Color, onPress: () -> Unit): Modifier = pressable(what, ring, behind = false, onPress)
+
+@Composable
+internal fun Modifier.pressable(what: String, ring: Color, behind: Boolean, onPress: () -> Unit): Modifier {
     val keyboard = remember { MutableInteractionSource() }
     val focused by keyboard.collectIsFocusedAsState()
-    return then(if (focused && points()) Modifier.ringed(ring, Scale.radiusCard) else Modifier).pressable(what, keyboard, onPress)
+    return then(if (focused && points()) Modifier.ringed(ring, Scale.radiusCard) else Modifier).pressable(what, keyboard, null, onPress, behind)
+}
+
+/**
+ * Whatever lies under this hears of a finger here as well, if [so].
+ *
+ * ⚠ BOTH what is pressed and the outermost box round it, up to where that lies beside the other thing, have to say so: the Compose of a phone asks
+ * that box, and the one of a desktop whatever the finger has reached. And neither hears it of the first modifier of a layout.
+ */
+internal fun Modifier.letsThrough(so: Boolean): Modifier = if (so) this then LetsThrough else this
+
+private object LetsThrough : ModifierNodeElement<LetsThroughNode>() {
+    override fun create() = LetsThroughNode()
+    override fun update(node: LetsThroughNode) = Unit
+    override fun hashCode() = 0
+    override fun equals(other: Any?) = other === this
+}
+
+private class LetsThroughNode : Modifier.Node(), PointerInputModifierNode {
+    override fun onPointerEvent(pointerEvent: PointerEvent, pass: PointerEventPass, bounds: IntSize) = Unit
+    override fun onCancelPointerInput() = Unit
+    override fun sharePointerInputWithSiblings() = true
 }
 
 /** A frame in [ring], and inside that one in a colour far from it: whatever it goes round, one of the two can be told from that. */
@@ -275,65 +356,173 @@ internal fun Modifier.ringed(ring: Color, radius: Dp): Modifier = RoundedCornerS
     border(2.dp, ring, shape).border(3.5.dp, if (ring.luminance() < 0.5f) Color(0xFFFFFAF0) else Color(0xFF1D2A2A), shape)
 }
 
-/** A yes and a no, one under the other where the panel is too narrow for both. */
+/** A yes and a no, for all to see what they are, and one under the other where the panel is too narrow for both. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Answers(yes: Pair<String, () -> Unit>, no: Pair<String, () -> Unit>?, tag: String) {
-    FlowRow(Modifier.offset(x = (-12).dp)) {
-        TextButton(onClick = yes.second, modifier = Modifier.testTag("$BUDDY_SECTION_TAG.$tag")) { Text(yes.first, maxLines = 1) }
-        if (no != null) {
-            TextButton(onClick = no.second, modifier = Modifier.testTag("$BUDDY_SECTION_TAG.notNow")) { Text(no.first, maxLines = 1) }
-        }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(Scale.s8)) {
+        SaidButton(yes.first, "$BUDDY_SECTION_TAG.$tag", first = true, snug = true, onPress = yes.second)
+        if (no != null) SaidButton(no.first, "$BUDDY_SECTION_TAG.notNow", first = false, snug = true, onPress = no.second)
     }
 }
+
+/** What it says, in a round bubble whose tail points at its head, and with [answers] to that in there with it. It stands beside the buddy, or [over] it. */
+@Composable
+fun SpeechBubble(text: String, modifier: Modifier = Modifier, over: Boolean = false, answers: @Composable () -> Unit = {}) {
+    val edge = MaterialTheme.colorScheme.outlineVariant
+    Column(
+        modifier.drawBehind {
+            val high = if (over) size.height - TAIL.toPx() else size.height
+            val left = if (over) 0f else TAIL.toPx()
+            val tail = Path().apply {
+                if (over) {
+                    // Its head is under this, a little to the left.
+                    val x = HEAD.toPx()
+                    moveTo(x - 4.dp.toPx(), high - 6.dp.toPx())
+                    quadraticTo(x - 2.dp.toPx(), high + 4.dp.toPx(), x - 5.dp.toPx(), size.height - 0.5f)
+                    quadraticTo(x + 8.dp.toPx(), high + 5.dp.toPx(), x + 13.dp.toPx(), high - 6.dp.toPx())
+                } else {
+                    // It is beside it, and the head is where this ends below.
+                    val foot = size.height - 8.dp.toPx()
+                    moveTo(left + 14.dp.toPx(), foot - 16.dp.toPx())
+                    quadraticTo(left * 0.9f, foot - 7.dp.toPx(), 1f, foot + 2.dp.toPx())
+                    quadraticTo(left * 0.9f, foot + 5.dp.toPx(), left + 18.dp.toPx(), foot + 2.dp.toPx())
+                }
+                close()
+            }
+            val round = 16.dp.toPx().coerceAtMost(high / 2)
+            val all = Path().apply { op(Path().apply { addRoundRect(RoundRect(left, 0f, size.width, high, round, round)) }, tail, PathOperation.Union) }
+            drawPath(all, SAID_PAPER)
+            drawPath(all, edge, style = Stroke(1.dp.toPx()))
+        }.padding(start = if (over) 0.dp else TAIL, bottom = if (over) TAIL else 0.dp).padding(horizontal = SAID_SIDE, vertical = Scale.s8),
+    ) {
+        Text(text, style = MaterialTheme.typography.bodySmall.copy(color = SAID_INK), modifier = Modifier.testTag("$BUDDY_SECTION_TAG.said"))
+        answers()
+    }
+}
+
+/** From the left end of one that is over it to its head. */
+private val HEAD = 48.dp
+private val SAID_SIDE = Scale.s12
+private val TAIL = 9.dp
+
+// ------------------------------------------------------------ what there is room for
+
+/** Something it says or asks, or that the app asks for it, and the two [replies] to that. */
+private class Spoken(val text: String, val replies: List<String> = emptyList(), val answers: @Composable () -> Unit = {})
+
+@Composable
+private fun spoken(state: BuddyState, view: BuddyView, talks: Boolean, nowMs: Long, question: BuddyQuestion?, onIdea: (Boolean) -> Unit): Spoken? {
+    if (!talks) return null
+    val news = state.said(nowMs)?.text
+    // What it asks stays there until it is answered, under whatever is news. Its egg comes first.
+    val asks = state.asks?.takeIf { !view.canHatch && (news == null || news == it.text) }
+    if (asks != null) return Spoken(asks.text, listOf("Go on", "Not now")) {
+        meant(asks.seq).let { meant -> Answers("Go on" to { if (meant()) onIdea(true) }, "Not now" to { if (meant()) onIdea(false) }, "idea") }
+    }
+    if (news != null) return Spoken(news)
+    return question?.takeIf { !view.canHatch }?.let { wants ->
+        Spoken(wants.words, listOf("Yes", "No")) { meant(wants.words).let { meant -> Answers("Yes" to { if (meant()) wants.onAnswer(true) }, "No" to { if (meant()) wants.onAnswer(false) }, "question") } }
+    }
+}
+
+/** Its [name], alone or with how it is, and the [line] under that. */
+private data class Two(val name: String, val line: String?)
+
+/** What stands beside it now ([shown]), what does while nobody points at it and while somebody does, and the least that has to: each from all there is to say to the fewest words for it. */
+private class SectionLines(val shown: List<Two>, val rests: List<Two>, val told: List<Two>, val little: Boolean, val quiet: Boolean, val least: List<Two>)
 
 /**
- * Words with room for [rows] rows of them.
+ * @param whyNot what the last press on one of its bubbles has been answered with
+ * @param little there is something else beside it, and less room
+ * @param quiet it has nothing under its name unless somebody asks
+ * @param eggWaits there is no room for the picture of its egg: that there is one is said, unless somebody waits for them
+ */
+private fun sectionLines(buddy: Buddy, view: BuddyView, nowMs: Long, pointed: Boolean, whyNot: String?, little: Boolean, quiet: Boolean, eggWaits: Boolean): SectionLines {
+    val feels = BuddyMoodWords.of(buddy, view.outing, view.busy)
+    val making = listOfNotNull(BuddyWords.treat(view.treat, nowMs), BuddyWords.treatInBrief(view.treat, nowMs)).distinct()
+    val egg = BuddyWords.EGG_WAITS.takeIf { eggWaits && buddy.mood?.sign == null }
+    val rests = making.ifEmpty { if (egg != null) listOf(egg) else if (quiet) emptyList() else BuddyWords.rests(view) }.map { Two(buddy.name, it) } + Two(buddy.name, null)
+    val left = BuddyWords.left(buddy.mood).takeIf { !little }
+    // Where there is no room for all of it why it is so goes first, and then the longer words for where it is and what it does.
+    val told = when {
+        making.isNotEmpty() -> making.flatMap { listOf(Two(feels.how, it), Two(feels.brief, it)) } + Two(feels.brief, null)
+        quiet -> listOf(Two(feels.how, null), Two(feels.brief, null))
+        else -> listOf(Two(feels.how, listOfNotNull(feels.why, left).joinToString(" ").ifEmpty { null }), Two(feels.how, feels.why ?: left), Two(feels.how, null), Two(feels.brief, feels.why ?: left), Two(feels.brief, null))
+    }.distinct()
+    val shown = if (whyNot != null) listOf(Two(feels.how, whyNot), Two(feels.brief, whyNot), Two(buddy.name, whyNot)) else if (pointed) told else rests
+    return SectionLines(shown, rests, told, little, quiet, listOfNotNull(Two(feels.brief, null), egg?.let { Two(buddy.name, it) }))
+}
+
+/** How that is put there: [it] in letters so large, [down] from the top of the [room] it has. [all] is what there is to say when there is more to it. */
+private class SectionPlan(val over: Boolean, val it: Two, val large: Float, val room: Dp, val down: Dp, val all: Two?, val name: TextStyle, val line: TextStyle) {
+    @Composable
+    fun Shown(more: String?, tip: @Composable (text: String, content: @Composable () -> Unit) -> Unit) {
+        val whole = more ?: all?.let { listOfNotNull(it.name.takeIf { name -> name != this.it.name }, it.line).joinToString(". ") }
+        Box(Modifier.fillMaxWidth().height(room).padding(top = down)) {
+            tip(whole.orEmpty()) {
+                Column(Modifier.fillMaxWidth()) {
+                    Text(it.name, style = name.sized(large), modifier = Modifier.testTag("$BUDDY_SECTION_TAG.name"))
+                    it.line?.let { Text(it, style = line.sized(large), modifier = (if (whole == null) Modifier else Modifier.semantics { contentDescription = more ?: all?.line ?: it }).testTag("$BUDDY_SECTION_TAG.state")) }
+                }
+            }
+        }
+    }
+}
+
+private fun TextStyle.sized(large: Float) = if (large == 1f) this else copy(fontSize = fontSize * large, lineHeight = lineHeight * large)
+
+/**
+ * Finds what there is room for. The section is as high in a wide list as in a narrow one, and as high while somebody points at it: only
+ * what it says makes it higher. Where that does not go beside it, it goes over it, as wide as all of this is.
  *
- * @param more the same with more to it than is shown, for whoever asks
- * @param tip wraps them, with all there is to read when that is more than is shown, and ""
- *   when it is not. A screen reader has all of it either way.
+ * @param buttons so many are under the words, which then have less room
+ * @param wide so wide is what stands beside it, and [whole] all of the section
+ * @param air so much over its head is free for the bubble there
  */
 @Composable
-private fun Words(
-    text: String,
-    tag: String,
-    style: TextStyle,
-    rows: Int,
-    modifier: Modifier = Modifier,
-    more: String? = null,
-    tip: @Composable (text: String, content: @Composable () -> Unit) -> Unit,
-) {
-    var cut by remember(text) { mutableStateOf(false) }
-    tip(more ?: if (cut) text else "") {
-        Text(
-            text,
-            style = style,
-            maxLines = rows, overflow = TextOverflow.Ellipsis,
-            onTextLayout = { cut = it.multiParagraph.didExceedMaxLines },
-            modifier = modifier.then(if (more == null) Modifier else Modifier.semantics { contentDescription = more }).testTag("$BUDDY_SECTION_TAG.$tag"),
-        )
+private fun fitted(of: SectionLines, says: Spoken?, buttons: Int, wide: Dp, whole: Dp, air: Dp): SectionPlan {
+    val measurer = rememberTextMeasurer(cacheSize = 32)
+    val density = LocalDensity.current
+    val name = MaterialTheme.typography.titleSmall
+    val line = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val label = MaterialTheme.typography.labelLarge
+    return remember(of.shown, of.rests, of.told, of.least, says?.text, says?.replies, buttons, wide, whole, air, density, name, line) {
+        with(density) {
+            fun high(words: String, style: TextStyle, within: Dp): Dp = measurer.measure(words, style, constraints = Constraints(maxWidth = within.roundToPx().coerceAtLeast(1))).size.height.toDp()
+            fun high(it: Two, large: Float = 1f): Dp = high(it.name, name.sized(large), wide) + (it.line?.let { high(it, line.sized(large), wide) } ?: 0.dp)
+            fun bubble(within: Dp): Dp {
+                val room = within - SAID_SIDE * 2
+                val answers = says!!.replies.map { measurer.measure(it, label).size.width.toDp() + Scale.s12 * 2 }
+                val rows = if (answers.isEmpty()) 0 else if (answers.reduce { a, b -> a + b } + Scale.s8 <= room) 1 else answers.size
+                return high(says.text, line, room) + Scale.s8 * 2 + 48.dp * rows
+            }
+            val (row, small) = name.lineHeight.toDp() to line.lineHeight.toDp()
+            val least = of.least.maxOf { high(it) }
+            val button = (48.dp + Scale.s4) * buttons
+            val quiet = if (buttons > 0) row + small else row * 2 + small * 3
+            val spoken = maxOf(if (of.quiet) row else row + small, least)
+            // How high all of it would be, with the bubble beside the buddy and over it.
+            val beside = if (says == null) 0.dp else Scale.s8 * 2 + bubble(wide - TAIL) + Scale.s4 + spoken + button
+            val above = if (says == null) 0.dp else {
+                val words = Scale.s8 * 2 + maxOf(spoken, if (of.quiet) row else row + small * 2) + button
+                bubble(whole) + TAIL + maxOf(FIGURE_ROOM, words) - minOf(air, maxOf(FIGURE_ROOM, words) - words).coerceAtLeast(0.dp)
+            }
+            val over = says != null && beside > FIGURE_ROOM && above < beside
+            var room = if (says == null) maxOf(quiet, least) else if (over) maxOf(spoken, if (of.quiet) row else row + small * 2) else spoken
+            fun fit(all: List<Two>): Pair<Two, Float> {
+                all.firstOrNull { high(it) <= room }?.let { return it to 1f }
+                val last = all.last()
+                return last to (LETTERS.firstOrNull { high(last, it) <= room } ?: LETTERS.last())
+            }
+            val (shown, large) = fit(of.shown)
+            val both = listOf(fit(of.rests), fit(of.told)).maxOf { (it, large) -> high(it, large) }
+            room = maxOf(room, both, high(shown, large))
+            SectionPlan(over, shown, large, room, minOf(room - both, room - high(shown, large)), of.shown.first().takeIf { it != shown }, name, line)
+        }
     }
 }
 
-/** What it says, in a bubble whose tail is made of the buddy's own kind of pixel. [tip] as in [Words]. */
-@Composable
-fun SpeechBubble(
-    text: String,
-    modifier: Modifier = Modifier,
-    rows: Int = SAID_ROWS,
-    tip: @Composable (text: String, content: @Composable () -> Unit) -> Unit = { _, content -> content() },
-) {
-    val ground: Color = MaterialTheme.colorScheme.surfaceContainerHigh
-    Row(modifier.height(IntrinsicSize.Min)) {
-        Canvas(Modifier.width(TAIL * 3).padding(top = Scale.s8).height(TAIL * 3)) {
-            val p = TAIL.toPx()
-            for (step in 0 until 3) drawRect(ground, Offset(p * (2 - step), p * step), Size(p * (step + 1), p))
-        }
-        Surface(color = ground, shape = RoundedCornerShape(Scale.radiusCard)) {
-            Words(text, "said", MaterialTheme.typography.bodySmall, rows, Modifier.padding(horizontal = Scale.s8, vertical = 6.dp), tip = tip)
-        }
-    }
-}
-
-private val TAIL = 3.dp
+/** Where even the fewest words do not fit they are written smaller, down to this. */
+private val LETTERS = listOf(0.95f, 0.9f, 0.85f, 0.8f, 0.75f, 0.7f)
+private val FIGURE_ROOM = BUDDY_SIZE + Scale.s8

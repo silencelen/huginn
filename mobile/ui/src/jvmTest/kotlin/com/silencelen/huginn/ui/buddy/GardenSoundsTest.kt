@@ -5,8 +5,12 @@ import com.silencelen.huginn.ui.EndlessSound
 import com.silencelen.huginn.ui.GardenAround
 import com.silencelen.huginn.ui.GardenLand
 import com.silencelen.huginn.ui.GardenSound
+import com.silencelen.huginn.ui.SmallSound
+import com.silencelen.huginn.ui.SoundLevels
 import com.silencelen.huginn.ui.TunePlayer
 import com.silencelen.huginn.ui.TuneRun
+import com.silencelen.huginn.ui.WorldPiece
+import com.silencelen.huginn.ui.WorldSound
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
@@ -19,6 +23,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
@@ -151,6 +156,8 @@ class GardenSoundsTest {
             assertContentEquals(GardenSound.hop(0), small.played[0])
             assertContentEquals(GardenSound.hop(3), small.played[1])
             assertContentEquals(GardenSound.sinks(), small.played[2])
+            // No more than three are heard at once, and the stone goes first.
+            until("quiet after it") { small.stopped.get() == 3 }
             repeat(6) { n -> sounds.step(); until("a step") { small.played.size == 4 + n } }
             assertTrue(small.played.drop(3).zipWithNext().none { (a, b) -> a.contentEquals(b) }, "no step is like the last")
             until("all of them to be put away") { small.stopped.get() == 9 }
@@ -164,5 +171,26 @@ class GardenSoundsTest {
             delay(50)
             assertEquals(11, small.played.size)
         }
+    }
+
+    @Test
+    fun `it calls also where nobody has the garden open or has looked at the app for long, and is no quieter for that`() = runBlocking {
+        class Heard : TunePlayer {
+            val loud = CopyOnWriteArrayList<Pair<SmallSound, Float>>()
+            override fun play(samples: ShortArray): TuneRun? = null
+            override fun play(sound: SmallSound, loud: Float): TuneRun? { this.loud += sound to loud; return null }
+        }
+        for (night in listOf(false, true)) {
+            val heard = Heard()
+            GardenSounds(air, heard, night = { night }).calls()
+            withTimeout(5_000) { while (heard.loud.isEmpty()) delay(10) }
+            val (sound, loud) = heard.loud.single()
+            assertEquals(if (night) SoundLevels.NIGHT else 1f, loud)
+            assertContentEquals(WorldSound.of(WorldPiece.CALL).samples, sound.samples)
+        }
+        val none = Heard()
+        GardenSounds(air, none, pieces = SoundLevels.HEARD - WorldPiece.CALL).calls()
+        delay(200)
+        assertEquals(0, none.loud.size)
     }
 }
