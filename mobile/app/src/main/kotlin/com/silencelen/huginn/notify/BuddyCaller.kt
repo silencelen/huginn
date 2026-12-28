@@ -39,6 +39,10 @@ internal object BuddyCaller {
 
     private val turn = Mutex()
 
+    /** Whether what it calls with gets through on this phone: that can be turned off for the whole app, and for the buddy by itself. */
+    fun canCall(context: Context): Boolean = SessionWatchWorker.canNotify(context) &&
+        context.getSystemService(NotificationManager::class.java).getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+
     /**
      * Passes on what the last look at the server has found. One at a time, or it would be told twice.
      *
@@ -47,7 +51,7 @@ internal object BuddyCaller {
     suspend fun tell(context: Context, settings: SettingsStore, buddy: WatchBuddy?, client: HuginnClient?): Unit = turn.withLock {
         if (buddy == null) return
         val told = settings.buddyTold.first()
-        val plan = BuddyCalling.plan(buddy, told, may = settings.buddyShown.first() && settings.buddyCalls.first(), here = Foreground.resumed)
+        val plan = BuddyCalling.plan(buddy, told, may = settings.buddyShown.first() && settings.buddyCalls.first() && settings.notifyEnabled.first(), here = Foreground.resumed)
         // First of all: told twice is worse than not told.
         if (plan.told != told) settings.setBuddyTold(plan.told.orEmpty())
         takeDown(context, plan.over)

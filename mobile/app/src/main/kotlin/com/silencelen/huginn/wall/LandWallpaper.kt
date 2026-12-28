@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -55,7 +56,7 @@ class LandWallpaper : WallpaperService() {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, _ -> })
         private val lands: Lands by lazy { Lands.of(this@LandWallpaper) }
         private val glass by lazy { GlassPhone(this@LandWallpaper, this).let { LandGlass(it::screen, it::waits) } }
-        private val wall: LandWall by lazy { LandWall(lands, moves = ::moves, changed = ::changed, glass = glass, paint = ::paint) }
+        private val wall: LandWall by lazy { LandWall(lands, moves = ::moves, works = scope + Dispatchers.Default, changed = ::changed, glass = glass, paint = ::paint) }
         private val painter = LandPainter()
         private var size = 0 to 0
         private var seen: Job? = null
@@ -69,8 +70,8 @@ class LandWallpaper : WallpaperService() {
 
         override fun onVisibilityChanged(visible: Boolean) = quietly {
             seen?.cancel()
-            // What is on the glass may be of a server that nobody uses any more: it goes at once.
-            seen = if (visible) scope.launch { if (fits()) paint(); wall.seen() } else null
+            // What is on the glass may be of a server that nobody uses any more: it goes with the first picture there is.
+            seen = if (visible) scope.launch { fits(); wall.seen() } else null
             if (!visible) wall.unseen()
         }
 
@@ -85,11 +86,19 @@ class LandWallpaper : WallpaperService() {
         override fun onSurfaceChanged(holder: SurfaceHolder?, format: Int, width: Int, height: Int) {
             super.onSurfaceChanged(holder, format, width, height)
             size = width to height
-            measured()
+            // Whoever sees it gets that picture as soon as there is one, and nobody else needs any.
+            quietly { fits() }
         }
 
         /** Before this is over there has to be something on the glass. */
-        override fun onSurfaceRedrawNeeded(holder: SurfaceHolder?) = quietly { fits(); paint() }
+        override fun onSurfaceRedrawNeeded(holder: SurfaceHolder?) = quietly { fits(); wall.soon() }
+
+        /** What is worked on for a glass that is gone is given up, and nothing is painted on that any more. */
+        override fun onSurfaceDestroyed(holder: SurfaceHolder?) {
+            size = 0 to 0
+            quietly { fits() }
+            super.onSurfaceDestroyed(holder)
+        }
 
         override fun onDestroy() {
             engines -= this
@@ -105,7 +114,9 @@ class LandWallpaper : WallpaperService() {
          */
         override fun onComputeColors(): WallpaperColors = WallpaperColors(Color.valueOf(GRASS), Color.valueOf(SKY), Color.valueOf(ROOF))
 
-        fun measured(): Unit = quietly { if (fits() && isVisible) paint() }
+        /** Nothing has to be on the glass at once for that: whoever sees it gets the picture when it is ready. */
+        fun measured(): Unit = quietly { fits() }
+
         private fun fits(): Boolean = wall.fits(size.first, size.second, (displayContext ?: this@LandWallpaper).resources.displayMetrics.density)
 
         private fun moves(): Boolean = !animationsOff(this@LandWallpaper) && getSystemService(PowerManager::class.java)?.isPowerSaveMode != true
@@ -113,7 +124,7 @@ class LandWallpaper : WallpaperService() {
         private fun changed() { painter.art = wall.art }
 
         private fun paint(): Unit = quietly {
-            val holder = surfaceHolder?.takeIf { painter.land != null && it.surface?.isValid == true } ?: return@quietly
+            val holder = surfaceHolder?.takeIf { painter.land != null && size.first > 0 && it.surface?.isValid == true } ?: return@quietly
             val canvas = holder.lockHardwareCanvas() ?: return@quietly
             try { painter.paint(canvas, wall.aside, wall.blinks, wall.near) } finally { holder.unlockCanvasAndPost(canvas) }
         }
@@ -181,7 +192,11 @@ internal class LandPainter {
         }
 
     fun paint(canvas: Canvas, aside: Int, blinks: LandPatch?, near: GlassSpot? = null) {
-        canvas.put(land ?: return, -aside, 0)
+        val (land, frame) = (land ?: return) to (art?.frame ?: return)
+        // On a glass that has become larger the last picture is larger as well, until there is one for that: nowhere is it black.
+        val larger = maxOf(canvas.width / ((frame.across - frame.spare) * pixel).toFloat(), canvas.height / (frame.rows * pixel).toFloat())
+        if (larger > 1) canvas.scale(larger, larger)
+        canvas.put(land, -aside, 0)
         if (blinks != null) canvas.put(made(blinks.pixels), blinks.x * pixel - aside, blinks.y * pixel)
         if (near != null) canvas.put(made(near.pixels), near.x, near.y, near.pixel)
     }

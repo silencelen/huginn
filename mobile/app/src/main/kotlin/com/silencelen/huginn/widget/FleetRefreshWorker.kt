@@ -10,6 +10,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.data.SettingsStore
+import com.silencelen.huginn.notify.AskNotices
 import com.silencelen.huginn.notify.SessionWatchWorker
 import com.silencelen.huginn.notify.WatchNotifier
 import kotlinx.coroutines.flow.first
@@ -42,6 +43,7 @@ class FleetRefreshWorker(
         val id = settings.clientId()
         val canNotify = SessionWatchWorker.canNotify(context)
         val client = HuginnClient({ base }, { token }, { id }, { canNotify })
+        val asked = System.currentTimeMillis()
         val watch = try {
             client.watch(knownHash = null, waitMs = 0)
         } catch (e: Exception) {
@@ -54,7 +56,8 @@ class FleetRefreshWorker(
         }
         settings.noteContact(System.currentTimeMillis())
         if (settings.notifyEnabled.first()) {
-            WatchNotifier.apply(context, settings, watch, client)
+            WatchNotifier.apply(context, settings, watch, client, askedMs = asked)
+            AskNotices.of(context).settled()
         } else {
             WatchNotifier.recordFleet(context, settings, watch)
         }

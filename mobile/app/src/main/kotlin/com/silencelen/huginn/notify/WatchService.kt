@@ -145,6 +145,8 @@ class WatchService : Service() {
                 var rotated = false
                 var failure: String? = null
                 var latest: Watch? = null
+                // What is not in the next word of the server, and came by a push since the last one, may only have been too late for it.
+                var last = System.currentTimeMillis()
 
                 try {
                     client.watchStream(knownHash).collect { ev ->
@@ -154,7 +156,7 @@ class WatchService : Service() {
                                 knownHash = ev.watch.hash
                                 latest = ev.watch
                                 settings.noteContact(System.currentTimeMillis())
-                                WatchNotifier.apply(applicationContext, settings, ev.watch, client, gatherMs = AccountStops.GATHER_MS)
+                                WatchNotifier.apply(applicationContext, settings, ev.watch, client, gatherMs = AccountStops.GATHER_MS, askedMs = maxOf(last, System.currentTimeMillis() - UNDER_WAY_MS))
                                 update(ongoing("Watching huginn", summary(ev.watch)))
                             }
                             // Nothing changed, but the path is proven open — which is
@@ -168,6 +170,7 @@ class WatchService : Service() {
                             WatchEvent.Rotated -> rotated = true
                             is WatchEvent.Failure -> failure = ev.message
                         }
+                        last = System.currentTimeMillis()
                     }
                 } catch (e: Exception) {
                     failure = e.message ?: "stream ended"
@@ -297,6 +300,9 @@ class WatchService : Service() {
         const val CHANNEL_ONGOING = "watch_ongoing"
         const val ACTION_STOP = "com.silencelen.huginn.STOP_WATCH"
         private const val ONGOING_ID = 4712
+
+        /** No word of the server is under way for longer than this. */
+        private const val UNDER_WAY_MS = 5_000L
 
         /**
          * The ongoing channel is deliberately the lowest importance the system

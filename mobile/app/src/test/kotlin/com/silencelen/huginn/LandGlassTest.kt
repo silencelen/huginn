@@ -272,7 +272,7 @@ class LandGlassTest {
 
     /** One wallpaper: how often it was painted, and whether the buddy was in front of its land. */
     private val pictures = ArrayList<Boolean>()
-    private val wall: LandWall by lazy { LandWall(lands, { moves }, glass = glass) { pictures += wall.near != null } }
+    private val wall: LandWall by lazy { LandWall(lands, { moves }, works = null, glass = glass) { pictures += wall.near != null } }
     private fun seen() {
         runBlocking { kept.keep(LandStill(at = 10 * 3_600_000L, of = Lands.markOf("secret"), day = picture())) }
         wall.fits(1080, 2400, 2.625f)
@@ -340,7 +340,7 @@ class LandGlassTest {
     fun `without a locked screen of its own a land is painted as ever`() {
         val plain = ArrayList<Any?>()
         runBlocking { kept.keep(LandStill(at = 10 * 3_600_000L, of = Lands.markOf("secret"), day = picture())) }
-        val one: LandWall = LandWall(lands, { true }) { plain += 1 }.also { it.fits(1080, 2400, 2.625f) }
+        val one: LandWall = LandWall(lands, { true }, works = null) { plain += 1 }.also { it.fits(1080, 2400, 2.625f) }
         val job = scope.launch { one.seen() }
         pass(4_000)
         assertFalse(plain.isEmpty())

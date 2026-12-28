@@ -275,7 +275,7 @@ internal class BuddySigns(
             one ?: context.applicationContext.let { app ->
                 val settings = SettingsStore(app)
                 BuddySigns(
-                    Kept(File(app.noBackupFilesDir, "buddy-sign.json"), BuddySign.serializer()), combine(settings.baseUrl, settings.token, ::Pair), settings.buddyShown, WatchNotifier.waiting(settings), PhoneNotices(app),
+                    Kept(File(app.noBackupFilesDir, "buddy-sign.json"), BuddySign.serializer()), combine(settings.baseUrl, settings.token, ::Pair), settings.buddyShown, WatchNotifier.waiting(settings).unanswered(settings), PhoneNotices(app),
                     CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, _ -> }),
                 )
             }.also { one = it }

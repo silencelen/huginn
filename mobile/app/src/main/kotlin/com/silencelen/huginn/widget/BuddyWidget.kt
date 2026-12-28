@@ -5,10 +5,14 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.os.SystemClock
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -23,6 +27,7 @@ import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
+import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
@@ -51,9 +56,12 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.silencelen.huginn.MainActivity
 import com.silencelen.huginn.buddy.EXTRA_BUDDY
+import com.silencelen.huginn.buddy.EXTRA_BUDDY_GARDEN
+import com.silencelen.huginn.buddy.animationsOff
 import com.silencelen.huginn.data.BuddyState
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.data.SettingsStore
+import com.silencelen.huginn.ui.BuddyStep
 import com.silencelen.huginn.ui.argbOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -70,7 +78,8 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * The server's buddy on the launcher: it stands in its meadow, with a word for how it feels. A tap opens the app there.
+ * The server's buddy on the launcher: it stands in its meadow, with a word for how it feels. It is glad when it is touched, and
+ * one more tap opens its garden ([BuddyTouched]).
  *
  * Like [FleetWidget] it draws what was seen last ([BuddyStill]) and never asks for itself. [BuddyStillWorker] looks
  * when it is placed and at the system's tick every half hour, and the app passes on what it sees while it is open
@@ -179,9 +188,10 @@ class BuddyStillWorker(private val context: Context, params: WorkerParameters) :
 
 private val CORNERS = 28.dp
 
-private fun open(context: Context, meadow: Boolean) = Intent(context, MainActivity::class.java).apply {
+/** The app, at [what] of the buddy's: [EXTRA_BUDDY] or [EXTRA_BUDDY_GARDEN]. Null: as it was left. */
+internal fun open(context: Context, what: String?) = Intent(context, MainActivity::class.java).apply {
     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-    if (meadow) putExtra(EXTRA_BUDDY, true)
+    if (what != null) putExtra(what, true)
 }
 
 @Composable
@@ -198,7 +208,7 @@ private fun OnlyWords(words: String) {
     val context = LocalContext.current
     Box(
         GlanceModifier.fillMaxSize().background(GlanceTheme.colors.background).cornerRadius(CORNERS).padding(12.dp)
-            .clickable(actionStartActivity(open(context, meadow = false))),
+            .clickable(actionStartActivity(open(context, null))),
         contentAlignment = Alignment.Center,
     ) {
         Text(words, style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center))
@@ -213,19 +223,39 @@ private fun InMeadow(still: BuddyStill) {
     val wide = (LocalSize.current.width.value * density).roundToInt().coerceAtLeast(1)
     val tall = (LocalSize.current.height.value * density).roundToInt().coerceAtLeast(1)
     val meadow = still.meadow ?: return
+    // It is glad where it can be, and about the last touch for as long as that goes on.
+    val answers = still.glad.isNotEmpty()
+    val touch by BuddyTouched.last.collectAsState()
+    val glad = touch?.takeIf { answers && BuddyTouched.lasts(it, SystemClock.elapsedRealtime()) }
+    var step by remember(glad) { mutableStateOf(if (glad == null) null else 0) }
+    val moves = remember(context) { !animationsOff(context) }
+    if (glad != null) LaunchedEffect(glad) { BuddyTouched.isGlad(glad, still.glad, moves, BuddyTouched.shows(glad, SystemClock.elapsedRealtime())) { step = it } }
     val words = still.words(System.currentTimeMillis())
-    val frame = remember(still, wide, tall, density, fontScale, words) { meadow.framed(wide, tall, density, fontScale, words) }
-    val picture = remember(still, frame, wide, tall) {
-        still.picture(frame, wide, tall).let { Bitmap.createBitmap(it.argb, it.wide, it.tall, Bitmap.Config.ARGB_8888) }
+    val usual = remember(still, wide, tall, density, fontScale, words) { meadow.framed(wide, tall, density, fontScale, words) }
+    // What the next tap does stands in the place of how it feels, if there is room for that there.
+    val frame = if (glad == null) usual else remember(usual) {
+        AGAIN.map { meadow.framed(wide, tall, density, fontScale, listOf(still.name, it)) }.firstOrNull { it.words.size == 2 && it.pixel == usual.pixel && it.cut == usual.cut } ?: usual
+    }
+    val made = remember(still, frame, wide, tall) { HashMap<BuddyStep?, Bitmap>() }
+    // Another picture of it can come while it is glad.
+    val at = step?.takeIf { it in still.glad.indices }
+    val picture = made.getOrPut(at?.let(still.glad::get)) {
+        still.picture(frame, wide, tall, at).let { Bitmap.createBitmap(it.argb, it.wide, it.tall, Bitmap.Config.ARGB_8888) }
+    }
+    val tap = when {
+        glad != null -> actionStartActivity(open(context, EXTRA_BUDDY_GARDEN))
+        answers -> actionRunCallback<TouchBuddy>()
+        else -> actionStartActivity(open(context, EXTRA_BUDDY))
     }
     val ink = ColorProvider(Color(argbOf(meadow.ink)))
     Box(
         // The grass is under the picture too, for a launcher that has made the widget larger and not drawn it yet.
         GlanceModifier.fillMaxSize().background(Color(argbOf(meadow.ground))).cornerRadius(CORNERS)
-            .clickable(actionStartActivity(open(context, meadow = true))),
+            .clickable(tap),
     ) {
         Image(
-            ImageProvider(picture), contentDescription = words.joinToString(", ").takeIf { frame.words.size < words.size },
+            ImageProvider(picture),
+            contentDescription = if (glad != null) "${still.name} is glad. Once more opens its garden." else words.joinToString(", ").takeIf { frame.words.size < words.size },
             modifier = GlanceModifier.fillMaxSize(), contentScale = ContentScale.FillBounds,
         )
         if (frame.words.isNotEmpty()) Column(GlanceModifier.fillMaxSize(), verticalAlignment = Alignment.Bottom) {

@@ -12,30 +12,42 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.silencelen.huginn.buddy.BuddyMay
+import com.silencelen.huginn.buddy.PhoneBuddy
+import com.silencelen.huginn.buddy.animationsOff
 import com.silencelen.huginn.data.Alerts
-import com.silencelen.huginn.data.BuddyState
 import com.silencelen.huginn.data.ClientsInfo
 import com.silencelen.huginn.data.ClaudeSettings
 import com.silencelen.huginn.data.HeadroomSettings
 import com.silencelen.huginn.data.ModelChoice
 import com.silencelen.huginn.data.PushStatus
 import com.silencelen.huginn.data.QuickActions
+import com.silencelen.huginn.notify.BuddyCaller
 import com.silencelen.huginn.notify.DeliveryCopy
-import com.silencelen.huginn.ui.BuddyTownSearch
+import com.silencelen.huginn.ui.BuddyNow
+import com.silencelen.huginn.ui.BuddyRuleWords
 import com.silencelen.huginn.ui.HeadroomSettingsSection
 import com.silencelen.huginn.ui.HuginnViewModel
 import com.silencelen.huginn.ui.agoWordsMs
+import com.silencelen.huginn.ui.buddy.BuddyRule
+import com.silencelen.huginn.ui.buddy.BuddyRuleScope
+import com.silencelen.huginn.ui.buddy.BuddyRulesPaper
 import com.silencelen.huginn.ui.buddy.BuddyTownRow
 import com.silencelen.huginn.ui.buddy.BuddyTownSheet
+import com.silencelen.huginn.settings.SettingScope
 import com.silencelen.huginn.settings.SettingsCatalog
 import com.silencelen.huginn.settings.Surface as SettingsSurface
 import com.silencelen.huginn.settings.scopeOn
@@ -67,11 +79,13 @@ import kotlin.math.roundToInt
  * "From this phone" on Notifications, "Connection" and "Claude logins" on Host
  * & sign-in, which drew the same line in the same place. `PhoneScopeHeadingsTest`
  * walks the pages and checks every row against the caption above it.
+ *
+ * @param heading how it looks, for rows that lie on a paper of their own
  */
 @Composable
-fun ScopeOf(firstId: String) {
+fun ScopeOf(firstId: String, heading: @Composable (SettingScope) -> Unit = { SettingsScopeLabel(it, SettingsSurface.PHONE) }) {
     val item = SettingsCatalog.item(firstId) ?: return
-    SettingsScopeLabel(item.scopeOn(SettingsSurface.PHONE), SettingsSurface.PHONE)
+    heading(item.scopeOn(SettingsSurface.PHONE))
 }
 
 /** The muted meta line. The same weight as the summaries, so it reads as one. */
@@ -577,10 +591,64 @@ fun PrivacyPage(
     )
 }
 
-// -------------------------------------------------------------- appearance
+// ------------------------------------------------------------------- buddy
 
 /** From this height of the screen on, in dp, the search for a town has its title. A phone on its side needs the room for the towns. */
 private const val TITLED_FROM = 480
+
+/**
+ * How the buddy lives with somebody on this phone: one sheet of paper ([BuddyRulesPaper]), the same on this page and over the app in the
+ * buddy's own world.
+ *
+ * @param away puts it away. Null: it lies on this page.
+ */
+@Composable
+fun HowItLives(buddy: PhoneBuddy, may: BuddyMay, highlight: String?, away: (() -> Unit)? = null) {
+    val state by buddy.keeper.state.collectAsState()
+    val now = buddyNow(buddy)
+    val looksOut by buddy.looksOut.collectAsState()
+    val calls by buddy.calls.collectAsState()
+    val sounds by buddy.sounds.collectAsState()
+    @Composable
+    fun Rule(id: String, name: String, line: String, on: Boolean, whyNot: String? = BuddyRuleWords.whyNot(now), onChange: (Boolean) -> Unit) =
+        BuddyRule(id, name, line, on, onChange, now.still, whyNot = whyNot, sought = SettingsRowStyle.isHighlighted(id, highlight))
+    BuddyRulesPaper(now.still, away = away) {
+        ScopeOf("buddy.shown") { BuddyRuleScope(it, SettingsSurface.PHONE) }
+        Rule(id = "buddy.shown", BuddyRuleWords.IN_APP, BuddyRuleWords.inApp(now.shown), now.shown, whyNot = null, onChange = may.show)
+        Rule(id = "buddy.looks-out", BuddyRuleWords.LOOKS_OUT, BuddyRuleWords.looksOut(looksOut), looksOut, BuddyRuleWords.whyNoLooks(now), may.lookOut)
+        Rule(id = "buddy.calls", BuddyRuleWords.CALLS, BuddyRuleWords.calls(calls), calls, BuddyRuleWords.whyNoCalls(now), may.call)
+        Rule(id = "buddy.sounds", BuddyRuleWords.SOUNDS, BuddyRuleWords.sounds(sounds, phone = true), sounds, onChange = may.sound)
+        // The one of these that is not this phone's own: the garden is the same in every app, and so is its town.
+        if (state.takesTown != false) {
+            ScopeOf("buddy.town") { BuddyRuleScope(it, SettingsSurface.PHONE) }
+            BuddyTownRow(id = "buddy.town", state, onOpen = buddy.town::open, highlighted = SettingsRowStyle.isHighlighted("buddy.town", highlight))
+        }
+    }
+    // Its search is the app's, and comes up where it has been called for: from the sheet that lies over this page, if there is one.
+    if (state.takesTown != false && (away != null || !buddy.rules.open)) {
+        BuddyTownSheet(buddy.town, state, titled = LocalConfiguration.current.screenHeightDp >= TITLED_FROM)
+    }
+}
+
+/** How it is with the buddy on this phone. */
+@Composable
+internal fun buddyNow(buddy: PhoneBuddy): BuddyNow {
+    val context = LocalContext.current
+    // Both are said in the settings of Android, and nobody tells the app of that: it is asked for whenever somebody comes back.
+    var calls by remember { mutableStateOf(BuddyCaller.canCall(context)) }
+    var still by remember { mutableStateOf(animationsOff(context)) }
+    LifecycleResumeEffect(context) {
+        calls = BuddyCaller.canCall(context)
+        still = animationsOff(context)
+        onPauseOrDispose { }
+    }
+    return BuddyNow(
+        shown = buddy.shown.collectAsState().value != false, egg = buddy.keeper.state.collectAsState().value.inEgg == true, still = still,
+        notified = buddy.notified.collectAsState().value && calls,
+    )
+}
+
+// -------------------------------------------------------------- appearance
 
 /**
  * Nearly empty, and that is the finding rather than a gap to fill.
@@ -595,18 +663,6 @@ fun AppearancePage(
     fontScale: Float,
     onFontScale: (Float) -> Unit,
     highlight: String?,
-    buddyOffered: Boolean = false,
-    buddyShown: Boolean = true,
-    onBuddyShown: (Boolean) -> Unit = {},
-    buddy: BuddyState = BuddyState(),
-    /** The search for the town of its garden. Null: there is nobody to set one. */
-    townSearch: BuddyTownSearch? = null,
-    buddyLooksOut: Boolean = true,
-    onBuddyLooksOut: (Boolean) -> Unit = {},
-    buddyCalls: Boolean = true,
-    onBuddyCalls: (Boolean) -> Unit = {},
-    buddySounds: Boolean = true,
-    onBuddySounds: (Boolean) -> Unit = {},
 ) {
     var live by remember(fontScale) { mutableFloatStateOf(fontScale) }
     ScopeOf("appearance.terminal-text-size")
@@ -636,58 +692,6 @@ fun AppearancePage(
             "${live.roundToInt()} sp",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-    if (buddyOffered) {
-        SettingsToggleRow(
-            id = "appearance.buddy",
-            title = "Buddy",
-            summary = if (buddyShown) "The small creature that lives on this server looks over the bar of tabs, and a tap opens its meadow."
-            else "Hidden here. It carries on, on the server and on your other devices.",
-            checked = buddyShown,
-            onCheckedChange = onBuddyShown,
-            highlighted = SettingsRowStyle.isHighlighted("appearance.buddy", highlight),
-        )
-        // The one of these that is not this phone's own: the garden is the same in every app, and so is its town.
-        if (townSearch != null && buddy.takesTown != false) {
-            ScopeOf("appearance.buddy-town")
-            BuddyTownRow(
-                id = "appearance.buddy-town",
-                buddy = buddy,
-                onOpen = townSearch::open,
-                highlighted = SettingsRowStyle.isHighlighted("appearance.buddy-town", highlight),
-            )
-            BuddyTownSheet(townSearch, buddy, titled = LocalConfiguration.current.screenHeightDp >= TITLED_FROM)
-            ScopeOf("appearance.buddy-looks-out")
-        }
-        SettingsToggleRow(
-            id = "appearance.buddy-looks-out",
-            title = "Buddy in conversations",
-            summary = if (buddyLooksOut) "It looks over the message box when a prompt has waited long, when it is lonely, and about once an hour."
-            else "It stays on the lists.",
-            checked = buddyLooksOut,
-            onCheckedChange = onBuddyLooksOut,
-            enabled = buddyShown,
-            highlighted = SettingsRowStyle.isHighlighted("appearance.buddy-looks-out", highlight),
-        )
-        SettingsToggleRow(
-            id = "appearance.buddy-sounds",
-            title = "Buddy's sounds",
-            summary = if (buddySounds) "It purrs when you pet it, and hums the beginning of its tune. You hear its garden while you are in it. On a phone that is muted all of that is silent." else "It is not heard on this phone.",
-            checked = buddySounds,
-            onCheckedChange = onBuddySounds,
-            enabled = buddyShown,
-            highlighted = SettingsRowStyle.isHighlighted("appearance.buddy-sounds", highlight),
-        )
-        SettingsToggleRow(
-            id = "appearance.buddy-calls",
-            title = "Buddy's notifications",
-            summary = if (buddyCalls) "It tells you when its egg can hatch, when it has made something by itself, and when it has an idea."
-            else "It waits until you look in.",
-            checked = buddyCalls,
-            onCheckedChange = onBuddyCalls,
-            enabled = buddyShown,
-            highlighted = SettingsRowStyle.isHighlighted("appearance.buddy-calls", highlight),
         )
     }
 }

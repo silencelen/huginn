@@ -4,10 +4,13 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.mutablePreferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.silencelen.huginn.data.AppdRoutes
+import com.silencelen.huginn.data.Newborn
 import com.silencelen.huginn.data.RouteBook
 import com.silencelen.huginn.data.RouteHealth
 import com.silencelen.huginn.data.SettingsStore
+import com.silencelen.huginn.data.kept
 import com.silencelen.huginn.data.lockEnabledOrLocked
+import com.silencelen.huginn.data.newbornOf
 import com.silencelen.huginn.data.orEmptyOnIoFailure
 import androidx.datastore.core.CorruptionException
 import kotlinx.coroutines.flow.first
@@ -69,6 +72,14 @@ class SettingsStoreTest {
         assertTrue("an unreadable store must lock, not open", lockEnabledOrLocked { throw IOException() })
         assertTrue(lockEnabledOrLocked { true })
         assertEquals(false, lockEnabledOrLocked { false })
+    }
+
+    @Test
+    fun `whoever is to be introduced here is read again as it was kept`() {
+        val whom = Newborn("a family", 12)
+        assertEquals(whom, newbornOf(whom.kept()))
+        assertNull(newbornOf(""))
+        assertNull(newbornOf("nobody"))
     }
 }
 

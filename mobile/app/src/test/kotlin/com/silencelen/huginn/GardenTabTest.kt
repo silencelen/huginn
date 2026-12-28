@@ -39,7 +39,8 @@ class GardenTabTest {
             assertTrue(way, "${way}vm.buddy.keeper.state.value.view?.family); tab = GARDEN_TAB; dest = Dest.Garden }.takeIf { gardenTab }," in source)
         }
         val sheet = File("src/main/kotlin/com/silencelen/huginn/buddy/BuddyOnPhone.kt").readText()
-        assertTrue("onDiary?.let { go -> HouseMenuItem(GardenWords.DIARY) { close(); go() } }" in sheet)
+        // The one bubble of its things that has no house is the diary.
+        assertTrue("{ house -> close(); if (house == null) onDiary() else onHouse(house) }" in sheet)
     }
 
     /** On a small phone the longest name is smaller than it was meant to be. Alone it would look like a mistake. */

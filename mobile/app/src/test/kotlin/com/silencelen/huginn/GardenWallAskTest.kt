@@ -1,6 +1,7 @@
 package com.silencelen.huginn
 
 import com.silencelen.huginn.data.Buddy
+import com.silencelen.huginn.data.BuddyBusy
 import com.silencelen.huginn.data.BuddyComes
 import com.silencelen.huginn.data.BuddyMood
 import com.silencelen.huginn.data.BuddyOuting
@@ -8,13 +9,18 @@ import com.silencelen.huginn.data.BuddySheet
 import com.silencelen.huginn.data.BuddySheetKeys
 import com.silencelen.huginn.data.BuddyView
 import com.silencelen.huginn.data.Garden
+import com.silencelen.huginn.data.GardenBusy
 import com.silencelen.huginn.data.GardenClothes
 import com.silencelen.huginn.data.GardenKeys
+import com.silencelen.huginn.data.GardenLeft
+import com.silencelen.huginn.data.GardenLeg
 import com.silencelen.huginn.data.GardenMoving
 import com.silencelen.huginn.data.GardenOuting
 import com.silencelen.huginn.data.GardenPicture
 import com.silencelen.huginn.data.GardenPiece
 import com.silencelen.huginn.data.GardenPlace
+import com.silencelen.huginn.data.GardenProp
+import com.silencelen.huginn.data.GardenScene
 import com.silencelen.huginn.data.GardenWith
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.ui.argbOf
@@ -119,7 +125,7 @@ class GardenWallAskTest {
                     "egg" -> view.sheets.egg!!
                     "elder" -> garden!!.sheets.elders.getValue(r.url.parameters["generation"]!!)
                     "moving" -> garden!!.moving.first { it.id == r.url.parameters["id"] }.sheet
-                    "outside" -> garden!!.outing!!.things.first { it.id == r.url.parameters["id"] }.sheet
+                    "outside" -> r.url.parameters["id"].let { id -> garden!!.run { left.firstOrNull { it.id == id }?.sheet ?: busy?.scene?.things?.firstOrNull { it.id == id }?.sheet ?: outing!!.things.first { it.id == id }.sheet } }
                     "hanging" -> garden!!.clothes!!.pieces.first { it.id == r.url.parameters["id"] }.sheet
                     else -> of!!
                 })))
@@ -149,7 +155,7 @@ class GardenWallAskTest {
     private inner class Wall(moves: () -> Boolean = { true }) {
         val tops = ArrayList<Int>()
         val painted: Int get() = tops.size
-        val wall: LandWall = LandWall(lands, moves) { tops += top() }.also { it.fits(1080, 2400, 2.625f) }
+        val wall: LandWall = LandWall(lands, moves, works = null) { tops += top() }.also { it.fits(1080, 2400, 2.625f) }
         private fun top(): Int = wall.art!!.land.argb.first()
         var seen: Job? = null
         // As the wallpaper itself does: what was seen last is read before anybody sees it.
@@ -541,6 +547,41 @@ class GardenWallAskTest {
         pass(15 * MINUTE)
         assertEquals(listOf(at(400), 240), shown.picture!!.at)
         assertEquals(listOf("e1"), shown.picture!!.behind.map { it.sheet.key }.filter { it.startsWith("e") })
+    }
+
+    @Test
+    fun `what it gets up to by itself is seen in the middle of that, and what it has left there afterwards`() {
+        val wall = Wall()
+        wall.comes()
+        fun at(x: Int) = x - shown.picture!!.from
+        // On its swing: after a second it is at the other end of that, and its shadow under it.
+        val scene = GardenScene(
+            seq = 3, still = 1_000, way = listOf(GardenLeg(listOf(450, 214), 1_000, high = 20, clip = "waiting", right = true), GardenLeg(listOf(480, 214), 1_000, high = 30, clip = "waiting", right = true)),
+            things = listOf(GardenProp("ropes", listOf(465, 180), sheet = "ro"), GardenProp("shade", listOf(0, 1), only = true, goes = true, sheet = "sh"), GardenProp("board", listOf(465, 200), front = true, sheet = "bo")),
+        )
+        garden = garden!!.copy(busy = GardenBusy("swings", at = listOf(450, 214), things = listOf(GardenWith("plain", listOf(465, 214), sheet = "pl")), scene = scene))
+        view = view.copy(busy = BuddyBusy("swings"))
+        val news = whatIsAsked { pass(15 * MINUTE) }
+        assertTrue("$news", listOf("outside ropes", "outside shade", "outside board").all { it in news } && "outside plain" !in news)
+        fun swings() = shown.picture!!.run {
+            assertEquals(Triple(listOf(at(480), 184), true, "waiting"), Triple(this.at, right, clip))
+            assertEquals(listOf("ro" to listOf(at(465), 180), "sh" to listOf(at(480), 215)), behind.filter { it.sheet.key in setOf("ro", "sh") }.map { it.sheet.key to it.at })
+            assertEquals("bo" to listOf(at(465), 200), front.single().let { it.sheet.key to it.at })
+        }
+        swings()
+        // With something else on it is still on that.
+        view = view.copy(sheets = view.sheets.copy(buddy = "b-cap"))
+        assertEquals(listOf("/v1/buddy", "buddy"), whatIsAsked { pass(15 * MINUTE) })
+        swings()
+        // A room has nothing of that out here.
+        garden = garden!!.copy(busy = garden!!.busy!!.copy(scene = scene.copy(room = "library"), things = emptyList()), left = listOf(GardenLeft("heap", listOf(440, 230), says = "A heap.", sheet = "he"), GardenLeft("tower", listOf(90, 150), room = "library", says = "A tower.", sheet = "to")))
+        view = view.copy(busy = BuddyBusy("reads"))
+        pass(15 * MINUTE)
+        shown.picture!!.run {
+            assertEquals(emptyList<String>(), front.map { it.sheet.key })
+            assertEquals(listOf("he" to listOf(at(440), 230)), behind.filter { it.sheet.key in setOf("he", "to", "ro", "sh") }.map { it.sheet.key to it.at })
+            assertEquals(listOf(at(450), 214) to "now", this.at to clip)
+        }
     }
 
     @Test

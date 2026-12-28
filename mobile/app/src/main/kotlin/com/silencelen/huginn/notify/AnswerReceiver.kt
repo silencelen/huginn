@@ -3,6 +3,7 @@ package com.silencelen.huginn.notify
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.data.SettingsStore
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +39,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 class AnswerReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        // Whether it was aimed at what is shown goes by when it was pressed, and not by when its turn comes in here.
+        val at = SystemClock.elapsedRealtime()
+        val nth = intent.getLongExtra(EXTRA_NTH, 0)
+        if (nth > 0) {
+            val app = context.applicationContext
+            val pending = goAsync()
+            CoroutineScope(Dispatchers.IO).launch { try { runCatching { together(app, intent, nth, at) } } finally { pending.finish() } }
+            return
+        }
         val session = intent.getStringExtra(EXTRA_SESSION) ?: return
         val option = intent.getIntExtra(EXTRA_OPTION, 0)
         val label = intent.getStringExtra(EXTRA_LABEL).orEmpty()
@@ -70,29 +80,55 @@ class AnswerReceiver : BroadcastReceiver() {
         val pending = goAsync()
 
         CoroutineScope(Dispatchers.IO).launch {
-            try {
-                withTimeoutOrNull(20_000) { answer(app, session, option, label, fingerprint) }
-                    ?: SessionWatchWorker.post(app, "Could not answer $session",
-                        "huginn did not respond in time. The question is still waiting.", session)
-            } catch (e: Exception) {
-                SessionWatchWorker.post(app, "Could not answer $session",
-                    e.message ?: "Something went wrong sending the answer.", session)
-            } finally {
-                pending.finish()
-            }
+            try { sends(app, session, option, label, fingerprint) } finally { pending.finish() }
         }
     }
 
+    /**
+     * A press on the one notice for all who ask, or that was swiped away ([AskNotices]). That one stays, with the next question on it. A press
+     * that was meant for what stood there before does nothing.
+     */
+    private suspend fun together(app: Context, intent: Intent, nth: Long, at: Long) {
+        val asks = AskNotices.of(app)
+        when (intent.action) {
+            ACTION_LATER -> asks.later(nth, at)
+            ACTION_SEEN -> asks.swiped(nth, at)
+            else -> {
+                val session = intent.getStringExtra(EXTRA_SESSION) ?: return
+                val option = intent.getIntExtra(EXTRA_OPTION, 0)
+                val fingerprint = intent.getStringExtra(EXTRA_FINGERPRINT).orEmpty()
+                if (decide(option, fingerprint) != Step.SEND || !asks.answers(nth, at)) return
+                asks.answered(nth, through = sends(app, session, option, intent.getStringExtra(EXTRA_LABEL).orEmpty(), fingerprint, next = true))
+            }
+        }
+        asks.settled()
+    }
+
+    /** @return whether the answer got through. If not, that has been said. */
+    private suspend fun sends(app: Context, session: String, option: Int, label: String, fingerprint: String, next: Boolean = false): Boolean = try {
+        withTimeoutOrNull(20_000) { answer(app, session, option, label, fingerprint, next) } ?: run {
+            SessionWatchWorker.post(app, "Could not answer $session",
+                "huginn did not respond in time. The question is still waiting.", session)
+            false
+        }
+    } catch (e: Exception) {
+        SessionWatchWorker.post(app, "Could not answer $session",
+            e.message ?: "Something went wrong sending the answer.", session)
+        false
+    }
+
+    /** @param next the next question comes right after this one: that it got through is said without a sound, and goes by itself. */
     private suspend fun answer(
         app: Context,
         session: String,
         option: Int,
         label: String,
         fingerprint: String,
-    ) {
+        next: Boolean,
+    ): Boolean {
         val settings = SettingsStore(app)
         val bearer = settings.token.first()
-        if (bearer.isBlank()) return
+        if (bearer.isBlank()) return false
         val base = settings.baseUrl.first()
         val client = HuginnClient({ base }, { bearer })
 
@@ -108,6 +144,7 @@ class AnswerReceiver : BroadcastReceiver() {
                     "Answered $session",
                     "${r.option}) ${r.label ?: label}",
                     session,
+                    dress = if (next) { { it.setSilent(true).setTimeoutAfter(BRIEF_MS) } } else null,
                 )
             } else {
                 // The client now decodes the host's 409 into a result (so the UI can
@@ -130,6 +167,7 @@ class AnswerReceiver : BroadcastReceiver() {
             }
             SessionWatchWorker.post(app, "Not answered: $session", why, session)
         }
+        return result.getOrNull()?.ok == true
     }
 
     /** What one tap does, decided before anything is sent. */
@@ -157,6 +195,14 @@ class AnswerReceiver : BroadcastReceiver() {
         }
 
         const val ACTION = "com.silencelen.huginn.ANSWER"
+
+        /** Of the one notice for all who ask: its question is put off, and it was swiped away. */
+        const val ACTION_LATER = "com.silencelen.huginn.LATER"
+        const val ACTION_SEEN = "com.silencelen.huginn.SEEN"
+
+        /** Which question was shown there ([Ask.nth]), and with [ACTION_SEEN] the last one that was in it. */
+        const val EXTRA_NTH = "nth"
+        private const val BRIEF_MS = 10_000L
         const val EXTRA_SESSION = "session"
         const val EXTRA_OPTION = "option"
         const val EXTRA_LABEL = "label"

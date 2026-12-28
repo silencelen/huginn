@@ -40,7 +40,7 @@ class BuddyTownPhoneTest {
     @Test
     fun `its row is there where a town can be set`() {
         fun shown(town: Boolean?, buddy: Boolean = true) =
-            SettingsCatalog.itemsOf("appearance", phoneProbe(PhoneSettingsFacts(buddyOffered = buddy, buddyTown = town)), Surface.PHONE).any { it.id == "appearance.buddy-town" }
+            SettingsCatalog.itemsOf("buddy", phoneProbe(PhoneSettingsFacts(buddyOffered = buddy, buddyTown = town)), Surface.PHONE).any { it.id == "buddy.town" }
         assertEquals(listOf(true, true, false), listOf(true, null, false).map { shown(it) })
         assertEquals(false, shown(true, buddy = false))
     }

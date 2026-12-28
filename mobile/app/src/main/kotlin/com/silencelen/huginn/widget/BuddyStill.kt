@@ -8,6 +8,7 @@ import com.silencelen.huginn.data.BuddyView
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.ui.BuddyClips
 import com.silencelen.huginn.ui.BuddyCut
+import com.silencelen.huginn.ui.BuddyStep
 import com.silencelen.huginn.ui.BuddyWords
 import com.silencelen.huginn.ui.argbOf
 import com.silencelen.huginn.ui.cut
@@ -53,6 +54,8 @@ internal data class BuddyStill(
     /** Where it is on its trip, or while it is at something at home, in words, and whether it looks to the right there. Empty: it is at nothing. */
     val place: String = "",
     val right: Boolean = false,
+    /** It is on a journey: there is only its sign, and nobody to be touched. */
+    val away: Boolean = false,
     val sheet: BuddySheet? = null,
     val meadow: BuddyMeadow? = null,
 ) {
@@ -60,6 +63,9 @@ internal data class BuddyStill(
 
     /** Whether there is something to draw. */
     val drawn: Boolean get() = meadow?.paintable() == true && sheet?.paintable() == true && sheet.steps(clip).isNotEmpty()
+
+    /** How it is glad when it is touched, step by step. None: there is nobody who could be. */
+    val glad: List<BuddyStep> get() = if (name.isEmpty() || away) emptyList() else sheet?.steps(BuddyClips.PETTED).orEmpty()
 }
 
 /** What the app shows of the buddy, as a widget would. Null while the app does not have all of it. */
@@ -74,6 +80,7 @@ private fun stillOf(view: BuddyView?, at: Long, sheet: BuddySheet, meadow: Buddy
     val its = view?.takeIf { it.buddy != null }
     return BuddyStill(
         at, name = its?.buddy?.name.orEmpty(), mood = its?.buddy?.mood?.mood.orEmpty(), place = its?.let(BuddyWords::place).orEmpty(), right = its?.looksRight == true,
+        away = its?.buddy?.mood?.pose == "away",
         sheet = sheet, meadow = meadow,
     )
 }
@@ -180,14 +187,18 @@ internal class Pixels(val argb: IntArray, val wide: Int, val tall: Int)
  */
 internal const val PICTURE_MAX = 640_000
 
-/** The picture in [frame], for [wide] by [tall] pixels: as many as that, or in the same shape as many as may be. */
-internal fun BuddyStill.picture(frame: BuddyFrame, wide: Int, tall: Int): Pixels {
+/**
+ * The picture in [frame], for [wide] by [tall] pixels: as many as that, or in the same shape as many as may be.
+ *
+ * @param glad it is touched, and at this step of its answer. Null: it is as it was seen.
+ */
+internal fun BuddyStill.picture(frame: BuddyFrame, wide: Int, tall: Int, glad: Int? = null): Pixels {
     val part = sqrt(PICTURE_MAX.toFloat() / wide / tall)
     val pixel = if (part >= 1) frame.pixel else (frame.pixel * part).toInt().coerceAtLeast(1)
     val w = ceil(wide * pixel / frame.pixel.toFloat()).toInt()
     val h = ceil(tall * pixel / frame.pixel.toFloat()).toInt()
     val meadow = checkNotNull(meadow)
-    val art = meadow.still(frame.cut, sheet, clip, mirrored = right).also { mown(it, frame, argbOf(meadow.ground)) }
+    val art = meadow.still(frame.cut, sheet, if (glad == null) clip else BuddyClips.PETTED, mirrored = right, step = glad ?: 0).also { mown(it, frame, argbOf(meadow.ground)) }
     return Pixels(magnified(art, frame.cut.wide, pixel, w, h), w, h)
 }
 

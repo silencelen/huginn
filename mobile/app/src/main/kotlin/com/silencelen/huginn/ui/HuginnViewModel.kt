@@ -711,10 +711,11 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     val buddy = com.silencelen.huginn.buddy.PhoneBuddy(
         client, settings.buddyShown, settings.buddyLooksOut, _connected, viewModelScope,
         now = android.os.SystemClock::elapsedRealtime, met = settings.buddyMet, onMet = settings::setBuddyMet,
-        tunes = com.silencelen.huginn.buddy.PhoneTunes(app), calls = settings.buddyCalls,
-        purrs = com.silencelen.huginn.buddy.PhoneVoice(app), sounds = settings.buddySounds, air = com.silencelen.huginn.buddy.PhoneAir(app),
+        tunes = com.silencelen.huginn.buddy.PhoneTunes(app), calls = settings.buddyCalls, notified = settings.notifyEnabled,
+        purrs = com.silencelen.huginn.buddy.PhoneVoice(app), sounds = settings.buddySounds, air = com.silencelen.huginn.buddy.PhoneAir(app), note = settings.buddyNewborn,
+        close = settings.gardenClose, keepClose = settings::setGardenClose,
     )
-    fun setBuddyShown(on: Boolean) { viewModelScope.launch { settings.setBuddyShown(on) } }
+    fun setBuddyShown(on: Boolean) { viewModelScope.launch { WatchNotifier.buddyShown(getApplication(), settings, on) } }
     fun setBuddyLooksOut(on: Boolean) { viewModelScope.launch { settings.setBuddyLooksOut(on) } }
     fun setBuddyCalls(on: Boolean) { viewModelScope.launch { settings.setBuddyCalls(on) } }
     fun setBuddySounds(on: Boolean) { viewModelScope.launch { settings.setBuddySounds(on) } }
@@ -1218,7 +1219,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { runCatching { settings.setLastOpenSession(next) } }
     }
 
-    /** This session is on the screen now: the notice that it has stopped is read. */
+    /** This session is on the screen now: what it asks is read, and the notice that it has stopped. */
     fun stopRead(name: String) {
         viewModelScope.launch { runCatching { WatchNotifier.stopRead(getApplication<Application>(), settings, name) } }
     }

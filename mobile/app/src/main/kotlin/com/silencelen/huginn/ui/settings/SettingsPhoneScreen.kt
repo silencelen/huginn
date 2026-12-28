@@ -12,12 +12,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.silencelen.huginn.buddy.BuddyMay
 import com.silencelen.huginn.data.Account
 import com.silencelen.huginn.data.Autoswitch
 import com.silencelen.huginn.data.LoginSession
 import com.silencelen.huginn.data.LoginState
 import com.silencelen.huginn.data.SavedAccount
 import com.silencelen.huginn.notify.Heartbeat
+import com.silencelen.huginn.ui.BuddyRuleWords
 import com.silencelen.huginn.settings.SettingsCatalog
 import com.silencelen.huginn.settings.Surface as SettingsSurface
 import com.silencelen.huginn.ui.HuginnViewModel
@@ -25,7 +27,7 @@ import com.silencelen.huginn.ui.groupByMachine
 import com.silencelen.huginn.update.AppUpdateState
 
 /**
- * Settings on the phone: nine drawers, a search field pinned above them, and one
+ * Settings on the phone: ten drawers, a search field pinned above them, and one
  * drawer open at a time.
  *
  * WHAT THIS REPLACED. One 911-line composable behind a 41-parameter signature,
@@ -42,8 +44,8 @@ import com.silencelen.huginn.update.AppUpdateState
  * exists to delete. The PAGES take plain values; only the shell, which is where
  * the state already is, knows the view model.
  *
- * ⚠ SEARCH IS ALWAYS VISIBLE (owner decision, Q1). Nine drawers is exactly the
- * count where search stops being decoration; an action icon costs a tap to
+ * ⚠ SEARCH IS ALWAYS VISIBLE. Ten drawers is more than
+ * the count where search stops being decoration; an action icon costs a tap to
  * discover the one thing that helps somebody who does not know where a setting
  * lives. The query lives in the caller's `rememberSaveable`, so a fold does not
  * discard it.
@@ -51,6 +53,8 @@ import com.silencelen.huginn.update.AppUpdateState
 @Composable
 fun SettingsPhoneScreen(
     vm: HuginnViewModel,
+    /** How somebody says how the buddy lives on this phone. */
+    may: BuddyMay,
     /** null = the list of drawers. Non-null = one open, by catalog id. */
     section: String?,
     onSelectCategory: (String?) -> Unit,
@@ -121,9 +125,11 @@ fun SettingsPhoneScreen(
     val buddy by vm.buddy.keeper.state.collectAsStateWithLifecycle()
     // Nobody may have looked at the buddy yet, and here it is not followed. Its town is on one of these pages all the same.
     LaunchedEffect(connected, buddy.view == null) { vm.buddy.keeper.glance() }
-    val buddyShown by vm.buddy.shown.collectAsStateWithLifecycle()
+    val buddyNow = buddyNow(vm.buddy)
+    // On a server without one its page has nothing to say, and nobody is to stand before that: they are back at the list then.
+    val noBuddy by vm.buddy.nobody.collectAsStateWithLifecycle()
+    LaunchedEffect(section, noBuddy) { if (section == "buddy" && noBuddy) onSelectCategory(null) }
     val buddyLooksOut by vm.buddy.looksOut.collectAsStateWithLifecycle()
-    val buddyCalls by vm.buddy.calls.collectAsStateWithLifecycle()
     val buddySounds by vm.buddy.sounds.collectAsStateWithLifecycle()
     val claudeSettings by vm.claudeSettings.collectAsStateWithLifecycle()
     val claudeSettingsAvailable by vm.claudeSettingsAvailable.collectAsStateWithLifecycle()
@@ -167,6 +173,9 @@ fun SettingsPhoneScreen(
         fontScale = fontScale,
         buddyOffered = buddyOffered,
         buddyTown = buddy.takesTown,
+        buddyShown = buddyNow.shown,
+        buddyLooksOut = buddyLooksOut && BuddyRuleWords.whyNoLooks(buddyNow) == null,
+        buddySounds = buddySounds,
         appVersion = appVersion,
         appdVersion = appdVersion ?: status?.appdVersion,
         updateWord = updateWord(updateState),
@@ -277,6 +286,8 @@ fun SettingsPhoneScreen(
                         highlight = highlight,
                     )
 
+                    "buddy" -> HowItLives(vm.buddy, may, highlight)
+
                     "devices" -> DevicesPage(
                         deviceCount = deviceCount,
                         servingCount = servingCount,
@@ -296,17 +307,6 @@ fun SettingsPhoneScreen(
                         fontScale = fontScale,
                         onFontScale = { vm.setFontScale(it) },
                         highlight = highlight,
-                        buddyOffered = buddyOffered,
-                        buddyShown = buddyShown != false,
-                        onBuddyShown = vm::setBuddyShown,
-                        buddy = buddy,
-                        townSearch = vm.buddy.town,
-                        buddyLooksOut = buddyLooksOut,
-                        onBuddyLooksOut = vm::setBuddyLooksOut,
-                        buddyCalls = buddyCalls,
-                        onBuddyCalls = vm::setBuddyCalls,
-                        buddySounds = buddySounds,
-                        onBuddySounds = vm::setBuddySounds,
                     )
 
                     "updates" -> UpdatesPage(

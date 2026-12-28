@@ -89,9 +89,11 @@ object WatchNotifier {
          */
         gatherMs: Long = 0,
         nowMs: Long = System.currentTimeMillis(),
-    ): WatchCycle.Outcome = guarded { applyNow(context, settings, watch, client, gatherMs, nowMs) }.also {
+        /** When the server was asked for [watch]: a push can have come since then for what is not in it. */
+        askedMs: Long = nowMs,
+    ): WatchCycle.Outcome = guarded { applyNow(context, settings, watch, client, gatherMs, nowMs, askedMs) }.also {
         // The buddy last, and once the gate is open again: nothing that waits for an answer waits for its picture.
-        BuddySigns.of(context).follow(it.sessionsNeeding, hatched = watch.buddy != null, looks = watch.buddy?.sheet)
+        BuddySigns.of(context).follow(it.sessionsNeeding - answered(settings), hatched = watch.buddy != null, looks = watch.buddy?.sheet)
         BuddyCaller.tell(context, settings, watch.buddy, client)
     }
 
@@ -99,10 +101,35 @@ object WatchNotifier {
     fun waiting(settings: SettingsStore): Flow<Set<String>> =
         combine(settings.notifiedSessions, settings.accountStops) { asking, stops -> asking + stops.stopped }
 
-    /** Read is dismissed: the notice of a stop ([StopNotices]) goes when [session], the only one in it, is opened. */
-    suspend fun stopRead(context: Context, settings: SettingsStore, session: String) = guarded {
-        if (settings.accountStops.first().notice?.names == setOf(session)) {
-            runCatching { PhoneNotices.takeDown(context, SessionWatchWorker.notificationIdFor(StopNotices.KEY)) }
+    /** Those who were answered here. The server may say for a while that they wait. */
+    private suspend fun answered(settings: SettingsStore): Set<String> = settings.askTurns.first()?.gone.orEmpty()
+
+    /**
+     * The buddy is hidden on this phone from now on, or is seen here again: whoever waits is told of in the other way at once, with what is
+     * known of their question here, and without a sound.
+     */
+    suspend fun buddyShown(context: Context, settings: SettingsStore, on: Boolean) {
+        settings.setBuddyShown(on)
+        guarded {
+            val asks = AskNotices.of(context)
+            val needing = settings.notifiedSessions.first()
+            if (!on) for ((name, ask) in asks.apart(needing)) SessionWatchWorker.post(
+                context, ask.title, ask.text, name, ask.answers.map { SessionWatchWorker.Companion.AnswerOption(it.number, it.label) }, ask.read?.print, dress = { it.setSilent(true) },
+            )
+            else if (settings.buddyMet.first()) asks.look(needing, emptyMap(), System.currentTimeMillis(), waiting(settings).first())
+        }
+    }
+
+    /**
+     * Read is dismissed: what [session] asks is not told of any more once that is open, nor that it has stopped, where it is the only one in
+     * the notice of that ([StopNotices]).
+     */
+    suspend fun stopRead(context: Context, settings: SettingsStore, session: String) {
+        runCatching { AskNotices.of(context).over(session) }
+        guarded {
+            if (settings.accountStops.first().notice?.names == setOf(session)) {
+                runCatching { PhoneNotices.takeDown(context, SessionWatchWorker.notificationIdFor(StopNotices.KEY)) }
+            }
         }
     }
 
@@ -113,6 +140,7 @@ object WatchNotifier {
         client: HuginnClient?,
         gatherMs: Long,
         nowMs: Long,
+        askedMs: Long,
     ): WatchCycle.Outcome {
         // What there is of the buddy here is read from now on, beside all that comes before the first notice.
         val signs = BuddySigns.of(context)
@@ -122,9 +150,10 @@ object WatchNotifier {
         // any later one, and a freshly placed widget should not wait for the
         // second observation to say something.
         recordFleet(context, settings, watch)
-        val needing = WatchCycle.asking(watch)
-        // These wait for their person as well, and have a notice of their own.
+        // These wait for their person, and have a notice of their own.
         val stopped = AccountStops.of(watch)
+        // Those that ask. Whoever began that after the server was asked is among them, or the buddy's sign would go by a number that was right before.
+        val needing = WatchCycle.asking(watch) + (AskTurns.late(settings.askTurns.first(), askedMs, System.currentTimeMillis()) - stopped)
         val running = watch.chats.filterValues { it.running }.keys
         val runsNow = watch.chats.mapValues { it.value.finishedRuns }
 
@@ -224,10 +253,17 @@ object WatchNotifier {
         // rediscovers the truth and the shade catches up.
         for (name in previouslyNeeding - needing) takeDown(name)
 
-        val fresh = needing - previouslyNeeding
+        // With a buddy that is seen here one notice is for all who ask ([AskNotices]). Without one each of them has its own: those too
+        // that were in that one until now, and they are no news.
+        val together = watch.buddy != null && settings.buddyShown.first()
+        val apart = if (together) emptyMap() else AskNotices.of(context).apart(needing)
+        val new = needing - previouslyNeeding
+        val fresh = if (together) emptySet() else new + apart.keys
         // The buddy with its sign goes in with each notice that something waits, that of the stopped ones too, if that is here
         // already. What is not is put in once they are up (BuddySigns.follow).
-        val dress = if (fresh.isEmpty() && stops.tell.isEmpty()) null else signs.dressing((needing + stopped).size, hatched = watch.buddy != null)
+        // Whoever was answered here is not counted.
+        val dress = if (fresh.isEmpty() && stops.tell.isEmpty()) null
+        else (needing - answered(settings)).let { needing -> signs.dressing((needing + stopped).size, hatched = watch.buddy != null) }
 
         if (stops.withdraw != null) takeDown(StopNotices.KEY)
         if (stops.tell.isNotEmpty()) {
@@ -241,8 +277,11 @@ object WatchNotifier {
         // a cycle about to post reads them once (never when nothing is fresh).
         // Without a client, or on a failed read, the notice still goes out,
         // under the session's own name.
-        val projects = if (fresh.any { !Foreground.showsSession(it) }) projectsOf(client) else emptyMap()
-        // ONE NOTIFICATION PER SESSION, never an aggregate.
+        val projects = if ((new + fresh).any { !Foreground.showsSession(it) }) projectsOf(client) else emptyMap()
+        // As below: what the reader has open is no news.
+        if (together) AskNotices.of(context).look(needing, new.filterNot(Foreground::showsSession).associateWith { WatchCycle.needsYouTitle(it, projects[it]) }, askedMs, needing + stopped)
+        // ONE NOTIFICATION PER SESSION, never an aggregate, where no buddy tells
+        // of one after the other.
         //
         // The aggregate ("3 sessions need you") was posted under the FIRST
         // session's notification id, so when that one was answered the
@@ -274,11 +313,11 @@ object WatchNotifier {
                 // A project member is named by its project and role, the way the
                 // daemon's own push names it; the tap still opens the member.
                 WatchCycle.needsYouTitle(name, projects[name]),
-                prompt?.question?.takeIf { it.isNotBlank() } ?: "Waiting for your answer",
+                prompt?.question?.takeIf { it.isNotBlank() } ?: apart[name]?.says?.takeIf { it.isNotBlank() } ?: "Waiting for your answer",
                 name,
                 answerButtonsFor(prompt),
                 prompt?.fingerprint,
-                dress = dress,
+                dress = { dress?.invoke(it); if (name in apart) it.setSilent(true) },
             )
             posted++
         }

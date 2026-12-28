@@ -13,15 +13,20 @@ import android.media.AudioTrack
 import android.os.Process
 import com.silencelen.huginn.ui.EndlessPlayer
 import com.silencelen.huginn.ui.EndlessSound
+import com.silencelen.huginn.ui.SmallSound
 import com.silencelen.huginn.ui.TunePlayer
 import com.silencelen.huginn.ui.TuneRun
 import com.silencelen.huginn.ui.TuneSound
 import com.silencelen.huginn.ui.first
 import com.silencelen.huginn.ui.onOwnThread
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -81,11 +86,14 @@ class PhoneTunes(private val context: Context) : TunePlayer {
 }
 
 /** A track that is given all of [samples] at once. */
-private fun trackFor(samples: ShortArray, use: AudioAttributes): AudioTrack = track(use, AudioTrack.MODE_STATIC, samples.size * Short.SIZE_BYTES)
+private fun trackFor(samples: ShortArray, use: AudioAttributes, ears: Int = 1): AudioTrack = track(use, AudioTrack.MODE_STATIC, samples.size * Short.SIZE_BYTES, ears)
 
-private fun track(use: AudioAttributes, mode: Int, bytes: Int): AudioTrack = AudioTrack.Builder()
+/** What the phone calls it where there is one sample for so many [ears] in turn. */
+private fun maskOf(ears: Int): Int = if (ears == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
+
+private fun track(use: AudioAttributes, mode: Int, bytes: Int, ears: Int): AudioTrack = AudioTrack.Builder()
     .setAudioAttributes(use)
-    .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(TuneSound.RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+    .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(TuneSound.RATE).setChannelMask(maskOf(ears)).build())
     .setTransferMode(mode).setBufferSizeInBytes(bytes).build()
 
 private fun AudioTrack.plays(samples: ShortArray) {
@@ -169,8 +177,11 @@ private object Garden {
  * Plays what the buddy does when it is petted, as the phone plays the small sounds of its own: never on one that is muted or
  * only to shake, nor during a call. Music goes on, and nothing is heard over that. While somebody is in the garden that belongs to
  * what is heard there, as do the steps and the stones, which this plays as well: all of it goes by the volume keys.
+ *
+ * For as long as one of them may be wanted at any moment ([ready]) the phone keeps the last few of them: what it has already it plays at once.
+ * What is heard goes softly as soon as somebody pulls the headphones out, or a call comes: some of it is as long as a small tune.
  */
-class PhoneVoice(context: Context) : TunePlayer {
+class PhoneVoice(private val context: Context) : TunePlayer {
     private val audio = context.getSystemService(AudioManager::class.java)
 
     override fun play(samples: ShortArray): TuneRun? {
@@ -184,6 +195,81 @@ class PhoneVoice(context: Context) : TunePlayer {
             @Synchronized override fun heard(): Int? = if (over) null else track.playbackHeadPosition.takeIf { it < samples.size }
             @Synchronized override fun stop() { if (!over) { over = true; track.release(); if (along) Garden.ends() } }
         }
+    }
+
+    /** One of them as the phone has it. [free]: it is not played now. All of this is looked at by whoever holds [kept]. */
+    private class Kept(val of: SmallSound, val use: AudioAttributes, val track: AudioTrack) { var free = false }
+    private val kept = ArrayDeque<Kept>()
+    private var soon = false
+
+    override fun play(sound: SmallSound, loud: Float): TuneRun? {
+        val along = Garden.stays.isNotEmpty()
+        if (Garden.stays.any { it.quiet } || !audio.isFree()) return null
+        val one = try { take(sound, if (along) GARDEN else SMALL) } catch (_: RuntimeException) { return null }
+        try { one.track.setVolume(loud); one.track.play() } catch (_: RuntimeException) { drops(one); return null }
+        if (along) Garden.begins()
+        return Run(one, loud, along).also(::begins)
+    }
+
+    /** Those that are heard now, and what looks after them while there are any. */
+    private val runs = ArrayList<Run>()
+    private var watch: Job? = null
+    private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private fun begins(run: Run) = synchronized(runs) { runs += run; if (watch == null) watch = scope.launch { watches() } }
+    private fun ends(run: Run) = synchronized(runs) { runs -= run; if (runs.isEmpty()) { watch?.cancel(); watch = null } }
+    private fun hushes() = synchronized(runs) { runs.toList() }.forEach { it.fades(TuneRun.GIVES_MS) }
+
+    /** Until cancelled. Only the system sends that word, and nobody sends one about a call: for that it looks. */
+    private suspend fun watches() {
+        val unplugged = object : BroadcastReceiver() { override fun onReceive(context: Context, intent: Intent) = hushes() }
+        try { context.registerReceiver(unplugged, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)) } catch (_: RuntimeException) { return }
+        try { while (true) { delay(LOOKS_MS); if (!audio.isFree()) hushes() } } finally { context.unregisterReceiver(unplugged) }
+    }
+
+    /** The phone has it from the last time, or gets it now: then the one goes that has been waiting for longest. */
+    private fun take(sound: SmallSound, use: AudioAttributes): Kept {
+        synchronized(kept) { kept.firstOrNull { it.free && it.of === sound && it.use === use }?.also { it.free = false; kept -= it; kept += it } }
+            ?.let { if (it.track.reloadStaticData() == AudioTrack.SUCCESS) return it else drops(it) }
+        val track = trackFor(sound.samples, use, sound.channels)
+        try { check(track.write(sound.samples, 0, sound.samples.size) == sound.samples.size) } catch (e: RuntimeException) { track.release(); throw e }
+        return Kept(sound, use, track).also { synchronized(kept) { kept += it; while (kept.size > MOST) drops(kept.firstOrNull { one -> one.free } ?: break) } }
+    }
+    private fun drops(one: Kept) = synchronized(kept) { kept -= one; one.track.release() }
+
+    override fun ready(soon: Boolean) = synchronized(kept) {
+        this.soon = soon
+        if (!soon) kept.filter { it.free }.forEach(::drops)
+    }
+
+    private inner class Run(private val one: Kept, private val loud: Float, private val along: Boolean) : TuneRun {
+        private val many = one.of.samples.size / one.of.channels
+        private var over = false
+        @Synchronized override fun heard(): Int? = if (over) null else one.track.playbackHeadPosition.takeIf { it < many }
+        @Synchronized override fun stop() {
+            if (over) return
+            over = true
+            synchronized(kept) { if (soon) { one.track.stop(); one.free = true } else drops(one) }
+            if (along) Garden.ends()
+            ends(this)
+        }
+
+        /** Whoever asks for this does not wait for it. */
+        override fun fades(ms: Int) {
+            scope.launch {
+                for (i in SOFT - 1 downTo 0) { if (!less(i / SOFT.toFloat())) return@launch; delay((ms / SOFT).toLong()) }
+                stop()
+            }
+        }
+        @Synchronized private fun less(by: Float): Boolean = !over.also { if (!it) one.track.setVolume(loud * by) }
+    }
+
+    private companion object {
+        /** So many of them the phone has at most, and in so many steps one goes. */
+        const val MOST = 8
+        const val SOFT = 6
+
+        /** So often it looks whether somebody else goes first by now. */
+        const val LOOKS_MS = 200L
     }
 }
 
@@ -213,16 +299,25 @@ class PhoneAir(private val context: Context) : EndlessPlayer {
         }
     }
 
+    /** So much of it is heard while something else is, and by what: the phone goes from one to the other by itself, without a crack. */
+    private var less = 1f
+    private var on: AudioTrack? = null
+    @Synchronized override fun back(less: Float) { if (less != this.less) { this.less = less; on?.setVolume(less) } }
+    @Synchronized private fun goesTo(track: AudioTrack?) { on = track; if (less != 1f) track?.setVolume(less) }
+    @Synchronized private fun leaves(): Float { on = null; return less }
+
     /** Where the media are turned down altogether nothing of it would be heard. */
     private fun isFree(): Boolean = audio.getStreamVolume(AudioManager.STREAM_MUSIC) > 0 && audio.isFree(long = true)
 
     private fun plays(sound: EndlessSound, goesOn: () -> Boolean) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-        val least = AudioTrack.getMinBufferSize(TuneSound.RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val track = track(GARDEN, AudioTrack.MODE_STREAM, maxOf(least, AHEAD * Short.SIZE_BYTES))
+        val ears = sound.channels
+        val least = AudioTrack.getMinBufferSize(TuneSound.RATE, maskOf(ears), AudioFormat.ENCODING_PCM_16BIT)
+        val track = track(GARDEN, AudioTrack.MODE_STREAM, maxOf(least, AHEAD * ears * Short.SIZE_BYTES), ears)
         Garden.begins()
         try {
-            val some = ShortArray(SOME)
+            goesTo(track)
+            val some = ShortArray(SOME * ears)
             var given = 0
             var begun = false
             var n = 0
@@ -230,21 +325,23 @@ class PhoneAir(private val context: Context) : EndlessPlayer {
                 // At the beginning, and once all it had has been heard, on a phone that had no time for this, it comes softly. The phone does not count that itself while nobody else plays.
                 if (given - track.playbackHeadPosition <= 0) sound.first(some) else sound.next(some)
                 if (track.write(some, 0, some.size) != some.size) return
-                given += some.size
+                given += SOME
                 // Not before it has as much as it can hold: it would run dry at once.
-                if (!begun && given + some.size > track.bufferSizeInFrames) { track.play(); begun = true }
+                if (!begun && given + SOME > track.bufferSizeInFrames) { track.play(); begun = true }
             }
             // What it has been given is not heard to its end: it goes at once, and softly.
-            for (i in SOFT - 1 downTo 0) { track.setVolume(i / SOFT.toFloat()); Thread.sleep(SOFT_MS) }
+            val from = leaves()
+            for (i in SOFT - 1 downTo 0) { track.setVolume(from * i / SOFT); Thread.sleep(SOFT_MS) }
             track.pause()
         } finally {
+            leaves()
             track.release()
             Garden.ends()
         }
     }
 
     private companion object {
-        /** So many samples it has at most that have not been heard yet, and so many it is given at once. Every [LOOKS]th time it looks who else is to be heard. */
+        /** So many samples for each ear it has at most that have not been heard yet, and so many it is given at once. Every [LOOKS]th time it looks who else is to be heard. */
         const val AHEAD = TuneSound.RATE * 2 / 5
         const val SOME = TuneSound.RATE / 10
         const val LOOKS = 2

@@ -9,6 +9,7 @@ import com.silencelen.huginn.data.BuddyState
 import com.silencelen.huginn.data.BuddyView
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.ui.argbOf
+import com.silencelen.huginn.widget.AGAIN
 import com.silencelen.huginn.widget.BuddyFrame
 import com.silencelen.huginn.widget.BuddyStill
 import com.silencelen.huginn.widget.BuddyStills
@@ -347,5 +348,40 @@ class BuddyStillTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    private val petted = listOf(listOf(0.0, 160.0), listOf(1.0, 160.0), listOf(0.0, 320.0))
+    private fun stroked() = sheet("a").let { s -> s.copy(palette = s.palette + ("h" to "#ff5a6e"), frames = s.frames + listOf(List(32) { "h".repeat(32) }), clips = s.clips + ("petted" to petted)) }
+
+    @Test
+    fun `it is glad where it is there itself, and looks so`() {
+        val it = still.copy(sheet = stroked())
+        assertEquals(3, it.glad.size)
+        assertEquals("a server that has no such picture", 0, still.glad.size)
+        assertEquals("an egg", 0, it.copy(name = "").glad.size)
+        assertEquals("its sign", 0, it.copy(away = true).glad.size)
+        val f = fill(180, 180)
+        val (w, h) = (180 * 2.625f).roundToInt() to (180 * 2.625f).roundToInt()
+        fun inks(glad: Int?) = it.picture(f, w, h, glad).argb.toSet()
+        assertTrue(argbOf("#d89a5e") in inks(null) && argbOf("#ff5a6e") !in inks(null))
+        assertTrue(argbOf("#ff5a6e") in inks(1) && argbOf("#d89a5e") !in inks(1))
+        assertEquals(inks(null), inks(0))
+    }
+
+    @Test
+    fun `what one more tap does stands where it says how it feels, and the picture stays as it was`() {
+        for (wide in listOf(160, 180, 250, 360)) {
+            val usual = fill(wide, 180)
+            val says = AGAIN.map { fill(wide, 180, words = listOf("Wauvimi", it)) }.firstOrNull { it.words.size == 2 }
+            assertNotNull("there is room for it at $wide dp", says)
+            assertEquals("$wide", usual.pixel to usual.cut, says!!.pixel to says.cut)
+        }
+    }
+
+    @Test
+    fun `whether it is on a journey is known here too`() {
+        fun seen(pose: String) = stillOf(BuddyState(available = true, view = BuddyView(buddy = Buddy(name = "Wauvimi", mood = BuddyMood(pose = pose, mood = "content"))), sheet = stroked(), meadow = meadow), now)!!
+        assertTrue(seen("away").away && seen("away").glad.isEmpty())
+        assertTrue(!seen("asleep").away && seen("asleep").glad.isNotEmpty())
     }
 }

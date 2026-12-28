@@ -20,6 +20,9 @@
          type mediaProjection (Android 14 requires this permission for that type). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- The buddy purrs in the hand of whoever strokes it. Nobody is asked for this one, and the phone's own switch for
+         touch feedback turns it off. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Lets the app ask to sit on the Doze allowlist. Without that entry the
          system suspends this app's network access while the phone is idle, so the
          heartbeat alarm still fires but its request reaches nothing — a failure that

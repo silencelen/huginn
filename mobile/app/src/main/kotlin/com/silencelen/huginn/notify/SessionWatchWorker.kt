@@ -25,6 +25,7 @@ import com.silencelen.huginn.MainActivity
 import com.silencelen.huginn.R
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.data.SettingsStore
+import com.silencelen.huginn.ui.PromptWords
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
@@ -58,6 +59,7 @@ class SessionWatchWorker(
         val canNotify = canNotify(context)
 
         val client = HuginnClient({ base }, { token }, { id }, { canNotify })
+        val asked = System.currentTimeMillis()
         val watch = try {
             client.watch(knownHash = null, waitMs = 0)
         } catch (e: Exception) {
@@ -72,7 +74,8 @@ class SessionWatchWorker(
         // overlapping mechanisms safe: the comparison baseline is persisted, so
         // whichever of them notices a transition first consumes it, and the others
         // find nothing left to announce.
-        WatchNotifier.apply(context, settings, watch, client)
+        WatchNotifier.apply(context, settings, watch, client, askedMs = asked)
+        AskNotices.of(context).settled()
         return Result.success()
     }
 
@@ -349,7 +352,8 @@ class SessionWatchWorker(
                 .setSmallIcon(R.drawable.ic_stat_huginn)
                 .setColor(ACCENT)
                 .setContentTitle(title)
-                .setContentText(text)
+                // Closed, it has one row for all of a question. What a chat or a session has said is prose, and goes on in that.
+                .setContentText(if (replyChat == null && !isResult) PromptWords.oneRow(text) else text)
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(joins)
                 .setContentIntent(pending)

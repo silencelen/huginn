@@ -1,7 +1,6 @@
 package com.silencelen.huginn.wall
 
 import com.silencelen.huginn.data.BuddySheet
-import com.silencelen.huginn.data.GardenAir
 import com.silencelen.huginn.data.GardenPicture
 import com.silencelen.huginn.ui.BuddyStep
 import com.silencelen.huginn.ui.argbOf
@@ -91,42 +90,50 @@ internal class LandStep(val ms: Long, val patch: LandPatch?)
  *
  * @property home the column and the row in it on which the buddy stands, or where the middle of the house is that it is in
  * @property shade the colour of the ground under its feet
+ * @property gone its place once it has left that, with what it has in its hands. Null: nobody sees it there anyway
  */
-internal class LandArt(val frame: LandFrame, val land: Pixels, val steps: List<LandStep>, val home: Pair<Int, Int>, val shade: Int = 0, goes: () -> LandPatch? = { null }) {
-    /** Its place once it has left that, with what it has in its hands. Null: nobody sees it there anyway. */
-    val gone: LandPatch? by lazy(LazyThreadSafetyMode.NONE, goes)
-}
+internal class LandArt(val frame: LandFrame, val land: Pixels, val steps: List<LandStep>, val home: Pair<Int, Int>, val shade: Int = 0, val gone: LandPatch? = null)
 
-/** What is shown, for [wide] by [tall] pixels of a screen of this [density]. */
-internal fun LandShown.art(wide: Int, tall: Int, density: Float): LandArt {
+/**
+ * What is shown, for [wide] by [tall] pixels of a screen of this [density]. That is work for some frames of a phone: [LandWall] has it done
+ * beside whatever paints.
+ *
+ * @param goesOn is asked between the parts of that work, and throws where nobody waits for it any more
+ */
+internal fun LandShown.art(wide: Int, tall: Int, density: Float, goesOn: () -> Unit = {}): LandArt {
     val land = picture?.land?.takeIf { it.paintable() }
     if (picture == null || land == null) return landFrame(wide, tall, density).let { LandArt(it, bareLand(it, night), emptyList(), it.rests + (it.across - it.spare) / 2 to LINE + UNDER_IT / 2 - it.top) }
     val feet = picture.at.place() ?: (land.wide / 2 to land.line)
     val frame = landFrame(wide, tall, density, picture.middle, feet.second, land.line, land.tall, land.wide)
-    val board = LandBoard(frame, land)
+    val empty = LandBoard(frame, land)
+    val board = empty.copy()
     for (one in picture.behind) board.paint(one)
     val its = picture.its?.takeIf { it.paintable() }
     val steps = its?.steps(picture.clip).orEmpty()
+    goesOn()
     // Lightning is there for a moment only.
-    val air = land.air.paintable().filter { it.every <= 0 }.map { it to it.pixels() }
+    val air = land.air.paintable().filter { it.every <= 0 }.map { one -> LandFall(one.pixels(), one.wide, one.tall).also { goesOn() } }
+    /** All but what falls, which is over all of that. */
     fun with(step: BuddyStep?, on: LandBoard = board, front: List<LandThing> = picture.front): LandBoard = on.copy().also { b ->
         if (its != null && step != null) {
             for ((row, from, columns) in shadeUnder(feet.first, feet.second)) for (x in from until from + columns) b.dot(x, row, argbOf(land.shade))
             b.paint(its, step, feet, picture.right)
         }
         for (one in front) b.paint(one)
-        b.fall(air)
     }
     val first = with(steps.firstOrNull())
+    val seen = first.under(air, goesOn)
     // Of all that it does only what is different then is painted.
-    val patches = steps.distinctBy { it.copy(ms = 0) }.associate { it.copy(ms = 0) to with(it).patchOver(first) }
+    fun LandBoard.patch(): LandPatch? { goesOn(); return patchOver(first, seen, air) }
+    val patches = steps.distinctBy { it.copy(ms = 0) }.associate { it.copy(ms = 0) to with(it).patch() }
+    for (one in picture.behind) if (!one.held) empty.paint(one)
+    val gone = with(null, empty, picture.front.filter { !it.held }).patch()
     val all = steps.map { LandStep(it.ms, patches[it.copy(ms = 0)]) }.takeIf { all -> all.any { it.patch != null } }.orEmpty()
-    return LandArt(frame, first.pixels, all, (if (its == null) picture.middle else feet.first) - frame.left to feet.second - frame.top, argbOf(land.shade)) {
-        val empty = LandBoard(frame, land)
-        for (one in picture.behind) if (!one.held) empty.paint(one)
-        with(null, empty, picture.front.filter { !it.held }).patchOver(first)
-    }
+    return LandArt(frame, seen.pixels, all, (if (its == null) picture.middle else feet.first) - frame.left to feet.second - frame.top, argbOf(land.shade), gone)
 }
+
+/** One layer of what falls or drifts over a land, again and again beside itself: its colours, [wide] to a row. */
+private class LandFall(val inks: IntArray, val wide: Int, val tall: Int)
 
 /** The part of the land in [frame], to paint on: every place is one of the land's. */
 private class LandBoard private constructor(private val frame: LandFrame, private val argb: IntArray) {
@@ -160,24 +167,48 @@ private class LandBoard private constructor(private val frame: LandFrame, privat
         }
     }
 
-    /** What falls or drifts there, as it is at one moment: all of it stands still in the air. */
-    fun fall(air: List<Pair<GardenAir, IntArray>>) {
-        for ((one, inks) in air) for (i in argb.indices) {
-            val ink = inks[(frame.top + i / frame.across).mod(one.tall) * one.wide + (frame.left + i % frame.across).mod(one.wide)]
-            if (ink != 0) argb[i] = over(ink, argb[i])
+    /** All of this with what falls or drifts there over it, as that is at one moment: it stands still in the air. */
+    fun under(air: List<LandFall>, goesOn: () -> Unit): LandBoard = copy().also { b ->
+        for (one in air) {
+            goesOn()
+            for (row in 0 until frame.rows) {
+                val from = (frame.top + row).mod(one.tall) * one.wide
+                var column = frame.left.mod(one.wide)
+                for (i in row * frame.across until (row + 1) * frame.across) {
+                    val ink = one.inks[from + column]
+                    if (ink != 0) b.argb[i] = over(ink, b.argb[i])
+                    if (++column == one.wide) column = 0
+                }
+            }
         }
     }
 
-    /** All that is different here from [other], or null. */
-    fun patchOver(other: LandBoard): LandPatch? {
+    /** What is seen here at place [i] through all that falls. */
+    private fun through(air: List<LandFall>, i: Int): Int {
+        var seen = argb[i]
+        for (one in air) {
+            val ink = one.inks[(frame.top + i / frame.across).mod(one.tall) * one.wide + (frame.left + i % frame.across).mod(one.wide)]
+            if (ink != 0) seen = over(ink, seen)
+        }
+        return seen
+    }
+
+    /**
+     * All that is seen otherwise here than in [seen], which is [other] with all that falls there over it, or null. Where this is as the other
+     * one is, so is what is seen: only through the rest that is looked at once more.
+     */
+    fun patchOver(other: LandBoard, seen: LandBoard, air: List<LandFall>): LandPatch? {
         var (left, top, right, bottom) = listOf(frame.across, frame.rows, -1, -1)
-        for (i in argb.indices) if (argb[i] != other.argb[i]) {
+        for (i in argb.indices) if (argb[i] != other.argb[i] && through(air, i) != seen.argb[i]) {
             val (x, y) = i % frame.across to i / frame.across
             if (x < left) left = x; if (x > right) right = x; if (y < top) top = y; if (y > bottom) bottom = y
         }
         if (right < 0) return null
         val wide = right - left + 1
-        return LandPatch(Pixels(IntArray(wide * (bottom - top + 1)) { argb[(top + it / wide) * frame.across + left + it % wide] }, wide, bottom - top + 1), left, top)
+        return LandPatch(Pixels(IntArray(wide * (bottom - top + 1)) {
+            val i = (top + it / wide) * frame.across + left + it % wide
+            if (argb[i] == other.argb[i]) seen.argb[i] else through(air, i)
+        }, wide, bottom - top + 1), left, top)
     }
 }
 

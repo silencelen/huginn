@@ -9,6 +9,7 @@ import com.silencelen.huginn.settings.SettingsCategory
 import com.silencelen.huginn.settings.SettingsProbe
 import com.silencelen.huginn.notify.DeliveryCopy
 import com.silencelen.huginn.notify.PushTally
+import com.silencelen.huginn.ui.BuddyRuleWords
 import com.silencelen.huginn.ui.agoWordsMs
 import kotlin.math.roundToInt
 
@@ -94,6 +95,10 @@ data class PhoneSettingsFacts(
     val buddyOffered: Boolean = false,
     /** Its garden can have a town (`BuddyState.takesTown`). Null: the host has not said yet. */
     val buddyTown: Boolean? = null,
+    /** How it lives on this phone. */
+    val buddyShown: Boolean = true,
+    val buddyLooksOut: Boolean = true,
+    val buddySounds: Boolean = true,
     // ------------------------------------------------- updates and about
     val appVersion: String = "",
     val appdVersion: String? = null,
@@ -173,7 +178,7 @@ fun phoneProbe(f: PhoneSettingsFacts): SettingsProbe = SettingsProbe(
  * The one line under a category on the home screen.
  *
  * It says what the setting is SET TO, not what the category is for — the blurb
- * already says that, and a second sentence saying the same thing is how nine
+ * already says that, and a second sentence saying the same thing is how ten
  * rows become an essay. Null draws nothing, which is the honest answer while the
  * facts are still landing.
  */
@@ -182,6 +187,7 @@ fun phoneSummary(category: SettingsCategory, f: PhoneSettingsFacts): String? = w
     "usage" -> usageSummary(f)
     "chats" -> f.quickActions?.let { "${quickActionCount(it)} quick actions" }
     "notify" -> notifySummary(f)
+    "buddy" -> BuddyRuleWords.inShort(f.buddyShown, BuddyRuleWords.looks(f.buddyLooksOut), f.buddySounds)
     "devices" -> devicesSummary(f)
     "privacy" -> if (!f.appLockAvailable) "no screen lock on this phone"
         else if (f.appLock) "lock on" else "lock off"

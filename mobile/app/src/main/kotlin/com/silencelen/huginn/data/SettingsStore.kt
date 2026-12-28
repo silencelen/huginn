@@ -84,6 +84,12 @@ internal fun <T> Flow<T>.orEmptyOnIoFailure(empty: T): Flow<T> =
 internal suspend fun lockEnabledOrLocked(read: suspend () -> Boolean): Boolean =
     runCatching { read() }.getOrDefault(true)
 
+/** Whoever is to be introduced on this phone, as that is kept: the generation, and the family after it. */
+internal fun Newborn.kept(): String = "$generation $family"
+
+/** The same read again. Null: it is none. */
+internal fun newbornOf(kept: String): Newborn? = kept.substringBefore(' ').toIntOrNull()?.let { Newborn(kept.substringAfter(' ', ""), it) }
+
 /**
  * Server URL + bearer token. Both are user-supplied: the token is minted on the
  * host by the daemon's deploy script, so there is nothing to hardcode here.
@@ -209,6 +215,7 @@ class SettingsStore(private val context: Context) : HuginnSettings {
         private val HEADROOM_STALLED = stringSetPreferencesKey("headroom_stalled")
         private val HEADROOM_LADDERED = stringPreferencesKey("headroom_laddered")
         private val ACCOUNT_STOPS = stringPreferencesKey("account_stops")
+        private val ASK_TURNS = stringPreferencesKey("ask_turns")
         private val APP_LOCK = booleanPreferencesKey("app_lock")
         private val LIST_COLLAPSED = booleanPreferencesKey("list_collapsed")
         private val BUDDY_SHOWN = booleanPreferencesKey("buddy_shown")
@@ -216,7 +223,9 @@ class SettingsStore(private val context: Context) : HuginnSettings {
         private val BUDDY_MET = booleanPreferencesKey("buddy_met")
         private val BUDDY_CALLS = booleanPreferencesKey("buddy_calls")
         private val BUDDY_SOUNDS = booleanPreferencesKey("buddy_sounds")
+        private val GARDEN_CLOSE = floatPreferencesKey("garden_close")
         private val BUDDY_TOLD = stringSetPreferencesKey("buddy_told")
+        private val BUDDY_NEWBORN = stringPreferencesKey("buddy_newborn")
         private val PUSH_TOKEN = stringPreferencesKey("push_token")
         private val PUSH_TOKEN_AT = longPreferencesKey("push_token_at")
         private val LAST_PUSH_AT = longPreferencesKey("last_push_at")
@@ -332,6 +341,18 @@ class SettingsStore(private val context: Context) : HuginnSettings {
     suspend fun setAccountStops(value: com.silencelen.huginn.notify.AccountStops.State) {
         val encoded = com.silencelen.huginn.notify.AccountStops.encode(value)
         context.dataStore.edit { it[ACCOUNT_STOPS] = encoded }
+    }
+
+    /**
+     * All who ask something, as the one notice tells of them, and what is up of that: whoever starts the app next goes on from here. Null:
+     * each of them has a notice of its own, as no buddy has been seen here.
+     */
+    val askTurns: Flow<com.silencelen.huginn.notify.AskTurns.State?> =
+        prefs.map { com.silencelen.huginn.notify.AskTurns.decode(it[ASK_TURNS]) }
+
+    suspend fun setAskTurns(value: com.silencelen.huginn.notify.AskTurns.State?) {
+        val encoded = value?.let(com.silencelen.huginn.notify.AskTurns::encode)
+        context.dataStore.edit { if (encoded == null) it.remove(ASK_TURNS) else it[ASK_TURNS] = encoded }
     }
 
     /**
@@ -451,11 +472,26 @@ class SettingsStore(private val context: Context) : HuginnSettings {
         context.dataStore.edit { it[BUDDY_SOUNDS] = value }
     }
 
+    /** How close its garden is seen on this phone. Null: as is right for the screen. */
+    val gardenClose: Flow<Float?> = prefs.map { it[GARDEN_CLOSE] }
+
+    suspend fun setGardenClose(value: Float?) {
+        context.dataStore.edit { if (value == null) it.remove(GARDEN_CLOSE) else it[GARDEN_CLOSE] = value }
+    }
+
     /** What it has called them for that is not over yet ([com.silencelen.huginn.notify.BuddyCalling]). Null: nobody has looked yet. */
     val buddyTold: Flow<Set<String>?> = prefs.map { it[BUDDY_TOLD] }
 
     suspend fun setBuddyTold(value: Set<String>) {
         context.dataStore.edit { it[BUDDY_TOLD] = value }
+    }
+
+    /** Whoever has hatched on this phone and is still to be introduced here. */
+    val buddyNewborn = object : NewbornNote {
+        override suspend fun read() = prefs.first()[BUDDY_NEWBORN]?.let(::newbornOf)
+        override suspend fun write(whom: Newborn?) {
+            context.dataStore.edit { if (whom == null) it.remove(BUDDY_NEWBORN) else it[BUDDY_NEWBORN] = whom.kept() }
+        }
     }
 
     /** Whether the server had a buddy when it was last asked: the garden's tab is there from the start then. */

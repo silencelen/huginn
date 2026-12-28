@@ -73,5 +73,16 @@ internal class PhoneNotices(private val context: Context) : WaitingNotices {
         /** ⚠ WHAT MAY STAND AT A SESSION'S PLACE GOES UP BY [put] AND COMES DOWN BY [takeDown]. The buddy goes into nothing else, and into none that is gone. */
         fun put(context: Context, id: Int, notice: Notification) = turns.gives(id, notice.waiting(id)?.made) { NotificationManagerCompat.from(context).notify(id, notice) }
         fun takeDown(context: Context, id: Int) = turns.gives(id, null) { NotificationManagerCompat.from(context).cancel(id) }
+
+        /**
+         * [notice] takes the place of another one at [id]. Is the buddy's picture for it not here, it keeps that one's if this has the number of
+         * those [waiting] on it: else its face would go and come again with each question.
+         */
+        fun keepFace(context: Context, id: Int, notice: NotificationCompat.Builder, waiting: Int) {
+            if (notice.extras.getString(WEARS)?.isEmpty() != true) return
+            val was = PhoneNotices(context).there().firstOrNull { (one, _) -> one.id == id && BuddySign.same(one.number, waiting) } ?: return
+            notice.extras.apply { putString(WEARS, was.first.wears); putInt(NUMBER, was.first.number) }
+            notice.setLargeIcon(was.second.notification.getLargeIcon())
+        }
     }
 }

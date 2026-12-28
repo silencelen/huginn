@@ -8,6 +8,8 @@ import com.silencelen.huginn.data.GardenPicture
 import com.silencelen.huginn.data.GardenPlace
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.ui.BuddyClips
+import com.silencelen.huginn.ui.GardenWay
+import com.silencelen.huginn.ui.on
 import com.silencelen.huginn.ui.paintable
 import com.silencelen.huginn.ui.place
 import com.silencelen.huginn.ui.steps
@@ -103,7 +105,8 @@ internal suspend fun lookAtLand(client: HuginnClient, last: LandStill?, at: Long
     if (last != null && was != null && news != null && last.news == news) {
         val key = view.sheets.buddy
         val same = was.its == null || was.its.key == (key ?: view.sheets.egg)
-        val now = if (same) was else was.copy(its = client.buddySheet("buddy"), clip = BuddyClips.NOW, right = view.looksRight)
+        // In the middle of something it gets up to by itself it goes on with that.
+        val now = if (same) was else client.buddySheet("buddy").let { its -> if (was.clip != BuddyClips.NOW && was.clip in its.clips) was.copy(its = its) else was.copy(its = its, clip = BuddyClips.NOW, right = view.looksRight) }
         return last.copy(at = at).with(now)
     }
     val none = LandStill(at, none = true, news = news.orEmpty())
@@ -124,7 +127,10 @@ private class LandAsker(private val client: HuginnClient, private val had: List<
         val hides = BuddyState(view = view).asleep || outing?.inside == true
         // At home it is where it builds something, while it does.
         val busy = garden.busy?.takeIf { outing == null && !hides && it.at?.place() != null }
-        val does = busy?.at?.place()
+        // What it gets up to by itself is seen in the middle of that, in place of what an older app has for it.
+        val scene = busy?.scene?.takeIf { it.room == null }
+        val spot = busy?.let(GardenWay::of)?.takeIf { scene != null && it.isNotEmpty() }?.let { GardenWay(it, right = busy.right).at(scene?.still ?: 0) }
+        val does = spot?.let { it.x to it.y } ?: busy?.at?.place()
         val key = garden.sheets.garden
         val whole = had.firstOrNull { it.land.key == key }?.takeIf { abs(it.begins(it.from + it.home(outing?.shelter, hides, does)) - it.from) <= NEAR }
             ?: client.gardenLand().takeIf { it.paintable() }?.let { land -> LandPicture(land, all = land.wide).let { it.cut(it.begins(it.home(outing?.shelter, hides, does))) } } ?: return null
@@ -152,8 +158,14 @@ private class LandAsker(private val client: HuginnClient, private val had: List<
             garden.sheets.cosy?.let { (if (first) front else behind).add(it, BuddyClips.NOW, egg.second) { client.gardenSheet("cosy") } }
             if (first) return whole.copy(behind = behind, its = its(egg.first, "egg"), clip = BuddyClips.WAITING, at = egg.second.toList(), right = false, front = front, middle = egg.second.first)
         }
-        val right = view.looksRight
-        for (thing in (outing?.things ?: busy?.things).orEmpty().takeIf { !hides }.orEmpty()) {
+        val right = spot?.mirrored ?: view.looksRight
+        // What it has left there, and what it has with it for what it is at.
+        for (one in garden.left) if (one.room == null) inIt(one.at)?.let { behind.add(one.sheet, BuddyClips.NOW, it) { client.gardenOutside(one.id) } }
+        for (thing in scene?.things.orEmpty()) {
+            val at = thing.at.place()?.let { (x, y) -> if (thing.goes) stand.first + x to stand.second + y else x - whole.from to y } ?: continue
+            (if (thing.front) front else behind).add(thing.sheet, BuddyClips.NOW, at, held = thing.only || thing.goes, on = scene?.still ?: 0) { client.gardenOutside(thing.id) }
+        }
+        for (thing in (outing?.things ?: busy?.things?.takeIf { scene == null }).orEmpty().takeIf { !hides }.orEmpty()) {
             // Where it goes along a way it stands at the beginning of that, with what it has with it there.
             if (thing.rides.isNotEmpty() && 0 !in thing.rides) continue
             val at = thing.at.place() ?: continue
@@ -165,8 +177,9 @@ private class LandAsker(private val client: HuginnClient, private val had: List<
         garden.over?.takeIf { !hides }?.let { over ->
             over.at.place()?.let { (x, y) -> behind.add(over.sheet, BuddyClips.NOW, stand.first + (if (right) -x else x) to stand.second + y, right) { client.gardenSheet("over") } }
         }
+        val its = view.sheets.buddy?.takeIf { !hides }?.let { its(it, "buddy") }
         return whole.copy(
-            behind = behind, its = view.sheets.buddy?.takeIf { !hides }?.let { its(it, "buddy") }, clip = BuddyClips.NOW, at = stand.toList(), right = right, front = front,
+            behind = behind, its = its, clip = spot?.clip?.takeIf { its != null && it in its.clips } ?: BuddyClips.NOW, at = listOf(stand.first, stand.second - (spot?.up ?: 0)), right = right, front = front,
             middle = whole.home(outing?.shelter, hides, does),
         )
     }
@@ -199,10 +212,10 @@ private class LandAsker(private val client: HuginnClient, private val had: List<
 
     private suspend fun its(key: String, of: String): BuddySheet = had.firstNotNullOfOrNull { p -> p.its?.takeIf { it.key == key } } ?: client.buddySheet(of)
 
-    /** One more of them, unless there is nothing to be seen of it. */
-    private suspend fun MutableList<LandThing>.add(key: String, clip: String, at: Pair<Int, Int>, right: Boolean = false, held: Boolean = false, call: suspend () -> BuddySheet) {
+    /** One more of them, as it is so long after it has begun, unless there is nothing to be seen of it. */
+    private suspend fun MutableList<LandThing>.add(key: String, clip: String, at: Pair<Int, Int>, right: Boolean = false, held: Boolean = false, on: Long = 0, call: suspend () -> BuddySheet) {
         val sheet = asked[key] ?: held(key, clip) ?: call().also { asked[key] = it }
-        val first = sheet.takeIf { it.paintable() }?.steps(clip)?.firstOrNull() ?: return
+        val first = sheet.takeIf { it.paintable() }?.steps(clip)?.takeIf { it.isNotEmpty() }?.let { it[it.on(on).first] } ?: return
         val one = BuddySheet(sheet.key, sheet.size, sheet.palette, listOf(sheet.frames[first.frame]), mapOf(clip to listOf(listOf(0.0, first.ms.toDouble(), first.dx.toDouble(), first.dy.toDouble()))), sheet.foot)
         add(LandThing(one, clip, at.toList(), right, held))
     }

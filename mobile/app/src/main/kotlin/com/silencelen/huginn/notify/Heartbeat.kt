@@ -114,7 +114,10 @@ object Heartbeat {
     fun nextIn(intervalMs: Long, stops: AccountStops.State, nowMs: Long): Long =
         AccountStops.waitLeft(stops, nowMs, AccountStops.PUSH_MS)?.takeIf { it in 1 until intervalMs } ?: intervalMs
 
-    /** The same by what this phone has written down. The alarm is one: whoever sets it again asks here, or puts off those that wait. */
+    /**
+     * The same by what this phone has written down, and no later than somebody whom its person has put off is to be told of again
+     * ([AskTurns.LATER_MS]). The alarm is one: whoever sets it again asks here, or puts off those that wait.
+     */
     suspend fun nextIn(settings: SettingsStore, nowMs: Long): Long = nextIn(
         intervalFor(
             runCatching { settings.pushesSent.first() }.getOrDefault(0L),
@@ -122,7 +125,7 @@ object Heartbeat {
         ),
         runCatching { settings.accountStops.first() }.getOrDefault(AccountStops.State()),
         nowMs,
-    )
+    ).let { next -> runCatching { settings.askTurns.first() }.getOrNull()?.let { AskTurns.waitLeft(it, nowMs) }?.coerceAtMost(next) ?: next }
 
     private const val REQUEST = 4713
 
@@ -202,6 +205,10 @@ class HeartbeatReceiver : BroadcastReceiver() {
             suspend fun armFromHealth() = Heartbeat.arm(app, Heartbeat.nextIn(settings, System.currentTimeMillis()))
             runCatching { armFromHealth() }
 
+            // Whoever was put off comes back now, before anybody asks the server: that may be out of reach, and the app may not live until it is known.
+            val asks = AskNotices.of(app)
+            runCatching { asks.due() }
+
             var rearm = true
             try {
                 // Bounded: a broadcast receiver is not a place to wait on a network,
@@ -210,12 +217,15 @@ class HeartbeatReceiver : BroadcastReceiver() {
             } catch (_: Exception) {
                 // Deliberately swallowed. See the re-arm below.
             } finally {
+                // And whoever was put off, or had their time, since then.
+                val puts = runCatching { asks.due() }.getOrDefault(false)
+                runCatching { asks.settled() }
                 // Re-armed even after a failure, and this is the important part: a
                 // one-shot alarm that only re-arms on success stops for good the
                 // first time the tailnet is unreachable — which is a nightly event,
                 // not an exceptional one. Only an explicit "the feature is off"
                 // clears this flag.
-                if (rearm) {
+                if (rearm || puts) {
                     // At the cadence push health has earned, now that the tick has
                     // refreshed the tallies it is read from.
                     runCatching { armFromHealth() }
@@ -255,9 +265,10 @@ class HeartbeatReceiver : BroadcastReceiver() {
             // Zero wait: this is a look, not a vigil. The host records it as a
             // heartbeat, which is how "the alarm kept firing all night" becomes
             // something readable the next morning.
+            val asked = System.currentTimeMillis()
             val watch = client.watch(knownHash = null, waitMs = 0)
             settings.noteContact(System.currentTimeMillis())
-            WatchNotifier.apply(app, settings, watch, client)
+            WatchNotifier.apply(app, settings, watch, client, askedMs = asked)
             true
         } catch (e: Exception) {
             // Off the tailnet, host rebooting, radio not up yet: all ordinary at

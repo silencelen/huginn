@@ -9,6 +9,7 @@ import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.data.SettingsStore
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -73,6 +74,8 @@ class HuginnMessagingService : FirebaseMessagingService() {
         // the shared baseline.
         if (kind == "session_resolved" && subject != null) {
             runCatching { PhoneNotices.takeDown(applicationContext, SessionWatchWorker.notificationIdFor(subject)) }
+            // In the one notice for all of them the next one comes. Nothing in there waits for the network.
+            runCatching { runBlocking { AskNotices.of(applicationContext).over(subject) } }
         }
         // What there is of the buddy here is read from now on, beside all that comes before the notice.
         if (kind == "session_attention" || kind == StopNotices.KIND) BuddySigns.of(applicationContext)
@@ -104,7 +107,7 @@ class HuginnMessagingService : FirebaseMessagingService() {
         // here — synchronously, off the payload, with no network — and posted a
         // few lines down, AFTER the claim and under the same hold of the
         // observation gate. See [PushAnnounce] for the race that ordering closes.
-        val posts = mutableListOf<() -> Unit>()
+        val posts = mutableListOf<suspend () -> Unit>()
         // The sessions that wait now, and what a notice of one has of the buddy: both known with the claim.
         var waiting: Set<String> = emptySet()
         var dress: ((NotificationCompat.Builder) -> Unit)? = null
@@ -241,7 +244,8 @@ class HuginnMessagingService : FirebaseMessagingService() {
         // that depends on a round trip to arrive is an alert that sometimes does
         // not. It is posted below, behind the claim and nothing else — the gate
         // is bounded at [PushAnnounce.GATE_WAIT_MS] for exactly that reason.
-        if (!redundant) posts += { SessionWatchWorker.post(
+        // A question goes into the one notice for all who ask, where there is a buddy ([AskNotices]).
+        if (!redundant) posts += { if (kind != "session_attention" || subject == null || !asksTogether(subject, title, text, data["fingerprint"])) SessionWatchWorker.post(
             applicationContext,
             title,
             text,
@@ -306,9 +310,10 @@ class HuginnMessagingService : FirebaseMessagingService() {
                                 settings.setNotifiedSessions(settings.notifiedSessions.first() - it)
                                 waiting = WatchNotifier.waiting(settings).first()
                                 PhoneNotices.takeDown(applicationContext, SessionWatchWorker.notificationIdFor(it))
+                                AskNotices.of(applicationContext).over(it)
                             }
                             // How many several of them are nobody knows before the next look: the sign goes in with that (BuddySigns.follow).
-                            dress = BuddySigns.of(applicationContext).dressing(waiting.size)
+                            dress = BuddySigns.of(applicationContext).dressing(WatchNotifier.waiting(settings).unanswered(settings).first().size)
                         }
                     }
                     // The same claim for a ladder move, and for the same reason: the
@@ -329,7 +334,8 @@ class HuginnMessagingService : FirebaseMessagingService() {
                 },
                 post = { posts.forEach { it() } },
             )
-            if (waiting.isNotEmpty()) BuddySigns.of(applicationContext).follow(waiting)
+            // By now the one who asks this counts, if its last question was answered here.
+            if (waiting.isNotEmpty()) BuddySigns.of(applicationContext).follow(SettingsStore(applicationContext).let { WatchNotifier.waiting(it).unanswered(it).first() })
 
             // Proof that push works — and the moment to act on it. Recording the
             // arrival is not enough on its own: the pending alarm was armed with
@@ -352,7 +358,17 @@ class HuginnMessagingService : FirebaseMessagingService() {
                 }
             }
             withTimeoutOrNull(15_000) { reconcile(applicationContext) }
+            AskNotices.of(applicationContext).settled()
         }
+    }
+
+    /** Whatever goes wrong in there, the question is told. But for one that has waited too long for its turn: [PushAnnounce] tells it once more, and with a notice of its own beside that it would be heard twice. */
+    private suspend fun asksTogether(session: String, title: String, text: String, print: String?): Boolean = try {
+        AskNotices.of(applicationContext).pushed(session, title, text, print.orEmpty())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false
     }
 
     companion object {
@@ -471,9 +487,10 @@ class HuginnMessagingService : FirebaseMessagingService() {
             val canNotify = SessionWatchWorker.canNotify(context)
             val client = HuginnClient({ base }, { bearer }, { installId }, { canNotify })
             runCatching {
+                val asked = System.currentTimeMillis()
                 val watch = client.watch(knownHash = null, waitMs = 0)
                 settings.noteContact(System.currentTimeMillis())
-                WatchNotifier.apply(context, settings, watch)
+                WatchNotifier.apply(context, settings, watch, askedMs = asked)
             }
         }
     }
