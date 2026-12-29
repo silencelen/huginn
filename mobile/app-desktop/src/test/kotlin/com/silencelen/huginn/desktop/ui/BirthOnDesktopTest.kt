@@ -39,7 +39,7 @@ import com.silencelen.huginn.desktop.DesktopSettings
 import com.silencelen.huginn.desktop.Presence
 import com.silencelen.huginn.desktop.View
 import com.silencelen.huginn.desktop.ui.common.IsOpen
-import com.silencelen.huginn.desktop.ui.common.countsWhatOpens
+import com.silencelen.huginn.desktop.ui.common.SeesWhatOpens
 import com.silencelen.huginn.ui.buddy.BIRTH_TAG
 import com.silencelen.huginn.ui.buddy.BirthPapers
 import com.silencelen.huginn.ui.buddy.GardenCard
@@ -114,8 +114,9 @@ class BirthOnDesktopTest {
         runBlocking { keeper.refresh() }
         mainClock.autoAdvance = false
         setContent {
+            SeesWhatOpens(store.open)
             HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop) {
-                CompositionLocalProvider(LocalBirthPapers provides papers, *countsWhatOpens(store.open)) {
+                CompositionLocalProvider(LocalBirthPapers provides papers) {
                     Box(Modifier.fillMaxSize()) {
                         Column(Modifier.width(320.dp).align(Alignment.BottomStart)) { BuddyHome(store, keeper = keeper) }
                         BuddyBirths(store, papers)

@@ -66,7 +66,7 @@ import com.silencelen.huginn.ui.LocalAttachmentImages
 import com.silencelen.huginn.ui.LocalLinkPeek
 import com.silencelen.huginn.desktop.ui.common.DesktopLinkPeek
 import com.silencelen.huginn.desktop.ui.common.IsOpen
-import com.silencelen.huginn.desktop.ui.common.countsWhatOpens
+import com.silencelen.huginn.desktop.ui.common.SeesWhatOpens
 import com.silencelen.huginn.desktop.ui.common.openInBrowser
 import com.silencelen.huginn.desktop.ui.common.rememberLinkUriHandler
 import androidx.compose.ui.platform.LocalUriHandler
@@ -988,6 +988,9 @@ fun main(args: Array<String>) {
             // window and a store to act on.
             LaunchedEffect(Unit) { startupUrl?.let { handle(it) } }
 
+            // Above all that can open something.
+            SeesWhatOpens(store.open)
+
             // The SAME theme the phone applies, told three things about this window:
             // dark outright (a light scheme nobody has asked for is a scheme nobody
             // has checked), mono two points larger (arm's length, not reading
@@ -1018,7 +1021,6 @@ fun main(args: Array<String>) {
                     LocalBuddyVoice provides store.buddyVoice,
                     LocalBirthPapers provides store.births,
                     LocalBuddyRules provides store.buddyRules,
-                    *countsWhatOpens(store.open),
                     LocalGardenSounds provides store.gardenSounds,
                     com.silencelen.huginn.ui.LocalSentFiles provides store.sentFiles,
                     // A link in an answer opens in the browser — http(s) ONLY, and

@@ -1,27 +1,29 @@
 package com.silencelen.huginn.desktop.ui.common
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionContext
+import androidx.compose.runtime.Composition
+import androidx.compose.runtime.CompositionLocal
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.ProvidableCompositionLocal
-import androidx.compose.runtime.ProvidedValue
+import androidx.compose.runtime.ExperimentalComposeRuntimeApi
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.RecomposeScope
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.currentComposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.InternalComposeUiApi
-import androidx.compose.ui.scene.ComposeScene
-import androidx.compose.ui.scene.ComposeSceneLayer
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.runtime.tooling.CompositionObserver
+import androidx.compose.runtime.tooling.observe
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 
 /**
  * Whether something is open in the window that somebody has before them there: a dialog, a menu, a sheet, the palette. What would come by
  * itself waits for that.
  *
- * Whatever takes the keyboard in a place of its own is counted as the window makes that place for it ([countsWhatOpens]), so no dialog has
- * to say so. What is drawn in the window itself does, with [IsOpen].
+ * Whatever takes the keyboard in a place of its own is seen by [SeesWhatOpens], so no dialog has to say so. What is drawn in the window
+ * itself does, with [IsOpen].
  */
 @Stable
 class OpenThings {
@@ -40,30 +42,49 @@ fun IsOpen(things: OpenThings) = DisposableEffect(things) {
 }
 
 /**
- * Compose's own scene of this window, which dialogs and popups ask for their layer. ⚠ It is not open to others: should a later Compose have
- * it no more, nothing is counted here, and `OpenThingsTest` says so.
+ * From then on [things] knows of the dialogs, menus and sheets of this window. A tip takes no keyboard and is none.
+ *
+ * It looks each time something in the window has been composed, for a dialog cannot come or go without that. So it asks for no frame, and
+ * where nothing happens it does nothing. ⚠ It belongs above all else in the window: it hears of what is composed within that from then on.
  */
-@OptIn(InternalComposeUiApi::class)
-@Suppress("UNCHECKED_CAST")
-private val SCENE: ProvidableCompositionLocal<ComposeScene?>? =
-    runCatching { Class.forName("androidx.compose.ui.scene.ComposeScene_skikoKt").getMethod("getLocalComposeScene").invoke(null) as ProvidableCompositionLocal<ComposeScene?> }.getOrNull()
-
-/** To be provided over all of a window: from then on [things] knows of each dialog, menu and sheet in it. A tip takes no keyboard and is none. */
-@OptIn(InternalComposeUiApi::class)
+@OptIn(ExperimentalComposeRuntimeApi::class)
 @Composable
-fun countsWhatOpens(things: OpenThings): Array<ProvidedValue<*>> {
-    val scene = SCENE?.current ?: return emptyArray()
-    return arrayOf(SCENE provides remember(scene, things) { Counted(scene, things) })
-}
-
-@OptIn(InternalComposeUiApi::class)
-private class Counted(private val scene: ComposeScene, private val things: OpenThings) : ComposeScene by scene {
-    override fun createLayer(density: Density, layoutDirection: LayoutDirection, focusable: Boolean, compositionContext: CompositionContext): ComposeSceneLayer {
-        val layer = scene.createLayer(density, layoutDirection, focusable, compositionContext)
-        if (!focusable) return layer
-        things.opens()
-        return object : ComposeSceneLayer by layer {
-            override fun close() { layer.close(); things.closes() }
+fun SeesWhatOpens(things: OpenThings) {
+    val scene = SCENE?.current
+    val window = currentComposer.composition
+    val composed = remember { Channel<Unit>(Channel.CONFLATED) }
+    DisposableEffect(window) {
+        val heard = window.observe(object : CompositionObserver {
+            override fun onBeginComposition(composition: Composition, invalidationMap: Map<RecomposeScope, Set<Any>?>) = Unit
+            override fun onEndComposition(composition: Composition) { composed.trySend(Unit) }
+        })
+        onDispose { heard?.dispose() }
+    }
+    LaunchedEffect(things, scene) {
+        val isOpen = takesKeyboard(scene)
+        var was = false
+        try {
+            while (true) {
+                if (isOpen() != was) { was = !was; if (was) things.opens() else things.closes() }
+                composed.receive()
+                // Just after it, and not in the middle: what goes is closed only once all of it has been composed, in the same breath.
+                delay(1)
+            }
+        } finally {
+            if (was) things.closes()
         }
     }
+}
+
+/**
+ * Compose's own scene of a window. ⚠ It is not open to others, and it is only looked at here: nothing may be put in its place, not even
+ * something that passes all on to it. Compose casts it to a class of its own, as for a menu at the pointer, and ends the app if it cannot.
+ */
+private val SCENE: CompositionLocal<*>? =
+    runCatching { Class.forName("androidx.compose.ui.scene.ComposeScene_skikoKt").getMethod("getLocalComposeScene").invoke(null) as CompositionLocal<*> }.getOrNull()
+
+/** Whether a dialog, menu or sheet of [scene] has the keyboard. Should a later Compose keep that elsewhere, none ever has, and `OpenThingsTest` says so. */
+internal fun takesKeyboard(scene: Any?): () -> Boolean {
+    val layer = runCatching { scene!!.javaClass.getDeclaredField("focusedLayer").apply { isAccessible = true } }.getOrNull() ?: return { false }
+    return { runCatching { layer.get(scene) != null }.getOrDefault(false) }
 }
