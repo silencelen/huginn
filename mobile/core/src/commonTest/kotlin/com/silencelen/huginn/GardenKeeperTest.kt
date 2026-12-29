@@ -15,6 +15,7 @@ import com.silencelen.huginn.ui.GardenGoing
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -54,6 +55,8 @@ class GardenKeeperTest {
         val told = MutableStateFlow(emptyList<String>())
         /** An answer that takes its time. */
         @Volatile var slow = 0L
+        /** The next picture of the garden waits for this: what is to be seen before it comes can be looked at in peace. */
+        @Volatile var easel: CompletableDeferred<Unit>? = null
         /** What there is no word on at all, from the address it was asked at. */
         @Volatile var silent = emptySet<String>()
         /** The one that hands over, which of them have climbed to their nest, and the names of the pictures there are only now and then. */
@@ -149,6 +152,7 @@ class GardenKeeperTest {
                 }
                 log.update { it + listOfNotNull(what, r.url.parameters["generation"], r.url.parameters["part"]).joinToString(" ") }
                 if (what in silent) delay(60_000)
+                if (of == "garden") easel?.await()
                 when {
                     what in down -> respond("""{"error":"no"}""", HttpStatusCode.InternalServerError)
                     of == "garden" -> respond(picture(land, ""","night":$night,"places":[{"of":"silo","x":1,"y":0,"wide":1,"tall":1},{"of":"well","x":0},{"of":"house","house":"library","door":[2,1],"flag":[2,0]}${if (outing == "null") "" else """,{"of":"shelter","shelter":"hut","x":3,"door":[3,1]}"""}${if (party == null && cake == null && story == "null") "" else nests}],"tree":[1,2],"floor":[1,2],"ball":[3,2],
@@ -274,9 +278,11 @@ class GardenKeeperTest {
         server.slow = 200
         keeper.look()
         delay(60)
+        val easel = CompletableDeferred<Unit>().also { server.easel = it }
         keeper.placed(listOf("lantern", "gnome", "nothing"))
         assertEquals(listOf("lantern" to (3 to 1)) to land, here.put to here.land!!.key)
         assertEquals("bench", errands()!!.what)
+        easel.complete(Unit)
         until("it is told, and only that") { server.told.value.toSet() == setOf("w1 carried", "lantern placed") }
         // Nothing of it is missing for a moment: it is held for as long as the picture is without it.
         until("the picture that has it") {
@@ -719,8 +725,13 @@ class GardenKeeperTest {
         assertEquals(listOf("find 4"), here.lies)
         until("whoever listens can be seen") { here.old.keys == setOf(1) }
         assertEquals(listOf("ship", "sun") to listOf(1), here.party()!!.run { story!!.clouds to coming.map { it.generation } })
+        val easel = CompletableDeferred<Unit>().also { server.easel = it }
         keeper.placed(listOf("find 4"))
-        assertEquals(null to listOf("find 4" to (1 to 2)), here.errand() to here.put, "it stands there at once")
+        repeat(2) {
+            assertEquals(null to listOf("find 4" to (1 to 2)), here.errand() to here.put, "it stands there at once, and until the picture has it")
+            delay(60)
+        }
+        easel.complete(Unit)
         until("the picture that has it") { here.land!!.key == "land with all it found" }
         assertTrue(here.put.isEmpty() && here.garden!!.finds.single().placed)
 
