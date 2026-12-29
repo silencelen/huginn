@@ -1,5 +1,10 @@
 # Huginn Desktop changelog
 
+## 2.24.1
+
+### Fixed
+- Right-clicking a session, a text field or selected text opens its menu again. In 2.24.0 it closed the app.
+
 ## 2.24.0
 
 ### Added

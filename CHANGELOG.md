@@ -8,6 +8,11 @@ and the daemon ([`server/appd/CHANGELOG.md`](server/appd/CHANGELOG.md)).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions use
 [SemVer](https://semver.org/).
 
+## [2.24.1] - 2026-12-28
+
+### Changed
+- Nothing but the number: the desktop app carries this core, and 2.24.1 mends the app.
+
 ## [2.24.0] - 2026-12-28
 
 ### Changed
