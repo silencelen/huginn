@@ -80,8 +80,9 @@ Use these tools in this order.
 
 1. **A parameter.** Touch targets and density differ between a thumb and a mouse. Each shell sets
    them and shared composables read them:
-   - `HuginnTheme(monoStyle = ..., rowMetrics = ..., rootSurface = ...)`: `MonoStylePhone` /
-     `MonoStyleDesktop`, `PhoneRowMetrics` / `DesktopRowMetrics`.
+   - `HuginnTheme(darkTheme = ..., light = ..., textScale = ..., monoStyle = ..., rowMetrics = ..., rootSurface = ...)`:
+     `LightLook` / `PaperLook`, `MonoStylePhone` / `MonoStyleDesktop`, `PhoneRowMetrics` / `DesktopRowMetrics`. The desktop
+     calls it through `DesktopTheme` (`look/AppLook.kt`), the phone through `PhoneTheme` (`ui/PhoneLook.kt`).
    - `LocalTranscriptMetrics` (bubble width) and `LocalMonoStyle`.
    - The `CellPainter` interface (`ui/TerminalCanvas.kt`), handed to the shared terminal painter.
 
@@ -228,6 +229,11 @@ error, info. The daemon's wire words (`running`, `attention`, `idle`) are mapped
 failure. Every colour comes from the brand tokens; read
 [`assets/brand/BRAND.md`](../../assets/brand/BRAND.md) before changing any of them.
 
+No view writes a colour of its own: each one is drawn in the dark and in the light. The three sets (dark, the phone's light,
+the desktop's paper) are in `theme/Theme.kt` and `theme/Looks.kt`, and `LooksContrastTest` measures every text colour on every
+ground it can stand on. A picture or a text that keeps colours in a `remember` needs the scheme as its key, or it stays as it
+was when the theme changes.
+
 ## Settings: one catalog
 
 Every setting either app shows is an item in `:core`'s `settings/SettingsCatalog.kt`: its id, its
@@ -253,7 +259,7 @@ Each of these fails silently: nothing warns, and the screen is wrong.
 
 - **Give the desktop root a `Surface`.** `MaterialTheme` does not provide `LocalContentColor`;
   `Surface` does. Without one, every unstyled `Text` renders black on the near-black background.
-  The desktop passes `HuginnTheme(rootSurface = true)`. The phone's root `Scaffold` is already a
+  The desktop's `DesktopTheme` passes `rootSurface = true`. The phone's root `Scaffold` is already a
   Surface.
 - **Cap before you fill.** `Modifier.widthIn(max = ...)` must come before `fillMaxWidth()`.
   `fillMaxWidth` hands down fixed constraints, and a later `widthIn` can only coerce into them, so

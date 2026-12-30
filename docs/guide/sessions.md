@@ -71,9 +71,22 @@ that breaks it is refused before anything is sent to the server, with the reason
 huginn list                 # or: huginn ls
 ```
 
-prints every session on the server with its window count, when it was created, and
-`(attached)` when a device is attached to it. `huginn status` adds the server's health: uptime,
-Claude Code sign-in, sessions and disk.
+```text
+  ! build-box  needs you  12m  (attached) Fix the login page
+  * docs       working     2m  Rewrite the install guide
+  o garden     waiting     3h  Water the tomatoes
+
+  3 sessions, 1 needs you: huginn show build-box
+```
+
+Those that need you stand first, the longest wait on top, then those that work, then those that
+wait for you to go on, then plain shells. After the name come the state, how long it has been so,
+`(attached)` when a device is attached, and the title. Into a pipe or a file, `huginn ls` prints
+exactly what `tmux ls` prints. For scripts that want the state there are `huginn ls --plain` (one
+line each, with tabs) and `huginn ls --json`; both are in the
+[CLI reference](../reference/cli.md#session-verbs-for-scripts).
+
+`huginn status` adds the server's health: uptime, Claude Code sign-in, sessions and disk.
 
 Tab completion in bash and PowerShell completes verbs, sub-verbs and the names of live sessions.
 
@@ -81,6 +94,40 @@ The console's sessions screen shows the same list with each session's state and 
 last lines of the one that needs you:
 
 <img src="../../assets/screenshots/console-sessions.png" alt="The console sessions screen: three sessions marked needs you, working and waiting, with the waiting prompt's last two lines below" width="760">
+
+## Without opening it
+
+```bash
+huginn show build-box          # the last lines of its conversation, and what it asks
+huginn answer build-box 2      # shows the question and asks you before it sends the answer
+huginn send build-box "use the staging server"
+huginn wait build-box          # until it is done or needs you
+```
+
+`show` prints the last 40 lines (`-n 200` for more) as plain text: what you said, what Claude said,
+and one line for each tool. A question stands whole below them, with a number for each choice.
+What others wrote stands behind a `|`, and anything invisible in it is written out, such as
+`\u{200b}`. A session without Claude Code shows its terminal.
+
+`answer` takes the number. In a terminal it shows the question once more and asks
+`Send 2 (No: it stops and waits for you)? [y/N]`. If the question is over by then, or is another
+one, nothing is sent. When a question has several parts, give one number for each; where several
+choices are allowed, `1,3`. A choice in your own words asks you for them. To allow something, or to
+send a choice, you type the two-digit number that stands below the question; a refusal takes `y`. So
+a key you pressed before the question was on your screen never allows anything. Some dialogs can only
+be answered in the session itself; `show` says so.
+
+`send` types one message into the session, as the apps do, and says what became of it: `sent`,
+`queued` with the reason (a question waits there, somebody has begun to write), or `not sent` with
+the server's reason. When it was typed but nothing shows that Claude Code took it, it says that
+instead of `sent`. The same text twice in a row is sent once.
+Nothing is typed into a session where no Claude Code runs. `huginn send build-box - < notes.txt`
+sends a file. The text is read to its end first and sent whole or not at all: Ctrl-C while you type,
+or a connection that breaks on the way, sends nothing.
+
+`wait` ends when the session is done or needs you, and prints which. It gives up after 30 minutes
+(`--timeout 2h`). For example, `huginn wait build-box && notify-send "build-box is done"`. The exit
+codes are in the [CLI reference](../reference/cli.md#session-verbs-for-scripts).
 
 ## Inside a session
 
@@ -135,8 +182,10 @@ work carries on, and the client reconnects you:
   session full screen (which also clears the stale connection the dropped link left behind).
 - It does not recreate a session that was ended from another device while you were away; it says
   the session no longer exists.
-- If the connection fails three times in a row within 5 seconds each, the problem is on the server
-  side, not the network. The client stops and leaves the server's error on screen.
+- If the connection fails three times in a row within 5 seconds each, the client stops and leaves
+  the error on screen.
+- A first connection that never came about is not called a dropped link: the client tries three
+  times, and stops at once when SSH is not set up on this computer (`huginn setup ssh` does that).
 
 Press `Ctrl-C` during the wait to stop reconnecting. Set `HUGINN_NO_RECONNECT=1` to turn the
 behaviour off.
@@ -200,7 +249,7 @@ thing.
 
 There are three ways to end a session, from gentlest to hardest.
 
-### Soft end: `huginn end`
+### Wrap up: `huginn end`
 
 ```bash
 huginn end payments

@@ -684,6 +684,12 @@ from `server/appd` with `node --test test/<file>`; the whole suite is `node --te
    shell's start files run after Claude Code has ended cannot be told from one that was typed there. What
    is behind `ssh`, in a container or in a tmux inside the pane cannot be told, either, and is judged by
    its prompt alone (`submitRefusal`).
+   A session brought back on its conversation shows nothing at all while it reads that, for minutes when
+   it is long. `resumestart.js` holds its messages (`blockedBy: "starting"`) until its box is drawn, 3 to
+   10 minutes by the size of the conversation; a question holds them as `modal` and does not count as the
+   box. What the pane draws and no reading knows, as another caret would be, ends the hold after 15 s.
+   When the time is over with nothing drawn, a waiting message is refused once, and later ones go by the
+   rules above. Tests: `resumestart.test.js`, `review-resume-hold.test.js`, `resume-hold-ways-out.test.js`.
    Tests: `typing.test.js` (it sweeps every fixture and asserts each still reads as a dialog),
    `routes-typing.test.js`, `routes-paste-delivery.test.js`, `routes-paste-settle.test.js`,
    `paste-echo.test.js`, `bare-shell.test.js`, `routes-paste-echo.test.js`,

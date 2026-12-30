@@ -139,7 +139,7 @@ Which events, which flags and which files Huginn depends on are listed in
 | `cc` | Attach to or create a session |
 | `huginn-ask` | One headless turn for `huginn -p` (ask: read, search, web; Bash, Edit, Write denied) and `huginn -y` (act), fenced exactly like an app chat |
 | `huginn-status` | One-glance health summary |
-| `huginn-rounds`, `huginn-devices`, `huginn-headroom`, `huginn-archive`, `huginn-projects`, `huginn-llm` | Read the daemon's API on the server and print a report, so the rendering exists once and the token never leaves the server |
+| `huginn-sessions`, `huginn-rounds`, `huginn-devices`, `huginn-headroom`, `huginn-archive`, `huginn-projects`, `huginn-llm` | Read the daemon's API on the server and print a report, so the rendering exists once and the token never leaves the server |
 | `huginn-claude-title` | The title and state hook above |
 | `huginn-statusline` | Claude Code's status line above |
 

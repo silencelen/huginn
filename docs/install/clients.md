@@ -33,8 +33,9 @@ irm https://raw.githubusercontent.com/silencelen/huginn/main/client/get.ps1 | ie
 Supported: Windows 10 and 11, x64. Registering huginn core to start at boot asks for
 administrator approval once.
 
-> Windows builds are signed, but not yet with a publicly trusted certificate, so SmartScreen
-> reports an unknown publisher. [Verify a download](verify.md) before you allow it.
+> Windows builds are signed with a publicly trusted certificate. SmartScreen may still stop a new
+> release's installer for a while after it comes out: [verify the download](verify.md) before you
+> allow it.
 
 ## Termux (Android)
 

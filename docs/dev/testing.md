@@ -51,13 +51,17 @@ shell without `pipefail`, so a red suite reads green. Use `gate > log 2>&1; echo
 ## The daemon suite
 
 ```bash
-node --test server/appd/test/*.test.js > /tmp/appd-tests.tap 2>&1; echo "exit $?"
+bash server/appd/test/own-tmp.sh node --test server/appd/test/*.test.js > /tmp/appd-tests.tap 2>&1; echo "exit $?"
 . scripts/test-floors.env
 grep -E '^# (pass|fail)' /tmp/appd-tests.tap; echo "floor: $APPD_MIN"
 ```
 
 - Pass the explicit glob. A bare directory argument is an error to `node --test`, and a glob
   that matches nothing exits 0.
+- `own-tmp.sh` gives the run a temp folder of its own (`/var/tmp/huginn-test.XXXXXX`, or under
+  `TMPDIR` when that is set) and removes it at the end; what a killed run left goes at the next
+  start, a day later, if the script's own marker file is in it. Without it thousands of folders stay in `/tmp`, and a system that empties
+  `/tmp` at boot takes many minutes over them.
 - It takes a few minutes. The route tests start real daemons from the tree on loopback, each
   on its own port range and its own tmux socket; they need `tmux` and `openssl`. A few tests
   need `python3` and skip without it.

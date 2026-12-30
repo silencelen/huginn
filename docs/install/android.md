@@ -26,10 +26,14 @@ download on a computer, compare it with `sha256sum Huginn-<version>.apk`; see
 
 ## Pair with your server
 
-There is no QR code: you enter the address and paste the token.
+With a QR code: on a computer whose huginn core is paired with the server, run
+`huginn pair-phone`, then tap **Scan QR code** in the app. The code works once, for 10 minutes; a
+link for **Paste pairing link** is printed below it.
+
+By hand, with the address and the token:
 
 1. Open Huginn, then **Settings** (the gear) **> Host & sign-in**.
-2. Under **Routes**, tap **Add a route** and enter the server's address with the port, for
+2. Under **Addresses**, tap **Add an address** and enter the server's address with the port, for
    example `192.168.1.20:8787`. The app always connects over HTTPS (plain HTTP only to the phone
    itself), so the address is stored as `https://192.168.1.20:8787`.
 3. Paste the token into **Token** and tap **Save**.
@@ -66,7 +70,7 @@ prebuilt APK never receives push from your server. It notifies you by watching t
 | Phone asleep | at the next background check, about every 10 minutes | within seconds |
 | A long session went idle | only through the server's [relay script](../guide/notifications.md#the-relay-script) | yes |
 | Answer buttons on the lock screen | yes | yes |
-| **Settings > Notifications > Delivery** reads | check only | push |
+| **Settings > Notifications > Delivery** reads | by checking | push |
 
 Nothing is missed with the prebuilt APK; asleep, it is slower. If that is enough, you are done.
 

@@ -110,7 +110,7 @@ claiming and the server falls back to push and the relay.
 
 If you hide huginn core's tray icon, the desktop app shows notifications itself while it runs. It
 claims delivery only while its window is open and has been used within the last 10 minutes, and
-only while **Settings > Notifications > Claim the notification route** is on.
+only while **Settings > Notifications > Notify me here while I use Huginn** is on.
 
 ## On Android
 
@@ -123,7 +123,7 @@ Notifications**:
 | Watch continuously | Keeps a live connection while the phone is awake, so alerts arrive within seconds. Android requires the quiet **Watching** notification for this. |
 | Allow background use | Exempts the app from battery optimisation. Without it, Android suspends the app's network while the phone sleeps, and checks reach nothing. |
 | Android permission | Whether Android lets the app show notifications at all. |
-| Delivery | How alerts reach this phone: **push**, **not registered**, or **check only**. Below it, when the app and the server last heard from each other, and how often the background check runs. |
+| Delivery | How alerts reach this phone: **push**, **not registered**, or **by checking**. Below it, when the app and the server last heard from each other, and how often the background check runs. |
 
 **While the phone sleeps**, the app wakes itself about every 10 minutes to check the server (an
 alarm Android honours even in Doze, though it may stretch the gap). That is the delivery path of
@@ -188,7 +188,7 @@ Watched computers going offline or coming back go to the relay only.
 
 | Mode | The relay gets an alert when |
 |---|---|
-| Only when the app is out of contact (default) | no push reached a phone, and no app is listening: no Android app streamed in the last 3 minutes or checked in within the last 22 minutes, and no huginn core (or desktop app) is claiming. An Android app whose notifications Android blocks does not count. |
+| Only when this app cannot be reached (default) | no push reached a phone, and no app is listening: no Android app streamed in the last 3 minutes or checked in within the last 22 minutes, and no huginn core (or desktop app) is claiming. An Android app whose notifications Android blocks does not count. |
 | Always | every alert, in addition to push and the apps. |
 
 A session or chat alert that reached nobody (no push delivered, and the relay exited non-zero or
@@ -201,7 +201,7 @@ In the Android app, **Settings > Notifications**:
 
 - **Message me when a session needs me** turns server alerts on. It also covers finished chats
   and long sessions.
-- **Only when the app is out of contact** is the mode: on for the default, off for always.
+- **Only when this app cannot be reached** is the mode: on for the default, off for always.
 
 The app offers the first switch only when the server has a relay script. Without one (push
 only), turn alerts on from the server, as root:

@@ -170,11 +170,14 @@ not running, the window offers the one button that fixes it.
 - **Close to tray** (on by default) hides the window when you close it; **Open Huginn** brings it
   back. With the tray icon hidden, closing the window quits the app. huginn core keeps running
   either way.
+- **Light or dark** is as your computer is set, and changes when it changes. To have it one way always, or to make the
+  text larger, open **Settings > Appearance & behaviour**. The Screen tab and the garden stay dark.
 - **Ctrl+K** opens the palette: find any chat, session, page, project or app by name, jump to a
   Settings section, or start a new chat.
 - **The rail** on the left holds Chats, Sessions, Projects, Rounds, Devices, Apps, Pages, Status
   and Settings. Projects and Apps appear when your server has any. Pages are your own notes, which
-  a message can carry along.
+  a message can carry along. A dot beside an icon says that something there works or needs you, a cross that something
+  has failed.
 - **Right-click** any row for every action on it; Ctrl+click and Shift+click select several. A
   session row's **Open in terminal** attaches a terminal to it through the `huginn` command; see
   [Sessions](sessions.md#from-the-desktop-app).
@@ -204,6 +207,7 @@ Press **F1** for the full list.
 | Alt+Up / Alt+Down | Previous / next in the list, even while typing |
 | Ctrl+B | Hide or show the list pane |
 | Ctrl+[ / Ctrl+] / Ctrl+\ | Narrower / wider / reset the list pane |
+| Ctrl++ / Ctrl+- / Ctrl+0 | Larger / smaller text / back to the usual size, even while typing. In the garden they bring the garden closer |
 | Esc | Back to the list |
 | Ctrl+Shift+H | Hide to the tray |
 | Tab / Shift+Tab | Next / previous control |
@@ -222,8 +226,8 @@ or token of its own.
 | huginn's address | The server's IP address or name, for example `192.168.1.20`; `https://` and the port are added for you. More addresses (a VPN one, say) go in **Settings > Host** later. |
 | huginn's token | Paste the token; on the server, `sudo cat /etc/huginn-appd/token` prints it. **Connect** hands it to huginn core, which proves the server's certificate against it and keeps it. |
 | Claude on this computer | Finds `claude` here and checks that it starts. Only needed if Huginn may run work on this computer. |
-| Let huginn run work here | Enrols this computer as a device and sets what Huginn may do on it. Nothing listens on a port: huginn core asks the server for work. See [Devices](devices.md). |
-| Serve local AI from this computer | Experimental. Shows the full plan before anything downloads; a long download can finish in the background while setup goes on. See [Local AI](local-ai.md). |
+| Let Huginn work here | Enrols this computer as a device and sets what Huginn may do on it. Nothing listens on a port: huginn core asks the server for work. See [Devices](devices.md). |
+| Local AI on this computer | Experimental. Shows the full plan before anything downloads; a long download can finish in the background while setup goes on. See [Local AI](local-ai.md). |
 | Notifications | Sends a test notification and asks whether it appeared. |
 | Open at sign-in | huginn core's tray already starts at sign-in; this opens the window too. |
 
@@ -397,10 +401,10 @@ only one of them.
 |---|---|---|
 | Host & sign-in | Routes (Android), Host (desktop) | The addresses that reach your server, tried in order, up to eight. **Switch automatically** moves to the next one that answers. On the desktop these live in huginn core. |
 | Host & sign-in | Token | The access token. On the desktop, huginn core keeps it. |
-| Host & sign-in | Saved logins, Add a login | The Claude accounts signed in on the server, which one is in use, and how usable each is. Signing out signs out the whole server. |
+| Host & sign-in | Saved accounts, Add an account | The Claude accounts signed in on the server, which one is in use, and how usable each is. Signing out signs out the whole server. |
 | Usage & headroom | All rows | Warnings, model step-down and auto-resume around plan limits. See [Usage limits](usage-limits.md). |
 | Chats & sessions | Quick actions | What **Explain**, **Execute** and **Ask in new chat** put in the composer for text you select. |
-| Chats & sessions | Soft end | The phrase typed into a session to wind it down, and whether it then ends on its own (set on the server). |
+| Chats & sessions | Wrap up | What Huginn writes to a session that is asked to wrap up, and whether it then ends by itself (set on the server). |
 | Notifications | All rows | See [Notifications](notifications.md). |
 | Buddy | Lives in this window, Lives in this app | Shows or hides the server's buddy and its garden on this device. The section is there when the server has a buddy. |
 | Buddy | Goes for walks (desktop), Looks into conversations (Android) | Whether it comes out along the message box, or stays in its place. |
@@ -410,10 +414,12 @@ only one of them.
 | Buddy | Has sounds | Whether it is heard: its purr and its tune when you pet it, its garden while you are in it, on a computer two notes when it tells you who waits, and elsewhere in the app a touch, an egg that hatches, and Huginn coming. |
 | Buddy | Calls you (Android) | Whether it tells you that its egg can hatch, that it has made something by itself, or that it has an idea. Not while notifications are off on the phone, for Huginn or for the buddy alone. |
 | Buddy | Its town | The town whose light and weather the buddy's garden has, the same in every app. |
-| Devices | Available to huginn, What it may do, Keep act mode while locked (desktop) | Whether and how Huginn may run work on this computer. See [Devices](devices.md). |
+| Devices | Let Huginn work here, What it may do, Go on working while locked (desktop) | Whether and how Huginn may run work on this computer. See [Devices](devices.md). |
 | Privacy & security | Lock the app (Android) | Asks for your screen lock before showing Huginn and hides it from the recents preview. |
 | Privacy & security | Remove this computer's access (desktop) | Unenrols this computer and unpairs huginn core. Nothing on the server is deleted. |
-| Appearance & behaviour | Close to tray, Tray icon, Start with your session (desktop) | How the window and the tray icon behave, and whether the window opens at sign-in. |
+| Appearance & behaviour | Theme | Light, dark, or as this computer or phone is set, which is how it starts. |
+| Appearance & behaviour | Text size (desktop) | How large everything in the window is written, from 85 % to 150 %. A phone has Android's own setting for that. |
+| Appearance & behaviour | Close to tray, Tray icon, Open at sign-in (desktop) | How the window and the tray icon behave, and whether the window opens at sign-in. |
 | Appearance & behaviour | Terminal text size (Android) | Text size in the Screen tab. |
 | Appearance & behaviour | Terminal (desktop) | Which terminal **Open in terminal** starts: Auto, or one of the terminals found on this computer. |
 | Updates & diagnostics | Check for updates | Looks for a newer build and installs it when you say so. |

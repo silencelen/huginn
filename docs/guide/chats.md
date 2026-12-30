@@ -31,8 +31,8 @@ Above the composer of every chat, in both apps:
 
 | Chip | Choices |
 |---|---|
-| Model | The models offered by the Claude Code installed on your server, or **Host default** (whatever Claude Code on the server uses by default). |
-| Effort | low, medium, high, xhigh, max, or **Host default**. |
+| Model | The models offered by the Claude Code installed on your server, or **The server's default** (whatever Claude Code on the server uses by default). |
+| Effort | low, medium, high, xhigh, max, or **The server's default**. |
 | Ask / Act | The mode above. |
 
 A change applies to the next message: a run keeps the settings it started with, so the chips are
@@ -88,6 +88,29 @@ on the server over SSH (set up with `huginn setup ssh`), through the server's `h
 script, so they get exactly the same tools, persona and working directory as app chats. They do
 not appear in the apps' chat list.
 
+Text from a pipe or a file goes below the question, marked as such:
+
+```bash
+git diff | huginn -p "review this"
+huginn -p "what went wrong?" < build.log
+```
+
+It takes up to 400 KB (about 100,000 tokens) of text; more, or something that is not text, is
+refused and nothing is asked. How much went with the question is said on standard error. A text that
+breaks off on the way is not asked about.
+
+In a loop that reads a list, the rest of the list is on standard input, and would go with the first
+question. Add `</dev/null`:
+
+```bash
+while read -r file; do
+  huginn -p "what does $file do?" </dev/null
+done < files.txt
+```
+
+An input that is open but stays silent for five seconds, as in some cron jobs, is no text either:
+the question is asked without it, and that is said. When a command needs longer than that for its
+first line, save what it prints first: `slow-command > out.txt; huginn -p "why?" < out.txt`.
 
 On the server itself, the same fence is available directly, with the prompt on standard input
 (useful in scripts and cron jobs):

@@ -23,7 +23,7 @@ to run every test.
 ## Before you open a pull request
 
 1. **Run the tests for what you changed** ([Testing](docs/dev/testing.md)):
-   - daemon: `cd server/appd && node --test test/*.test.js`
+   - daemon: `cd server/appd && bash test/own-tmp.sh node --test test/*.test.js`
    - clients: `scripts/test-client.sh` (the PowerShell half needs `pwsh`)
    - core: `cd core && go vet ./... && go test ./...`
    - apps: `cd mobile && ./gradlew :core:jvmTest :ui:jvmTest :app:testDebugUnitTest :app-desktop:test`

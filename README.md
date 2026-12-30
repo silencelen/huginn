@@ -120,8 +120,8 @@ options in detail.
 | Desktop app | Windows 10 and 11, Linux (`.deb`, Arch package, portable) |
 | Android app | Android 10 and later, arm64 |
 
-macOS is not supported. Windows builds are signed, but not yet with a publicly trusted
-certificate: Windows SmartScreen will report an unknown publisher. See
+macOS is not supported. Windows builds are signed with a publicly trusted certificate; Windows
+SmartScreen may still stop a new release's installer for a while after it comes out. See
 [Verifying downloads](docs/install/verify.md).
 
 ## Contributing

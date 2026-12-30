@@ -96,6 +96,10 @@ app ask for approval the same way.
 question. The client installer offers local AI only on a computer with a supported GPU. In the
 desktop app it is under **Settings → Devices → Local AI**.
 
+The server's access token is copied to this computer only after your yes, and it is removed again
+when nothing gets installed. `huginn local status` and `huginn local off` also remove a copy that an
+earlier version left behind.
+
 ### Options for `huginn local on`
 
 | Option | Meaning |

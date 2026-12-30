@@ -138,7 +138,7 @@ Each round on the **Rounds** page has **Run now**, **Pause** (or **Resume**) and
   it already produced stay, as chats.
 
 A round pinned to a device that has since been removed cannot run. The editor shows it as
-"a machine that is gone"; pick **Huginn** to bring it back to the server.
+"a computer that is gone"; pick **Huginn** to bring it back to the server.
 
 ## `huginn rounds`
 
@@ -178,7 +178,18 @@ followed by the headline and up to five items with their next steps.
 | `+` | all clear, or marked done |
 | `o` | not run yet |
 
-`huginn rounds` is read-only. It runs on the server over SSH; on a computer set up from the
+```bash
+huginn rounds run "Weekly alert review"    # or: weekly-alert-review, which Tab completes
+huginn rounds pause weekly-alert-review
+huginn rounds resume weekly-alert-review
+```
+
+`run` starts a round now, beside its schedule. That is one Claude Code run, and it uses your plan.
+`pause` keeps the round and does not start it any more; a run that is going on goes on to its end.
+`resume` puts it back on its schedule and says when it runs next. Rounds are created and edited in
+the apps.
+
+`huginn rounds` runs on the server over SSH; on a computer set up from the
 desktop app, run `huginn setup ssh` once first.
 
 ## Usage limits

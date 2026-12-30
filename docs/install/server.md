@@ -109,7 +109,9 @@ sudo bash /usr/local/src/huginn/server/uninstall.sh --purge    # removes those t
 ```
 
 It removes the daemon, its service and drop-ins, the Claude Code hooks and the skill link setup
-added, Huginn's status line (the one you had before it is put back) and the host tools. Claude
+added, Huginn's status line (the one you had before it is put back), the host tools and the rule
+that keeps a `/tmp` on disk from being emptied at every boot (`/etc/tmpfiles.d/tmp.conf`, left alone
+if you changed it). Claude
 Code, Node.js, tmux and your files stay, and so do the fast-mode and feedback settings the
 installer added to `~/.claude/settings.json`. `--purge` deletes the token, which disconnects every
 paired client. Remove each client separately: [Uninstall](uninstall.md).

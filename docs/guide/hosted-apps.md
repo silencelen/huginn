@@ -21,7 +21,7 @@ On the **Apps** page, choose **Add app**.
 | **Name** | Up to 60 characters. |
 | **Address** | The page's URL, starting with `http://` or `https://`. The checks do not verify an `https://` page's certificate, so a self-signed one (Proxmox, Cockpit, UniFi) is fine. |
 | Kind | `dashboard`, `tool`, `docs`, `lab` or `other`. A label only. |
-| **Unit (optional)** | The systemd unit that serves the page, such as `trainer.service`. Huginn never starts, stops or reads it; the name only makes the fix lines exact. |
+| **Its service on the server (optional)** | The systemd unit that serves the page, such as `trainer.service`. Huginn never starts, stops or reads it; the name only makes the fix lines exact. |
 | **Also check from (optional)** | Extra addresses this app must answer at, besides loopback and your devices' routes. Up to 8 bare hosts, with no port, separated by spaces or commas. |
 | **Note** | One line, up to 200 characters. |
 

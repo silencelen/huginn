@@ -30,8 +30,8 @@ huginn device off                             # stop offering it
 offer the computer (default yes, read-only); `huginn device on` and `huginn device off` change
 that at any time.
 
-In the desktop app the same settings are under **Settings → Devices**: **Available to huginn**,
-**What it may do**, **Keep act mode while locked**, **Folder for Work runs** and
+In the desktop app the same settings are under **Settings → Devices**: **Let Huginn work here**,
+**What it may do**, **Go on working while locked**, **Folder to work in** and
 **Path to claude**.
 
 ### Options for `huginn device on`
@@ -41,7 +41,7 @@ Only the options you pass change; the others keep their current values.
 | Option | What it sets |
 |---|---|
 | `--scope look\|work\|own` | What the server may ask of this computer (see [Scopes](#scopes)). A first enrolment with no scope is `look`. |
-| `--root DIR` | Where a run starts at scope `work`. Ignored at other scopes. |
+| `--root DIR` | Where a run starts at scope `work`: a folder that exists, also written from the folder you are in (`--root .`). Ignored at other scopes. |
 | `--name NAME` | The name shown in device lists. Default: the computer's host name. 1 to 40 letters, digits, spaces, dots, dashes or underscores. |
 | `--claude PATH` | The `claude` program to run, when the one on `PATH` is not the right one. |
 | `--act-while-locked` | Keep act mode while the screen is locked (see [Locked screens](#locked-screens)). |

@@ -39,7 +39,7 @@ docs/                user, reference and contributor documentation
 |---|---|
 | `client/` | `huginn.sh` (bash, sourced as a function) and `huginn.ps1` (PowerShell); the installers `get.sh`, `get.ps1`, `install.sh`, `install.ps1`; `help-table.txt`, the source of both help screens; and three Node programs: `huginn-device` (the device runner for a machine without huginn core), `huginn-local` and `huginn-llm-shim` (the experimental local AI tier). |
 | `core/` | huginn core. `cmd/huginn/` is the binary, `internal/` its packages, `test/` the end-to-end scripts, `third_party/bubbletea/` a patched dependency, `build.sh` the cross-compiling build. See [Go core](go-core.md). |
-| `server/` | `get.sh`, `setup.sh` and `uninstall.sh` for a Huginn Server; `tmux.conf`; `claude-hooks.json` (the hook spec merged into `~/.claude/settings.json`) and `claude-settings.jq` (the status line and the few Claude Code settings the installer writes); host tools in `bin/` (`cc`, `huginn-ask`, `huginn-status`, `huginn-claude-title`, `huginn-statusline`, the `huginn-*` renderers); the generated state-table readers in `lib/`. |
+| `server/` | `get.sh`, `setup.sh` and `uninstall.sh` for a Huginn Server; `tmux.conf`; `claude-hooks.json` (the hook spec merged into `~/.claude/settings.json`) and `claude-settings.jq` (the status line and the few Claude Code settings the installer writes); host tools in `bin/` (`cc`, `huginn-ask`, `huginn-status`, `huginn-claude-title`, `huginn-statusline`, the `huginn-*` renderers); the generated state-table readers and `tmp-at-boot.sh` (a `/tmp` on disk is not emptied at boot) in `lib/`. |
 | `server/appd/` | `huginn-appd`, a zero-dependency Node daemon: `huginn-appd.js`, `lib/` (mostly pure modules), `hooks/` (its own Claude Code hooks), `install.sh`, the systemd unit and drop-ins in `systemd.d/`, and `test/`. |
 | `mobile/core/` | Kotlin Multiplatform, Android and JVM targets: wire models, `HuginnClient` (every HTTP call either app makes), route book and TLS pinning, renderers, pure UI rules. |
 | `mobile/ui/` | Compose Multiplatform, Android and JVM targets: the theme, `theme/StateColors.kt`, markdown, transcript rows, the terminal painter. |
@@ -70,6 +70,9 @@ These hold everywhere in the tree. Most are enforced by a test, named in bracket
    both tab completers and `client/help-table.txt`. Their `HUGINN_VERSION` constants,
    their `# Version:` header comments and the top `CHANGELOG.md` entry agree.
    [`test-client.sh`, lanes 2 and 3]
+   Both, and the three Node programs beside them, end with the line `# end of <file>`
+   (`// end of <file>`). `huginn update` takes no file without it, so it stays the last
+   line and keeps its words. [`scripts/test-client-update.sh`]
 3. **Help text is generated.** Edit `client/help-table.txt`, then run
    `node scripts/gen-help.js`. It splices the body into both clients between markers. Never
    edit the help block in a client by hand. Both help screens fit 80 columns.

@@ -160,7 +160,7 @@ on that computer, with `huginn device on` or the desktop app's settings; see
   choose, `own` in your home directory). The starting folder is not a fence: an act run can reach
   anything your account can. A first enrolment with no scope is `look`.
 - **Locked screen.** While the screen is locked, act is withdrawn and the computer answers as
-  `look`, unless you turn on **Keep act mode while locked** (`--act-while-locked`), which is off
+  `look`, unless you turn on **Go on working while locked** (`--act-while-locked`), which is off
   by default. A lock state that cannot be read counts as locked.
 - **Runs are you.** A device run is Claude Code on that computer, as your user, with your files.
   A stolen token can queue work on every device within its scope, so turn on act scopes only on
@@ -253,7 +253,7 @@ root can.
 8. **Keep Huginn updated.** Re-run the server install command, and run `huginn update` on each
    computer. See [Releases](reference/releases.md).
 9. **Back up the server's Huginn state**, and protect the backup like the token, because it
-   contains it and every saved Claude login:
+   contains it, every saved Claude login and words from your sessions:
 
    ```bash
    tar -czf huginn-backup.tar.gz /var/lib/huginn-appd /etc/huginn-appd \

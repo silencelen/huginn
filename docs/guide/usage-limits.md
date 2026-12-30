@@ -27,7 +27,7 @@ saved logins that are not active. It watches three windows:
 | Week, Fable | the weekly window for the Fable model |
 
 A window counts as *reset* only when its reset time has passed **and** a fresh reading shows it
-low again (below **Treat a window as cleared below**, default 50 %). A reset time on the
+low again (below **A limit counts as free again below**, default 50 %). A reset time on the
 calendar alone is not enough.
 
 ## Warn, then step down
@@ -55,7 +55,7 @@ Huginn holds back from a move when:
 - the session is stalled on a usage limit (it is resumed after the reset instead; see
   [Resume after a limit resets](#resume-after-a-limit-resets)).
 
-**Moving back up.** After the Fable week resets and reads below **Move back up below** (default
+**Moving back up.** After the Fable week resets and reads below **Change back below** (default
 50 %), Huginn moves each session it moved back to its own model, one at a time, while the
 session is idle. It moves back only the sessions it moved.
 
@@ -73,18 +73,18 @@ choice in the session, and an unanswered choice loses the turn. Huginn shows the
 the apps like any other prompt. If nobody answers within 2 minutes and the session's
 auto-resume is on, Huginn picks the recommended option, which is a session-only model change.
 
-## Hold new subagents
+## Let new helpers wait
 
-Huginn installs a small hook into Claude Code on the server that runs whenever a subagent or a
-workflow is about to start. While the account is short of room, the hook makes the new agent
+Huginn installs a small hook into Claude Code on the server that runs whenever a helper (a
+subagent or a workflow) is about to start. While the account is short of room, the hook makes the new agent
 wait; when room comes back, the agent starts. Agents already running are not touched.
 
 | Hold | Starts at | Holds |
 |---|---|---|
-| Session hold | the 5-hour window at **Hold new subagents at** (default 70 %), or the all-models week at the step-down level | new agents in every session |
-| Fable hold | the Fable week at **Hold Fable subagents at** (default 88 %) | new agents in sessions running on Fable |
+| Session hold | the 5-hour window at **Let new helpers wait at** (default 70 %), or the all-models week at the step-down level | new agents in every session |
+| Fable hold | the Fable week at **Let new helpers on Fable wait at** (default 88 %) | new agents in sessions running on Fable |
 
-A hold clears when its window drops below **Treat a window as cleared below** (default 50 %).
+A hold clears when its window drops below **A limit counts as free again below** (default 50 %).
 The gap between the two numbers keeps a hold from switching on and off while a percentage
 wobbles.
 
@@ -138,8 +138,8 @@ itself while an attended one waits for you.
 ## Saved logins and switching
 
 The server can keep more than one Claude login. Manage them in the apps under
-**Settings → Host & sign-in**: **Saved logins** lists them, shows which one is active and how
-usable each token is, and **Add a login** signs another Claude account in on the server through
+**Settings → Host & sign-in**: **Saved accounts** lists them, shows which one is active and how
+usable each token is, and **Add an account** signs another Claude account in on the server through
 the browser. The daemon keeps saved logins that are not active signed in by refreshing their
 tokens shortly before they expire. It never refreshes the active login, which belongs to Claude
 Code.
@@ -148,7 +148,7 @@ Code.
 saved login. When it is on:
 
 - Huginn switches when the active login's fullest window reaches **Switch at** (default 95 %),
-- only to a login whose fullest window is at least **Only to an account this much freer**
+- only to a login whose fullest window is at least **Only to an account with this much more left**
   (default 20 points) below that, preferring one with Fable room left,
 - never to a login that needs a fresh sign-in, or whose token refresh is failing and waiting
   to retry,
@@ -173,9 +173,9 @@ Claude Code can refuse a session's sign-in for another reason, too: it is gone, 
 confirmed. The session stops in the same way then, and the last line of its conversation says what
 to do.
 
-## Keep a window rotating
+## Keep the 5-hour limit running
 
-The 5-hour window starts with the first request after it lapses. **Keep a window rotating**
+The 5-hour window starts with the first request after it lapses. **Keep the 5-hour limit running**
 (off by default) sends one tiny request whenever no window is running, at most once per window,
 so a window is always under way and its reset tends to land while nobody is working. It costs a
 fraction of a cent and a sliver of the weekly pool each time. With it on you can pick the model
@@ -188,21 +188,21 @@ They are stored on the server and apply to every client.
 
 | Setting | Default | What it sets |
 |---|---|---|
-| Heads-up at | 85 % | Fable week level for the heads-up note |
-| Move down the ladder at | 92 % | Fable week level for the step-down |
-| Move back up below | 50 % | level the Fable week must fall below before a moved session goes back |
-| Hold new subagents at | 70 % | 5-hour window level for the session hold |
-| Hold Fable subagents at | 88 % | Fable week level for the Fable hold |
-| Treat a window as cleared below | 50 % | level at which a window counts as reset and holds clear |
-| Ladder | `fable → opus → sonnet` | order a session steps through; any of `fable`, `opus`, `sonnet`, `haiku` |
-| Auto-resume | on | whether stalled work resumes after a reset |
-| What to type on resume | see above | up to 300 characters; may not start with `/` |
+| Ask for a handoff note at | 85 % | Fable week level for the heads-up note |
+| Change to the next model at | 92 % | Fable week level for the step-down |
+| Change back below | 50 % | level the Fable week must fall below before a moved session goes back |
+| Let new helpers wait at | 70 % | 5-hour window level for the session hold |
+| Let new helpers on Fable wait at | 88 % | Fable week level for the Fable hold |
+| A limit counts as free again below | 50 % | level at which a window counts as reset and holds clear |
+| Order of the models | `fable → opus → sonnet` | order a session steps through; any of `fable`, `opus`, `sonnet`, `haiku` |
+| Sessions go on by themselves when the limit resets | on | whether stalled work resumes after a reset |
+| What Huginn writes after a limit | see above | up to 300 characters; may not start with `/` |
 | Default model | your Claude Code default | the model Claude Code defaults to on the server. Stepping a session down never changes it: if Claude Code's saved default moves, Huginn puts this one back. Chats that choose no model use it |
-| Heads-up message | see above | up to 600 characters; must contain `{pct}`; may not start with `/` |
+| Asking for the handoff note | see above | up to 600 characters; must contain `{pct}`; may not start with `/` |
 | Account switching | off | see [Saved logins and switching](#saved-logins-and-switching) |
 | Switch at | 95 % | |
-| Only to an account this much freer | 20 | |
-| Keep a window rotating | off | see above |
+| Only to an account with this much more left | 20 | |
+| Keep the 5-hour limit running | off | see above |
 
 Heads-up must be below step-down, the cleared level below the subagent hold, and the move-back
 level below step-down.

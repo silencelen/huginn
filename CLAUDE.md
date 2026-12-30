@@ -7,7 +7,7 @@ huginn core (Go), a Compose desktop app and an Android app. Start with
 
 ## Build and test gates
 
-- Daemon: `cd server/appd && node --test test/*.test.js` (no dependencies; floors in
+- Daemon: `cd server/appd && bash test/own-tmp.sh node --test test/*.test.js` (no dependencies; floors in
   `scripts/test-floors.env`).
 - Clients: `scripts/test-client.sh` (needs `pwsh` for the PowerShell half).
 - Core: `cd core && go vet ./... && go test ./...`; end to end: `bash core/test/e2e.sh`.
