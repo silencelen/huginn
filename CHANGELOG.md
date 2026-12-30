@@ -8,6 +8,34 @@ and the daemon ([`server/appd/CHANGELOG.md`](server/appd/CHANGELOG.md)).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions use
 [SemVer](https://semver.org/).
 
+## [2.25.0] - 2026-12-30
+
+### Added
+- `huginn ls` says who needs you, with state, age and title. `--json` and `--plain` are for scripts.
+- `huginn show`, `send`, `answer` and `wait` work with a session without opening it. Needs huginn-appd 3.33.0.
+- `huginn rounds run`, `pause` and `resume`. `huginn help <verb>`.
+- Text piped into `huginn -p` or `-y` goes below the question, whole or not at all.
+- In the console, `w` and a number answer a session's question, once all of it has stood on the screen for a moment.
+
+### Changed
+- Failures and empty lists say what is so and what to do.
+- `huginn update` checks a new version before it replaces yours, and Ctrl-C stops all of it. Download progress fits
+  narrow windows.
+- `huginn local plan` says in words what to expect, and `huginn local on` copies the server's token only after your
+  yes.
+- Extra words are refused, and `kill` takes one session.
+- The console is readable on light terminals and keeps its last list, with its time, while the server is away.
+- Tab completion knows more verbs, projects and archived names, and asks the server less often.
+
+### Fixed
+- An answer from the server that is cut off is reported as broken instead of passed on as whole (#84).
+- A wrong token is named as such, and so are a name or folder for this device that cannot work, a missing ssh and a
+  server older than the client.
+- `huginn core start` works without a boot service.
+- Uninstall keeps local models unless you say yes, and no longer replaces a settings file that is a link.
+- Computers with non-Latin names no longer share one name.
+- A linked `huginn.sh` stays a link when it is updated.
+
 ## [2.24.1] - 2026-12-28
 
 ### Changed

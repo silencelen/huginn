@@ -1,5 +1,43 @@
 # Huginn changelog
 
+## 3.32.0 — 2026-12-30
+
+### Added
+- The Overview of a session begins with its day as a picture: when it worked, when it waited for you, how many
+  helpers it had. Then how much of the plan's week it used, what it cost at API prices, and its helpers. The rest is
+  behind More. Needs huginn-appd 3.33.0.
+- Light or dark for this app alone, in Settings > Appearance & behaviour.
+- A notification counts down how long its question waits, and a question says what became of it when it is over.
+- Messages that wait, from any device, stay visible and can be taken back. A long plan can be shown whole.
+- After Android closes the app it opens where you were, for up to 12 hours. A half-written round or project is still
+  there.
+
+### Changed
+- Back returns to where you came from, at the same place in the conversation, and swiping back previews it.
+- Names stay readable in lists, also unfolded and with large text, and tabs no longer break words.
+- Permission cards show the end of a command and what is hidden, "Always allow" says what it allows, and plans are
+  formatted. The answers stay in sight with large text, the keyboard open, or half a screen.
+- What failed has a cross instead of another dot, and Status is red only for what is wrong.
+- Settings, failures and empty pages are in plain words. Settings are also found by their former names.
+- Lists that could not be loaded say so, and why, instead of "No sessions".
+- The app loads far less. Overview says when it is still counting or its numbers are old.
+- Tool output stays folded until you open it. Storage says which conversations are kept.
+- Interrupt leads to a question that waits instead of turning it down.
+- A session at rest is "at rest", not "waiting", and ages in lists keep counting.
+- Tables no longer break words. Wide ones scroll.
+
+### Fixed
+- A double tap no longer answers the next question.
+- A message, an answer or an upload is never sent a second time when the connection drops (#84). A message you take
+  back is never lost.
+- A message that comes back does not change what you are typing, and dictation keeps a new line at the end.
+- A page deleted elsewhere no longer throws you out while you write.
+- Undo on a scratchpad page no longer brings in another page's text.
+- The line you read stays when the phone is unfolded or its letters change size, and the keyboard no longer covers
+  goals and notes.
+- Rows no longer jump when a state or a time changes.
+- Screen readers name the controls that had no name, and hear that a command failed.
+
 ## 3.31.0 — 2026-12-28
 
 ### Added

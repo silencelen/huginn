@@ -1,5 +1,60 @@
 # Huginn Desktop changelog
 
+## 2.25.0
+
+### Added
+- A light look, like warm paper. The app is now light when your computer is; Settings > Appearance & behaviour >
+  Theme changes that. The Screen tab and the garden stay dark.
+- Text size from 85 to 150 %, in the same place or with Ctrl +, Ctrl - and Ctrl 0.
+- The Overview of a session begins with its day as a picture: when it worked, when it waited for you, how many
+  helpers it had. Then how much of the plan's week it used, what it cost at API prices, and its helpers. The rest is
+  behind More. Needs huginn-appd 3.33.0.
+- Every session and chat has a ⋮ button with all that can be done with it. The header has the same menu.
+- Ctrl K finds pages, single settings, rounds and archived sessions, and what can be done with a session.
+- A question says how long it waits, and what became of it when it is over. A waiting session's row shows its
+  question.
+- Messages that wait, from any device, stay visible and can be taken back.
+- Setup works with the package alone, and says what it sets up.
+
+### Changed
+- What failed or is down has a cross instead of another dot.
+- Permission cards show the end of a command and what is hidden, "Always allow" says what it allows, and plans are
+  formatted and can be shown whole.
+- What you type right after opening a chat, a dialog or Ctrl K goes where you meant it. You see where the keyboard
+  is, arrows walk the lists, and Tab and Escape lead out of everything.
+- Settings, failures and empty pages are in plain words, with the technical cause in the tip and the log. Settings
+  are also found by their former names.
+- The message box stands under the conversation, and tool output stays folded until you open it.
+- The name, Ask/Act and the menu stay visible in narrow windows.
+- Storage says which conversations are kept.
+- Overview uses far less data, and says when it is still counting or its numbers are old.
+- Interrupt leads to a question that waits instead of turning it down.
+- A session at rest is "at rest", not "waiting", and ages in lists keep counting.
+- Tables no longer break words. Wide ones scroll.
+
+### Fixed
+- The connection no longer gets stuck after a drop, with "that address answered, but not like huginn does", and a
+  message is never sent a second time by itself (#84). One that did not go says why and comes back into the box.
+- A click or a double click from before a question came up no longer answers it.
+- If a session ends while you write to it, your text stays and can be copied. Nothing meant for it reaches another
+  that has taken its name.
+- A window appears at once at the start, and never two apps. A Huginn that hangs is reported.
+- The Screen tab draws Claude's signs.
+- Right-click menus offer what fits, and rows no longer move under the pointer.
+- AltGr characters no longer trigger shortcuts, and shortcuts with + and 0 work on French, Czech, Swiss and Hungarian
+  keyboards.
+- Letters typed right before an arrow, Home, a deletion or a paste are no longer lost, and a message that comes back
+  does not change what you are typing.
+- A message sent just before you go to another view no longer stands in the box again, and you are told there if it
+  did not go.
+- Ctrl Z no longer brings words of another session, chat or scratchpad page into what you write. A half-written
+  message is kept when you recall an older one and then switch session.
+- A second Backspace right after a selection or an emoji deletes the right thing.
+- The window no longer stands still while its settings are written.
+- Changing text size or the window's size keeps the line you are reading, and the newest in sight at the end.
+  Settings keep their place.
+- Screen readers name the controls that had no name, and hear that a command failed.
+
 ## 2.24.1
 
 ### Fixed

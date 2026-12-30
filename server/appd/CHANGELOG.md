@@ -9,6 +9,61 @@ appeared only as a side-note on the app releases it happened to ship with. Three
 undocumented, and the notes-cutting matcher could fuse two sections when an app and an appd
 version number collided. Entries below are reconstructed from the shipping commits.
 
+## 3.33.0 — 2026-12-30
+
+### Added
+- Messages that wait behind a question or a busy session can be seen and taken back on every device. From this
+  version on they survive a restart of the server; the update to it still loses what waits at that moment.
+- A session's row says what it asks, since when and until when, and a question that is over says how it ended:
+  answered, refused, or taken back by Claude Code.
+- A plan too long for a card can be read whole. What should change in it reaches Claude for long plans, too.
+- "Always allow" comes with words for what it allows, deleting included.
+- What the Overview of a session needs: its day (worked, waited, rested, helpers), about how much of the plan's week
+  it used, counted from this update on, its cost and its helpers.
+- Host tool `huginn-sessions` (list, show, send, answer, wait). `huginn-rounds` can start, pause and resume a round.
+- A chat can be opened before Claude Code has named its session.
+
+### Changed
+- The buddy no longer worries when a session's context is nearly full or was compacted: that goes by itself.
+- Apps load far less: answers are packed, and of a session's map only what is new is sent.
+- A notice says what Claude wants, shows the start of the command and until when it waits, and marks what is not
+  Huginn's own text. Passwords and keys that can be told as such are hidden in it.
+- What you answer in a notice counts only for the question it came with.
+- You are told once when a helper's question went unanswered, or when its refusal stopped the session. When one
+  question ends and another waits, you hear of the new one.
+- Restoring sessions waits for busy disks and brings them back in the folder they were started in. One notice says
+  how long the server was down and which answers were cut off.
+- Opus 5.6, Sonnet 5.5, Sonnet 5.6 and Haiku 5.5 are priced at their own rates, so what past days have cost changes
+  once.
+- Errors that people read say what happened and what they can do.
+- Setup on a server whose /tmp is on disk: it is no longer emptied at every start. Files older than 30 days go, also
+  while the server runs.
+
+### Fixed
+- Deleting or compressing the conversations of ended sessions leaves alone those that a chat, a round, a project or
+  an archived session still needs. Chats lost theirs before.
+- An archived session's original is only deleted when the archive's copy holds every byte of it, and a session is
+  only ended for the archive once it is in there.
+- A session that could not be archived goes on, and you are told why. An archive cut off by a stop of the server is
+  finished or undone at the next start.
+- A session you ended or archived no longer comes back empty after a restart. Changing the server's clock no longer
+  delays or hastens the end of a session that wraps up.
+- The storage cleanup deletes nothing when it cannot tell which chats and sessions there are, and says what to do. A
+  chat with a damaged record is listed as "Damaged chat" and can be deleted, and one whose record is too large is
+  named. Deleting very many old conversations takes longer than before; an app may stop waiting after a minute while
+  the server goes on.
+- A chat whose conversation was compressed opens again, without holding up the server.
+- "Needs you" ends when the question is over, also when Claude Code took it back itself. An answer during the
+  two-minute countdown is no longer refused.
+- A verb meant for one session never reaches another that has taken its name.
+- A message to a session that is still loading waits instead of blocking its restart, and one that was typed but not
+  sent stays in the list with the reason. It is not taken back while it may still stand in a message box that cannot
+  be seen.
+- A session's numbers stay right when Claude Code removes a message, and helpers that began and ended between two
+  looks are counted.
+- A device is no longer reported offline for the time the server itself was down.
+- A stuck disk no longer holds up answers. Short sessions no longer wait behind long ones.
+
 ## 3.32.0 — 2026-12-28
 
 ### Added

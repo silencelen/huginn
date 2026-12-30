@@ -3,9 +3,9 @@
 #     if (Test-Path "$HOME\.huginn\huginn.ps1") { . "$HOME\.huginn\huginn.ps1" }
 # Targets the `huginn` SSH alias by default; override per-device with:  $env:HUGINN_HOST = 'my-host'
 # Self-update with:  huginn update   (pulls this file from the repo; gh -> scp fallback)
-# Version: 2.24.1
+# Version: 2.25.0
 
-$script:HUGINN_VERSION = '2.24.1'
+$script:HUGINN_VERSION = '2.25.0'
 $script:HUGINN_REPO    = 'silencelen/huginn'
 # Client code - this file, and the runners it installs - comes from the newest
 # cli-v release on GitHub: a tagged build, never a moving branch. Only
@@ -551,19 +551,162 @@ function _Huginn-FetchClient {
   return $tag
 }
 
+# --- what an update may put in place ----------------------------------------
+# A download is not yet the file it was meant to be: a page of a company's proxy, an
+# error in JSON, the first half of the file. The rules are huginn.sh's, and so are
+# the reasons: a new file names its version, ends with the line every one of ours
+# ends with, is not older than the one it replaces, and answers `version` once in a
+# process of its own, all of it before anything here is touched. The releases up to
+# 2.24.0 do not have that last line.
+$script:HUGINN_LAST_WITHOUT_END = '2.24.0'
+# Is version $A older than $B? 2.1.0-rc.1 is older than 2.1.0.
+function _Huginn-Older([string]$A, [string]$B) {
+  try { $x = [version]($A -split '-', 2)[0]; $y = [version]($B -split '-', 2)[0] } catch { return $false }
+  if ($x -eq $y) { return ($A.Contains('-') -and -not $B.Contains('-')) }
+  return ($x -lt $y)
+}
+# The version a client file names on its version line, or ''.
+function _Huginn-FileVersion([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path)) { return '' }
+  foreach ($l in [IO.File]::ReadAllLines($Path)) {
+    if ($l -cmatch '^(\$script:HUGINN_VERSION = |const VERSION = )''(\d+\.\d+\.\d+[^'' ]*)'';?\s*$') { return $Matches[2] }
+  }
+  return ''
+}
+# Does $Path end with the last line of $File ("# end of huginn.ps1", "// end of huginn-local")?
+function _Huginn-FileEnds([string]$Path, [string]$File) {
+  return ([string](@([IO.File]::ReadAllLines($Path)) | Select-Object -Last 1) -cin "# end of $File", "// end of $File")
+}
+# The file behind a name: links followed, so that an update writes to the file and
+# leaves the link.
+function _Huginn-Real([string]$Path) {
+  for ($n = 0; $n -lt 40; $n++) {
+    $it = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $it -or $it.LinkType -ne 'SymbolicLink') { break }
+    $to = [string](@($it.Target)[0])
+    $Path = if ([IO.Path]::IsPathRooted($to)) { $to } else { Join-Path (Split-Path -Parent $Path) $to }
+  }
+  return $Path
+}
+# Why an update does not write over $Path, in words, or '' when it does.
+function _Huginn-NotOver([string]$Path) {
+  $ErrorActionPreference = 'Continue'
+  $rc = $global:LASTEXITCODE; $dir = Split-Path -Parent $Path; $top = ''
+  if ((Test-Path -LiteralPath $Path) -and (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) {
+    git -C $dir -c 'safe.directory=*' ls-files --error-unmatch -- (Split-Path -Leaf $Path) 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) { $top = [string](git -C $dir -c 'safe.directory=*' rev-parse --show-toplevel 2>$null) }
+  }
+  $global:LASTEXITCODE = $rc
+  if ($top) { return "$Path is kept in git, and an update does not write over it. Take the new one there: git -C $top pull" }
+  if ((Test-Path -LiteralPath $Path) -and (Get-Item -LiteralPath $Path -Force).IsReadOnly) { return "$Path is read-only" }
+  return ''
+}
+# A folder of its own beside $Path for one update: two at once do not write into each
+# other's download. Beside it, so that putting the file in place is a rename.
+function _Huginn-UpdateDir([string]$Path) {
+  $dir = Split-Path -Parent $Path
+  $tmp = Join-Path $dir ('.huginn-update.' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+  try { New-Item -ItemType Directory -Path $tmp -ErrorAction Stop | Out-Null; return $tmp } catch { return '' }
+}
+# Puts the checked file $New in the place of $Path, in one step; the old one stays as
+# $Path.bak. Throws when it could not. (Not every disk can do it in one step: then the
+# old one is copied first.)
+function _Huginn-Put([string]$New, [string]$Path) {
+  if (Test-Path -LiteralPath $Path) {
+    try { [IO.File]::Replace($New, $Path, "$Path.bak"); return } catch {}
+    if (Test-Path -LiteralPath $Path) { Copy-Item -LiteralPath $Path -Destination "$Path.bak" -Force -ErrorAction Stop }
+  }
+  Move-Item -LiteralPath $New -Destination $Path -Force -ErrorAction Stop
+}
+# The PowerShell this session is, as a program to start. (The ISE and other windows
+# around it are no program that takes -Command: then the one beside them.)
+function _Huginn-PsExe {
+  $exe = (Get-Process -Id $PID).Path
+  if ((Split-Path -Leaf $exe) -match '^(pwsh|powershell)(\.exe)?$') { return $exe }
+  foreach ($n in 'pwsh.exe', 'powershell.exe', 'pwsh') { if (Test-Path (Join-Path $PSHOME $n)) { return (Join-Path $PSHOME $n) } }
+  return $exe
+}
+
+# The client itself, the first step of `huginn update`: the twin of
+# _huginn_update_client in huginn.sh. Returns the file that is in place after it, and
+# fails with the reason, the old one untouched.
+function _Huginn-UpdateClient {
+  $dest = _Huginn-Real $(if ($PSCommandPath) { $PSCommandPath } else { Join-Path $HOME '.huginn\huginn.ps1' })
+  $why = _Huginn-NotOver $dest
+  if ($why) { _Huginn-Fail "huginn: nothing was updated: $why" }
+  $tmp = _Huginn-UpdateDir $dest
+  if (-not $tmp) { _Huginn-Fail "huginn: nothing was updated: no folder could be made in $(Split-Path -Parent $dest) (is it read-only, or the disk full?)" }
+  try {
+    $new = Join-Path $tmp 'huginn.ps1'   # .ps1: PowerShell does not load a file without it
+    if (_Huginn-UiTty) { _Huginn-UiLive (@(_Huginn-UiFrames))[0] 'client' 'fetching' }
+    $from = _Huginn-FetchClient -File 'huginn.ps1' -Dest $new -Why ([ref]$why)
+    _Huginn-UiClear
+    if (-not $from) { _Huginn-Fail "huginn: update failed ($why)" }
+    $have = _Huginn-FileVersion $dest; if (-not $have) { $have = $script:HUGINN_VERSION }
+    $ver = _Huginn-FileVersion $new
+    if (-not $ver) { _Huginn-Fail "huginn: update failed (what arrived from $from is not the huginn client) - kept $have" }
+    $older = _Huginn-Older $ver $have
+    if ($older -and $env:HUGINN_UPDATE_OLDER -ne '1') {
+      _Huginn-UiLine 'warn' 'client' "kept ${have}: $ver from $from is older (to take it: `$env:HUGINN_UPDATE_OLDER = '1'; huginn update)"
+      return $dest
+    }
+    if (-not (_Huginn-FileEnds $new 'huginn.ps1') -and -not ($older -and -not (_Huginn-Older $script:HUGINN_LAST_WITHOUT_END $ver))) {
+      _Huginn-Fail "huginn: update failed (the download is cut short) - kept $have. Run huginn update again"
+    }
+    try { $null = [ScriptBlock]::Create((Get-Content -LiteralPath $new -Raw)) }
+    catch { _Huginn-Fail "huginn: update failed (the downloaded client failed its syntax check) - kept $have" }
+    if ((Test-Path -LiteralPath $dest) -and (Get-FileHash -LiteralPath $new).Hash -eq (Get-FileHash -LiteralPath $dest).Hash) {
+      _Huginn-UiLine 'ok' 'client' "$ver is current"; return $dest
+    }
+    if (_Huginn-UiTty) { _Huginn-UiLive (@(_Huginn-UiFrames))[0] 'client' 'checking' }
+    $said = & { $ErrorActionPreference = 'Continue'
+      @() | & (_Huginn-PsExe) -NoProfile -ExecutionPolicy Bypass -Command ". '$($new -replace "'", "''")'; huginn version" 2>$null }
+    _Huginn-UiClear
+    if (-not ((@($said) -join "`n").Contains("huginn-cli $ver "))) { _Huginn-Fail "huginn: update failed (the downloaded client does not start here) - kept $have" }
+    try { _Huginn-Put $new $dest } catch { _Huginn-Fail "huginn: update failed (the new client could not be put in place: $($_.Exception.Message)) - kept $have" }
+    if ($ver -eq $script:HUGINN_VERSION) { _Huginn-UiLine 'ok' 'client' "$ver is current" }
+    else { _Huginn-UiLine 'ok' 'client' "$($script:HUGINN_VERSION) -> $ver   from $from (new windows load it; this one: . `$PROFILE)" }
+    return $dest
+  } finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+# One of the Node programs into $Dest, checked the way the client is: what answers
+# `version` is the last thing in each of them, so a file that is cut short does not.
 function _Huginn-FetchFile {
   param([string]$RepoPath, [string]$Dest, [string]$Label)
-  $tmp = "$Dest.tmp.js"      # .js: modern node refuses to PARSE an unknown extension
-  $why = ''
   $file = Split-Path -Leaf $RepoPath
-  if (_Huginn-FetchClient -File $file -Dest $tmp -Why ([ref]$why)) {
-    # Validated BEFORE installing: a truncated download (or a proxy's error page)
-    # that a service then restarts every ten seconds is worse than no runner.
-    node --check $tmp 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) { Move-Item -Force $tmp $Dest; return $true }
-    $why = "what came back is not valid JavaScript"
+  $Dest = _Huginn-Real $Dest
+  $tmp = "$Dest.tmp.js"      # .js: modern node refuses to PARSE an unknown extension
+  $why = _Huginn-NotOver $Dest
+  $work = ''
+  if (-not $why) {
+    $work = _Huginn-UpdateDir $Dest
+    if (-not $work) { $why = "no folder could be made in $(Split-Path -Parent $Dest)" }
   }
-  Remove-Item -Force -ErrorAction SilentlyContinue $tmp
+  if (-not $why) {
+    try {
+      $tmp = Join-Path $work (Split-Path -Leaf $tmp)
+      $from = _Huginn-FetchClient -File $file -Dest $tmp -Why ([ref]$why)
+      if ($from) {
+        $ErrorActionPreference = 'Continue'
+        # Validated BEFORE installing: a truncated download (or a proxy's error page)
+        # that a service then restarts every ten seconds is worse than no runner.
+        node --check $tmp 2>$null | Out-Null
+        $good = ($LASTEXITCODE -eq 0)
+        $ver = _Huginn-FileVersion $tmp; $have = _Huginn-FileVersion $Dest
+        $said = ''
+        if ($good -and ([string](@() | node $tmp $(if ($file -eq 'huginn-llm-shim') { '--version' } else { 'version' }) 2>$null | Select-Object -First 1)) -match '^\d+\.\d+\.\d+[^+]*') { $said = $Matches[0] }
+        if (-not $good) { $why = 'what came back is not valid JavaScript' }
+        elseif ($ver -and $have -and (_Huginn-Older $ver $have) -and $env:HUGINN_UPDATE_OLDER -ne '1') { $why = "$ver from $from is older than the $have here; to take it, set `$env:HUGINN_UPDATE_OLDER = '1'" }
+        elseif ($ver -and (_Huginn-Older $script:HUGINN_LAST_WITHOUT_END $ver) -and -not (_Huginn-FileEnds $tmp $file)) { $why = "the download from $from is cut short" }
+        elseif (-not $said -or ($ver -and $said -ne $ver)) { $why = "what arrived from $from is not $file, or not all of it" }
+        else {
+          try { _Huginn-Put $tmp $Dest; $global:LASTEXITCODE = 0; return $true }
+          catch { $why = "it could not be put in place: $($_.Exception.Message)" }
+        }
+      }
+    } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+  }
   # A fetch that failed is a failure, never a quiet return: callers and scripts
   # must see it (`&&` chains, $?).
   _Huginn-Fail ("{0}: could not fetch {1} ({2})" -f $Label, $file, $why)
@@ -1668,99 +1811,121 @@ function huginn {
 '@
     Write-Host (_Huginn-HelpBody)
   } elseif ($args[0] -eq 'version' -or $args[0] -eq '--version' -or $args[0] -eq '-v') {
+    _Huginn-NoMore 'version' $args 1
     Write-Host "(o> huginn-cli $script:HUGINN_VERSION  (host: $H)"
   } elseif ($args[0] -eq 'update') {
-    $dest = if ($PSCommandPath) { $PSCommandPath } else { "$HOME\.huginn\huginn.ps1" }
-    $tmp  = "$dest.tmp"
-    $got  = $false; $src = ''
+    _Huginn-NoMore 'update' $args 1
     $t0 = [Diagnostics.Stopwatch]::StartNew()
     _Huginn-UiHead 'huginn update'
     if ($env:HUGINN_UPDATE_HOST) { _Huginn-UiLine 'warn' 'client' "HUGINN_UPDATE_HOST is set: trusting $($env:HUGINN_UPDATE_HOST) for this client's code" }
-    $why = ''
-    if (_Huginn-UiTty) { _Huginn-UiLive (@(_Huginn-UiFrames))[0] 'client' 'fetching' }
-    $from = _Huginn-FetchClient -File 'huginn.ps1' -Dest $tmp -Why ([ref]$why)
-    _Huginn-UiClear
-    if ($from -and (Get-Item $tmp).Length -gt 2000) { $got = $true; $src = "from $from" }
-    if ($got) {
-      try {
-        $raw = Get-Content $tmp -Raw
-        $null = [ScriptBlock]::Create($raw)
-        $newv = ''; if ($raw -match "script:HUGINN_VERSION = '([^']+)'") { $newv = $Matches[1] }
-        if (Test-Path $dest) { Copy-Item -Force $dest "$dest.bak" -ErrorAction SilentlyContinue }
-        Move-Item -Force $tmp $dest
-        if ($newv -eq $script:HUGINN_VERSION) { _Huginn-UiLine 'ok' 'client' "$($script:HUGINN_VERSION) is current" }
-        else { _Huginn-UiLine 'ok' 'client' "$($script:HUGINN_VERSION) -> $newv   $src (new windows load it; this one: . `$PROFILE)" }
-      } catch {
-        _Huginn-UiLine 'fail' 'client' "the downloaded client failed its syntax check - kept $($script:HUGINN_VERSION)"
-        $got = $false
-      }
-    }
-    if (Test-Path $tmp) { Remove-Item -Force $tmp -ErrorAction SilentlyContinue }
-    if (-not $got) { _Huginn-Fail "huginn: update failed ($(if ($why) { $why } else { 'the download was empty' }))" }
+    $dest = _Huginn-UpdateClient
     # Every huginn component on this machine follows, not only the CLI (owner,
     # 2026-10-16): run by the NEW client, in a child shell, since this session
     # still holds the old one.
     $chain = @("`$env:HUGINN_UI_COMPACT = '1'")
     if (_Huginn-CoreBin) { $chain += 'huginn core update' } else { $chain += "_Huginn-UiLine 'skip' 'core' 'not installed (huginn core install)'" }
     $chain += 'huginn desktop update'
-    & (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -Command (". '$($dest -replace "'", "''")'; " + ($chain -join '; '))
+    & (_Huginn-PsExe) -NoProfile -ExecutionPolicy Bypass -Command (". '$($dest -replace "'", "''")'; " + ($chain -join '; '))
     $ld = if ($env:HUGINN_LOCAL_DIR) { $env:HUGINN_LOCAL_DIR } elseif ($env:ProgramData) { Join-Path $env:ProgramData 'huginn-local' } else { 'C:\ProgramData\huginn-local' }
     if (Test-Path $ld) { _Huginn-UiLine 'warn' 'local AI' "update it with 'huginn local update' (it asks for administrator approval)" }
     else { _Huginn-UiLine 'skip' 'local AI' 'not installed' }
     _Huginn-Say ("    done in {0} s" -f [int]$t0.Elapsed.TotalSeconds) DarkGray
   } elseif ($args[0] -eq 'list' -or $args[0] -eq 'ls') {
-    ssh -T $H "tmux ls 2>/dev/null || echo '(no sessions running)'"
+    # Rendered on the host as well, with the same words as in huginn.sh. A server from
+    # before that tool still lists the names.
+    $rest = @($args | Select-Object -Skip 1); $how = ''; $old = ':'
+    if ($rest.Count -and $rest[0] -cin '--json', '--plain') { $how = " $($rest[0])"; $old = 'exit 127'; $rest = @($rest | Select-Object -Skip 1) }
+    _Huginn-NoMore 'ls [--plain | --json]' $rest 0
+    if (-not $how) { $how = (@('') + (_Huginn-TermFlags)) -join ' ' }
+    if ($how) { $old = "echo '$($script:HUGINN_OLDER) (it does not have huginn-sessions)' >&2; $old" }
+    @() | ssh -T $H "if command -v huginn-sessions >/dev/null 2>&1; then huginn-sessions list$how; else $old; tmux ls 2>/dev/null || echo '(no sessions running)'; fi"
+    _Huginn-SshAfter $H
+  } elseif ($args[0] -in 'show', 'send', 'answer', 'wait') {
+    # A session without opening it, all of it host-side: see huginn.sh.
+    $verb = ([string]$args[0]).ToLowerInvariant()
+    $usage = switch ($verb) {
+      'show'   { 'usage: huginn show <name> [-n LINES] [--json]' }
+      'send'   { 'usage: huginn send <name> "text"   (or - to read it from standard input)' }
+      'answer' { 'usage: huginn answer <name> <number>   (huginn show <name> has the numbers)' }
+      'wait'   { 'usage: huginn wait <name>... [--for done|needs-you|any] [--timeout 30m]' }
+    }
+    if ($args.Count -lt 2 -or -not "$($args[1])") { _Huginn-Fail $usage }
+    if (-not "$($args[1])".StartsWith('-') -and -not (_Huginn-ValidName $args[1])) { _Huginn-BadName ([string]$args[1]) }
+    # PowerShell makes a list of 1,3.
+    $rest = @($args | Select-Object -Skip 1 | ForEach-Object { if ($_ -is [array]) { $_ -join ',' } else { "$_" } })
+    # `huginn send x --help` was a message to x. Behind -- everything is a word.
+    foreach ($w in @($rest | Select-Object -Skip 1)) {
+      if ($w -ceq '--') { break }
+      if ($w -cin '-h', '--help') { [void](_Huginn-VerbHelp $verb); return }
+    }
+    if ($verb -eq 'show') { $rest += @(_Huginn-TermFlags) }
+    if ($verb -eq 'send') {
+      $said = @($rest | Select-Object -Skip 1); $stdin = $said.Count -and $said[0] -ceq '-'
+      if ($said.Count -and $said[0] -ceq '--') { $said = @($said | Select-Object -Skip 1) }
+      elseif ($said.Count -and $said[0] -match '^-\S+$') {
+        _Huginn-Fail "huginn: huginn send does not know '$($said[0])'. If that is the text: huginn send $($rest[0]) '--' '$($said[0])'. Nothing was sent"
+      }
+      if (-not $said.Count -or -not $said[0]) { _Huginn-Fail $usage }
+      if ($said.Count -gt 1) { _Huginn-Fail "huginn: '$($said[1])' is one word too many: put the text in quotes. Nothing was sent" }
+      if (-not $stdin) { $text = $said[0] }
+      elseif ($MyInvocation.ExpectingInput) { $text = @($input | ForEach-Object { "$_" }) -join "`n" }
+      elseif ([Console]::IsInputRedirected) { $text = _Huginn-StdinText 0 }
+      elseif ($IsWindows -eq $false) {
+        _Huginn-Err '(type the text, then Ctrl-D on a line of its own; Ctrl-C sends nothing)'
+        $text = _Huginn-StdinText 0
+      } else {
+        _Huginn-Err '(type the text, then Ctrl-Z and Enter on a line of its own; Ctrl-C sends nothing)'
+        # ⚠ A CTRL-C CAN END THIS READ AS IF THE TEXT WERE OVER, a moment before PowerShell
+        # stops the command. The pause is where it is stopped then.
+        $text = [Console]::In.ReadToEnd(); Start-Sleep -Milliseconds 500
+      }
+      _Huginn-TextIn $H 'huginn-sessions' @('send', $rest[0]) $text
+    } elseif ($verb -eq 'answer') {
+      # A script's --yes may bring the words of the answer by standard input.
+      if (-not [Console]::IsInputRedirected -and -not $MyInvocation.ExpectingInput -and -not [Console]::IsOutputRedirected) {
+        _Huginn-Tool $H 'huginn-sessions' ($rest + @('--ask') + @(_Huginn-TermFlags)) 'answer'
+      } elseif ($rest -ccontains '--yes') {
+        $text = ''
+        if ($MyInvocation.ExpectingInput) { $text = @($input | ForEach-Object { "$_" }) -join "`n" }
+        elseif ([Console]::IsInputRedirected) { $text = _Huginn-StdinText 5 }
+        _Huginn-TextIn $H 'huginn-sessions' (@('answer') + $rest) $text
+      } else { @() | _Huginn-ToolIn $H 'huginn-sessions' (@('answer') + $rest) }
+    } else {
+      @() | _Huginn-ToolIn $H 'huginn-sessions' (@($verb) + $rest)
+    }
   } elseif ($args[0] -eq 'status' -or $args[0] -eq 'st') {
-    ssh -T $H huginn-status
+    _Huginn-NoMore 'status' $args 1
+    _Huginn-Tool $H 'huginn-status'
   } elseif ($args[0] -eq 'rounds' -or $args[0] -eq 'round') {
     # Same host-side renderer the bash client calls; see huginn.sh.
-    ssh -T $H huginn-rounds
+    if ("$($args[1])" -cin 'run', 'pause', 'resume') {
+      if ($args.Count -lt 3 -or -not "$($args[2])") { _Huginn-Fail "usage: huginn rounds $($args[1]) <round>   (huginn rounds lists them)" }
+      $line = ($args | Select-Object -Skip 1 | ForEach-Object { "'" + ("$_" -replace "'", "'\''") + "'" }) -join ' '
+      # A tool from before these only knows the list, and its --help says so.
+      _Huginn-SshLine -H $H -Line "if huginn-rounds --help 2>/dev/null | grep -q 'huginn-rounds run'; then huginn-rounds $line; else echo '$($script:HUGINN_OLDER) (its huginn-rounds only lists)' >&2; exit 127; fi"
+      _Huginn-SshAfter $H
+    } else {
+      _Huginn-NoMore 'rounds [run|pause|resume <round>]' $args 1
+      _Huginn-Tool $H 'huginn-rounds'
+    }
   } elseif ($args[0] -eq 'headroom') {
     # Host-side like rounds/devices, and for a third reason on top of theirs:
     # headroom is read out of the daemon with the bearer token, so rendering it
     # anywhere but on the host would mean teaching this machine that credential.
-    # Flags are single-quote marshalled like the llm branch below - what follows
-    # the host name is parsed by a shell on the far side, so an argument typed
-    # here is remote shell input. -T, not -tt: the attach paths force a PTY
-    # because tmux needs one, but a tty on the far end would turn this
-    # renderer's newlines into CRLF on their way into a pipe or a variable.
-    $hrArgs = if ($args.Count -gt 1) { @($args[1..($args.Count - 1)]) } else { @() }
-    if ($hrArgs.Count) {
-      $hrStr = ($hrArgs | ForEach-Object { "'" + ($_ -replace "'", "'\''") + "'" }) -join ' '
-      ssh -T $H "huginn-headroom $hrStr"
-    } else {
-      ssh -T $H huginn-headroom
-    }
+    # -T, not -tt: the attach paths force a PTY because tmux needs one, but a tty
+    # on the far end would turn this renderer's newlines into CRLF on their way
+    # into a pipe or a variable.
+    _Huginn-Tool $H 'huginn-headroom' @($args | Select-Object -Skip 1)
   } elseif ($args[0] -eq 'devices') {
-    # Arguments go through like headroom's: 'huginn devices watch <name> on|off'
-    # is parsed by the renderer on the host, so each one is remote shell input.
-    $dvArgs = if ($args.Count -gt 1) { @($args[1..($args.Count - 1)]) } else { @() }
-    if ($dvArgs.Count) {
-      $dvStr = ($dvArgs | ForEach-Object { "'" + ($_ -replace "'", "'\''") + "'" }) -join ' '
-      ssh -T $H "huginn-devices $dvStr"
-    } else {
-      ssh -T $H huginn-devices
-    }
+    _Huginn-Tool $H 'huginn-devices' @($args | Select-Object -Skip 1)
   } elseif ($args[0] -eq 'projects' -or $args[0] -eq 'project') {
     # A PROJECT is a cluster of sessions with roles and a lead that sizes the
     # work. Same host-side renderer the bash client calls (see huginn.sh): one
     # implementation of the whole grammar - list/show/new/spawn/msg/end - rather
     # than the same grammar written twice, in two languages, and drifting.
     #
-    # Single-quote marshalled like the headroom/archive branches: what follows
-    # the host name is parsed by a shell on the far side, so an argument typed
-    # here is remote shell input, and a first prompt is prose full of quotes and
-    # $. Guarded on the count so a bare `huginn projects` sends a BARE renderer
-    # call and not one empty argument. -T, not -tt: this output is piped and
-    # captured, and a tty on the far end would turn its newlines into CRLF.
-    $pjArgs = if ($args.Count -gt 1) { @($args[1..($args.Count - 1)]) } else { @() }
-    if ($pjArgs.Count) {
-      $pjStr = ($pjArgs | ForEach-Object { "'" + ($_ -replace "'", "'\''") + "'" }) -join ' '
-      # A brief or a message is prose, double quotes and all: see _Huginn-SshLine.
-      _Huginn-SshLine -H $H -Line "huginn-projects $pjStr"
-    } else {
-      ssh -T $H huginn-projects
-    }
+    # A brief or a message is prose, double quotes and all: see _Huginn-SshLine.
+    _Huginn-Tool $H 'huginn-projects' @($args | Select-Object -Skip 1)
   } elseif ($args[0] -eq 'core') {
     $sub = if ($args.Count -ge 2) { [string]$args[1] } else { 'status' }
     $rest = if ($args.Count -ge 3) { $args[2..($args.Count-1)] } else { @() }

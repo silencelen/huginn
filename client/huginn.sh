@@ -4,9 +4,9 @@
 #     [ -f ~/.huginn/huginn.sh ] && source ~/.huginn/huginn.sh
 # Targets the `huginn` SSH alias by default; override per-device with:  export HUGINN_HOST=my-host
 # Self-update with:  huginn update   (from the newest release on GitHub)
-# Version: 2.24.1
+# Version: 2.25.0
 
-HUGINN_VERSION='2.24.1'
+HUGINN_VERSION='2.25.0'
 HUGINN_REPO='silencelen/huginn'
 # Client code - this file, and the runners it installs - comes from the newest
 # cli-v release on GitHub: a tagged build, never a moving branch. Only
@@ -98,6 +98,177 @@ _huginn_fetch_client() {
   { curl -fsSL --max-time 60 -o "$2" "$url" || wget -qO "$2" --timeout=60 "$url"; } && [ -s "$2" ] || return 1
   echo "$tag"
 }
+
+# --- what an update may put in place ----------------------------------------
+# A download is not yet the file it was meant to be: a company's proxy answers with
+# a page of its own, GitHub with an error in JSON, and a line that drops leaves the
+# first half. Much of that is also good shell to `bash -n`, and a file like that in
+# place of this one took the `huginn` command out of every new terminal. So a new
+# file has to name its version, end with the line every one of ours ends with, not
+# be older than the one it replaces, and answer `version` once in a shell of its
+# own, all of it before anything here is touched.
+#
+# The releases up to 2.24.0 do not have that last line. A person who asks for one of
+# them (HUGINN_UPDATE_OLDER=1) gets it on the other three.
+_HUGINN_LAST_WITHOUT_END=2.24.0
+
+# Is version $1 older than $2? 2.1.0-rc.1 is older than 2.1.0.
+_huginn_older() {
+  local a="${1%%-*}" b="${2%%-*}"
+  if [ "$a" = "$b" ]; then
+    case "$2" in *-*) return 1 ;; esac
+    case "$1" in *-*) return 0 ;; esac
+    return 1
+  fi
+  [ "$(printf '%s\n%s\n' "$a" "$b" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" = "$a" ]
+}
+# The version a client file names on its version line, or nothing. $1 = the file
+_huginn_file_version() {
+  tr -d '\r' < "$1" 2>/dev/null | sed -n "s/^\(HUGINN_VERSION=\|const VERSION = \)'\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*[^' ]*\)';\{0,1\}\$/\2/p" | head -1
+}
+# Does $1 end with the last line of $2 ("# end of huginn.sh", "// end of huginn-local")?
+_huginn_file_ends() {
+  case "$(tail -n 1 "$1" 2>/dev/null | tr -d '\r')" in "# end of $2"|"// end of $2") return 0 ;; esac
+  return 1
+}
+# The file behind a name: links followed, so that an update writes to the file and
+# leaves the link (`readlink -f` is not everywhere).
+_huginn_real() {
+  local f="$1" l n=0
+  while [ -L "$f" ] && [ "$n" -lt 40 ]; do
+    l="$(readlink "$f")" || break
+    case "$l" in /*) f="$l" ;; *) f="${f%/*}/$l" ;; esac
+    n=$((n + 1))
+  done
+  printf '%s' "$f"
+}
+# Why an update does not write over $1, in words, or nothing when it does.
+_huginn_not_over() {
+  local dir="${1%/*}" top
+  if top="$(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+            git -C "$dir" -c safe.directory='*' ls-files --error-unmatch -- "${1##*/}" >/dev/null 2>&1 \
+              && git -C "$dir" -c safe.directory='*' rev-parse --show-toplevel 2>/dev/null)"; then
+    echo "$1 is kept in git, and an update does not write over it. Take the new one there: git -C $top pull"
+  elif { [ -e "$1" ] && [ ! -w "$1" ]; } || [ ! -w "$dir" ]; then
+    echo "$1 cannot be written (it or its folder is read-only)"
+  fi
+}
+# Puts the checked file $1 in the place of $2: with the old one's permissions, and
+# the old one stays as $2.bak. A rename, so there is always one whole file under the
+# name, also when the disk is full or two updates run at once.
+_huginn_put() {
+  local mode
+  if [ -f "$2" ]; then
+    mode="$(stat -c %a "$2" 2>/dev/null || stat -f %Lp "$2" 2>/dev/null)"
+    [ -z "$mode" ] || chmod "$mode" "$1" || return 1
+    cp "$2" "$1.bak" && mv -f "$1.bak" "$2.bak" || return 1
+  fi
+  mv -f "$1" "$2"
+}
+
+# The file this shell loaded the client from; the installed one when that is gone.
+_huginn_client_file() {
+  if [ -f "$_HUGINN_FILE" ]; then printf '%s' "$_HUGINN_FILE"; else printf '%s' "$HOME/.huginn/huginn.sh"; fi
+}
+# The client itself, the first step of `huginn update`. Everything happens in a
+# folder of its own beside the file: two updates at once do not write into each
+# other's download, and Ctrl-C leaves nothing.
+# Returns 0 when the file in place is the one to load, else says why not.
+_huginn_update_client() (
+  set +C   # a person's `set -o noclobber` does not reach the files made here
+  unset BASH_ENV
+  fail() { _huginn_ui_line fail client "$1"; exit 1; }
+  dest="$(_huginn_real "$(_huginn_client_file)")" tmp=''
+  trap '[ -z "$tmp" ] || rm -rf "$tmp"' EXIT
+  trap '[ -z "$tmp" ] || rm -rf "$tmp"; _huginn_interrupted' INT
+  trap 'exit 143' TERM HUP
+  why="$(_huginn_not_over "$dest")"
+  [ -z "$why" ] || fail "nothing was updated: $why"
+  tmp="$(mktemp -d "${dest%/*}/.huginn-update.XXXXXX" 2>/dev/null)" || fail "nothing was updated: no folder could be made in ${dest%/*} (is the disk full?)"
+  new="$tmp/huginn.sh" log="$tmp/log"
+  # The file goes to $new; where it came from (or why not) to the log.
+  if ! _huginn_ui_spin client "fetching" "$log" _huginn_fetch_client huginn.sh "$new"; then
+    why="$(tail -1 "$log" 2>/dev/null)"
+    fail "update failed: ${why:-the download did not arrive (no connection, or no room on the disk)}"
+  fi
+  src="$(tail -1 "$log" 2>/dev/null)" have="$(_huginn_file_version "$dest")" ver="$(_huginn_file_version "$new")"
+  have="${have:-$HUGINN_VERSION}"
+  [ -n "$ver" ] || fail "what arrived${src:+ from $src} is not the huginn client - kept $have"
+  if _huginn_older "$ver" "$have" && [ "${HUGINN_UPDATE_OLDER:-}" != 1 ]; then
+    _huginn_ui_line warn client "kept $have: $ver${src:+ from $src} is older (to take it: HUGINN_UPDATE_OLDER=1 huginn update)"
+    exit 0
+  fi
+  _huginn_file_ends "$new" huginn.sh || { _huginn_older "$ver" "$have" && ! _huginn_older "$_HUGINN_LAST_WITHOUT_END" "$ver"; } \
+    || fail "the download is cut short - kept $have. Run huginn update again"
+  bash -n "$new" 2>/dev/null || fail "the downloaded client failed its syntax check - kept $have"
+  if cmp -s "$new" "$dest"; then
+    _huginn_ui_line ok client "$ver is current"
+    exit 0
+  fi
+  # Loaded once, by the bash that loads it in this person's terminals.
+  _huginn_ui_spin client "checking" "$log" "${BASH:-bash}" --noprofile --norc -c '. "$1" && huginn version' huginn "$new" \
+    && grep -qF "huginn-cli $ver " "$log" || fail "the downloaded client does not start here - kept $have"
+  _huginn_put "$new" "$dest" || fail "the new client could not be put in place (is the disk full?) - kept $have"
+  if [ "$ver" = "$HUGINN_VERSION" ]; then _huginn_ui_line ok client "$ver is current"
+  else _huginn_ui_line ok client "$HUGINN_VERSION -> $ver   from $src"; fi
+)
+
+# The rest of `huginn update`, by the client that is in place by then. Every huginn
+# component on this machine follows, not only the CLI: the core, the desktop app, the
+# local-AI tier. In a subshell with a trap of its own, so that
+# Ctrl-C ends all of it: a shell with an INT trap of the person's own (and an
+# interactive bash 3.2) takes an interrupted step for one that failed, and went on
+# with the next.
+_huginn_update_rest() (
+  set +C
+  trap '_huginn_interrupted' INT
+  trap 'exit 143' TERM HUP
+  if _huginn_core_bin >/dev/null 2>&1; then HUGINN_UI_COMPACT=1 _huginn_core_update || true
+  else _huginn_ui_line skip core "not installed (huginn core install)"; fi
+  HUGINN_UI_COMPACT=1 _huginn_desktop_update || true
+  if [ -d "${HUGINN_LOCAL_DIR:-$HOME/.config/huginn-local}" ] && [ -s "$HOME/.huginn/huginn-local" ] && command -v node >/dev/null 2>&1; then
+    # It asks before it changes anything, so only where it can ask.
+    if [ -t 0 ]; then _huginn_ui_line ok "local AI" "checking (it asks before changing anything)"; huginn local update || true
+    else _huginn_ui_line warn "local AI" "run 'huginn local update' in a terminal to update it"; fi
+  else
+    _huginn_ui_line skip "local AI" "not installed"
+  fi
+)
+
+# One of the Node programs ($1) from the newest release into $2, checked the way
+# the client is: these three name their version too, and what answers `version` is
+# the last thing in each of them, so a file that is cut short does not answer.
+# $3 = the name to check it under (.js: node does not parse a file without it)
+# $4 = the words in front of a refusal.
+_huginn_fetch_runner() (
+  set +C
+  file="$1" label="$4" tmp=''
+  refuse() { echo "$label: could not fetch $file ($1)" >&2; exit 1; }
+  src="the newest release"; [ -z "${HUGINN_UPDATE_HOST:-}" ] || src="the $HUGINN_UPDATE_HOST mirror"
+  mkdir -p "$HOME/.huginn"
+  dest="$(_huginn_real "$2")"
+  trap '[ -z "$tmp" ] || rm -rf "$tmp"' EXIT
+  trap '[ -z "$tmp" ] || rm -rf "$tmp"; _huginn_interrupted' INT
+  trap 'exit 143' TERM HUP
+  why="$(_huginn_not_over "$dest")"; [ -z "$why" ] || refuse "$why"
+  tmp="$(mktemp -d "${dest%/*}/.huginn-update.XXXXXX" 2>/dev/null)" || refuse "no folder could be made in ${dest%/*}: is the disk full?"
+  new="$tmp/${3##*/}" ask=version
+  [ "$file" != huginn-llm-shim ] || ask=--version
+  _huginn_fetch_client "$file" "$new" >/dev/null 2>&1 && node --check "$new" 2>/dev/null \
+    || refuse "no usable file from $src"
+  ver="$(_huginn_file_version "$new")" have="$(_huginn_file_version "$dest")"
+  if [ -n "$ver" ] && [ -n "$have" ] && _huginn_older "$ver" "$have" && [ "${HUGINN_UPDATE_OLDER:-}" != 1 ]; then
+    refuse "$ver from $src is older than the $have here; to take it, set HUGINN_UPDATE_OLDER=1"
+  fi
+  if [ -n "$ver" ] && _huginn_older "$_HUGINN_LAST_WITHOUT_END" "$ver" && ! _huginn_file_ends "$new" "$file"; then
+    refuse "the download from $src is cut short"
+  fi
+  said="$(node "$new" "$ask" 2>/dev/null </dev/null)"; said="${said%%+*}"
+  case "$said" in [0-9]*.[0-9]*.[0-9]*) ;; *) said='' ;; esac
+  { [ -n "$said" ] && [ "$said" = "${ver:-$said}" ]; } || refuse "what arrived from $src is not $file, or not all of it"
+  chmod 0755 "$new"
+  _huginn_put "$new" "$dest" && chmod 0755 "$dest" || refuse "it could not be put in place: is the disk full?"
+)
 
 # --- this machine, as a device --------------------------------------------
 # `huginn devices` (plural) lists the machines the host knows about. `huginn
@@ -2278,74 +2449,108 @@ EOF
       _huginn_help_body
       ;;
     version|--version|-v)
+      _huginn_no_more version "${@:2}" || return 1
       echo "(o> huginn-cli $HUGINN_VERSION  (host: $H)" ;;
     update)
-      local dest="${BASH_SOURCE[0]:-$HOME/.huginn/huginn.sh}" tmp got='' src='' t0=$SECONDS log newv
-      tmp="$dest.tmp"; log="$(mktemp)"
+      _huginn_no_more update "${@:2}" || return 1
+      local t0=$SECONDS
       _huginn_ui_head "huginn update"
       [ -n "${HUGINN_UPDATE_HOST:-}" ] \
         && _huginn_ui_line warn client "HUGINN_UPDATE_HOST is set: trusting $HUGINN_UPDATE_HOST for this client's code"
-      # The file goes to $tmp; where it came from (or why not) to the log.
-      if _huginn_ui_spin client "fetching" "$log" _huginn_fetch_client huginn.sh "$tmp"; then
-        got=1; src="from $(tail -1 "$log")"
-      fi
-      if [ -z "$got" ]; then
-        _huginn_ui_line fail client "update failed: $(tail -1 "$log" 2>/dev/null || echo 'no answer')"
-        rm -f "$tmp" "$log" 2>/dev/null; return 1
-      fi
-      if ! bash -n "$tmp" 2>/dev/null; then
-        rm -f "$tmp" "$log"; _huginn_ui_line fail client "the downloaded client failed its syntax check - kept $HUGINN_VERSION"; return 1
-      fi
-      newv="$(sed -n "s/^HUGINN_VERSION='\(.*\)'/\1/p" "$tmp" | head -1)"
-      if [ "$newv" = "$HUGINN_VERSION" ]; then
-        _huginn_ui_line ok client "$HUGINN_VERSION is current"
-      else
-        _huginn_ui_line ok client "$HUGINN_VERSION -> ${newv:-?}   $src"
-      fi
-      cp -f "$dest" "$dest.bak" 2>/dev/null
-      mv -f "$tmp" "$dest"
-      source "$dest"
-      # Every huginn component on this machine follows, not only the CLI
-      # (owner, 2026-10-16): the core, the desktop app, the local-AI tier.
-      if _huginn_core_bin >/dev/null 2>&1; then HUGINN_UI_COMPACT=1 _huginn_core_update || true
-      else _huginn_ui_line skip core "not installed (huginn core install)"; fi
-      HUGINN_UI_COMPACT=1 _huginn_desktop_update || true
-      if [ -d "${HUGINN_LOCAL_DIR:-$HOME/.config/huginn-local}" ] && [ -s "$HOME/.huginn/huginn-local" ] && command -v node >/dev/null 2>&1; then
-        # It asks before it changes anything, so only where it can ask.
-        if [ -t 0 ]; then _huginn_ui_line ok "local AI" "checking (it asks before changing anything)"; huginn local update || true
-        else _huginn_ui_line warn "local AI" "run 'huginn local update' in a terminal to update it"; fi
-      else
-        _huginn_ui_line skip "local AI" "not installed"
-      fi
-      rm -f "$log"
+      # In this order and each with a return: 130 is Ctrl-C, and it ends all of it.
+      _huginn_update_client || return
+      . "$(_huginn_client_file)" || return
+      _huginn_update_rest || return
       printf '    %sdone in %s s%s\n' "$(_huginn_ui_c 90)" "$((SECONDS - t0))" "$(_huginn_ui_c 0)" >&2
       ;;
-    list|ls)   ssh -T "$H" "tmux ls 2>/dev/null || echo '(no sessions running)'" ;;
-    status|st) ssh -T "$H" huginn-status ;;
+    # Rendered on the host as well (huginn-sessions): who needs you first, in a
+    # terminal as a table of its width. Into a pipe it is tmux's own lines, as ever.
+    # A server from before that tool still lists the names.
+    list|ls)
+      local how='' old=':'
+      case "${2:-}" in --json|--plain) how=" $2"; set -- list "${@:3}"; old='exit 127' ;; esac
+      _huginn_no_more 'ls [--plain | --json]' "${@:2}" || return 1
+      [ -n "$how" ] || { _huginn_term_flags; how="$_HUGINN_TERM"; }
+      if [ -n "$how" ]; then old="echo '$_HUGINN_OLDER (it does not have huginn-sessions)' >&2; $old"; fi
+      _huginn_ssh "$H" "if command -v huginn-sessions >/dev/null 2>&1; then huginn-sessions list$how; else $old; tmux ls 2>/dev/null || echo '(no sessions running)'; fi" </dev/null ;;
+    # A session without opening it. All of it is host-side: what the daemon knows about a
+    # question, and the token, stay there. What a person types goes by standard input
+    # and not as an argument, which every account on the server could read.
+    show|send|answer|wait)
+      local verb="$1" sn
+      case "$verb" in
+        show)   sn='show <name> [-n LINES] [--json]' ;;
+        send)   sn='send <name> "text"   (or - to read it from standard input)' ;;
+        answer) sn='answer <name> <number>   (huginn show <name> has the numbers)' ;;
+        wait)   sn='wait <name>... [--for done|needs-you|any] [--timeout 30m]' ;;
+      esac
+      [ -n "${2:-}" ] || { echo "usage: huginn $sn" >&2; return 1; }
+      case "$2" in -*) ;; *) _huginn_valid_name "$2" || { _huginn_bad_name "$2"; return 1; } ;; esac
+      # `huginn send x --help` was a message to x. Behind -- everything is a word.
+      local a
+      for a in "${@:3}"; do
+        case "$a" in --) break ;; -h|--help) _huginn_verb_help "$verb"; return 0 ;; esac
+      done
+      _huginn_term_flags
+      case "$verb" in
+        show) _huginn_tool "$H" huginn-sessions show "${@:2}" $_HUGINN_TERM </dev/null ;;
+        wait) _huginn_tool "$H" huginn-sessions wait "${@:2}" </dev/null ;;
+        send)
+          local who="$2" text='' from='' n
+          case "${3:-}" in
+            --) text="${4:-}"; shift ;;
+            -)  from=stdin ;;
+            *)  text="${3:-}"
+                case "$text" in *[[:space:]]*) ;; -*)
+                  echo "huginn: huginn send does not know '$text'. If that is the text: huginn send $who -- '$text'. Nothing was sent" >&2; return 1 ;;
+                esac ;;
+          esac
+          [ -n "$text$from" ] || { echo "usage: huginn $sn" >&2; return 1; }
+          if [ "$#" -gt 3 ]; then
+            echo "huginn: '$4' is one word too many: put the text in quotes. Nothing was sent" >&2; return 1
+          fi
+          if [ -n "$from" ]; then
+            [ ! -t 0 ] || echo "(type the text, then Ctrl-D on a line of its own; Ctrl-C sends nothing)" >&2
+            _huginn_hand "$H" '' huginn-sessions send "$who"
+          else
+            n="$(printf '%s' "$text" | wc -c)"
+            printf '%s' "$text" | _huginn_tool "$H" huginn-sessions send "$who" --bytes "${n//[!0-9]/}"
+          fi ;;
+        # The question is shown and confirmed by one process over there, so the answer
+        # carries what stood on this screen; --ask says that somebody is looking at it.
+        # A script's --yes may bring the words of the answer by standard input.
+        answer)
+          case " ${*:3} " in *' --yes '*) a=yes ;; *) a= ;; esac
+          if [ -t 0 ] && [ -t 1 ]; then _huginn_tool "$H" huginn-sessions answer "${@:2}" --ask $_HUGINN_TERM
+          elif [ -z "$a" ] || [ -t 0 ]; then _huginn_tool "$H" huginn-sessions answer "${@:2}" $_HUGINN_TERM </dev/null
+          else _huginn_hand "$H" 5 huginn-sessions answer "${@:2}"
+          fi ;;
+      esac ;;
+    status|st)
+      _huginn_no_more status "${@:2}" || return 1
+      _huginn_tool "$H" huginn-status ;;
     # Rendered ON THE HOST, exactly like huginn-status above. Both clients run the
     # same renderer, so there is one implementation of "what a round looks like"
     # rather than one per client. These two files have already drifted over a
     # single version constant; this has far more fields to drift over.
-    rounds|round) ssh -T "$H" huginn-rounds ;;
+    rounds|round)
+      case "${2:-}" in
+        run|pause|resume)
+          # A tool from before these only knows the list, and its --help says so.
+          [ -n "${3:-}" ] || { echo "usage: huginn rounds $2 <round>   (huginn rounds lists them)" >&2; return 1; }
+          _huginn_ssh "$H" "if huginn-rounds --help 2>/dev/null | grep -q 'huginn-rounds run'; then huginn-rounds $(printf '%q ' "${@:2}"); else echo '$_HUGINN_OLDER (its huginn-rounds only lists)' >&2; exit 127; fi" </dev/null ;;
+        *)
+          _huginn_no_more 'rounds [run|pause|resume <round>]' "${@:2}" || return 1
+          _huginn_tool "$H" huginn-rounds ;;
+      esac ;;
     # Same host-side rule as rounds/devices, and for a third reason on top of
     # theirs: headroom is read from the daemon with the bearer token, so
     # rendering it anywhere but here would mean handing a laptop that token.
     # -T, not -tt: the attach paths force a PTY because tmux needs one, but a
     # renderer piped into `less` or captured into a variable must not have its
     # newlines turned into CRLF by a tty on the far end.
-    # Flags go through printf %q like the llm branch: what follows the host name
-    # is parsed by a shell on the far side, so an argument is remote shell input.
-    # Guarded on $# because `printf '%q ' ` with NO arguments still runs the
-    # format once and emits '' - a bare `huginn headroom` would send one empty
-    # argument, which the renderer rightly refuses as an unknown flag.
-    headroom)
-      if [ "$#" -gt 1 ]; then ssh -T "$H" "huginn-headroom $(printf '%q ' "${@:2}")"
-      else ssh -T "$H" huginn-headroom; fi ;;
-    # Arguments go through like headroom's: `huginn devices watch <name> on|off`
-    # is parsed by the renderer on the host, so each one is remote shell input.
-    devices)
-      if [ "$#" -gt 1 ]; then ssh -T "$H" "huginn-devices $(printf '%q ' "${@:2}")"
-      else ssh -T "$H" huginn-devices; fi ;;
+    headroom) _huginn_tool "$H" huginn-headroom "${@:2}" ;;
+    devices) _huginn_tool "$H" huginn-devices "${@:2}" ;;
     # A PROJECT is a cluster of sessions with roles and a lead that sizes the
     # work. Host-side for the same three reasons as headroom above -- one
     # renderer for both clients, the bearer token never leaves huginn, and the

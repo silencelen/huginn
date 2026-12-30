@@ -179,8 +179,10 @@ if command -v node >/dev/null 2>&1; then
   # still happened, silently and with no reason printed, and nothing after it
   # could ever run either. Disarmed around the pipeline only, so `tee` can keep
   # showing the run live, which is why this gate is a pipeline at all.
+  # In a temp folder of its own, taken away when the run ends (test/own-tmp.sh).
+  OWN_TMP="$APPD_DIR/test/own-tmp.sh"; [ -f "$OWN_TMP" ] || OWN_TMP=""
   set +e
-  node --test ${HUGINN_APPD_TEST_CONCURRENCY:+--test-concurrency=$HUGINN_APPD_TEST_CONCURRENCY} --test-timeout="$TEST_TIMEOUT_MS" "$APPD_DIR"/test/*.test.js | tee "$NODE_LOG"
+  ${OWN_TMP:+bash "$OWN_TMP"} node --test ${HUGINN_APPD_TEST_CONCURRENCY:+--test-concurrency=$HUGINN_APPD_TEST_CONCURRENCY} --test-timeout="$TEST_TIMEOUT_MS" "$APPD_DIR"/test/*.test.js | tee "$NODE_LOG"
   NODE_RC="${PIPESTATUS[0]}"
   set -e
   # '# pass', not '# tests': the latter counts failures too. Matches deploy.sh and
@@ -207,7 +209,7 @@ EOF
       # terminal it would write its spec format, which has no '# pass' line).
       RETRY_LOG="$(mktemp)"
       set +e
-      node --test --test-timeout="$TEST_TIMEOUT_MS" "$RETRY_FILE" | tee "$RETRY_LOG"
+      ${OWN_TMP:+bash "$OWN_TMP"} node --test --test-timeout="$TEST_TIMEOUT_MS" "$RETRY_FILE" | tee "$RETRY_LOG"
       RETRY_RC="${PIPESTATUS[0]}"
       set -e
       if [ "$RETRY_RC" = 0 ]; then

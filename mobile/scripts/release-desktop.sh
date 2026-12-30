@@ -415,8 +415,10 @@ if [ "$SKIP_TESTS" = 0 ]; then
   # about eight on a loaded host (routes-tmux-health), and a limit under that
   # would fail it twice and refuse every run.
   TEST_TIMEOUT_MS="${HUGINN_APPD_TEST_TIMEOUT_MS:-900000}"
+  # In a temp folder of its own, taken away when the run ends (test/own-tmp.sh).
+  OWN_TMP="$APPD_DIR/test/own-tmp.sh"; [ -f "$OWN_TMP" ] || OWN_TMP=""
   NODE_LOG="$(mktemp)"
-  if ! node --test ${HUGINN_APPD_TEST_CONCURRENCY:+--test-concurrency=$HUGINN_APPD_TEST_CONCURRENCY} --test-timeout="$TEST_TIMEOUT_MS" "$APPD_DIR"/test/*.test.js > "$NODE_LOG" 2>&1; then
+  if ! ${OWN_TMP:+bash "$OWN_TMP"} node --test ${HUGINN_APPD_TEST_CONCURRENCY:+--test-concurrency=$HUGINN_APPD_TEST_CONCURRENCY} --test-timeout="$TEST_TIMEOUT_MS" "$APPD_DIR"/test/*.test.js > "$NODE_LOG" 2>&1; then
     # ONE flaky FILE gets ONE more chance, and only when it is the only one that
     # failed. Four suites have each failed exactly once here while parallel
     # gradle builds held the host at load 11-23 on eight cores, each passing
@@ -434,7 +436,7 @@ EOF
     if [ "$RETRY_N" = 1 ] && [ -f "$RETRY_FILE" ]; then
       echo "  one test file failed — re-running $RETRY_FILE alone, once."
       RETRY_LOG="$(mktemp)"
-      if node --test --test-timeout="$TEST_TIMEOUT_MS" "$RETRY_FILE" > "$RETRY_LOG" 2>&1; then
+      if ${OWN_TMP:+bash "$OWN_TMP"} node --test --test-timeout="$TEST_TIMEOUT_MS" "$RETRY_FILE" > "$RETRY_LOG" 2>&1; then
         echo "[gate] retried once: $RETRY_FILE"
         echo "[gate] what the full run said about it:"
         appd_failure_excerpt "$NODE_LOG" "$RETRY_FILE" || true
