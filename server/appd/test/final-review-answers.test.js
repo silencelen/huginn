@@ -23,7 +23,7 @@ each('the first question is over at the keyboard, the second is up: a Yes for th
   const p = await prompt(r, s);
   const [c] = await cards(r, s);
   one.end();
-  s.draw(bashDialog('rm -r /srv/x/data'));
+  s.shows(bashDialog('rm -r /srv/x/data'));
   const two = r.park(s, { tool: 'Bash', input: { command: 'rm -r /srv/x/data' } });
   const a = await r.post(`/v1/sessions/${s.name}/answer`, { option: 1, fingerprint: p.fingerprint });
   const b = await r.post(`/v1/sessions/${s.name}/questions/${c.id}`, { behavior: 'allow', fingerprint: c.fingerprint });
@@ -37,7 +37,7 @@ each('a plan, then a question: the plan\'s yes does not pick the question\'s fir
   r.note('plan', s, { plan: 'Take it all down', planFilePath: '/srv/x/plan.md' });
   const p = await prompt(r, s);
   const c = (await cards(r, s)).find((q) => q.kind === 'plan');
-  s.draw(pick('Which one goes first?', ['the database', 'the backup']));
+  s.shows(pick('Which one goes first?', ['the database', 'the backup']));
   const a = await r.post(`/v1/sessions/${s.name}/answer`, { option: 1, fingerprint: p.fingerprint });
   const b = c && await r.post(`/v1/sessions/${s.name}/questions/${c.id}`, { decision: 'approve', option: 1, fingerprint: c.fingerprint });
   await wait(500);
@@ -49,7 +49,7 @@ each('answered at the keyboard meanwhile: nothing goes into the box', async (r) 
   const one = r.park(s, { tool: 'Bash', input: { command: 'make all' } });
   const p = await prompt(r, s);
   const [c] = await cards(r, s);
-  one.end(); s.draw(BOX); s.word('running');
+  one.end(); s.shows(BOX); s.word('running');
   const a = await r.post(`/v1/sessions/${s.name}/answer`, { option: 1, fingerprint: p.fingerprint });
   const b = await r.post(`/v1/sessions/${s.name}/questions/${c.id}`, { behavior: 'allow', fingerprint: c.fingerprint });
   await wait(500);

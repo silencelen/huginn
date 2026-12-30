@@ -40,7 +40,7 @@ test('Work is reached as Work, by all four verbs', async () => {
   const yes = await run(['answer', 'Work', '1', '--yes', '--fingerprint', card.fingerprint]);
   clearInterval(hook);
   assert.match(yes.out, /^answered Work: 1/, yes.err);
-  s.draw(BOX); s.word('idle');
+  s.shows(BOX); s.word('idle');
   await r.until('it to wait', async () => (await r.api('/v1/sessions')).body.sessions.some((x) => x.name === 'Work' && x.state === 'idle'));
   const sent = await run(['send', 'Work'], 'go on');
   assert.deepEqual([sent.code, s.typed()], [0, ['go on']], sent.err);

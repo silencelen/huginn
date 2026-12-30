@@ -36,7 +36,7 @@ const BOOT_MS = 400;
 const BANNER_MS = 200;
 const GAP_MS = 600;
 
-let tmp, home, stateDir, token, daemon, logFile, slug, baseEnv;
+let tmp, bin, home, stateDir, token, daemon, logFile, slug, baseEnv;
 const clients = [];
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -141,7 +141,9 @@ function reap(child, ms = 10_000) {
 }
 
 before(async () => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'appd-sweep-'));
+  // In memory (Linux; elsewhere the usual folder): a session that is made is answered for once the registry is on disk, and with a
+  // 503 when that takes 5 s, as it did on a host whose disks had something else to do.
+  tmp = fs.mkdtempSync(path.join(fs.existsSync('/dev/shm') ? '/dev/shm' : os.tmpdir(), 'appd-sweep-'));
   home = path.join(tmp, 'home');
   stateDir = path.join(tmp, 'state');
   for (const d of [home, stateDir, path.join(tmp, 'data'), path.join(home, '.claude')]) fs.mkdirSync(d, { recursive: true });
@@ -156,8 +158,7 @@ before(async () => {
 
   // The stand-in `claude`: `--version` answered, flags recorded per session; a
   // session named `dies` is one whose relaunch fails (exit 1 on `--resume`).
-  const bin = path.join(tmp, 'bin');
-  fs.mkdirSync(bin);
+  bin = fs.mkdtempSync(path.join(os.tmpdir(), 'appd-sweep-bin-'));   // on disk: a system may start nothing from memory
   const fake = path.join(__dirname, 'fixtures', 'fake-claude.js');
   fs.writeFileSync(path.join(bin, 'claude'),
     '#!/bin/sh\n'
@@ -221,7 +222,7 @@ after(async () => {
   for (const c of clients) { try { c.kill('SIGTERM'); } catch { /* gone */ } }
   try { tmux(['kill-server']); } catch { /* no server */ }
   if (daemon) await reap(daemon);
-  if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  for (const d of [tmp, bin]) if (d) fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 test('cycleOnDeploy is on by default, and the sweep cycles stale sessions one at a time, oldest first, skipping an attached one', async () => {

@@ -106,6 +106,12 @@ function rig(label, extraEnv = {}) {
     r.tmux('new-session', '-d', '-s', name, '-c', tmp, '-x', '100', '-y', '40',
       `env FRAME='${s.frame}' KEYS='${s.keys}' TITLE='${title}' TRANSCRIPT='${writes ? more.transcript : ''}' '${process.execPath}' '${path.join(__dirname, 'fixtures', 'stub-frame.js')}'${then ? `; ${then}` : ''}`);
     s.draw = (to) => { fs.writeFileSync(`${s.frame}.new`, to.join('\n')); fs.renameSync(`${s.frame}.new`, s.frame); };
+    /** Draws [to] and comes back once the pane shows it, all of it and nothing else. */
+    s.shows = (to) => {
+      const plain = (rows) => rows.map((l) => l.trimEnd()).join('\n').trim();
+      s.draw(to);
+      untilDrawn(sock, name, { test: (screen) => plain(screen.split('\n')) === plain(to) });
+    };
     /** The box lets go of nothing at an Enter until [words] are in it; null: it does as ever. */
     s.stuck = (words) => (words === null ? fs.rmSync(`${s.frame}.stuck`, { force: true }) : fs.writeFileSync(`${s.frame}.stuck`, words));
     s.typed = () => fs.readFileSync(s.keys, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
