@@ -44,3 +44,19 @@ test('Ctrl-C at the terminal (the whole group is told): the command ends, and th
   assert.throws(() => process.kill(pid, 0));
   assert.deepEqual(fs.readdirSync(p), []);
 });
+
+// Some tests run a program as `nobody`, with its files in a temp folder of theirs. In a folder that only root may enter, every one of them fails.
+const nobody = (flag) => Number(spawnSync('id', [flag, 'nobody'], { encoding: 'utf8' }).stdout) || 0;
+const SKIP = (process.platform !== 'linux' && 'Linux only') || (process.getuid() !== 0 && 'needs root') || (!nobody('-u') && 'needs a `nobody` account');
+test('another account gets to what a test lets it have, but does not see what else is there', { skip: SKIP }, (t) => {
+  const p = parent(t); fs.chmodSync(p, 0o711);
+  const as = `spawnSync(process.execPath, ['-e', code], { uid: ${nobody('-u')}, gid: ${nobody('-g')}, cwd: '/', encoding: 'utf8' }).stdout`;
+  const run = (code) => spawnSync('bash', [OWN, process.execPath, '-e', `
+    const fs = require('fs'), path = require('path'); const { spawnSync } = require('child_process');
+    const d = fs.mkdtempSync(path.join(process.env.TMPDIR, 'one-')); fs.chmodSync(d, 0o755); fs.writeFileSync(path.join(d, 'f'), 'let in', { mode: 0o644 });
+    const code = ${JSON.stringify(code)}.replaceAll('DIR', d).replaceAll('TOP', process.env.TMPDIR); process.stdout.write(${as});`],
+  { encoding: 'utf8', env: { ...process.env, TMPDIR: p } }).stdout;
+  assert.equal(run("process.stdout.write(require('fs').readFileSync('DIR/f', 'utf8'))"), 'let in');
+  assert.equal(run("try { require('fs').readdirSync('TOP'); process.stdout.write('listed') } catch (e) { process.stdout.write(e.code) }"), 'EACCES');
+  assert.equal(run("try { require('fs').writeFileSync('TOP/x', ''); process.stdout.write('written') } catch (e) { process.stdout.write(e.code) }"), 'EACCES');
+});

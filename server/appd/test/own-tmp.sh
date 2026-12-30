@@ -21,6 +21,9 @@ for d in "$PARENT"/huginn-test.??????; do
   [ -n "$(find "$d" -maxdepth 0 -mmin +1440 2>/dev/null)" ] && rm -rf --one-file-system -- "$d" 2>/dev/null
 done
 ROOT="$(mktemp -d "$PARENT/huginn-test.XXXXXX")" || { echo "own-tmp.sh: no temp folder can be made in $PARENT" >&2; exit 1; }
+# Some tests run a program as another account, out of a folder they open to it. This
+# one lets it through to there, as /tmp does, without showing what else is in it.
+chmod 711 "$ROOT"
 : > "$ROOT/$MARK" || { echo "own-tmp.sh: $ROOT cannot be written to" >&2; rm -rf --one-file-system -- "$ROOT"; exit 1; }
 # In the background with its own stdin, so that a signal reaches this script while
 # the command runs: it is passed on, and the folder still goes.

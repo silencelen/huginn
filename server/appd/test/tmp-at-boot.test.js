@@ -118,7 +118,7 @@ test('a run has a folder of its own, gone at its end, and its exit code is the c
   const o = spawnSync('bash', [OWN, process.execPath, '-e', 'const fs=require("fs"),d=require("os").tmpdir();fs.mkdirSync(d+"/a/b",{recursive:true});fs.writeFileSync(d+"/a/b/c","x");console.log(d,(fs.statSync(d).mode&0o777).toString(8),fs.readFileSync(0,"utf8"));process.exit(7)'],
     { encoding: 'utf8', env: { ...process.env, TMPDIR: p }, input: 'typed' });
   assert.equal(o.status, 7, o.stderr);
-  assert.match(o.stdout, new RegExp(`^${p}/huginn-test\\.\\w{6} 700 typed`));
+  assert.match(o.stdout, new RegExp(`^${p}/huginn-test\\.\\w{6} 711 typed`));
   assert.deepEqual(roots(p), []);
 });
 
