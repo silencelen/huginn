@@ -8,6 +8,7 @@ import com.silencelen.huginn.data.ShareCapture
 import com.silencelen.huginn.data.ShareGate
 import com.silencelen.huginn.data.ShareStops
 import com.silencelen.huginn.data.Shares
+import com.silencelen.huginn.ui.LinkWords
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -676,7 +677,7 @@ class DesktopShares(
     private fun failure(what: String, e: Throwable): String = when {
         e is HuginnClient.HuginnException && e.code == 409 -> "Could not $what: ${Shares.words(e.message)}."
         e is HuginnClient.HuginnException && e.code == 429 -> "Could not $what yet: ${Shares.words(e.message)}."
-        else -> "Could not $what: ${Shares.words(e.message ?: "no answer")}."
+        else -> "Could not $what: ${Shares.words(LinkWords.of(e, "the server did not answer")).trimEnd('.')}."
     }
 
     companion object {

@@ -164,7 +164,7 @@ object TerminalLaunch {
         "headroom", "devices", "projects", "project", "llm", "device", "core", "local",
         "uninstall", "desktop", "usage", "cost", "ccusage", "solo", "rename", "mv",
         "kill", "end", "archive", "revive", "unarchive", "attach", "console", "setup",
-        "doctor", "skills", "pair-phone",
+        "doctor", "skills", "pair-phone", "show", "send", "answer", "wait",
     )
 
     /**
@@ -176,7 +176,7 @@ object TerminalLaunch {
         name.isEmpty() -> "a session needs a name"
         '.' in name -> "a \".\" is rewritten to \"_\" by tmux, so it is not a name the CLI can open"
         !name[0].let { it.isLetterOrDigit() && it.code < 128 || it == '_' } ->
-            "it starts with '${name[0]}' - a name starts with a letter, digit or _"
+            "it starts with ${name[0]}, and a name starts with a letter, a digit or _"
         name.length > 50 -> "it is ${name.length} characters long - a name is at most 50"
         !NAME_RE.matches(name) -> "it has characters a session name cannot (letters, digits, _ and - only)"
         name != name.lowercase() ->
@@ -397,7 +397,7 @@ object TerminalLaunch {
 
     /** The sentence for a Linux machine where nothing in [pickLinuxTerminal]'s list answered. */
     fun noTerminal(tried: List<String>): String =
-        "no terminal was found to open it in (tried ${tried.joinToString(", ")}); " +
+        "no terminal was found on this computer (looked for ${tried.joinToString(", ")}); " +
             "set \$TERMINAL or install one of those"
 
     fun encoded(script: String): String = Base64.getEncoder().encodeToString(script.toByteArray(Charsets.UTF_16LE))
@@ -475,7 +475,7 @@ object TerminalLaunch {
     fun offer(name: String, os: Os = this.os): Offer {
         val why = problem(name) ?: return Offer(label(os), true, shellLine(name), null)
         val raw = if (TMUX_SAFE.matches(name)) "ssh -t huginn \"tmux attach -t '=$name'\"" else null
-        return Offer("Copy tmux attach command", false, raw, why)
+        return Offer("Copy the terminal command", false, raw, why)
     }
 
     /**
@@ -512,7 +512,7 @@ object TerminalLaunch {
         }
         val windows = if (os == Os.WINDOWS) pickWindowsTerminal(choice, which, onPath) else null
         val argv = argv(name, os, terminal, windows) ?: return "'$name' cannot be opened through the huginn CLI; not opening it"
-        return try { start(argv); null } catch (e: Exception) { "could not open a terminal: ${e.message}" }
+        return try { start(argv); null } catch (e: Exception) { "No terminal could be opened: ${e.message}" }
     }
 
     /**

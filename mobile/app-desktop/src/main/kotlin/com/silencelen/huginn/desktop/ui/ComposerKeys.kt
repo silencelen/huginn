@@ -71,6 +71,33 @@ internal fun spliceIn(field: TextFieldValue, insert: String): TextFieldValue {
     return TextFieldValue(next, TextRange(lo + insert.length))
 }
 
+/**
+ * The copy that a text field keeps of its words, for a message box that changes them by itself: it empties them on a send, breaks a line,
+ * walks through what was sent before, and puts back what could not be sent.
+ *
+ * ⚠ THE FIELD GOES ON WITH ITS OWN COPY UNTIL IT IS DRAWN. None of that reaches the copy before then, so the first letter after Enter came
+ * back with the whole message that had just been sent in front of it, and one after a message had come back threw that away for good. Fast
+ * typing, dictation and a text expander are all faster than a frame. So where the two differ, only what was TYPED is taken from the field.
+ */
+internal class FieldsCopy(private var copy: TextFieldValue) {
+    /** The field has been drawn with this. */
+    fun drawn(with: TextFieldValue) { copy = with }
+
+    /** What the box holds now that the field says [said], and held [ours] before. */
+    fun after(said: TextFieldValue, ours: TextFieldValue): TextFieldValue {
+        val was = copy.text
+        val now = said.text
+        copy = said
+        if (was == ours.text) return said
+        val front = was.commonPrefixWith(now).length
+        val back = was.drop(front).commonSuffixWith(now.drop(front)).length
+        val typed = now.substring(front, now.length - back)
+        // Backspace, where nothing was selected.
+        val gone = if (ours.selection.collapsed && typed.isEmpty()) minOf(was.length - front - back, ours.selection.min) else 0
+        return spliceIn(ours.copy(selection = TextRange(ours.selection.min - gone, ours.selection.max)), typed)
+    }
+}
+
 /** Shift+Enter's newline. */
 internal fun newlineIn(field: TextFieldValue): TextFieldValue = spliceIn(field, "\n")
 

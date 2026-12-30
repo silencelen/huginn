@@ -7,10 +7,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
+import com.silencelen.huginn.ui.system.RadioButton
+import com.silencelen.huginn.ui.system.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -28,6 +28,8 @@ import com.silencelen.huginn.desktop.AppStore
 import com.silencelen.huginn.desktop.LocalServe
 import com.silencelen.huginn.desktop.ui.Muted
 import com.silencelen.huginn.ui.settings.SettingsActionRow
+import com.silencelen.huginn.ui.settings.choiceRow
+import com.silencelen.huginn.ui.settings.controlSize
 import com.silencelen.huginn.ui.settings.SettingsToggleRow
 import kotlinx.coroutines.launch
 
@@ -62,19 +64,17 @@ import kotlinx.coroutines.launch
  */
 
 /** The heading and blurb each section draws when it is NOT inside the setup flow. */
-internal const val DEVICE_SECTION_TITLE = "Let huginn run work on this computer"
+internal const val DEVICE_SECTION_TITLE = "Let Huginn work on this computer"
 
 internal const val DEVICE_SECTION_BLURB =
-    "Lets huginn run work here, in this machine's own context. Nothing listens " +
-        "on a port: this app asks huginn for work and posts the results back, so " +
-        "it works the same on a laptop away from home."
+    "Huginn can run sessions here, with this computer's files and programs. It works behind any network: this computer asks the " +
+    "server for work, and nobody can reach it from outside."
 
-internal const val LOCAL_SERVE_SECTION_TITLE = "Serve local AI from this computer"
+internal const val LOCAL_SERVE_SECTION_TITLE = "Local AI on this computer"
 
 internal const val LOCAL_SERVE_SECTION_BLURB =
-    "Runs small AI models here and offers them in huginn's chat model menus. " +
-        "Everything serves on this machine only (127.0.0.1), key-gated, and can " +
-        "only be set up or stopped from this machine — never remotely."
+    "Runs small AI models here that you can choose in a chat. Only this computer can set them up or stop them, and nobody can " +
+    "reach them from outside."
 
 /**
  * The steps whose bodies must be hosted WITHOUT their own intro, because the
@@ -128,13 +128,13 @@ internal fun DeviceSection(store: AppStore, intro: Boolean = true, mark: String?
     // longer repeats it.
     SettingsToggleRow(
         id = "devices.this-machine",
-        title = "Available to huginn",
+        title = "Let Huginn work here",
         checked = enabled,
         onCheckedChange = { store.coreDevice.setEnabled(it) },
         summary = if (enabled) {
-            status.note.ifBlank { "Enrolling…" }
+            status.note.ifBlank { "Being added to your server…" }
         } else {
-            "huginn will not run work on this computer."
+            "Huginn does not work on this computer."
         },
         highlighted = SettingsRowStyle.isHighlighted("devices.this-machine", mark),
         modifier = revealMark("devices.this-machine").padding(top = 10.dp),
@@ -149,8 +149,8 @@ internal fun DeviceSection(store: AppStore, intro: Boolean = true, mark: String?
             actionLabel = "Set up huginn core",
             onAction = { store.coreDevice.setUp() },
             enabled = setupNote?.endsWith("…") != true,
-            summary = setupNote ?: ("Runs this computer's huginn work in the background, starting at boot — " +
-                "so it stays available with this window closed and nobody signed in."),
+            summary = setupNote ?: ("The background service that does Huginn's work on this computer. It starts with the computer, so work goes on " +
+                "with this window closed and nobody signed in."),
         )
     }
 
@@ -160,12 +160,9 @@ internal fun DeviceSection(store: AppStore, intro: Boolean = true, mark: String?
             for ((wire, label, blurb) in SCOPE_CHOICES) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(top = 4.dp),
+                    modifier = Modifier.padding(top = 4.dp).choiceRow(scopeWire == wire, { store.coreDevice.setScope(wire) }),
                 ) {
-                    RadioButton(
-                        selected = scopeWire == wire,
-                        onClick = { store.coreDevice.setScope(wire) },
-                    )
+                    RadioButton(selected = scopeWire == wire, onClick = null, modifier = Modifier.controlSize())
                     Column(Modifier.padding(start = 6.dp)) {
                         Text(label, style = MaterialTheme.typography.bodyMedium)
                         Muted(blurb, maxLines = 2)
@@ -181,8 +178,8 @@ internal fun DeviceSection(store: AppStore, intro: Boolean = true, mark: String?
             // Said plainly rather than implied by the word "work": overstating a
             // fence is worse than not having one.
             Muted(
-                "Work starts in the folder below. That is where a run begins, not a " +
-                    "sandbox — a command that is allowed to run can leave any folder.",
+                "Work starts in the folder below, but it is not shut in there: a command that is allowed to run can reach any " +
+                "folder.",
                 Modifier.padding(top = 8.dp, start = 4.dp),
                 maxLines = 3,
             )
@@ -190,7 +187,7 @@ internal fun DeviceSection(store: AppStore, intro: Boolean = true, mark: String?
             OutlinedTextField(
                 value = root,
                 onValueChange = { store.coreDevice.setRoot(it) },
-                label = { Text("Folder for Work runs") },
+                label = { Text("Folder to work in") },
                 singleLine = true,
                 modifier = Modifier.testTag("devices.work-folder").then(revealMark("devices.work-folder"))
                     .fillMaxWidth().padding(top = 8.dp),
@@ -208,7 +205,7 @@ internal fun DeviceSection(store: AppStore, intro: Boolean = true, mark: String?
         // question about the three radio buttons above it and about nothing else.
         SettingsToggleRow(
             id = "devices.act-while-locked",
-            title = "Keep act mode while locked",
+            title = "Go on working while locked",
             checked = actWhileLocked,
             onCheckedChange = { store.coreDevice.setActWhileLocked(it) },
             // ⚠ THE SUMMARY IS THE CONSENT. A switch labelled only "keep act
@@ -216,10 +213,10 @@ internal fun DeviceSection(store: AppStore, intro: Boolean = true, mark: String?
             // would want to have been told — that the scope above stays in force
             // with nobody watching — in the words the scope row already uses.
             summary = if (actWhileLocked) {
-                "On: huginn may change and run things here with nobody at the keyboard. " +
-                    "\"${scopeLabel(scopeWire)}\" means \"${scopeLabel(scopeWire)}\", at 3am."
+                "On: locking the screen changes nothing. " +
+                    "“${scopeLabel(scopeWire)}” holds while nobody is here, at night too."
             } else {
-                "Off: while the screen is locked this machine drops to Look and refuses Act."
+                "Off: while the screen is locked, Huginn only reads here."
             },
             highlighted = SettingsRowStyle.isHighlighted("devices.act-while-locked", mark),
             modifier = revealMark("devices.act-while-locked").padding(top = 10.dp),
@@ -261,21 +258,19 @@ internal fun lockSentence(
     // still true — and a machine whose owner waived the lock rule must not be
     // told it is read-only.
     actWhileLocked ->
-        "A lock screen changes nothing here. Someone at this machine can turn " +
-            "that back off; nothing huginn sends can turn it on."
+        "A lock screen changes nothing here. Only somebody at this computer can turn that off or on, never the server."
     !lockKnown ->
-        "Nothing on this computer could say whether it is locked, so it reports itself " +
-            "locked and will only ever Look — unless the switch above is on. There is no " +
-            "screen here for anyone to unlock; the switch is the only way to change it."
+        "Nothing on this computer could say whether it is locked, so Huginn takes it as locked and only reads here, unless the " +
+        "switch above is on."
     locked ->
-        "This machine reads as locked, so it is read-only until someone unlocks it."
+        "This computer is locked, so Huginn only reads here until someone unlocks it."
     // The switch's own "Off:" line already says the machine drops to Look
     // while locked; saying it again under it was run 4's duplicate. What is
     // left is the one thing the switch does not say, and only where it is true:
     // the probe reads a connected remote-desktop session as somebody being
     // here, which is the difference between a Windows box being usable remotely
     // and it refusing Act for as long as it is on.
-    else -> if (windowsHost) "A connected remote-desktop session counts as someone being here." else ""
+    else -> if (windowsHost) "Somebody in a remote-desktop session counts as being here." else ""
 }
 
 /** The word the scope radio above shows, for the sentence that quotes it back. */
@@ -303,16 +298,16 @@ internal fun ClaudePathField(store: AppStore, modifier: Modifier = Modifier) {
     OutlinedTextField(
         value = claudePath,
         onValueChange = { store.coreDevice.setClaudePath(it) },
-        label = { Text("Path to claude (leave blank to use PATH)") },
+        label = { Text("Where Claude Code is (empty: found by itself)") },
         singleLine = true,
         modifier = modifier.fillMaxWidth().padding(top = 8.dp),
     )
 }
 
 private val SCOPE_CHOICES = listOf(
-    Triple("look", "Look", "Read files and search. No commands, no changes."),
-    Triple("work", "Work", "Read, change and run commands, starting in the folder below."),
-    Triple("own", "Own", "The whole machine."),
+    Triple("look", "Look", "Reads files and searches. No commands, no changes."),
+    Triple("work", "Work", "Changes files and runs commands, starting in the folder below."),
+    Triple("own", "Own", "Anything on this computer."),
 )
 
 /**
@@ -536,7 +531,7 @@ internal fun LocalServeSection(store: AppStore, intro: Boolean = true, onServing
             // "not fetched" is a machine that has not downloaded the manager yet,
             // which is no fault: the button below fetches it.
             Muted(
-                if (error == "not fetched") "Not set up on this computer yet." else "The manager did not answer: $error",
+                if (error == "not fetched") "Not set up on this computer yet." else "Local AI did not answer: $error",
                 Modifier.padding(top = 8.dp, start = 4.dp),
                 maxLines = 2,
             )
@@ -548,11 +543,11 @@ internal fun LocalServeSection(store: AppStore, intro: Boolean = true, onServing
         if (s?.setup == true) {
             Muted(
                 if (s.engine.reachable) {
-                    "Set up as \"${s.deviceName ?: "?"}\" and the engine answers — but it serves NO models, " +
-                        "which is not healthy. Turning serving back on reinstalls the pinned models."
+                    "Local AI is set up here and runs, but it has no model. " +
+                        "Turn it on again: that installs the models anew."
                 } else {
-                    "Set up as \"${s.deviceName ?: "?"}\" but the engine is NOT answering — services: " +
-                        "llm ${s.services.llm ?: "?"}, runner ${s.services.runner ?: "?"}."
+                    "Local AI is set up here but does not answer. Turn it on again. " +
+                        "(Its services: ${s.services.llm ?: "?"}, ${s.services.runner ?: "?"}.)"
                 },
                 Modifier.padding(top = 8.dp, start = 4.dp),
                 maxLines = 4,
@@ -570,7 +565,7 @@ internal fun LocalServeSection(store: AppStore, intro: Boolean = true, onServing
                             LocalServeFlow.run {
                                 LocalServe.plan { LocalServeFlow.line(it) }
                                     .onSuccess { LocalServeFlow.plan.value = it; LocalServeFlow.log.value = emptyList() }
-                                    .onFailure { LocalServeFlow.line(it.message ?: "could not read this machine") }
+                                    .onFailure { LocalServeFlow.line(it.message ?: "This computer could not be checked.") }
                             }
                         },
                         enabled = !busy,
@@ -578,7 +573,7 @@ internal fun LocalServeSection(store: AppStore, intro: Boolean = true, onServing
                         Text(
                             when {
                                 busy -> "Working…"
-                                s?.setup == true -> "Turn serving back on…"
+                                s?.setup == true -> "Turn it on again…"
                                 else -> "Set up local AI…"
                             },
                         )
@@ -587,25 +582,24 @@ internal fun LocalServeSection(store: AppStore, intro: Boolean = true, onServing
                         TextButton(
                             onClick = { LocalServeFlow.run { LocalServe.disable { LocalServeFlow.line(it) } } },
                             enabled = !busy,
-                        ) { Text("Stop serving") }
+                        ) { Text("Turn off local AI") }
                     }
                 }
                 Muted(
                     if (busy) {
                         // Run 5: "Working..." over a sentence about checking the
                         // plan, while 2.4 GB downloaded under it.
-                        "Setting up. It carries on if you leave this page or close the window; " +
-                            "the lines below are the manager's own."
+                        "Setting up. It goes on if you leave this page or close the window. Below is what it says while it works."
                     } else {
-                        "Checks what this machine can serve and shows the exact plan before anything downloads. " +
-                            "Also available from a terminal:  huginn local on"
+                        "Looks at what this computer can run and shows you what it would download before it does. In a terminal: " +
+                        "huginn local on"
                     },
                     Modifier.padding(start = 4.dp),
                     maxLines = 3,
                 )
             }
             p.refuse != null -> {
-                Muted("This machine can't serve: ${p.refuse}", Modifier.padding(top = 8.dp, start = 4.dp), maxLines = 4)
+                Muted("This computer cannot run local AI: ${p.refuse}", Modifier.padding(top = 8.dp, start = 4.dp), maxLines = 4)
                 TextButton(onClick = { LocalServeFlow.plan.value = null }, enabled = !busy) { Text("Back") }
             }
             else -> {
@@ -651,10 +645,10 @@ internal fun LocalServeSection(store: AppStore, intro: Boolean = true, onServing
             runnerState.contains("Started", ignoreCase = true) ||
             runnerState.contains("running", ignoreCase = true)
         Muted(
-            "Serving ${sv.engine.models.joinToString(", ")} (class ${sv.cls ?: "?"}) as \"${sv.deviceName ?: "?"}\"." +
+            "Runs ${sv.engine.models.joinToString(", ")}, offered as “${sv.deviceName ?: "?"}”." +
                 // The engine answering is HALF the path: without the runner,
                 // huginn queues work to a machine that never asks for it.
-                if (!runnerUp) " But the runner service is $runnerState — chats will queue until it runs." else "",
+                if (!runnerUp) " It takes no chats at the moment ($runnerState): they wait until it does." else "",
             Modifier.padding(top = 8.dp, start = 4.dp),
             maxLines = 3,
         )
@@ -668,8 +662,7 @@ internal fun LocalServeSection(store: AppStore, intro: Boolean = true, onServing
         }
         if (sv.adopted) {
             Muted(
-                "The model server itself was adopted, not installed here — stopping serving gives it " +
-                    "back untouched and only removes the runner.",
+                "The program that runs the models was here before Huginn. It stays as it is when you turn off local AI.",
                 Modifier.padding(start = 4.dp),
                 maxLines = 3,
             )
@@ -689,7 +682,7 @@ internal fun LocalServeSection(store: AppStore, intro: Boolean = true, onServing
                     LocalServeFlow.run { LocalServe.disable { LocalServeFlow.line(it) } }
                 },
                 enabled = !busy,
-            ) { Text("Stop serving") }
+            ) { Text("Turn off local AI") }
         }
     }
     // The whole install as one bar, with how much, how fast and how long.

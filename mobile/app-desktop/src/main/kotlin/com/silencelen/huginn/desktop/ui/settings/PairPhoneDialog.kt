@@ -5,10 +5,10 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import com.silencelen.huginn.ui.system.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -44,8 +44,8 @@ internal fun ColumnScope.PairPhoneRow(store: AppStore, mark: String?) {
         title = "Pair a phone",
         actionLabel = "Pair a phone",
         onAction = { open = true },
-        summary = "Shows a one-time QR code for the Huginn app on a phone: it connects the phone to this " +
-            "huginn. Each code lasts ten minutes and pairs one phone.",
+        summary = "Shows a QR code for the Huginn app on a phone, which connects it to this server. It lasts ten minutes and works for " +
+            "one phone.",
         highlighted = SettingsRowStyle.isHighlighted("host.pair-phone", mark),
         modifier = revealMark("host.pair-phone"),
     )

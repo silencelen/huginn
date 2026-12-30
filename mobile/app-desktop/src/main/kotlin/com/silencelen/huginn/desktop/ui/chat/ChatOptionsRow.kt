@@ -1,6 +1,12 @@
 package com.silencelen.huginn.desktop.ui.chat
 
+import com.silencelen.huginn.desktop.ui.common.forText
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.text.style.TextOverflow
+import com.silencelen.huginn.desktop.ui.common.LocalConversation
+import com.silencelen.huginn.desktop.ui.common.HeaderPicker
+import com.silencelen.huginn.desktop.ui.common.HeaderPiece
+import com.silencelen.huginn.desktop.ui.common.Tip
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,10 +15,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material3.AssistChip
+import com.silencelen.huginn.ui.system.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import com.silencelen.huginn.ui.system.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -51,7 +57,7 @@ import androidx.compose.foundation.layout.height
  * disagree.
  */
 @Composable
-fun ChatOptionsRow(
+fun chatOptions(
     mode: String?,
     model: String?,
     effort: String?,
@@ -66,64 +72,85 @@ fun ChatOptionsRow(
     /** The daemon serves `/v1/settings/claude`, so a PATCH with `fast` will be honoured. */
     fastSupported: Boolean = false,
     onFast: (ChatFast) -> Unit = {},
-) {
+): List<HeaderPiece> {
     val localNow = ModelLabels.isLocal(model, models)
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        OptionPickerChip(
-            label = if (model.isNullOrBlank()) "Default model" else ModelLabels.model(model, models),
-            // The menu is the daemon's truth: a STARTED chat is pinned to its
-            // family and machine, so ModelLabels shrinks the rows accordingly —
-            // an unstarted chat may still go anywhere (daemon 2.77.0). The
-            // clear entry follows the same rule: only a started local chat has
-            // no legal way back to the host default, so only there is it
-            // absent rather than doomed.
-            options = ModelLabels.options(models, ModelLabels.PickerSite.CHAT, current = model, started = started) +
-                (if (localNow && started) emptyList() else listOf(CLEAR to "Host default")),
-            // Models the host's Claude Code predates: shown, greyed, never pickable.
-            disabled = ModelLabels.pendingRows(models, current = model, started = started),
-            enabled = enabled,
-            onPick = onModel,
+    return buildList {
+        add(
+            HeaderPicker(
+                "Model",
+                label = if (model.isNullOrBlank()) "Default model" else ModelLabels.model(model, models),
+                // The menu is the daemon's truth: a STARTED chat is pinned to its
+                // family and machine, so ModelLabels shrinks the rows accordingly —
+                // an unstarted chat may still go anywhere (daemon 2.77.0). The
+                // clear entry follows the same rule: only a started local chat has
+                // no legal way back to the host default, so only there is it
+                // absent rather than doomed.
+                options = ModelLabels.options(models, ModelLabels.PickerSite.CHAT, current = model, started = started) +
+                    (if (localNow && started) emptyList() else listOf(CLEAR to "The server's default")),
+                // Models the host's Claude Code predates: shown, greyed, never pickable.
+                disabled = ModelLabels.pendingRows(models, current = model, started = started),
+                enabled = enabled,
+                onPick = onModel,
+            ).piece(rank = 2),
         )
         // A local model has no effort knob — the chip is absent, not disabled.
         if (!localNow) {
-            OptionPickerChip(
-                label = if (effort.isNullOrBlank()) "Default effort" else ModelLabels.effort(effort),
-                options = ModelLabels.effortOptions() + (CLEAR to "Host default"),
-                enabled = enabled,
-                onPick = onEffort,
+            add(
+                HeaderPicker(
+                    "Effort",
+                    label = if (effort.isNullOrBlank()) "Default effort" else ModelLabels.effort(effort),
+                    options = ModelLabels.effortOptions() + (CLEAR to "The server's default"),
+                    enabled = enabled,
+                    onPick = onEffort,
+                ).piece(rank = 3),
             )
         }
         // Fast mode, tri-state like the model and effort: the host default, on, or
         // off. Only against a daemon that stores it, and never for a local model,
         // which has no fast mode to be in.
         if (fastSupported && !localNow) {
-            OptionPickerChip(
-                label = ChatFastLabels.label(fast),
-                options = ChatFastLabels.options(),
-                enabled = enabled,
-                onPick = { onFast(ChatFastLabels.choice(it)) },
+            add(
+                HeaderPicker(
+                    "Speed",
+                    label = ChatFastLabels.label(fast),
+                    options = ChatFastLabels.options(),
+                    enabled = enabled,
+                    onPick = { onFast(ChatFastLabels.choice(it)) },
+                ).piece(rank = 4),
             )
         }
         if (localNow) {
-            AssistChip(
-                onClick = { },
-                enabled = false,
-                label = { Text("Ask", style = MaterialTheme.typography.labelMedium) },
+            add(
+                HeaderPiece("mode", rank = 0) {
+                    Tip(ModelLabels.LOCAL_ASK_ONLY) {
+                        AssistChip(
+                            onClick = { },
+                            enabled = false,
+                            label = { Text("Ask", style = MaterialTheme.typography.labelMedium) },
+                        )
+                    }
+                },
             )
-            Text(
-                ModelLabels.LOCAL_ASK_ONLY,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            // Why there is no choice. Without room for it the chip's tip says it.
+            add(
+                HeaderPiece("why ask", rank = 5) {
+                    Text(
+                        ModelLabels.LOCAL_ASK_ONLY,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                },
             )
         } else {
-            OptionPickerChip(
-                label = if (mode == "act") "Act" else "Ask",
-                options = listOf("ask" to "Ask — reads and searches, changes nothing", "act" to "Act — files, commands, the web"),
-                enabled = enabled,
-                onPick = onMode,
+            add(
+                HeaderPicker(
+                    "Mode",
+                    label = if (mode == "act") "Act" else "Ask",
+                    options = listOf("ask" to "Ask: reads files and the web, changes nothing", "act" to "Act: also changes files and runs commands"),
+                    enabled = enabled,
+                    onPick = onMode,
+                ).piece(rank = 0),
             )
         }
     }
@@ -151,7 +178,7 @@ fun OptionPickerChip(
     disabled: List<String> = emptyList(),
     onPick: (String) -> Unit,
 ) {
-    var open by remember { mutableStateOf(false) }
+    var open by remember(LocalConversation.current) { mutableStateOf(false) }
     Box(modifier) {
         AssistChip(
             onClick = { open = true },
@@ -173,7 +200,7 @@ fun OptionPickerChip(
                     DropdownMenuItem(
                         text = { Text(text, style = MaterialTheme.typography.bodySmall) },
                         onClick = { open = false; onPick(value) },
-                        modifier = Modifier.height(32.dp),
+                        modifier = Modifier.height(32.dp.forText),
                         contentPadding = PaddingValues(horizontal = 12.dp),
                     )
                 }
@@ -184,7 +211,7 @@ fun OptionPickerChip(
                         text = { Text(text, style = MaterialTheme.typography.bodySmall) },
                         onClick = {},
                         enabled = false,
-                        modifier = Modifier.height(32.dp),
+                        modifier = Modifier.height(32.dp.forText),
                         contentPadding = PaddingValues(horizontal = 12.dp),
                     )
                 }
@@ -203,7 +230,8 @@ fun OptionActionChip(label: String, modifier: Modifier = Modifier, onClick: () -
     AssistChip(
         onClick = onClick,
         modifier = modifier,
-        label = { Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false) },
+        // Cut in the narrowest window ([HeaderPiece.least]), and never past its own edge.
+        label = { Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
         colors = AssistChipDefaults.assistChipColors(labelColor = MaterialTheme.colorScheme.onSurface),
     )
 }

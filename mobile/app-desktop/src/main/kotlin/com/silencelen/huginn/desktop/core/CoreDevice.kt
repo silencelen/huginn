@@ -1,6 +1,7 @@
 package com.silencelen.huginn.desktop.core
 
 import com.silencelen.huginn.desktop.DesktopSettings
+import com.silencelen.huginn.ui.LinkWords
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -58,7 +59,7 @@ class CoreDevice internal constructor(
     private val settings: DesktopSettings,
     private val clientFor: () -> CoreClient? = { CorePaths.socket()?.let { CoreClient(it) } },
 ) {
-    private val _status = MutableStateFlow(DeviceStatus(note = "Looking for huginn core…"))
+    private val _status = MutableStateFlow(DeviceStatus(note = "Checking this computer…"))
     val status: StateFlow<DeviceStatus> = _status.asStateFlow()
 
     private val _coreTray = MutableStateFlow(false)
@@ -212,7 +213,7 @@ class CoreDevice internal constructor(
             }
             runCatching { c.patchDevice(change) }
                 .onSuccess { apply(it) }
-                .onFailure { e -> _status.value = _status.value.copy(note = "Not saved: ${e.message ?: NOT_ANSWERING}") }
+                .onFailure { e -> _status.value = _status.value.copy(note = "Not saved. ${LinkWords.of(e, NOT_ANSWERING)}") }
         }
     }
 
@@ -231,7 +232,7 @@ class CoreDevice internal constructor(
         _setup.value = "Setting up huginn core…"
         scope.launch {
             CoreSetup.installService()
-                .onSuccess { _setup.value = "huginn core is set up to start at boot." }
+                .onSuccess { _setup.value = "huginn core now starts with this computer." }
                 .onFailure { _setup.value = "Not set up: ${it.message}" }
         }
     }
@@ -242,7 +243,7 @@ class CoreDevice internal constructor(
         scope.launch {
             CoreSetup.startService()
                 .onSuccess { _setup.value = "Started — connecting…" }
-                .onFailure { _setup.value = "Not started: ${it.message}. `huginn core status` says why." }
+                .onFailure { _setup.value = "Not started: ${it.message?.trimEnd('.')}. In a terminal, huginn core status says why." }
         }
     }
 
@@ -321,8 +322,8 @@ class CoreDevice internal constructor(
         if (!present) return@runCatching
         (c ?: error(NOT_AVAILABLE)).runCatching { unpair() }.getOrElse {
             throw IllegalStateException(
-                "huginn core is installed here but did not confirm it forgot this computer's token — start it " +
-                    "(`huginn core status`) or remove it (`huginn core uninstall`), then press Remove again", it,
+                "huginn core is installed here but did not confirm that it forgot the token. Start it (`huginn core status` says " +
+                "how it is) or remove it (`huginn core uninstall`), then press Remove again.", it,
             )
         }
     }
@@ -342,8 +343,8 @@ class CoreDevice internal constructor(
         const val PRESENCE_EVERY_MS = 20_000L
         /** How long a core may be gone before the window is handed to the gate: an update restarts it. */
         const val GATE_GRACE_MS = 20_000L
-        const val NOT_RUNNING = "huginn core is not running on this computer — run `huginn core install` to start it at boot"
-        const val NOT_ANSWERING = "huginn core is not answering — `huginn core status` says why"
+        const val NOT_RUNNING = "huginn core, the background service, is not running here. In a terminal, huginn core install sets it up."
+        const val NOT_ANSWERING = LinkWords.CORE_AWAY
         const val NOT_AVAILABLE = "huginn core is not available here (no runtime directory)"
 
         /**

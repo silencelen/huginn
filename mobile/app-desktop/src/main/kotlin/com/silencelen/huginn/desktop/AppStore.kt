@@ -22,6 +22,7 @@ import com.silencelen.huginn.settings.SettingsCatalog
 import com.silencelen.huginn.settings.SettingsSearch
 import com.silencelen.huginn.ui.BuddyClock
 import com.silencelen.huginn.ui.BuddyWalk
+import com.silencelen.huginn.ui.LinkWords
 import com.silencelen.huginn.ui.RoundDraft
 import com.silencelen.huginn.ui.ARCHIVE_TRANSCRIPT_GONE
 import com.silencelen.huginn.ui.ArchiveRules
@@ -106,8 +107,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import com.silencelen.huginn.ui.AppRules
 import com.silencelen.huginn.ui.buddy.GardenSounds
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Which of the destinations the window is showing. */
 enum class View {
@@ -208,34 +211,20 @@ class AppStore(
      * addresses, prove a request through it, and move this run onto it. Only then
      * is this app's own copy of anything cleared.
      */
-    suspend fun connectThroughCore(token: String): Result<String> = runCatching {
-        val socket = checkNotNull(coreSocket) { "this system has no place for huginn core's socket" }
+    suspend fun connectThroughCore(token: String, atBoot: Boolean = true): Result<String> = runCatching {
+        val socket = checkNotNull(coreSocket) { "huginn core cannot run here: this system has no place for its socket." }
         val core = com.silencelen.huginn.desktop.core.CoreClient(socket)
         // Not answering is something to FIX here, not a place to send anyone:
         // the "first screen" this used to point at sits under the setup window.
-        // `huginn core start` uses the boot task and, when Windows holds that
-        // back (Energy Saver on battery queued every start on PC01,
-        // 2026-10-16), starts the core directly.
-        var st = runCatching { core.status() }.getOrNull()
-        if (st == null) {
-            com.silencelen.huginn.desktop.core.CoreSetup.startService()
-            st = kotlinx.coroutines.withTimeoutOrNull(30_000) {
-                var s: com.silencelen.huginn.desktop.core.CoreStatus? = null
-                while (s == null) {
-                    s = runCatching { core.status() }.getOrNull()
-                    if (s == null) kotlinx.coroutines.delay(1_000)
-                }
-                s
-            }
-        }
-        checkNotNull(st) { "huginn core did not start: run `huginn core start` in a terminal, then Connect again" }
+        val setup = com.silencelen.huginn.desktop.core.CoreSetup
+        val st = setup.bringUp(setup.steps(core, atBoot)).getOrThrow()
         check(!com.silencelen.huginn.update.Semver.isNewer(CoreBoot.MIN_CORE, st.version)) {
-            "huginn core ${st.version} is older than ${CoreBoot.MIN_CORE}: huginn update brings it up to date"
+            "huginn core ${st.version} is older than ${CoreBoot.MIN_CORE}. In a terminal, huginn update brings it up to date."
         }
         val book = settings.routeBookNow()
         val url = book.activeUrl.ifBlank { settings.baseUrlNow() }
         check(url.isNotBlank()) { HuginnClient.NO_ROUTE }
-        check(token.isNotBlank()) { "no token yet - paste the one from the huginn host into the box above" }
+        check(token.isNotBlank()) { "No token yet. Paste the one from your server into the box above." }
         // Another token is another server: nothing asked of one server's buddy is asked of the next one's, nor told to its garden.
         buddy.leave()
         garden.leave()
@@ -243,14 +232,36 @@ class AppStore(
         for (r in book.routes) {
             if (r.url != url) runCatching { core.addRoute(r.url, r.name, r.kind.name.lowercase().let { if (it == "local") "custom" else it }) }
         }
-        check(core.appdThroughCore()) { "huginn core is paired, but huginn did not answer through it yet" }
+        check(core.appdThroughCore()) { "huginn core has the token now, but your server has not answered through it yet. Try again in a moment." }
         val now = core.status()
         settings.clearOwnCredentials()
         _viaCore.value = CoreBoot.Outcome.ViaCore(socket, now.version, now.url, "paired in setup")
         buddy.forget()
         queuedDrafts.clear()
-        "huginn core is paired with huginn at ${now.url}; this app goes through it"
+        "Connected to your server at ${now.url}. huginn core keeps the token."
     }
+
+    /** Whether [connectThroughCore] would set huginn core up as a service: one that answers already is left as it is. */
+    suspend fun connectWouldSetUpService(): Boolean = withContext(Dispatchers.IO) {
+        val setup = com.silencelen.huginn.desktop.core.CoreSetup
+        setup.wouldSetUpService() && coreSocket?.let { s -> runCatching { com.silencelen.huginn.desktop.core.CoreClient(s).status() }.isSuccess } != true
+    }
+
+    /**
+     * A run that began while no core answered, and with no token of its own, has no link; when the core comes up it is this run's from
+     * then on. Without this the screen that starts the core led to an app with "no token set" until it was started again.
+     */
+    private suspend fun joinCoreWhenItComes() {
+        coreDevice.gate.collect { gate ->
+            if (gate != com.silencelen.huginn.desktop.core.CoreGate.READY || viaCore != null || settings.tokenNow().isNotBlank()) return@collect
+            if (System.getenv("HUGINN_DESKTOP_DIRECT") == "1") return@collect
+            val found = runCatching { CoreBoot.join(CoreBoot.opsFor(coreSocket ?: return@collect)) }.getOrNull() ?: return@collect
+            if (viaCore == null) _viaCore.value = found
+        }
+    }
+
+    /** No core carries this run and it has no token: nothing here can work until setup's second step is done. */
+    val notConnected: Flow<Boolean> = combine(_viaCore, settings.token) { via, token -> via == null && token.isBlank() }
 
 
 
@@ -309,6 +320,7 @@ class AppStore(
         // no route of this app's own to witness.
         coreTransport = coreSocket?.let { CoreDaemonTransport(it) },
         useCore = { _viaCore.value != null },
+        note = { com.silencelen.huginn.desktop.diag.AppLog.warn("link", it) },
         transport = OkHttpDaemonTransport {
             addInterceptor { chain ->
                 val response = chain.proceed(chain.request())
@@ -437,6 +449,12 @@ class AppStore(
      */
     val drafts = DraftBook(settings, scope)
 
+    /** The conversation that was opened last has the keyboard in its message box, once that is there. */
+    val keyboard = KeyboardWish()
+
+    /** What the verbs of rows, headers and the palette ask before they do something. The window draws it ([Shell]). */
+    val asking = com.silencelen.huginn.desktop.ui.Asking()
+
     /** Sent-message history per target, for the composers' Up/Down recall. */
     val sentHistory = SentHistory(settings, scope)
 
@@ -491,10 +509,21 @@ class AppStore(
      * The conversation this pane was showing when it ended, for the card that
      * says so. Null once the reader has moved on. See [noteSessionEnded].
      */
-    data class EndedSession(val name: String, val title: String?, val atMs: Long)
+    /** [waiting]: messages Claude had not got; [typed]: what stood in the box and was not sent. */
+    data class EndedSession(val name: String, val title: String?, val atMs: Long, val waiting: List<String> = emptyList(), val typed: String = "")
 
     private val _sessionEnded = MutableStateFlow<EndedSession?>(null)
     val sessionEnded: StateFlow<EndedSession?> = _sessionEnded.asStateFlow()
+
+    /** Settings, at one of its rows, with that marked. The page about the server's storage is put away: it stands where the rows are. */
+    fun openSetting(itemId: String) {
+        val category = SettingsCatalog.categoryOf(itemId)
+        category?.items?.firstOrNull { it.id == itemId }?.let {
+            openStorage(false)
+            settingsPane.openHit(SettingsSearch.Hit(it, category, 0))
+        }
+        openView(View.SETTINGS)
+    }
 
     /** Settings, at a named drawer — the palette's door, and the only one. */
     fun openSettings(categoryId: String) {
@@ -503,17 +532,18 @@ class AppStore(
     }
 
     /** Settings, at how the buddy lives here, with the first of that marked. */
-    fun openBuddySettings() {
-        val category = SettingsCatalog.categoryOf(BUDDY_ROW)
-        category?.items?.firstOrNull { it.id == BUDDY_ROW }?.let { settingsPane.openHit(SettingsSearch.Hit(it, category, 0)) }
-        openView(View.SETTINGS)
-    }
+    fun openBuddySettings() = openSetting(BUDDY_ROW)
+
+    /** ⚠ Before something else is opened: keys that wait are for what is open now. A notification opens a session, too, and is no click in the window. */
+    private fun keysFirst() { if (java.awt.EventQueue.isDispatchThread()) keyboard.drawn.settles() }
 
     fun openView(v: View) {
+        keysFirst()
         // A SEARCH IS A WAY IN, NOT A STATE OF THE APP. Leaving Settings with
         // "token" still in the field would bring the reader back to a filtered
         // list next time and read as ten drawers having gone missing.
         if (_view.value == View.SETTINGS && v != View.SETTINGS) settingsPane.query = ""
+        if (_view.value != v) keyboard.asks(null)
         _view.value = v
         // Status is the one view the 5s list poll does not already feed, so
         // arriving on it would otherwise show an empty screen for up to five
@@ -543,7 +573,74 @@ class AppStore(
         )
     }
 
-    fun openChat(id: String?) { _view.value = View.CHATS; showChat(id) }
+    fun openChat(id: String?) { keysFirst(); _view.value = View.CHATS; showChat(id) }
+
+    /**
+     * Has [make] a chat, and opens it: unless whoever asked for it is at something else by then, for nobody is taken away from what they are
+     * writing. What was typed for it ([early]) is in its message box, or in its draft. ⚠ Whoever hears the key or the click calls
+     * [KeyboardWish.ahead]`.begins()` there and then: by the time this runs, somewhere else, two letters may have been typed.
+     */
+    suspend fun openNewChat(early: Early = keyboard.ahead.claims(), make: suspend () -> Chat): Chat =
+        opensNew(early, NEW_CHAT, make, { DraftBook.chatKey(it.id) }) { openChat(it.id) }
+
+    /** The same for a session: [make] answers with the name that it has. */
+    suspend fun openNewSession(early: Early = keyboard.ahead.claims(), make: suspend () -> String): String =
+        opensNew(early, NEW_SESSION, make, DraftBook::sessionKey) { openSession(it) }
+
+    private suspend fun <T> opensNew(early: Early, kept: String, make: suspend () -> T, key: (T) -> String, open: (T) -> Unit): T {
+        early.claimed = true
+        val made = try { make() } catch (t: Throwable) {
+            refused[kept] = LinkWords.of(t, "The server did not answer")
+            keyboard.ahead.lingers(early, kept)
+            throw t
+        }
+        // What was typed for one that could not be made was meant for the next.
+        drafts[kept].takeIf { it.isNotEmpty() }?.let { drafts.clear(kept); leaves(key(made), it) }
+        val waits = keyboard.waitsFor(early)
+        if (!waits) keyboard.ahead.over(early)
+        keyboard.ahead.binds(early, key(made))
+        if (waits) open(made)
+        return made
+    }
+
+    private val refused = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** Words that found no message box: at the end of the draft of what they were typed for. */
+    private fun leaves(key: String, words: String, goesOn: Boolean = false) {
+        if (key.startsWith(ENDED)) {
+            val name = key.removePrefix(ENDED); val card = _sessionEnded.value
+            if (card?.name == name) _sessionEnded.value = card.copy(typed = card.typed + words)
+            else noteAction("“$name” has ended. What you typed for it was not sent: “$words”")
+            return
+        }
+        val had = drafts[key]
+        drafts.set(key, if (goesOn || had.isEmpty() || had.last().isWhitespace()) had + words else "$had\n$words")
+        // The dialog for a new session shows it itself.
+        val next = when { key == NEW_CHAT -> "chat"; key == NEW_SESSION && keyboard.ahead.front() == null -> "session"; else -> return }
+        noteAction("${refused[key]?.trimEnd('.') ?: "The $next could not be made"}. What you typed is kept for the next new $next: “${words.take(60)}${if (words.length > 60) "…" else ""}”")
+    }
+
+    /**
+     * The session [name] has ended, and nobody can see a draft of it any more. What was in its box is on the card that says so, and so is what
+     * somebody is typing just now, up to their next pause. It is for no other session. The answer puts it there, once the card is.
+     */
+    private fun keepsWords(name: String): () -> Unit {
+        val key = DraftBook.sessionKey(name)
+        val typing = keyboard.ahead.typesFor(key)
+        // With what no box has shown yet.
+        val words = drafts[key] + keyboard.drawn.ends(key) + if (typing) keyboard.ahead.ends() else ""
+        drafts.clear(key); keyboard.forgets(key)
+        return {
+            if (words.isNotBlank()) leaves(ENDED + name, words)
+            if (typing) keyboard.ahead.run { lingers(begins(), ENDED + name) }
+        }
+    }
+
+    init {
+        keyboard.ahead.leave = ::leaves
+        keyboard.drawn.leave = { key, words -> leaves(key, words, goesOn = true) }
+        keyboard.ahead.later = { ms, does -> scope.launch { delay(ms); does() } }
+    }
 
     /** The list of sessions itself, on screen also where the window folds it away. What is open beside it stays open. */
     fun openSessionList() {
@@ -563,6 +660,7 @@ class AppStore(
     private fun showChat(id: String?) {
         val leaving = _chatId.value
         _chatId.value = id
+        keyboard.asks(id?.let(DraftBook::chatKey))
         if (leaving == null || leaving == id) return
         val row = _chats.value.firstOrNull { it.id == leaving }
         if (!com.silencelen.huginn.ui.ChatRules.leftEmpty(row, drafts[DraftBook.chatKey(leaving)])) return
@@ -575,6 +673,7 @@ class AppStore(
         }
     }
     fun openSession(name: String?) {
+        keysFirst()
         _view.value = View.SESSIONS
         // ⚠ THE ARCHIVE LETS GO. Both take the same detail half, and a live
         // session opened while an archive was up would otherwise be drawn
@@ -585,7 +684,20 @@ class AppStore(
         // [noteSessionEnded] puts it back, and it does so after this call.
         _sessionEnded.value = null
         _sessionName.value = name
+        keyboard.asks(name?.let(DraftBook::sessionKey))
     }
+
+    /** The session whose question somebody wants to see, until its view shows it. */
+    private val _questionWanted = MutableStateFlow<String?>(null)
+    val questionWanted: StateFlow<String?> = _questionWanted.asStateFlow()
+
+    /** Leads to the question that waits in session [name]: opens that where it is not open yet, on the tab that has it. */
+    fun showsQuestion(name: String) {
+        _questionWanted.value = name
+        val open = if (_view.value == View.PROJECTS) projectMember.value else _sessionName.value.takeIf { _view.value == View.SESSIONS }
+        if (open != name) openSession(name)
+    }
+    fun questionShown(name: String) { _questionWanted.compareAndSet(name, null) }
 
     /**
      * The session the reader was READING has ended.
@@ -604,17 +716,19 @@ class AppStore(
      * carry the transcript and the resume command when it does. See
      * [com.silencelen.huginn.desktop.ui.common.archiveFor].
      */
-    fun noteSessionEnded(name: String, title: String?) {
+    fun noteSessionEnded(name: String, title: String?, waiting: List<String> = emptyList()) {
+        val keeps = keepsWords(name)
         // ⚠ A PROJECT MEMBER'S SESSION CLOSES ONTO ITS PROJECT (2026-12-05). Left
         // set, the member was mounted again on every return to Projects: a 404,
         // thrown to Sessions, and again. That was the loop. The dashboard row
         // says "ended", and when.
         if (_projectMember.value == name) {
             _projectMember.value = null
-            if (_view.value == View.PROJECTS) return
+            if (_view.value == View.PROJECTS) return keeps()
         }
         openSession(null)
-        _sessionEnded.value = EndedSession(name, title, System.currentTimeMillis())
+        _sessionEnded.value = EndedSession(name, title, System.currentTimeMillis(), waiting)
+        keeps()
     }
 
     /** The reader has read it. */
@@ -623,9 +737,10 @@ class AppStore(
     /** Escape: close the open item, or fall back to the chats list. */
     fun back() {
         if (buddyRound.back() || buddyRise.back()) return
+        keyboard.ahead.leaves()
         when (_view.value) {
             View.CHATS -> if (_chatId.value != null) showChat(null)
-            View.SESSIONS -> if (_sessionName.value != null) _sessionName.value = null
+            View.SESSIONS -> if (_sessionName.value != null) { keyboard.asks(null); _sessionName.value = null }
             // TWO STEPS OUT, in the order they were taken in: a member's session
             // first, then the project. Escape from a member landing back on the
             // tree would skip the dashboard the reader came through.
@@ -664,7 +779,7 @@ class AppStore(
                     list.size,
                     delta,
                 )
-                list.getOrNull(i)?.let { _sessionName.value = it.name; _sessionEnded.value = null }
+                list.getOrNull(i)?.let { _sessionName.value = it.name; _sessionEnded.value = null; keyboard.asks(DraftBook.sessionKey(it.name)) }
             }
             else -> Unit
         }
@@ -698,17 +813,23 @@ class AppStore(
     private val _listRevealed = MutableStateFlow(false)
     val listRevealed: StateFlow<Boolean> = _listRevealed.asStateFlow()
 
-    /** Called by the frame on every measured width. */
-    fun noteFrameWidth(dp: Float) {
-        if (dp == _frameWidthDp.value) return
-        val wasCompact = Responsive.compact(_frameWidthDp.value, settings.listWidth.value)
+    /** How large the frame's text is, 1 as it was designed: the list folds sooner beside larger text ([Responsive.foldBelow]). */
+    private val _frameText = MutableStateFlow(1f)
+
+    private fun compactNow(list: Float = settings.listWidth.value) = Responsive.compact(_frameWidthDp.value, list, _frameText.value)
+
+    /** Called by the frame on every measured width, and when its text gets another size. */
+    fun noteFrameWidth(dp: Float, text: Float = _frameText.value) {
+        if (dp == _frameWidthDp.value && text == _frameText.value) return
+        val wasCompact = compactNow()
         _frameWidthDp.value = dp
+        _frameText.value = text
         // Leaving compact hands the persisted answer back, so the reveal must not
         // survive the trip: a window widened to 1440 would otherwise be showing a
         // list its own settings say is shut, and the notch would need TWO presses
         // to agree with what is on screen.
         _listRevealed.value = Responsive.keepReveal(
-            _listRevealed.value, wasCompact, Responsive.compact(dp, settings.listWidth.value),
+            _listRevealed.value, wasCompact, compactNow(),
         )
     }
 
@@ -723,9 +844,8 @@ class AppStore(
         val before = lastListWidth ?: dp
         lastListWidth = dp
         if (before == dp) return
-        val w = _frameWidthDp.value
         _listRevealed.value = Responsive.keepReveal(
-            _listRevealed.value, Responsive.compact(w, before), Responsive.compact(w, dp),
+            _listRevealed.value, compactNow(before), compactNow(dp),
         )
     }
 
@@ -737,7 +857,7 @@ class AppStore(
      * reader gets their list, and the remembered preference is untouched.
      */
     fun toggleList() {
-        if (Responsive.compact(_frameWidthDp.value, settings.listWidth.value)) _listRevealed.value = !_listRevealed.value
+        if (compactNow()) _listRevealed.value = !_listRevealed.value
         else settings.toggleListCollapsed()
     }
 
@@ -750,7 +870,7 @@ class AppStore(
     /** Is the list pane shut right now, by any of the three things that shut it. */
     fun listCollapsedNow(): Boolean = Responsive.listCollapsed(
         persisted = settings.listCollapsedNow(),
-        compact = Responsive.compact(_frameWidthDp.value, settings.listWidth.value),
+        compact = compactNow(),
         revealed = _listRevealed.value,
     )
 
@@ -805,6 +925,9 @@ class AppStore(
         client.saveScratchpad(id, rev, name = name, content = content)
     })
 
+    /** The maps of the sessions that were open last, for the Overview of one that is opened again. */
+    val mapShelf = com.silencelen.huginn.data.MapShelf()
+
     /**
      * The goals and notes beside a session, and their autosave. APP level for the
      * same reason as [padSaver]: the flush happens as the Overview tab is torn
@@ -844,8 +967,8 @@ class AppStore(
 
     private val buddyAt: StateFlow<BuddyAt?> = combine(
         presence.visible, settings.buddyShown, _view,
-        combine(settings.listCollapsed, _frameWidthDp, settings.listWidth, _listRevealed) { collapsed, frame, list, revealed ->
-            Responsive.listCollapsed(collapsed, Responsive.compact(frame, list), revealed)
+        combine(settings.listCollapsed, _frameWidthDp, settings.listWidth, _listRevealed, _frameText) { collapsed, frame, list, revealed, text ->
+            Responsive.listCollapsed(collapsed, Responsive.compact(frame, list, text), revealed)
         },
     ) { visible, shown, view, folded ->
         when {
@@ -1162,7 +1285,7 @@ class AppStore(
                 refreshChats()
             }
             .onFailure { t ->
-                appendToDraft(fallbackKey, text + NEW_CHAT_FAILED + (t.message ?: "no reason given") + ")")
+                appendToDraft(fallbackKey, text + NEW_CHAT_FAILED + LinkWords.of(t, "no reason given") + ")")
                 // Faults.ACTION, not CHATS: a hand action's refusal belongs to the
                 // source no poll clears, or the next 5s chats poll erases the
                 // reason before anybody reads it.
@@ -1309,6 +1432,8 @@ class AppStore(
 
     /** Open a project's dashboard. Clears any member the pane was showing. */
     fun openProject(id: String?) {
+        keysFirst()
+        keyboard.asks(null)
         _view.value = View.PROJECTS
         val moved = _projectId.value != id
         if (moved) {
@@ -1333,6 +1458,8 @@ class AppStore(
 
     /** Show one member's ordinary session detail, without leaving Projects. */
     fun openProjectMember(tmuxName: String?) {
+        keysFirst()
+        keyboard.asks(null)
         // ⚠ NEVER A SESSION THAT IS GONE (2026-12-05). An ended member whose
         // session has exited has no session view to show: mounting one 404'd and
         // threw the reader out of Projects. Its row is static; this holds the
@@ -1538,9 +1665,7 @@ class AppStore(
      * and a summary of ours would lose the half that says what to do.
      */
     private fun refusalTextFor(t: Throwable): String =
-        (t as? HuginnClient.HuginnException)?.message?.takeIf { it.isNotBlank() }
-            ?: t.message?.takeIf { it.isNotBlank() }
-            ?: "that change was refused"
+        LinkWords.of(t, "The server did not accept this change.")
 
     /**
      * Carry out the lead's ROSTER CHANGE (appd 3.17). THE REV AND THE TOKEN, NOT
@@ -1609,9 +1734,9 @@ class AppStore(
     }
 
     /** Give a member a new task (`PATCH …/members/:role {description}`). */
-    suspend fun reroleMember(id: String, role: String, description: String) {
+    suspend fun reroleMember(id: String, role: String, description: String, createdAt: Long? = null) {
         _projectRefusal.value = null
-        runCatching { client.reroleMember(id, role, description) }
+        runCatching { client.reroleMember(id, role, description, createdAt) }
             .onSuccess { outcome ->
                 if (outcome.refusal != null) _projectRefusal.value = outcome.refusal
                 refreshProjectMembers()
@@ -1621,9 +1746,9 @@ class AppStore(
     }
 
     /** ASK a member to wrap up and end (`DELETE …/members/:role?end=1`): the soft-end, never a kill. */
-    suspend fun endMember(id: String, role: String) {
+    suspend fun endMember(id: String, role: String, createdAt: Long? = null) {
         _projectRefusal.value = null
-        runCatching { client.endMember(id, role) }
+        runCatching { client.endMember(id, role, createdAt) }
             .onSuccess { outcome ->
                 if (outcome.refusal != null) _projectRefusal.value = outcome.refusal
                 refreshProjects()
@@ -2140,10 +2265,10 @@ class AppStore(
      * Null on success; otherwise the guard's own sentence.
      */
     suspend fun useAddress(url: String): String? {
-        val typed = url.trim()
-        if (typed.isEmpty()) return "type huginn's address first"
+        if (url.isBlank()) return "Enter your server's address first."
+        val typed = withHuginnPort(url)
         val ok = editRoutesNow { book -> addressEdit(book, typed, System.currentTimeMillis()) }
-        return if (ok) null else _routeNote.value ?: "that address was refused"
+        return if (ok) null else _routeNote.value ?: "The server did not accept this address."
     }
 
     fun renameRoute(id: String, name: String) = editRoutes { it.rename(id, name) }
@@ -2207,7 +2332,7 @@ class AppStore(
     private suspend fun editRoutesNow(edit: (RouteBook) -> RouteBook): Boolean =
         routeEdits.withLock {
             val next = runCatching { edit(_routeBook.value) }
-                .onFailure { _routeNote.value = it.message ?: RouteGuard.REFUSED }
+                .onFailure { _routeNote.value = LinkWords.of(it, RouteGuard.REFUSED) }
                 .getOrNull() ?: return@withLock false
             _routeNote.value = null
             applyBook(next)
@@ -2293,16 +2418,16 @@ class AppStore(
      * another machine from its model menu (daemon 2.77.0). Throws so callers
      * report through their own channel, like every other create here.
      */
-    suspend fun startLocalChat() {
+    suspend fun startLocalChat(early: Early = keyboard.ahead.claims()) {
+        openNewChat(early) {
         // ⚠ NOT MERELY THE FIRST LOCAL ROW (P-21). The serving catalog carries
         // `nomic-embed` beside the chat models, and an embedder answers a vector
         // — "the first available" would open a chat that cannot work.
         val local = client.models().firstOrNull {
             it.family == "local" && it.available && !ModelLabels.isEmbedding(it)
-        } ?: throw IllegalStateException("no machine is serving local models right now")
-        val made = client.createChat("ask", model = local.id)
-        openChat(made.id)
-        openView(View.CHATS)
+        } ?: throw IllegalStateException("No computer offers a local model right now.")
+            client.createChat("ask", model = local.id)
+        }
         refreshChats()
     }
 
@@ -2321,13 +2446,13 @@ class AppStore(
         }.onFailure { note(Faults.ACTION, it) }
     }
 
-    suspend fun startChatOn(deviceId: String, mode: String) {
+    suspend fun startChatOn(deviceId: String, mode: String, early: Early = keyboard.ahead.claims()) {
         // Faults.ACTION, not CHATS: the audit caught these refusals filed
         // under the polled source, which the next successful 5s chats poll
         // CLEARS - the reason vanished before anyone read it. A hand action's
         // outcome belongs to the source no poll ever touches.
-        runCatching { client.createChat(mode, host = deviceId) }
-            .onSuccess { made -> openChat(made.id); openView(View.CHATS); refreshChats() }
+        runCatching { openNewChat(early) { client.createChat(mode, host = deviceId) } }
+            .onSuccess { refreshChats() }
             .onFailure { note(Faults.ACTION, it) }
     }
 
@@ -2425,7 +2550,7 @@ class AppStore(
                 notifyWhen = draft.notifyWhen,
                 host = draft.host.takeIf { it != "local" },
             )
-        }.fold({ refreshRounds(); null }, { it.message ?: "Could not create it" })
+        }.fold({ refreshRounds(); null }, { LinkWords.of(it, "Not created.") })
 
     suspend fun saveRound(id: String, draft: RoundDraft): String? =
         runCatching {
@@ -2440,7 +2565,7 @@ class AppStore(
                 notifyWhen = draft.notifyWhen,
                 host = draft.host,
             )
-        }.fold({ refreshRounds(); null }, { it.message ?: "Could not save it" })
+        }.fold({ refreshRounds(); null }, { LinkWords.of(it, "Not saved.") })
 
     /**
      * Carries on from a finished Round, in a fresh chat on the same machine.
@@ -2478,12 +2603,12 @@ class AppStore(
                 goal = draft.goal.trim(),
                 mode = draft.mode,
             )
-        }.getOrElse { PolishResult(error = it.message ?: "Polish is unavailable right now") }
+        }.getOrElse { PolishResult(error = LinkWords.of(it, "Polish cannot help right now.")) }
 
     /** The schedule goes; the reports it already wrote are chats and stay. */
     suspend fun deleteRound(id: String): String? =
         runCatching { client.deleteRound(id) }
-            .fold({ refreshRounds(); null }, { it.message ?: "Could not delete it" })
+            .fold({ refreshRounds(); null }, { LinkWords.of(it, "Not deleted.") })
 
     /** "I have read this and dealt with it", or Undo. Optimistic, then corrected. */
     suspend fun acknowledgeRound(id: String, acknowledged: Boolean) {
@@ -2545,7 +2670,8 @@ class AppStore(
     suspend fun restartSession(
         name: String,
         force: Boolean = false,
-        restart: suspend (String, Boolean) -> RestartResult = { n, f -> client.restartSession(n, f) },
+        createdAt: Long? = null,
+        restart: suspend (String, Boolean) -> RestartResult = { n, f -> client.restartSession(n, f, createdAt) },
     ) {
         val wasStale = _sessions.value.firstOrNull { it.name == name }?.runtime?.stale == true
         runCatching { restart(name, force) }
@@ -2633,16 +2759,16 @@ class AppStore(
      * says, and [act]'s note surfaces the daemon's own sentence; a caught-and-
      * summarised failure here would turn it into "could not archive".
      */
-    suspend fun archiveSessions(names: List<String>, now: Boolean = false) {
+    suspend fun archiveSessions(names: List<String>, now: Boolean = false, since: Map<String, Long> = emptyMap()) {
         val refused = mutableListOf<String>()
         for (n in names) {
-            runCatching { client.archiveSession(n, now = now) }
+            runCatching { client.archiveSession(n, now = now, createdAt = since[n]) }
                 .onSuccess {
                     drafts.clear(DraftBook.sessionKey(n))
                     sentHistory.clear(DraftBook.sessionKey(n))
                     queuedDrafts.drop(n)
                 }
-                .onFailure { refused += "$n: ${it.message}" }
+                .onFailure { refused += "$n: ${LinkWords.of(it, "refused")}" }
         }
         refreshSessions()
         refreshArchives()
@@ -2658,7 +2784,7 @@ class AppStore(
      * already killed kept their drafts. Refusals are NAMED, as in
      * [archiveSessions]: the daemon's bare sentence did not say which session.
      */
-    suspend fun killSessions(names: List<String>, kill: suspend (String) -> Unit = { client.killSession(it) }) {
+    suspend fun killSessions(names: List<String>, since: Map<String, Long> = emptyMap(), kill: suspend (String) -> Unit = { client.killSession(it, since[it]) }) {
         val refused = mutableListOf<String>()
         for (n in names) {
             runCatching { kill(n) }
@@ -2668,10 +2794,10 @@ class AppStore(
                     queuedDrafts.drop(n)
                     if (_sessionName.value == n) openSession(null)
                 }
-                .onFailure { refused += "$n: ${it.message}" }
+                .onFailure { refused += "$n: ${LinkWords.of(it, "refused")}" }
         }
         refreshSessions()
-        check(refused.isEmpty()) { "not killed: ${refused.joinToString("; ")}" }
+        check(refused.isEmpty()) { "Not killed: ${refused.joinToString("; ")}" }
     }
 
     /**
@@ -2681,14 +2807,14 @@ class AppStore(
      * session lives on (a wrap-up question cancels the auto-end), so drafts and
      * history are deliberately NOT cleared here.
      */
-    suspend fun softEndSessions(names: List<String>, end: suspend (String) -> Unit = { client.softEndSession(it) }) {
+    suspend fun softEndSessions(names: List<String>, since: Map<String, Long> = emptyMap(), end: suspend (String) -> Unit = { client.softEndSession(it, createdAt = since[it]) }) {
         val refused = mutableListOf<String>()
         for (n in names) {
             notingSoftEnd(n)
-            runCatching { end(n) }.onFailure { refused += "$n: ${it.message}" }
+            runCatching { end(n) }.onFailure { refused += "$n: ${LinkWords.of(it, "refused")}" }
         }
         refreshSessions()
-        check(refused.isEmpty()) { "not wrapped up: ${refused.joinToString("; ")}" }
+        check(refused.isEmpty()) { "Not wrapped up: ${refused.joinToString("; ")}" }
     }
 
     /**
@@ -2743,6 +2869,7 @@ class AppStore(
 
     /** Open one archive in the detail pane, read only. */
     fun openArchive(row: ArchivedSession) {
+        keyboard.asks(null)
         _view.value = View.SESSIONS
         // The live session lets go of the pane, for the same reason the archive
         // does in [openSession]: one detail half, one occupant. And so does the
@@ -2772,8 +2899,7 @@ class AppStore(
                 onFailure = { t ->
                     current.copy(
                         loading = false,
-                        note = (t as? HuginnClient.HuginnException)?.message
-                            ?: t.message ?: ARCHIVE_TRANSCRIPT_GONE,
+                        note = LinkWords.of(t, ARCHIVE_TRANSCRIPT_GONE),
                     )
                 },
             )
@@ -2836,13 +2962,7 @@ class AppStore(
         // resolved once from start() and then stayed wherever it was, so a
         // laptop that moved networks was broken until it was restarted.
         noteRouteFailure(t)
-        faults.fail(
-            source,
-            when (t) {
-                is HuginnClient.HuginnException -> t.message
-                else -> t.message ?: "network error"
-            },
-        )
+        faults.fail(source, LinkWords.of(t, "Something went wrong, and nothing says what."))
     }
 
     /**
@@ -2862,6 +2982,23 @@ class AppStore(
      */
     fun noteAction(message: String) = faults.fail(Faults.ACTION, message)
 
+    /**
+     * Those of [names] that are there still. A name is not a session: one ends, and the next is called the same. [since] is when each began, as
+     * its row said it when somebody chose the verb; one that is not in it goes by its name.
+     */
+    fun stillThere(names: List<String>, since: Map<String, Long>): List<String> {
+        val now = _sessions.value.associate { it.name to it.createdAt }
+        return names.filter { n -> (since[n] ?: 0L).let { it <= 0 || now[n] == it } }
+    }
+
+    /** The same, and what is not there any more is told: nothing was done to it, nor to what is called that now. */
+    fun toldStillThere(names: List<String>, since: Map<String, Long>): List<String> {
+        val there = stillThere(names, since)
+        val gone = names - there.toSet()
+        if (gone.isNotEmpty()) noteAction(com.silencelen.huginn.desktop.ui.goneWords(gone))
+        return there
+    }
+
     // ------------------------------------------------------------- lifecycle
 
     /**
@@ -2873,6 +3010,7 @@ class AppStore(
         scope.launch { drafts.load() }
         scope.launch { sentHistory.load() }
         scope.launch { resolveRoute() }
+        scope.launch { joinCoreWhenItComes() }
         scope.launch { pollLoop() }
         scope.launch { watchLoop() }
         scope.launch { presenceTicker() }
@@ -2919,12 +3057,15 @@ class AppStore(
         _routeCandidate.value = (outcome.choice as? RouteResolver.Choice.Stay.Candidate)?.candidate
         _routeNote.value = when (val choice = outcome.choice) {
             is RouteResolver.Choice.Empty -> null
-            is RouteResolver.Choice.Pinned -> "pinned to ${choice.route.name} — switch automatically to move"
-            is RouteResolver.Choice.NoRoute -> "no route answered — is a VPN connected?"
-            is RouteResolver.Choice.Stay -> "still on ${choice.route.name}"
+            is RouteResolver.Choice.Pinned -> "This app stays on ${choice.route.name}: “Switch automatically” is off."
+            is RouteResolver.Choice.NoRoute ->
+                // Every address is asked to prove that it knows the token: without one none can, whatever the network does.
+                if (settings.tokenNow().isBlank()) "There is no token yet, so no address can be checked. Run setup again to enter it."
+                else "No address answered. Check your network or VPN."
+            is RouteResolver.Choice.Stay -> "Still on ${choice.route.name}."
             is RouteResolver.Choice.Switched -> {
                 editRoutesNow { it.activate(choice.route.id) }
-                "switched to ${choice.route.name}"
+                "Now on ${choice.route.name}."
             }
         }
     }
@@ -3239,8 +3380,8 @@ class AppStore(
          * rather than read off a screenshot.
          */
         fun autoSwitchOffNote(name: String): String =
-            "Now using ${name.ifBlank { "this route" }} — \"Switch automatically\" is off, so huginn " +
-                "stays here even when it stops answering. Turn it back on with the switch below."
+            "Now using ${name.ifBlank { "this address" }}. “Switch automatically” is off now, so this app stays on it even when it does not " +
+                "answer. The switch below turns it on again."
         const val POLL_MS: Long = 5_000
 
         /** Passes of the 5s poll between headroom reads: 6 × 5s = 30s. */
@@ -3271,6 +3412,16 @@ class AppStore(
         var current: AppStore? = null
             private set
     }
+}
+
+/**
+ * What the setup field says of itself: "https:// and the port are added for you". A name or an IP address alone means huginn's own port
+ * there, not 443, where nothing of huginn answers. An address with https:// is taken at its word: a proxy may well stand on 443.
+ */
+internal fun withHuginnPort(typed: String): String {
+    val t = typed.trim().trimEnd('/')
+    val hasPort = if (t.startsWith("[")) "]:" in t else ':' in t
+    return if (hasPort || "://" in t) t else "$t:8787"
 }
 
 /** [AppStore.useAddress]'s book edit, pure so the rule can be tested. */
@@ -3308,3 +3459,10 @@ internal const val RESTART_HOLD_MS: Long = 10 * 60 * 1000L
 
 /** The first of the rows about the buddy in Settings. */
 private const val BUDDY_ROW = "buddy.shown"
+
+/** How long keys wait for the message box of a new chat. It is there in a few frames, or it does not come. */
+/** The drafts of what could not be made: no id and no name of a session looks like that. */
+internal const val NEW_CHAT = "new:chat"
+internal const val NEW_SESSION = "new:session"
+/** Before the name of a session that has ended: what was typed for it. */
+private const val ENDED = "ended:"

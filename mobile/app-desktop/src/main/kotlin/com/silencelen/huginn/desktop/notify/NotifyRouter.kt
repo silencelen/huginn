@@ -1,6 +1,9 @@
 package com.silencelen.huginn.desktop.notify
 
 import com.silencelen.huginn.data.PanePrompt
+import com.silencelen.huginn.data.ServerClock
+import com.silencelen.huginn.data.localTimeFormat
+import com.silencelen.huginn.ui.WaitWords
 import com.silencelen.huginn.ui.HeadroomRules
 import com.silencelen.huginn.ui.PromptGate
 import com.silencelen.huginn.ui.PromptWords
@@ -397,7 +400,8 @@ class NotifyRouter(
                 NotifyRequest(
                     key = target.key,
                     title = "$session needs you",
-                    body = words?.asks?.takeIf { it.isNotBlank() || words.about.isNotBlank() } ?: "Waiting for your answer",
+                    body = (words?.asks?.takeIf { it.isNotBlank() || words.about.isNotBlank() } ?: "Waiting for your answer") +
+                        prompt?.waitsUntil?.takeIf { it > ServerClock.app.nowMs() }?.let { "\n" + WaitWords.notice(it, localTimeFormat(it)) }.orEmpty(),
                     about = words?.about.orEmpty(),
                     partly = words?.whole == false,
                     unread = unread,

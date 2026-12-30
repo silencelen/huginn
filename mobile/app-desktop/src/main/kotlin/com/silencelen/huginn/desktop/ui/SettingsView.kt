@@ -1,9 +1,12 @@
 package com.silencelen.huginn.desktop.ui
 
+import androidx.compose.foundation.ScrollState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -11,7 +14,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -106,7 +109,9 @@ fun SettingsView(store: AppStore, state: SettingsPaneState) {
     val landing = SettingsScaffoldRules.landing(shown, state.selected)
     val category = landing?.let { SettingsCatalog.category(it) } ?: return
 
-    val scroll = rememberScrollState()
+    val storageOpen by store.storageOpen.collectAsState()
+    val scroll = rememberPlace(state, if (category.id == "updates" && storageOpen) "storage" else category.id)
+    DisposableEffect(state) { onDispose { state.closed() } }
     // ⚠ D-23. THE MARK IS HOISTED so the reveal can be keyed on it. A search hit
     // already decides which row matched and already tells this page to mark it;
     // what nothing did was move the pane to it. See [SettingsReveal].
@@ -120,14 +125,13 @@ fun SettingsView(store: AppStore, state: SettingsPaneState) {
             .onGloballyPositioned { reveal.anchorPane(it.positionInRoot().y) },
     ) {
         CompositionLocalProvider(LocalSettingsReveal provides reveal) {
-            val storageOpen by store.storageOpen.collectAsState()
             // Leaving the Updates drawer closes its sub-page, so coming back lands on the drawer.
             LaunchedEffect(category.id) { if (category.id != "updates") store.openStorage(false) }
             if (category.id == "updates" && storageOpen) {
                 val scope = rememberCoroutineScope()
                 SettingsCategoryPage(
                     title = com.silencelen.huginn.ui.CleanupWords.TITLE,
-                    blurb = "What fills huginn's disk, what it cleaned on its own, and what waits for your approval.",
+                    blurb = "What fills the server's disk, what it cleaned on its own, and what waits for your approval.",
                     scroll = scroll,
                 ) {
                     TextButton(onClick = { store.openStorage(false) }) { Text("Back to ${category.title}") }
@@ -156,6 +160,28 @@ fun SettingsView(store: AppStore, state: SettingsPaneState) {
         // saying so — now on the page's own scroll state rather than a second one.
         PaneScrollbar(scroll)
     }
+}
+
+/**
+ * The scroll of one page of the settings, where it was when somebody left it: another page has another place, and none of them is lost by
+ * a look at a conversation.
+ *
+ * What a page shows comes in bit by bit, so at first it can be too short for that place: they are taken there as soon as it is long enough,
+ * unless they have scrolled by then.
+ */
+@Composable
+private fun rememberPlace(state: SettingsPaneState, page: String): ScrollState {
+    val was = remember(page) { state.placeOf(page) }
+    val scroll = remember(page) { ScrollState(was) }
+    val there = remember(page) { booleanArrayOf(was == 0) }
+    LaunchedEffect(page) {
+        if (there[0]) return@LaunchedEffect
+        val moved = snapshotFlow { (scroll.maxValue.takeIf { it < Int.MAX_VALUE } ?: 0) to scroll.isScrollInProgress }.first { (end, moves) -> moves || end >= was }.second
+        if (!moved) scroll.scrollTo(was)
+        there[0] = true
+    }
+    DisposableEffect(page) { onDispose { state.leftAt(page, if (there[0]) scroll.value else was) } }
+    return scroll
 }
 
 /**
@@ -188,7 +214,7 @@ fun SettingsNavPane(store: AppStore, state: SettingsPaneState) {
  * the two panes cannot ask the daemon the same question twice per frame.
  */
 @Composable
-private fun settingsFacts(store: AppStore, state: SettingsPaneState): SettingsFacts {
+internal fun settingsFacts(store: AppStore, state: SettingsPaneState): SettingsFacts {
     val status by store.status.collectAsState()
     val headroom by store.headroom.collectAsState()
     val devices by store.devices.collectAsState()
@@ -226,6 +252,8 @@ private fun settingsFacts(store: AppStore, state: SettingsPaneState): SettingsFa
         present = present,
         notifyEnabled = notifyEnabled,
         closeToTray = closeToTray,
+        theme = store.settings.theme.collectAsState().value,
+        textSize = store.settings.textSize.collectAsState().value,
         traySupported = isTraySupported,
         deviceEnabled = deviceEnabled,
         update = update,

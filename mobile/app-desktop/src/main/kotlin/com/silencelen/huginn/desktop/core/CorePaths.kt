@@ -25,4 +25,12 @@ internal object CorePaths {
             ?: return null
         return Path.of("/run/user/$uid", "huginn", "core.sock")
     }
+
+    /** The core's `core.json`, which holds no secret. */
+    fun config(env: (String) -> String? = System::getenv, osName: String = System.getProperty("os.name") ?: ""): Path? {
+        env("HUGINN_CONFIG_DIR")?.takeIf { it.isNotBlank() }?.let { return Path.of(it, "core.json") }
+        if (osName.startsWith("Windows")) return Path.of(env("APPDATA")?.takeIf { it.isNotBlank() } ?: return null, "huginn", "core.json")
+        val cfg = env("XDG_CONFIG_HOME")?.takeIf { it.startsWith("/") } ?: (System.getProperty("user.home") + "/.config")
+        return Path.of(cfg, "huginn", "core.json")
+    }
 }

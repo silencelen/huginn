@@ -1,17 +1,15 @@
 package com.silencelen.huginn.desktop
 
+import androidx.compose.runtime.SideEffect
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import com.silencelen.huginn.ui.LinkWords
 import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.collectAsState
-import com.silencelen.huginn.desktop.ui.settings.SettingsFacts
-import com.silencelen.huginn.desktop.ui.settings.desktopProbe
-import com.silencelen.huginn.settings.SettingsCatalog
-import com.silencelen.huginn.settings.Surface as SettingsSurface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -37,6 +35,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.drop
 import com.silencelen.huginn.data.TlsPins
+import com.silencelen.huginn.desktop.notify.LaunchesWhileStarting
 import com.silencelen.huginn.desktop.notify.ActivationNonces
 import com.silencelen.huginn.desktop.notify.ActivationStep
 import com.silencelen.huginn.desktop.notify.Activations
@@ -59,28 +58,9 @@ import com.silencelen.huginn.desktop.notify.TargetKind
 import com.silencelen.huginn.desktop.tray.RavenMark
 import com.silencelen.huginn.desktop.tray.TrayIcons
 import com.silencelen.huginn.desktop.tray.TrayModel
-import com.silencelen.huginn.desktop.ui.Shell
-import com.silencelen.huginn.ui.AppRules
 import com.silencelen.huginn.ui.HeadroomRules
-import com.silencelen.huginn.ui.LocalAttachmentImages
-import com.silencelen.huginn.ui.LocalLinkPeek
-import com.silencelen.huginn.desktop.ui.common.DesktopLinkPeek
-import com.silencelen.huginn.desktop.ui.common.IsOpen
-import com.silencelen.huginn.desktop.ui.common.SeesWhatOpens
-import com.silencelen.huginn.desktop.ui.common.openInBrowser
-import com.silencelen.huginn.desktop.ui.common.rememberLinkUriHandler
-import androidx.compose.ui.platform.LocalUriHandler
-import com.silencelen.huginn.desktop.ui.common.DesktopRowTime
-import com.silencelen.huginn.desktop.ui.common.rememberTerminalVerb
-import com.silencelen.huginn.ui.LocalRowTime
-import com.silencelen.huginn.ui.LocalWrapUpPhrase
-import com.silencelen.huginn.ui.LocalTranscriptMetrics
-import com.silencelen.huginn.ui.TranscriptMetrics
-import com.silencelen.huginn.ui.theme.HuginnTheme
-import com.silencelen.huginn.ui.theme.MonoStyleDesktop
-import com.silencelen.huginn.ui.buddy.LocalBirthPapers
-import com.silencelen.huginn.ui.buddy.LocalBuddyVoice
-import com.silencelen.huginn.ui.buddy.LocalGardenSounds
+import com.silencelen.huginn.desktop.look.AppLook
+import com.silencelen.huginn.desktop.look.WindowGround
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -96,19 +76,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.utf16CodePoint
-import com.silencelen.huginn.desktop.ui.Cheatsheet
-import com.silencelen.huginn.desktop.ui.CommandPalette
-import com.silencelen.huginn.desktop.ui.PaletteItem
-import com.silencelen.huginn.desktop.ui.Shortcut
-import com.silencelen.huginn.desktop.ui.common.Frame
-import com.silencelen.huginn.desktop.ui.isChordDebris
-import com.silencelen.huginn.desktop.ui.keyName
-import com.silencelen.huginn.desktop.ui.match
-import com.silencelen.huginn.desktop.ui.padPanelFits
-import com.silencelen.huginn.desktop.ui.padPanelHasHome
-import com.silencelen.huginn.desktop.ui.padPanelShowing
 import com.silencelen.huginn.desktop.update.BuildInfo
-import com.silencelen.huginn.ui.buddy.LocalBuddyRules
+import com.silencelen.huginn.desktop.ui.AppWindow
+import com.silencelen.huginn.desktop.ui.WindowKeys
 
 /**
  * The Compose Multiplatform desktop client for huginn-appd.
@@ -132,11 +102,13 @@ fun main(args: Array<String>) {
     System.getenv("HUGINN_RENDER_API")?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }?.let {
         System.setProperty("skiko.renderApi", it)
     }
+    SteadyClock.start()
     val settings = DesktopSettings()
     // The Terminal setting, for every "Open in terminal" — the row menus, the
     // palette and the session header's name menu all open through TerminalLaunch
     // without a settings object in reach.
     TerminalLaunch.preferred = { settings.terminalNow() }
+    AppLook.remember(settings)
     val configDir = File(settings.path).parentFile ?: File(System.getProperty("user.home"), ".config")
 
     // FIRST, before anything opens a socket or claims a lease. A protocol
@@ -144,18 +116,25 @@ fun main(args: Array<String>) {
     // this every toast button click would start a second client: two watch
     // streams, two notification claims, two clients fighting over the tmux size
     // lease. Null means an instance was already running and has taken delivery.
-    val instance = SingleInstance.claimOrForward(configDir, Activations.urlFromArgv(args))
+    val instance = SingleInstance.claimOrForward(configDir, Activations.urlFromArgv(args), onHung = StillRunning::ask)
         ?: return
     // Logged because a second window is otherwise unexplained: an app from
     // before the listener's proof, or another account's listener on the port.
     if (instance.handoff == SingleInstance.Handoff.UNPROVEN) {
         AppLog.warn("instance", "the recorded instance did not prove itself and take the link; this launch took over")
     }
+    // From here on another launch is answered, and there is something to look at.
+    StartWindow.show()
+    val early = LaunchesWhileStarting(onSummon = { StartWindow.toFront() })
+    instance.listen(onUrl = early::url, onQuit = early::quit)
 
     val presence = Presence()
     // SupervisorJob: one loop failing (a watch stream against an unreachable
     // route) must not take the poll loop and the UI's coroutines down with it.
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // Before the app's own window: one that opens light and turns dark is a flash in the face.
+    AppLook.follow(settings, scope)
+    scope.launch { AppLook.dark.collect { StartWindow.dress() } }
     // Through huginn core, or this app's own link, for this whole run - decided
     // before the one client is built (docs/design/desktop-via-core.md). An app that
     // still holds its own token hands it to the core here, once.
@@ -167,6 +146,7 @@ fun main(args: Array<String>) {
             pins = TlsPins.decode(settings.tlsPinsNow()).pins,
         ),
         clearOwnCredentials = settings::clearOwnCredentials,
+        onWaiting = StartWindow::say,
     )
     AppLog.info("link", when (link) {
         is CoreBoot.Outcome.ViaCore -> "through huginn core ${link.coreVersion} (${link.url})" + (link.note?.let { " - $it" } ?: "")
@@ -189,10 +169,15 @@ fun main(args: Array<String>) {
     // report had a registered handler xdg-open could not run, and the old line
     // here said "registered" over it. A link that will not open the app is a
     // warning, and the same sentence is on Settings → Notifications.
-    val schemeStatus = SchemeRegistrar.register()
-    println("[huginn] ${schemeStatus.sentence}")
-    if (schemeStatus.ok || !schemeStatus.relevant) AppLog.info("notify", schemeStatus.sentence)
-    else AppLog.warn("notify", schemeStatus.sentence)
+    // ⚠ BESIDE THE START, NOT IN IT: it runs several of the desktop's own tools
+    // one after the other, seconds of them on a first start, and no window waits
+    // for a link nobody has clicked yet.
+    scope.launch(Dispatchers.IO) {
+        val schemeStatus = SchemeRegistrar.register()
+        println("[huginn] ${schemeStatus.sentence}")
+        if (schemeStatus.ok || !schemeStatus.relevant) AppLog.info("notify", schemeStatus.sentence)
+        else AppLog.warn("notify", schemeStatus.sentence)
+    }
 
     // Named in the diagnostics report, because which path a notification took is
     // the first thing worth knowing when one did not arrive. Null for NoNotifier,
@@ -253,6 +238,7 @@ fun main(args: Array<String>) {
     // done (2.5.9).
     setup.open(routeBookEmpty = SetupController.neverConnected(
         routeBookEmpty = settings.routeBookNow().routes.isEmpty(),
+        noToken = settings.tokenNow().isBlank(),
         viaCore = link is com.silencelen.huginn.desktop.core.CoreBoot.Outcome.ViaCore,
     ))
 
@@ -399,7 +385,7 @@ fun main(args: Array<String>) {
                     // A 409 lands here carrying the daemon's own sentence. ORDINARY:
                     // the click was right when it was offered, so it is reported and
                     // never retried.
-                    onFailure = { e -> (e as? HuginnClient.HuginnException)?.message ?: "could not answer" },
+                    onFailure = { e -> LinkWords.of(e, "Could not answer.") },
                 )
             router.answered(a.session)
             // Reported rather than swallowed — a button that may or may not have
@@ -439,7 +425,7 @@ fun main(args: Array<String>) {
             val outcome = runCatching { store.client.undoLadder(a.session) }
                 .fold(
                     onSuccess = { HeadroomRules.undoWords(it) },
-                    onFailure = { e -> (e as? HuginnClient.HuginnException)?.message ?: "could not undo" },
+                    onFailure = { e -> LinkWords.of(e, "Could not undo it.") },
                 )
             store.refreshHeadroom()
             desk.post(
@@ -499,7 +485,7 @@ fun main(args: Array<String>) {
     // An updater or the installer asking the app to quit (SingleInstance.QUIT):
     // handed to the Compose side, where quit() lives.
     val quitAsked = kotlinx.coroutines.flow.MutableStateFlow(false)
-    instance.listen(onUrl = { url -> handle(url) }, onQuit = { quitAsked.value = true })
+    early.ready(onUrl = { url -> handle(url) }, onQuit = { quitAsked.value = true })
 
     // RESUME FROM SLEEP. A suspend black-holes every socket at once; nothing
     // errors on wake, the connection simply hangs until an idle timeout fires —
@@ -576,63 +562,8 @@ fun main(args: Array<String>) {
         val summary by traySummary.collectAsState()
         val closeToTray by settings.closeToTray.collectAsState()
 
-        // The two keyboard-only surfaces. Held here rather than in the shell
-        // because the window's key handler has to know one is up: an overlay
-        // that lets shortcuts through navigates the app behind it while you
-        // are trying to type into it.
-        val paletteOpen = remember { mutableStateOf(false) }
-        val cheatsOpen = remember { mutableStateOf(false) }
-
-        fun newChat(mode: String) {
-            scope.launch {
-                runCatching { store.client.createChat(mode) }
-                    .onSuccess { store.openChat(it.id); store.refreshChats() }
-                    // The shortcut and the palette must not fail SILENTLY while
-                    // the list pane's "+ Ask" reports the same refusal — a key
-                    // that does nothing teaches people the key is broken.
-                    .onFailure { store.noteError(it) }
-            }
-        }
-
-        /**
-         * The pane the page panel would come out of. The rail and the list are
-         * already spoken for, so the window's own width is the wrong number —
-         * this is the same box the two conversation views measure with their own
-         * `BoxWithConstraints`, arrived at from the outside.
-         *
-         * The arithmetic itself is [Splitter.detailWidth], because a COLLAPSED list
-         * takes none of it and subtracting its stored width anyway is how a window
-         * with room to spare gets told it is 320dp too narrow for the page panel.
-         */
-        fun detailWidthDp(): Float = Splitter.detailWidth(
-            windowWidth = windowState.size.width.value,
-            railWidth = Frame.railWidth.value,
-            // THE DRAWN width and the DRAWN collapse, not the persisted ones. A
-            // narrow window folds its list away without writing anything, so
-            // reading the settings file here would tell a one-pane window it is
-            // still paying 320dp for a pane that is not on screen.
-            listWidth = store.listWidthNow(),
-            collapsed = store.listCollapsedNow(),
-        )
-
-        /** Is the page panel actually on screen — the only thing Esc may close. */
-        fun padPanelOnScreen(): Boolean = padPanelShowing(
-            open = store.padPanel.value,
-            view = store.view.value,
-            chatOpen = store.chatId.value != null,
-            sessionOpen = store.sessionName.value != null,
-            padsAvailable = store.padsAvailable.value,
-            detailWidthDp = detailWidthDp(),
-        )
-
-        /** Is there anywhere to put it — which is what the toggle needs to know. */
-        fun padPanelReachable(): Boolean =
-            padPanelHasHome(
-                view = store.view.value,
-                chatOpen = store.chatId.value != null,
-                sessionOpen = store.sessionName.value != null,
-                padsAvailable = store.padsAvailable.value,
-            ) && padPanelFits(detailWidthDp())
+        // Every key, and what the window shows, are in ui/AppWindow.kt: a test has them from there just as they are put together here.
+        val keys = remember { WindowKeys(store, scope) { windowState.size.width.value } }
 
         fun quit() {
             // Every share this computer captures is stopped first (the update's
@@ -763,6 +694,7 @@ fun main(args: Array<String>) {
             }
         }
 
+        keys.hides = { if (coreTray || ownTray) windowVisible.value = false }
         Window(
             onCloseRequest = {
                 // Close-to-tray: the watch stream, the notification router and the
@@ -782,114 +714,10 @@ fun main(args: Array<String>) {
             // covers shortcuts; the running window shows what the process hands
             // AWT, which without this is Java's coffee cup.
             icon = RavenMark.windowIcon(),
-            // PREVIEW, before the focused field — which is the only place this can
-            // be caught. A Ctrl chord's printable character arrives as its own
-            // later event (KEY_TYPED on X11/AWT), so consuming the key press below
-            // does nothing about it: Ctrl+1 switched views AND typed "1" into the
-            // page editor, where the autosave then committed it. See [isChordDebris].
-            onPreviewKeyEvent = { e ->
-                // A certificate that comes by itself waits until they have stopped, and then has Escape for itself.
-                if (e.type == KeyEventType.KeyDown) store.births.typed(e.key)
-                else e.type != KeyEventType.KeyUp && isChordDebris(e.isCtrlPressed, e.isAltPressed, e.utf16CodePoint)
-            },
-            onKeyEvent = { e ->
-                if (e.type != KeyEventType.KeyDown) return@Window false
-                // The table lives in ui/Shortcuts.kt so it can be tested; this
-                // only maps its answer to an action. An overlay swallows
-                // everything but its own dismissal — a palette that navigates
-                // the shell underneath it is a palette you cannot type in.
-                val overlay = paletteOpen.value || cheatsOpen.value
-                // `typing` is left at its default: this shell has no focus signal
-                // to give it — Compose puts the whole window in ONE AWT component,
-                // so nothing out here can see which composable has the caret, and
-                // the only honest way to learn it is for the fields themselves to
-                // say so. The one chord that made that dangerous — Ctrl+digit
-                // leaking its character into a text field — is stopped at the
-                // source in the preview handler above rather than inferred here.
-                val shortcut = keyName(e.key)?.let {
-                    match(e.isCtrlPressed, e.isShiftPressed, e.isAltPressed, it)
-                }
-                when {
-                    // The cheatsheet installs no key handler of its own (the
-                    // palette does, which is why it already closes on Esc), so its
-                    // dismissal keys reach this Window handler. Honour the caption's
-                    // promise — "Esc or F1 closes this" — BEFORE the overlay branch
-                    // swallows every key. Esc (BACK) closes; F1 (CHEATSHEET) toggles.
-                    cheatsOpen.value && (shortcut == Shortcut.BACK || shortcut == Shortcut.CHEATSHEET) -> {
-                        cheatsOpen.value = false; true
-                    }
-                    overlay -> false
-                    shortcut == null -> false
-                    // Ctrl+Shift+H hides to tray. NOT a global hotkey — see the
-                    // note at the foot of this file; it fires only while the
-                    // window has focus, which makes it a hide and not a summon.
-                    shortcut == Shortcut.HIDE_TO_TRAY -> {
-                        if (coreTray || ownTray) windowVisible.value = false
-                        true
-                    }
-                    shortcut == Shortcut.PALETTE -> { paletteOpen.value = true; true }
-                    shortcut == Shortcut.CHEATSHEET -> { cheatsOpen.value = true; true }
-                    shortcut == Shortcut.VIEW_CHATS -> { store.openView(View.CHATS); true }
-                    shortcut == Shortcut.VIEW_SESSIONS -> { store.openView(View.SESSIONS); true }
-                    shortcut == Shortcut.VIEW_STATUS -> { store.openView(View.STATUS); true }
-                    shortcut == Shortcut.VIEW_SETTINGS -> { store.openView(View.SETTINGS); true }
-                    shortcut == Shortcut.VIEW_SCRATCHPADS -> { store.openView(View.SCRATCHPADS); true }
-                    // ⚠ GATED ON THE PROBE, exactly as the rail item is. A chord
-                    // that navigated to a pane the rail refuses to offer would be
-                    // the one way in to a screen that can only 404 — and it is
-                    // SWALLOWED either way, because a key that sometimes reaches
-                    // the field behind it is worse than one that does nothing.
-                    shortcut == Shortcut.VIEW_PROJECTS -> {
-                        if (store.projectsAvailable.value == true) store.openView(View.PROJECTS)
-                        true
-                    }
-                    shortcut == Shortcut.VIEW_APPS -> {
-                        if (store.appsAvailable.value == true) store.openView(View.APPS)
-                        true
-                    }
-                    shortcut == Shortcut.VIEW_GARDEN -> {
-                        if (store.gardenOffered.value) store.openView(View.GARDEN)
-                        true
-                    }
-                    // Only where it can actually appear: toggling a panel into a
-                    // window with no room for it, or into Settings, is a key that
-                    // does nothing and teaches the reader the key is broken.
-                    shortcut == Shortcut.TOGGLE_PAD_PANEL -> { if (padPanelReachable()) store.togglePadPanel(); true }
-                    shortcut == Shortcut.NEW_ASK -> { newChat("ask"); true }
-                    shortcut == Shortcut.NEW_ACT -> { newChat("act"); true }
-                    // Esc closes the PANEL first — but only when the panel is
-                    // really there. It used to consult the FLAG alone, which is
-                    // true in places the panel is never drawn (Settings, a narrow
-                    // window, a daemon with no pages), so Escape silently did
-                    // nothing instead of leaving the conversation.
-                    shortcut == Shortcut.BACK -> {
-                        if (padPanelOnScreen()) store.setPadPanel(false) else store.back()
-                        true
-                    }
-                    shortcut == Shortcut.LIST_PREV -> { store.stepList(-1); true }
-                    shortcut == Shortcut.LIST_NEXT -> { store.stepList(1); true }
-                    // The seam, from the keyboard. Clamping lives in the settings
-                    // store so a drag, a key press and a restored file all pass
-                    // through one set of bounds.
-                    shortcut == Shortcut.SPLIT_NARROWER -> { settings.narrowList(); true }
-                    shortcut == Shortcut.SPLIT_WIDER -> { settings.widenList(); true }
-                    shortcut == Shortcut.SPLIT_RESET -> { settings.resetListWidth(); true }
-                    // Only where there is a list to hide. The same gate as the page
-                    // panel and for the same reason: this writes a persisted flag,
-                    // and flipping it from Status — where no seam is drawn — would
-                    // be a key press with nothing on screen to show for it, then a
-                    // pane that turns out to be missing three views later.
-                    shortcut == Shortcut.TOGGLE_LIST -> {
-                        // Through the store, which is where "is this window narrow
-                        // enough that the pane folded itself" is known. On a wide
-                        // window this is still exactly the persisted flag.
-                        if (Splitter.showsList(store.view.value)) store.toggleList()
-                        true
-                    }
-                    else -> false
-                }
-            },
+            onPreviewKeyEvent = keys::first,
+            onKeyEvent = keys::then,
         ) {
+            WindowGround(window)
             // PRESENCE, from window focus. This is what the notification claim
             // rides on, so it must reflect the desk rather than the process being
             // alive.
@@ -952,7 +780,7 @@ fun main(args: Array<String>) {
                 snapshotFlow { windowInfo.isWindowFocused }.collect {
                     windowFocused.value = it
                     presence.setFocused(it)
-                    if (it) store.readMotion()
+                    if (it) { store.readMotion(); AppLook.again() }
                 }
             }
 
@@ -983,187 +811,17 @@ fun main(args: Array<String>) {
             }
 
             LaunchedEffect(Unit) { store.start() }
+            LaunchedEffect(Unit) {
+                withFrameNanos { } // this one is drawn, too, before the start's window goes
+                StartWindow.close()
+            }
 
             // An activation that started the process, replayed once there is a
             // window and a store to act on.
             LaunchedEffect(Unit) { startupUrl?.let { handle(it) } }
 
-            // Above all that can open something.
-            SeesWhatOpens(store.open)
-
-            // The SAME theme the phone applies, told three things about this window:
-            // dark outright (a light scheme nobody has asked for is a scheme nobody
-            // has checked), mono two points larger (arm's length, not reading
-            // distance), and a root Surface — which is load-bearing and silent when
-            // missing, because `LocalContentColor` defaults to BLACK and only a
-            // Surface provides it. The phone's root is a Scaffold and needs none.
-            HuginnTheme(darkTheme = true, rowMetrics = com.silencelen.huginn.ui.system.DesktopRowMetrics, monoStyle = MonoStyleDesktop, rootSurface = true) {
-                // The one thing the shared transcript rows cannot work out for
-                // themselves: a bubble sized as 90% of a phone is a bubble; 90% of a
-                // 1280pt window is a bar. Full width with a reading-measure cap, set
-                // once here so every surface that renders transcript rows — chat now,
-                // the session view in 3c — gets the same answer.
-                CompositionLocalProvider(
-                    LocalTranscriptMetrics provides TranscriptMetrics(
-                        userBubbleFraction = 1f,
-                        userBubbleMaxWidth = 640.dp,
-                        // Tighter than the phone's 9/8. The same rhythm that
-                        // reads as comfortable under a thumb reads as loose
-                        // under a mouse, where the eye travels further per
-                        // screen and the reader is scanning rather than
-                        // dwelling. The phone keeps its own numbers by default.
-                        rowSpacing = 6.dp,
-                        rowPadding = 4.dp,
-                    ),
-                    // Photo attachments render as real thumbnails; without this
-                    // (or against an old daemon) the rows fall back to the pill.
-                    LocalAttachmentImages provides store.attachmentImages,
-                    LocalBuddyVoice provides store.buddyVoice,
-                    LocalBirthPapers provides store.births,
-                    LocalBuddyRules provides store.buddyRules,
-                    LocalGardenSounds provides store.gardenSounds,
-                    com.silencelen.huginn.ui.LocalSentFiles provides store.sentFiles,
-                    // A link in an answer opens in the browser — http(s) ONLY, and
-                    // never this app's own `huginn://`, which is fingerprint-gated
-                    // precisely because it is reachable from outside. What cannot
-                    // be opened is copied instead of failing silently.
-                    LocalUriHandler provides rememberLinkUriHandler { url ->
-                        runCatching {
-                            java.awt.Toolkit.getDefaultToolkit().systemClipboard
-                                .setContents(java.awt.datatransfer.StringSelection(url), null)
-                        }
-                    },
-                    // Where a link goes, on hover, in a tooltip — a pointer can ask
-                    // a question of a thing without doing anything to it.
-                    LocalLinkPeek provides DesktopLinkPeek,
-                    // Hover a message, see when it was written. The phone leaves
-                    // this at its no-op default and reveals times on long-press.
-                    LocalRowTime provides DesktopRowTime,
-                    // The host's wrap-up wording, so a phrase the DAEMON typed
-                    // into the pane is drawn as a system row rather than as
-                    // something the reader wrote (D-28). Null against a daemon
-                    // that does not publish one, which is the old behaviour.
-                    LocalWrapUpPhrase provides store.status.collectAsState().value?.softEndPhrase,
-                ) {
-                    // The same verb the row menus carry, for the palette's
-                    // "Open <session> in terminal" on the session that is open.
-                    val terminalVerb = rememberTerminalVerb(store)
-                    androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
-                        Shell(store)
-                        // Over everything, the core gate included, until the app quits.
-                        val installing by store.updater.installing.collectAsState()
-                        com.silencelen.huginn.desktop.ui.InstallingOverlay(installing)
-                        if (installing != null) IsOpen(store.open)
-                    }
-
-                    if (paletteOpen.value) {
-                        IsOpen(store.open)
-                        CommandPalette(
-                            chats = store.chats.collectAsState().value,
-                            sessions = store.sessions.collectAsState().value,
-                            pads = if (store.padsAvailable.collectAsState().value == true) {
-                                store.pads.collectAsState().value
-                            } else {
-                                emptyList()
-                            },
-                            // The drawers this host actually has, so the palette
-                            // cannot offer one the Settings list does not show.
-                            settings = SettingsCatalog.visibleCategories(
-                                desktopProbe(
-                                    SettingsFacts(
-                                        status = store.status.collectAsState().value,
-                                        headroom = store.headroom.collectAsState().value,
-                                    ),
-                                ),
-                                SettingsSurface.DESKTOP,
-                            ),
-                            projects = store.projects.collectAsState().value,
-                            apps = store.apps.collectAsState().value.apps,
-                            // The SAME list the rail is drawn from: a palette row
-                            // onto a feature this daemon does not have is the one
-                            // door a reader who cannot find something walks into.
-                            offered = com.silencelen.huginn.desktop.ui.railViews(
-                                store.padsAvailable.collectAsState().value,
-                                store.projectsAvailable.collectAsState().value,
-                                store.appsAvailable.collectAsState().value,
-                                store.gardenOffered.collectAsState().value,
-                            ),
-                            // "Open <session> in terminal", for the session that is
-                            // open — and only one the CLI can open as named, the
-                            // same gate the row menu applies.
-                            terminal = store.sessionName.collectAsState().value
-                                ?.takeIf { TerminalLaunch.problem(it) == null }
-                                ?.let { name ->
-                                    val title = store.sessions.collectAsState().value.firstOrNull { it.name == name }?.title
-                                    com.silencelen.huginn.desktop.ui.TerminalTarget(name, title, terminalVerb.label)
-                                },
-                            onDismiss = { paletteOpen.value = false },
-                            onPick = { item ->
-                                paletteOpen.value = false
-                                when (item) {
-                                    is PaletteItem.OpenChat -> store.openChat(item.id)
-                                    is PaletteItem.OpenSession -> store.openSession(item.name)
-                                    is PaletteItem.OpenTerminal -> terminalVerb.open(item.name)
-                                    is PaletteItem.OpenSettings -> store.openSettings(item.categoryId)
-                                    is PaletteItem.OpenScratchpad -> {
-                                        store.openView(View.SCRATCHPADS)
-                                        scope.launch { store.openPad(item.id) }
-                                    }
-                                    is PaletteItem.OpenProject -> store.openProject(item.id)
-                                    // Straight to the browser, not to the pane:
-                                    // the row's whole purpose is the address, and
-                                    // a palette hit that landed on a list the
-                                    // reader then has to search again is a step
-                                    // backwards. A URL that will not open is
-                                    // copied instead of silently doing nothing.
-                                    // The palette only lists openable rows; the
-                                    // address is judged again here, as the
-                                    // link handler judges every link twice.
-                                    is PaletteItem.OpenApp ->
-                                        if (AppRules.urlProblem(item.url) != null || !openInBrowser(item.url)) {
-                                            store.openView(View.APPS)
-                                        }
-                                    is PaletteItem.Verb -> when (item.shortcut) {
-                                        Shortcut.NEW_ASK -> newChat("ask")
-                                        Shortcut.NEW_ACT -> newChat("act")
-                                        Shortcut.NEW_LOCAL -> scope.launch {
-                                            runCatching { store.startLocalChat() }
-                                                .onFailure { store.noteError(it) }
-                                        }
-                                        Shortcut.VIEW_STATUS -> store.openView(View.STATUS)
-                                        Shortcut.VIEW_GARDEN -> store.openView(View.GARDEN)
-                                        Shortcut.VIEW_SETTINGS -> store.openView(View.SETTINGS)
-                                        Shortcut.VIEW_SCRATCHPADS -> store.openView(View.SCRATCHPADS)
-                                        Shortcut.VIEW_PROJECTS -> store.openView(View.PROJECTS)
-                                        Shortcut.VIEW_APPS -> store.openView(View.APPS)
-                                        // Same gate as the chord: the verb is
-                                        // offered from everywhere, and it can
-                                        // only do anything in a conversation.
-                                        Shortcut.TOGGLE_PAD_PANEL ->
-                                            if (padPanelReachable()) store.togglePadPanel() else store.openView(View.SCRATCHPADS)
-                                        // Same gate as the chord: a seam that is
-                                        // not drawn has nothing to toggle.
-                                        Shortcut.TOGGLE_LIST ->
-                                            if (Splitter.showsList(store.view.value)) store.toggleList()
-                                        else -> Unit
-                                    }
-                                }
-                            },
-                        )
-                    }
-                    // F1, or the Appearance & behaviour row that asks for the same
-                    // sheet — one overlay either way, because the key handler has
-                    // to know when one is up.
-                    val cheatsFromSettings by store.cheatsheet.collectAsState()
-                    if (cheatsOpen.value || cheatsFromSettings) {
-                        IsOpen(store.open)
-                        Cheatsheet {
-                            cheatsOpen.value = false
-                            store.closeCheatsheet()
-                        }
-                    }
-                }
-            }
+            SideEffect { store.keyboard.ahead.turn = nextTurn; store.keyboard.drawn.soon = nextTurn }
+            AppWindow(store, keys)
         }
     }
 }

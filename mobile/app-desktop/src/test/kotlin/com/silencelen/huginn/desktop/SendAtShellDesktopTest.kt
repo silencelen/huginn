@@ -46,13 +46,17 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.test.SkikoComposeUiTest
 
 /**
  * The box under a session is there on every tab. Where only a shell is left in the pane the server refuses a text with its
  * Enter: on the Screen tab, where the person sees that shell, it goes there all the same; anywhere else, and while the tab
  * still shows Claude Code's own prompt, it was a message for Claude, and stays in the box.
  */
-@OptIn(ExperimentalTestApi::class)
+@OptIn(ExperimentalTestApi::class, InternalComposeUiApi::class)
 class SendAtShellDesktopTest {
     private val whole = """{"text":"ls -la","keys":["Enter"]}"""
     private val alone = """{"text":"ls -la"}"""
@@ -146,6 +150,24 @@ class SendAtShellDesktopTest {
         assertEquals(2, rig.asked.size, "${rig.asked}")
     }
 
+    /** A paste, dictation, a text expander and fast fingers are all faster than a frame. */
+    @Test
+    fun `Enter sends what stands in the box, also what has not been drawn yet, and what follows at once is a message of its own`() {
+        val keys = java.awt.Canvas()
+        val (asked, left) = fromTheBox(SessionTab.CONVERSATION, Rig(trip = 1500), "the word finish", typed = { line ->
+            fun key(key: Key, letter: Char? = null, shift: Boolean = false) {
+                scene.sendKeyEvent(KeyEvent(key, KeyEventType.KeyDown, isShiftPressed = shift))
+                letter?.let { scene.sendKeyEvent(KeyEvent(Key.Unknown, KeyEventType.Unknown, codePoint = it.code, nativeEvent = java.awt.event.KeyEvent(keys, java.awt.event.KeyEvent.KEY_TYPED, 0, 0, 0, it))) }
+                scene.sendKeyEvent(KeyEvent(key, KeyEventType.KeyUp))
+            }
+            runOnUiThread { line.forEach { key(Key.A, it) }; key(Key.Enter); key(Key.Enter); "next".forEach { key(Key.A, it) }; key(Key.Enter, shift = true); key(Key.A, 'x') }
+        })
+        assertEquals(1, asked.count { "the word finish" in it }, "$asked")
+        assertTrue(asked.none { "next" in it }, "$asked")
+        // This stand-in refuses it, so it comes back: before what was typed since, and not in its place.
+        assertEquals("the word finish\n\nnext\nx", left)
+    }
+
     /** It stands at the prompt: back in the box, the next Send would put it there twice. */
     @Test
     fun `an Enter that fails leaves the text at the prompt, and says so`() = Rig(enterFails = true).use { rig ->
@@ -157,7 +179,7 @@ class SendAtShellDesktopTest {
     }
 
     /** What the box itself does, typed into and sent with the Enter key, on each tab. [lines]: one sent after the other, without a wait. */
-    private fun fromTheBox(tab: SessionTab, with: Rig = Rig(), vararg lines: String = arrayOf("ls -la")): Pair<List<String>, String> {
+    private fun fromTheBox(tab: SessionTab, with: Rig = Rig(), vararg lines: String = arrayOf("ls -la"), typed: (SkikoComposeUiTest.(String) -> Unit)? = null): Pair<List<String>, String> {
         val dir = Files.createTempDirectory("huginn-send-at-shell").toFile()
         val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         var left = ""
@@ -183,14 +205,15 @@ class SendAtShellDesktopTest {
                     val box = onNode(hasSetTextAction())
                     box.performClick()
                     for (line in lines) {
+                        if (typed != null) { frames(); typed(line); frames(); continue }
                         box.performTextInput(line)
                         frames()
                         box.performKeyInput { pressKey(Key.Enter) }
                         frames()
                     }
                     val until = System.currentTimeMillis() + 5_000
-                    fun back() = store.drafts.drafts.value.values.any { it.isNotEmpty() }
-                    fun over() = rig.ran.size >= lines.size || back() || (lines.size == 1 && rig.c.draftNotice.value != null)
+                    fun back() = store.drafts.drafts.value.values.any { if (typed == null) it.isNotEmpty() else lines.first() in it }
+                    fun over() = if (typed != null) back() else rig.ran.size >= lines.size || back() || (lines.size == 1 && rig.c.draftNotice.value != null)
                     while (System.currentTimeMillis() < until && !(rig.asked.isNotEmpty() && over())) { frames(2); Thread.sleep(20) }
                     frames()
                     left = store.drafts.drafts.value.values.joinToString("|")
@@ -239,7 +262,8 @@ class SendAtShellDesktopTest {
     /** Behind that text it would be part of the same command. Its own text is in no danger to be there, and comes back. */
     @Test
     fun `a line behind one that may stand at the prompt is not typed, and comes back`() {
-        val rig = Rig(textLost = true, trip = 200)
+        // Long enough that the second line is sent while the first is still on its way, on a busy machine too.
+        val rig = Rig(textLost = true, trip = 1_200)
         val (asked, left) = fromTheBox(SessionTab.SCREEN, rig, "rm -r build", "ls")
         assertEquals(listOf("""{"text":"rm -r build","keys":["Enter"]}""", """{"text":"rm -r build"}"""), asked)
         assertEquals("ls", left)

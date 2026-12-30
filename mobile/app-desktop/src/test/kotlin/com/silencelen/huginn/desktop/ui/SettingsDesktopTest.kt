@@ -177,7 +177,7 @@ class SettingsDesktopTest {
                 live().copy(update = UpdateState.Ready("1.2.0", File("x"), "", installable = true)),
             ),
         )
-        assertEquals("1.1.0 · appd 3.1.0", SettingsSummaries.of("about", live()))
+        assertEquals("1.1.0 · Huginn server 3.1.0", SettingsSummaries.of("about", live()))
     }
 
     // ----------------------------------------------------------------- probe

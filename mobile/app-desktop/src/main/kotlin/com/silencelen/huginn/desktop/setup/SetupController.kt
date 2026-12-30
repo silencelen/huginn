@@ -6,6 +6,7 @@ import com.silencelen.huginn.settings.SetupFlow
 import com.silencelen.huginn.settings.SetupState
 import com.silencelen.huginn.settings.SetupStep
 import com.silencelen.huginn.settings.StepStatus
+import com.silencelen.huginn.ui.LinkWords
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -162,6 +163,13 @@ class SetupController(
         _visible.value = true
     }
 
+    /** Back into the flow where it was left; from its beginning where it had been finished. */
+    fun resume() {
+        if (_state.value.finished) { rerun(); return }
+        _visible.value = true
+        recheck()
+    }
+
     /** The dormant local-AI card's door: the same flow, opened at its step. */
     fun openAt(step: SetupStep) {
         put(_state.value.copy(current = step, finished = false))
@@ -306,6 +314,18 @@ class SetupController(
         }
     }
 
+    /**
+     * The current step's field was changed: what was found out about the old text says nothing of the new one. Its answer is taken
+     * away, a refusal and a pass alike, so that the step's button checks what stands there now.
+     */
+    fun edited() {
+        if (_busy.value) return
+        val s = _state.value
+        if (s.finished || s.statusOf(s.current) == StepStatus.Pending) return
+        _note.value = null
+        put(SetupFlow.retry(s))
+    }
+
     /** The notification step's honest answer, from the only witness there is. */
     fun answerNotify(seen: Boolean) {
         _awaitingAnswer.value = false
@@ -359,7 +379,14 @@ class SetupController(
                 when (step) {
                     SetupStep.ROUTE -> record(step, probes.route())
                     SetupStep.TOKEN -> record(step, probes.token())
-                    SetupStep.CLAUDE -> record(step, probes.claude())
+                    // Found and not signed in is not "ready": it is the reader's move, and no green tick stands beside that.
+                    SetupStep.CLAUDE -> probes.claude().let { r ->
+                        val said = r.getOrNull()
+                        if (said != null && NOT_SIGNED_IN in said) {
+                            if (_state.value.current == step) _note.value = said
+                            settle(step, StepStatus.Checked(said))
+                        } else record(step, r)
+                    }
                     SetupStep.DEVICE -> record(step, probes.device())
                     SetupStep.LOCAL_AI -> when (val o = probes.localAi()) {
                         is LocalAiOutcome.Serving -> settle(step, StepStatus.Passed(o.detail))
@@ -478,9 +505,14 @@ class SetupController(
          * Whether this install has never been connected: an empty route book of
          * its own AND no huginn core carrying it. Through the core the book stays
          * empty by design (the core holds the addresses), so emptiness alone
-         * raised setup on every launch.
+         * raised setup on every launch. An address with no token is no
+         * connection either: setup's first step was done, and its second was not.
          */
-        fun neverConnected(routeBookEmpty: Boolean, viaCore: Boolean): Boolean = routeBookEmpty && !viaCore
+        fun neverConnected(routeBookEmpty: Boolean, viaCore: Boolean, noToken: Boolean = false): Boolean =
+            (routeBookEmpty || noToken) && !viaCore
+
+        /** What [SetupProbes.claude] says of a Claude Code that this account has never run. */
+        const val NOT_SIGNED_IN: String = "never run as this account"
 
         const val NOTIFY_ASK: String =
             "A test notification has just been posted. Did it appear on this screen?"
@@ -492,12 +524,11 @@ class SetupController(
          * not a verdict on the machine.
          */
         const val NOTIFY_MISSED: String =
-            "nothing appeared. huginn will keep alerting your other devices for anything that needs you; " +
-                "Notifications in Settings shows which path this computer is using."
+            "Nothing appeared. Your other devices are still told when something needs you. Notifications in Settings says how this computer is told."
 
-        /** A throwable's own sentence, never its class name if it has one. */
-        fun reason(t: Throwable): String =
-            t.message?.takeIf { it.isNotBlank() } ?: (t::class.simpleName ?: "did not answer")
+        /** A throwable's own sentence, never its class name if it has one. A step's own is said as it stands; what a network says is put into words. */
+        fun reason(t: Throwable): String = t.message?.takeIf { t is IllegalStateException && it.isNotBlank() }
+            ?: LinkWords.of(t, t::class.simpleName ?: "did not answer", asked = false)
     }
 }
 

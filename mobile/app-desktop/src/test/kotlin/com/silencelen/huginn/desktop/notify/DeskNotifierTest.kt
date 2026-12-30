@@ -145,7 +145,7 @@ class DeskNotifierTest {
         soon()
         assertEquals(listOf("-sess:website", "+${DeskNotifier.ALL}!"), w.since())
         w.up.values.single().let {
-            assertEquals("3 are waiting for you" to "website, photos, recipes", it.title to it.body)
+            assertEquals("3 need you" to "website, photos, recipes", it.title to it.body)
             assertEquals(NavTarget.SESSION_LIST, it.target)
         }
         w.telling.value = true
@@ -408,7 +408,7 @@ class DeskNotifierTest {
         backgroundScope.launch { desk.live() }
         for (who in listOf("a", "b", "c")) desk.post(NotifyRequest("sess:$who", "$who needs you", "Shall I?", urgent = true, NavTarget(TargetKind.SESSIONS, who)))
         pass(60 * 60_000)
-        assertEquals(listOf("3 are waiting for you"), balloons)
+        assertEquals(listOf("3 need you"), balloons)
     }
 
     @Test

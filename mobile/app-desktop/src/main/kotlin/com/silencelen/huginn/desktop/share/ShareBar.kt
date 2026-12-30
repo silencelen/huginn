@@ -14,7 +14,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import com.silencelen.huginn.data.Shares
 import com.silencelen.huginn.ui.SharingBanner
-import com.silencelen.huginn.ui.theme.HuginnTheme
+import com.silencelen.huginn.desktop.look.DesktopTheme
+import com.silencelen.huginn.desktop.look.WindowGround
 import javax.swing.WindowConstants
 
 /**
@@ -130,7 +131,9 @@ fun ShareBarWindow(shares: DesktopShares) {
             }
             if (!window.isAlwaysOnTop) window.isAlwaysOnTop = true
         }
-        HuginnTheme(darkTheme = true, rowMetrics = com.silencelen.huginn.ui.system.DesktopRowMetrics, rootSurface = true) {
+        WindowGround(window)
+        // Sized for the letters as they are: the text size is the main window's.
+        DesktopTheme(textScale = 1f) {
             ShareBarRows(rows, onStop = { shares.stop(it) }, modifier = Modifier.fillMaxSize())
         }
     }

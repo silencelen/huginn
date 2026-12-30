@@ -228,4 +228,19 @@ class NotifyRouterNonceTest {
         r.onDigest(watch("idle", calm.copy(laddered = mapOf("main" to "opus"))))
         assertEquals(emptyList(), backend.posted.single().actions)
     }
+
+    /** The server's words for a notice have the time already, by the clock on the server's wall: another zone is another time. */
+    @Test
+    fun `a needs-you toast says once until when it waits`() {
+        val until = System.currentTimeMillis() + 100_000
+        prompt = prompt!!.copy(question = "Do you want to proceed?", bodyDigest = "d", waitsUntil = until,
+            body = "Wants to run a command that deletes files\n\nrm -r old\nIt waits until 09:32.\n\nDo you want to proceed?")
+        val backend = Recorder()
+        val r = router(backend)
+        r.onDigest(watch("running"))
+        r.onDigest(watch("attention"))
+        val toast = backend.posted.last()
+        val said = toast.about + "\n" + toast.body
+        assertEquals(1, Regex("It waits until ").findAll(said).count(), said)
+    }
 }

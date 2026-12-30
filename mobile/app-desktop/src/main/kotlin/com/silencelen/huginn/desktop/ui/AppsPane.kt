@@ -14,7 +14,7 @@ import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -100,16 +100,15 @@ fun AppsPane(store: AppStore) {
         ) {
             Text("No apps yet", style = MaterialTheme.typography.titleMedium)
             Text(
-                "An app is something huginn makes and hosts itself — a dashboard, a tool, a lab. " +
-                    "huginn lists them, says whether each one answered when it was last probed " +
-                    "and whether your devices can reach it, and opens them in your browser.",
+                "An app is something Huginn makes and hosts itself, such as a dashboard or a tool. Huginn shows whether each one " +
+                "answers and whether your devices can open it.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.widthIn(max = Frame.prose).padding(top = 8.dp),
             )
             Spacer(Modifier.height(10.dp))
-            TextButton(onClick = { form = AppForm(); adding = true }) { Text("Add one") }
+            TextButton(onClick = { form = AppForm(); adding = true }) { Text("Add an app") }
         }
     } else {
         // ⚠ THE HEADER SPANS THE PANE; THE ROWS KEEP THE READING CAP. The pane

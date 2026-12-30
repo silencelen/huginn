@@ -74,6 +74,7 @@ import com.silencelen.huginn.data.GardenPlace
 import com.silencelen.huginn.data.GardenRockets
 import com.silencelen.huginn.data.GardenSaid
 import com.silencelen.huginn.data.GardenSeats
+import com.silencelen.huginn.data.GardenState
 import com.silencelen.huginn.data.GardenStory
 import com.silencelen.huginn.data.GardenSunset
 import com.silencelen.huginn.data.GardenTelling
@@ -287,6 +288,13 @@ abstract class GardenRig {
     @Volatile protected var lit = false
     /** Until this is done the server does not answer whoever says that they are. */
     @Volatile protected var hears: CompletableDeferred<Unit>? = null
+    /**
+     * No frame is painted for as long as the garden says this: the next one has what the server answers by then.
+     *
+     * ⚠ WHAT IS SO ONLY UNTIL THE SERVER HAS ANSWERED IS SEEN FOR A FRAME OR TWO, OR NOT AT ALL: on a busy machine the answer can be here first.
+     * Whoever looks for that says which of the two comes first: with [hears] it is the frame, and with this the answer.
+     */
+    @Volatile protected var skips: (GardenState) -> Boolean = { false }
     @Volatile protected var fireworks: List<Long>? = null
     /** The row in which the sky ends, for each column of the land, when that says so. */
     @Volatile protected var ends = emptyList<Int>()
@@ -725,6 +733,7 @@ abstract class GardenRig {
         clock = { here.currentTime }
         playing.value = moves
         setContent {
+            LaunchedEffect(Unit) { keeper.state.collect { waitsFor("the answer after that") { !skips(keeper.state.value) } } }
             HuginnTheme(darkTheme = true) {
                 CompositionLocalProvider(LocalLayoutDirection provides way, LocalDensity provides Density(1f, letters), LocalSentFiles provides files, LocalWindowInfo provides window) {
                     under()
@@ -773,6 +782,16 @@ abstract class GardenRig {
             mainClock.advanceTimeByFrame()
         }
         settle()
+    }
+
+    /** The client asks again until all of that is here, before another frame of the page. */
+    protected fun has(what: String, there: () -> Boolean) {
+        keeper.look()
+        waitsFor(what, there)
+    }
+    private fun waitsFor(what: String, there: () -> Boolean) {
+        val end = System.nanoTime() + 10_000_000_000
+        while (!there()) { check(System.nanoTime() < end) { "waited 10 s for $what" }; Thread.sleep(3) }
     }
 
     protected fun ComposeUiTest.node(what: String) = onNodeWithTag("$GARDEN_TAG.$what", useUnmergedTree = true)

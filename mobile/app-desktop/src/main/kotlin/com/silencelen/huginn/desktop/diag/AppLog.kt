@@ -4,6 +4,8 @@ import com.silencelen.huginn.desktop.AppStore
 import com.silencelen.huginn.desktop.DesktopSettings
 import com.silencelen.huginn.desktop.update.BuildInfo
 import com.silencelen.huginn.desktop.update.UpdateState
+import com.silencelen.huginn.ui.CauseLog
+import com.silencelen.huginn.ui.LinkWords
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.io.File
@@ -44,6 +46,9 @@ object AppLog : RingLog(defaultLogFile()) {
     fun attach(store: AppStore) {
         AppLog.info("app", "started ${BuildInfo.VERSION} on ${platform()} (${if (DesktopSettings.isPackaged()) "packaged" else "unpackaged"})")
         installUncaughtHandler()
+        // What stands behind "Your server cannot be reached." and its like, where somebody can find it afterwards. Never with the token in it:
+        // no text that comes here is made with one, and one that were would lose it here.
+        LinkWords.log = CauseLog { raw -> warn("link", store.settings.tokenNow().let { if (it.isBlank()) raw else raw.replace(it, "<token>") }) }
 
         store.scope.launch {
             var seen = false

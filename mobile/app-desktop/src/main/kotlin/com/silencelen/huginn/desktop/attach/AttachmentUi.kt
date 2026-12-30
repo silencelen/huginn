@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.silencelen.huginn.ui.system.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material.icons.Icons
@@ -181,16 +181,19 @@ fun Modifier.attachmentDropTarget(
     controller: AttachmentController,
     onText: (String) -> Unit,
     onDragOver: (Boolean) -> Unit,
+    /** Before anything of a drop is taken. */
+    onDrops: () -> Unit = {},
 ): Modifier {
     // rememberUpdatedState, because the target object is remembered across
     // recompositions and would otherwise keep calling the FIRST composition's
     // lambdas — which close over the first frame's draft text.
     val text by rememberUpdatedState(onText)
     val over by rememberUpdatedState(onDragOver)
+    val drops by rememberUpdatedState(onDrops)
     val target = remember(controller) {
         object : DragAndDropTarget {
             override fun onDrop(event: DragAndDropEvent): Boolean {
-                over(false)
+                over(false); drops()
                 val t = runCatching { event.awtTransferable }.getOrNull()
                 return AwtTransfer.consume(t, controller, text)
             }

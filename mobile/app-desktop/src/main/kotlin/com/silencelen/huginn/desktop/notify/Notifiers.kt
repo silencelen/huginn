@@ -89,7 +89,7 @@ object Notifiers {
      * words the startup log and `Copy diagnostics` already use.
      */
     const val NOWHERE_TO_POST: String =
-        "nothing on this computer can show a notification: no system tray and no libnotify"
+        "This computer cannot show notifications: it has no system tray and no libnotify"
 
     /**
      * Which backend a notification would actually take, as one word for a
@@ -123,9 +123,9 @@ object Notifiers {
      */
     fun pathSummary(name: String?): String =
         if (pathWords(name) == "none") {
-            "$NOWHERE_TO_POST. Anything that needs you goes to your other devices instead."
+            "$NOWHERE_TO_POST. What needs you goes to your other devices."
         } else {
-            "Posted as ${pathWords(name)} while this window is claiming the route (${name?.trim()})."
+            "Shown as ${pathWords(name)} while you are at this window (${name?.trim()})."
         }
 
     /**
@@ -167,8 +167,7 @@ object Notifiers {
         // other way to make a page unreadable. This says the CONSEQUENCE for the
         // control it is attached to; that row says why.
         pathWords(name) == "none" ->
-            "claiming nothing — there is no way to show a notification on this computer, " +
-                "so your other devices are alerted whatever this is set to"
+            "There is no way to show a notification on this computer, so what needs you goes to your other devices either way."
         present -> "claiming: this window has been attended recently"
         else -> "not claiming: window hidden or unattended, so your other devices are alerted"
     }
@@ -192,7 +191,7 @@ object Notifiers {
         if (notifier.canDeliver()) {
             null
         } else {
-            "$NOWHERE_TO_POST. huginn will keep alerting your other devices for anything that needs you."
+            "$NOWHERE_TO_POST. What needs you still goes to your other devices."
         }
 
     /** One honest line for the log at startup, and for the diagnostics blob. */

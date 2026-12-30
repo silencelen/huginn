@@ -34,6 +34,7 @@ object PrivateFiles {
 
     private val OWNER_RW: Set<PosixFilePermission> = PosixFilePermissions.fromString("rw-------")
     private val OWNER_RWX: Set<PosixFilePermission> = PosixFilePermissions.fromString("rwx------")
+    private const val STICKY = 0b001_000_000_000
 
     /** True where the default filesystem has POSIX modes at all. */
     val posix: Boolean by lazy { FileSystems.getDefault().supportedFileAttributeViews().contains("posix") }
@@ -41,7 +42,8 @@ object PrivateFiles {
     /**
      * Makes [dir] exist, owner-only. Created 0700 (with any missing parents, as
      * the XDG spec asks); an existing one that is wider is narrowed, so an
-     * install made before this rule gets it too.
+     * install made before this rule gets it too. Never one that all share, as
+     * `/tmp`: nobody else could use it any more.
      */
     fun dir(dir: File) {
         val p = dir.toPath()
@@ -51,12 +53,15 @@ object PrivateFiles {
         }
         if (Files.isDirectory(p)) {
             runCatching {
-                if (Files.getPosixFilePermissions(p) != OWNER_RWX) Files.setPosixFilePermissions(p, OWNER_RWX)
+                if (Files.getPosixFilePermissions(p) != OWNER_RWX && !shared(p)) Files.setPosixFilePermissions(p, OWNER_RWX)
             }
             return
         }
         Files.createDirectories(p, PosixFilePermissions.asFileAttribute(OWNER_RWX))
     }
+
+    /** Everybody may put something there, and take away only their own (the sticky bit). */
+    private fun shared(p: Path): Boolean = (Files.getAttribute(p, "unix:mode") as Int) and STICKY != 0
 
     /**
      * Puts [bytes] at [target], replacing it, by way of [tmp] in the same

@@ -1,7 +1,8 @@
 package com.silencelen.huginn.desktop.ui.settings
 
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.material3.Button
+import com.silencelen.huginn.ui.LinkWords
+import com.silencelen.huginn.ui.system.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,12 +42,13 @@ internal fun ColumnScope.CoreHostSection(store: AppStore, via: CoreBoot.Outcome.
     var adding by remember { mutableStateOf("") }
 
     suspend fun refresh() {
-        book = runCatching { core.routes() }.onFailure { message = "huginn core did not answer: ${it.message}" }.getOrNull() ?: book
+        book = runCatching { core.routes() }.onFailure { message = LinkWords.CORE_AWAY }.getOrNull() ?: book
     }
     fun act(what: suspend () -> CoreRoutes) {
         scope.launch {
             runCatching { what() }.onSuccess { book = it; message = null }
-                .onFailure { message = (it as? CoreClient.CoreError)?.message ?: it.message }
+                // What the core says of the server is a sentence; when it says nothing, it is the core that is not there.
+                .onFailure { message = if (it is CoreClient.CoreError) LinkWords.of(it, "Not changed.") else LinkWords.CORE_AWAY }
         }
     }
     LaunchedEffect(via.socket) {
@@ -61,24 +63,24 @@ internal fun ColumnScope.CoreHostSection(store: AppStore, via: CoreBoot.Outcome.
     // was `host.link`, an id the catalog never had — nothing could arrive at it.)
     SettingsReadOnlyRow(
         id = "host.route",
-        title = "Link to huginn",
+        title = "Connection",
         value = "through huginn core ${via.coreVersion}",
-        summary = "huginn core keeps the token and proves huginn's certificate; this app sends " +
-            "everything through it and keeps no credential of its own." + (via.note?.let { " At this start: $it." } ?: ""),
+        summary = "huginn core, the background service on this computer, keeps the token, makes sure that it talks to your server and " +
+            "no other, and passes on everything this app sends." + (via.note?.let { " At this start: $it." } ?: ""),
         highlighted = SettingsRowStyle.isHighlighted("host.route", mark),
         modifier = revealMark("host.route"),
     )
     val routes = book?.routes.orEmpty()
     for (r in routes) {
         // Pinning picks one address over the others: with one address there is
-        // nothing to pick (run 3 showed a lone "Pin"). A pin left from before
+        // nothing to pick (run 3 showed a lone "Always use"). A pin left from before
         // stays undoable.
         if (routes.size > 1 || r.pinned) {
             SettingsActionRow(
                 id = "host.core-route.${r.url}",
                 title = r.url + tags(r),
                 summary = health(r),
-                actionLabel = if (r.pinned) "Unpin" else "Pin",
+                actionLabel = if (r.pinned) "Let it switch" else "Always use",
                 onAction = { act { core.patchRoutes(pinned = if (r.pinned) "" else r.url) } },
             )
         } else {
@@ -99,11 +101,11 @@ internal fun ColumnScope.CoreHostSection(store: AppStore, via: CoreBoot.Outcome.
     book?.takeIf { routes.size > 1 }?.let { b ->
         SettingsToggleRow(
             id = "host.core-autoswitch",
-            title = "Switch addresses automatically",
+            title = "Switch automatically",
             checked = b.autoSwitch,
             onCheckedChange = { on -> act { core.patchRoutes(autoSwitch = on) } },
-            summary = "When the address in use does not answer, huginn core tries the next one, " +
-                "and moves back to the address it was paired on once that answers again.",
+            summary = "When the address in use does not answer, the next one is tried. As soon as the first one answers again, it is " +
+                "used again.",
         )
     }
     SettingsFieldRow(
@@ -111,7 +113,7 @@ internal fun ColumnScope.CoreHostSection(store: AppStore, via: CoreBoot.Outcome.
         title = "Add an address",
         value = adding,
         onValueChange = { adding = it },
-        summary = "Another address of the same huginn, e.g. its mesh or LAN address (https://host:8787).",
+        summary = "Another address of the same server, for example the one at home: https://192.0.2.10:8787",
         trailing = {
             Button(onClick = { val u = adding.trim(); if (u.isNotEmpty()) act { core.addRoute(u).also { adding = "" } } }) { Text("Add") }
         },
@@ -124,7 +126,7 @@ private fun tags(r: CoreRoute): String {
         if (r.name.isNotBlank()) add(r.name)
         if (r.kind.isNotBlank()) add(r.kind)
         if (r.active) add("in use")
-        if (r.preferred) add("paired on")
+        if (r.preferred) add("first used")
         if (r.pinned) add("pinned")
     }
     return if (t.isEmpty()) "" else "  (" + t.joinToString(", ") + ")"
@@ -134,7 +136,7 @@ private fun health(r: CoreRoute): String {
     val seen = r.lastSeenAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
     val fail = r.lastFailAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
     return when {
-        fail != null && (seen == null || fail.isAfter(seen)) -> "not answering since ${ago(fail)}: ${r.lastError}"
+        fail != null && (seen == null || fail.isAfter(seen)) -> "has not answered since ${ago(fail)}: ${r.lastError}"
         seen != null -> "answered ${ago(seen)}"
         else -> "not tried yet"
     }

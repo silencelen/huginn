@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
@@ -201,7 +202,8 @@ class GardenStaysTest : GardenRig() {
     fun `whoever turns the wheel back on the way to it is where that takes them, and goes along with nobody`() = runComposeUiTest {
         surfing()
         press(Key.MoveHome)
-        until("a way there") { there("road") }
+        // Until then it can be the way home still, for whoever has been with it for a while.
+        until("a way there") { onAllNodesWithContentDescription("To Skaii", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         node("road").performClick()
         watch(2_000, "on the way") { looks() > 250 }
         onNodeWithTag(GARDEN_TAG).performMouseInput { moveTo(Offset(100f, 100f)); scroll(-1f) }

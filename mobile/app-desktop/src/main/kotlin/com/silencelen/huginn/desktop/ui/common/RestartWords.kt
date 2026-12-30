@@ -27,12 +27,12 @@ object RestartWords {
     const val HOLD: String = "restart queued"
 
     const val RESTARTING_TIP: String =
-        "Restarting · waiting for Claude to start — the conversation resumes in place"
+        "Restarting. The conversation goes on when Claude is back."
 
     /** The confirm body when somebody is attached to the session's tmux window. */
     const val ATTACHED_BODY: String =
-        "Somebody is attached to this session's tmux window. Restarting closes Claude Code there and " +
-            "relaunches it in place, resuming the same conversation; a turn in progress is waited out first."
+        "Somebody has this session open in a terminal. Claude Code closes there and starts again with the same conversation; if " +
+        "Claude is working, it finishes first."
 
     const val ATTACHED_VERB: String = "Restart anyway"
 

@@ -1,5 +1,14 @@
 package com.silencelen.huginn.desktop.ui
 
+import com.silencelen.huginn.desktop.ui.common.forText
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.MutableState
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import com.silencelen.huginn.ui.LinkWords
 import com.silencelen.huginn.ui.StartDirRules
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
@@ -56,12 +65,14 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import com.silencelen.huginn.ui.WithCause
 import com.silencelen.huginn.ui.buddy.beside
+import com.silencelen.huginn.ui.theme.DarkGround
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -79,6 +90,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.Chat
 import com.silencelen.huginn.data.App
@@ -91,6 +103,7 @@ import com.silencelen.huginn.data.Scratchpad
 import com.silencelen.huginn.data.ArchivedSession
 import com.silencelen.huginn.data.Session
 import com.silencelen.huginn.desktop.AppStore
+import com.silencelen.huginn.desktop.NEW_SESSION
 import com.silencelen.huginn.ui.ArchiveRules
 import com.silencelen.huginn.ui.ArchivedTranscriptView
 import com.silencelen.huginn.ui.ChatListScroll
@@ -99,7 +112,6 @@ import com.silencelen.huginn.ui.EndVerbs
 import com.silencelen.huginn.desktop.Responsive
 import com.silencelen.huginn.desktop.Splitter
 import com.silencelen.huginn.desktop.View
-import com.silencelen.huginn.desktop.ui.common.ChatVerbs
 import com.silencelen.huginn.desktop.ui.common.DeskType
 import com.silencelen.huginn.desktop.ui.common.Frame
 import com.silencelen.huginn.desktop.ui.common.NothingOpen
@@ -111,12 +123,12 @@ import com.silencelen.huginn.desktop.ui.common.noSessionOpenCopy
 import com.silencelen.huginn.desktop.ui.common.sessionEndedCopy
 import com.silencelen.huginn.desktop.ui.common.RestartWords
 import com.silencelen.huginn.desktop.share.ShareStrip
-import com.silencelen.huginn.desktop.ui.common.SessionVerbs
-import com.silencelen.huginn.desktop.ui.common.rememberTerminalVerb
+import com.silencelen.huginn.desktop.ui.common.sessionMenu
 import com.silencelen.huginn.desktop.ui.common.Space
 import com.silencelen.huginn.desktop.update.UpdateState
 import com.silencelen.huginn.desktop.update.installThenQuit
 import com.silencelen.huginn.ui.UpdateNoticeCard
+import com.silencelen.huginn.ui.theme.StateSign
 import com.silencelen.huginn.update.UpdateReminder
 import com.silencelen.huginn.desktop.ui.common.Tints
 import com.silencelen.huginn.desktop.ui.common.Tip
@@ -137,6 +149,12 @@ import kotlinx.coroutines.launch
 import java.awt.Cursor
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
+import com.silencelen.huginn.ui.system.focusMark
+import androidx.compose.ui.focus.focusProperties
+import com.silencelen.huginn.ui.system.takesKeyboard
+import com.silencelen.huginn.ui.system.enterDoes
+import com.silencelen.huginn.ui.InterruptWords
+import androidx.compose.ui.window.DialogProperties
 
 /**
  * The desktop frame: nav rail | list pane | detail pane, over a status line.
@@ -182,6 +200,7 @@ fun Shell(store: AppStore) {
         SetupHost.controller?.visible ?: kotlinx.coroutines.flow.MutableStateFlow(false)
     }.collectAsState()
     if (setupVisible) {
+        LaunchedEffect(Unit) { store.asking.nothing() }
         WithHuginnMenus {
             Column(Modifier.fillMaxSize()) {
                 ShareStrip(store.shares)
@@ -199,6 +218,7 @@ fun Shell(store: AppStore) {
     LaunchedEffect(Unit) { store.coreDevice.start() }
     val coreGate by store.coreDevice.gate.collectAsState()
     if (coreGate != com.silencelen.huginn.desktop.core.CoreGate.READY) {
+        LaunchedEffect(Unit) { store.asking.nothing() }
         // The share banner stays on this screen too: a share accepted here is
         // still open while the core restarts, and its Stop must stay in reach.
         WithHuginnMenus {
@@ -215,7 +235,6 @@ fun Shell(store: AppStore) {
     val sessions by store.sessions.collectAsState()
     val archives by store.archives.collectAsState()
     val archiveAvailable by store.archiveAvailable.collectAsState()
-    val sharesSupported by store.shares.supported.collectAsState()
     val rounds by store.rounds.collectAsState()
     val devices by store.devices.collectAsState()
     val pads by store.pads.collectAsState()
@@ -263,8 +282,6 @@ fun Shell(store: AppStore) {
     // flows because Later takes the card and not the dot (UpdateReminder).
     val updateNotice by store.updateNotice.collectAsState()
     val updateMark by store.updateMark.collectAsState()
-    // "Open in terminal" for the session rows, built once per Terminal setting.
-    val terminalVerb = rememberTerminalVerb(store)
     val scope = rememberCoroutineScope()
 
     // THE CHAT LIST LANDS ON THE LATEST CHAT WHEN YOU ARRIVE FROM ANOTHER RAIL
@@ -291,19 +308,28 @@ fun Shell(store: AppStore) {
     // The lists re-poll every 5s. A selected chat that has since been deleted must
     // not stay in a set that a later "Delete 3 chats" would send to the daemon.
     LaunchedEffect(chats) { chatSel = chatSel.retaining(chats.map { it.id }) }
-    LaunchedEffect(sessions) { sessionSel = sessionSel.retaining(sessions.map { it.name }) }
+    // Nor a session that ended and whose name another one has by now: nobody selected that one.
+    var began by remember { mutableStateOf(emptyMap<String, Long>()) }
+    LaunchedEffect(sessions) {
+        val now = sessions.associate { it.name to it.createdAt }
+        sessionSel = sessionSel.retaining(now.filter { (name, at) -> began[name].let { it == null || it == at } }.keys)
+        began = now
+    }
 
     // The two prompts the verbs need. Nullable state rather than a boolean plus a
     // subject, so "which one are we renaming" cannot get out of step with "is the
     // dialog up".
-    var renaming by remember { mutableStateOf<RenameTarget?>(null) }
-    var namingSession by remember { mutableStateOf(false) }
-    var confirming by remember { mutableStateOf<ConfirmTarget?>(null) }
+    // They are the store's, for the header over a conversation and the palette ask the same.
+    val asking = store.asking
+    var renaming by asking::renaming
+    var namingSession by asking::namingSession
+    var confirming by asking::confirming
 
     // Named `act` rather than `run`: a local function called `run` shadows
     // `kotlin.run` for the whole of this composable, which is exactly the kind of
     // quiet trap that makes a later edit behave differently than it reads.
-    fun act(block: suspend () -> Unit) = scope.launch {
+    // The app's scope: what was said yes to goes on, and is told, when this page gives way to the one without a server.
+    fun act(block: suspend () -> Unit) = store.scope.launch {
         runCatching { block() }.onFailure { store.noteError(it) }
     }
 
@@ -313,47 +339,13 @@ fun Shell(store: AppStore) {
         }
     }
 
-    val chatVerbs = ChatVerbs(
-        open = { store.openChat(it) },
-        rename = { renaming = RenameTarget.OfChat(it.id, it.title ?: "") },
-        stop = { id -> act { store.client.cancelChat(id); store.refreshChats() } },
-        copyId = { copy(it) },
-        delete = { ids -> confirming = ConfirmTarget.DeleteChats(ids) },
-    )
+    val verbs = rememberRowVerbs(store, store.scope)
+    val chatVerbs = verbs.chats
+    val sessionVerbs = verbs.sessions
+    // The menu of an open session is its row's own. One that has only just begun has no row yet.
+    fun menuOfSession(name: String) =
+        sessionMenu(sessions.firstOrNull { it.name == name } ?: Session(name = name), emptySet(), sessionVerbs)
     val restartHolds by store.restartHolds.collectAsState()
-    val sessionVerbs = SessionVerbs(
-        // Guarded like the row's own click: the menu reaches the same pane, and
-        // a session the daemon will not route to bounces it. See
-        // [sessionAddressable].
-        open = { if (sessionAddressable(it)) store.openSession(it) },
-        rename = { renaming = RenameTarget.OfSession(it.name, it.name) },
-        // The pane's own interrupt, sent as the key rather than as a verb the
-        // daemon would have to invent: Esc is what a person at that tmux window
-        // would press, and it is what the menu item is named after.
-        interrupt = { name -> act { store.client.sendKeys(name, keys = listOf("Escape")) } },
-        copyName = { copy(it) },
-        // No confirm dialog: compaction is cheap and reversible-in-effect (it only
-        // rewrites context). Success is silent — the Compacting… marker appears
-        // when it starts; a 409 (waiting question / plain shell) surfaces its note.
-        compact = { name -> act { store.client.compactSession(name) } },
-        softEnd = { names -> confirming = ConfirmTarget.SoftEndSessions(names) },
-        // Null on a daemon without the feature, which keeps the item out of the
-        // menu entirely rather than offering a verb that can only 404.
-        archive = if (archiveAvailable == true) ({ names -> confirming = ConfirmTarget.ArchiveSessions(names) }) else null,
-        kill = { names -> confirming = ConfirmTarget.KillSessions(names) },
-        openTerminal = terminalVerb,
-        // A restart resumes the conversation in place, so it needs no confirm —
-        // EXCEPT when somebody is attached to the session's tmux window (a
-        // terminal opened from here, or anywhere else): the daemon holds it on
-        // `attached`, and the only way past that hold is `force`, which is asked
-        // once, here, never sent by default. The row's own count is the fact.
-        restart = { s ->
-            if (s.attachedClients > 0) confirming = ConfirmTarget.RestartAttached(s.name)
-            else act { store.restartSession(s.name) }
-        },
-        // Only on a daemon whose digest carries `shares`: an older one has no route.
-        shareScreen = if (sharesSupported) ({ name -> store.shares.startOwn(name) }) else null,
-    )
 
     // Pages get the list-plus-detail shape too: the list IS the navigation, and an
     // editor with no way to reach the other pages is a page, not a notebook. The
@@ -395,12 +387,13 @@ fun Shell(store: AppStore) {
         // throw — it draws, and it looks deliberate.
         BoxWithConstraints(Modifier.fillMaxSize().buddyWatches(store.buddyWalk)) {
             val frameWidth = maxWidth
-            val compact = Responsive.compact(frameWidth.value, listWidth)
+            val text = LocalDensity.current.fontScale
+            val compact = Responsive.compact(frameWidth.value, listWidth, text)
 
             // Back OUT of the composition, because the window's key handler binds
             // Ctrl+B and the page panel measures its own fit, and neither of those
             // is a composable. One number, three readers.
-            LaunchedEffect(frameWidth) { store.noteFrameWidth(frameWidth.value) }
+            LaunchedEffect(frameWidth, text) { store.noteFrameWidth(frameWidth.value, text) }
             LaunchedEffect(listWidth) { store.noteListWidth(listWidth) }
 
             // The pane FOLDS rather than being told to stay shut: nothing is
@@ -430,6 +423,7 @@ fun Shell(store: AppStore) {
                 // Screen sharing, above every view: the banner with Stop for as long
                 // as a share is accepted or live, and the consent cards.
                 ShareStrip(store.shares)
+                NotConnectedStrip(store)
                 Row(Modifier.fillMaxWidth().weight(1f)) {
                     NavRail(
                         current = view,
@@ -552,11 +546,10 @@ fun Shell(store: AppStore) {
                                                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                                                     ) {
                                                         Column(Modifier.padding(12.dp)) {
-                                                            Text("Serve local AI from this computer", style = MaterialTheme.typography.labelLarge)
+                                                            Text("Local AI on this computer", style = MaterialTheme.typography.labelLarge)
                                                             Text(
-                                                                "This machine may be able to run small AI models and offer them " +
-                                                                    "in huginn's chat menus — private, on your own hardware. " +
-                                                                    "Setting up shows the exact plan before anything downloads.",
+                                                                "This computer may be able to run small AI models of its own, for " +
+                                                                "your chats. You see what would be downloaded before it is.",
                                                                 style = MaterialTheme.typography.bodySmall,
                                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                             )
@@ -584,14 +577,14 @@ fun Shell(store: AppStore) {
                                                         onSelect = { chatSel = it },
                                                         onOpen = { store.openChat(it) },
                                                         onNew = { mode ->
+                                                            val early = store.keyboard.ahead.begins()
                                                             act {
-                                                                val made = store.client.createChat(mode)
-                                                                store.openChat(made.id)
+                                                                store.openNewChat(early) { store.client.createChat(mode) }
                                                                 store.refreshChats()
                                                             }
                                                         },
                                                         onNewLocal = if (devices.any { it.scope == "generate" && it.online }) {
-                                                            { act { store.startLocalChat() } }
+                                                            { store.keyboard.ahead.begins().let { early -> act { store.startLocalChat(early) } } }
                                                         } else {
                                                             null
                                                         },
@@ -606,6 +599,7 @@ fun Shell(store: AppStore) {
                                             View.SESSIONS -> Column(Modifier.fillMaxSize()) {
                                                 Box(Modifier.weight(1f)) {
                                                     SessionsList(
+                                                        asks = { store.client.sessionQuestions(it) },
                                                         sessions = listedSessions,
                                                         inProjects = sessionSplit.inProjects.size,
                                                         projectCount = projects.size,
@@ -615,7 +609,7 @@ fun Shell(store: AppStore) {
                                                         selection = sessionSel,
                                                         onSelect = { sessionSel = it },
                                                         onOpen = { if (sessionAddressable(it)) store.openSession(it) },
-                                                        onNew = { namingSession = true },
+                                                        onNew = { store.keyboard.ahead.opens(); namingSession = true },
                                                         verbs = sessionVerbs,
                                                         archives = if (archiveAvailable == true) archives else emptyList(),
                                                         archiveAvailable = archiveAvailable,
@@ -675,7 +669,7 @@ fun Shell(store: AppStore) {
                                 val open = sessionName
                                 val archive = archiveRead
                                 if (open != null) {
-                                    SessionView(store, open, onRestart = sessionVerbs.restart)
+                                    SessionView(store, open, onRestart = sessionVerbs.restart) { menuOfSession(open) }
                                 } else if (archive != null) {
                                     // ⚠⚠ NO COMPOSER, AND THE SHELL IS WHERE THAT IS
                                     // DECIDED. `SessionView` above builds a composer,
@@ -734,7 +728,10 @@ fun Shell(store: AppStore) {
                                             archives.firstOrNull { it.id == id }?.let { store.openArchive(it) }
                                         },
                                         onCopyResume = { copy(it) },
+                                        typed = ended.typed,
                                         onDismiss = { store.clearSessionEnded() },
+                                        waiting = ended.waiting,
+                                        onCopyWaiting = { copy(ended.waiting.joinToString("\n\n")) },
                                     )
                                 } else {
                                     val copy = noSessionOpenCopy(listShut)
@@ -755,7 +752,7 @@ fun Shell(store: AppStore) {
                             View.APPS -> AppsPane(store)
 
                             View.STATUS -> StatusView(status, plan, usage, route, watchConnected)
-                            View.GARDEN -> GardenPane(store)
+                            View.GARDEN -> DarkGround { Surface(color = MaterialTheme.colorScheme.background) { GardenPane(store) } }
                             // The whole store: each category page takes a different
                             // corner of it — accounts, headroom, the device runner,
                             // the updater, the diagnostics report.
@@ -801,8 +798,10 @@ fun Shell(store: AppStore) {
                     recent = recent,
                     serverError = createError,
                     busy = creating,
-                    onDismiss = { namingSession = false },
-                    onConfirm = { name, cwd ->
+                    onDismiss = { namingSession = false; store.keyboard.ahead.leaves() },
+                    kept = store.drafts.drafts.collectAsState().value[NEW_SESSION],
+                    onConfirm = { name, cwd -> if (!creating) {
+                        val early = store.keyboard.ahead.claims()
                         creating = true
                         createError = null
                         scope.launch {
@@ -814,20 +813,21 @@ fun Shell(store: AppStore) {
                             // THE DIALOG STAYS UP ON A REFUSAL: a directory that is
                             // not on the server comes back 400 with the reason, and
                             // the person fixes the path rather than retyping the name.
-                            runCatching { store.client.createSession(name, cwd) }
-                                .onSuccess { made ->
+                            // It is opened before the list is read again: the first message is being typed.
+                            runCatching { store.openNewSession(early) { store.client.createSession(name, cwd) } }
+                                .onSuccess {
                                     namingSession = false
                                     store.refreshSessions()
-                                    store.openSession(made)
                                 }
-                                .onFailure { createError = it.message ?: "could not create the session" }
+                                .onFailure { createError = LinkWords.of(it, "The session could not be created.") }
                             creating = false
                         }
-                    },
+                    } },
                 )
             }
 
             renaming?.let { target ->
+                (target as? RenameTarget.OfSession)?.let { WhileThere(store, it.since) { renaming = null } }
                 RenameDialog(
                     target = target,
                     onDismiss = { renaming = null },
@@ -838,8 +838,8 @@ fun Shell(store: AppStore) {
                                 store.client.renameChat(target.id, next)
                                 store.refreshChats()
                             }
-                            is RenameTarget.OfSession -> act {
-                                store.client.renameSession(target.id, next)
+                            is RenameTarget.OfSession -> if (store.toldStillThere(listOf(target.id), target.since).isNotEmpty()) act {
+                                store.client.renameSession(target.id, next, target.since[target.id])
                                 // MOVED, not dropped. A session's draft is keyed by
                                 // name, so a rename orphans it under a key nothing
                                 // will ever read again — and half a typed instruction
@@ -865,13 +865,21 @@ fun Shell(store: AppStore) {
                 )
             }
 
-            confirming?.let { target ->
+            // Of a project, asked from the palette. Both halves of that page have their own.
+            ProjectQuestions(store, asking.projects, projects, store.scope)
+
+            confirming?.let { asked ->
+                if (asked is ConfirmTarget.OfSessions) WhileThere(store, asked.since) { there -> confirming = asked.of(there) }
                 ConfirmDialog(
-                    target = target,
+                    target = asked,
                     onDismiss = { confirming = null },
+                    instead = (asked as? ConfirmTarget.InterruptAsking)?.let { Instead(InterruptWords.SHOW) { store.showsQuestion(it.name) } },
                     onConfirm = {
                         confirming = null
+                        // Once more, and only those that were asked about: the list may have come between the question and the yes.
+                        val target = if (asked is ConfirmTarget.OfSessions) asked.of(store.toldStillThere(asked.names, asked.since)) else asked
                         when (target) {
+                            null -> Unit
                             // The drafts go with the targets. The detail views already
                             // clear the OPEN one when it vanishes underneath them, but
                             // a multi-select delete from the list never opens the other
@@ -895,7 +903,7 @@ fun Shell(store: AppStore) {
                                         }
                                         .onFailure { e ->
                                             val name = chats.firstOrNull { c -> c.id == id }?.title ?: id.take(8)
-                                            refused += "$name (${e.message ?: "refused"})"
+                                            refused += "$name (${LinkWords.of(e, "refused")})"
                                         }
                                 }
                                 chatSel = Selection()
@@ -906,22 +914,23 @@ fun Shell(store: AppStore) {
                             // leave the rest running. The store names the refusals.
                             is ConfirmTarget.KillSessions -> act {
                                 sessionSel = Selection()
-                                store.killSessions(target.names)
+                                store.killSessions(target.names, target.since)
                             }
                             // A soft end SENDS a message; the session lives on and may
                             // even stay (a wrap-up question cancels the auto-end) — so
                             // drafts and history are deliberately NOT cleared there.
-                            is ConfirmTarget.SoftEndSessions -> act { store.softEndSessions(target.names) }
+                            is ConfirmTarget.SoftEndSessions -> act { store.softEndSessions(target.names, target.since) }
                             // The one place `force` is ever sent: the reader was
                             // told somebody is attached and said go ahead.
-                            is ConfirmTarget.RestartAttached -> act { store.restartSession(target.name, force = true) }
+                            is ConfirmTarget.RestartAttached -> act { store.restartSession(target.name, force = true, createdAt = target.since[target.name]) }
+                            is ConfirmTarget.InterruptAsking -> act { store.client.sendKeys(target.name, keys = listOf("Escape"), createdAt = target.since[target.name]) }
                             // Drafts and history ARE cleared, unlike a wrap-up:
                             // this session is going, and the text typed at it is
                             // not coming with it. The store re-throws a refusal so
                             // the daemon's own sentence ("answer the waiting
                             // question first…") reaches the status line intact.
                             is ConfirmTarget.ArchiveSessions -> act {
-                                store.archiveSessions(target.names)
+                                store.archiveSessions(target.names, since = target.since)
                                 if (store.sessionName.value in target.names) store.openSession(null)
                                 sessionSel = Selection()
                             }
@@ -1069,7 +1078,7 @@ private fun NavRail(
             label = "Sessions",
             count = sessions,
             active = current == View.SESSIONS,
-            tip = railCountTip(nounFor(sessions, "session"), sessions, sessionsWaiting, "waiting on you"),
+            tip = railCountTip(nounFor(sessions, "session"), sessions, sessionsWaiting, needYou(sessionsWaiting)),
             mark = if (sessionsWaiting > 0) LocalHuginnColors.current.stateAttention else null,
         ) { onSelect(View.SESSIONS) }
         if (View.PROJECTS in offered) {
@@ -1078,7 +1087,7 @@ private fun NavRail(
                 label = "Projects",
                 count = projects,
                 active = current == View.PROJECTS,
-                tip = railCountTip(nounFor(projects, "project"), projects, projectsWaiting, "waiting on you"),
+                tip = railCountTip(nounFor(projects, "project"), projects, projectsWaiting, needYou(projectsWaiting)),
                 // ⚠ THE COUNTS EXCLUDE EVERY LEAD, because the daemon's rollup
                 // does: a lead is always there, and counting it would make every
                 // project on the rail read as one session busier than it is.
@@ -1128,6 +1137,7 @@ private fun NavRail(
                 // state lives in memory. A rail that lit red for those would send
                 // somebody to restart four healthy services.
                 mark = if (appsDown > 0) MaterialTheme.colorScheme.error else null,
+                failed = true,
             ) { onSelect(View.APPS) }
         }
         pads?.let { list ->
@@ -1155,7 +1165,7 @@ private fun NavRail(
             label = "Status",
             count = 0,
             active = current == View.STATUS,
-            tip = "Status · host, plan headroom and token usage",
+            tip = "Status · your server, your plan and what is used",
             mark = null,
             // The ONE rail item that carries a reading as well as a destination:
             // this is where the usage lives, so the cheapest possible preview of
@@ -1234,6 +1244,8 @@ private fun RailItem(
     active: Boolean,
     tip: String,
     mark: Color?,
+    /** The mark says that something has failed, not that somebody is waited for: it has another shape. */
+    failed: Boolean = false,
     /** A hairline under the icon, for an item that also carries a reading. */
     fill: UsageFill? = null,
     onClick: () -> Unit,
@@ -1255,7 +1267,9 @@ private fun RailItem(
                 )
                 .hoverable(interaction)
                 .pointerHoverIcon(PointerIcon(Cursor(Cursor.HAND_CURSOR)))
-                .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+                .focusMark(inset = 2.dp)
+                .semantics { selected = active }
+                .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
                 .padding(vertical = Space.unit),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -1270,11 +1284,7 @@ private fun RailItem(
                 // The mark rides the icon's shoulder rather than taking a row of
                 // its own: same dot, same meaning, no second line to pay for.
                 mark?.let {
-                    Box(
-                        Modifier.align(Alignment.TopEnd)
-                            .offset(x = Space.hair, y = -Space.hair)
-                            .size(Frame.markDot).clip(CircleShape).background(it)
-                    )
+                    StateSign(it, failed, Modifier.align(Alignment.TopEnd).offset(x = Space.hair, y = -Space.hair), Frame.markDot)
                 }
             }
             // UNDER the icon and above the count: it belongs to the icon, and a
@@ -1343,6 +1353,8 @@ private fun Seam(
             Modifier.fillMaxSize()
                 .hoverable(interaction)
                 .pointerHoverIcon(PointerIcon(Cursor(Cursor.E_RESIZE_CURSOR)))
+                // Not a stop for the keyboard: a press of it does nothing. Ctrl [ ] and \ move the seam, and the notch is a stop of its own.
+                .focusProperties { canFocus = false }
                 .combinedClickable(
                     interactionSource = interaction,
                     indication = null,
@@ -1448,7 +1460,7 @@ private fun BoxScope.SeamNotch(collapsed: Boolean, onToggle: () -> Unit) {
                 .border(1.dp, if (hovered) scheme.outline else scheme.outlineVariant, shape)
                 .hoverable(interaction)
                 .pointerHoverIcon(PointerIcon(Cursor(Cursor.HAND_CURSOR)))
-                .clickable(interactionSource = interaction, indication = null, onClick = onToggle),
+                .focusMark(shape).clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onToggle),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -1462,6 +1474,9 @@ private fun BoxScope.SeamNotch(collapsed: Boolean, onToggle: () -> Unit) {
 }
 
 // ------------------------------------------------------------- status line
+
+/** The keyboard's line round bare words of the status line: outside them, or it goes through the first and the last letter. */
+private val ROUND_WORDS = (-4).dp
 
 /**
  * The foot of the window: route, stream, work, selection, error.
@@ -1500,7 +1515,7 @@ internal fun StatusLine(
 
     HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
     Row(
-        Modifier.fillMaxWidth().height(Frame.statusHeight)
+        Modifier.fillMaxWidth().height(Frame.statusHeight.forText)
             .background(if (error != null) scheme.error.copy(alpha = 0.12f) else scheme.surfaceVariant)
             .padding(horizontal = Space.wide),
         verticalAlignment = Alignment.CenterVertically,
@@ -1508,20 +1523,21 @@ internal fun StatusLine(
     ) {
         if (error != null) {
             Tip(
-                "$error\n\nClick to dismiss. The client keeps retrying on its own.",
+                "${LinkWords.causeOf(error) ?: error}\n\nClick to dismiss. Huginn goes on trying by itself.",
                 Modifier.weight(1f),
             ) {
                 Text(
-                    error,
+                    LinkWords.plain(error),
                     style = DeskType.status,
                     color = scheme.error,
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     modifier = Modifier
                         .pointerHoverIcon(PointerIcon(Cursor(Cursor.HAND_CURSOR)))
-                        .clickable(
+                        .focusMark(inset = ROUND_WORDS).clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
+                            role = Role.Button,
                             onClick = onDismissError,
                         ),
                 )
@@ -1544,10 +1560,9 @@ internal fun StatusLine(
                         Row(
                             Modifier
                                 .pointerHoverIcon(PointerIcon(Cursor(Cursor.HAND_CURSOR)))
-                                .clickable(
+                                .focusMark(inset = ROUND_WORDS).clickable(
                                     interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                ) { onOpenSession(waiting.first().name) },
+                                    indication = null, role = Role.Button) { onOpenSession(waiting.first().name) },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(Modifier.size(Frame.markDot).clip(CircleShape).background(LocalHuginnColors.current.stateAttention))
@@ -1563,7 +1578,7 @@ internal fun StatusLine(
                     }
                 }
                 if (working > 0) {
-                    Tip("$working of the things this client watches are mid-turn right now") {
+                    Tip("Sessions and chats that are working right now") {
                         Text("$working working", style = DeskType.status, color = scheme.onSurfaceVariant)
                     }
                 }
@@ -1582,9 +1597,10 @@ internal fun StatusLine(
                         color = scheme.primary,
                         modifier = Modifier
                             .pointerHoverIcon(PointerIcon(Cursor(Cursor.HAND_CURSOR)))
-                            .clickable(
+                            .focusMark(inset = ROUND_WORDS).clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
+                                role = Role.Button,
                                 onClick = onClearSelection,
                             ),
                     )
@@ -1615,10 +1631,7 @@ internal fun StatusLine(
         // mark whose meaning is about something other than what is on screen.
         Tip(connectionTip(watchConnected, route, notifyEnabled, routeName)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(Frame.markDot).clip(CircleShape)
-                        .background(if (watchConnected) scheme.primary else scheme.error)
-                )
+                StateSign(if (watchConnected) scheme.primary else scheme.error, failed = !watchConnected, size = Frame.markDot)
                 Spacer(Modifier.width(Space.tight))
                 // ⚠ ONE LINE, ALWAYS. This Row is `height(Frame.statusHeight)` —
                 // 26dp — and an unbounded route wrapped to two lines inside it at
@@ -1666,17 +1679,37 @@ sealed interface RenameTarget {
     val current: String
 
     data class OfChat(override val id: String, override val current: String) : RenameTarget
-    data class OfSession(override val id: String, override val current: String) : RenameTarget
+    data class OfSession(override val id: String, override val current: String, val since: Map<String, Long> = emptyMap()) : RenameTarget
 }
 
 sealed interface ConfirmTarget {
     data class DeleteChats(val ids: List<String>) : ConfirmTarget
-    data class KillSessions(val names: List<String>) : ConfirmTarget
+
+    /**
+     * What is asked about sessions, and which ones they are: [since] is when each began. The next one that is called the same is not meant
+     * ([AppStore.stillThere]).
+     */
+    sealed interface OfSessions : ConfirmTarget {
+        val names: List<String>
+        val since: Map<String, Long>
+
+        /** The same question about [names] alone, or none where there is nobody left. */
+        fun of(names: List<String>): ConfirmTarget? = when {
+            names.isEmpty() -> null
+            names == this.names -> this
+            this is KillSessions -> copy(names = names, since = since.filterKeys { it in names })
+            this is SoftEndSessions -> copy(names = names, since = since.filterKeys { it in names })
+            this is ArchiveSessions -> copy(names = names, since = since.filterKeys { it in names })
+            else -> this
+        }
+    }
+
+    data class KillSessions(override val names: List<String>, override val since: Map<String, Long> = emptyMap()) : OfSessions
     /** A wrap-up request, not a destruction: the session ends only after it settles. */
-    data class SoftEndSessions(val names: List<String>) : ConfirmTarget
+    data class SoftEndSessions(override val names: List<String>, override val since: Map<String, Long> = emptyMap()) : OfSessions
 
     /** End for good, keeping the way back. A wrap-up that leaves a row behind. */
-    data class ArchiveSessions(val names: List<String>) : ConfirmTarget
+    data class ArchiveSessions(override val names: List<String>, override val since: Map<String, Long> = emptyMap()) : OfSessions
 
     /** Forget an archived row AND the copy of the conversation it was keeping. */
     data class ForgetArchive(val row: ArchivedSession) : ConfirmTarget
@@ -1685,7 +1718,14 @@ sealed interface ConfirmTarget {
      * Restart a session's Claude Code while somebody is attached to its tmux
      * window — the one restart that sends `force`, and only after this.
      */
-    data class RestartAttached(val name: String) : ConfirmTarget
+    data class RestartAttached(val name: String, override val since: Map<String, Long> = emptyMap()) : OfSessions {
+        override val names get() = listOf(name)
+    }
+
+    /** Esc at a question that waits: it is an answer, and says no. */
+    data class InterruptAsking(val name: String, override val since: Map<String, Long> = emptyMap()) : OfSessions {
+        override val names get() = listOf(name)
+    }
 }
 
 /**
@@ -1709,7 +1749,10 @@ internal fun NewSessionDialog(
     /** The daemon's refusal (a 400: the directory is not on the server), verbatim. */
     serverError: String? = null,
     busy: Boolean = false,
+    /** What was typed for a session that the server then refused. */
+    kept: String? = null,
 ) {
+    val keyboard = LocalKeyboardWish.current
     var text by remember { mutableStateOf("") }
     var dir by remember { mutableStateOf("") }
     var picking by remember { mutableStateOf(false) }
@@ -1723,9 +1766,20 @@ internal fun NewSessionDialog(
     val dirProblem = StartDirRules.cwdProblem(dir)
     val ok = wellFormed && !clash && dirProblem == null && !busy
     val choices = StartDirRules.choices(recent, dir)
+    // What the fields hold as it is pressed, which can be more than they held when this was drawn.
+    val create = {
+        val name = text.trim().lowercase()
+        if (name.matches(SESSION_NAME) && name !in taken && StartDirRules.cwdProblem(dir) == null && !busy) {
+            // From here on it is the session that is typed to, and neither this field nor whatever pressed “New”.
+            keyboard?.ahead?.begins(keepsFocus = true)
+            onConfirm(name, StartDirRules.cwdOrNull(dir))
+        }
+    }
     DisableSelection {
         AlertDialog(
             onDismissRequest = onDismiss,
+            // A click beside it is no answer to what has been typed. Cancel and Escape are.
+            properties = DialogProperties(dismissOnClickOutside = text.isBlank() && dir.isBlank()),
             title = { Text("New session", style = MaterialTheme.typography.titleSmall) },
             text = {
                 Column {
@@ -1734,6 +1788,7 @@ internal fun NewSessionDialog(
                         ok = (wellFormed && !clash) || text.isEmpty(),
                         label = "Session name",
                         placeholder = "e.g. jotter",
+                        modifier = Modifier.takesKeyboard().enterDoes(create),
                     ) { text = it }
                     Text(
                         when {
@@ -1760,7 +1815,7 @@ internal fun NewSessionDialog(
                             trailingIcon = if (choices.isEmpty()) null else ({
                                 TextButton(onClick = { picking = true }) { Text("Recent", style = DeskType.rowMeta) }
                             }),
-                            modifier = Modifier.fillMaxWidth().testTag("newsession.dir"),
+                            modifier = Modifier.fillMaxWidth().enterDoes(create).testTag("newsession.dir"),
                         )
                         // Cut in the MIDDLE, the whole path on hover: two recents under
                         // one project differ only at their ends (RecentDirsMenu).
@@ -1772,17 +1827,27 @@ internal fun NewSessionDialog(
                             onPick = { dir = it },
                         )
                     }
-                    Text(
-                        serverError ?: dirProblem ?: StartDirRules.hint(recent),
+                    WithCause(serverError, Modifier.padding(top = Space.unit)) {
+                        Text(
+                            serverError ?: dirProblem ?: StartDirRules.hint(recent),
+                            style = DeskType.rowMeta,
+                            color = if (serverError != null || dirProblem != null) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("newsession.dir.hint"),
+                        )
+                    }
+                    if (!kept.isNullOrBlank()) Text(
+                        "Kept as this session's first message: “$kept”",
                         style = DeskType.rowMeta,
-                        color = if (serverError != null || dirProblem != null) MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = Space.unit).testTag("newsession.dir.hint"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = Space.unit),
                     )
                 }
             },
             confirmButton = {
-                TextButton(enabled = ok, onClick = { onConfirm(canon, StartDirRules.cwdOrNull(dir)) }) { Text("Create") }
+                TextButton(enabled = ok, onClick = create) { Text("Create") }
             },
             dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
         )
@@ -1799,10 +1864,13 @@ private fun RenameDialog(
     val session = target is RenameTarget.OfSession
     // The daemon's own NAME_RE, so the dialog refuses what the host would refuse
     // rather than sending it and reporting a 400 afterwards.
-    val ok = if (session) text.trim().lowercase().matches(SESSION_NAME) else text.isNotBlank()
+    fun fits() = if (session) text.trim().lowercase().matches(SESSION_NAME) else text.isNotBlank()
+    val ok = fits()
+    val rename = { if (fits()) onConfirm(if (session) text.trim().lowercase() else text.trim()) }
     DisableSelection {
         AlertDialog(
             onDismissRequest = onDismiss,
+            properties = DialogProperties(dismissOnClickOutside = text == target.current),
             title = { Text(if (session) "Rename session" else "Rename chat", style = MaterialTheme.typography.titleSmall) },
             text = {
                 Column {
@@ -1810,7 +1878,8 @@ private fun RenameDialog(
                         value = text,
                         ok = ok,
                         label = if (session) "Session name" else "Chat title",
-                        placeholder = if (session) "e.g. jotter" else "What this chat is about",
+                        placeholder = if (session) "e.g. jotter" else "What it is about",
+                        modifier = Modifier.takesKeyboard().enterDoes(rename),
                     ) { text = it }
                     Text(
                         if (session) SESSION_NAME_HELP
@@ -1822,13 +1891,24 @@ private fun RenameDialog(
                 }
             },
             confirmButton = {
-                TextButton(enabled = ok, onClick = { onConfirm(if (session) text.trim().lowercase() else text.trim()) }) {
+                TextButton(enabled = ok, onClick = rename) {
                     Text("Rename")
                 }
             },
             dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
         )
     }
+}
+
+/**
+ * What a field holds that is given [value]. All of it is marked to begin with: a name that is there gives way to the first letter, for nobody
+ * has clicked to say where the new one goes.
+ */
+@Composable
+internal fun rememberMarked(value: String): MutableState<TextFieldValue> {
+    val field = remember { mutableStateOf(TextFieldValue(value, TextRange(0, value.length))) }
+    if (field.value.text != value) field.value = TextFieldValue(value, TextRange(value.length))
+    return field
 }
 
 /**
@@ -1853,17 +1933,19 @@ internal fun DialogField(
     ok: Boolean,
     label: String,
     placeholder: String,
+    modifier: Modifier = Modifier,
     onChange: (String) -> Unit,
 ) {
+    var field by rememberMarked(value)
     OutlinedTextField(
-        value = value,
-        onValueChange = onChange,
+        value = field,
+        onValueChange = { field = it; if (it.text != value) onChange(it.text) },
         singleLine = true,
         isError = !ok,
         label = { Text(label, style = DeskType.rowMeta) },
         placeholder = { Text(placeholder, style = MaterialTheme.typography.bodyMedium) },
         textStyle = MaterialTheme.typography.bodyMedium,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     )
 }
 
@@ -1881,7 +1963,7 @@ internal fun DialogField(
 private data class ConfirmWords(val lead: String, val target: String?, val body: String, val verb: String)
 
 @Composable
-private fun ConfirmDialog(target: ConfirmTarget, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+private fun ConfirmDialog(target: ConfirmTarget, onDismiss: () -> Unit, instead: Instead? = null, onConfirm: () -> Unit) {
     val words = when (target) {
         is ConfirmTarget.DeleteChats ->
             // The same sentence as ChatTopBar's dialog, deliberately: the audit
@@ -1889,12 +1971,12 @@ private fun ConfirmDialog(target: ConfirmTarget, onDismiss: () -> Unit, onConfir
             // for one and the same DELETE. This is the true one — huginn's
             // record goes, the Claude session transcript on the host stays.
             if (target.ids.size == 1) {
-                ConfirmWords("Delete this chat?", null, "Removes it from huginn. The underlying transcript file stays on the host.", "Delete")
+                ConfirmWords("Delete this chat?", null, "It is gone from Huginn then. The file with the conversation stays on the server.", "Delete")
             } else {
                 ConfirmWords(
                     "Delete ${target.ids.size} chats?",
                     null,
-                    "Removes them from huginn. The underlying transcript files stay on the host.",
+                    "They are gone from Huginn then. The files with the conversations stay on the server.",
                     "Delete ${target.ids.size}",
                 )
             }
@@ -1903,14 +1985,14 @@ private fun ConfirmDialog(target: ConfirmTarget, onDismiss: () -> Unit, onConfir
                 ConfirmWords(
                     EndVerbs.HARD,
                     target.names.first(),
-                    "The tmux session and anything running inside it stop.",
+                    "It stops at once, with everything running in it. Unsaved work is lost.",
                     EndVerbs.hard(1),
                 )
             } else {
                 ConfirmWords(
                     "Kill ${target.names.size} sessions?",
                     null,
-                    "Each tmux session and anything running inside it stops.",
+                    "They stop at once, with everything running in them. Unsaved work is lost.",
                     "Kill ${target.names.size}",
                 )
             }
@@ -1919,17 +2001,16 @@ private fun ConfirmDialog(target: ConfirmTarget, onDismiss: () -> Unit, onConfir
                 ConfirmWords(
                     "Archive",
                     target.names.first(),
-                    "Claude is asked to wrap up, and the session ends once it settles. It moves " +
-                        "to Archived with the directory it ran in, a copy of the conversation and " +
-                        "the exact resume command, so you can bring it back.",
+                    "Claude is asked to wrap up, then the session ends. You find it under Archived with a copy of its " +
+                    "conversation, and can bring it back from there.",
                     "Archive",
                 )
             } else {
                 ConfirmWords(
                     "Archive ${target.names.size} sessions?",
                     null,
-                    "Each is asked to wrap up and ends once it settles, keeping its directory, a " +
-                        "copy of its conversation and the command that brings it back.",
+                    "Each is asked to wrap up and then ends. You find them under Archived with a copy of their conversations, and " +
+                    "can bring them back from there.",
                     "Archive ${target.names.size}",
                 )
             }
@@ -1940,7 +2021,7 @@ private fun ConfirmDialog(target: ConfirmTarget, onDismiss: () -> Unit, onConfir
                 // Named for what is actually lost. "Delete" against a row that
                 // looks like a list entry reads as tidying; the kept copy of the
                 // conversation going with it is the part worth a sentence.
-                "The row and the kept copy of its conversation are removed. This cannot be undone.",
+                "Its place in this list and the kept copy of its conversation are deleted. This cannot be undone.",
                 "Forget",
             )
         is ConfirmTarget.SoftEndSessions ->
@@ -1948,21 +2029,21 @@ private fun ConfirmDialog(target: ConfirmTarget, onDismiss: () -> Unit, onConfir
                 ConfirmWords(
                     EndVerbs.SOFT,
                     target.names.first(),
-                    "Sends Claude the wrap-up instruction (finish, commit, prepare to end). " +
-                        "If auto-end is on for the host, the session ends on its own once it settles; " +
-                        "a wrap-up question keeps it open.",
-                    "Send wrap-up",
+                    "Claude is asked to finish, commit its work and get ready to end. If the server is set to end sessions by " +
+                    "itself, this one ends then, unless Claude asks something.",
+                    "Ask to wrap up",
                 )
             } else {
                 ConfirmWords(
                     "${EndVerbs.SOFT} ${target.names.size} sessions?",
                     null,
-                    "Each gets the wrap-up instruction and, with auto-end on, ends once it settles.",
-                    "Send wrap-up",
+                    "Each is asked to finish, commit its work and get ready to end. If the server is set to end sessions by itself, each ends then, unless Claude asks something.",
+                    "Ask to wrap up",
                 )
             }
         is ConfirmTarget.RestartAttached ->
             ConfirmWords("Restart", target.name, RestartWords.ATTACHED_BODY, RestartWords.ATTACHED_VERB)
+        is ConfirmTarget.InterruptAsking -> ConfirmWords(InterruptWords.TITLE, target.name, INTERRUPT_ASKS, INTERRUPT_VERB)
     }
     // A wrap-up sends a message, an archive keeps everything it ends and a
     // restart resumes the conversation in place; only the verbs that actually
@@ -1970,7 +2051,7 @@ private fun ConfirmDialog(target: ConfirmTarget, onDismiss: () -> Unit, onConfir
     // red there, because it sits beside the kill and has to read as its pair. A
     // confirm button has no such neighbour.)
     val destructive = target !is ConfirmTarget.SoftEndSessions && target !is ConfirmTarget.ArchiveSessions &&
-        target !is ConfirmTarget.RestartAttached
+        target !is ConfirmTarget.RestartAttached && target !is ConfirmTarget.InterruptAsking
     DisableSelection {
         AlertDialog(
             onDismissRequest = onDismiss,
@@ -1997,10 +2078,13 @@ private fun ConfirmDialog(target: ConfirmTarget, onDismiss: () -> Unit, onConfir
                     )
                 }
             },
-            dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { onDismiss(); instead?.does?.invoke() }) { Text(instead?.words ?: "Cancel") } },
         )
     }
 }
+
+/** What somebody can do in place of what they are asked about, where that is more than leaving it. */
+internal class Instead(val words: String, val does: () -> Unit)
 
 /**
  * A destination's name, as [ChatListScroll] knows it.
@@ -2040,3 +2124,6 @@ internal val SESSION_NAME = Regex("^[a-z0-9_][a-z0-9_-]{0,49}$")
  * that does not match the host is one people work around and then stop reading.
  */
 internal const val SESSION_NAME_HELP = SessionNameRules.HINT
+
+/** After a number: `1 needs you`, `3 need you`. */
+internal fun needYou(many: Int): String = if (many == 1) "needs you" else "need you"

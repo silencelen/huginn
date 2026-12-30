@@ -25,7 +25,7 @@ import kotlinx.coroutines.withContext
  * The two rows the setup flow shares with Settings.
  *
  * ⚠ ONE CONTROL PER VERB, which is why they are here rather than written twice.
- * "Start with your session" is a step of the first-run flow AND a row on the
+ * "Open at sign-in" is a step of the first-run flow AND a row on the
  * Appearance page, and "Run setup again" is the door back into the flow — three
  * call sites, one composable each. The alternative was a wizard with its own
  * copies, which is how two screens end up disagreeing about what a toggle did.
@@ -55,7 +55,7 @@ fun ColumnScope.StartupRow(store: AppStore, mark: String? = null, onChanged: ((B
 
     SettingsToggleRow(
         id = ID,
-        title = "Start with your session",
+        title = "Open at sign-in",
         checked = onDisk,
         enabled = !busy,
         onCheckedChange = { want ->
@@ -72,14 +72,14 @@ fun ColumnScope.StartupRow(store: AppStore, mark: String? = null, onChanged: ((B
                     // ⚠ THE FLAG DOES NOT MOVE ON A FAILED WRITE. A switch that
                     // flips while the file it stands for was never written is
                     // the exact lie this row exists to avoid.
-                    onFailure = { note = it.message ?: "could not change the startup entry" },
+                    onFailure = { note = it.message ?: "Not changed." },
                 )
                 onDisk = withContext(Dispatchers.IO) { Autostart.isEnabled() }
                 busy = false
             }
         },
         summary = note ?: if (on && !onDisk) {
-            "Turned on, but no startup entry is on disk — toggle it again. " + Autostart.describe(ClaudePath.isWindows())
+            "Turned on, but this computer has no entry for it. Turn it off and on again. " + Autostart.describe(ClaudePath.isWindows())
         } else {
             Autostart.describe(ClaudePath.isWindows())
         },
@@ -109,8 +109,8 @@ fun ColumnScope.RunSetupAgainRow(mark: String? = null) {
         title = "Run setup again",
         actionLabel = "Run setup",
         onAction = { SetupHost.ifReady { it.rerun() } },
-        summary = "Walks the address, the token, claude, this computer, local AI, notifications " +
-            "and autostart, checking each one. Nothing is reset — it only re-checks.",
+        summary = "Goes through the address, the token, Claude, this computer, local AI, notifications and opening at sign-in, and " +
+            "checks each one. It changes nothing that works.",
         highlighted = SettingsRowStyle.isHighlighted("host.run-setup", mark),
         modifier = revealMark("host.run-setup"),
     )

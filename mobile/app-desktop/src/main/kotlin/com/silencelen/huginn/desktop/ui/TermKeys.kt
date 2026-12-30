@@ -6,6 +6,7 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.input.key.isAltPressed
 
 /**
  * A physical key press turned into something the daemon's `/keys` route accepts.
@@ -49,6 +50,9 @@ object TermKeys {
         // Control combinations before characters: Ctrl+C arrives with a code point
         // of 3 on some platforms and 'c' on others, and only one of those is a
         // character anybody meant to type.
+        // ⚠ AltGr is Ctrl and Alt on Windows, and it types: @ \ { } on a German
+        // keyboard. A character that came with both is that character.
+        if (e.isCtrlPressed && e.isAltPressed && typable(e.utf16CodePoint)) return Press.Text(String(Character.toChars(e.utf16CodePoint)))
         if (e.isCtrlPressed) {
             val letter = LETTERS[e.key]
             return if (letter != null) Press.Named("C-$letter") else null

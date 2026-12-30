@@ -1,28 +1,32 @@
 package com.silencelen.huginn.desktop.ui.chat
 
+import com.silencelen.huginn.desktop.ui.rememberMarked
 import com.silencelen.huginn.ui.VerbTone
-import com.silencelen.huginn.ui.system.HouseMenu
 import com.silencelen.huginn.ui.system.HouseMenuItem
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.platform.LocalDensity
+import com.silencelen.huginn.desktop.ui.common.HeaderLine
+import com.silencelen.huginn.desktop.ui.common.LocalConversation
+import com.silencelen.huginn.desktop.ui.common.HeaderName
+import com.silencelen.huginn.desktop.ui.common.HeaderPiece
+import com.silencelen.huginn.desktop.ui.common.Tip
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import com.silencelen.huginn.ui.system.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.silencelen.huginn.ui.system.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,12 +34,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.ChatFast
 import com.silencelen.huginn.data.ModelChoice
 import com.silencelen.huginn.desktop.ui.Muted
 import com.silencelen.huginn.desktop.ui.StateDot
+import com.silencelen.huginn.ui.system.takesKeyboard
+import com.silencelen.huginn.ui.system.enterDoes
 
 /**
  * The chat's own bar: what it is called, what it is doing, what the next turn
@@ -44,7 +49,9 @@ import com.silencelen.huginn.desktop.ui.StateDot
  * One row rather than the phone's two, because the pane is wide and a second bar
  * of chrome on a 1280pt window is chrome for its own sake. Everything in it is
  * either the chat's name or a control — the state marks are a small dot and a
- * muted suffix in the title's own line, not badges over it.
+ * muted word, not badges over it. In a narrow window what has no room there is in
+ * its menu ([HeaderLine]): its name, what it is doing, Ask or Act and the menu
+ * always stay.
  */
 @Composable
 fun ChatTopBar(
@@ -74,27 +81,22 @@ fun ChatTopBar(
     fastSupported: Boolean = false,
     onFast: (ChatFast) -> Unit = {},
 ) {
-    var menuOpen by remember { mutableStateOf(false) }
-    var renaming by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf(false) }
+    val of = LocalConversation.current
+    var renaming by remember(of) { mutableStateOf(false) }
+    val ahead = com.silencelen.huginn.ui.system.LocalTypesAhead.current
+    var confirmDelete by remember(of) { mutableStateOf(false) }
 
-    Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            if (running) StateDot(MaterialTheme.colorScheme.primary)
-            Text(
-                title,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            activity?.let { Muted("  $it…", Modifier.padding(start = 4.dp)) }
-        }
-        Spacer(Modifier.width(10.dp))
-        ChatOptionsRow(
+    HeaderLine(
+        // Every one of them is a control or says what the chat is doing: see [chatOptions] for what goes first where there is no room.
+        pieces = listOfNotNull(
+            // In words, too: the dot alone would tell it by a colour. Always as wide, whatever the word is: with each tool the other
+            // controls went into the menu and came back. Where the name has no room beside it, it is cut first: the dot is there, too.
+            (activity ?: "working".takeIf { running })?.let { doing ->
+                HeaderPiece("doing", rank = 0, least = 0.dp) {
+                    Box(Modifier.width(DOING * LocalDensity.current.fontScale), contentAlignment = Alignment.CenterEnd) { Muted("$doing…") }
+                }
+            },
+        ) + chatOptions(
             mode = mode,
             model = model,
             effort = effort,
@@ -107,56 +109,56 @@ fun ChatTopBar(
             fast = fast,
             fastSupported = fastSupported,
             onFast = onFast,
-        )
-        // Between the options and the overflow, because it is a control for the
-        // WINDOW rather than for the chat: what is on screen beside this
-        // conversation, not what the next turn runs with.
-        onTogglePadPanel?.let { toggle ->
-            IconButton(onClick = toggle, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    Icons.Outlined.EditNote,
-                    contentDescription = if (padPanelOpen) "Hide pages" else "Show pages",
-                    modifier = Modifier.size(18.dp),
-                    tint = if (padPanelOpen) MaterialTheme.colorScheme.onSurface
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        Box {
-            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    Icons.Filled.MoreVert,
-                    contentDescription = "Chat actions",
-                    modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            HouseMenu(
-                expanded = menuOpen,
-                onDismiss = { menuOpen = false },
-                items = buildList {
-                    // Only a LOCAL chat can escalate — the conversation goes to a
-                    // NEW Claude chat as a DRAFT the person sends themselves.
-                    if (onEscalate != null) add(HouseMenuItem("Escalate to Claude", onClick = onEscalate))
-                    add(HouseMenuItem("Rename") { renaming = true })
-                    add(HouseMenuItem("Delete", tone = VerbTone.DESTRUCTIVE) { confirmDelete = true })
-                },
-            )
+        ) + listOfNotNull(
+            // After the options, because it is a control for the WINDOW rather than for the chat: what is on screen beside this
+            // conversation, not what the next turn runs with.
+            onTogglePadPanel?.let { toggle ->
+                val words = if (padPanelOpen) "Hide pages" else "Show pages"
+                HeaderPiece("pages", rank = 1, inMenu = { HouseMenuItem(words, onClick = toggle) }) {
+                    Tip(words) {
+                        IconButton(onClick = toggle, modifier = Modifier.size(34.dp)) {
+                            Icon(
+                                Icons.Outlined.EditNote,
+                                contentDescription = words,
+                                modifier = Modifier.size(18.dp),
+                                tint = if (padPanelOpen) MaterialTheme.colorScheme.onSurface
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            },
+        ),
+        menuName = "Chat actions",
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verbs = buildList {
+            // Only a LOCAL chat can escalate — the conversation goes to a
+            // NEW Claude chat as a DRAFT the person sends themselves.
+            if (onEscalate != null) add(HouseMenuItem("Escalate to Claude", onClick = onEscalate))
+            add(HouseMenuItem("Rename") { ahead?.opens(); renaming = true })
+            add(HouseMenuItem("Delete", tone = VerbTone.DESTRUCTIVE) { confirmDelete = true })
+        },
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (running) StateDot(MaterialTheme.colorScheme.primary)
+            HeaderName(title)
         }
     }
 
     if (renaming) {
         var text by remember { mutableStateOf(title) }
+        var field by rememberMarked(text)
         DisableSelection {
             AlertDialog(
                 onDismissRequest = { renaming = false },
                 title = { Text("Rename chat") },
                 text = {
                     OutlinedTextField(
-                        value = text,
-                        onValueChange = { text = it },
+                        value = field,
+                        onValueChange = { field = it; text = it.text },
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.takesKeyboard().enterDoes { renaming = false; onRename(text) },
                     )
                 },
                 confirmButton = {
@@ -174,7 +176,7 @@ fun ChatTopBar(
                 title = { Text("Delete this chat?") },
                 // The honest sentence, and the second half matters: people hesitate
                 // over a delete because they cannot tell what else goes with it.
-                text = { Text("Removes it from huginn. The underlying transcript file stays on the host.") },
+                text = { Text("It is gone from Huginn then. The file with the conversation stays on the server.") },
                 confirmButton = {
                     TextButton(onClick = { confirmDelete = false; onDelete() }) { Text("Delete") }
                 },
@@ -183,3 +185,6 @@ fun ChatTopBar(
         }
     }
 }
+
+/** What a chat is doing is a word or two, or the name of a tool, which can be any length: so much of it is shown. */
+private val DOING = 96.dp

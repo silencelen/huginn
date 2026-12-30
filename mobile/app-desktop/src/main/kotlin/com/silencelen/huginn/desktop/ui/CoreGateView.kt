@@ -1,12 +1,14 @@
 package com.silencelen.huginn.desktop.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.Button
+import com.silencelen.huginn.ui.system.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -49,7 +51,7 @@ fun CoreGateView(store: AppStore, gate: CoreGate) {
                     )
                     if (v != null) {
                         Text(
-                            "Restarting huginn core onto $v. This takes a few seconds; the window opens by itself.",
+                            "Changing to version $v. This takes a few seconds, and the window opens by itself.",
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
@@ -58,9 +60,8 @@ fun CoreGateView(store: AppStore, gate: CoreGate) {
                 CoreGate.NOT_SET_UP -> {
                     Text("Set up huginn core", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Huginn Desktop runs on huginn core: the background service on this computer that " +
-                            "also gives you the huginn command line. It is installed, and needs to be set up " +
-                            "to start at boot." + if (windows) " Windows asks for administrator approval once." else "",
+                        "Huginn needs huginn core, the background service on this computer, which also brings the huginn command. " +
+                        "It is installed, but not set up to start with the computer yet." + if (windows) " Windows asks for administrator approval once." else "",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Button(onClick = { store.coreDevice.setUp() }) { Text("Set up huginn core") }
@@ -68,7 +69,7 @@ fun CoreGateView(store: AppStore, gate: CoreGate) {
                 CoreGate.NOT_RUNNING -> {
                     Text("huginn core is not running", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Huginn Desktop runs on huginn core, which is set up on this computer but not answering.",
+                        "Huginn needs huginn core, the background service on this computer. It is set up here but does not answer.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Button(onClick = { store.coreDevice.startCore() }) { Text("Start huginn core") }
@@ -77,7 +78,7 @@ fun CoreGateView(store: AppStore, gate: CoreGate) {
             setup?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             if (gate == CoreGate.NOT_RUNNING || gate == CoreGate.NOT_SET_UP) {
                 Text(
-                    "From a terminal: huginn core status says what is wrong, huginn core install sets it up.",
+                    "In a terminal, huginn core status says what is wrong, and huginn core install sets it up anew.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -85,5 +86,25 @@ fun CoreGateView(store: AppStore, gate: CoreGate) {
         }
     }
 }
+
+/**
+ * Setup was closed before this computer was connected: every list then says that it is loading, and nothing ever comes. This says why,
+ * and leads back.
+ */
+@Composable
+fun NotConnectedStrip(store: AppStore) {
+    val setup = com.silencelen.huginn.desktop.setup.SetupHost.controller ?: return
+    val notConnected by store.notConnected.collectAsState(false)
+    if (!notConnected) return
+    Row(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(NOT_CONNECTED, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Button(onClick = { setup.resume() }) { Text("Continue setup") }
+    }
+}
+
+const val NOT_CONNECTED: String = "This computer is not connected to Huginn yet."
 
 const val CORE_GATE_PROGRESS_TAG: String = "coreGate.progress"

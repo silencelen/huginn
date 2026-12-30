@@ -19,9 +19,11 @@ import com.silencelen.huginn.data.GardenWith
 import com.silencelen.huginn.ui.GardenGame
 import com.silencelen.huginn.ui.buddy.GARDEN_TAG
 import com.silencelen.huginn.ui.buddy.GardenCard
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 
 /**
  * Who has the keyboard once what had it here has gone by itself: the garden, so that its arrows go along it still. And who
@@ -40,9 +42,9 @@ class GardenKeysTest : GardenRig() {
         check(who() == what) { "it is at ${who()} and not at $what" }
     }
 
-    /** [key] goes along the garden: they are not at its end on that side. */
-    private fun ComposeUiTest.goesAlong(key: Key = Key.DirectionRight) {
-        assertEquals(GARDEN_TAG, who())
+    /** What [has] the keyboard has it, and [key] goes along the garden: they are not at its end on that side. */
+    private fun ComposeUiTest.goesAlong(key: Key = Key.DirectionRight, has: String = GARDEN_TAG) {
+        assertEquals(has, who())
         val was = left("silo")
         press(key)
         assertTrue(left("silo") != was, "with $key")
@@ -92,16 +94,39 @@ class GardenKeysTest : GardenRig() {
         goesAlong()
     }
 
-    @Test
-    fun `the buddy leaves for its trip`() = runComposeUiTest {
+    /** It has the keyboard as it packs, and goes all the way to the door of its hut, and they with it. */
+    private fun ComposeUiTest.leaves(look: () -> Unit = {}) {
         far = true
         show()
         on("it")
         trip = packs
         learns("it packs") { keeper.state.value.garden!!.outing != null }
-        watch(120_000, "it has left") { trip?.isOut == true && !there("it") || keeper.state.value.garden!!.outing!!.isOut }
+        watch(120_000, "it has left", look) { keeper.state.value.garden!!.outing!!.isOut }
+    }
+
+    @Test
+    fun `the buddy leaves for its trip, and nobody here knows where it is until the server says so`() = runComposeUiTest {
+        val slow = CompletableDeferred<Unit>().also { hears = it }
+        leaves()
+        until("it is seen no more") { !there("it") }
+        pass(3_000)
+        assertTrue(!there("it"))
+        goesAlong(Key.DirectionLeft)
+        slow.complete(Unit)
+        until("the server says where it is") { keeper.state.value.garden!!.outing!!.at != null && there("it") }
         pass(3_000)
         goesAlong(Key.DirectionLeft)
+    }
+
+    @Test
+    fun `where the server has said so by the next frame it never goes, and has it still by its fire`() = runComposeUiTest {
+        skips = { it.garden?.outing?.run { isOut && at == null } == true }
+        val seen = { assertTrue(there("it"), "it is there all the time") }
+        leaves(seen)
+        watch(9_000, "it is by its fire", seen) { abs(column("it") - fires.at!!.first()) < 2 }
+        settle()
+        assertTrue(inView("it"))
+        goesAlong(Key.DirectionLeft, has = "it")
     }
 
     @Test

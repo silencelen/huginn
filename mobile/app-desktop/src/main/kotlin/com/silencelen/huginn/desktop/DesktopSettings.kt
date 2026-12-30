@@ -1,5 +1,7 @@
 package com.silencelen.huginn.desktop
 
+import com.silencelen.huginn.settings.TextSize
+import com.silencelen.huginn.settings.ThemeChoice
 import com.silencelen.huginn.data.AppdRoutes
 import com.silencelen.huginn.data.HuginnSettings
 import com.silencelen.huginn.data.Newborn
@@ -127,6 +129,12 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
          * the owner cannot get rid of.
          */
         val closeToTray: Boolean = true,
+        /** [ThemeChoice.word]. A word this version does not know stays in the file until they choose anew. */
+        val theme: String = ThemeChoice.SYSTEM.word,
+        /** Percent, see [TextSize]. */
+        val textSize: Int = TextSize.USUAL,
+        /** What the computer was when it was last asked: a window opens on that ground where the answer is late. */
+        val systemDark: Boolean = true,
 
         /** The server's buddy, on this computer. Off hides it here and changes nothing on the server. */
         val buddyShown: Boolean = true,
@@ -328,7 +336,12 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
      * lost update here is a lost token.
      */
     private val lock = Any()
-    private var stored: Stored = load()
+
+    /**
+     * What is stored, as one value that is never changed but replaced. ⚠ Whoever only reads takes it as it is, WITHOUT the lock: that is held while the
+     * file is written, and the window stood still for as long as a slow disk took for it.
+     */
+    @Volatile private var stored: Stored = load()
 
     /**
      * Migration happens HERE, once, at construction — the desktop store does
@@ -363,6 +376,8 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
     private val _lastWatchError = MutableStateFlow(stored.lastWatchError)
     private val _lastWatchErrorAt = MutableStateFlow(stored.lastWatchErrorAt)
     private val _closeToTray = MutableStateFlow(stored.closeToTray)
+    private val _theme = MutableStateFlow(ThemeChoice.of(stored.theme))
+    private val _textSize = MutableStateFlow(TextSize.of(stored.textSize))
     private val _buddyShown = MutableStateFlow(stored.buddyShown)
     private val _buddyWalks = MutableStateFlow(stored.buddyWalks)
     private val _buddyDesk = MutableStateFlow(stored.buddyDesk)
@@ -481,10 +496,10 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
         mutate { it.copy(tlsPins = value) }
     }
 
-    fun lastLaunchBuildNow(): String = synchronized(lock) { stored.lastLaunchBuild }
+    fun lastLaunchBuildNow(): String = stored.lastLaunchBuild
 
     fun setLastLaunchBuild(build: String) {
-        if (synchronized(lock) { stored.lastLaunchBuild } == build) return
+        if (stored.lastLaunchBuild == build) return
         mutate { it.copy(lastLaunchBuild = build) }
     }
 
@@ -497,7 +512,7 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
         mutate { it.copy(localOfferSeen = true) }
     }
 
-    override suspend fun clientId(): String = synchronized(lock) { stored.clientId }
+    override suspend fun clientId(): String = stored.clientId
 
     /** No-op here — see [fontScale]. The desktop has no terminal text size. */
     override suspend fun setFontScale(value: Float) = Unit
@@ -620,7 +635,7 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
     }
 
     val buddyNewborn = object : NewbornNote {
-        override suspend fun read() = synchronized(lock) { stored.buddyNewborn }
+        override suspend fun read() = stored.buddyNewborn
         override suspend fun write(whom: Newborn?) { if (read() != whom) mutate { it.copy(buddyNewborn = whom) } }
     }
 
@@ -643,7 +658,7 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
     fun deviceActWhileLockedNow(): Boolean = _deviceActWhileLocked.value
     fun deviceRootNow(): String = _deviceRoot.value
     fun deviceClaudePathNow(): String = _deviceClaudePath.value
-    fun deviceIdNow(): String = synchronized(lock) { stored.deviceId }
+    fun deviceIdNow(): String = stored.deviceId
 
     /**
      * Turns the offer on or off. Off ALSO records what is still owed to the
@@ -791,6 +806,33 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
 
     fun closeToTrayNow(): Boolean = _closeToTray.value
 
+    // ------------------------------------------------------- theme + text size
+
+    /** Settings > Appearance & behaviour > Theme. */
+    val theme: StateFlow<ThemeChoice> = _theme.asStateFlow()
+
+    fun setTheme(value: ThemeChoice) {
+        _theme.value = value
+        mutate { it.copy(theme = value.word) }
+    }
+
+    /** In percent, always on a step of [TextSize]. */
+    val textSize: StateFlow<Int> = _textSize.asStateFlow()
+
+    fun setTextSize(percent: Int) {
+        val to = TextSize.of(percent)
+        // Ctrl + held down at the end of the scale is not a file written thirty times a second.
+        if (_textSize.value == to) return
+        _textSize.value = to
+        mutate { it.copy(textSize = to) }
+    }
+
+    fun systemDarkNow(): Boolean = stored.systemDark
+
+    fun setSystemDark(value: Boolean) {
+        if (systemDarkNow() != value) mutate { it.copy(systemDark = value) }
+    }
+
     // ------------------------------------------------------------ update notice
     //
     // Same shape as close-to-tray, for the same reasons: desktop-only, and NOT
@@ -854,12 +896,12 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
         mutate { it.copy(autostart = value) }
     }
 
-    fun autostartHandedToCore(): Boolean = synchronized(lock) { stored.autostartHandedToCore }
+    fun autostartHandedToCore(): Boolean = stored.autostartHandedToCore
 
     fun markAutostartHandedToCore() = mutate { it.copy(autostartHandedToCore = true) }
 
     /** The encoded flow, or empty for an install that has never run it. */
-    fun setupProgressNow(): String = synchronized(lock) { stored.setupProgress }
+    fun setupProgressNow(): String = stored.setupProgress
 
     fun setSetupProgress(value: String) {
         synchronized(lock) {
@@ -868,7 +910,7 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
         }
     }
 
-    fun setupDoneNow(): Boolean = synchronized(lock) { stored.setupDone }
+    fun setupDoneNow(): Boolean = stored.setupDone
 
     fun setSetupDone(value: Boolean) {
         synchronized(lock) {
@@ -950,10 +992,10 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
     // this app launches has run, and a view that snapped from Chats to Sessions a
     // frame later would be worse than never restoring it.
 
-    fun lastViewNow(): View = Landing.parse(synchronized(lock) { stored.lastView })
-    fun lastChatIdNow(): String? = synchronized(lock) { stored.lastChatId }.takeIf { it.isNotEmpty() }
+    fun lastViewNow(): View = Landing.parse(stored.lastView)
+    fun lastChatIdNow(): String? = stored.lastChatId.takeIf { it.isNotEmpty() }
     fun lastSessionNameNow(): String? =
-        synchronized(lock) { stored.lastSessionName }.takeIf { it.isNotEmpty() }
+        stored.lastSessionName.takeIf { it.isNotEmpty() }
 
     /**
      * Records the position. NOT suspend and NOT written per navigation event — the
@@ -986,7 +1028,7 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
      * that snapped from *Host* to *Usage* a frame later would be worse than not
      * remembering at all.
      */
-    fun settingsSectionNow(): String = synchronized(lock) { stored.settingsSection }
+    fun settingsSectionNow(): String = stored.settingsSection
 
     /**
      * Records it. NOT suspend, like the window geometry: it is written from a
@@ -1003,7 +1045,7 @@ class DesktopSettings(private val file: File = defaultFile()) : HuginnSettings {
 
     fun baseUrlNow(): String = _baseUrl.value
     fun tokenNow(): String = _token.value
-    fun clientIdNow(): String = synchronized(lock) { stored.clientId }
+    fun clientIdNow(): String = stored.clientId
     fun notifyEnabledNow(): Boolean = _notifyEnabled.value
     fun routeBookNow(): RouteBook = _routeBook.value
     val tokenState: StateFlow<String> get() = _token.asStateFlow()

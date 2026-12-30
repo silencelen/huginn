@@ -105,7 +105,8 @@ class GardenHeardTest : GardenRig() {
         watch(20_000, "it holds one") { there("stone") }
         heard.clear()
         tap("hand")
-        watch(8_000, "it is under", look = { Thread.sleep(2) }) { there("rings") && !there("stone") }
+        // As fast as for people: the sounds are made meanwhile, and one that comes too late is left out. On a busy machine that was each hop.
+        watch(8_000, "it is under", look = { Thread.sleep(16) }) { there("rings") && !there("stone") }
         until("that is heard") { "sinks" in heard }
         val hops = heard.toList()
         assertEquals("sinks", hops.last(), "$hops")

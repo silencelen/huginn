@@ -25,6 +25,8 @@ import com.silencelen.huginn.ui.buddy.TellAnswer
 import com.silencelen.huginn.ui.buddy.TellPart
 import com.silencelen.huginn.ui.buddy.paperLine
 import com.silencelen.huginn.ui.theme.HuginnTheme
+import com.silencelen.huginn.ui.theme.PaperLook
+import com.silencelen.huginn.desktop.look.AppLook
 import java.awt.Color
 import java.awt.Cursor
 import java.awt.GraphicsConfiguration
@@ -116,6 +118,7 @@ internal class DeskTell(
     private var began: Long? = null
     private var pointed: BuddySpot? = null
     private var moved = false
+    private var movedAt = 0L
 
     /** Whether there is room for all that it has to show. */
     private var whole by mutableStateOf(true)
@@ -134,7 +137,7 @@ internal class DeskTell(
     private var drawn = emptyList<DeskCall>()
 
     private val scene = DeskScene(room.wide, room.tall, room.scale, on) {
-        HuginnTheme(darkTheme = true) {
+        HuginnTheme(darkTheme = AppLook.dark.collectAsState().value, light = PaperLook) {
             val inThem by pictures.collectAsState()
             val told by tells.collectAsState()
             Box(Modifier.fillMaxSize().then(if (clear == null) Modifier.background(Brush.verticalGradient(listOf(Paint(0xFF2A3A66), Paint(0xFF16203C)))) else Modifier.background(Paint.Transparent))) {
@@ -168,7 +171,7 @@ internal class DeskTell(
             private fun y(e: MouseEvent) = (e.y * room.scale).toInt()
             private fun tell(what: PointerEventType, e: MouseEvent, pressed: Boolean = false) = scene.hand(what, x(e), y(e), pressed)
             private var down = false
-            override fun mousePressed(e: MouseEvent) { if (SwingUtilities.isLeftMouseButton(e) && meant()) { down = true; tell(PointerEventType.Move, e); tell(PointerEventType.Press, e, pressed = true) } }
+            override fun mousePressed(e: MouseEvent) { if (SwingUtilities.isLeftMouseButton(e) && meant(e)) { down = true; tell(PointerEventType.Move, e); tell(PointerEventType.Press, e, pressed = true) } }
             override fun mouseReleased(e: MouseEvent) { if (SwingUtilities.isLeftMouseButton(e) && down) { down = false; tell(PointerEventType.Release, e) } }
             override fun mouseDragged(e: MouseEvent) { if (down) tell(PointerEventType.Move, e, pressed = true) }
             override fun mouseExited(e: MouseEvent) = tell(PointerEventType.Exit, e)
@@ -185,13 +188,22 @@ internal class DeskTell(
         window.isVisible = true
     }
 
-    /** Whether a press just now is one for this, and not for what was there a moment ago. */
-    internal fun meant(): Boolean { goesFrom(); return !goes && moved && began.let { it != null && now() - it >= MEANT_MS } }
+    /**
+     * Whether a press is one for this, and not for what was there a moment ago.
+     * ⚠ By when and where it was made. On a busy computer it is taken only later, and by then the time is over and the pointer has gone on.
+     */
+    private fun meant(e: MouseEvent): Boolean {
+        val pressed = now() - (System.currentTimeMillis() - e.`when`).coerceAtLeast(0)
+        val far = began != null && pointed.let { it == null || away(it, BuddySpot(e.xOnScreen.toFloat(), e.yOnScreen.toFloat())) }
+        return !goes && (far || moved && movedAt <= pressed) && began.let { it != null && pressed - it >= MEANT_MS }
+    }
+
+    private fun away(was: BuddySpot, at: BuddySpot) = hypot(at.x - was.x, at.y - was.y) >= MOVED
 
     private fun goesFrom() {
         if (began == null || moved) return
         val (was, at) = pointed to (hand() ?: return)
-        moved = was == null || hypot(at.x - was.x, at.y - was.y) >= MOVED
+        if (was == null || away(was, at)) { moved = true; movedAt = now() }
     }
 
     private fun draws(first: Boolean = false) {

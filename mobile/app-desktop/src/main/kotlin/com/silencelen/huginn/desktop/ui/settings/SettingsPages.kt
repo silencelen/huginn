@@ -12,12 +12,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import com.silencelen.huginn.ui.LinkWords
+import com.silencelen.huginn.ui.system.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
+import com.silencelen.huginn.ui.system.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -74,10 +75,17 @@ import com.silencelen.huginn.ui.buddy.BuddyRuleScope
 import com.silencelen.huginn.ui.buddy.BuddyRulesPaper
 import com.silencelen.huginn.ui.buddy.BuddyTownDialog
 import com.silencelen.huginn.ui.buddy.BuddyTownRow
+import com.silencelen.huginn.desktop.look.AppLook
+import com.silencelen.huginn.ui.settings.TEXT_SIZE_ROW_ID
+import com.silencelen.huginn.ui.settings.THEME_ROW_ID
+import com.silencelen.huginn.ui.settings.TextSizeRow
+import com.silencelen.huginn.ui.settings.ThemeRow
 import com.silencelen.huginn.ui.settings.AccountsEditor
 import com.silencelen.huginn.ui.settings.AccountsIo
 import com.silencelen.huginn.ui.settings.QuickActionsEditor
 import com.silencelen.huginn.ui.settings.SettingsActionRow
+import com.silencelen.huginn.ui.settings.choiceRow
+import com.silencelen.huginn.ui.settings.controlSize
 import com.silencelen.huginn.ui.settings.SettingsFieldRow
 import com.silencelen.huginn.ui.settings.SettingsNavRow
 import com.silencelen.huginn.ui.settings.RouteListActions
@@ -172,8 +180,8 @@ fun ColumnScope.HostPage(store: AppStore, mark: String?) {
             id = "host.token",
             title = "Token",
             value = "kept by huginn core",
-            summary = "huginn core holds it and sends it on its own proven link; this app never sees it. " +
-                "To replace it, run huginn core pair in a terminal.",
+            summary = "huginn core, the background service on this computer, keeps it; this app never sees it. To put in another one, " +
+                "run huginn core pair in a terminal.",
             highlighted = SettingsRowStyle.isHighlighted("host.token", mark),
             modifier = revealMark("host.token"),
         )
@@ -244,7 +252,7 @@ private fun ColumnScope.OwnLinkRows(store: AppStore, mark: String?) {
         },
         health = health,
         nowMs = System.currentTimeMillis(),
-        summary = "The addresses that reach huginn, tried in this order.",
+        summary = "Where this app reaches your server, tried in this order.",
         highlighted = SettingsRowStyle.isHighlighted("host.route", mark),
         modifier = revealMark("host.route"),
         finding = resolving,
@@ -258,18 +266,19 @@ private fun ColumnScope.OwnLinkRows(store: AppStore, mark: String?) {
         value = token,
         onValueChange = { token = it },
         secret = true,
-        summary = "huginn's appd token (on the huginn host: sudo cat /etc/huginn-appd/token). " +
-            "Connecting pairs huginn core with huginn at the address above: the core keeps the token, this app keeps none.",
+        summary = "The key to your server. On the server, sudo cat /etc/huginn-appd/token shows it. huginn core, the background service " +
+            "on this computer, keeps it; this app does not.",
         highlighted = SettingsRowStyle.isHighlighted("host.token", mark),
         modifier = revealMark("host.token"),
         trailing = {
             Button(onClick = {
                 scope.launch {
-                    message = store.connectThroughCore(token).fold({ it }, { "not connected: ${it.message}" })
+                    message = store.connectThroughCore(token, atBoot = com.silencelen.huginn.desktop.setup.SetupDrafts.atBoot).fold({ it }, { "Not connected. ${LinkWords.of(it, "Nothing says why.")}" })
                 }
             }) { Text("Connect") }
         },
     )
+    com.silencelen.huginn.desktop.ui.setup.CoreAtBootOffer(store)
     message?.let {
         Text(
             it,
@@ -328,7 +337,7 @@ fun ColumnScope.UsagePage(store: AppStore, mark: String?) {
         id = "usage.plan",
         title = "Plan usage and tokens",
         onOpen = { store.openView(View.STATUS) },
-        summary = "What the plan is and how much of it is spent.",
+        summary = "Your Claude plan and how much of it is used.",
         highlighted = SettingsRowStyle.isHighlighted("usage.plan", mark),
         modifier = revealMark("usage.plan"),
         trailingText = "Status",
@@ -339,11 +348,11 @@ fun ColumnScope.UsagePage(store: AppStore, mark: String?) {
         // Belt and braces: the category is HIDDEN against a daemon with no
         // headroom, so this only shows if /v1/headroom died between the list
         // being drawn and this page being opened.
-        Muted("This host has no headroom subsystem — it is running a daemon older than 3.0.", maxLines = 2)
+        Muted("This server has no such settings yet. They come with Huginn 3.0 or newer on the server.", maxLines = 2)
         return
     }
     Muted(
-        "The host validates these too; holding a foreground Agent call freezes the turn that made it.",
+        "These hold for every device that uses this server.",
         Modifier.padding(top = 10.dp),
         maxLines = 3,
     )
@@ -369,7 +378,7 @@ fun ColumnScope.UsagePage(store: AppStore, mark: String?) {
                         // The daemon's 400 NAMES the rule it refused. Shown as it
                         // came: a form that says "invalid" about a sentence the
                         // host already explained is throwing away the answer.
-                        onFailure = { note = it.message ?: "could not save" },
+                        onFailure = { note = LinkWords.of(it, "Not saved.") },
                     )
                 store.refreshHeadroom()
                 busy = false
@@ -461,8 +470,8 @@ fun ColumnScope.ChatsPage(store: AppStore, mark: String?) {
                             rev = edited.rev,
                         )
                     }.fold(
-                        { store.refreshStatusShelf(); "saved — both clients use this wording now" },
-                        { it.message ?: "could not save" },
+                        { store.refreshStatusShelf(); "Saved. The app on the phone uses these words too." },
+                        { LinkWords.of(it, "Not saved.") },
                     )
                     busy = false
                 }
@@ -476,10 +485,10 @@ fun ColumnScope.ChatsPage(store: AppStore, mark: String?) {
     // a field that wrote nowhere would be the half that lies.
     SettingsReadOnlyRow(
         id = "chats.soft-end",
-        title = "Soft end",
+        title = "Wrap up",
         value = if (status?.softEndAuto == true) "ends itself" else "stays open",
         summary = status?.softEndPhrase?.takeIf { it.isNotBlank() }
-            ?: "What huginn types into a session that is winding down. Set on the host.",
+            ?: "What Huginn writes to a session you ask to wrap up, and whether it ends by itself then. Set on the server.",
         highlighted = SettingsRowStyle.isHighlighted("chats.soft-end", mark),
         modifier = revealMark("chats.soft-end").padding(top = 10.dp),
     )
@@ -494,8 +503,8 @@ fun ColumnScope.ChatsPage(store: AppStore, mark: String?) {
             id = "chats.projects",
             title = "Projects",
             onOpen = { store.openView(View.PROJECTS) },
-            summary = "Clusters of sessions with roles: a lead sizes the work and proposes the members, " +
-                "and you approve them before anything starts.",
+            summary = "Several sessions that work on one thing: a lead plans the work and proposes who joins, and nothing starts until " +
+                "you approve it.",
             highlighted = SettingsRowStyle.isHighlighted("chats.projects", mark),
             modifier = revealMark("chats.projects").padding(top = 10.dp),
             trailingText = if (projects.isEmpty()) "none" else "${projects.size}",
@@ -506,7 +515,7 @@ fun ColumnScope.ChatsPage(store: AppStore, mark: String?) {
             id = "chats.apps",
             title = "Apps",
             onOpen = { store.openView(View.APPS) },
-            summary = "The pages huginn hosts itself, whether each one answers, and whether your devices can reach it.",
+            summary = "The pages Huginn made and serves itself: whether each one answers, and whether your devices can open it.",
             highlighted = SettingsRowStyle.isHighlighted("chats.apps", mark),
             modifier = revealMark("chats.apps").padding(top = 10.dp),
             trailingText = if (apps.apps.isEmpty()) "none" else "${apps.apps.size}",
@@ -524,7 +533,7 @@ fun ColumnScope.ChatsPage(store: AppStore, mark: String?) {
             title = "Fast mode by default for new sessions",
             checked = fastDefault,
             onCheckedChange = { on -> scope.launch { store.setFastModeDefault(on) } },
-            summary = "Whether a session starts in Claude Code's fast mode. A session can still turn it on or off for itself.",
+            summary = "New sessions start in Claude Code's fast mode. You can still turn it on or off in each session.",
             highlighted = SettingsRowStyle.isHighlighted("chats.fast-default", mark),
             modifier = revealMark("chats.fast-default").padding(top = 10.dp),
         )
@@ -554,7 +563,7 @@ fun ColumnScope.NotifyPage(store: AppStore, mark: String?) {
     ScopeOf("notify.claim-route", store)
     SettingsToggleRow(
         id = "notify.claim-route",
-        title = "Claim the notification route",
+        title = "Notify me here while I use Huginn",
         checked = notifyEnabled,
         onCheckedChange = { scope.launch { settings.setNotifyEnabled(it) } },
         // ⚠ D-31. TOLD THE SAME FACT AS THE ROW UNDER IT. "claiming: this window
@@ -660,7 +669,7 @@ fun ColumnScope.DevicesPage(store: AppStore, mark: String?) {
         id = "devices.fleet",
         title = "All devices",
         onOpen = { store.openView(View.DEVICES) },
-        summary = "Every machine enrolled with huginn, and what each may do.",
+        summary = "All your computers that work for Huginn, and what each may do.",
         highlighted = SettingsRowStyle.isHighlighted("devices.fleet", mark),
         modifier = revealMark("devices.fleet"),
         trailingText = devices.takeIf { it.isNotEmpty() }?.let { SettingsSummaries.of("devices", SettingsFacts(devices = it)) },
@@ -703,12 +712,12 @@ fun ColumnScope.PrivacyPage(store: AppStore, mark: String?) {
         // Run 4: "kept by huginn core" beside a summary naming this app's
         // settings file as where the token lives.
         summary = if (store.viaCore != null) {
-            "One bearer, kept by huginn core in this account's own store and sent only by the core, " +
-                "on its proven link to huginn. It is root-equivalent on the daemon; this app never sees it."
+            "The key to your server. Whoever has it can do there what Huginn can: read every conversation, write to every " +
+            "session, start work on your computers. huginn core keeps it for you on this computer; this app never sees it."
         } else {
-            "One bearer, kept in ${store.settings.path} at mode 0600 and sent with every " +
-                "request. It is root-equivalent on the daemon, which is why the address it travels to " +
-                "is on an allowlist."
+            "The key to your server. Whoever has it can do there what Huginn can: read every conversation, write to every " +
+            "session, start work on your computers. It is kept in ${store.settings.path}, which only your account can read, and " +
+            "is sent only to the addresses you entered."
         },
         highlighted = SettingsRowStyle.isHighlighted("privacy.token", mark),
         modifier = revealMark("privacy.token"),
@@ -722,11 +731,9 @@ fun ColumnScope.PrivacyPage(store: AppStore, mark: String?) {
         enabled = !busy,
         destructive = true,
         summary = if (store.viaCore != null) {
-            "Unenrols this machine from huginn and unpairs huginn core, which forgets the token. " +
-                "Your chats and sessions stay on huginn."
+            "Takes this computer off your server, and huginn core forgets the token. Your chats and sessions stay on the server."
         } else {
-            "Unenrols this machine from huginn and forgets the token here. Your chats " +
-                "and sessions stay on huginn."
+            "Takes this computer off your server and forgets the token here. Your chats and sessions stay on the server."
         },
         highlighted = SettingsRowStyle.isHighlighted("privacy.remove-this-computer", mark),
         modifier = revealMark("privacy.remove-this-computer"),
@@ -747,13 +754,10 @@ fun ColumnScope.PrivacyPage(store: AppStore, mark: String?) {
                 title = { Text("Remove this computer's access?") },
                 text = {
                     Text(
-                        "huginn is asked first to drop every enrolment this machine holds — " +
-                            "the one that runs work here, and the local-AI one if this box " +
-                            "serves models. Then this app forgets its token, its enrolment and " +
-                            "any half-written messages, and asks for a server and token again.\n\n" +
-                            "Nothing on huginn is deleted: chats, sessions and Rounds are all " +
-                            "still there. If huginn cannot be reached, nothing changes here " +
-                            "either — try again when it is.",
+                        "The server is asked first to take this computer off its list: for sessions, and for local AI if it runs " +
+                        "any. Then this app forgets its token and any half-written messages, and asks for an address and a token " +
+                        "again.\n\nNothing on the server is deleted: your chats, sessions and rounds stay. If the server cannot " +
+                        "be reached, nothing changes here either. Try again when it answers.",
                     )
                 },
                 confirmButton = {
@@ -770,10 +774,10 @@ fun ColumnScope.PrivacyPage(store: AppStore, mark: String?) {
                                 store.removeThisComputer()
                                     .onSuccess {
                                         outcome = when (it) {
-                                            0 -> "removed — this computer held no enrolment; " +
-                                                "the token here is cleared"
-                                            1 -> "removed — 1 enrolment dropped and the token here is cleared"
-                                            else -> "removed — $it enrolments dropped and the token here is cleared"
+                                            0 -> "Removed. This computer was not on the server's list; the token here is " +
+                                                "forgotten."
+                                            1 -> "Removed. This computer is off the server's list, and the token here is forgotten."
+                                            else -> "Removed. This computer is off the server's list, and the token here is forgotten."
                                         }
                                     }
                                     .onFailure {
@@ -781,8 +785,7 @@ fun ColumnScope.PrivacyPage(store: AppStore, mark: String?) {
                                         // not confirm: "could not reach huginn" would send the
                                         // owner after the wrong machine.
                                         outcome = it.message?.takeIf { m -> m.startsWith("huginn core") }
-                                            ?: ("could not reach huginn (${it.message}) — " +
-                                                "nothing changed here; try again when it answers")
+                                            ?: "Nothing has changed here. ${LinkWords.of(it, "Your server did not answer. Try again when it does.")}"
                                     }
                                 busy = false
                             }
@@ -798,22 +801,32 @@ fun ColumnScope.PrivacyPage(store: AppStore, mark: String?) {
 // ----------------------------------------------------- appearance & behaviour
 
 /**
- * Three rows, and that is the honest size of it.
+ * What closing the window does on a computer that has a tray. Who notifies then: this app while it runs, and huginn core through its own icon when it does not. So with
+ * the core's icon there nothing is missed when the app quits, and with that icon hidden nobody is left to say anything.
+ */
+internal fun closeToTrayWords(closeToTray: Boolean, coreInstalled: Boolean, coreTray: Boolean, works: Boolean): String = when {
+    coreInstalled && !coreTray ->
+        "The tray icon is hidden, so closing the window quits Huginn, and nothing notifies you here until you open it again. " +
+            (if (works) "This computer goes on working for Huginn. " else "") + "Show the icon below to close to it instead."
+    closeToTray -> "When you close the window, Huginn goes on in the tray." + if (coreTray) " The tray icon's menu has this switch too." else ""
+    coreTray -> "Closing the window quits this app. huginn core goes on in the tray and still notifies you here."
+    else -> "Closing the window quits Huginn, and nothing notifies you here until you open it again."
+}
+
+/**
+ * How it looks, then how it behaves.
  *
  * ⚠ CLOSE TO TRAY LIVED IN THE TRAY MENU — a persisted setting reachable only by
  * right-clicking an icon, which the inventory found alongside five other
  * settings-shaped controls outside Settings. The tray checkbox stays where it is
  * (it is where you are when you decide the window should not have closed) and
  * both write the same flow, so neither can go stale.
- *
- * NO THEME PICKER. The theme is hardcoded in both shells; a picker is a feature,
- * not a reorganisation, and this drawer being nearly empty is a finding rather
- * than a gap to fill.
  */
 @Composable
 fun ColumnScope.AppearancePage(store: AppStore, mark: String?) {
     val closeToTray by store.settings.closeToTray.collectAsState()
     val coreTray by store.coreDevice.coreTray.collectAsState()
+    val device by store.coreDevice.status.collectAsState()
     val coreInstalled = remember(coreTray) { com.silencelen.huginn.desktop.core.CoreSetup.installedBinary() != null }
     // Where huginn core is installed its icon is the only one (Main.kt), so a
     // hidden icon means no tray to close to.
@@ -822,9 +835,23 @@ fun ColumnScope.AppearancePage(store: AppStore, mark: String?) {
     var trayNote by remember { mutableStateOf<String?>(null) }
     var trayBusy by remember { mutableStateOf(false) }
 
-    // ⚠ GROUPED BY WHERE EACH ONE IS KEPT (2026-10-23): this app's three, then
+    // ⚠ GROUPED BY WHERE EACH ONE IS KEPT (2026-10-23): this app's own, then
     // huginn core's icon. Close to tray's "Show the icon below" still holds.
-    ScopeOf("appearance.close-to-tray", store)
+    ScopeOf(THEME_ROW_ID, store)
+    ThemeRow(
+        store.settings.theme.collectAsState().value, "computer",
+        when (AppLook.system.collectAsState().value) {
+            true -> "The computer is dark now."
+            false -> "The computer is light now."
+            null -> "This computer does not say what it is, so Huginn is dark."
+        },
+        store.settings::setTheme, revealMark(THEME_ROW_ID),
+        summary = "Light or dark. The Screen tab and the garden stay dark.", highlighted = SettingsRowStyle.isHighlighted(THEME_ROW_ID, mark),
+    )
+    TextSizeRow(
+        store.settings.textSize.collectAsState().value, store.settings::setTextSize,
+        revealMark(TEXT_SIZE_ROW_ID), SettingsRowStyle.isHighlighted(TEXT_SIZE_ROW_ID, mark),
+    )
     SettingsToggleRow(
         id = "appearance.close-to-tray",
         title = "Close to tray",
@@ -834,16 +861,10 @@ fun ColumnScope.AppearancePage(store: AppStore, mark: String?) {
         // there is no tray whatever this is set to, and the row used to promise
         // "leaves huginn running in the tray" on a box where closing the window
         // ends the process — verified, it was gone.
-        summary = when {
-            coreInstalled && !coreTray ->
-                "The tray icon is hidden, so closing the window quits Huginn; huginn core keeps running. " +
-                    "Show the icon below to close to it."
-            !isTraySupported && !coreTray ->
-                "There is no system tray on this computer, so closing the window quits huginn " +
-                    "and the watch stream stops with it."
-            closeToTray -> "Closing the window leaves huginn running in the tray." +
-                if (coreTray) " The tray icon's menu has this switch too." else ""
-            else -> "Closing the window quits huginn, and the watch stream stops with it."
+        summary = if (!isTraySupported && !coreInstalled && !coreTray) {
+            "There is no system tray on this computer, so closing the window quits Huginn, and nothing notifies you here until you open it again."
+        } else {
+            closeToTrayWords(closeToTray, coreInstalled, coreTray, works = device.enabled)
         },
         highlighted = SettingsRowStyle.isHighlighted("appearance.close-to-tray", mark),
         modifier = revealMark("appearance.close-to-tray"),
@@ -864,7 +885,7 @@ fun ColumnScope.AppearancePage(store: AppStore, mark: String?) {
         id = "appearance.shortcuts",
         title = "Keyboard shortcuts",
         onOpen = { store.openCheatsheet() },
-        summary = "Every chord this window answers to.",
+        summary = "All keys you can use in this window.",
         highlighted = SettingsRowStyle.isHighlighted("appearance.shortcuts", mark),
         modifier = revealMark("appearance.shortcuts"),
         trailingText = "F1",
@@ -888,12 +909,12 @@ fun ColumnScope.AppearancePage(store: AppStore, mark: String?) {
                 trayBusy = true
                 trayNote = null
                 scope.launch {
-                    store.coreDevice.setTrayIcon(on).onFailure { trayNote = it.message }
+                    store.coreDevice.setTrayIcon(on).onFailure { trayNote = LinkWords.of(it, "Not changed.") }
                     trayBusy = false
                 }
             },
             summary = trayNote ?: if (coreTray) {
-                "huginn core's icon in the notification area: Open Huginn, what needs you, Close to tray and Quit Huginn."
+                "Huginn's icon in the notification area: open Huginn, see what needs you, or quit."
             } else {
                 "Hidden. It comes back at your next sign-in, or when you turn this on."
             },
@@ -924,7 +945,7 @@ private fun TerminalRow(store: AppStore, mark: String?) {
     val autoBlurb = if (windows) {
         "Windows Terminal when it is installed, then PowerShell 7, then Windows PowerShell."
     } else {
-        "\$TERMINAL when it is set, then xdg-terminal-exec, then the first terminal found on this machine."
+        "\$TERMINAL when it is set, then xdg-terminal-exec, then the first terminal found on this computer."
     }
     val shown = buildList {
         add(TerminalLaunch.Candidate("", "Auto"))
@@ -949,18 +970,21 @@ private fun TerminalRow(store: AppStore, mark: String?) {
             fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
         )
         Text(
-            "Which terminal opens a session when you ask for one from a row, the palette or the session's name.",
+            "Which terminal “Open in terminal” uses for a session.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         for (c in shown) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-                RadioButton(selected = choice == c.id, onClick = { store.settings.setTerminal(c.id) })
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 2.dp).choiceRow(choice == c.id, { store.settings.setTerminal(c.id) }),
+            ) {
+                RadioButton(selected = choice == c.id, onClick = null, modifier = Modifier.controlSize())
                 Column(Modifier.padding(start = 6.dp)) {
                     Text(c.title, style = MaterialTheme.typography.bodyMedium)
                     when {
                         c.id.isEmpty() -> Muted(autoBlurb, maxLines = 2)
-                        candidates.none { it.id == c.id } -> Muted("not found on this machine; Auto is used until it is back", maxLines = 2)
+                        candidates.none { it.id == c.id } -> Muted("not found on this computer; Auto is used until it is back", maxLines = 2)
                     }
                 }
             }
@@ -1002,11 +1026,11 @@ fun ColumnScope.UpdatesPage(store: AppStore, mark: String?) {
         onAction = { scope.launch { store.updater.check() } },
         enabled = state !is UpdateState.Checking && state !is UpdateState.Downloading,
         summary = when (val s = state) {
-            UpdateState.Idle -> "installed ${store.updater.installedVersion} · not checked yet"
+            UpdateState.Idle -> "${store.updater.installedVersion} is installed. Not checked yet."
             UpdateState.Checking -> "checking…"
-            is UpdateState.UpToDate -> "up to date (${s.version})"
+            is UpdateState.UpToDate -> "You have the newest version, ${s.version}."
             is UpdateState.Downloading -> "downloading ${s.version}…"
-            is UpdateState.Ready -> "${s.version} downloaded and verified" +
+            is UpdateState.Ready -> "${s.version} is ready to install" +
                 if (silenced == s.version) " · reminders off" else ""
             // Said under the row in the error colour, as it always was.
             is UpdateState.Error -> null
@@ -1016,7 +1040,7 @@ fun ColumnScope.UpdatesPage(store: AppStore, mark: String?) {
     )
     (state as? UpdateState.Error)?.let { e ->
         Text(
-            "update check failed: ${e.message}",
+            "Could not check for updates: ${e.message}",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.error,
             modifier = Modifier.padding(start = 8.dp),
@@ -1045,7 +1069,7 @@ fun ColumnScope.UpdatesPage(store: AppStore, mark: String?) {
     }
     (state as? UpdateState.Ready)?.takeIf { !it.installable }?.let {
         Muted(
-            it.hint.ifBlank { "downloaded to ${it.file.absolutePath} — install it by hand on this platform" },
+            it.hint.ifBlank { "Downloaded to ${it.file.absolutePath}. Install it from there." },
             Modifier.padding(top = 4.dp, start = 8.dp),
             maxLines = 3,
         )
@@ -1068,10 +1092,9 @@ fun ColumnScope.UpdatesPage(store: AppStore, mark: String?) {
         checked = notify,
         onCheckedChange = { store.settings.setUpdateNotify(it) },
         summary = if (notify) {
-            "A downloaded, verified update is announced at the top of the session and chat lists, " +
-                "with a dot on Settings and a row in the tray menu, until you install it or say not to."
+            "You see it above your sessions and chats, at Settings and in the tray menu, until you install it or say not to."
         } else {
-            "Updates are still fetched and verified; this page is the only place that says one is ready."
+            "Updates are still downloaded, but only this page says when one is ready."
         },
         highlighted = SettingsRowStyle.isHighlighted("updates.notify", mark),
         modifier = revealMark("updates.notify"),
@@ -1093,10 +1116,10 @@ fun ColumnScope.UpdatesPage(store: AppStore, mark: String?) {
                 // permission also denied clipboard writes and broke every copy in the app
                 // silently for a whole release; the carry-over list names it.
                 clipboard.setText(AnnotatedString(text))
-                note = "copied ${text.lineSequence().count()} lines — paste it into a chat"
+                note = "Copied. Paste it into a chat or a message."
             }
         },
-        summary = note ?: "Everything about this client's state, without the token.",
+        summary = note ?: "This app's version, connection and latest log, to send when something is wrong. The token is not in it.",
         highlighted = SettingsRowStyle.isHighlighted("updates.copy-diagnostics", mark),
         modifier = revealMark("updates.copy-diagnostics").padding(top = 12.dp),
     )
@@ -1109,7 +1132,7 @@ fun ColumnScope.UpdatesPage(store: AppStore, mark: String?) {
         id = "updates.log-path",
         title = "Log file",
         value = AppLog.path ?: "memory only",
-        summary = if (AppLog.path == null) "The log file could not be opened, so it is kept in memory." else null,
+        summary = if (AppLog.path == null) "The log file could not be opened, so the log is kept only until Huginn quits." else null,
         highlighted = SettingsRowStyle.isHighlighted("updates.log-path", mark),
         modifier = revealMark("updates.log-path"),
         maxLines = 4,
@@ -1118,7 +1141,7 @@ fun ColumnScope.UpdatesPage(store: AppStore, mark: String?) {
     SettingsReadOnlyRow(
         id = "updates.install-path",
         title = "This install",
-        value = if (DesktopSettings.isPackaged()) "packaged build" else "running from source",
+        value = if (DesktopSettings.isPackaged()) "installed" else "running from source",
         summary = store.settings.path,
         highlighted = SettingsRowStyle.isHighlighted("updates.install-path", mark),
         modifier = revealMark("updates.install-path"),
@@ -1127,7 +1150,7 @@ fun ColumnScope.UpdatesPage(store: AppStore, mark: String?) {
         id = "updates.client-id",
         title = "Client id",
         value = store.settings.clientIdNow(),
-        summary = "What the daemon lists this client's check-ins by.",
+        summary = "The name under which the server knows this copy of the app.",
         highlighted = SettingsRowStyle.isHighlighted("updates.client-id", mark),
         modifier = revealMark("updates.client-id"),
     )
@@ -1141,7 +1164,7 @@ fun ColumnScope.UpdatesPage(store: AppStore, mark: String?) {
         id = "updates.server-storage",
         title = "Server storage",
         onOpen = { store.openStorage() },
-        summary = "How full huginn's disk is, what it cleaned on its own, and what you can choose to delete.",
+        summary = "How full the server's disk is, what Huginn cleaned by itself, and what you can delete.",
         highlighted = SettingsRowStyle.isHighlighted("updates.server-storage", mark),
         modifier = revealMark("updates.server-storage").padding(top = 10.dp),
     )
@@ -1168,13 +1191,13 @@ private fun CoreRow(store: AppStore, mark: String?) {
         title = "huginn core",
         value = when {
             via != null -> via.coreVersion
-            installed -> "not carrying this app"
+            installed -> "not used by this app"
             else -> "not installed"
         },
-        summary = "Holds the link to huginn and runs this computer's work; the huginn command uses it too." +
+        summary = "The background service on this computer: it keeps the connection to your server and does its work here. The huginn command uses it too." +
             when (atBoot) {
-                true -> " Starts at boot."
-                false -> " Does not start at boot."
+                true -> " It starts with the computer."
+                false -> " It does not start with the computer."
                 null -> ""
             },
         highlighted = SettingsRowStyle.isHighlighted("updates.core", mark),
@@ -1207,23 +1230,23 @@ fun ColumnScope.AboutPage(store: AppStore, mark: String?) {
         // ⚠ NEVER A SETTING. Where an installer may come from is a compile-time
         // constant on both clients by explicit security decision — a Settings
         // typo must not be able to move it.
-        summary = "Where this build and its updates come from. Not editable, by design.",
+        summary = "Where this app and its updates come from.",
         highlighted = SettingsRowStyle.isHighlighted("about.repo", mark),
         modifier = revealMark("about.repo"),
     )
     SettingsReadOnlyRow(
         id = "about.what-this-is",
-        title = "What huginn is",
-        summary = "A front end for Claude Code sessions running on your own machine.",
+        title = "What Huginn is",
+        summary = "Your Claude Code sessions, which run on your own server, from any of your devices.",
         highlighted = SettingsRowStyle.isHighlighted("about.what-this-is", mark),
         modifier = revealMark("about.what-this-is"),
     )
     ScopeOf("about.host-version", store)
     SettingsReadOnlyRow(
         id = "about.host-version",
-        title = "Host version",
+        title = "Huginn server",
         value = status?.appdVersion ?: "not answering",
-        summary = "The huginn daemon this client is talking to.",
+        summary = "The version on your server. Its numbers are not the app's.",
         highlighted = SettingsRowStyle.isHighlighted("about.host-version", mark),
         modifier = revealMark("about.host-version"),
     )

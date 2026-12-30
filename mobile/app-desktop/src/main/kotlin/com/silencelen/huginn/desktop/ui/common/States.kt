@@ -1,5 +1,12 @@
 package com.silencelen.huginn.desktop.ui.common
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
+import com.silencelen.huginn.ui.QueuedEdits
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +19,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,8 +101,8 @@ data class EmptyPaneCopy(val sentence: String, val routes: List<Pair<String, Str
 /** Chats, with none open. */
 fun noChatOpenCopy(listCollapsed: Boolean): EmptyPaneCopy = if (listCollapsed) {
     EmptyPaneCopy(
-        "The list is hidden — the notch on the seam brings it back. " +
-            "Or start a new one from here: Ask reads and reasons; Act can change things on the host.",
+        "The list is hidden: Ctrl B, or the notch at the edge, shows it. Or start a new one: Ask answers and reads, Act can also change things on the " +
+        "server.",
         listOf(
             "Ctrl B" to "show the list",
             "Ctrl N" to "new Ask chat",
@@ -105,7 +112,7 @@ fun noChatOpenCopy(listCollapsed: Boolean): EmptyPaneCopy = if (listCollapsed) {
     )
 } else {
     EmptyPaneCopy(
-        "Pick one on the left, or start a new one. Ask reads and reasons; Act can change things on the host.",
+        "Pick one on the left, or start a new one: Ask answers and reads, Act can also change things on the server.",
         listOf(
             "Ctrl N" to "new Ask chat",
             "Ctrl Shift N" to "new Act chat",
@@ -125,8 +132,7 @@ fun noChatOpenCopy(listCollapsed: Boolean): EmptyPaneCopy = if (listCollapsed) {
  */
 fun noSessionOpenCopy(listCollapsed: Boolean): EmptyPaneCopy = if (listCollapsed) {
     EmptyPaneCopy(
-        "The list is hidden. Every tmux session on the host is still in it, " +
-            "and the notch on the seam brings it back.",
+        "The list of your sessions is hidden. Ctrl B, or the notch at the edge, shows it.",
         listOf(
             "Ctrl B" to "show the list",
             "Ctrl K" to "find one by name",
@@ -135,11 +141,11 @@ fun noSessionOpenCopy(listCollapsed: Boolean): EmptyPaneCopy = if (listCollapsed
     )
 } else {
     EmptyPaneCopy(
-        "Every tmux session on the host is on the left. Opening one shows its conversation and its live screen.",
+        "Your sessions are on the left. Open one to see its conversation and its screen.",
         listOf(
             "Ctrl K" to "find one by name",
             "Alt ↑ / ↓" to "walk the list",
-            "Right-click" to "rename, interrupt, end",
+            "Right-click, ⋮" to "rename, interrupt, end",
         ),
     )
 }
@@ -219,21 +225,18 @@ fun sessionEndedCopy(name: String, title: String?, archived: ArchivedSession?): 
     if (archived == null) {
         return EndedSessionCopy(
             headline = headline,
-            sentence = "The session finished and was not archived, so this host kept no copy of " +
-                "the conversation. Archive… on a session is what stores one, along with the " +
-                "command that brings it back.",
+            sentence = "It was not archived, so no copy of its conversation was kept. Next time, Archive… keeps one, and the session can " +
+                "be brought back.",
         )
     }
     val readable = ArchiveRules.canView(archived)
     return EndedSessionCopy(
         headline = headline,
         sentence = if (readable) {
-            "It was archived, so the whole conversation is still here to read — " +
-                "and the command that brings it back is below."
+            "It was archived, so the whole conversation is still here to read. The command below brings it back."
         } else {
-            "It was archived, but neither this host nor Claude Code still has the " +
-                "transcript, so resuming it would open an empty conversation in the " +
-                "right folder rather than this one."
+            "It was archived, but its conversation is no longer on the server: the command below would start an empty " +
+            "conversation in the same folder."
         },
         resume = ArchiveRules.safeResumeCommand(archived.resumeCommand),
         archiveId = archived.id.takeIf { readable },
@@ -248,12 +251,18 @@ fun sessionEndedCopy(name: String, title: String?, archived: ArchivedSession?): 
  * arrived in a different shape would read as a different screen rather than as
  * the same one answering a question.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SessionEndedCard(
     copy: EndedSessionCopy,
     onOpenArchive: (String) -> Unit,
     onCopyResume: (String) -> Unit,
     onDismiss: () -> Unit,
+    /** Messages that Claude had not got by then. Here is the last place where anybody has their words. */
+    waiting: List<String> = emptyList(),
+    onCopyWaiting: () -> Unit = {},
+    /** What was in the message box, or was still being typed: nothing else has it. */
+    typed: String = "",
 ) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(
@@ -268,16 +277,29 @@ fun SessionEndedCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
-            Row(
+            if (waiting.isNotEmpty()) {
+                Text(QueuedEdits.LOST_LEAD, style = DeskType.rowMeta, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = Space.unit))
+                SelectionContainer(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+                    Text(waiting.joinToString("\n\n"), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            if (typed.isNotBlank()) {
+                Text("What you typed was not sent:", style = DeskType.rowMeta, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = Space.unit))
+                SelectionContainer(Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState())) { Text(typed, style = MaterialTheme.typography.bodyMedium) }
+            }
+            // Up to five of them: what has no room goes on a line of its own.
+            FlowRow(
                 Modifier.padding(top = Space.unit),
-                horizontalArrangement = Arrangement.spacedBy(Space.tight),
+                horizontalArrangement = Arrangement.spacedBy(Space.tight, Alignment.CenterHorizontally),
             ) {
                 copy.archiveId?.let { id ->
-                    TextButton(onClick = { onOpenArchive(id) }) { Text("Read the transcript") }
+                    TextButton(onClick = { onOpenArchive(id) }) { Text("Read the conversation") }
                 }
                 copy.resume?.let { command ->
                     TextButton(onClick = { onCopyResume(command) }) { Text("Copy resume command") }
                 }
+                if (waiting.isNotEmpty()) TextButton(onClick = onCopyWaiting) { Text(if (waiting.size == 1) "Copy the message" else "Copy the messages") }
+                if (typed.isNotBlank()) TextButton(onClick = { onCopyResume(typed) }) { Text("Copy what you typed") }
                 TextButton(onClick = onDismiss) { Text("Dismiss") }
             }
         }

@@ -3,8 +3,13 @@ package com.silencelen.huginn.desktop.core
 import com.silencelen.huginn.desktop.update.BuildInfo
 import com.silencelen.huginn.update.Semver
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.TimeUnit
@@ -97,7 +102,7 @@ internal object CoreSetup {
      * executable bit on app-resources (measured: 0644 inside the app image), and
      * a file in an app bundle is the wrong thing to make executable anyway.
      */
-    suspend fun ensureInstalled(onInstalling: (String) -> Unit = {}): Result<Path> = withContext(Dispatchers.IO) {
+    suspend fun ensureInstalled(onInstalling: (String) -> Unit = {}): Result<Path> = oneAtATime.withLock { withContext(Dispatchers.IO) {
         runCatching {
             val found = bundledBinary()
             installedBinary()?.let { inst ->
@@ -119,6 +124,67 @@ internal object CoreSetup {
             }
             installedBinary() ?: error("self-install reported success but no core is at the install path")
         }
+    } }
+
+    /** The app puts its core in place at start, and Connect may ask for the same meanwhile. */
+    private val oneAtATime = Mutex()
+
+    /** What [bringUp] does to this computer, so that its order can be tested without one. */
+    class Steps(
+        val status: suspend () -> CoreStatus?,
+        val putInPlace: suspend () -> Result<*>,
+        val serviceInstalled: () -> Boolean,
+        /** Sets the core up to start with the computer, which starts it, too. Null where that needs a prompt the person did not ask for. */
+        val setUpService: (suspend () -> Result<*>)?,
+        val start: suspend () -> Result<*>,
+    )
+
+    /** Whether Connect would set the core up to start with this computer: the person is told before, and can say no ([AT_BOOT]). */
+    fun wouldSetUpService(): Boolean = !windows && !serviceInstalled()
+
+    const val AT_BOOT_TITLE: String = "Start huginn core with this computer"
+
+    /** All that `huginn core install` does, before it does it, and the way back. */
+    const val AT_BOOT: String =
+        "On: Connect also sets up a background service that starts with this computer, signed in or not, with a tray icon; huginn " +
+        "core uninstall takes both away. Off: it starts when you open Huginn."
+
+    /** @param atBoot whether it may be set up to start with the computer. */
+    fun steps(core: CoreClient, atBoot: Boolean = true) = Steps(
+        status = { runCatching { core.status() }.getOrNull() },
+        putInPlace = { ensureInstalled() },
+        serviceInstalled = ::serviceInstalled,
+        setUpService = if (windows || !atBoot) null else ({ installService() }),
+        start = ::startService,
+    )
+
+    /**
+     * A core that answers, whatever this computer has of it: not in place, in place and not set up, or not running.
+     *
+     * ⚠ THE PACKAGE ALONE BRINGS A CORE AND NO SERVICE. Connect only ever started one, waited 30 s for it, and named a command that
+     * failed as well: from a fresh .deb nobody got past setup's second step without the install script.
+     *
+     * Its failure is a sentence that says why, as soon as that is known.
+     */
+    suspend fun bringUp(s: Steps, waitMs: Long = 20_000, pollMs: Long = 500): Result<CoreStatus> = runCatching {
+        s.status()?.let { return@runCatching it }
+        s.putInPlace().onFailure { error("huginn core could not be put in place: ${it.message}") }
+        s.status()?.let { return@runCatching it }
+        // No user services here is no reason to stop: then it is started without one, below.
+        if (s.setUpService != null && !s.serviceInstalled() && s.setUpService.invoke().isSuccess) {
+            until(s, waitMs, pollMs)?.let { return@runCatching it }
+        }
+        s.start().onFailure { error("huginn core did not start: ${it.message}") }
+        until(s, waitMs, pollMs) ?: error("huginn core was started and does not answer. Restart this computer, then press Connect again.")
+    }
+
+    private suspend fun until(s: Steps, waitMs: Long, pollMs: Long): CoreStatus? = withTimeoutOrNull(waitMs) {
+        while (true) {
+            s.status()?.let { return@withTimeoutOrNull it }
+            delay(pollMs)
+        }
+        @Suppress("UNREACHABLE_CODE")
+        null
     }
 
     /**
@@ -128,10 +194,31 @@ internal object CoreSetup {
     fun serviceInstalled(): Boolean = if (windows) {
         runCatching { run(listOf("schtasks", "/Query", "/TN", "Huginn Core"), timeoutS = 15).exit == 0 }.getOrDefault(false)
     } else {
-        val cfg = System.getenv("XDG_CONFIG_HOME")?.takeIf { it.startsWith("/") }
-            ?: (System.getProperty("user.home") + "/.config")
-        Files.isRegularFile(Path.of(cfg, "systemd", "user", "huginn-core.service"))
+        Files.isRegularFile(unit())
     }
+
+    private fun unit(): Path = Path.of(
+        System.getenv("XDG_CONFIG_HOME")?.takeIf { it.startsWith("/") } ?: (System.getProperty("user.home") + "/.config"),
+        "systemd", "user", "huginn-core.service",
+    )
+
+    /** What a start does about a core that does not answer. */
+    fun absent() = CoreBoot.Absent(
+        comesBack = { if (windows) serviceInstalled() else Files.exists(unit().resolveSibling("default.target.wants").resolve(unit().fileName), LinkOption.NOFOLLOW_LINKS) },
+        hasServed = { hasServed(CorePaths.config()) },
+        start = ::startService,
+    )
+
+    /**
+     * Whether the core that [config] (core.json) belongs to has been paired, and nobody has taken it away since: `huginn core uninstall`
+     * leaves a file beside it, and what a person took away is not brought back by a start of this app. Theirs is the button for it.
+     */
+    internal fun hasServed(config: Path?): Boolean = runCatching {
+        !Files.exists(config!!.resolveSibling("core-off")) && PAIRED.containsMatchIn(Files.readString(config))
+    }.getOrDefault(false)
+
+    /** core.json's `appd.url`: the one it was paired with. */
+    private val PAIRED = Regex("\"appd\"\\s*:\\s*\\{[^}]*\"url\"\\s*:\\s*\"[^\"]")
 
     /**
      * Starts an installed core that is not running: `huginn core start`, which

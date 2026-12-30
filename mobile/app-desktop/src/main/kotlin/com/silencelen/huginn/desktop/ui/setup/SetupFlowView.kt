@@ -1,24 +1,33 @@
 package com.silencelen.huginn.desktop.ui.setup
 
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
+import com.silencelen.huginn.ui.system.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.data.HuginnSettings
@@ -26,15 +35,14 @@ import com.silencelen.huginn.desktop.AppStore
 import com.silencelen.huginn.desktop.LocalServe
 import com.silencelen.huginn.desktop.notify.NavTarget
 import com.silencelen.huginn.desktop.notify.Notifier
-import com.silencelen.huginn.desktop.notify.NotifyRequest
 import com.silencelen.huginn.desktop.notify.Notifiers
+import com.silencelen.huginn.desktop.notify.NotifyRequest
 import com.silencelen.huginn.desktop.setup.Autostart
 import com.silencelen.huginn.desktop.setup.ClaudePath
 import com.silencelen.huginn.desktop.setup.LocalAiOutcome
 import com.silencelen.huginn.desktop.setup.SetupController
-import com.silencelen.huginn.desktop.setup.SetupHost
-import com.silencelen.huginn.settings.StepStatus
 import com.silencelen.huginn.desktop.setup.SetupDrafts
+import com.silencelen.huginn.desktop.setup.SetupHost
 import com.silencelen.huginn.desktop.setup.SetupProbes
 import com.silencelen.huginn.desktop.ui.settings.ClaudePathField
 import com.silencelen.huginn.desktop.ui.settings.DeviceSection
@@ -43,6 +51,7 @@ import com.silencelen.huginn.desktop.ui.settings.LocalServeSection
 import com.silencelen.huginn.desktop.ui.settings.PairPhoneButton
 import com.silencelen.huginn.desktop.ui.settings.StartupRow
 import com.silencelen.huginn.settings.SetupStep
+import com.silencelen.huginn.settings.StepStatus
 import com.silencelen.huginn.ui.settings.RouteListActions
 import com.silencelen.huginn.ui.settings.SettingsFieldRow
 import com.silencelen.huginn.ui.settings.SettingsRouteListRow
@@ -83,7 +92,13 @@ fun SetupOverlay(store: AppStore) {
     // OPAQUE, full-window. Not a dialog: this is the whole screen on a fresh
     // install, and a flow floating over an empty Sessions list would invite
     // somebody to dismiss the only thing that can make that list non-empty.
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    // Escape leaves it, as "Close setup" does; a key reaches this only while something in here has the focus.
+    val keys = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { keys.requestFocus() } }
+    val leaves = Modifier.onKeyEvent { e ->
+        (e.type == KeyEventType.KeyDown && e.key == Key.Escape && !busy).also { if (it) controller.close() }
+    }.focusRequester(keys).focusable()
+    Surface(Modifier.fillMaxSize().then(leaves), color = MaterialTheme.colorScheme.background) {
         SetupScaffold(
             state = state,
             onPrimary = { controller.primary() },
@@ -128,8 +143,8 @@ private fun ColumnScope.StepBody(store: AppStore, step: SetupStep) {
         var url by remember(viaCore) { mutableStateOf(viaCore.url) }
         LaunchedEffect(viaCore) { DesktopSetupProbes.coreUrl(viaCore)?.let { url = it } }
         Text(
-            if (step == SetupStep.ROUTE) "huginn core reaches huginn at $url, and keeps its other addresses (Settings > Host)."
-            else "huginn core holds the token; this app keeps none of its own.",
+            if (step == SetupStep.ROUTE) "Your server is reached at $url. Its other addresses are in Settings, Host & sign-in."
+            else "huginn core, the background service on this computer, has the token.",
             style = MaterialTheme.typography.bodyMedium,
         )
         return
@@ -145,9 +160,11 @@ private fun ColumnScope.StepBody(store: AppStore, step: SetupStep) {
             SetupDrafts.address = address
             SettingsFieldRow(
                 id = "host.address",
+                first = true,
                 title = "Address",
                 value = address,
-                onValueChange = { address = it; SetupDrafts.address = it },
+                onValueChange = { address = it; SetupDrafts.address = it; SetupHost.ifReady { c -> c.edited() } },
+                onEnter = { SetupHost.ifReady { it.primary() } },
                 summary = "An IP address or a name; https:// and the port are added for you.",
             )
         }
@@ -163,12 +180,17 @@ private fun ColumnScope.StepBody(store: AppStore, step: SetupStep) {
             SetupDrafts.token = token
             SettingsFieldRow(
                 id = "host.token",
+                first = true,
                 title = "Token",
                 value = token,
-                onValueChange = { token = it; SetupDrafts.token = it },
+                onValueChange = { token = it; SetupDrafts.token = it; SetupHost.ifReady { c -> c.edited() } },
+                onEnter = { SetupHost.ifReady { it.primary() } },
                 secret = true,
                 // The step's own text says where it comes from and who keeps it.
             )
+            // ⚠ SAID BEFORE CONNECT DOES IT: a boot service, a session that outlives the sign-out and a tray icon are not what
+            // somebody expects of a button that says "Connect".
+            CoreAtBootOffer(store)
         }
 
         SetupStep.CLAUDE -> ClaudePathField(store)
@@ -192,7 +214,7 @@ private fun ColumnScope.StepBody(store: AppStore, step: SetupStep) {
                     val cur = c.state.value.statusOf(SetupStep.DEVICE)
                     when {
                         on && device.enrolled ->
-                            c.settledByCard(SetupStep.DEVICE, StepStatus.Passed(device.note.ifBlank { "enrolled, waiting for work" }))
+                            c.settledByCard(SetupStep.DEVICE, StepStatus.Passed(device.note.ifBlank { "ready, waiting for work" }))
                         !on && cur is StepStatus.Passed -> c.settledByCard(SetupStep.DEVICE, StepStatus.Skipped())
                     }
                 }
@@ -220,13 +242,13 @@ private fun ColumnScope.StepBody(store: AppStore, step: SetupStep) {
             val notifyEnabled by settings.notifyEnabled.collectAsState(initial = true)
             SettingsToggleRow(
                 id = "notify.claim-route",
-                title = "Claim the notification route",
+                title = "Notify me here while I use Huginn",
                 checked = notifyEnabled,
                 onCheckedChange = { scope.launch { settings.setNotifyEnabled(it) } },
                 summary = if (notifyEnabled) {
-                    "Attention comes here while this window is attended, instead of to your other devices."
+                    "While you are at this window, what needs you is shown here and not on your other devices."
                 } else {
-                    "off — huginn alerts your other devices instead"
+                    "Off: what needs you goes to your other devices."
                 },
             )
         }
@@ -260,7 +282,7 @@ class DesktopSetupProbes(
         SetupStep.ROUTE -> store.viaCore?.let { StepStatus.Passed("huginn core reaches huginn at ${coreUrl(it) ?: it.url}") }
         SetupStep.TOKEN -> store.viaCore?.let { StepStatus.Passed("huginn core holds the token") }
         SetupStep.DEVICE -> store.coreDevice.status.value.takeIf { it.enrolled }
-            ?.let { StepStatus.Passed(it.note.ifBlank { "enrolled, waiting for work" }) }
+            ?.let { StepStatus.Passed(it.note.ifBlank { "ready, waiting for work" }) }
         SetupStep.LOCAL_AI -> LocalServe.status().getOrNull()
             ?.takeIf { it.setup == true && it.engine.reachable && it.engine.models.isNotEmpty() }
             ?.let { StepStatus.Passed("serving ${it.engine.models.joinToString(", ")} as \"${it.deviceName ?: "?"}\"") }
@@ -295,7 +317,10 @@ class DesktopSetupProbes(
         // is the path where NOBODY chose, and that is `RouteResolver`'s
         // auto-switch, which refuses it (see `AppdRoutes.resolve`).
         val probe = store.client.probeDaemon(url)
-        check(probe.proven || probe.answered) { "nothing at that address answered as huginn" }
+        check(probe.proven || probe.answered) {
+            "Nothing at that address answered as Huginn. Check that it is the server's address, that the server is on, and that this " +
+                "computer is on the same network or VPN."
+        }
         HuginnClient.probeWords(probe)
     }
 
@@ -305,7 +330,7 @@ class DesktopSetupProbes(
             // core's token is the one it carries.
             val status = store.client.status()
             return@runCatching "huginn core's token, accepted by " +
-                (status.appdVersion?.takeIf { v -> v.isNotBlank() }?.let { v -> "appd $v" } ?: "huginn")
+                (status.appdVersion?.takeIf { v -> v.isNotBlank() }?.let { v -> "Huginn $v" } ?: "your server")
         }
         // ⚠ THE FIELD, COMMITTED FIRST. This read `tokenNow()` alone, which is
         // only written by the separate "Save token" button — so on a fresh
@@ -315,16 +340,16 @@ class DesktopSetupProbes(
         // carries, rather than one the reader has to go back and save again.
         val wanted = SetupDrafts.tokenToUse(SetupDrafts.token, store.settings.tokenNow())
         check(wanted.isNotBlank()) {
-            "no token yet — paste the one from the huginn host into the box above"
+            "No token yet. Paste the one from your server into the box above."
         }
         // ⚠ INTO THE CORE, NOT THIS APP (owner rule 2026-10-16): the token pairs
         // huginn core, which proves it against the address above and keeps it;
         // this app then goes through the core and holds no token of its own.
         // THE CHECK NOTHING DID used to be here as a direct /v1/status; the
         // core's pairing proves the token, and the status below proves the link.
-        store.connectThroughCore(wanted).getOrThrow()
+        store.connectThroughCore(wanted, atBoot = SetupDrafts.atBoot).getOrThrow()
         val status = store.client.status()
-        val version = status.appdVersion?.takeIf { it.isNotBlank() }?.let { "appd $it" } ?: "huginn"
+        val version = status.appdVersion?.takeIf { it.isNotBlank() }?.let { "Huginn $it" } ?: "Huginn"
         val host = status.host?.takeIf { it.isNotBlank() }?.let { " on $it" }.orEmpty()
         "huginn core paired: accepted by $version$host"
     }
@@ -346,7 +371,7 @@ class DesktopSetupProbes(
             val home = System.getProperty("user.home")
             val everRan = home != null && java.io.File(home, ".claude").isDirectory
             "${found.path} — ${found.version}" +
-                if (everRan) "" else " — never run as this account: open a terminal, run `claude` once and sign in, or the first job will fail"
+                if (everRan) "" else " — ${com.silencelen.huginn.desktop.setup.SetupController.NOT_SIGNED_IN}: open a terminal, run `claude` once and sign in, or the first job will fail"
         }
     }
 
@@ -359,8 +384,8 @@ class DesktopSetupProbes(
         val enrolled = withTimeoutOrNull(ENROL_TIMEOUT_MS) {
             store.coreDevice.status.first { it.enrolled }
         }
-        checkNotNull(enrolled) { store.coreDevice.status.value.note.ifBlank { "huginn did not confirm the enrolment" } }
-        enrolled.note.ifBlank { "enrolled, waiting for work" }
+        checkNotNull(enrolled) { store.coreDevice.status.value.note.ifBlank { "The server did not confirm this computer. Try again." } }
+        enrolled.note.ifBlank { "ready, waiting for work" }
     }
 
     override suspend fun localAi(): LocalAiOutcome {
@@ -371,11 +396,11 @@ class DesktopSetupProbes(
             )
         }
         val plan = LocalServe.plan { }.getOrElse { return LocalAiOutcome.Refused(SetupController.reason(it)) }
-        plan.refuse?.let { return LocalAiOutcome.Refused("this machine can't serve: $it") }
+        plan.refuse?.let { return LocalAiOutcome.Refused("this computer cannot run local AI: $it") }
         // The plan goes onto the card, with its Download button: one way in.
         LocalServeFlow.plan.value = plan
         val mb = plan.needBytes / (1024 * 1024)
-        return LocalAiOutcome.Offered("can serve (class ${plan.cls ?: "?"}): read the plan, then Download and turn on ($mb MB)")
+        return LocalAiOutcome.Offered("possible here: look at what it needs, then Download and turn on ($mb MB)")
     }
 
     override suspend fun postTestNotification(): Result<String> = runCatching {
@@ -430,4 +455,24 @@ class DesktopSetupProbes(
          */
         private val TEST_TARGET = NavTarget.SETUP_TEST
     }
+}
+
+/** [CoreAtBootRow] wherever there is a Connect, and only where it would set a service up. */
+@Composable
+internal fun CoreAtBootOffer(store: AppStore) {
+    val setsUp by produceState(false) { value = store.connectWouldSetUpService() }
+    if (setsUp) CoreAtBootRow()
+}
+
+/** Whether Connect may set huginn core up to start with the computer. */
+@Composable
+internal fun CoreAtBootRow() {
+    var on by remember { mutableStateOf(SetupDrafts.atBoot) }
+    SettingsToggleRow(
+        id = "setup.core.boot",
+        title = com.silencelen.huginn.desktop.core.CoreSetup.AT_BOOT_TITLE,
+        checked = on,
+        onCheckedChange = { on = it; SetupDrafts.atBoot = it },
+        summary = com.silencelen.huginn.desktop.core.CoreSetup.AT_BOOT,
+    )
 }

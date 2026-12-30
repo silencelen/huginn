@@ -4,12 +4,15 @@ import com.silencelen.huginn.data.AgentRun
 import com.silencelen.huginn.data.Backoff
 import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.data.PaneLease
+import com.silencelen.huginn.data.OverviewAsks
 import com.silencelen.huginn.data.PanePrompt
 import com.silencelen.huginn.data.Screen
 import com.silencelen.huginn.data.ScreenQueueFeed
 import com.silencelen.huginn.data.Session
+import com.silencelen.huginn.data.MapShelf
+import com.silencelen.huginn.data.MapStanding
 import com.silencelen.huginn.data.SessionGraph
-import com.silencelen.huginn.data.SessionMeta
+import com.silencelen.huginn.data.SessionMap
 import com.silencelen.huginn.data.SessionMetaSaver
 import com.silencelen.huginn.data.IntoDraft
 import com.silencelen.huginn.data.SendKeysResult
@@ -17,10 +20,13 @@ import com.silencelen.huginn.data.SendKeysResult
 // desktop's sentences, which are not the phone's), so the ONE thing that must
 // not exist twice — the word a duplicate is carried under and the sentence it
 // renders as — is imported from :core under an alias rather than retyped.
+import com.silencelen.huginn.ui.LinkWords
 import com.silencelen.huginn.ui.SendQueue as SharedQueue
 import com.silencelen.huginn.data.SessionOverview
 import com.silencelen.huginn.data.TranscriptPage
+import com.silencelen.huginn.data.ServerClock
 import com.silencelen.huginn.data.TypingState
+import com.silencelen.huginn.ui.QuestionEnds
 import com.silencelen.huginn.ui.LiveInput
 import com.silencelen.huginn.ui.LocalEcho
 import com.silencelen.huginn.ui.PromptGate
@@ -52,6 +58,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -115,6 +122,8 @@ class SessionController(
      * switches to another session. A test that builds a bare controller gets its own.
      */
     private val questionDraftBook: QuestionDraftBook = QuestionDraftBook(),
+    /** The messages that wait: which of them the server holds is known by what was sent from here. The app store's too: they outlive the view. */
+    private val queued: com.silencelen.huginn.ui.QueuedDraftBook = com.silencelen.huginn.ui.QueuedDraftBook(),
     /**
      * The app's sessions list ([AppStore.sessions]), read for THIS session's row:
      * whether Claude Code is up in the pane decides how soon a transcript that is
@@ -126,6 +135,10 @@ class SessionController(
     private val overviewSettleMs: Long = OverviewCadence.SETTLE_MS,
     /** The map's pace behind the other tabs; a test shortens it. */
     private val overviewBackgroundMs: Long = OverviewCadence.BACKGROUND_MS,
+    /** The maps of the sessions that were open before this one ([AppStore] has one for all): coming back asks for what is new only. */
+    mapShelf: MapShelf = MapShelf(),
+    /** Where something is said that this session's own lines would show to nobody: it is not open any more. */
+    private val saysAway: (String) -> Unit = {},
 ) {
     /** The view drew the conversation's first answer ([conversationDrawn]). */
     private val drawn = MutableStateFlow(false)
@@ -288,19 +301,15 @@ class SessionController(
      */
     private val historyAnswered = MutableStateFlow(false)
 
-    private val _overview = MutableStateFlow<SessionOverview?>(null)
-    val overview: StateFlow<SessionOverview?> = _overview.asStateFlow()
+    private val sessionMap = SessionMap(mapShelf, nowMs = { System.currentTimeMillis() })
+    private val overviewAsks = OverviewAsks(sessionMap, meta)
+    val overview: StateFlow<SessionOverview?> = sessionMap.overview
+    val graph: StateFlow<SessionGraph?> = sessionMap.graph
+    val mapLayout: StateFlow<com.silencelen.huginn.ui.GraphLayout.Result> = sessionMap.layout
 
-    private val _graph = MutableStateFlow<SessionGraph?>(null)
-    val graph: StateFlow<SessionGraph?> = _graph.asStateFlow()
-
-    /**
-     * Why the overview has nothing to show, in the daemon's own words. A plain
-     * shell and a session whose first prompt has not landed both reach that route
-     * legitimately and get a 409 with a reason; neither is a failure.
-     */
-    private val _overviewNote = MutableStateFlow<String?>(null)
-    val overviewNote: StateFlow<String?> = _overviewNote.asStateFlow()
+    /** Whether those numbers are current, and why there are none ([SessionMap]). */
+    val mapStanding: StateFlow<MapStanding> = sessionMap.standing
+    val mapOlder: StateFlow<Boolean> = sessionMap.older
 
     private val _screen = MutableStateFlow<Screen?>(null)
     val screen: StateFlow<Screen?> = _screen.asStateFlow()
@@ -617,16 +626,6 @@ class SessionController(
         if (_streamsSupported.value) _streamNote.value = null
     }
 
-    /**
-     * The editors were opened and the server's goals and notes have not been
-     * delivered to them yet. While true the graph poll goes WITHOUT its cursor,
-     * because a cursored poll of an idle session answers "unchanged" and carries
-     * no meta. 2026-10-02: since the loop runs from session open, the cursor is
-     * already stored when somebody first clicks Overview, so an arrival header
-     * that failed (or was dropped) left the editors blank until the transcript
-     * next grew, and the first keystroke saved over the real goals.
-     */
-    @Volatile private var metaOwed = false
 
     /**
      * The map, polled ONLY while its tab is the one being looked at.
@@ -652,13 +651,9 @@ class SessionController(
                 // the air has to land.
                 if (!onTab) meta.flush()
                 if (!visible) return@collectLatest
-                // Only on the first visit. Re-opening on every tab flip would
-                // reset the editors to the last meta the POLL returned, which
-                // after a save from this client is the text before it was typed.
-                if (onTab && meta.session.value != name) {
-                    meta.open(name, SessionMeta())
-                    metaOwed = true
-                }
+                // The window was away, perhaps for hours: what it shows is from then, until the first answer.
+                sessionMap.look()
+                if (onTab) overviewAsks.openMeta(name)
                 // ⚠ Behind another tab the map waits until OPENING IS DONE (12-05):
                 // [awaitOpened], then the settle, once per open. It used to wait for
                 // the history's first answer only and then went beside the rest of
@@ -668,28 +663,12 @@ class SessionController(
                     delay(overviewSettleMs)
                     overviewOpened = true
                 }
+                // Once: what is held after that is the server's word, which is newer than the list's.
+                if (sessionMap.name == null) sessionMap.open(name, sessions.value.firstOrNull { it.name == name }?.let { it.claudeSessionId.orEmpty() })
                 var first = true
                 while (scope.isActive) {
-                    // The generation is captured BEFORE each fetch: what comes
-                    // back was read server-side at that moment, and a save of ours
-                    // can land in between. See SessionMetaSaver's invariant 1.
-                    var at = meta.generation()
-                    if (first && OverviewCadence.fetchHeader(onTab, _overview.value != null)) {
-                        runCatching { client.sessionOverview(name) }
-                            .onSuccess {
-                                _overview.value = it; _overviewNote.value = null
-                                meta.refresh(name, it.meta, at); metaOwed = false
-                            }
-                            .onFailure { _overviewNote.value = overviewNoteFor(it) }
-                        at = meta.generation()
-                    }
+                    overviewAsks.pass(name, onTab, first, header = { client.sessionOverview(name) }, graph = { client.sessionGraph(name, it) })
                     first = false
-                    runCatching { client.sessionGraph(name, if (metaOwed) null else _graph.value?.cursor) }
-                        .onSuccess { g ->
-                            if (!g.unchanged) { _graph.value = g; meta.refresh(name, g.meta, at); metaOwed = false }
-                            _overviewNote.value = null
-                        }
-                        .onFailure { _overviewNote.value = overviewNoteFor(it) }
                     delay(if (onTab) OverviewCadence.intervalMs(true) else overviewBackgroundMs)
                 }
             }
@@ -697,16 +676,14 @@ class SessionController(
 
     /**
      * The Overview's own view state, held here so a tab switch does not rebuild
-     * it from nothing: where the list was scrolled to, and the density chosen.
+     * it from nothing: where the list was scrolled to, the density chosen, and
+     * what of it is open.
      */
     val overviewList = androidx.compose.foundation.lazy.LazyListState()
     private val _overviewDensity = MutableStateFlow(com.silencelen.huginn.ui.OverviewDensity.COMPACT)
     val overviewDensity: StateFlow<com.silencelen.huginn.ui.OverviewDensity> = _overviewDensity.asStateFlow()
     fun setOverviewDensity(d: com.silencelen.huginn.ui.OverviewDensity) { _overviewDensity.value = d }
-
-    /** A daemon that predates the route says nothing; everything else says why. */
-    private fun overviewNoteFor(t: Throwable): String? =
-        (t as? HuginnClient.HuginnException)?.takeIf { it.code != 404 }?.message
+    val overviewOpen = com.silencelen.huginn.ui.OverviewOpen()
 
     /**
      * Teardown. RELEASES THE LEASE, and does it on the app scope rather than the
@@ -716,6 +693,7 @@ class SessionController(
      * at this one's shape.
      */
     fun close() {
+        closed = true
         job.cancel()
         lease.releaseAsync()
     }
@@ -868,9 +846,9 @@ class SessionController(
                     // up its far end, never the rows being read, never with a gap.
                     publish { HistoryWindow.tail(it, page, reading) }
                 }
-                // The ruler's index: once the history is on screen, and again when
-                // the tail brings a new message of the person's.
-                if (first || (!restart && PersonIndexFeed.brings(page))) indexFeed.refresh()
+                // The ruler's index: whole once the history is on screen, then
+                // carried on with what the tail brings.
+                if (!restart) indexFeed.page(page, start = first)
                 _transcriptError.value = null
                 _neverRan.value = false
             }
@@ -881,7 +859,7 @@ class SessionController(
                 if (_page.value == null) {
                     val code = (e as? HuginnClient.HuginnException)?.code
                     _neverRan.value = code == 404 || code == 409
-                    _transcriptError.value = e.message ?: "could not read the transcript"
+                    _transcriptError.value = LinkWords.of(e, "The conversation could not be loaded.")
                 }
             }
         // A read cut short (the window was hidden) has answered nothing.
@@ -970,7 +948,7 @@ class SessionController(
                     // the note sits on the STRIP, not in the conversation, so it
                     // costs the reader nothing and it is the only place the
                     // daemon's reason ever appears.
-                    _streamNote.value = e.message ?: "could not read this agent"
+                    _streamNote.value = LinkWords.of(e, "This helper's conversation could not be loaded.")
                 }
             }
         if (refreshList) pollAgentListOnce()
@@ -1118,6 +1096,7 @@ class SessionController(
                     // refused. Copying only those preserves `hash`, which is what
                     // keeps the echo from re-consuming on a no-change timeout.
                     known = s.hash
+                    looked(_screen.value)
                     _screen.value = _screen.value?.copy(
                         attachedClients = s.attachedClients,
                         sizeLeased = s.sizeLeased,
@@ -1126,6 +1105,7 @@ class SessionController(
                     )
                 } else {
                     known = s.hash
+                    looked(s)
                     _screen.value = s
                     onFrame(s)
                     if (!drawn) delay(SCREEN_BEHIND_MS)
@@ -1138,7 +1118,7 @@ class SessionController(
                     return
                 }
                 failures += 1
-                if (_screen.value == null) _screenError.value = e.message ?: "could not read the pane"
+                if (_screen.value == null) _screenError.value = LinkWords.of(e, "The screen could not be loaded.")
                 // Never null the screen already on display: a network blip must not
                 // blank a pane the reader is using.
                 delay(Backoff.screen(failures))
@@ -1172,7 +1152,7 @@ class SessionController(
         scope.launch {
             runCatching { client.screen(name, history = HISTORY_LINES) }
                 .onSuccess { _scrollback.value = it.scrollback }
-                .onFailure { _screenError.value = it.message ?: "could not load history" }
+                .onFailure { _screenError.value = LinkWords.of(it, "What is further up could not be loaded.") }
             _loadingScrollback.value = false
         }
     }
@@ -1223,7 +1203,7 @@ class SessionController(
                     }
                 }
                 .onFailure { e ->
-                    _agentRequestNotes.value = _agentRequestNotes.value + (r.id to (e.message ?: "Could not answer"))
+                    _agentRequestNotes.value = _agentRequestNotes.value + (r.id to (LinkWords.of(e, "Could not answer")))
                 }
             _agentRequestAnswering.value = _agentRequestAnswering.value - r.id
         }
@@ -1239,6 +1219,21 @@ class SessionController(
     // `huginn://` notification links still do, and they keep the fingerprint
     // rule and the 409 vocabulary in one place.
 
+    private val _questionEnds = MutableStateFlow(QuestionEnds())
+
+    /** What became of the questions that ended by themselves. */
+    val questionEnds: StateFlow<QuestionEnds> = _questionEnds.asStateFlow()
+
+    /** The card shows [question] now, or none. For every answer of the server, also one without news: that it still stands is one. */
+    fun seesQuestion(question: com.silencelen.huginn.data.SessionQuestion?, screen: Screen? = null) {
+        _questionEnds.update { it.sees(question, ServerClock.app.nowMs(), screen?.questionsOver, screen?.questions ?: listOfNotNull(question)) }
+    }
+    private fun looked(s: Screen?) { if (s != null) seesQuestion(PromptGate.cardQuestion(s.questions), s) }
+
+    fun closeQuestionEnd() { _questionEnds.update { it.closed() } }
+
+    suspend fun wholePlan(q: com.silencelen.huginn.data.SessionQuestion) = client.wholePlan(name, q.id)
+
     /**
      * Answers a registry question. [body] comes from `QuestionAnswers`; the
      * question's own fingerprint goes with it, REQUIRED, so the daemon can refuse
@@ -1250,7 +1245,7 @@ class SessionController(
     fun answerQuestion(q: com.silencelen.huginn.data.SessionQuestion, body: kotlinx.serialization.json.JsonObject) {
         val fp = q.fingerprint
         if (fp.isNullOrEmpty()) {
-            _answerNote.value = "This question carries no fingerprint, so it cannot be answered safely from here."
+            _answerNote.value = "This question cannot be answered safely from here. Answer it on the Screen tab."
             return
         }
         if (_answering.value) return
@@ -1261,13 +1256,16 @@ class SessionController(
                 .onSuccess { r ->
                     if (r.ok) {
                         clearQuestionDraft(q.id)                 // answered — drop the draft
+                        _questionEnds.update { it.answered(q) }
                     } else {
-                        if (r.reason == "gone" || r.reason == "changed") clearQuestionDraft(q.id)
-                        if (r.reason == "unbound") openTab(SessionTab.SCREEN)
+                        if (r.over) clearQuestionDraft(q.id)
+                        val late = if (r.over) _questionEnds.value.refused(q, ServerClock.app.nowMs(), r) else null
+                        if (late != null) _questionEnds.value = late
+                        else if (r.reason == "unbound") openTab(SessionTab.SCREEN)
                         else _answerNote.value = r.error ?: "The question moved on."
                     }
                 }
-                .onFailure { e -> _answerNote.value = e.message ?: "Could not answer." }
+                .onFailure { e -> _answerNote.value = LinkWords.of(e, "Could not answer.") }
             _answering.value = false
         }
     }
@@ -1312,7 +1310,7 @@ class SessionController(
         call: suspend (String) -> com.silencelen.huginn.data.AnswerResult,
     ) {
         if (fingerprint.isNullOrEmpty()) {
-            _answerNote.value = "This question carries no fingerprint, so it cannot be answered safely from here."
+            _answerNote.value = "This question cannot be answered safely from here. Answer it on the Screen tab."
             return
         }
         if (_answering.value) return
@@ -1337,7 +1335,7 @@ class SessionController(
                 // A 409 arrives here, carrying the daemon's own sentence. It is an
                 // ORDINARY outcome — the click was right when it was offered — so
                 // it is reported and never retried.
-                .onFailure { e -> _answerNote.value = e.message ?: "Could not answer." }
+                .onFailure { e -> _answerNote.value = LinkWords.of(e, "Could not answer.") }
             _answering.value = false
         }
     }
@@ -1367,6 +1365,9 @@ class SessionController(
         ops.trySend(LiveInput.Op.Key(keys))
     }
 
+    /** Esc goes to the pane by another way than [sendKeys]: what was foretold of it is not to be relied on until it has been drawn. */
+    fun paneChanges() { _echo.value = LocalEcho.otherKey(_echo.value) }
+
     /**
      * A composed line: text and Enter in ONE request, so nothing can interleave.
      *
@@ -1386,6 +1387,14 @@ class SessionController(
 
     /** Rewords one queued message by its id; empty text deletes (the daemon's rule). */
     suspend fun editQueued(id: String, text: String) = client.editQueued(name, id, text)
+
+    /** The same for one the server holds: not where another device has changed it since it said [was]. */
+    suspend fun changeHeld(id: String, text: String, was: String) = client.editQueued(name, id, text, was)
+
+    /** All that a message the server holds says. */
+    suspend fun heldText(id: String): String = client.heldMessage(name, id).text
+
+    @Volatile private var closed = false
 
     /**
      * The same send, but the caller learns whether it LANDED. The composer path
@@ -1420,14 +1429,23 @@ class SessionController(
                 shell = shell,
             )
         }
-            .onSuccess { noteSend(it) }
+            .onSuccess { noteSend(it, text) }
             .fold(
                 onSuccess = { true },
                 onFailure = {
+                    // Whoever has gone on to something else took it for sent. (One that was given up with this session's view has no answer to tell.)
+                    if (closed && it !is kotlinx.coroutines.CancellationException) saysAway("“$name”: " + if (it is HuginnClient.LeftAtPromptException) SharedQueue.leftAtPrompt(it.how, text, it.message) else HuginnClient.notSent(it))
                     // The text is in the pane already, or may be, so the box must not get it back. The line over the box says
                     // so, and stays: the next frame of the pane takes [screenError] away.
                     if (it is HuginnClient.LeftAtPromptException) _draftNotice.value = SharedQueue.leftAtPrompt(it.how, text, it.message)
-                    else _screenError.value = it.message ?: "could not send"
+                    // The text goes back into the box, and this has to be read before it is sent again: it stays, too.
+                    else if (HuginnClient.arrivalUnknown(it)) _draftNotice.value = it.message
+                    else {
+                        val said = LinkWords.of(it, "Not sent.")
+                        _screenError.value = said
+                        // Only the Screen tab draws that line. On the others the text came back into the box without a word.
+                        if (tab.value != SessionTab.SCREEN && _draftNotice.value == null) _draftNotice.value = HuginnClient.notSent(it)
+                    }
                     it is HuginnClient.LeftAtPromptException
                 },
             )
@@ -1502,7 +1520,8 @@ class SessionController(
      * nothing queued. Reading `delivered` alone would put a permanent "Queued"
      * line under the composer of every pre-queue host.
      */
-    fun noteSend(result: SendKeysResult) {
+    fun noteSend(result: SendKeysResult, text: String? = null) {
+        if (text != null) queued.sent(name, text, result, System.currentTimeMillis())
         // A new send supersedes the last notice: what the reader needs to know is
         // where THIS message went, and a strip about the previous one on top of
         // that is two claims about one composer.
@@ -1558,8 +1577,10 @@ class SessionController(
      * so is the very claim this exists to stop making.
      */
     suspend fun pollQueueOnce(): Boolean {
+        val asked = System.currentTimeMillis()
         val state = runCatching { client.typingStatus(name) }.getOrNull() ?: return true
         _sendQueue.value = state
+        queued.holds(name, state, asked)
         // ⚠ ONCE THE QUEUE IS EMPTY, and not before: `intoDraft` outlives the
         // queue, so while a LATER message is still waiting it describes a
         // delivery whose result the reader has not seen yet. SharedQueue owns
@@ -1567,6 +1588,9 @@ class SessionController(
         if (SharedQueue.draftNoticeReady(state)) noteIntoDraft(state.intoDraft)
         return state.queued > 0
     }
+
+    /** The server holds something for this session, whoever sent it and whenever: the line under the conversation says so, as after a send from here. */
+    fun watchHeld() = watchQueue()
 
     private fun watchQueue() {
         if (queueWatch?.isActive == true) return
@@ -1603,7 +1627,7 @@ class SessionController(
                         is LiveInput.Op.Text -> client.sendKeys(name, text = op.text)
                         is LiveInput.Op.Key -> client.sendKeys(name, keys = op.keys)
                     }
-                }.onFailure { _screenError.value = it.message ?: "could not send keys" }
+                }.onFailure { _screenError.value = LinkWords.of(it, "The keys did not arrive.") }
             }
         }
     }

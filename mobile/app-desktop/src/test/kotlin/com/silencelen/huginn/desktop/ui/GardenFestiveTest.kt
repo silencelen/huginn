@@ -44,6 +44,7 @@ class GardenFestiveTest : GardenRig() {
     fun `the family has a cake, the candles are blown out, and it is cut`() = runComposeUiTest {
         years = 2
         show()
+        until("its cake") { keeper.state.value.cake != null }
         assertTrue(there("cake.now"), "its candles burn when somebody comes")
         assertEquals(cake.first.toFloat(), column("cake.now"), 1f)
         // All who come are in view.

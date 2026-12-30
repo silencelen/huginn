@@ -81,4 +81,17 @@ class PrivateFilesTest {
         PrivateFiles.dir(dir)
         assertEquals("rwx------", mode(dir))
     }
+
+    @Test
+    fun `a directory that everybody shares stays as it is`() {
+        if (!PrivateFiles.posix) return
+        val dir = File(root, "shared").apply { mkdirs() }
+        assertEquals(0, ProcessBuilder("chmod", "1777", dir.path).start().waitFor())
+        PrivateFiles.dir(dir)
+        assertEquals("rwxrwxrwx", mode(dir))
+        // What is put there by us is private all the same.
+        val file = File(dir, "settings.json")
+        PrivateFiles.replace(file, "{}".toByteArray())
+        assertEquals("rw-------", mode(file))
+    }
 }

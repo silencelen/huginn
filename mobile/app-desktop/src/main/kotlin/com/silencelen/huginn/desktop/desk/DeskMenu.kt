@@ -23,6 +23,8 @@ import com.silencelen.huginn.ui.buddy.BubblesAlone
 import com.silencelen.huginn.ui.buddy.BuddyOwn
 import com.silencelen.huginn.ui.buddy.placesRound
 import com.silencelen.huginn.ui.theme.HuginnTheme
+import com.silencelen.huginn.ui.theme.PaperLook
+import com.silencelen.huginn.desktop.look.AppLook
 import java.awt.Color
 import java.awt.Cursor
 import java.awt.GraphicsConfiguration
@@ -133,7 +135,7 @@ internal class DeskRing(private val glass: Glass, at: BuddySpot, count: Int) {
  */
 internal class DeskBubbles(rows: List<BuddyOwn>, private val ring: DeskRing, pictures: StateFlow<BubblePictures?>, still: Boolean, ground: Boolean, on: CoroutineContext = WindowThread, onPick: (() -> Unit) -> Unit) {
     private val scene = DeskScene(ring.wide, ring.tall, ring.scale, on) {
-        HuginnTheme(darkTheme = true) {
+        HuginnTheme(darkTheme = AppLook.dark.collectAsState().value, light = PaperLook) {
             val inThem by pictures.collectAsState()
             Box(Modifier.fillMaxSize().then(if (ground) Modifier.drawBehind {
                 drawRect(Brush.verticalGradient(listOf(Paint(0xFF2A3A66), Paint(0xFF16203C))))

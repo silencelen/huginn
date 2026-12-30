@@ -1,8 +1,27 @@
 package com.silencelen.huginn.desktop.ui
 
+import com.silencelen.huginn.desktop.ui.common.forText
+import com.silencelen.huginn.ui.ContextCardOver
+import com.silencelen.huginn.desktop.ui.common.conversationColumn
+import com.silencelen.huginn.desktop.ui.common.HeaderLine
+import com.silencelen.huginn.desktop.ui.common.LocalConversation
+import com.silencelen.huginn.desktop.ui.common.HeaderName
+import com.silencelen.huginn.desktop.ui.common.HeaderPicker
+import com.silencelen.huginn.desktop.ui.common.HeaderPiece
+import com.silencelen.huginn.desktop.ui.common.HEADER_NAME
+import com.silencelen.huginn.ui.FastOnDialog
+import com.silencelen.huginn.ui.LinkWords
+import com.silencelen.huginn.ui.WithCause
+import com.silencelen.huginn.ui.fastPending
+import com.silencelen.huginn.ui.system.HouseMenuItem
+import com.silencelen.huginn.ui.OpenedRows
+import com.silencelen.huginn.ui.LocalOpenedRows
+import androidx.compose.ui.semantics.Role
 import com.silencelen.huginn.ui.OpenCards
 import com.silencelen.huginn.ui.LocalOpenCards
+import com.silencelen.huginn.ui.LocalPlanOnCard
 import com.silencelen.huginn.ui.ShellMode
+import com.silencelen.huginn.ui.keepsReading
 import com.silencelen.huginn.ui.system.ShellModeHint
 import com.silencelen.huginn.ui.system.shellFieldColors
 import androidx.compose.foundation.BorderStroke
@@ -36,25 +55,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import com.silencelen.huginn.ui.system.Scale
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
+import com.silencelen.huginn.ui.system.Button
+import com.silencelen.huginn.ui.system.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
+import com.silencelen.huginn.ui.theme.DarkGround
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
-import androidx.compose.material3.OutlinedButton
+import com.silencelen.huginn.ui.system.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -129,7 +151,6 @@ import com.silencelen.huginn.desktop.ui.common.rememberSelectionVerbs
 import com.silencelen.huginn.desktop.ui.common.Space
 import com.silencelen.huginn.desktop.ui.common.Tip
 import com.silencelen.huginn.desktop.ui.session.ControlAction
-import com.silencelen.huginn.desktop.ui.session.ControlPicker
 import com.silencelen.huginn.desktop.ui.session.STATUS_BAR_HEIGHT
 import com.silencelen.huginn.desktop.ui.session.StatusBar
 import com.silencelen.huginn.desktop.ui.session.StatusLine
@@ -139,8 +160,10 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
 import com.silencelen.huginn.desktop.ui.session.rememberModels
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.silencelen.huginn.data.ModelChoice
 import com.silencelen.huginn.data.SessionHeadroom
 import com.silencelen.huginn.data.StatusHeadroom
@@ -164,6 +187,7 @@ import com.silencelen.huginn.ui.ContextMeterCard
 import com.silencelen.huginn.ui.ContextSource
 import com.silencelen.huginn.ui.FastChip
 import com.silencelen.huginn.ui.QuestionLinkBar
+import com.silencelen.huginn.ui.BoxText
 import com.silencelen.huginn.ui.HistoryWalk
 import com.silencelen.huginn.ui.exitRecallIfDiverged
 import com.silencelen.huginn.ui.handleHistoryKey
@@ -191,6 +215,7 @@ import com.silencelen.huginn.ui.JumpMissedLine
 import com.silencelen.huginn.ui.ModelLabels
 import com.silencelen.huginn.ui.BackToBottomPill
 import com.silencelen.huginn.ui.onScrollInput
+import com.silencelen.huginn.ui.rememberReading
 import com.silencelen.huginn.ui.PromptGate
 import com.silencelen.huginn.ui.PromptPlacement
 import com.silencelen.huginn.ui.PromptSurface
@@ -218,7 +243,11 @@ import com.silencelen.huginn.ui.theme.LocalMonoStyle
 import com.silencelen.huginn.desktop.TerminalLaunch
 import com.silencelen.huginn.desktop.ui.common.HuginnMenuItem
 import com.silencelen.huginn.desktop.ui.common.RowMenu
+import com.silencelen.huginn.desktop.ui.common.toHouseMenuItem
 import androidx.compose.material3.ButtonDefaults
+import com.silencelen.huginn.ui.system.focusMark
+import com.silencelen.huginn.desktop.KeyboardWish
+import androidx.compose.runtime.SideEffect
 
 /**
  * One open session: the conversation Claude is having, and the pane it is having
@@ -240,14 +269,19 @@ fun SessionView(
      * real phases (SessionOpenShiftTest).
      */
     newController: (() -> SessionController)? = null,
+    /** What a right-click on this session's row offers ([sessionMenu]), for the menu over the conversation. */
+    menu: (() -> List<androidx.compose.foundation.ContextMenuItem>)? = null,
 ) {
     val controller = remember(name) {
         newController?.invoke() ?: SessionController(
             store.client, name, store.presence, store.paneLease, store.metaSaver, store.scope,
             questionDraftBook = store.questionDrafts,
+            mapShelf = store.mapShelf,
+            queued = store.queuedDrafts,
             // This session's row says whether its Claude is up, which is what
             // tells "no transcript yet" from "a plain shell" (TranscriptRetry).
             sessions = store.sessions,
+            saysAway = store::noteAction,
         )
     }
     val draftKey = DraftBook.sessionKey(name)
@@ -285,21 +319,20 @@ fun SessionView(
     // the time that effect runs the row is on its way out of the list, and the
     // snapshot the composition already has is the last honest copy of it.
     val row = sessions.firstOrNull { it.name == name }
+    val which = whichSession(name, row?.createdAt ?: 0)
 
     // The session ended under the viewer. Nothing here can be true any more, so
-    // leave rather than showing a pane that no longer exists. Its draft goes with
-    // it: the map is rewritten whole on every save, so an orphan is paid for on
-    // every keystroke in every other target, forever.
+    // leave rather than showing a pane that no longer exists. Its draft is on the
+    // card that says so (AppStore.noteSessionEnded).
     LaunchedEffect(gone) {
         if (gone) {
-            store.drafts.clear(draftKey)
             // ⚠ SAID, NOT JUST CLOSED. `openSession(null)` alone dropped the pane
             // to the generic "No session open" state on top of a transcript
             // somebody was reading, with nothing to say what had happened — and a
             // wrapped-up session is not archived, so the conversation was then
             // unreachable from the UI. The title goes with it because the name is
             // a tmux handle and the title is what the reader was reading.
-            store.noteSessionEnded(name, page?.title ?: row?.title)
+            store.noteSessionEnded(name, page?.title ?: row?.title, store.queuedDrafts.waiting(name))
         }
     }
 
@@ -322,6 +355,11 @@ fun SessionView(
     // answer here drove the wrong composer control — a Stop button on a finished
     // session — and mis-timed the suggestions.
     val working = (page?.state ?: row?.state) == "running"
+    // ⚠ NOT ONLY AFTER A SEND FROM THIS VIEW. A message that a question holds up was on nobody's screen once the session had been closed
+    // and opened again, or where another device had sent it.
+    val heldThere = (row?.pendingSends ?: 0) > 0
+    // And once in any case: one the server is not sure of counts nowhere.
+    LaunchedEffect(controller, heldThere) { controller.watchHeld() }
 
     // THE COMPOSER'S TEXT COMES FROM THE APP'S DRAFT BOOK, not from a `remember`.
     //
@@ -363,7 +401,7 @@ fun SessionView(
     // Which session's folder the host may search when an answer names an image by
     // a relative path (appd 3.3.0 `?session=`). Around the whole view: the transcript
     // and the chat partial both draw through MarkdownText.
-    CompositionLocalProvider(LocalImageSession provides name) {
+    CompositionLocalProvider(LocalImageSession provides name, LocalConversation provides (name to which)) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
     // A panel that leaves no pane worth reading beside it is not a panel. The
     // Screen tab measures the column it sits in into real tmux rows and columns,
@@ -447,6 +485,7 @@ fun SessionView(
                 }
             },
             onTerminalFailed = { store.noteAction(it) },
+            menu = menu,
         )
         val paneClipboard = LocalClipboardManager.current
         val paneCopy: (String) -> Unit = remember(paneClipboard) {
@@ -468,6 +507,7 @@ fun SessionView(
         // question. Null keeps the link bar (an older daemon, a dialog with no
         // hook behind it, `fallback: "screen"`).
         val cardQuestion = PromptGate.cardQuestion(screen?.questions.orEmpty())
+        val questionEnd = controller.questionEnds.collectAsState().value.end
         val hasQuestion = PromptGate.hasQuestion(prompt, ask, planPending, screen?.questions.orEmpty())
         // ⚠ THE HISTORY LOADING LINE LIVES IN THE HEADER (E20, 2026-12-04):
         // "we should have the loading bar live inside the top predefined header, so
@@ -528,12 +568,23 @@ fun SessionView(
         // rememberStatusLine); the line itself is drawn by the Conversation tab, OVER
         // its list's bottom edge, and takes no height from this column at all.
         val statusLine = rememberStatusLine(page = page, screen = screen, working = working, name = name)
+        // What somebody has opened by hand stays open while this session is, whatever they look at meanwhile: another tab, or an agent's stream.
+        // The subagent cards are held by their events (`:ui` OpenCards), so one that merges with a page landing above, or loses its first
+        // events, stays open under the reader.
+        val openedRows = remember(name) { OpenedRows() }
+        val openCards = rememberSaveable(name, saver = OpenCards.Saver) { OpenCards() }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
-                SessionTab.CONVERSATION -> ConversationTab(controller, store, selectionVerbs, quickActions, statusLine)
-                SessionTab.SCREEN -> ScreenTab(controller)
+                SessionTab.CONVERSATION -> ConversationTab(controller, store, selectionVerbs, quickActions, statusLine, openedRows, openCards)
+                SessionTab.SCREEN -> DarkGround { Surface(color = MaterialTheme.colorScheme.background) { ScreenTab(controller) } }
                 SessionTab.OVERVIEW -> OverviewTab(controller, store, row, onRestart)
             }
+        }
+
+        // Somebody wants to see what it asks. The Screen tab shows that itself.
+        val wanted by store.questionWanted.collectAsState()
+        LaunchedEffect(wanted, controller) {
+            if (wanted == name) { if (tab != SessionTab.SCREEN) controller.openTab(SessionTab.CONVERSATION); store.questionShown(name) }
         }
 
         // THE CONVERSATION TAB'S OWN SURFACES, and deliberately not drawn on the
@@ -567,7 +618,7 @@ fun SessionView(
             // bottom of the blank band between the conversation and them. A mouse
             // needs no margin round a chip it can see.
             CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
-                SuggestionChips(suggestions, onPick = setDraft)
+                SuggestionChips(suggestions, onPick = setDraft, Modifier.conversationColumn(RULER_DESK_WIDTH), ends = 0.dp)
             }
         }
         // A SIDE QUESTION (`/btw`) open on the pane, on the Conversation face only:
@@ -578,7 +629,7 @@ fun SessionView(
                 side = screen?.side,
                 onDismiss = { id -> controller.dismissSide(id) },
                 onOpenScreen = { controller.openTab(SessionTab.SCREEN) },
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.conversationColumn(RULER_DESK_WIDTH).padding(vertical = 4.dp),
                 key = name,
             )
         }
@@ -633,24 +684,24 @@ fun SessionView(
         if (agentRequests.isNotEmpty()) {
             val agentNotes by controller.agentRequestNotes.collectAsState()
             val agentAnswering by controller.agentRequestAnswering.collectAsState()
-            var agentNow by remember { mutableStateOf(System.currentTimeMillis()) }
-            LaunchedEffect(agentRequests) {
-                while (true) { agentNow = System.currentTimeMillis(); kotlinx.coroutines.delay(15_000) }
-            }
+            val agentNow = com.silencelen.huginn.ui.rememberCardClock(agentRequests)
             agentRequests.forEach { r ->
                 com.silencelen.huginn.ui.AgentRequestCard(
                     request = r,
                     answering = r.id in agentAnswering,
                     note = agentNotes[r.id],
                     nowMs = agentNow,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.conversationColumn(RULER_DESK_WIDTH).padding(vertical = 4.dp),
                     onAnswer = { allow -> controller.answerAgentRequest(r, allow) },
                 )
             }
         }
-        if (PromptGate.visible(hasQuestion = hasQuestion, face = tab.face)) {
+        val over = questionEnd?.takeIf { onConversation }
+        over?.let { Box(Modifier.conversationColumn(RULER_DESK_WIDTH).padding(vertical = 6.dp)) { com.silencelen.huginn.ui.QuestionEndCard(it) { controller.closeQuestionEnd() } } }
+        // Another question can stand beside it, one that waited behind it or that only the terminal has; the card of the one that is over cannot.
+        if (PromptGate.visible(hasQuestion = hasQuestion, face = tab.face) && (over == null || cardQuestion?.cardKey != over.key)) {
             val placement = PromptPlacement.of(tab.face, PromptSurface.SESSION, bound = cardQuestion != null)
-            BoxWithConstraints(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+            BoxWithConstraints(Modifier.conversationColumn(RULER_DESK_WIDTH).padding(vertical = 6.dp)) {
                 if (placement == PromptPlacement.INLINE_COMPACT && cardQuestion != null) {
                     val answering by controller.answering.collectAsState()
                     val answerNote by controller.answerNote.collectAsState()
@@ -665,9 +716,12 @@ fun SessionView(
                         maxHeight = if (constraints.hasBoundedHeight) this@BoxWithConstraints.maxHeight
                         else androidx.compose.ui.unit.Dp.Unspecified,
                         // Hoisted like the phone's, so a half answer survives a tab flip.
-                        draft = questionDrafts[cardQuestion.id] ?: com.silencelen.huginn.ui.QuestionDraft.of(cardQuestion),
-                        onDraft = { controller.setQuestionDraft(cardQuestion.id, it) },
+                        draft = questionDrafts[cardQuestion.cardKey] ?: com.silencelen.huginn.ui.QuestionDraft.of(cardQuestion),
+                        onDraft = { controller.setQuestionDraft(cardQuestion.cardKey, it) },
                         onAnswer = { body -> controller.answerQuestion(cardQuestion, body) },
+                        nowMs = com.silencelen.huginn.ui.rememberCardClock(cardQuestion.cardKey),
+                        planOpen = true,
+                        wholePlan = controller::wholePlan,
                         onOpenScreen = { controller.openTab(SessionTab.SCREEN) },
                     )
                 } else {
@@ -685,6 +739,8 @@ fun SessionView(
         }
         }
         }) {
+        // ⚠ ITS OWN BOX: Ctrl Z, a message fetched back and the caret are of what somebody wrote here, and took the draft of the next one away.
+        key(draftKey) {
         Composer(
             controller = controller,
             client = store.client,
@@ -696,10 +752,22 @@ fun SessionView(
             // afterwards and put the message back in the composer as a draft. That
             // is a bug the Electron client actually shipped.
             onSent = { store.drafts.clear(draftKey) },
-            onRestore = { setDraft(it) },
+            // In front of what has been typed since, which it must not write over.
+            onRestore = { setDraft(BoxText.cameBack(it, store.drafts[draftKey])) },
+            wish = store.keyboard,
+            wishKey = draftKey,
             history = history,
             onRecord = { store.sentHistory.record(draftKey, it) },
             working = working,
+            // By the way of the menus: this button is there while it works, and a question may have come up since the last look.
+            onInterrupt = {
+                controller.paneChanges()
+                val since = row?.createdAt?.takeIf { it > 0 }
+                fun act(does: suspend () -> Unit) { store.scope.launch { runCatching { does() }.onFailure { store.noteError(it) } } }
+                store.interrupts(name, since, ::act, seen = hasQuestion) {
+                    store.asking.confirming = ConfirmTarget.InterruptAsking(name, since?.let { mapOf(name to it) }.orEmpty())
+                }
+            },
             scope = viewScope,
             pads = if (padsAvailable == true) pads else emptyList(),
             padRefId = padRefs[padRefKey],
@@ -711,6 +779,7 @@ fun SessionView(
             wrapUpNotice = wrapUpNotices[name],
             onDismissWrapUpNotice = { store.dismissWrapUpNotice(name) },
         )
+        }
         }
     }
     if (showPanel) ScratchpadSidePanel(store, PadTarget.Session(name))
@@ -776,39 +845,113 @@ private fun SessionHeader(
     onAutoResume: (Boolean) -> Unit,
     /** "Open in terminal" did not open: one sentence for the status line. */
     onTerminalFailed: (String) -> Unit = {},
+    menu: (() -> List<androidx.compose.foundation.ContextMenuItem>)? = null,
 ) {
+    var askFast by remember(LocalConversation.current) { mutableStateOf(false) }
+    var contextFromMenu by remember(name) { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val tight = maxWidth < HEADER_TIGHT
-        val cramped = maxWidth < HEADER_CRAMPED
-        Row(
+        if (contextFromMenu && contextSource != null) Box(Modifier.align(Alignment.BottomEnd)) {
+            ContextCardOver(name, contextSource, contextFacts, nowMs, onDismiss = { contextFromMenu = false })
+        }
+        val tight = maxWidth < HEADER_TIGHT * LocalDensity.current.fontScale
+        HeaderLine(
+            // In the order they stand in. What has no room goes by its rank: first what is written down somewhere else as well, then the
+            // controls that are usually left where the host put them, and those can be set in the menu then.
+            pieces = listOfNotNull(
+                HeaderPiece("compacting", rank = 1) { CompactingChip() }.takeIf { compacting },
+                // "Context window used" — the readout Claude auto-compacts against; sits
+                // with the other status marks, only when the host reported a percentage.
+                // Clicking it opens the card: the table behind the figure (appd 3.14.0).
+                HeaderPiece("context", rank = 2, inMenu = {
+                    val percent = contextFacts.usage?.let { ContextFormat.percentOf(it) } ?: contextPercent
+                    HouseMenuItem("Context window: $percent% used", enabled = contextSource != null) { contextFromMenu = true }
+                }) {
+                    Tip("Context window used") {
+                        if (contextSource != null) {
+                            ContextMeterCard(
+                                name = name,
+                                source = contextSource,
+                                facts = contextFacts,
+                                nowMs = nowMs,
+                                presentation = ContextCardPresentation.POPUP,
+                            )
+                        } else {
+                            ContextMeter(contextPercent)
+                        }
+                    }
+                }.takeIf { contextPercent != null || contextFacts.usage != null },
+                // Geometry only matters while WE are holding the window to our shape —
+                // saying so is the honest way to show that this window is doing something
+                // to somebody else's terminal.
+                HeaderPiece("fitted", rank = 10) { Muted("fitted ${cols}×${rows}") }.takeIf { leased && cols != null && rows != null },
+                branch?.let { HeaderPiece("branch", rank = 9) { Muted(it) } },
+                // WHAT THE LIMIT HAS DONE TO THIS SESSION, next to the control that
+                // would otherwise be the only sign of it: a session laddered to opus
+                // shows a model nobody here chose, and without the mark there is
+                // nothing on screen to say who chose it or why.
+                HeaderPiece("limit", rank = 3) { SessionStateMark(headroom, hostHeadroom, nowMs, stall = stall) },
+                // And whether anything will pick it back up. Only when the host has a
+                // headroom subsystem at all — a toggle for a feature that does not
+                // exist would report a setting it cannot keep.
+                headroom?.let { h ->
+                    HeaderPiece("resume", rank = 8, inMenu = {
+                        HouseMenuItem(if (h.autoResume) "Stay stopped after a limit" else "Go on after a limit") { onAutoResume(!h.autoResume) }
+                    }) {
+                        Tip("Whether this session goes on by itself when its limit resets") {
+                            AutoResumeChip(h.autoResume, onAutoResume)
+                        }
+                    }
+                },
+                // Fast mode, beside the pickers it belongs with: a per-session fact
+                // the status line reports (appd 3.14.0). Absent on an older daemon;
+                // disabled with Claude Code's own reason when it says unavailable.
+                fast?.let { f ->
+                    HeaderPiece("fast", rank = 7, inMenu = {
+                        val on = fastPending(f, fastAsked) ?: f.on
+                        HouseMenuItem(
+                            if (!f.available) "Fast mode is not available" else if (on) "Turn fast mode off" else "Turn fast mode on",
+                            enabled = f.available,
+                        ) { if (on) onFast(false) else askFast = true }
+                    }) {
+                        Tip(
+                            if (!f.available) f.reason ?: "Fast mode is not available for this session"
+                            else "Fast mode for this session",
+                        ) { FastChip(f, onToggle = onFast, asked = fastAsked, onSettled = onFastSettled) }
+                    }
+                },
+                // Permission mode has no slash command that sets it; Shift+Tab cycles it,
+                // which is exactly what the key bar sends. It says what Claude may do unasked, and so it never goes: it is cut.
+                HeaderPiece("mode", rank = 0, least = MODE_LEAST) {
+                    ControlAction(com.silencelen.huginn.ui.ModelLabels.permissionMode(mode) ?: "Mode", onClick = onCycleMode)
+                },
+                // Effort is the first PICKER to go: it is the one that is usually left where the host put it.
+                HeaderPicker("Effort", ModelLabels.effort(effort), ModelLabels.effortOptions()) { onCommand("/effort $it") }.piece(rank = 6),
+                // SESSION site: Claude rows only — this control types /model into a live
+                // pane, where a local row could never work.
+                HeaderPicker(
+                    "Model",
+                    ModelLabels.model(model),
+                    ModelLabels.options(models, ModelLabels.PickerSite.SESSION),
+                    // Models the host's Claude Code predates: shown, greyed, never pickable.
+                    disabled = ModelLabels.pendingRows(models),
+                ) { onCommand("/model $it") }.piece(rank = 4),
+            ),
+            menuName = "More for this session",
+            // What a right-click on its row offers. It is open already.
+            verbs = menu?.invoke().orEmpty().filterNot { it.label == "Open" }.map { it.toHouseMenuItem() },
             // 4 rather than 10 of vertical padding: the pickers are chips now (PR 4),
             // and a chip already carries its own touch margin. The header is
             // measured on the Screen tab, so its height is not free.
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            // Why it needs somebody stands beside the name, and takes its part of that.
+            nameMin = if (SessionNeeds.why(state, needs) != null) NAME_AND_WHY else HEADER_NAME,
         ) {
-            // The identity half takes what the controls do not: one weighted Row
-            // rather than a trailing Spacer, so the controls stay flush right even
-            // when the title is short. (A weighted title with `fill = false` leaves
-            // its unused share as slack, and the slack lands at the right edge.)
-            // The end inset is the gap that a Spacer used to provide for free: at
-            // full width there is slack here anyway, but once the title is long
-            // enough to be ellipsised it ends flush against the context meter.
-            Row(
-                Modifier.weight(1f).padding(end = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 when (state) {
                     "running" -> StateDot(MaterialTheme.colorScheme.primary)
                     "attention" -> StateDot(LocalHuginnColors.current.stateAttention)
                 }
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false).widthIn(min = TITLE_MIN),
-                )
+                HeaderName(title)
                 // The tmux name, and only when the title is something else — the
                 // same rule the list row uses, because two identical strings side
                 // by side is the header spending width to say one thing twice.
@@ -828,6 +971,7 @@ private fun SessionHeader(
                     val offer = remember(name) { TerminalLaunch.offer(name) }
                     RowMenu(items = {
                         when {
+                            offer.opens && menu != null -> menu().filterNot { it.label == "Open" }
                             offer.opens -> listOf(HuginnMenuItem(offer.label) {
                                 TerminalLaunch.open(name)?.let { why ->
                                     System.err.println("huginn: $why")
@@ -840,14 +984,14 @@ private fun SessionHeader(
                             })
                             offer.copy != null -> listOf(HuginnMenuItem(offer.label) {
                                 clipboard.setText(AnnotatedString(offer.copy))
-                            })
-                            else -> emptyList()
+                            }) + menu?.invoke().orEmpty().filterNot { it.label == "Open" }
+                            else -> menu?.invoke().orEmpty().filterNot { it.label == "Open" }
                         }
                     }) {
                         Tip(
-                            if (offer.opens) "Right-click: ${offer.label.lowercase()}"
-                            else "The huginn CLI cannot open this name: ${offer.why}" +
-                                (if (offer.copy != null) ". Right-click to copy the tmux command." else "."),
+                            if (offer.opens) (if (menu != null) "Right-click, or ⋮: all that can be done to it" else "Right-click: ${offer.label.lowercase()}")
+                            else "This name cannot be opened in a terminal: ${offer.why}" +
+                                (if (offer.copy != null) ". Right-click copies the command for it." else "."),
                         ) {
                             Muted(name, Modifier.padding(start = 10.dp).widthIn(max = NAME_MAX))
                         }
@@ -879,86 +1023,9 @@ private fun SessionHeader(
                     }
                 }
             }
-            if (compacting) CompactingChip(Modifier.padding(end = 10.dp))
-            // "Context window used" — the readout Claude auto-compacts against; sits
-            // with the other status marks, only when the host reported a percentage.
-            // Clicking it opens the card: the table behind the figure (appd 3.14.0).
-            if (contextPercent != null || contextFacts.usage != null) {
-                Tip("Context window used") {
-                    if (contextSource != null) {
-                        ContextMeterCard(
-                            name = name,
-                            source = contextSource,
-                            facts = contextFacts,
-                            nowMs = nowMs,
-                            presentation = ContextCardPresentation.POPUP,
-                            modifier = Modifier.padding(end = 10.dp),
-                        )
-                    } else {
-                        ContextMeter(contextPercent, Modifier.padding(end = 10.dp))
-                    }
-                }
-            }
-            // Geometry only matters while WE are holding the window to our shape —
-            // saying so is the honest way to show that this window is doing something
-            // to somebody else's terminal.
-            if (!tight && leased && cols != null && rows != null) {
-                Muted("fitted ${cols}×${rows}", Modifier.padding(end = 10.dp))
-            }
-            if (!cramped) branch?.let { Muted(it, Modifier.padding(end = 4.dp)) }
-            // WHAT THE LIMIT HAS DONE TO THIS SESSION, next to the control that
-            // would otherwise be the only sign of it: a session laddered to opus
-            // shows a model nobody here chose, and without the mark there is
-            // nothing on screen to say who chose it or why.
-            SessionStateMark(headroom, hostHeadroom, nowMs, stall = stall)
-            // And whether anything will pick it back up. Only when the host has a
-            // headroom subsystem at all — a toggle for a feature that does not
-            // exist would report a setting it cannot keep.
-            if (headroom != null && !cramped) {
-                Tip("Whether huginn types this session's resume phrase when the window resets") {
-                    AutoResumeChip(headroom.autoResume, onAutoResume)
-                }
-            }
-            // Fast mode, beside the pickers it belongs with: a per-session fact
-            // the status line reports (appd 3.14.0). Absent on an older daemon;
-            // disabled with Claude Code's own reason when it says unavailable.
-            if (fast != null && !cramped) {
-                Tip(
-                    if (!fast.available) fast.reason ?: "Fast mode is not available for this session"
-                    else "Fast mode for this session",
-                ) {
-                    FastChip(
-                        fast, onToggle = onFast, modifier = Modifier.padding(start = 6.dp),
-                        asked = fastAsked, onSettled = onFastSettled,
-                    )
-                }
-            }
-            // Permission mode has no slash command that sets it; Shift+Tab cycles it,
-            // which is exactly what the key bar sends.
-            ControlAction(
-                com.silencelen.huginn.ui.ModelLabels.permissionMode(mode) ?: "Mode",
-                Modifier.padding(start = 6.dp),
-                onClick = onCycleMode,
-            )
-            // Effort is the first CONTROL to go, and the last thing to go at all:
-            // it is the one of the three that is usually left where the host put it.
-            // Its value is still on the Overview, and /effort still works by hand.
-            if (!cramped) {
-                ControlPicker(ModelLabels.effort(effort), ModelLabels.effortOptions(), Modifier.padding(start = 6.dp)) {
-                    onCommand("/effort $it")
-                }
-            }
-            // SESSION site: Claude rows only — this control types /model into a live
-            // pane, where a local row could never work.
-            ControlPicker(
-                ModelLabels.model(model),
-                ModelLabels.options(models, ModelLabels.PickerSite.SESSION),
-                Modifier.padding(start = 6.dp),
-                // Models the host's Claude Code predates: shown, greyed, never pickable.
-                disabled = ModelLabels.pendingRows(models),
-            ) { onCommand("/model $it") }
         }
     }
+    if (askFast) FastOnDialog(onDismiss = { askFast = false }) { askFast = false; onFast(true) }
 }
 
 // THE DESKTOP'S OWN EDGE FADE IS GONE, and what replaced it is shared.
@@ -975,24 +1042,16 @@ private fun SessionHeader(
 // rows and key pads now draw through it.
 
 /**
- * The widths the header gives things up at.
- *
- * [HEADER_TIGHT] is where the pages panel lands a maximised window: the tmux name
- * and the fitted geometry go, both of which are written down elsewhere (the list
- * row, and the pane itself). [HEADER_CRAMPED] is a genuinely narrow column, where
- * the git branch and the effort mark follow. What is left at every width is the
- * title, the state dot, the context meter, the mode and the model — the five
- * things this header is FOR.
+ * Under this width the tmux name goes from beside the title: it is written down elsewhere (the list row). It is where the pages panel lands a
+ * maximised window. What else has no room is measured ([HeaderLine]).
  */
 private val HEADER_TIGHT = 900.dp
-private val HEADER_CRAMPED = 620.dp
 
-/**
- * A floor for the title box, so it is never squeezed to a bare ellipsis while
- * there is room for a word of it. Coerced into whatever space the row actually
- * has, which is what stops a floor from becoming an overflow.
- */
-private val TITLE_MIN = 80.dp
+/** So much of the permission mode is there in the narrowest pane: "Bypass", and that there is more to it. */
+private val MODE_LEAST = 60.dp
+
+/** What the title and the words beside it that say why it needs somebody are never made narrower than, together. */
+private val NAME_AND_WHY = 220.dp
 
 /** A tmux name is at most 50 characters, and none of them earn a third of the row. */
 private val NAME_MAX = 150.dp
@@ -1015,7 +1074,9 @@ private fun OverviewTab(
     val restartHolds by store.restartHolds.collectAsState()
     val overview by controller.overview.collectAsState()
     val graph by controller.graph.collectAsState()
-    val note by controller.overviewNote.collectAsState()
+    val standing by controller.mapStanding.collectAsState()
+    val olderServer by controller.mapOlder.collectAsState()
+    val mapLayout by controller.mapLayout.collectAsState()
     val plan by store.plan.collectAsState()
     val goals by store.metaSaver.goals.collectAsState()
     val notes by store.metaSaver.notes.collectAsState()
@@ -1025,10 +1086,10 @@ private fun OverviewTab(
     val density by controller.overviewDensity.collectAsState()
     // The countdowns are live, so the clock has to move on its own; the map's own
     // numbers are refreshed by the poll.
-    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var nowMs by remember { mutableStateOf(com.silencelen.huginn.data.ServerClock.app.nowMs()) }
     LaunchedEffect(Unit) {
         while (true) {
-            nowMs = System.currentTimeMillis()
+            nowMs = com.silencelen.huginn.data.ServerClock.app.nowMs()
             kotlinx.coroutines.delay(30_000)
         }
     }
@@ -1045,10 +1106,15 @@ private fun OverviewTab(
         onGoals = { store.metaSaver.setGoals(it) },
         onNotes = { store.metaSaver.setNotes(it) },
         onDensity = { controller.setOverviewDensity(it) },
-        unavailable = if (overview == null && graph == null) note else null,
+        unavailable = if (overview == null && graph == null) standing.note else null,
+        standing = standing,
+        olderServer = olderServer,
+        layout = mapLayout,
+        session = session,
         note = saveNote,
         onDismissNote = { store.metaSaver.clearNote() },
         listState = controller.overviewList,
+        unfolded = controller.overviewOpen,
         runtime = session?.runtime,
         onRestartNow = { session?.let { onRestart?.invoke(it) } },
         // The daemon's answer to the press, where the person pressed it (the Sessions list draws
@@ -1075,7 +1141,7 @@ private fun TabStrip(
     // box that measures itself into tmux rows, so even that much is a real resize
     // of somebody's terminal. Pinned, the trailing slot is free.
     Row(
-        Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 12.dp),
+        Modifier.fillMaxWidth().height(40.dp.forText).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TabItem("Conversation", current == SessionTab.CONVERSATION) { onSelect(SessionTab.CONVERSATION) }
@@ -1107,7 +1173,7 @@ private fun TabItem(label: String, active: Boolean, dot: Boolean = false, onClic
     Row(
         Modifier
             .background(if (active) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent)
-            .clickable(onClick = onClick)
+            .focusMark().clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1141,9 +1207,14 @@ private fun ConversationTab(
     selectionVerbs: SelectionVerbs,
     quickActions: QuickActions?,
     statusLine: StatusLine?,
+    openedRows: OpenedRows,
+    openCards: OpenCards,
 ) {
     val page by controller.page.collectAsState()
     val agentPage by controller.agentPage.collectAsState()
+    // The screen is read every few seconds: only another plan is news to the rows.
+    val seen = controller.screen.collectAsState()
+    val planOnCard by remember(seen) { derivedStateOf { PromptGate.cardQuestion(seen.value?.questions.orEmpty())?.planShownWhole(ask = true) } }
     val stream by controller.selectedStream.collectAsState()
     val agents by controller.agents.collectAsState()
     val streamsSupported by controller.streamsSupported.collectAsState()
@@ -1195,14 +1266,12 @@ private fun ConversationTab(
     @Composable
     fun BoxScope.Over(banner: String?) {
         Column(Modifier.align(Alignment.TopStart).fillMaxWidth()) {
-            Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) { Picker() }
+            Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).conversationColumn()) { Picker() }
             if (banner != null) {
-                Muted(
-                    "transcript refresh failing: $banner",
-                    Modifier.fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .padding(horizontal = 16.dp, vertical = 5.dp),
-                )
+                // As many lines as it takes: that somebody may be in between is said last.
+                WithCause(banner, Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).conversationColumn().padding(vertical = 5.dp)) {
+                    Muted("Not up to date. ${LinkWords.plain(banner)}", maxLines = 4)
+                }
             }
         }
     }
@@ -1224,9 +1293,9 @@ private fun ConversationTab(
                     // rendering it as an error made every new session look broken.
                     neverRan && !onAgent -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("No conversation yet", style = MaterialTheme.typography.titleSmall)
-                        Muted(note ?: "This session has not prompted Claude.", Modifier.padding(top = 6.dp), maxLines = 3)
+                        Muted(note ?: "Nothing has been sent to Claude here.", Modifier.padding(top = 6.dp), maxLines = 3)
                     }
-                    note != null -> Muted(note, maxLines = 4)
+                    note != null -> WithCause(note) { Muted(note, maxLines = 6) }
                     else -> CircularProgressIndicator(strokeWidth = 2.dp)
                 }
             }
@@ -1251,13 +1320,19 @@ private fun ConversationTab(
         onEdit = { id, text -> controller.editQueued(id, text) },
         polled = rememberPolledQueue(controller.screen.collectAsState()),
         book = store.queuedDrafts,
+        onTakeBack = { session, words ->
+            val key = DraftBook.sessionKey(session)
+            store.drafts.set(key, QueuedEdits.intoField(words, store.drafts[key]))
+        },
+        onChange = controller::changeHeld,
+        onWhole = controller::heldText,
     )
     val shownQueue = queuedMessages.queue
     val events = remember(current.events, onAgent, shownQueue) {
         if (onAgent) current.events.map { if (it.sidechain) it.copy(sidechain = false) else it }
         else QueuedEdits.withQueued(current.events, shownQueue)
     }
-    val rows = remember(events) { TranscriptGroups.group(events) }
+    val rows = remember(events, current.cut) { TranscriptGroups.group(events, current.cut) }
     val keys = remember(rows) { TranscriptGroups.keys(rows) }
     val listState = rememberLazyListState()
 
@@ -1299,10 +1374,6 @@ private fun ConversationTab(
     // would land the reader mid-way down a transcript they have never seen.
     val followKey = controller.name + (stream?.let { ":$it" } ?: "")
     val scrolls = remember(followKey) { mutableStateOf(0) }
-    // Which subagent cards are open, held by their events above the list (`:ui` OpenCards), so a card
-    // that merges with a page landing above, or loses its first events, stays open under the reader.
-    // Per SESSION, not per stream: a visit to an agent's tab (which has no cards) keeps them.
-    val openCards = rememberSaveable(controller.name, saver = OpenCards.Saver) { OpenCards() }
     // The scrollbar's thumb moves the list without the list seeing an event, so
     // the latch is handed its drags too (shared with PaneScrollbar below).
     val thumb = remember(followKey) { MutableInteractionSource() }
@@ -1310,8 +1381,9 @@ private fun ConversationTab(
     // the reader, history and not news (Follow.arrived, bug 6); a move forward is the
     // followed tail trimming its oldest rows, which is news (Follow.prepended).
     // `appends` is a detached window's end: a page landing below is not news either.
+    val reading = rememberReading(listState, followKey)
     val follow = FollowNewest(
-        listState, itemCount, revision, key = followKey, scrolls = scrolls, scrollbar = thumb,
+        listState, itemCount, revision, key = followKey, scrolls = scrolls, scrollbar = thumb, reading = reading,
         prepends = current.windowStart,
         appends = detachedShown,
         writing = queuedMessages.writing(rows, keys, lead),
@@ -1368,8 +1440,10 @@ private fun ConversationTab(
             thumb = thumb,
             // Its lane is the conversation's from the first frame (E20): the index
             // lands after the first page, and a lane that opened then narrowed the
-            // list under the reader and moved every centred row across.
-            rulerRoom = !onAgent,
+            // list under the reader and moved every centred row across. An agent's
+            // stream has no ruler and keeps the lane as well, or its rows would stand
+            // beside the message box's column instead of over it.
+            rulerRoom = true,
             ruler = rulerIndex?.let { idx ->
                 {
                     ConversationRuler(
@@ -1399,7 +1473,7 @@ private fun ConversationTab(
             // end is kept (FollowNewest, KeepEnd), so the last lines move up by about a
             // line, and the line going gives it back. A reader higher up keeps the row
             // they read: the list keeps its first visible row, nothing moves.
-            val statusRoom = if (statusLine != null) STATUS_ROOM else 0.dp
+            val statusRoom = if (statusLine != null) STATUS_ROOM.forText else 0.dp
             // The four selection verbs, over the transcript and NOWHERE else: this
             // provides LocalTextContextMenu, which every TextField reads, so wrapping
             // any higher would put "Explain" in the right-click menu of the composer
@@ -1408,9 +1482,9 @@ private fun ConversationTab(
             WithTranscriptSelectionMenu(selectionVerbs, quickActions) {
                 SelectionContainer {
                   // Edit / Delete on the queued bubbles (QueuedEdits decides when).
-                  CompositionLocalProvider(LocalQueuedMessages provides queuedMessages, LocalOpenCards provides openCards) {
+                  CompositionLocalProvider(LocalQueuedMessages provides queuedMessages, LocalOpenCards provides openCards, LocalOpenedRows provides openedRows, LocalPlanOnCard provides planOnCard) {
                     LazyColumn(
-                        Modifier.fillMaxSize().padding(horizontal = 16.dp).onScrollInput { scrolls.value++ },
+                        Modifier.fillMaxSize().padding(horizontal = 16.dp).onScrollInput { scrolls.value++ }.keepsReading(reading),
                         state = listState,
                         // STRIP_ROOM above the first row whether or not a strip is
                         // shown: that room never changes, so nothing moves (E20). The
@@ -1641,8 +1715,8 @@ private fun ScreenTab(controller: SessionController) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Muted(
-                    "Another client is attached, so the pane is still its size. " +
-                        "Resizing would shrink their window.",
+                    "This session is open somewhere else too, so it keeps the size it has there. Fitting it here changes it there " +
+                    "as well.",
                     Modifier.weight(1f),
                 )
                 TextButton(onClick = { controller.fitAnyway() }) { Text("Fit anyway") }
@@ -1718,12 +1792,12 @@ private fun ScreenTab(controller: SessionController) {
             // poll a moment later resized it back — two real tmux resizes out of a
             // transient hiccup.
             error?.let {
-                Muted(
+                WithCause(
                     it,
                     Modifier.align(Alignment.TopCenter).fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                         .padding(horizontal = 16.dp, vertical = 5.dp),
-                )
+                ) { Muted(it, maxLines = 4) }
             }
 
             val s = screen
@@ -1766,9 +1840,8 @@ private fun ScreenTab(controller: SessionController) {
                         } else {
                             Muted(
                                 if (s.altScreen)
-                                    "This pane keeps no scrollback: a full-screen program only has the " +
-                                        "screen you see. The Conversation tab has the whole session."
-                                else "Nothing scrolled off this pane yet.",
+                                    "There is nothing further up here. The Conversation tab has the whole session."
+                                else "Nothing further up yet.",
                                 Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 maxLines = 3,
                             )
@@ -1845,7 +1918,7 @@ private fun KeyBar(controller: SessionController, live: Boolean, onToggleLive: (
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             ) { Text(label, style = LocalMonoStyle.current) }
         }
-        if (live) Muted("typing goes straight to the pane", Modifier.padding(start = 6.dp))
+        if (live) Muted("what you type goes straight to the session", Modifier.padding(start = 6.dp))
     }
 }
 
@@ -1879,10 +1952,14 @@ private fun Composer(
     history: List<String>,
     onRecord: (String) -> Unit,
     working: Boolean,
+    onInterrupt: () -> Unit,
     scope: CoroutineScope,
     pads: List<com.silencelen.huginn.data.Scratchpad> = emptyList(),
     padRefId: String? = null,
     onPadRef: (String?) -> Unit = {},
+    /** Whose message box is to have the keyboard, and by which key this one is known there. */
+    wish: KeyboardWish? = null,
+    wishKey: String = "",
     /** The reference rides ONE message, like a staged photo. */
     onSent2: () -> Unit = {},
     /** A refused send hands the reference back — unless a newer one was set. */
@@ -1905,7 +1982,9 @@ private fun Composer(
     val focusManager = LocalFocusManager.current
 
     // Per item: four uploads and one refusal still have three things to say.
-    val canSend = draft.isNotBlank() || pending.any { it.status != AttachStatus.FAILED }
+    // A page goes alone as well.
+    val chosenPad = pads.firstOrNull { it.id == padRefId }
+    val canSend = draft.isNotBlank() || pending.any { it.status != AttachStatus.FAILED } || chosenPad != null
     // A `!command` runs in the pane's shell, not in Claude (`:core` ShellMode):
     // the field takes the attention tint, a line says so, and the send carries
     // `shell: true` so the daemon types the `!` itself. Decided once, here.
@@ -1914,16 +1993,26 @@ private fun Composer(
     // Sent-history recall. Suppressed while the Screen tab has live keyboard on:
     // there every keystroke, arrows included, belongs to the pane. The composer
     // is click-refocusable even then, so the guard is still required.
-    val recall = remember { mutableStateOf<HistoryWalk.Cursor?>(null) }
+    val recall = remember { wish?.walk(wishKey) ?: mutableStateOf<HistoryWalk.Cursor?>(null) }
     val tab by controller.tab.collectAsState()
     val live by controller.live.collectAsState()
     val historySuppressed = tab == SessionTab.SCREEN && live
 
+    // What the field holds, and not the draft as it was drawn last: Enter comes sooner than the next frame after fast typing or a paste.
+    // At its end: the box takes the keyboard by itself, and what somebody types goes on from there.
+    var field by remember { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
+    if (field.text != draft) field = BoxText.follows(field, draft)
+    val copy = remember { FieldsCopy(field) }
+    SideEffect { copy.drawn(field) }
+
     val submit: () -> Unit = {
-        if (canSend) {
-            val body = draft
+        val body = field.text
+        if (body.isNotBlank() || pending.any { it.status != AttachStatus.FAILED } || chosenPad != null) {
+            field = TextFieldValue("")
             if (body.isNotBlank()) onRecord(body)
             recall.value = null
+            // Of what is sent, and not of what the line above the field says by now.
+            val shell = ShellMode.isShellCommand(body)
             // Captured before the composer is emptied: the reference belongs to
             // the message being sent, not to whatever is typed next.
             val padId = padRefId
@@ -1950,9 +2039,13 @@ private fun Composer(
                     // press, so a refusal with no answer left the text (and the
                     // attached page) existing nowhere.
                     // With files it is a message for Claude, wherever it is sent.
-                    posted = if (full.isNotEmpty()) controller.sendLineNow(
-                        full, scratchpadId = if (shell) null else padId, shell = shell, seen = seen.takeIf { taken.markers.isEmpty() },
-                    ) else true
+                    // ⚠ From here on the server may have it, so it is waited for even when this view goes meanwhile: given up in the middle, a message
+                    // that had been sent stood in the box again, and the next Enter sent it twice.
+                    if (full.isNotEmpty() || chosenPad != null) withContext(NonCancellable) {
+                        posted = controller.sendLineNow(
+                            full, scratchpadId = if (shell) null else padId, shell = shell, seen = seen.takeIf { taken.markers.isEmpty() },
+                        )
+                    } else posted = true
                 } finally {
                     // take() parks for the whole upload on a scope that dies with
                     // this view, so leaving the session mid-upload cancels the
@@ -1960,12 +2053,12 @@ private fun Composer(
                     // Without this the message is simply gone, with no error and
                     // nothing left to retry from.
                     //
-                    // Putting the text back is the only option here even in
-                    // principle: leaving also closes the controller, so a send
-                    // that tried to carry on regardless would be launching on a
-                    // scope that is already cancelled.
+                    // And a server that said no: the text is in this session's draft
+                    // then, whatever is open by now.
                     if (!posted) {
                         onRestore(body)
+                        // Here as well, or the next letter comes before the box is drawn and writes over it.
+                        field = BoxText.follows(field, BoxText.cameBack(body, field.text))
                         if (padId != null) onPadRefRestore(padId)
                     }
                 }
@@ -1983,20 +2076,21 @@ private fun Composer(
         Modifier.fillMaxWidth()
             .attachmentDropTarget(
                 controller = attachments,
-                onText = { onDraft(appendDropped(draft, it)) },
+                // Of what the field holds by now, which may not have been drawn yet.
+                onText = { said -> field = BoxText.follows(field, appendDropped(field.text, said)); onDraft(field.text) },
                 onDragOver = { dragOver = it },
+                onDrops = { wish?.drawn?.settles() },
             )
             .background(
                 if (dragOver) MaterialTheme.colorScheme.surfaceContainerHigh
                 else MaterialTheme.colorScheme.background
             )
-            .padding(12.dp),
+            .padding(vertical = 12.dp).conversationColumn(RULER_DESK_WIDTH),
     ) {
         // ONLY when one is set. The empty-state invitation moved into the attach
         // button's chooser; what stays is the mark that a whole page is riding
         // out with this message — beside the file chip on ONE wrapping line, so
         // two attachments cost one band rather than two.
-        val chosenPad = pads.firstOrNull { it.id == padRefId }
         AttachChipRow(
             pending.map { it.chip() },
             attachments::remove,
@@ -2013,16 +2107,12 @@ private fun Composer(
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { attachments.dismissFailure() }) { Text("dismiss") }
+                TextButton(onClick = { attachments.dismissFailure() }) { Text("Dismiss") }
             }
         }
         // Same TextFieldValue as the chat composer, for the same reason: Shift+Enter
         // has to insert the newline itself, and appending to the String is silently
         // discarded by the field's own editing buffer. See ChatView for the detail.
-        var field by remember { mutableStateOf(TextFieldValue(draft)) }
-        if (field.text != draft) {
-            field = TextFieldValue(draft, TextRange(draft.length))
-        }
         // What the daemon is still holding for this session, if anything. The poll
         // that feeds it starts on a queued send and stops when the queue drains —
         // see [SessionController.noteSend].
@@ -2060,14 +2150,15 @@ private fun Composer(
                 Modifier.fillMaxWidth().padding(bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+                WithCause(text, Modifier.weight(1f)) {
+                    Text(
+                        text,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (dismiss != null) {
                     TextButton(onClick = dismiss) {
                         Text("Dismiss", style = DeskType.rowMeta)
@@ -2079,11 +2170,16 @@ private fun Composer(
         // the cap-before-fill that used to live on the line below, which is now one
         // decision for both boxes instead of two that had already disagreed.
         ComposerFrame(
+            wish = wish,
+            wishKey = wishKey,
+            held = { field.text },
+            puts = { text -> field = TextFieldValue(text, TextRange(text.length)); onDraft(text) },
+            onPaste = { AwtTransfer.consumeClipboard(attachments) },
             value = field,
-            onValueChange = { field = it; onDraft(it.text); exitRecallIfDiverged(recall, it.text) },
+            onValueChange = { said -> copy.after(said, field).let { field = it; onDraft(it.text); exitRecallIfDiverged(recall, it.text) } },
             placeholder = { layout ->
                 Composer.placeholder(
-                    "Send to the pane…",
+                    "Write to this session…",
                     "Enter to send · Shift+Enter for a new line",
                     layout,
                 )
@@ -2102,7 +2198,7 @@ private fun Composer(
             // since an Interrupt sitting beside half a written instruction is a
             // keystroke away from throwing the instruction away.
             showInterrupt = Composer.sessionInterrupt(working, draft.isBlank()),
-            onInterrupt = { controller.sendKeys(listOf("Escape")) },
+            onInterrupt = onInterrupt,
             canSend = canSend,
             onSend = submit,
             // The shell tint: Material's error slot, painted from StateColors.
@@ -2123,15 +2219,18 @@ private fun Composer(
                         val bareArrowOrEsc = !e.isCtrlPressed && !e.isAltPressed &&
                             !e.isMetaPressed && !e.isShiftPressed &&
                             (e.key == Key.DirectionUp || e.key == Key.DirectionDown || e.key == Key.Escape)
+                        val enter = e.key == Key.Enter || e.key == Key.NumPadEnter
                         when {
                             e.type != KeyEventType.KeyDown -> false
-                            e.key == Key.Enter && e.isShiftPressed -> {
+                            // It ends what an input method has begun, and is that one's.
+                            enter && field.composition != null -> true
+                            enter && e.isShiftPressed -> {
                                 val next = newlineIn(field)
                                 field = next
                                 onDraft(next.text)
                                 true
                             }
-                            e.key == Key.Enter -> { submit(); true }
+                            enter -> { submit(); true }
                             // ⚠ TAB IS FOCUS, NOT A CHARACTER. See [tabMove]: it
                             // typed a tab and the ring never left this box, so
                             // Send, the clip and the chips had no keyboard route
@@ -2150,7 +2249,7 @@ private fun Composer(
                                 TabMove.PREVIOUS -> { focusManager.moveFocus(FocusDirection.Previous); true }
                                 TabMove.NONE -> false
                             }
-                            e.isCtrlPressed && e.key == Key.V -> AwtTransfer.consumeClipboard(attachments)
+                            e.isCtrlPressed && !e.isAltPressed && e.key == Key.V -> AwtTransfer.consumeClipboard(attachments)
                             bareArrowOrEsc -> handleHistoryKey(
                                 e.key, field, recall, history, suppressed = historySuppressed,
                                 setField = { field = it }, onDraft = onDraft,

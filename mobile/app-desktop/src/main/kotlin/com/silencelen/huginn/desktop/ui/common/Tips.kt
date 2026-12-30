@@ -1,5 +1,16 @@
 package com.silencelen.huginn.desktop.ui.common
 
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.TooltipArea
 import androidx.compose.foundation.TooltipPlacement
@@ -35,14 +46,34 @@ import com.silencelen.huginn.ui.TimeWords
  * the daemon already sent and the current clock; none of them guesses, and a field
  * that is absent produces a shorter sentence rather than a plausible one.
  */
+@Composable
+fun Tip(
+    text: String,
+    modifier: Modifier = Modifier,
+    /** Whether there is anything to say just now: a name that is cut has its whole self to show, and one that is not says nothing twice. */
+    wanted: Boolean = true,
+    content: @Composable () -> Unit,
+) = Tip({ text }, modifier, wanted, content)
+
+/** The same for words with an age in them: they are said as they are when the tip comes up. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Tip(text: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun Tip(
+    says: () -> String,
+    modifier: Modifier = Modifier,
+    wanted: Boolean = true,
+    content: @Composable () -> Unit,
+) {
     // A blank tip must not become an empty popup that flickers under the cursor.
-    if (text.isBlank()) {
+    if (says().isBlank()) {
         Box(modifier) { content() }
         return
     }
+    // ⚠ A WINDOW CAN GO FROM UNDER THE POINTER (2026-12-28). Put away with the pointer on the rail, it is never told that the pointer has left,
+    // and it came back with the tip over a session's name until the pointer moved in it. So a tip goes when its window loses the keyboard, and
+    // comes with the next word of the pointer. Over a window that did not have the keyboard before either, it shows as ever.
+    val window = LocalWindowInfo.current
+    var gone by remember { mutableStateOf(false) }
     TooltipArea(
         // ⚠⚠ DisableSelection, AND IT IS WHAT STOPS THE CLIENT CRASHING. A
         // tooltip composes in its own layout root but inherits this one's
@@ -58,8 +89,26 @@ fun Tip(text: String, modifier: Modifier = Modifier, content: @Composable () -> 
         //
         // Only the TOOLTIP. `content` below is the row being hovered; it is in
         // the transcript's own hierarchy and must stay selectable.
-        tooltip = { DisableSelection { TipCard(text) } },
-        modifier = modifier,
+        tooltip = { DisableSelection {
+            LaunchedEffect(window) {
+                var had = window.isWindowFocused
+                snapshotFlow { window.isWindowFocused }.collect { if (had && !it) gone = true; had = it }
+            }
+            if (wanted && !gone) TipCard(says())
+        } },
+        modifier = if (!gone) modifier else modifier.pointerInput(Unit) {
+            awaitPointerEventScope {
+                // Compose says by itself where the pointer was last whenever something under it changes, and that is no word of the pointer.
+                var at: Offset? = null
+                while (gone) {
+                    val e = awaitPointerEvent(PointerEventPass.Initial)
+                    if (e.type != PointerEventType.Move && e.type != PointerEventType.Enter) continue
+                    val now = e.changes.first().position
+                    if (at != null && now != at) gone = false
+                    at = now
+                }
+            }
+        },
         // 400ms: long enough that sweeping the pointer across a list does not
         // trail popups, short enough to feel like an answer rather than a wait.
         delayMillis = 400,
@@ -156,7 +205,7 @@ fun sessionStateTip(state: String?, stateSince: Long?, nowSec: Long, needs: Stri
     val what = when (state) {
         "running" -> "Working"
         "attention" -> listOfNotNull("Needs you", SessionNeeds.why(state, needs)).joinToString(" · ")
-        "idle" -> "Waiting"
+        "idle" -> "At rest"
         null, "" -> return "No state recorded for this session yet"
         else -> state.replaceFirstChar { it.uppercase() }
     }
@@ -174,7 +223,7 @@ fun chatStateTip(running: Boolean, pending: Int, turns: Int, updatedAt: Long, no
     val head = when {
         running && pending > 0 ->
             "Running now · $pending message${plural(pending)} queued behind this turn"
-        running -> "Running now"
+        running -> "Working"
         pending > 0 -> "$pending message${plural(pending)} queued"
         else -> "Waiting"
     }
@@ -221,7 +270,7 @@ fun connectionTip(
     return when {
         !connected ->
             "Watch stream detached from $where.\n" +
-                "Nothing is being delivered to this window; alerts go to your other devices."
+                "Nothing new comes in here; what needs you goes to your other devices."
         !notifyEnabled ->
             "Watch stream attached to $where.\n" +
                 "Notifications are switched off in Settings, so alerts go to your other devices instead."

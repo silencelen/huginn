@@ -1,5 +1,11 @@
 package com.silencelen.huginn.desktop
 
+import com.silencelen.huginn.ui.LinkWords
+import kotlinx.coroutines.CancellationException
+import com.silencelen.huginn.data.ChatArrival
+import com.silencelen.huginn.ui.ChatStops
+import com.silencelen.huginn.ui.PageNumbers
+import com.silencelen.huginn.data.TranscriptEvent
 import com.silencelen.huginn.ui.chatMessagesGone
 import com.silencelen.huginn.data.ChatDetail
 import com.silencelen.huginn.data.ChatFast
@@ -89,7 +95,7 @@ class ChatController(
     fun answerQuestion(q: SessionQuestion, body: JsonObject) {
         val fp = q.fingerprint
         if (fp.isNullOrEmpty()) {
-            _answerNote.value = "This request carries no fingerprint, so it cannot be answered safely from here."
+            _answerNote.value = "This cannot be answered safely from here. Open the chat again and look once more."
             return
         }
         if (_answering.value) return
@@ -118,11 +124,11 @@ class ChatController(
                                 questionDraftBook.clear(q.id)
                                 _questions.value = _questions.value.filterNot { it.id == q.id }
                             }
-                            _answerNote.value = r.error ?: "The request moved on."
+                            _answerNote.value = r.error ?: "It was answered or withdrawn in the meantime."
                         }
                     }
                 }
-                .onFailure { e -> _answerNote.value = e.message ?: "Could not answer." }
+                .onFailure { e -> _answerNote.value = LinkWords.of(e, "Could not answer.") }
             _answering.value = false
         }
     }
@@ -161,6 +167,29 @@ class ChatController(
     val notice: StateFlow<String?> = _notice.asStateFlow()
     fun dismissNotice() { _notice.value = null }
 
+    /**
+     * What was waiting when somebody stopped the run, and was not sent then: the server drops it and says so on the chat's page. The view offers
+     * to put it back into the message box.
+     */
+    private val _unsent = MutableStateFlow<List<String>>(emptyList())
+    val unsent: StateFlow<List<String>> = _unsent.asStateFlow()
+
+    fun dismissUnsent() { _unsent.value = emptyList() }
+
+    /** The page as it was when Stop was pressed, until one after it says what became of the messages that waited there. */
+    private var atStop: List<TranscriptEvent>? = null
+
+    private fun List<TranscriptEvent>.waiting() = filter { it.queued && it.kind == "user" && !it.text.isNullOrBlank() }
+
+    private fun afterStop(now: List<TranscriptEvent>) {
+        val then = atStop ?: return
+        if (_running.value) return
+        atStop = null
+        fun List<TranscriptEvent>.sent(words: String?) = count { it.kind == "user" && !it.queued && it.text == words }
+        val still = now.waiting().mapTo(HashSet()) { it.pendingId }
+        _unsent.value = then.waiting().filter { it.pendingId !in still && now.sent(it.text) <= then.sent(it.text) }.mapNotNull { it.text }
+    }
+
     /** Set once the chat is gone, so the shell can stop showing it. */
     private val _deleted = MutableStateFlow(false)
     val deleted: StateFlow<Boolean> = _deleted.asStateFlow()
@@ -180,6 +209,9 @@ class ChatController(
      * duplicated.
      */
     private val _pendingSend = MutableStateFlow<String?>(null)
+
+    /** How often the text of [_pendingSend] stood in this chat before it was sent ([ChatArrival]). */
+    private var pendingBefore = 0
     val pendingSend: StateFlow<String?> = _pendingSend.asStateFlow()
 
     /** Suggested next messages. The rule for when to ask lives in `:core`. */
@@ -232,14 +264,18 @@ class ChatController(
     }
 
     /** The metadata: running, mode, model, effort, and where a live run has got to. */
-    suspend fun refresh() {
-        runCatching { client.chat(chatId) }
+    suspend fun refresh(before: () -> Unit = {}) {
+        val read = runCatching { client.chat(chatId) }
+        before()
+        read
             .onSuccess {
                 _detail.value = it
                 _questions.value = it.questions
                 _running.value = it.running
+                // The record says what became of it, and shows it from here on: see [ChatStops].
+                if (_pendingSend.value?.let { sent -> ChatStops.over(it.messages, sent) } == true) _pendingSend.value = null
             }
-            .onFailure { _notice.value = it.message ?: "could not read this chat" }
+            .onFailure { _notice.value = LinkWords.of(it, "This chat could not be loaded.") }
     }
 
     /**
@@ -273,7 +309,8 @@ class ChatController(
                 // refused branch below.
                 _error.value = null
                 _messagesGone.value = false
-                _page.value = it
+                _page.value = it.copy(events = PageNumbers.goOn(_page.value?.events.orEmpty(), it.events))
+                afterStop(it.events)
                 val pending = _pendingSend.value
                 if (pending != null && it.events.any { e -> e.kind == "user" && e.text?.trim() == pending }) {
                     _pendingSend.value = null
@@ -300,7 +337,7 @@ class ChatController(
                             _messagesGone.value = chatMessagesGone(hasRun, true)
                             _page.value = TranscriptPage()
                         } else {
-                            _error.value = e.message ?: "could not load this conversation"
+                            _error.value = LinkWords.of(e, "This conversation could not be loaded.")
                         }
                     }
                 }
@@ -362,19 +399,32 @@ class ChatController(
         val body = text.trim()
         if (body.isEmpty()) return
         cue.clear()
+        _unsent.value = emptyList()
         scope.launch {
             if (_running.value) {
                 // The daemon composes the reference AT RECEIPT and stores the
                 // composed text, so a queued message quotes the page as it read
                 // when Send was pressed rather than when the queue drains.
+                val before = ChatArrival.times(_page.value, body)
                 runCatching { client.queueMessage(chatId, body, scratchpadId = scratchpadId) }
                     .onSuccess { loadTranscript() }
-                    .onFailure { _notice.value = it.message ?: "could not queue that message" }
+                    .onFailure {
+                        if (it is CancellationException) throw it
+                        if (HuginnClient.arrivalUnknown(it) && ChatArrival.look(client, chatId, body, wasRunning = true, before)) {
+                            _notice.value = HuginnClient.ARRIVED
+                            loadTranscript()
+                        } else {
+                            // The box was cleared at Send, and this text stands nowhere else.
+                            onRefusedSend(body)
+                            _notice.value = HuginnClient.notSent(it)
+                        }
+                    }
                 return@launch
             }
             _partial.value = ""
             _notice.value = null
             _pendingSend.value = body
+            pendingBefore = ChatArrival.times(_page.value, body)
             _running.value = true
             // The silence between send and first token on a LOCAL chat is the
             // model LOADING — up to ~30s cold — and a bare spinner reads as
@@ -388,9 +438,13 @@ class ChatController(
     }
 
     fun cancel() {
+        val then = _page.value?.events.orEmpty()
         scope.launch {
-            runCatching { client.cancelChat(chatId) }.onFailure { _notice.value = it.message }
+            val tried = runCatching { client.cancelChat(chatId) }
+            if (tried.isSuccess && then.waiting().isNotEmpty()) atStop = then
             refresh()
+            // Pressed as the answer ended there was nothing left to stop, and what they wanted is so.
+            tried.onFailure { if (_running.value) _notice.value = "Could not stop this: ${LinkWords.of(it, "the server did not answer")}" }
         }
     }
 
@@ -404,8 +458,9 @@ class ChatController(
     fun setOptions(model: String? = null, effort: String? = null, mode: String? = null, fast: ChatFast? = null) {
         scope.launch {
             runCatching { client.updateChat(chatId, model = model, effort = effort, mode = mode, fast = fast) }
-                .onSuccess { _detail.value = it }
-                .onFailure { _notice.value = it.message ?: "could not change that" }
+                // Its answer is the chat's settings without its messages. What is held of those stays, with every stop in it.
+                .onSuccess { now -> _detail.value = if (now.messages.isEmpty()) now.copy(messages = _detail.value?.messages.orEmpty()) else now }
+                .onFailure { _notice.value = LinkWords.of(it, "Not changed.") }
         }
     }
 
@@ -415,7 +470,7 @@ class ChatController(
         scope.launch {
             runCatching { client.renameChat(chatId, next) }
                 .onSuccess { refresh() }
-                .onFailure { _notice.value = it.message ?: "could not rename this chat" }
+                .onFailure { _notice.value = LinkWords.of(it, "Not renamed.") }
         }
     }
 
@@ -428,7 +483,7 @@ class ChatController(
         scope.launch {
             runCatching { client.deleteChat(chatId) }
                 .onSuccess { _deleted.value = true }
-                .onFailure { _notice.value = it.message ?: "could not delete this chat" }
+                .onFailure { _notice.value = LinkWords.of(it, "Not deleted.") }
         }
     }
 
@@ -502,9 +557,25 @@ class ChatController(
             is ChatEvent.Tool -> { _activity.value = null; loadTranscript() }
             is ChatEvent.Result -> { _activity.value = null; loadTranscript() }
             is ChatEvent.Questions -> _questions.value = ev.questions
-            is ChatEvent.Failure -> {
-                _notice.value = ev.text
+            // Somebody pressed Stop, here or somewhere else. The conversation says so (ChatStops), and it is no error.
+            is ChatEvent.Failure -> if (ChatStops.isStop(ev.text)) {
+                sawStream = true
                 _activity.value = null
+            } else {
+                _activity.value = null
+                val sent = _pendingSend.value
+                // Its link broke before a word came back. Whether huginn has the message is looked up: called refused, it would stand
+                // in the box again while its run is at work.
+                if (!sawStream && sent != null && ev.sent != ChatEvent.Sent.NO) {
+                    if (ev.sent == ChatEvent.Sent.YES || ChatArrival.look(client, chatId, sent, wasRunning = false, pendingBefore)) {
+                        _notice.value = HuginnClient.ARRIVED
+                        _pendingSend.value = null
+                        loadTranscript()
+                        // `running` stays: the loop that follows the stream asks for the run, or finds it over.
+                        return
+                    }
+                }
+                _notice.value = ev.text
                 if (!sawStream) {
                     // Nothing streamed before this: the daemon REFUSED the send
                     // (a 4xx at the door — machine offline, mode not allowed).
@@ -523,10 +594,10 @@ class ChatController(
             ChatEvent.Done -> {
                 _running.value = false
                 _activity.value = null
-                _partial.value = ""
                 _pendingSend.value = null
                 reattempts = 0
-                refresh()
+                // What was written of an answer that was stopped is in the chat's record. It stands here until that is, and not beside it.
+                refresh(before = { _partial.value = "" })
                 loadTranscript()
             }
         }
@@ -534,7 +605,7 @@ class ChatController(
 
     private companion object {
         /** The pre-first-token cue on local chats; cleared by the first delta. */
-        const val WAKING = "waking the local model"
+        const val WAKING = "starting the local model"
 
         const val MAX_REATTACH = 5
 

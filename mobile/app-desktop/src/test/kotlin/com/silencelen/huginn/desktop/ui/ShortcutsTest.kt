@@ -128,7 +128,8 @@ class ShortcutsTest {
         // the focus ring never left the composer, so there was no keyboard route
         // to Send at all; the new binding is exactly the kind a reader goes
         // looking for a note about, and the placeholder is one ellipsised line.
-        assertEquals(20, SHORTCUT_HELP.size)
+        // 22: Ctrl + / - and Ctrl 0, the text size.
+        assertEquals(22, SHORTCUT_HELP.size)
         assertTrue(SHORTCUT_HELP.all { it.first.isNotBlank() && it.second.isNotBlank() })
         // The pointer half of the model. It is listed beside the keys because the
         // verb surface, the state legend and multi-select all live on the mouse,
@@ -418,5 +419,12 @@ class PaletteAppsGateTest {
             ),
         ).filterIsInstance<PaletteItem.OpenApp>()
         assertEquals(listOf("local", "lan"), items.map { it.id })
+    }
+
+    /** On Windows AltGr is Ctrl and Alt. @ € [ ] { } \\ ~ | ² ³ µ and all of ñ ö ç ¿ « » ¬ come with it, on a German or a US-international keyboard. */
+    @Test
+    fun `what AltGr types is nobody's shortcut`() {
+        val keys = ('A'..'Z').map { "$it" } + ('0'..'9').map { "$it" } + listOf("COMMA", "SLASH", "LBRACKET", "RBRACKET", "BACKSLASH", "UP", "DOWN", "ESCAPE", "F1")
+        for (key in keys) for (shift in listOf(false, true)) assertEquals(null, match(ctrl = true, shift = shift, alt = true, key = key), "AltGr $key")
     }
 }

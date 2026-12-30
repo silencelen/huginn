@@ -148,20 +148,18 @@ object Autostart {
      * is a file the session's own Startup Applications editor shows.
      */
     fun describe(windows: Boolean): String = if (windows) {
-        "Adds a shortcut to your Startup folder. Windows also lists it under " +
-            "Task Manager → Startup, where you can turn it off without coming back here."
+        "Puts a shortcut into your Startup folder. In Windows you find it under Task Manager, Startup, and can turn it off there " +
+        "too."
     } else {
-        "Writes ~/.config/autostart/$LINUX_DESKTOP_FILE.desktop, which your desktop reads at " +
-            "login. Most Linux desktops also list it under Startup Applications."
+        "Puts an entry into ~/.config/autostart. Most desktops list it under Startup Applications, too."
     }
 
     /** The one reason this cannot be offered: nothing installed to point at. */
     const val NOT_PACKAGED: String =
-        "This copy is running from a build rather than from an install, so there is no " +
-            "installed launcher for a startup entry to point at. Install Huginn Desktop first."
+        "This copy of Huginn is not installed, so it cannot be opened at sign-in. Install Huginn Desktop first."
 
     const val NO_HOME: String =
-        "This machine has no profile folder to write a startup entry into."
+        "This computer has no folder for programs that open at sign-in."
 
     const val WINDOWS_LNK: String = "Huginn Desktop"
     const val LINUX_DESKTOP_FILE: String = "huginn-desktop-kt"
@@ -206,7 +204,7 @@ object Autostart {
                 target.setExecutable(true)
             }
             check(target.isFile) { "nothing was written to ${target.absolutePath}" }
-            "starts with your session — ${target.absolutePath}"
+            "Huginn opens when you sign in: ${target.absolutePath}"
         }
     }
 
@@ -219,7 +217,7 @@ object Autostart {
         val target = location(windows, env, home) ?: return Result.success("nothing to remove")
         return runCatching {
             if (target.exists()) check(target.delete()) { "could not remove ${target.absolutePath}" }
-            "will not start with your session"
+            "Huginn does not open when you sign in."
         }
     }
 

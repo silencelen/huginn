@@ -242,3 +242,10 @@ object DeskType {
     val status: TextStyle
         @Composable get() = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp)
 }
+
+/**
+ * A height that is pinned round a line of text, so much higher as the text is larger. Pinned it stays: what comes and goes in that line moves
+ * nothing under it. Smaller text leaves it as it is, for there are signs in it, too, and somewhere to press.
+ */
+val androidx.compose.ui.unit.Dp.forText: androidx.compose.ui.unit.Dp
+    @Composable get() = this * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)

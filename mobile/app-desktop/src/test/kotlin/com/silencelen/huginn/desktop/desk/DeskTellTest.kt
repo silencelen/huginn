@@ -82,10 +82,10 @@ class DeskTellTest {
             if (!over) it.destroyForcibly()
             assertTrue(over, "not over after a minute and a half: ${said.readText().takeLast(600)}")
             assertEquals(
-                listOf("AT ONCE []", "WITHOUT MOVING []", "BARELY []", "THERE [Yes]", "SAID [Yes, open]", "BESIDE [Yes, open]", "ON HAND [true, false]", "GONE true", "TOO MUCH [Show me]",
+                listOf("AT ONCE []", "WITHOUT MOVING []", "BARELY []", "BUSY []", "THERE [Yes]", "SAID [Yes, open]", "BESIDE [Yes, open]", "ON HAND [true, false]", "GONE true", "TOO MUCH [Show me]",
                     "PAPER AT ONCE []", "PAPER THERE [chat:rome]", "PAPER CHANGED [chat:rome]", "PAPER AFTER THAT [chat:rome, chat:oslo]", "PAPER LATER [chat:rome, chat:oslo, Later]",
                     "PAPER GROWS [sess:photos]", "PAPER HAS GROWN [sess:photos, sess:recipes]", "PAPER WITH NEWS []", "PAPER READ [Got it]", "PAPER ROOM [6]"),
-                said.readLines().filter { l -> listOf("AT ONCE", "WITHOUT", "BARELY", "THERE", "SAID", "BESIDE", "ON HAND", "GONE", "TOO MUCH", "PAPER").any(l::startsWith) }, said.readText().takeLast(1_500),
+                said.readLines().filter { l -> listOf("AT ONCE", "WITHOUT", "BARELY", "BUSY", "THERE", "SAID", "BESIDE", "ON HAND", "GONE", "TOO MUCH", "PAPER").any(l::startsWith) }, said.readText().takeLast(1_500),
             )
         } finally {
             server?.destroy()
@@ -109,6 +109,8 @@ internal object HandAtTell {
         // On the first of two round answers to its left, which are 60 wide and stand as high as they are over its feet.
         val (x, y) = 700 - 34 - 6 - 60 - 6 - 30 to 660 - 12 - 30
         fun click() { hand.mousePress(InputEvent.BUTTON1_DOWN_MASK); hand.mouseRelease(InputEvent.BUTTON1_DOWN_MASK) }
+        // On a busy machine what a press does, or what is drawn, comes later: it is waited for, and then a moment for one too many.
+        suspend fun comes(what: () -> Boolean) { val end = System.currentTimeMillis() + 10_000; while (!what() && System.currentTimeMillis() < end) delay(20); delay(200) }
         hand.mouseMove(x, y)
         delay(300)
         val on = mutableListOf<Boolean>()
@@ -130,15 +132,23 @@ internal object HandAtTell {
         click()
         delay(200)
         println("BARELY $pressed")
+        // The computer is busy: a press from before the hand went on is taken only after that.
+        launch(WindowThread) { Thread.sleep(900) }
+        delay(100)
+        click()
+        delay(100)
+        hand.mouseMove(x + 8, y + 5)
+        delay(1_200)
+        println("BUSY $pressed")
         hand.mouseMove(x + 8, y + 5)
         delay(100)
         click()
-        delay(200)
+        comes { pressed.size >= 1 }
         println("THERE $pressed")
         hand.mouseMove(700, 660 - 67 - 13 - 20)
         delay(100)
         click()
-        delay(200)
+        comes { pressed.size >= 2 }
         println("SAID $pressed")
         hand.mouseMove(300, 640)
         delay(300)
@@ -168,7 +178,7 @@ internal object HandAtTell {
         hand.mouseMove(x + 12, y + 6)
         delay(100)
         click()
-        delay(200)
+        comes { pressed.size >= 1 }
         println("TOO MUCH $pressed")
         // The paper it holds up, by its lower edge: what is told last is always in the same place, whoever that is.
         pressed.clear()
@@ -194,7 +204,7 @@ internal object HandAtTell {
         hand.mouseMove(612, low - 4)
         delay(200)
         click()
-        delay(200)
+        comes { pressed.size >= 1 }
         println("PAPER THERE $pressed")
         // Something else is under that hand now.
         holds(lines + DeskCall("chat:oslo", "Trip to Oslo", "Your answer is there", asks = false))
@@ -207,12 +217,12 @@ internal object HandAtTell {
         hand.mouseMove(600, low)
         delay(200)
         click()
-        delay(200)
+        comes { pressed.size >= 2 }
         println("PAPER AFTER THAT $pressed")
         hand.mouseMove(700 - 34 - 6 - 30, y)
         delay(200)
         click()
-        delay(200)
+        comes { pressed.size >= 3 }
         println("PAPER LATER $pressed")
         // The question of the last one is read, and what is over that makes room for it.
         pressed.clear()
@@ -234,7 +244,7 @@ internal object HandAtTell {
         hand.mouseMove(600, low - 46)
         delay(200)
         click()
-        delay(200)
+        comes { pressed.size >= 2 }
         println("PAPER HAS GROWN $pressed")
         // Those who wait are answered somewhere else: there is nothing left to put off.
         pressed.clear()
@@ -249,12 +259,12 @@ internal object HandAtTell {
         hand.mouseMove(700 - 34 - 6 - 20, y + 4)
         delay(200)
         click()
-        delay(200)
+        comes { pressed.size >= 1 }
         println("PAPER READ $pressed")
         // Much more than there is room for.
         drawn.clear()
         holds(lines + List(9) { DeskCall("chat:$it", "Trip $it", "Your answer is there", asks = false) })
-        delay(300)
+        comes { drawn.isNotEmpty() }
         println("PAPER ROOM ${drawn.map { it.size }}")
         exitProcess(0)
     }

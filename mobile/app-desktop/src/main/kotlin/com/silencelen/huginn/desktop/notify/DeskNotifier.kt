@@ -171,7 +171,7 @@ class DeskNotifier(
         if (key == null || key == ALL && was?.key == ALL && asks.map { it.key } == was.of.map { it.key }) return
         puts(when (asks.size) {
             1 -> again(kept.getValue(key)).copy(quiet = !more)
-            else -> NotifyRequest(ALL, "${asks.size} are waiting for you", asks.joinToString { it.name }.take(NotifyRouter.BODY_ROOM), urgent = true, NavTarget.SESSION_LIST, nonce = noticed(ALL, NavTarget.SESSION_LIST), quiet = !more)
+            else -> NotifyRequest(ALL, "${asks.size} need you", asks.joinToString { it.name }.take(NotifyRouter.BODY_ROOM), urgent = true, NavTarget.SESSION_LIST, nonce = noticed(ALL, NavTarget.SESSION_LIST), quiet = !more)
         })
     }
 

@@ -8,6 +8,7 @@ import com.silencelen.huginn.ui.AttachChipItem
 import com.silencelen.huginn.ui.AttachChipState
 import com.silencelen.huginn.ui.AttachmentText
 import com.silencelen.huginn.ui.TakeResult
+import com.silencelen.huginn.ui.BoxText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -363,11 +364,10 @@ suspend fun settleAll(jobs: List<Job>, budgetMs: Long): Boolean =
  * composer and used to VANISH in the Electron client, because the drop handler
  * only ever looked at `files`. Appended with a blank line when there is already a
  * paragraph, so a dropped quote does not run into the sentence being typed.
+ * ⚠ Not a space of either is taken away between them: see [BoxText].
  */
-fun appendDropped(current: String, dropped: String): String {
-    val add = dropped.trim()
-    if (add.isEmpty()) return current
-    if (current.isBlank()) return add
-    val sep = if (current.endsWith("\n")) "" else if (current.trimEnd() == current) "\n\n" else "\n"
-    return current + sep + add
+fun appendDropped(current: String, dropped: String): String = when {
+    dropped.isBlank() -> current
+    current.isBlank() -> current + dropped.trim()
+    else -> current + BoxText.between(current) + dropped
 }

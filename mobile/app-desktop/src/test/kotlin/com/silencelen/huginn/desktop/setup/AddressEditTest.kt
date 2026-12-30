@@ -2,6 +2,7 @@ package com.silencelen.huginn.desktop.setup
 
 import com.silencelen.huginn.data.RouteBook
 import com.silencelen.huginn.desktop.addressEdit
+import com.silencelen.huginn.desktop.withHuginnPort
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -25,5 +26,14 @@ class AddressEditTest {
         val moved = addressEdit(two, "10.42.0.1:8787", 3)
         assertEquals(2, moved.routes.size)
         assertEquals("https://10.42.0.1:8787", moved.activeUrl)
+    }
+
+    /** The field said that the port is added, and nothing added it: the server's bare address was "not huginn". */
+    @Test
+    fun `an address alone means huginn's port, and a whole one is taken at its word`() {
+        assertEquals("192.0.2.10:8787", withHuginnPort(" 192.0.2.10 "))
+        assertEquals("huginn.example.net:8787", withHuginnPort("huginn.example.net/"))
+        assertEquals("[2001:db8::7]:8787", withHuginnPort("[2001:db8::7]"))
+        for (whole in listOf("192.0.2.10:9000", "https://huginn.example.net", "[2001:db8::7]:9000")) assertEquals(whole, withHuginnPort(whole))
     }
 }

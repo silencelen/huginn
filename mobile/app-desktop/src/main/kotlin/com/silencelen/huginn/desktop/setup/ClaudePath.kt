@@ -188,15 +188,14 @@ object ClaudePath {
     const val PROBE_TIMEOUT_MS: Long = 4_000
 
     const val REFUSED_OVERRIDE: String =
-        "%s did not answer `claude --version`, so work would fail the moment it started. " +
-            "Clear the field to search for claude instead."
+        "%s did not answer `claude --version`, so no work could start with it. Clear the field and Claude Code is searched for."
 
     /** Named install instructions, per OS, because "not found" alone is a dead end. */
     const val NOT_FOUND_WINDOWS: String =
-        "claude was not found on this machine. Install Claude Code (claude.ai/download, or " +
-            "npm install -g @anthropic-ai/claude-code), or type the full path to claude.exe below."
+        "Claude Code was not found on this computer. Install it (claude.ai/download, or npm install -g " +
+            "@anthropic-ai/claude-code), or type the full path to claude.exe below."
 
     const val NOT_FOUND_UNIX: String =
-        "claude was not found on this machine. Install Claude Code (claude.ai/download, or " +
-            "npm install -g @anthropic-ai/claude-code), or type the full path to it below."
+        "Claude Code was not found on this computer. Install it (claude.ai/download, or npm install -g " +
+            "@anthropic-ai/claude-code), or type the full path to it below."
 }

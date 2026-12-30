@@ -12,6 +12,10 @@ import com.silencelen.huginn.ui.AppRules
 import com.silencelen.huginn.ui.ProjectRules
 import com.silencelen.huginn.settings.SettingsCatalog
 import com.silencelen.huginn.settings.SettingsCategory
+import com.silencelen.huginn.settings.SettingsItem
+import com.silencelen.huginn.ui.theme.stateWord
+import com.silencelen.huginn.settings.matches
+import com.silencelen.huginn.settings.Surface
 
 /**
  * The keyboard model, as data.
@@ -78,6 +82,11 @@ enum class Shortcut {
     NEW_ACT,
     /** Palette-only — no key: a chat on whichever machine serves local AI. */
     NEW_LOCAL,
+
+    // No chord of their own: the palette's words for what the rail and the list's "+ New" do.
+    NEW_SESSION,
+    VIEW_ROUNDS,
+    VIEW_DEVICES,
     LIST_PREV,
     LIST_NEXT,
     BACK,
@@ -94,6 +103,11 @@ enum class Shortcut {
     SPLIT_NARROWER,
     SPLIT_WIDER,
     SPLIT_RESET,
+
+    /** The letters of the whole window, as in every browser: Ctrl +, Ctrl - and Ctrl 0. */
+    TEXT_LARGER,
+    TEXT_SMALLER,
+    TEXT_USUAL,
 
     /**
      * The list pane, gone and back. Ctrl+B because that is where every editor with
@@ -134,7 +148,11 @@ fun match(
     key: String,
     typing: Boolean = false,
 ): Shortcut? {
-    if (alt && !ctrl) {
+    textSizeKey(ctrl, shift, alt, key)?.let { return it }
+    // ⚠ CTRL AND ALT TOGETHER ARE AltGr on Windows, and what it types belongs to whoever types: ñ is AltGr+N on a US-international
+    // keyboard and opened a new chat, ³ is AltGr+3 on a German one and went to Status.
+    if (alt && ctrl) return null
+    if (alt) {
         return when (key) {
             "UP" -> Shortcut.LIST_PREV
             "DOWN" -> Shortcut.LIST_NEXT
@@ -196,6 +214,17 @@ fun match(
 }
 
 /**
+ * Ctrl +, Ctrl - and Ctrl 0, in a text field too: they change how it looks and nothing that is in it (what such a chord types is taken
+ * away, see [isChordDebris]). Where + is typed with Shift it is Ctrl Shift = as well.
+ */
+private fun textSizeKey(ctrl: Boolean, shift: Boolean, alt: Boolean, key: String): Shortcut? = if (!ctrl || alt) null else when (key) {
+    "PLUS" -> Shortcut.TEXT_LARGER
+    "MINUS" -> Shortcut.TEXT_SMALLER.takeIf { !shift }
+    "0" -> Shortcut.TEXT_USUAL
+    else -> null
+}
+
+/**
  * Whether a character the platform has just produced is the DEBRIS of a Ctrl
  * chord rather than something a person typed.
  *
@@ -249,7 +278,23 @@ fun keyName(key: androidx.compose.ui.input.key.Key): String? = when (key) {
     androidx.compose.ui.input.key.Key.F1 -> "F1"
     androidx.compose.ui.input.key.Key.DirectionUp -> "UP"
     androidx.compose.ui.input.key.Key.DirectionDown -> "DOWN"
+    // The key with = has the + above it on an American keyboard; a German one has a key for +.
+    androidx.compose.ui.input.key.Key.Plus, androidx.compose.ui.input.key.Key.Equals, androidx.compose.ui.input.key.Key.NumPadAdd -> "PLUS"
+    androidx.compose.ui.input.key.Key.Minus, androidx.compose.ui.input.key.Key.NumPadSubtract -> "MINUS"
+    androidx.compose.ui.input.key.Key.Zero, androidx.compose.ui.input.key.Key.NumPad0 -> "0"
     else -> null
+}
+
+/**
+ * The same for a press of which the character is known. +, - and 0 go by what they type, whatever their key is called: a Swiss + is Shift and the
+ * key of the 1, a Czech one is that key alone, a French - is on the 6, and the key of a French 0 has no name under X11. All others are where they
+ * are, and so are these where nothing is typed: on an American keyboard the + is above the =.
+ */
+fun keyName(key: androidx.compose.ui.input.key.Key, codePoint: Int): String? = when (codePoint) {
+    '+'.code -> "PLUS"
+    '-'.code -> "MINUS"
+    '0'.code -> "0"
+    else -> keyName(key)
 }
 
 /**
@@ -279,19 +324,21 @@ val SHORTCUT_HELP: List<Pair<String, String>> = listOf(
     // reader is most likely to go looking for a note about.
     "Tab / Shift Tab" to "Move to the next / previous control (Send, clip, chips)",
     "Ctrl Tab" to "Type a real tab character into the message",
-    "Ctrl K" to "Find a chat or session",
+    "Ctrl K" to "Find anything, and do it: \"rename orchard\"",
     "Ctrl 1 / 2 / 3" to "Chats / Sessions / Status",
     "Ctrl ," to "Settings",
     "Ctrl N" to "New Ask chat",
     "Ctrl Shift N" to "New Act chat",
     "Ctrl P" to "Pages",
-    "Ctrl Shift J" to "Projects (when this host has them)",
-    "Ctrl Shift K" to "Apps (when this host has them)",
+    "Ctrl Shift J" to "Projects (if your server has them)",
+    "Ctrl Shift K" to "Apps (if your server has them)",
     "Ctrl Shift P" to "Show the open page beside this conversation",
     "Alt ↑ / ↓" to "Previous / next in the list (works while typing)",
-    "Ctrl B" to "Hide or show the list pane (or click the notch on the seam)",
-    "Ctrl [ / ]" to "Narrower / wider list pane",
-    "Ctrl \\" to "Reset the list pane (or double-click the seam)",
+    "Ctrl B" to "Hide or show the list (or click the notch at its edge)",
+    "Ctrl [ / ]" to "Narrower / wider list",
+    "Ctrl \\" to "The list as wide as usual (or double-click its edge)",
+    "Ctrl + / -" to "Larger / smaller text",
+    "Ctrl 0" to "Text at its usual size",
     "Esc" to "Back to the list",
     "Ctrl Shift H" to "Hide to the tray",
     "F1" to "This list",
@@ -299,12 +346,12 @@ val SHORTCUT_HELP: List<Pair<String, String>> = listOf(
 
 /** What the pointer can do that no key can. Shown beside the keyboard model. */
 val POINTER_HELP: List<Pair<String, String>> = listOf(
-    "Right-click" to "Open, rename, interrupt, delete — every verb, one menu",
+    "Right-click, or ⋮" to "Everything you can do with it, in one menu",
     "Ctrl click" to "Add a row to the selection",
     "Shift click" to "Select everything between",
     "Hover a dot" to "What the state is, and how long it has been that way",
-    "Click the notch" to "Hide the list pane, and bring it back",
-    "Double-click seam" to "Reset the list pane width",
+    "Click the notch" to "Hide the list, and bring it back",
+    "Double-click edge" to "The list as wide as usual",
 )
 
 // ------------------------------------------------------------------- palette
@@ -314,12 +361,74 @@ sealed interface PaletteItem {
     val label: String
     val detail: String
 
-    data class OpenChat(val id: String, override val label: String, override val detail: String) : PaletteItem
-    data class OpenSession(val name: String, override val label: String, override val detail: String) : PaletteItem
-    data class OpenScratchpad(val id: String, override val label: String, override val detail: String) : PaletteItem
+    /** Which one it is, however its words change. */
+    val key: String
+
+    /** What people also call it. */
+    val words: List<String> get() = emptyList()
+
+    /** When the session began that this is about: another one of the same name is another line. 0 where that is not known, or it is none. */
+    val since: Long get() = 0
+
+    /**
+     * A verb of a row's right-click menu, on what the row is about: "Rename… · orchard". Made from that menu's own list ([paletteActs]), so
+     * it asks what the menu asks, and is not there where the menu does not have it.
+     *
+     * @param subject the [key] of the line that opens it
+     * @param own the words for this verb, and for no other
+     * @param what the kind of thing it is done to: "session", "chat"
+     * @param ends whether it ends, archives or deletes something
+     * @param asks whether it asks before it does anything
+     * @param why it cannot be done now; [detail] says so, too
+     */
+    class Act(
+        val subject: String,
+        val verb: String,
+        val name: String,
+        override val detail: String,
+        val own: List<String>,
+        val what: String,
+        val ends: Boolean,
+        val asks: Boolean,
+        val why: String?,
+        override val since: Long = 0,
+        val run: () -> Unit,
+    ) : PaletteItem {
+        override val label = "$verb · $name"
+        override val key = "$subject/$verb"
+        internal val verbWords = verb.split(' ').map { w -> w.lowercase().filter(Char::isLetterOrDigit) }.filter { it.isNotEmpty() }
+        internal val nameWords = words(name)
+    }
+
+    /** A round: the report of its last run, or the page of the rounds. */
+    data class OpenRound(val id: String, override val label: String, override val detail: String) : PaletteItem {
+        override val key get() = "round:$id"
+    }
+
+    data class OpenChat(val id: String, override val label: String, override val detail: String) : PaletteItem {
+        override val key get() = "chat:$id"
+        override val words get() = CHAT_WORDS
+    }
+    data class OpenSession(val name: String, override val label: String, override val detail: String, override val since: Long = 0) : PaletteItem {
+        override val key get() = "session:$name"
+        // The name in tmux is as good as the title: it is what its row shows.
+        override val words = words(name) + SESSION_WORDS
+    }
+    /** One that has ended and is kept: it opens to be read. */
+    data class OpenArchive(val id: String, override val label: String, override val detail: String, val name: String) : PaletteItem {
+        override val key get() = "archive:$id"
+        override val words = words(name) + ARCHIVE_LINE_WORDS
+    }
+    data class OpenScratchpad(val id: String, override val label: String, override val detail: String) : PaletteItem {
+        override val key get() = "page:$id"
+        override val words get() = PAGE_WORDS
+    }
 
     /** One cluster, by name. Opens its dashboard. */
-    data class OpenProject(val id: String, override val label: String, override val detail: String) : PaletteItem
+    data class OpenProject(val id: String, override val label: String, override val detail: String) : PaletteItem {
+        override val key get() = "project:$id"
+        override val words get() = PROJECT_WORDS
+    }
 
     /**
      * One app, by name.
@@ -333,8 +442,14 @@ sealed interface PaletteItem {
         val url: String,
         override val label: String,
         override val detail: String,
-    ) : PaletteItem
-    data class Verb(val shortcut: Shortcut, override val label: String, override val detail: String) : PaletteItem
+    ) : PaletteItem {
+        override val key get() = "app:$id"
+    }
+
+    /** @param words what people also call it, one word each */
+    data class Verb(val shortcut: Shortcut, override val label: String, override val detail: String, override val words: List<String> = emptyList()) : PaletteItem {
+        override val key get() = "verb:$shortcut"
+    }
 
     /**
      * A terminal on the session that is open: "Open <session> in terminal", the
@@ -342,7 +457,10 @@ sealed interface PaletteItem {
      * want to go and find its row. Carries the tmux NAME, which is what the CLI
      * attaches to; the label says the title, which is what the reader knows.
      */
-    data class OpenTerminal(val name: String, override val label: String, override val detail: String) : PaletteItem
+    data class OpenTerminal(val name: String, override val label: String, override val detail: String) : PaletteItem {
+        override val key get() = "terminal:$name"
+        override val words get() = TERMINAL_WORDS
+    }
 
     /**
      * One Settings drawer, by name.
@@ -356,7 +474,46 @@ sealed interface PaletteItem {
         val categoryId: String,
         override val label: String,
         override val detail: String,
-    ) : PaletteItem
+        /** Of the rows in that drawer: whoever types "ladder" does not know that it is under Usage. */
+        override val words: List<String> = emptyList(),
+    ) : PaletteItem {
+        override val key get() = "settings:$categoryId"
+    }
+
+    /** One row in Settings, by its own name. It is brought into sight and marked, as one that was searched for there. */
+    data class OpenSetting(
+        val itemId: String,
+        val categoryId: String,
+        override val label: String,
+        override val detail: String,
+        override val words: List<String> = emptyList(),
+    ) : PaletteItem {
+        override val key get() = "setting:$itemId"
+    }
+}
+
+private val CHAT_WORDS = listOf("open", "chat")
+private val SESSION_WORDS = listOf("open", "session")
+private val ARCHIVE_LINE_WORDS = listOf("open", "session", "archived", "ended")
+private val PAGE_WORDS = listOf("open", "page")
+private val PROJECT_WORDS = listOf("open", "project")
+private val TERMINAL_WORDS = listOf("shell", "powershell", "console")
+
+/** The keys of a command, as they stand beside it in the palette, or null where it has none. */
+fun keysOf(shortcut: Shortcut): String? = when (shortcut) {
+    Shortcut.VIEW_CHATS -> "Ctrl 1"
+    Shortcut.VIEW_SESSIONS -> "Ctrl 2"
+    Shortcut.VIEW_STATUS -> "Ctrl 3"
+    Shortcut.VIEW_SETTINGS -> "Ctrl ,"
+    Shortcut.VIEW_SCRATCHPADS -> "Ctrl P"
+    Shortcut.VIEW_PROJECTS -> "Ctrl Shift J"
+    Shortcut.VIEW_APPS -> "Ctrl Shift K"
+    Shortcut.TOGGLE_PAD_PANEL -> "Ctrl Shift P"
+    Shortcut.TOGGLE_LIST -> "Ctrl B"
+    Shortcut.NEW_ASK -> "Ctrl N"
+    Shortcut.NEW_ACT -> "Ctrl Shift N"
+    Shortcut.CHEATSHEET -> "F1"
+    else -> null
 }
 
 /**
@@ -372,27 +529,33 @@ internal fun verbsFor(hasProjects: Boolean, hasApps: Boolean, hasGarden: Boolean
     VERBS +
         listOfNotNull(
             if (hasProjects) {
-                PaletteItem.Verb(Shortcut.VIEW_PROJECTS, "Projects", "clusters of sessions, and who is busy")
+                PaletteItem.Verb(Shortcut.VIEW_PROJECTS, "Projects", "sessions that work together, and who is at work", listOf("cluster", "team", "members"))
             } else {
                 null
             },
             if (hasApps) {
-                PaletteItem.Verb(Shortcut.VIEW_APPS, "Apps", "the things huginn makes and hosts itself")
+                PaletteItem.Verb(Shortcut.VIEW_APPS, "Apps", "what Huginn makes and hosts itself", listOf("web", "links"))
             } else {
                 null
             },
-            if (hasGarden) PaletteItem.Verb(Shortcut.VIEW_GARDEN, "Garden", "the buddy's family, and what it has made") else null,
+            if (hasGarden) PaletteItem.Verb(Shortcut.VIEW_GARDEN, "Garden", "the buddy's family, and what it has made", listOf("buddy", "family")) else null,
         )
 
 private val VERBS = listOf(
-    PaletteItem.Verb(Shortcut.NEW_ASK, "New Ask chat", "reasoning, memory and reads"),
-    PaletteItem.Verb(Shortcut.NEW_ACT, "New Act chat", "can run commands and change files"),
-    PaletteItem.Verb(Shortcut.NEW_LOCAL, "New local chat", "a serving machine's model answers — never Claude"),
-    PaletteItem.Verb(Shortcut.VIEW_SCRATCHPADS, "Pages", "your own pages, and what a message can carry"),
-    PaletteItem.Verb(Shortcut.TOGGLE_PAD_PANEL, "Page beside this conversation", "show or hide the side panel"),
-    PaletteItem.Verb(Shortcut.TOGGLE_LIST, "Toggle list panel", "hide the list beside this pane, or bring it back"),
-    PaletteItem.Verb(Shortcut.VIEW_STATUS, "Status", "host, plan and usage"),
-    PaletteItem.Verb(Shortcut.VIEW_SETTINGS, "Settings", "server, accounts, diagnostics"),
+    PaletteItem.Verb(Shortcut.NEW_ASK, "New Ask chat", "reads files and the web, changes nothing", listOf("start", "create", "add", "question")),
+    PaletteItem.Verb(Shortcut.NEW_ACT, "New Act chat", "also changes files and runs commands", listOf("start", "create", "add")),
+    PaletteItem.Verb(Shortcut.NEW_SESSION, "New session", "Claude Code at work on your server", listOf("start", "create", "add", "tmux")),
+    PaletteItem.Verb(Shortcut.NEW_LOCAL, "New local chat", "a model on one of your computers answers, not Claude", listOf("start", "create", "ai", "ollama")),
+    PaletteItem.Verb(Shortcut.VIEW_CHATS, "Chats", "conversations without a terminal", listOf("conversations", "list")),
+    PaletteItem.Verb(Shortcut.VIEW_SESSIONS, "Sessions", "Claude Code at work on your server, and what is archived", listOf("tmux", "archived", "list")),
+    PaletteItem.Verb(Shortcut.VIEW_ROUNDS, "Rounds", "work at set times, and its reports", listOf("schedule", "cron", "nightly", "weekly", "reports")),
+    PaletteItem.Verb(Shortcut.VIEW_DEVICES, "Devices", "your computers and phones", listOf("computers", "machines", "phones", "enrol", "laptop")),
+    PaletteItem.Verb(Shortcut.VIEW_SCRATCHPADS, "Pages", "your pages of notes, and what a message can carry", listOf("notes", "scratchpad", "notebook", "snippets")),
+    PaletteItem.Verb(Shortcut.TOGGLE_PAD_PANEL, "Page beside this conversation", "show the open page there, or hide it", listOf("notes", "panel", "side")),
+    PaletteItem.Verb(Shortcut.TOGGLE_LIST, "Hide or show the list", "the one on the left", listOf("sidebar", "hide", "show", "toggle", "panel")),
+    PaletteItem.Verb(Shortcut.VIEW_STATUS, "Status", "your server, your plan and what is used", listOf("usage", "limit", "plan", "cpu", "memory", "disk", "server")),
+    PaletteItem.Verb(Shortcut.VIEW_SETTINGS, "Settings", "server, accounts, diagnostics", listOf("preferences", "options", "configuration")),
+    PaletteItem.Verb(Shortcut.CHEATSHEET, "Keyboard and pointer", "every shortcut", listOf("shortcuts", "keys", "help", "cheatsheet", "hotkeys")),
 )
 
 fun paletteItems(
@@ -405,6 +568,8 @@ fun paletteItems(
      * the list does not show is the same lie as a search hit onto a hidden row.
      */
     settings: List<SettingsCategory> = emptyList(),
+    /** Which of their rows are drawn now ([SettingsCatalog.itemsOf]). They are found by what is typed, and not listed before. */
+    settingRows: Map<String, List<SettingsItem>> = emptyMap(),
     /**
      * The clusters, or EMPTY on a host without projects — the rail's rule again.
      * Defaulted so the one call site that does not have them yet still compiles,
@@ -425,6 +590,11 @@ fun paletteItems(
      * a palette verb onto no session is a verb that does nothing.
      */
     terminal: TerminalTarget? = null,
+    rounds: List<com.silencelen.huginn.data.Round> = emptyList(),
+    /** The sessions that have ended and are kept. */
+    archives: List<com.silencelen.huginn.data.ArchivedSession> = emptyList(),
+    /** What can be done to all of these ([paletteActs]). They are found by their verb, and not listed before something is typed. */
+    acts: List<PaletteItem.Act> = emptyList(),
 ): List<PaletteItem> =
     verbsFor(View.PROJECTS in offered, View.APPS in offered, View.GARDEN in offered) +
         // With the verbs, because it is one: it acts on what is open rather than
@@ -434,7 +604,7 @@ fun paletteItems(
                 PaletteItem.OpenTerminal(
                     it.name,
                     TerminalLaunch.paletteLabel(it.title ?: it.name, it.label),
-                    listOfNotNull("session", it.name.takeIf { n -> n != (it.title ?: n) }, "a terminal attached through the huginn CLI")
+                    listOfNotNull("session", it.name.takeIf { n -> n != (it.title ?: n) }, "open it in a terminal")
                         .joinToString(" · "),
                 )
             },
@@ -443,7 +613,15 @@ fun paletteItems(
         // reader who typed a settings word wants the drawer, not a chat that
         // mentions it.
         settings.map {
-            PaletteItem.OpenSettings(it.id, "Settings · ${it.title}", it.blurb)
+            PaletteItem.OpenSettings(
+                it.id, "Settings · ${it.title}", it.blurb,
+                it.items.filter { row -> row.surface.matches(Surface.DESKTOP) }.flatMap { row -> words(row.title) + row.keywords.flatMap(::words) }.filter { w -> w.length > 2 }.distinct(),
+            )
+        } +
+        settings.flatMap { c ->
+            settingRows[c.id].orEmpty().map { row ->
+                PaletteItem.OpenSetting(row.id, c.id, row.title, "Settings · ${c.title}", (words(row.title) + row.keywords.flatMap(::words)).filter { it.length > 2 }.distinct())
+            }
         } +
         // The clusters next, for the same reason pages come before chats: there
         // are a handful and they are looked up by name. Ordered as the tree
@@ -486,9 +664,14 @@ fun paletteItems(
             PaletteItem.OpenSession(
                 it.name,
                 it.title ?: it.name,
-                listOfNotNull("session", it.name.takeIf { n -> n != (it.title ?: n) }, it.state)
+                listOfNotNull("session", it.name.takeIf { n -> n != (it.title ?: n) }, it.state?.let(::stateWord))
                     .joinToString(" · "),
+                it.createdAt,
             )
+        } +
+        archives.map {
+            val label = com.silencelen.huginn.ui.ArchiveRules.label(it)
+            PaletteItem.OpenArchive(it.id, label, listOfNotNull("archived session", it.tmuxName?.takeIf { n -> n.isNotBlank() && n != label }).joinToString(" · "), it.tmuxName.orEmpty())
         } +
         chats.map {
             PaletteItem.OpenChat(
@@ -496,7 +679,9 @@ fun paletteItems(
                 ChatRules.listLabel(it),
                 listOfNotNull("chat", it.mode, it.lastSnippet?.take(60)).joinToString(" · "),
             )
-        }
+        } +
+        rounds.map { PaletteItem.OpenRound(it.id, it.title, if (it.enabled) "round" else "round · paused") } +
+        acts
 
 /**
  * The session a palette terminal row would open: its tmux [name], the [title]
@@ -505,40 +690,6 @@ fun paletteItems(
  * open session and `rememberTerminalVerb`; null when no session is open.
  */
 class TerminalTarget(val name: String, val title: String?, val label: String)
-
-/**
- * Subsequence match on the label, then the detail — typing "hdk" finds
- * "huginn-desktop-kt" without spelling it. Ranked so that a prefix beats a
- * scattered match and a shorter label beats a longer one; an empty query keeps
- * the natural order, which puts the verbs first.
- */
-fun filterPalette(items: List<PaletteItem>, query: String): List<PaletteItem> {
-    val q = query.trim().lowercase()
-    if (q.isEmpty()) return items
-    return items
-        .mapNotNull { item ->
-            val label = item.label.lowercase()
-            val score = when {
-                label.startsWith(q) -> 0
-                label.contains(q) -> 1
-                subsequence(label, q) -> 2
-                item.detail.lowercase().contains(q) -> 3
-                else -> return@mapNotNull null
-            }
-            item to (score * 1000 + item.label.length)
-        }
-        .sortedBy { it.second }
-        .map { it.first }
-}
-
-private fun subsequence(haystack: String, needle: String): Boolean {
-    var i = 0
-    for (c in haystack) {
-        if (i < needle.length && c == needle[i]) i++
-        if (i == needle.length) return true
-    }
-    return i == needle.length
-}
 
 /** Wraps at both ends: the list is a ring, because stopping dead at the bottom
  *  of a two-item list is a worse answer than coming back to the top. */

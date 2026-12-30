@@ -185,7 +185,7 @@ class DesktopUpdater(
         val parked = _state.value as? UpdateState.Ready
         _state.value = UpdateState.Checking
         val releases = runCatching { feed.list() }
-            .getOrElse { return fail("could not reach GitHub releases: ${it.message}", parked) }
+            .getOrElse { return fail("GitHub could not be reached (${it.message})", parked) }
         val release = GithubReleaseIndex.newest(releases, tagPrefix)
             ?: return fail("no $tagPrefix release published yet", parked)
         val tagVersion = GithubReleaseIndex.versionOf(release, tagPrefix)

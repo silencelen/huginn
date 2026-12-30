@@ -133,6 +133,7 @@ class GardenTripTest : GardenRig() {
         far = true
         trip = packs
         show()
+        until("its bundle") { keeper.state.value.bundle != null }
         open = false
         settle()
         // What is known here is of the last time for a while: it sets off before their eyes.

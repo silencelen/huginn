@@ -19,13 +19,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
+import androidx.compose.ui.semantics.Role
+import com.silencelen.huginn.ui.system.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -39,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.silencelen.huginn.data.Session
 import com.silencelen.huginn.data.ManifestSession
 import com.silencelen.huginn.data.ProjectLive
 import com.silencelen.huginn.data.ProjectManifest
@@ -50,7 +52,7 @@ import com.silencelen.huginn.desktop.ui.common.DeskType
 import com.silencelen.huginn.desktop.ui.common.Frame
 import com.silencelen.huginn.desktop.ui.common.MenuButton
 import com.silencelen.huginn.desktop.ui.common.NothingOpen
-import com.silencelen.huginn.desktop.ui.common.PaneScrollbar
+import com.silencelen.huginn.desktop.ui.common.ListScrollbar
 import com.silencelen.huginn.desktop.ui.common.ProjectVerbs
 import com.silencelen.huginn.desktop.ui.common.RestartWords
 import com.silencelen.huginn.desktop.ui.common.RowMenu
@@ -66,9 +68,12 @@ import com.silencelen.huginn.ui.ProjectDashboardView
 import com.silencelen.huginn.ui.ProjectMemberActions
 import com.silencelen.huginn.ui.ProjectRules
 import com.silencelen.huginn.ui.ProjectsListView
+import com.silencelen.huginn.ui.system.tabGoesOn
 import kotlinx.coroutines.launch
 import com.silencelen.huginn.ui.theme.huginnFilterChipColors
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
+import com.silencelen.huginn.ui.system.focusMark
+import com.silencelen.huginn.ui.system.takesKeyboard
 
 /**
  * The desktop's home for a cluster of sessions.
@@ -136,6 +141,60 @@ fun spawnOutcomeNote(outcome: SpawnOutcome?): String? {
 
 // ------------------------------------------------------------------ the list
 
+/** The verbs of the projects, with [asks] for what they ask first. */
+@Composable
+internal fun projectVerbs(store: AppStore, scope: kotlinx.coroutines.CoroutineScope, asks: ProjectAsking): ProjectVerbs = projectVerbs(
+    store, scope, asks.members,
+    rename = { store.keyboard.ahead.opens(); asks.renaming = it },
+    delete = { asks.deleting = it },
+    message = { p, m -> store.keyboard.ahead.opens(); asks.messaging = p to m },
+)
+
+/** What a verb of a project or of one of its members asks, while it is asked. */
+@Composable
+internal fun ProjectQuestions(store: AppStore, asks: ProjectAsking, projects: List<ProjectRow>, scope: kotlinx.coroutines.CoroutineScope) {
+    asks.renaming?.let { target ->
+        ProjectRenameDialog(
+            target = target,
+            taken = projects.filter { it.id != target.id }.map { it.name },
+            onDismiss = { asks.renaming = null },
+            onConfirm = { name ->
+                asks.renaming = null
+                scope.launch { store.saveProject(target.id, target.rev, name = name) }
+            },
+        )
+    }
+
+    asks.deleting?.let { target ->
+        DeleteProjectDialog(
+            project = target,
+            onDismiss = { asks.deleting = null },
+            onConfirm = { end ->
+                asks.deleting = null
+                scope.launch { store.deleteProject(target.id, end) }
+            },
+        )
+    }
+
+    asks.messaging?.let { (project, target) ->
+        val since = asks.members.since
+        MessageMemberDialog(
+            member = target,
+            gone = goneFor(store, since),
+            onDismiss = { asks.messaging = null },
+            onSend = { text ->
+                if (store.toldStillThere(since.keys.toList(), since).size == since.size) {
+                    asks.messaging = null
+                    // From the lead, which is the only sender a person choosing this from a menu could mean.
+                    scope.launch { store.messageProject(project.id, from = ProjectRules.LEAD_ROLE, to = target.role, text = text) }
+                }
+            },
+        )
+    }
+
+    MemberDialogs(store, asks.members, scope)
+}
+
 /** The tree: every project, folded open to its live members. */
 @Composable
 fun ProjectsList(store: AppStore) {
@@ -152,18 +211,10 @@ fun ProjectsList(store: AppStore) {
     // on a row here offered nothing at all. The menu is the same
     // `projectMenu(project, verbs)` the crumb builds, so the two cannot drift;
     // what was missing was somewhere to press.
-    var renaming by remember { mutableStateOf<ProjectRow?>(null) }
-    var deleting by remember { mutableStateOf<ProjectRow?>(null) }
-    var messaging by remember { mutableStateOf<Pair<ProjectRow, ProjectMemberState>?>(null) }
     // The member half is reached from the tree's MEMBER rows (their ⋮ and a
     // right-click), so every member verb is wired here exactly as in the detail.
-    val dialogs = remember { MemberDialogState() }
-    val verbs = projectVerbs(
-        store, scope, dialogs,
-        rename = { renaming = it },
-        delete = { deleting = it },
-        message = { p, m -> messaging = p to m },
-    )
+    val asks = remember { ProjectAsking() }
+    val verbs = projectVerbs(store, store.scope, asks)
 
     // ⚠⚠ THE TREE DID NOT SCROLL (owner, 2026-11-03): "the projects list isn't
     // scrollable and should be when it goes off the space vertically… when I have
@@ -182,7 +233,7 @@ fun ProjectsList(store: AppStore) {
     val rows = rememberScrollState()
     Column(Modifier.fillMaxSize()) {
         ListHeader("Projects", projects.size, selected = 0, titleYields = true) {
-            TextButton(onClick = { creating = true }) {
+            TextButton(onClick = { store.keyboard.ahead.opens(); creating = true }) {
                 Text("+ New", style = DeskType.rail, maxLines = 1, softWrap = false)
             }
         }
@@ -213,47 +264,11 @@ fun ProjectsList(store: AppStore) {
                 // are this shell's, and a shared list has no business knowing them.
                 verbs = verbs,
             )
-            PaneScrollbar(rows)
+            ListScrollbar(rows)
         }
     }
 
-    renaming?.let { target ->
-        ProjectRenameDialog(
-            target = target,
-            taken = projects.filter { it.id != target.id }.map { it.name },
-            onDismiss = { renaming = null },
-            onConfirm = { name ->
-                renaming = null
-                scope.launch { store.saveProject(target.id, target.rev, name = name) }
-            },
-        )
-    }
-
-    deleting?.let { target ->
-        DeleteProjectDialog(
-            project = target,
-            onDismiss = { deleting = null },
-            onConfirm = { end ->
-                deleting = null
-                scope.launch { store.deleteProject(target.id, end) }
-            },
-        )
-    }
-
-    messaging?.let { (project, target) ->
-        MessageMemberDialog(
-            member = target,
-            onDismiss = { messaging = null },
-            onSend = { text ->
-                messaging = null
-                scope.launch {
-                    store.messageProject(project.id, from = ProjectRules.LEAD_ROLE, to = target.role, text = text)
-                }
-            },
-        )
-    }
-
-    MemberDialogs(store, dialogs, scope)
+    ProjectQuestions(store, asks, projects, store.scope)
 
     if (creating) {
         DisableSelection {
@@ -303,10 +318,8 @@ fun ProjectsDetail(store: AppStore) {
     val sessions by store.sessions.collectAsState()
     val scope = rememberCoroutineScope()
 
-    var renaming by remember { mutableStateOf<ProjectRow?>(null) }
-    val dialogs = remember { MemberDialogState() }
-    var deleting by remember { mutableStateOf<ProjectRow?>(null) }
-    var messaging by remember { mutableStateOf<Pair<ProjectRow, ProjectMemberState>?>(null) }
+    val asks = remember { ProjectAsking() }
+    val dialogs = asks.members
     var editing by remember { mutableStateOf<ProjectManifest?>(null) }
     var spawnNote by remember(projectId) { mutableStateOf<String?>(null) }
 
@@ -320,9 +333,9 @@ fun ProjectsDetail(store: AppStore) {
         NothingOpen(
             if (projects.isEmpty()) "No projects yet" else "No project open",
             if (projects.isEmpty()) {
-                "$PROJECTS_BLURB Make one with + New."
+                "$PROJECTS_BLURB Start one with + New."
             } else {
-                "Pick one on the left to see its dashboard, or make another with + New."
+                "Pick one on the left, or start another with + New."
             },
             emptyList(),
         )
@@ -335,12 +348,7 @@ fun ProjectsDetail(store: AppStore) {
 
     // One builder for both panes (ProjectMembers.kt): a member is a session, so
     // it gets the session row's verbs, plus the dashboard's re-role and soft end.
-    val verbs = projectVerbs(
-        store, scope, dialogs,
-        rename = { renaming = it },
-        delete = { deleting = it },
-        message = { p, m -> messaging = p to m },
-    )
+    val verbs = projectVerbs(store, store.scope, asks)
 
     Column(Modifier.fillMaxSize()) {
         ProjectCrumb(row, member, verbs, onBackToProject = { store.openProjectMember(null) })
@@ -349,7 +357,8 @@ fun ProjectsDetail(store: AppStore) {
             // The ordinary session detail, reused whole. A member is a session;
             // drawing a second, thinner version of one here would be a transcript
             // that behaves differently depending on how you arrived at it.
-            SessionView(store, member.name, onRestart = { s -> if (s.attachedClients > 0) dialogs.restartAttached = s.name else scope.launch { store.restartSession(s.name) } })
+            val restart: (Session) -> Unit = { s -> store.scope.launch { store.restartSession(s.name, createdAt = s.createdAt) } }
+            SessionView(store, member.name, onRestart = { s -> if (s.attachedClients > 0) { dialogs.since = mapOf(s.name to s.createdAt); dialogs.restartAttached = s.name } else restart(s) })
             return@Column
         }
         ProjectDashboardView(
@@ -407,48 +416,8 @@ fun ProjectsDetail(store: AppStore) {
         )
     }
 
-    renaming?.let { target ->
-        ProjectRenameDialog(
-            target = target,
-            taken = projects.filter { it.id != target.id }.map { it.name },
-            onDismiss = { renaming = null },
-            onConfirm = { name ->
-                renaming = null
-                scope.launch { store.saveProject(target.id, target.rev, name = name) }
-            },
-        )
-    }
-
-    deleting?.let { target ->
-        DeleteProjectDialog(
-            project = target,
-            onDismiss = { deleting = null },
-            onConfirm = { end ->
-                deleting = null
-                scope.launch { store.deleteProject(target.id, end) }
-            },
-        )
-    }
-
-    // Rename… (display name), New task… and the attached-restart question — the
-    // last one also asked for the member's own Restart in its session view.
-    MemberDialogs(store, dialogs, scope)
-
-    messaging?.let { (project, target) ->
-        MessageMemberDialog(
-            member = target,
-            onDismiss = { messaging = null },
-            onSend = { text ->
-                messaging = null
-                scope.launch {
-                    // FROM THE LEAD, which is the only sender a person choosing
-                    // this from a menu could mean: the owner is speaking as the
-                    // session that runs this cluster, not as another member.
-                    store.messageProject(project.id, from = ProjectRules.LEAD_ROLE, to = target.role, text = text)
-                }
-            },
-        )
-    }
+    // The verbs' questions, and the attached-restart one: the last is also asked for the member's own Restart in its session view.
+    ProjectQuestions(store, asks, projects, store.scope)
 
     editing?.let { m ->
         ManifestEditorDialog(
@@ -503,7 +472,7 @@ internal fun ProjectCrumb(
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = if (member == null) Modifier else Modifier.clickable(onClick = onBackToProject),
+                                modifier = if (member == null) Modifier else Modifier.focusMark().clickable(role = Role.Button, onClick = onBackToProject),
                             )
                         }
                     }
@@ -550,7 +519,7 @@ internal fun ProjectCrumb(
                 // the project's — so "Delete…" and "Kill session" say what they reach.
                 // The right-click on each half above keeps its own menu.
                 val door = if (member != null) "Member and project actions" else "Project actions"
-                MenuButton({ projectHeaderMenu(project, member, verbs) }, door)
+                MenuButton({ projectHeaderMenu(project, member, verbs) }, door, of = project.id to member?.name)
             }
         }
     }
@@ -574,7 +543,7 @@ internal fun RestartAttachedQuestion(store: AppStore, dialogs: MemberDialogState
                 confirmButton = {
                     TextButton(onClick = {
                         dialogs.restartAttached = null
-                        scope.launch { store.restartSession(member, force = true) }
+                        if (store.toldStillThere(listOf(member), dialogs.since).isNotEmpty()) scope.launch { store.restartSession(member, force = true, createdAt = dialogs.since[member]) }
                     }) { Text(RestartWords.ATTACHED_VERB, color = MaterialTheme.colorScheme.primary) }
                 },
                 dismissButton = { TextButton(onClick = { dialogs.restartAttached = null }) { Text("Cancel") } },
@@ -602,14 +571,15 @@ private fun ProjectRenameDialog(
                         value = text,
                         ok = problem == null,
                         label = "Project name",
-                        placeholder = "What this cluster is for",
+                        placeholder = "What it is for",
+                        modifier = Modifier.takesKeyboard(),
                     ) { text = it }
                     Text(
                         // ⚠ SAID OUT LOUD, because it is the one thing a rename here
                         // does NOT do. The slug is the tmux and peer namespace every
                         // member is already named in; it was fixed when the project
                         // was made and it never moves.
-                        problem ?: "The sessions keep their names: ${target.slug}-<role>.",
+                        problem ?: "Its sessions keep their names: ${target.slug}-<role>.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp),
@@ -645,10 +615,8 @@ private fun DeleteProjectDialog(
             title = { Text("Delete ${ProjectRules.label(project)}?", style = MaterialTheme.typography.titleSmall) },
             text = {
                 Text(
-                    "huginn forgets the project: its members, the brief and the lead's proposal. " +
-                        "What happens to the ${project.memberCount + 1} sessions is up to you — " +
-                        "leaving them running keeps every transcript exactly where it is, in the " +
-                        "Sessions list.",
+                    "Huginn forgets the project: its members, the brief and the lead's proposal. Choose what happens to its " +
+                    "${project.memberCount + 1} sessions. If you leave them running, you find them under Sessions.",
                     style = MaterialTheme.typography.bodySmall,
                 )
             },
@@ -675,6 +643,7 @@ private fun DeleteProjectDialog(
 @Composable
 private fun MessageMemberDialog(
     member: ProjectMemberState,
+    gone: String?,
     onDismiss: () -> Unit,
     onSend: (String) -> Unit,
 ) {
@@ -684,16 +653,19 @@ private fun MessageMemberDialog(
             onDismissRequest = onDismiss,
             title = { Text("Message ${member.claudeName.ifBlank { member.name }}", style = MaterialTheme.typography.titleSmall) },
             text = {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    label = { Text("Message", style = MaterialTheme.typography.labelSmall) },
-                    textStyle = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        label = { Text("Message", style = MaterialTheme.typography.labelSmall) },
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.fillMaxWidth().tabGoesOn().heightIn(min = 96.dp).takesKeyboard(),
+                    )
+                    gone?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                }
             },
             confirmButton = {
-                TextButton(enabled = text.isNotBlank(), onClick = { onSend(text.trim()) }) { Text("Send") }
+                TextButton(enabled = text.isNotBlank() && gone == null, onClick = { onSend(text.trim()) }) { Text("Send") }
             },
             dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
         )
@@ -726,7 +698,7 @@ private fun ManifestEditorDialog(
     }
     val problems = sessions.mapIndexed { i, s ->
         ProjectRules.roleProblem(s.role, sessions.filterIndexed { j, _ -> j != i }.map { it.role })
-            ?: "the first message cannot be empty".takeIf { s.firstPrompt.isBlank() }
+            ?: "Write a first message.".takeIf { s.firstPrompt.isBlank() }
     }
     val ok = sessions.isNotEmpty() && problems.all { it == null }
 
@@ -737,7 +709,7 @@ private fun ManifestEditorDialog(
             text = {
                 Column(Modifier.widthIn(max = Frame.reading).verticalScroll(rememberScrollState())) {
                     Text(
-                        manifest.scope.ifBlank { "No scope was written." },
+                        manifest.scope.ifBlank { "The lead wrote nothing about it." },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -757,7 +729,7 @@ private fun ManifestEditorDialog(
                             onValueChange = { v -> edit(i) { m -> m.copy(firstPrompt = v) } },
                             label = { Text("First message", style = MaterialTheme.typography.labelSmall) },
                             textStyle = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 84.dp),
+                            modifier = Modifier.fillMaxWidth().tabGoesOn().heightIn(min = 84.dp),
                         )
                         problems[i]?.let {
                             Text(

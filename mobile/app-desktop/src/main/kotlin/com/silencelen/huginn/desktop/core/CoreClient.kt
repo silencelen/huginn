@@ -1,5 +1,8 @@
 package com.silencelen.huginn.desktop.core
 
+import com.silencelen.huginn.ui.InOwnWords
+import com.silencelen.huginn.ui.LinkWords
+import java.net.ConnectException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -11,6 +14,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
+import com.silencelen.huginn.data.SentOnce.changesGoOnce
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -125,7 +130,13 @@ internal class CoreClient(private val socket: Path) {
         .proxy(Proxy.NO_PROXY)
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
-        .addInterceptor { it.proceed(it.request().newBuilder().header("X-Huginn-Core-Proto", PROTO).build()) }
+        .addInterceptor {
+            try { it.proceed(it.request().newBuilder().header("X-Huginn-Core-Proto", PROTO).build()) } catch (e: ConnectException) { throw Away(e) }
+        }
+        // A pairing code, an address, an end goes to the core once. Each on a connection of its own: one that waited here while the
+        // core was started again leads nowhere, and what went out on it could not be told from what arrived.
+        .changesGoOnce()
+        .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
         .build()
 
     private val streaming: OkHttpClient = http.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build()
@@ -133,7 +144,11 @@ internal class CoreClient(private val socket: Path) {
     /** Whether a socket file exists at all — cheap, and says "not installed" vs "not answering". */
     fun socketPresent(): Boolean = Files.exists(socket)
 
-    class CoreError(val status: Int, message: String) : IOException(message)
+    /** What the core itself answered. [kind] is its word for what it met on the way to the server, where it met something. */
+    class CoreError(val status: Int, message: String, override val kind: String? = null) : IOException(message), InOwnWords
+
+    /** Nobody is at the core's socket. As OkHttp says it ("Failed to connect to huginn-core/127.0.0.1:80") it would read like the server's. */
+    internal class Away(e: IOException) : ConnectException("${LinkWords.CORE_GONE}: ${e.cause?.message ?: e.message}") { init { initCause(e) } }
 
     private suspend fun call(method: String, path: String, body: String? = null): String = withContext(Dispatchers.IO) {
         val req = Request.Builder().url(BASE + path)
@@ -142,8 +157,8 @@ internal class CoreClient(private val socket: Path) {
         http.newCall(req).execute().use { r ->
             val text = r.body?.string().orEmpty()
             if (!r.isSuccessful) {
-                val msg = runCatching { json.decodeFromString<Map<String, String>>(text)["error"] }.getOrNull()
-                throw CoreError(r.code, msg ?: "huginn core answered ${r.code}")
+                val said = runCatching { json.decodeFromString<Map<String, String>>(text) }.getOrNull()
+                throw CoreError(r.code, said?.get("error") ?: "huginn core answered ${r.code}", said?.get("kind"))
             }
             text
         }

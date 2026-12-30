@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.MutableState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -241,6 +242,7 @@ class SettingsPagesTest {
             hits[0].performClick()
             settle()
 
+            nameless().filter { "${state.selected}: $it" !in seen.problems }.forEach { seen.problems += "${state.selected}: $it" }
             val tags = ArrayList<String>()
             onNodeWithTag(PAGE, useUnmergedTree = true).fetchSemanticsNode().walk(tags)
             val at = tags.indexOf(item.id)
@@ -254,6 +256,23 @@ class SettingsPagesTest {
                 seen.problems += "${item.id} sits under ${heading ?: "no scope heading"}, the catalog says $want"
             }
         }
+    }
+
+    /**
+     * The controls of the open page that a screen reader stops at without a word to say: what is pressed, switched, chosen or slid,
+     * and neither it nor what is read with it has a text or a description. The page is the whole of it, scrolled out of sight or not.
+     */
+    private fun ComposeUiTest.nameless(): List<String> {
+        val all = ArrayList<SemanticsNode>()
+        fun walk(n: SemanticsNode) { all += n; n.children.forEach(::walk) }
+        walk(onNodeWithTag(PAGE).fetchSemanticsNode())
+        return all.filter { n ->
+            val c = n.config
+            (SemanticsActions.OnClick in c || SemanticsProperties.ToggleableState in c || SemanticsProperties.Selected in c || SemanticsActions.SetProgress in c) &&
+                c.getOrNull(SemanticsProperties.Text).orEmpty().none { it.text.isNotBlank() } &&
+                c.getOrNull(SemanticsProperties.ContentDescription).orEmpty().none { it.isNotBlank() } &&
+                c.getOrNull(SemanticsProperties.EditableText) == null
+        }.map { n -> "a control without a name, ${n.config.getOrNull(SemanticsProperties.Role) ?: "no role"}, at ${n.boundsInRoot}, tag ${n.config.getOrNull(SemanticsProperties.TestTag)}" }
     }
 
     /** A few frames, then whatever layout they left pending. */

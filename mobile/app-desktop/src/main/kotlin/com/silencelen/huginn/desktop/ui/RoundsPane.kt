@@ -8,10 +8,10 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import com.silencelen.huginn.ui.system.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -34,9 +34,8 @@ import com.silencelen.huginn.ui.RoundDraft
 import com.silencelen.huginn.ui.RoundEditor
 import com.silencelen.huginn.ui.RoundsSection
 import com.silencelen.huginn.ui.toDraft
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import androidx.compose.material3.OutlinedButton
+import com.silencelen.huginn.ui.system.OutlinedButton
 import com.silencelen.huginn.ui.system.HouseDialog
 
 /**
@@ -76,16 +75,8 @@ fun RoundsPane(store: AppStore) {
         return
     }
 
-    // A ticking clock, because this pane can sit open for hours and its rows are
-    // all relative times. Thirty seconds: the rows round to minutes at the finest,
-    // so anything faster would recompose to redraw identical text.
-    var nowMs by remember { mutableStateOf(paneClockSeed()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            nowMs = System.currentTimeMillis()
-            delay(30_000)
-        }
-    }
+    // The times in the rows go on by themselves (`ageNow`).
+    val nowMs = remember(rounds) { paneClockSeed() }
 
     if (rounds.isEmpty()) {
         Column(
@@ -95,8 +86,7 @@ fun RoundsPane(store: AppStore) {
         ) {
             Text("No rounds yet", style = MaterialTheme.typography.titleMedium)
             Text(
-                "A round is work this host does on a schedule and reports back on — " +
-                    "a weekly alert review, a nightly check.",
+                "A round is work Huginn does at set times and then reports on: a weekly look at the alerts, a nightly check.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -210,7 +200,7 @@ private fun RoundEditorPane(
                     if (err == null) onDone()
                 }
             },
-            text = { Text("It stops running. The reports it has already written stay where they are, as chats.") },
+            text = { Text("It does not run again. The reports it has written stay, as chats.") },
         )
     }
 }

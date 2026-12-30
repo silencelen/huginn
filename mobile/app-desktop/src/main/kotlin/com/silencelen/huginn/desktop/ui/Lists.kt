@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,9 +24,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.getValue
@@ -38,16 +42,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerIcon
-import androidx.compose.ui.input.pointer.isCtrlPressed
-import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.input.pointer.isCtrlPressed as isCtrlHeld
+import androidx.compose.ui.input.pointer.isShiftPressed as isShiftHeld
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.silencelen.huginn.ui.ChatListScroll
 import com.silencelen.huginn.ui.ChatRules
 import com.silencelen.huginn.data.Chat
@@ -58,19 +65,32 @@ import com.silencelen.huginn.ui.ProjectRules
 import com.silencelen.huginn.ui.SessionNeeds
 import com.silencelen.huginn.data.ArchivedSession
 import com.silencelen.huginn.data.Session
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import com.silencelen.huginn.ui.WorkSummary
+import com.silencelen.huginn.ui.LocalServerClock
+import com.silencelen.huginn.ui.ageNow
+import com.silencelen.huginn.data.localTimeFormat
+import com.silencelen.huginn.ui.PromptGate
+import com.silencelen.huginn.data.SessionQuestion
+import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.desktop.ui.common.ChatVerbs
 import com.silencelen.huginn.desktop.ui.common.DeskType
 import com.silencelen.huginn.desktop.ui.common.EmptyBlock
 import com.silencelen.huginn.desktop.ui.common.Frame
 import com.silencelen.huginn.desktop.ui.common.LoadingBlock
-import com.silencelen.huginn.desktop.ui.common.PaneScrollbar
+import com.silencelen.huginn.desktop.ui.common.ListScrollbar
 import com.silencelen.huginn.desktop.RestartHold
 import com.silencelen.huginn.desktop.ui.common.RestartWords
 import com.silencelen.huginn.desktop.ui.common.RowMenu
 import com.silencelen.huginn.desktop.ui.common.Selection
 import com.silencelen.huginn.desktop.ui.common.SessionVerbs
 import com.silencelen.huginn.ui.ArchivedSessionsSection
-import com.silencelen.huginn.ui.CompactingChip
+import com.silencelen.huginn.ui.CompactingWords
+import com.silencelen.huginn.ui.system.NameLine
+import com.silencelen.huginn.ui.system.NameRoom
+import com.silencelen.huginn.ui.system.rememberNameRoom
 import com.silencelen.huginn.ui.ContextBadge
 import com.silencelen.huginn.desktop.ui.common.Space
 import com.silencelen.huginn.desktop.ui.common.Tints
@@ -96,10 +116,21 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.outlined.Chat
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.silencelen.huginn.ui.system.IconButton
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.silencelen.huginn.desktop.ui.common.HuginnMenuItem
 import com.silencelen.huginn.desktop.ui.common.MenuButton
+import com.silencelen.huginn.desktop.ui.common.BESIDE_ROW_MENU
+import com.silencelen.huginn.desktop.ui.common.RowMenuButton
+import androidx.compose.ui.focus.onFocusChanged
+import com.silencelen.huginn.ui.system.focusMark
+import com.silencelen.huginn.desktop.ui.common.rememberListWalk
+import com.silencelen.huginn.desktop.ui.common.walks
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 
 /**
  * The list pane, both flavours.
@@ -166,7 +197,7 @@ fun ChatsList(
             if (loaded) {
                 EmptyBlock(
                     "No chats yet",
-                    "Ask answers questions and reads; Act can run commands and change files on the host.",
+                    "Ask answers and reads. Act can also change files and run commands on the server.",
                 )
             } else {
                 LoadingBlock("chats")
@@ -177,8 +208,9 @@ fun ChatsList(
         // The bar over the list: a desktop list pane with nothing saying how far
         // down it is is a phone screenshot in a window. The state it reads is the
         // shell's now — see the parameter.
+        val walk = rememberListWalk(rows, order, activeId)
         Box(Modifier.fillMaxSize()) {
-            LazyColumn(Modifier.fillMaxSize(), state = rows) {
+            LazyColumn(Modifier.fillMaxSize().walks(walk), state = rows) {
                 itemsIndexed(chats, key = { _, it -> it.id }) { i, chat ->
                     RowMenu({ chatMenu(chat, selection.ids, verbs) }) {
                         ChatRow(
@@ -186,9 +218,11 @@ fun ChatsList(
                             active = chat.id == activeId,
                             selected = chat.id in selection && selection.size > 1,
                             onClick = { ctrl, shift ->
+                                walk.pressed(chat.id)
                                 onSelect(clickSelection(selection, chat.id, order, ctrl, shift))
                                 if (opensOnClick(ctrl, shift)) onOpen(chat.id)
                             },
+                            modifier = walk.row(chat.id),
                         )
                     }
                     // Between rows only. A rule under the LAST row draws a line across
@@ -197,7 +231,7 @@ fun ChatsList(
                     if (i < chats.lastIndex) RowRule()
                 }
             }
-            PaneScrollbar(rows)
+            ListScrollbar(rows)
         }
     }
 }
@@ -208,60 +242,58 @@ private fun ChatRow(
     active: Boolean,
     selected: Boolean,
     onClick: (ctrl: Boolean, shift: Boolean) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val now = remember(chat) { System.currentTimeMillis() / 1000 }
     // THE HOUSE ROW (UI-AUDIT section 3), at the desktop's 12/6: dot · title ·
     // one meta line · the time trailing. The frame keeps its hover and its
     // multi-select; everything inside is on the Scale.
-    RowFrame(active = active, selected = selected, onClick = onClick) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    RowFrame(ChatRules.listLabel(chat), active = active, selected = selected, onClick = onClick, modifier = modifier) {
+        Row(verticalAlignment = Alignment.Top) {
             // The dot is the whole state mark, and hover is what makes that
             // affordable: "running" plus how long, plus what is queued behind it.
             // Working is the live 8 dp accent; queued messages wait on the quiet
             // 6 dp dot; a settled chat keeps the column empty.
-            Tip(chatStateTip(chat.running, chat.pending, chat.turns, chat.updatedAt, now)) {
-                DotColumn {
-                    when {
-                        chat.running -> com.silencelen.huginn.ui.theme.StateDot(StateKind.WORKING)
-                        chat.pending > 0 -> com.silencelen.huginn.ui.theme.StateDot(StateKind.WAITING)
-                        else -> {}
+            Tip({ chatStateTip(chat.running, chat.pending, chat.turns, chat.updatedAt, System.currentTimeMillis() / 1000) }) {
+                TitleLine {
+                    DotColumn {
+                        when {
+                            chat.running -> com.silencelen.huginn.ui.theme.StateDot(StateKind.WORKING)
+                            chat.pending > 0 -> com.silencelen.huginn.ui.theme.StateDot(StateKind.WAITING)
+                            else -> {}
+                        }
                     }
                 }
             }
-            Text(
-                ChatRules.listLabel(chat),
-                style = DeskType.rowTitle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            val elsewhere = chat.host != null && chat.host != "local"
+            val act = chat.mode == "act"
+            // The title has the first word ([NameLine]); what does not fit beside it goes under it.
+            NameLine(
                 modifier = Modifier.weight(1f),
+                room = rememberNameRoom(DeskType.rowMeta, beside = "", end = NameRoom.AGE, gap = 0.dp),
+                name = { Text(ChatRules.listLabel(chat), style = DeskType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                beside = if (!elsewhere && !act) null else ({
+                    // Where it runs, when that is not here. Ahead of the act mark, because
+                    // which MACHINE a chat is changing matters more than that it can.
+                    if (elsewhere) {
+                        Tip("This chat runs on ${chat.hostName ?: "another machine"}, not on huginn") { HostBadge(chat.host, chat.hostName) }
+                    }
+                    if (act) {
+                        Tip("Act: this chat can change files and run commands on the server") {
+                            Muted("act", Modifier.padding(start = if (elsewhere) Scale.s4 else 0.dp))
+                        }
+                    }
+                }),
+                end = if (chat.updatedAt <= 0) null else ({
+                    LastActivity(chat.updatedAt)
+                }),
+                under = {
+                    val snippet = remember(chat.lastSnippet) { ChatRules.snippet(chat.lastSnippet) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (chat.pending > 0) Muted("+${chat.pending} queued", Modifier.padding(end = Scale.s8))
+                        if (!snippet.isNullOrBlank()) Muted(snippet.replace('\n', ' '), Modifier.weight(1f), maxLines = 1)
+                    }
+                },
             )
-            // Where it runs, when that is not here. Ahead of the act mark, because
-            // which MACHINE a chat is changing matters more than that it can.
-            if (chat.host != null && chat.host != "local") {
-                Tip("This chat runs on ${chat.hostName ?: "another machine"}, not on huginn") {
-                    HostBadge(chat.host, chat.hostName, Modifier.padding(start = Scale.s4))
-                }
-            }
-            if (chat.mode == "act") {
-                Tip("Act mode — this chat can run commands and change files on the host") {
-                    Muted("act", Modifier.padding(start = Scale.s4))
-                }
-            }
-            Tip(timeTip("Last activity", chat.updatedAt, now)) {
-                Muted(TimeWords.short(chat.updatedAt, now * 1000L), Modifier.padding(start = Scale.s8))
-            }
-        }
-        val snippet = chat.lastSnippet
-        if (chat.pending > 0 || !snippet.isNullOrBlank()) {
-            Row(
-                Modifier.padding(start = TEXT_INDENT),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (chat.pending > 0) Muted("+${chat.pending} queued", Modifier.padding(end = Scale.s8))
-                if (!snippet.isNullOrBlank()) {
-                    Muted(snippet.replace('\n', ' '), Modifier.weight(1f), maxLines = 1)
-                }
-            }
         }
     }
 }
@@ -296,6 +328,8 @@ fun SessionsList(
     onOpenProjects: (() -> Unit)? = null,
     /** Restarts the daemon is holding, by session — see [AppStore.restartHolds]. */
     restartHolds: Map<String, RestartHold> = emptyMap(),
+    /** What a session is asking ([rememberRowQuestion]). */
+    asks: (suspend (String) -> List<SessionQuestion>)? = null,
 ) {
     // Collapsed by default, and remembered only as long as the pane is: the
     // archive is a footnote to this list. A section that came back open would
@@ -324,14 +358,14 @@ fun SessionsList(
         if (sessions.isEmpty()) {
             if (loaded) {
                 EmptyBlock(
-                    "No tmux sessions",
-                    "New starts one on the host with Claude Code already running in it. " +
-                        "Sessions started from a terminal appear here too.",
+                    "No sessions yet",
+                    "New starts one on your server, with Claude Code running in it. Sessions started in a terminal there appear " +
+                    "here too.",
                 )
                 InProjectsNote(inProjects, projectCount, onOpenProjects)
                 // ⚠ AND THE ARCHIVE STILL SHOWS. A host whose sessions have all
                 // been archived has an empty session list and is not an empty
-                // host; "No tmux sessions" with no way to reach what was put away
+                // host; "No sessions yet" with no way to reach what was put away
                 // is the one screen this feature could make worse.
                 archived()
             } else {
@@ -354,29 +388,32 @@ fun SessionsList(
         }
         val order = remember(ordered) { ordered.map { it.name } }
         val rows = rememberLazyListState()
+        val walk = rememberListWalk(rows, order, activeName)
         Box(Modifier.fillMaxSize()) {
-            LazyColumn(Modifier.fillMaxSize(), state = rows) {
+            LazyColumn(Modifier.fillMaxSize().walks(walk), state = rows) {
                 itemsIndexed(ordered, key = { _, it -> it.name }) { i, s ->
                     RowMenu(
-                        items = { sessionMenu(s, selection.ids, verbs) },
+                        items = { sessionMenu(s, selection.ids, verbs, ordered.filter { it.name in selection.ids }) },
                         // Counted rather than flagged: two rows can be mid-close
                         // and mid-open in the same frame, and a boolean would
                         // release the lock in the gap between them.
                         onOpenChange = { open -> openMenus = (openMenus + if (open) 1 else -1).coerceAtLeast(0) },
                     ) {
                         SessionRow(
+                            asks = asks,
                             session = s,
                             hold = restartHolds[s.name],
                             active = s.name == activeName,
                             selected = s.name in selection && selection.size > 1,
                             onClick = { ctrl, shift ->
+                                walk.pressed(s.name)
                                 onSelect(clickSelection(selection, s.name, order, ctrl, shift))
                                 // Selectable, never openable: see [sessionAddressable].
                                 if (opensOnClick(ctrl, shift) && sessionAddressable(s.name)) onOpen(s.name)
                             },
                             // The other half of P-02: when the list DOES re-sort,
                             // a row that teleports is a row nobody can follow.
-                            modifier = Modifier.animateItem(),
+                            modifier = Modifier.animateItem().then(walk.row(s.name)),
                         )
                     }
                     if (i < ordered.lastIndex) RowRule()
@@ -388,7 +425,7 @@ fun SessionsList(
                 // where this list ENDS, not a second pane competing with it.
                 item { archived() }
             }
-            PaneScrollbar(rows)
+            ListScrollbar(rows)
         }
     }
 }
@@ -426,8 +463,9 @@ private fun SessionRow(
     modifier: Modifier = Modifier,
     /** A restart the daemon is holding for this session, or null. */
     hold: RestartHold? = null,
+    /** What a session is asking, of the server: the row itself does not say. */
+    asks: (suspend (String) -> List<SessionQuestion>)? = null,
 ) {
-    val now = remember(session) { System.currentTimeMillis() / 1000 }
     // The daemon is cycling this session's Claude Code (runtime.restarting): the
     // pane is a shell until Claude draws its composer again, which is exactly
     // what a just-created session looks like — so it takes that state, the
@@ -436,39 +474,62 @@ private fun SessionRow(
     // THE HOUSE ROW (UI-AUDIT section 3), at the desktop's 12/6: the state dot ·
     // the session's NAME in the mono face (it is a name) · one meta line · the
     // time trailing. The frame keeps its hover and its multi-select.
-    RowFrame(active = active, selected = selected, onClick = onClick, modifier = modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Tip(if (restarting) RestartWords.RESTARTING_TIP else sessionStateTip(session.state, session.stateSince, now, session.needs)) {
+    RowFrame(session.name, active = active, selected = selected, onClick = onClick, modifier = modifier) {
+        Row(verticalAlignment = Alignment.Top) {
+            Tip({ if (restarting) RestartWords.RESTARTING_TIP else sessionStateTip(session.state, session.stateSince, System.currentTimeMillis() / 1000, session.needs) }) {
                 // The one state language: working is the accent, needs-you is
                 // stateAttention (never the error red), waiting the quiet 6 dp dot.
-                DotColumn { com.silencelen.huginn.ui.theme.StateDot(if (restarting) null else session.state) }
+                TitleLine { DotColumn { com.silencelen.huginn.ui.theme.StateDot(if (restarting) null else session.state) } }
             }
-            Text(
-                session.name,
-                style = LocalMonoStyle.current.copy(
-                    fontSize = DeskType.rowTitle.fontSize,
-                    lineHeight = DeskType.rowTitle.lineHeight,
-                ),
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            // THE NAME WINS, as on the phone ([NameLine]): beside it is only the age, and that goes to the line below where the
+            // name needs the room. "Compacting…" and "restarting" lead that line, so that they never take any of the name's.
+            NameLine(
                 modifier = Modifier.weight(1f),
+                room = rememberNameRoom(DeskType.rowMeta, beside = "", end = NameRoom.AGE, gap = 0.dp),
+                name = {
+                    Text(
+                        session.name,
+                        style = LocalMonoStyle.current.copy(
+                            fontSize = DeskType.rowTitle.fontSize,
+                            lineHeight = DeskType.rowTitle.lineHeight,
+                        ),
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                beside = null,
+                // Of one that asks, since when or until when it waits: beside its question that would leave no room for the question.
+                end = if (session.activityAt <= 0 && PromptGate.rowAsk(session) == null) null else ({ SessionTime(session) }),
+                under = { SessionRowBelow(session, restarting, hold, asks) },
             )
-            // A session mid-compaction gets the marker on the first line, where it
-            // reads at a glance in the Conversations list.
-            if (session.compacting) CompactingChip(Modifier.padding(start = Scale.s8))
-            // While the daemon cycles the session the word says so. A STALE one
-            // says nothing here (owner, 12-02): the session's Overview tab has the
-            // one quiet line and its "Restart now".
-            session.runtime?.let { rt ->
-                when {
-                    rt.restarting -> Tip(RestartWords.RESTARTING_TIP) { Muted(RestartWords.RESTARTING, Modifier.padding(start = Scale.s8)) }
-                }
-            }
-            Tip(timeTip("Last activity", session.activityAt, now)) {
-                Muted(TimeWords.short(session.activityAt, now * 1000L), Modifier.padding(start = Scale.s8))
-            }
         }
+    }
+}
+
+/** How long nothing has happened there. It goes on by itself, and then only this is drawn anew ([ageNow]). */
+@Composable
+private fun LastActivity(atSec: Long) {
+    Tip({ timeTip("Last activity", atSec, System.currentTimeMillis() / 1000) }) {
+        Muted(TimeWords.short(atSec, ageNow(System.currentTimeMillis(), atSec * 1000L)), Modifier.padding(end = BESIDE_ROW_MENU))
+    }
+}
+
+/** When something last happened in a session, and of one that asks since when it waits, or until when: that by the server's clock. */
+@Composable
+private fun SessionTime(session: Session) {
+    val clock = LocalServerClock.current
+    val waits = if (PromptGate.rowAsk(session) == null) null else {
+        ageNow(0) { PromptGate.rowSinceNextIn(session, clock.nowMs()) }
+        clock.nowMs().let { PromptGate.rowSince(session, it, localTimeFormat(it)) }
+    }
+    if (waits != null) Muted(waits, Modifier.padding(end = BESIDE_ROW_MENU)) else if (session.activityAt > 0) LastActivity(session.activityAt)
+}
+
+/** What stands under a session's name in the list: why it needs somebody, and one line of what it is about and what it does. */
+@Composable
+private fun SessionRowBelow(session: Session, restarting: Boolean, hold: RestartHold?, asks: (suspend (String) -> List<SessionQuestion>)?) {
+    Column {
         // Why it needs somebody, where that is no question. On a line of its own: the one below shortens what it has no room for.
         if (!restarting) SessionNeeds.why(session.state, session.needs)?.let { why ->
             Text(
@@ -477,19 +538,22 @@ private fun SessionRow(
                 color = LocalHuginnColors.current.stateAttention,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = TEXT_INDENT),
             )
         }
         // THE ONE META LINE: what the session is about, then what it is doing.
-        Row(
-            Modifier.padding(start = TEXT_INDENT),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        // ⚠ OF ONE THAT ASKS IT IS THE QUESTION, and what else stands here gives way to it: see [AskingLine].
+        val question = if (session.state == "attention" && session.needs == null) PromptGate.rowAsk(session) ?: rememberRowQuestion(session, asks) else null
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (session.compacting) CompactingWords(Modifier.padding(end = Scale.s8), DeskType.rowMeta)
+            // While the daemon cycles the session the word says so. A STALE one
+            // says nothing here: the session's Overview tab has the
+            // one quiet line and its "Restart now".
+            if (restarting) Tip(RestartWords.RESTARTING_TIP) { Muted(RestartWords.RESTARTING, Modifier.padding(end = Scale.s8)) }
             // The session's own title, shown only when it is something other than
             // the name above — two identical strings on two lines is the row
             // wasting half its height.
-            val title = session.title
-            if (title != null && title != session.name) {
+            val title = session.title?.takeIf { it != session.name }
+            if (title != null && question == null) {
                 // Weighted so IT is what shortens: unweighted, it took the line and
                 // "ctx 91%" after it was cut mid-glyph at the pane's narrowest.
                 Muted(title, Modifier.padding(end = Scale.s8).weight(1f, fill = false))
@@ -497,12 +561,12 @@ private fun SessionRow(
             // A row that will not open says so where it stands. Anything else is
             // a click that does nothing, forever, with no way to find out why.
             if (!sessionAddressable(session.name)) {
-                Tip("Every huginn route for this session answers 404; tmux itself is fine.") {
+                Tip("Huginn cannot open a session with this name. The session itself is fine.") {
                     Muted(UNADDRESSABLE_NOTE, Modifier.padding(end = Scale.s8), maxLines = 2)
                 }
             }
             val work = bgWorkTip(session.bgShells, session.bgAgents, session.bgTask)
-            if (work.isNotEmpty()) {
+            if (work.isNotEmpty() && question == null) {
                 Tip(work) {
                     Muted(bgLabel(session.bgShells, session.bgAgents), Modifier.padding(end = Scale.s8))
                 }
@@ -516,7 +580,7 @@ private fun SessionRow(
             if (queued > 0) {
                 Tip(
                     "$queued message${if (queued == 1) "" else "s"} " +
-                        "waiting to go in — they go in when the turn ends",
+                        "waiting until Claude has finished",
                 ) {
                     Muted("$queued queued", Modifier.padding(end = Scale.s8))
                 }
@@ -525,7 +589,7 @@ private fun SessionRow(
             // attention colour — its request has no dialog on this session's pane,
             // and the open session view is where it is answered.
             com.silencelen.huginn.ui.AgentRequestLabels.rowMark(session.agentRequests)?.let { mark ->
-                Tip("A background agent is waiting for Allow or Deny — open the session to answer") {
+                Tip("A helper is waiting for Allow or Deny. Open the session to answer.") {
                     Muted(mark, Modifier.padding(end = Scale.s8))
                 }
             }
@@ -539,9 +603,10 @@ private fun SessionRow(
             }
             // "ctx N%" sits with the row's other metadata, only when the host
             // reported a percentage (no statusline / not a Claude pane → absent).
-            if (session.contextPercent != null) {
+            // Not during a compaction, which makes it another figure, and whose word needs the room.
+            if (session.contextPercent != null && !session.compacting) {
                 Tip("Context window used") {
-                    ContextBadge(session.contextPercent, Modifier.padding(end = Scale.s8))
+                    ContextBadge(session.contextPercent, Modifier.padding(end = Scale.s8), DeskType.rowMeta)
                 }
             }
             // ⚠ P-14. `❯ run sleep 10 …` on a row nobody had typed into: Claude
@@ -553,12 +618,15 @@ private fun SessionRow(
             // ⚠ D-27. AND IT TOOK THE FIRST LINE WHATEVER IT WAS. A Claude pane
             // that has just drawn a horizontal rule gives `————————…` as the whole
             // of what a session is doing. See [previewSnippet].
-            previewSnippet(session.preview)?.let { line ->
+            // Of one that asks, not that: the last row of its terminal is "3. Tell Claude what to change".
+            if (question != null) {
+                AskingLine(title, question, Modifier.weight(1f))
+            } else previewSnippet(session.preview)?.let { line ->
                 if (PanePreview.isComposerLine(line)) {
                     Text(
                         line,
                         style = DeskType.rowMeta,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontStyle = FontStyle.Italic,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -573,6 +641,52 @@ private fun SessionRow(
 }
 
 /**
+ * What a session asks, and in front of it what the session is about where there is room for both: the question whole, and of the title at least
+ * [TITLE_LEAST]. Each had half of a narrow list, which was "orchard waterin…" and "Bash: node t…": neither said anything. The tip has both.
+ */
+@Composable
+private fun AskingLine(title: String?, question: String, modifier: Modifier) = Tip(listOfNotNull(question, title).joinToString("\n"), modifier) {
+    Layout({ Muted(question); if (title != null) Muted(title) }) { parts, room ->
+        val gap = Scale.s8.roundToPx()
+        val asks = parts[0].maxIntrinsicWidth(Constraints.Infinity)
+        val about = parts.getOrNull(1)?.takeIf { room.maxWidth - gap - asks >= minOf(it.maxIntrinsicWidth(Constraints.Infinity), TITLE_LEAST.roundToPx()) }
+            ?.measure(Constraints(maxWidth = room.maxWidth - gap - asks))
+        val x = if (about == null) 0 else about.width + gap
+        val line = parts[0].measure(Constraints(maxWidth = room.maxWidth - x))
+        layout((x + line.width).coerceIn(room.minWidth, room.maxWidth), maxOf(line.height, about?.height ?: 0)) {
+            about?.placeRelative(0, 0)
+            line.placeRelative(x, 0)
+        }
+    }
+}
+
+/** Some twelve letters. */
+private val TITLE_LEAST = 88.sp
+
+/**
+ * What [session] is asking, in one row, where the list does not say it itself ([PromptGate.rowAsk]). The server is asked once for each thing the list says of it: another question has other lines on
+ * its terminal, so its last ones and the time of them are other ones, too. Never on a beat: with ten sessions that wait that was a
+ * question a second. Until it is known, and where the server cannot say (a dialog of Claude Code's own, an older one), that it waits.
+ */
+@Composable
+private fun rememberRowQuestion(session: Session, asks: (suspend (String) -> List<SessionQuestion>)?): String {
+    var says by remember(session.name, session.stateSince) { mutableStateOf<String?>(null) }
+    if (asks != null) LaunchedEffect(session.name, session.stateSince, session.activityAt, session.preview) {
+        repeat(ROW_QUESTION_TRIES) { n ->
+            try { says = PromptGate.rowLine(asks(session.name)); return@LaunchedEffect }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { if ((e as? HuginnClient.HuginnException)?.code == 404) return@LaunchedEffect }
+            delay(ROW_QUESTION_AGAIN_MS shl n)
+        }
+    }
+    return says ?: WorkSummary.ASKS
+}
+
+/** Where no answer came: so long after that once more, and each time twice as long. */
+private const val ROW_QUESTION_AGAIN_MS = 4_000L
+private const val ROW_QUESTION_TRIES = 5
+
+/**
  * The dot's column: always [Scale.dot] wide, with the house gap after it, so the
  * quiet 6 dp dot and an empty column leave every title on one edge.
  */
@@ -584,15 +698,11 @@ private fun DotColumn(dot: @Composable () -> Unit) {
     ) { dot() }
 }
 
-/**
- * How far the second line hangs, so both lines of a row share one text column.
- *
- * The dot's own width plus its gap. Without it the title starts 11dp right of its
- * own snippet and every row in the list has a small ragged step in it — visible in
- * a screenshot the moment the rows got dense enough to sit close together, and
- * invisible before that.
- */
-private val TEXT_INDENT = Scale.dot + Scale.s8
+/** What stands beside a title that has lines under it: as high as the title's line, so that it is level with it. */
+@Composable
+private fun TitleLine(content: @Composable () -> Unit) {
+    Box(Modifier.height(with(LocalDensity.current) { DeskType.rowTitle.lineHeight.toDp() }), contentAlignment = Alignment.Center) { content() }
+}
 
 /**
  * Whether huginn can actually address this session, or only list it.
@@ -615,7 +725,7 @@ internal fun sessionAddressable(name: String): Boolean =
 
 /** What a row that will not open says instead. The fix is in tmux, not here. */
 internal const val UNADDRESSABLE_NOTE =
-    "huginn cannot address this name — rename it in tmux"
+    "Huginn cannot open this name. Rename the session in tmux."
 
 /**
  * The one line of a pane capture worth putting on a row — or none.
@@ -662,8 +772,8 @@ private const val RULE_GLYPHS = "─━═╌┄┈-–—_=·•*"
 
 /** "2 bg", "1 bg · 3 agents" — the shortest true form of what the tip spells out. */
 fun bgLabel(bgShells: Int, bgAgents: Int): String = buildList {
-    if (bgShells > 0) add("$bgShells bg")
-    if (bgAgents > 0) add("$bgAgents agent${if (bgAgents == 1) "" else "s"}")
+    if (bgShells > 0) add("$bgShells in the background")
+    if (bgAgents > 0) add("$bgAgents helper${if (bgAgents == 1) "" else "s"}")
 }.joinToString(" · ")
 
 // ------------------------------------------------------------------ pieces
@@ -693,6 +803,8 @@ fun bgLabel(bgShells: Int, bgAgents: Int): String = buildList {
  */
 @Composable
 private fun RowFrame(
+    /** What the row is about, for its menu's button ([RowMenuButton]). */
+    of: String,
     active: Boolean,
     selected: Boolean,
     onClick: (ctrl: Boolean, shift: Boolean) -> Unit,
@@ -715,8 +827,11 @@ private fun RowFrame(
         hovered -> Tints.hover
         else -> Color.Transparent
     }
-    Column(
+    var keyboard by remember { mutableStateOf(false) }
+    val inset = LocalRowMetrics.current.inset
+    Row(
         modifier.fillMaxWidth()
+            .onFocusChanged { keyboard = it.hasFocus }
             .background(tint)
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon(Cursor(Cursor.HAND_CURSOR)))
@@ -726,18 +841,29 @@ private fun RowFrame(
                         // Initial pass, outermost node, nothing consumed: this is a
                         // tap on the wire, not a gesture handler.
                         val e = awaitPointerEvent(PointerEventPass.Initial)
-                        mods.ctrl = e.keyboardModifiers.isCtrlPressed
-                        mods.shift = e.keyboardModifiers.isShiftPressed
+                        mods.ctrl = e.keyboardModifiers.isCtrlHeld
+                        mods.shift = e.keyboardModifiers.isShiftHeld
                     }
                 }
             }
-            .clickable(interactionSource = interaction, indication = null) {
+            // From the keyboard, too: Ctrl Enter adds the row, Shift Enter all between, and a plain one opens it whatever the mouse held last.
+            .onPreviewKeyEvent { e ->
+                if (e.key == Key.Enter || e.key == Key.NumPadEnter || e.key == Key.Spacebar) { mods.ctrl = e.isCtrlPressed; mods.shift = e.isShiftPressed }
+                false
+            }
+            .focusMark(inset = 1.dp)
+            .semantics { this.selected = active || selected }
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
                 onClick(mods.ctrl, mods.shift)
             }
-            // 12/6: the desktop row (ui/system/Scale.kt DesktopRowMetrics).
-            .padding(horizontal = LocalRowMetrics.current.inset, vertical = LocalRowMetrics.current.vertical),
-        content = content,
-    )
+            // 12/6: the desktop row (ui/system/Scale.kt DesktopRowMetrics). The button of its menu stands in what was the inset, and the
+            // scrollbar beside it.
+            .padding(start = inset, top = LocalRowMetrics.current.vertical, bottom = LocalRowMetrics.current.vertical),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), content = content)
+        RowMenuButton(of, shown = hovered || keyboard || active)
+    }
 }
 
 /** The last modifier state the pointer carried into this row. */

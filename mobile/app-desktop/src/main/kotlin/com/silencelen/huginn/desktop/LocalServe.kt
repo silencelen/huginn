@@ -171,8 +171,8 @@ object LocalServe {
     }
 
     private const val NODE_MISSING =
-        "node was not found on this machine — install Node.js LTS " +
-            "(nodejs.org, or on Windows: winget install OpenJS.NodeJS.LTS), then try again"
+        "Local AI needs Node.js, which is not on this computer. Install it (nodejs.org, or on Windows: winget install " +
+        "OpenJS.NodeJS.LTS), then try again."
 
     /**
      * The name a download is syntax-checked under. MUST end in .js: modern
@@ -209,7 +209,7 @@ object LocalServe {
             GithubReleaseIndex.newest(GithubReleases().list(60), GithubReleases.CLI_TAG_PREFIX)?.tagName
         }.getOrNull()
         if (tag == null) {
-            onLine("could not read the newest huginn release from GitHub — check this computer's internet access, then try again")
+            onLine("GitHub could not be reached. Check this computer's internet connection, then try again.")
             return@withContext false
         }
         for (f in missing) {
@@ -232,7 +232,7 @@ object LocalServe {
                 dest.setExecutable(true)
             } catch (e: Exception) {
                 tmp.delete()
-                onLine("could not fetch $f — ${e.message}")
+                onLine("$f could not be downloaded: ${e.message}")
                 return@withContext false
             }
         }
@@ -276,8 +276,8 @@ object LocalServe {
      * elevated on Windows (LocalSystem services do).
      */
     suspend fun enable(baseUrl: String, token: String, onLine: (String) -> Unit): Int = withContext(Dispatchers.IO) {
-        if (token.isBlank()) { onLine("no daemon token — connect this app to huginn first"); return@withContext 2 }
-        if (baseUrl.isBlank()) { onLine("no daemon address — connect this app to huginn first"); return@withContext 2 }
+        if (token.isBlank()) { onLine("Connect this app to your server first: it has no token yet."); return@withContext 2 }
+        if (baseUrl.isBlank()) { onLine("Connect this app to your server first: it has no address yet."); return@withContext 2 }
         val args = enableArgs(baseUrl, isWindows())
         if (isWindows()) {
             // The daemon token is root-equivalent on the host. It is NOT written
@@ -423,7 +423,7 @@ object LocalServe {
      */
     suspend fun persist(onLine: (String) -> Unit): Int = withContext(Dispatchers.IO) {
         if (isWindows()) {
-            onLine("Windows already runs both services as LocalSystem — they serve while you are logged out.")
+            onLine("Local AI already goes on while you are logged out.")
             return@withContext 0
         }
         run("persist", "--yes", onLine = onLine)
@@ -454,7 +454,7 @@ object LocalServe {
             "Stops when you log out — this machine only serves while you are logged in.",
             "Make it permanent",
         )
-        else -> PersistenceCopy("Whether this survives logging out could not be determined on this machine.", null)
+        else -> PersistenceCopy("It is not known whether local AI goes on when you log out.", null)
     }
 
     /**
@@ -465,16 +465,15 @@ object LocalServe {
      */
     fun consentServicesCopy(platform: String, elevation: String?): String = when {
         platform == "win32" ->
-            "Installs two always-on services (LocalSystem) and offers this machine's models to huginn. " +
-                "Windows will show one administrator (UAC) prompt."
+            "Installs two background services that always run, and offers this computer's models in your chats. Windows asks once " +
+            "for an administrator's approval (UAC)."
         platform == "linux" && elevation != null ->
-            "Installs two system services, so this machine keeps serving while you are logged out, " +
-                "and offers its models to huginn. Linux will ask for your password once."
+            "Installs two background services that go on while you are logged out, and offers this computer's models in your " +
+            "chats. Linux asks for your password once."
         platform == "linux" ->
-            "Installs two services in your own login session and offers this machine's models to huginn. " +
-                "There is no pkexec or sudo here, so they can only be kept alive by linger — " +
-                "this machine may stop serving when you log out."
-        else -> "Installs two services and offers this machine's models to huginn."
+            "Installs two background services and offers this computer's models in your chats. Only linger can keep them running, " +
+            "as there is no pkexec or sudo here: this computer may stop serving when you log out."
+        else -> "Installs two background services and offers this computer's models in your chats."
     }
 
     /**
@@ -579,7 +578,7 @@ object LocalServe {
             onLine("could not stage the elevated step: ${e.message}")
             return 2
         }
-        onLine("waiting for the UAC prompt — the services install as LocalSystem…")
+        onLine("Waiting for your approval in the Windows prompt…")
         val ps = try {
             ProcessBuilder(
                 "powershell.exe", "-NoProfile", "-Command",
@@ -603,7 +602,7 @@ object LocalServe {
         // The exit code of an elevated child is advisory at best (it can be
         // unreadable across the boundary) — the section's refresh of `status`
         // is the truth. But a silent nonzero deserves one honest line.
-        if (rc != 0 && !sawOutput) onLine("nothing ran — the UAC prompt was declined, or elevation failed")
+        if (rc != 0 && !sawOutput) onLine("Nothing was installed: Windows did not get an administrator's approval.")
         return rc
     }
 

@@ -57,16 +57,13 @@ object CoreBoot {
     data class OwnLink(val baseUrl: String, val token: String, val routes: List<PinnedRoute>, val pins: List<String> = emptyList())
 
     /** At start: blocks briefly (a local socket; a first pairing proves huginn, which can take seconds). */
-    fun decide(own: OwnLink, clearOwnCredentials: () -> Unit, timeoutMs: Long = 25_000): Outcome {
+    fun decide(own: OwnLink, clearOwnCredentials: () -> Unit, timeoutMs: Long = 25_000, onWaiting: (String) -> Unit = {}): Outcome {
         // The way out if the core's link misbehaves on some machine: this run
         // keeps (or, after a hand-over, asks again for) a link of its own.
         if (System.getenv("HUGINN_DESKTOP_DIRECT") == "1") return Outcome.Direct("HUGINN_DESKTOP_DIRECT=1 keeps this app on its own link")
         val socket = CorePaths.socket() ?: return Outcome.Direct("this system has no place for huginn core's socket")
         val ops = opsFor(socket)
-        // Wait out a core restart only where one is expected - an app with no token
-        // of its own has no other link, and an installed service is coming back -
-        // so a machine that simply has no core starts at once, as before.
-        val waitMs = if (own.token.isBlank() || CoreSetup.serviceInstalled()) CORE_RESTART_WAIT_MS else 0L
+        val waitMs = waitFor(ops, CoreSetup.absent(), onWaiting)
         return runBlocking {
             withTimeoutOrNull(timeoutMs + waitMs) { decide(ops, own, waitMs, clearOwnCredentials) }
                 ?: Outcome.Direct("huginn core did not answer within ${(timeoutMs + waitMs) / 1000} s")
@@ -85,7 +82,50 @@ object CoreBoot {
     /** How often a waiting start looks for the core again. */
     private const val CORE_POLL_MS: Long = 250
 
+    /** What this computer says of a core that does not answer ([CoreSetup.absent]; a fake in tests). */
+    class Absent(
+        /** A service starts it, at boot and after an update. */
+        val comesBack: () -> Boolean,
+        /** It has been paired: this app went through it before. */
+        val hasServed: () -> Boolean,
+        val start: suspend () -> Result<*>,
+    )
+
+    const val STARTING_CORE = "Starting huginn core."
+    const val WAITING_FOR_CORE = "Waiting for huginn core, which is starting. This can take half a minute."
+
+    /**
+     * How long this start looks for the core, which it starts itself where nothing else does: set up without a service (none can be had
+     * here, or nobody wanted one), it is gone each time the person signs out, and the app would be there with no link every morning.
+     *
+     * ⚠ NO WAIT FOR WANT OF A TOKEN. A computer the app was only just installed on has none, and no core either: its first start stood
+     * there for 30 s with nothing to wait for. A core that comes up later by any other hand is joined then ([join]).
+     */
+    internal fun waitFor(core: Ops, absent: Absent, say: (String) -> Unit = {}): Long = runBlocking {
+        val answers = withTimeoutOrNull(3_000) { core.present() && runCatching { core.status() }.isSuccess } == true
+        when {
+            answers -> 0L
+            absent.comesBack() -> CORE_RESTART_WAIT_MS.also { say(WAITING_FOR_CORE) }
+            absent.hasServed() -> {
+                say(STARTING_CORE)
+                if (absent.start().isSuccess) CORE_START_WAIT_MS else 0L
+            }
+            else -> 0L
+        }
+    }
+
+    /** `huginn core start` returns once the core answers; this is for a slow disk. */
+    private const val CORE_START_WAIT_MS: Long = 5_000
+
     /** [Ops] over the core at [socket]. */
+
+    /**
+     * The core that answers now, for a run that began with no link at all: it was started by hand, by the tray, or from the app's own
+     * screen for that. Null: it is not paired yet, and setup's token step is the way.
+     */
+    suspend fun join(core: Ops): Outcome.ViaCore? =
+        decide(core, OwnLink("", "", emptyList()), 0) {} as? Outcome.ViaCore
+
     internal fun opsFor(socket: Path): Ops {
         val core = CoreClient(socket)
         return object : Ops {

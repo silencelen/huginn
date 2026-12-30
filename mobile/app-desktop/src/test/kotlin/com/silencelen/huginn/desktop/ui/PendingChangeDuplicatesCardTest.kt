@@ -40,11 +40,11 @@ class PendingChangeDuplicatesCardTest {
         val approved = mutableListOf<Int>()
         mainClock.autoAdvance = false
         setContent {
-            HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop, rootSurface = true) {
+            HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop, rootSurface = true) { Unhurried {
                 Box(Modifier.width(600.dp)) {
                     PendingChangeCard(change = change, onApprove = { rev, _ -> approved += rev }, onDecline = { })
                 }
-            }
+            } }
         }
         repeat(5) { mainClock.advanceTimeByFrame() }
         onNodeWithTag("change.role.andvari-release", useUnmergedTree = true).assertTextContains("andvari-release")

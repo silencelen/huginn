@@ -1,5 +1,6 @@
 package com.silencelen.huginn.desktop.ui.common
 
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
@@ -73,6 +74,18 @@ fun BoxScope.PaneScrollbar(
     )
 }
 
+/** The bar of a list of rows. Where all of them are to be seen a bar draws nothing, and yet it took the pointer from the end of each row. */
+@Composable
+fun BoxScope.ListScrollbar(state: LazyListState) {
+    if (state.canScrollForward || state.canScrollBackward) PaneScrollbar(state)
+}
+
+/** The same, over rows that are all composed. */
+@Composable
+fun BoxScope.ListScrollbar(state: ScrollState) {
+    if (state.canScrollForward || state.canScrollBackward) PaneScrollbar(state)
+}
+
 /**
  * ⚠ THE DEFAULT SCROLLBAR IS INVISIBLE IN THIS APP. Compose Desktop's default
  * thumb is `Color.Black` at 50% — right on a light desktop, and on this dark
@@ -80,8 +93,8 @@ fun BoxScope.PaneScrollbar(
  * showed the bar present and unreadable, which is a control nobody will find.
  *
  * So the thumb is drawn from the THEME instead: the same `onSurfaceVariant` every
- * other quiet mark in the frame uses, faint at rest and twice as strong under the
- * pointer. 8dp rather than Material's 12: this rides the inside edge of panes
+ * other quiet mark in the frame uses, fainter at rest than under the pointer
+ * ([com.silencelen.huginn.ui.theme.Faint]). 8dp rather than Material's 12: this rides the inside edge of panes
  * that already have their own gutter.
  */
 @Composable
@@ -92,8 +105,8 @@ private fun deskScrollbar(): ScrollbarStyle {
         thickness = 8.dp,
         shape = RoundedCornerShape(4.dp),
         hoverDurationMillis = 300,
-        unhoverColor = scheme.onSurfaceVariant.copy(alpha = 0.30f),
-        hoverColor = scheme.onSurfaceVariant.copy(alpha = 0.60f),
+        unhoverColor = scheme.onSurfaceVariant.copy(alpha = com.silencelen.huginn.ui.theme.Faint.THUMB),
+        hoverColor = scheme.onSurfaceVariant.copy(alpha = com.silencelen.huginn.ui.theme.Faint.THUMB_HELD),
     )
 }
 
@@ -192,3 +205,19 @@ fun TranscriptColumn(content: @Composable () -> Unit) {
         Box(Modifier.widthIn(max = Frame.transcript).fillMaxWidth()) { content() }
     }
 }
+
+/**
+ * The same column for what belongs to a conversation and is not in its list: the message box, the cards and suggestions over it, and the lines
+ * that come and go. What stands behind it, a ground or a place to drop a file on, comes before this and keeps the whole width.
+ *
+ * ⚠ ONE COLUMN (2026-12-28). The rows stood in the middle of the pane and everything under them began at its left edge: in a window of a
+ * full-HD screen the eye went 270 pixels to the left, from the last line of an answer to the box to answer in.
+ *
+ * @param lane what the list leaves free at its right edge for the ruler: the middle of the one is the middle of the other then.
+ */
+fun Modifier.conversationColumn(lane: Dp = 0.dp): Modifier = this
+    .fillMaxWidth()
+    .padding(start = Space.gutter, end = Space.gutter + lane)
+    .wrapContentWidth(Alignment.CenterHorizontally)
+    .widthIn(max = Frame.transcript)
+    .fillMaxWidth()

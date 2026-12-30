@@ -102,14 +102,14 @@ class PinnedCardsDesktopTest {
 
     private fun SkikoComposeUiTest.desk(cards: @Composable () -> Unit) {
         setContent {
-            HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop, rootSurface = true) {
+            HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop, rootSurface = true) { Unhurried {
                 Column(Modifier.fillMaxSize()) {
                     Box(Modifier.fillMaxWidth().height(header))
                     Box(Modifier.weight(1f).fillMaxWidth())
                     PinnedCards(Modifier.testTag(CARDS), share = 0.7f) { cards() }
                     Box(Modifier.fillMaxWidth().height(composer).testTag(COMPOSER))
                 }
-            }
+            } }
         }
         waitForIdle()
     }

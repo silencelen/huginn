@@ -392,8 +392,9 @@ class SessionStatusBandTest {
             "/transcript/index" in p -> HttpStatusCode.OK to INDEX
             "/agents/" in p -> HttpStatusCode.NotFound to NOPE
             "/agents" in p -> HttpStatusCode.OK to """{"agents":[]}"""
-            // The tail polled again: nothing new, a long while from now.
-            "/transcript" in p && ("offset=" in p || "until=" in p) -> { delay(60_000); HttpStatusCode.OK to TAIL_QUIET }
+            // The tail polled again: nothing new, a long while from now. ⚠ Longer than any test takes: its answer puts back what a test has
+            // written into the page itself, and on a busy machine one minute was over in the middle of one.
+            "/transcript" in p && ("offset=" in p || "until=" in p) -> { delay(3_600_000); HttpStatusCode.OK to TAIL_QUIET }
             "/transcript" in p -> HttpStatusCode.OK to PAGE
             "/screen" in p && "hash=" in p -> { delay(60_000); HttpStatusCode.OK to """{"unchanged":true,"hash":"h1"}""" }
             "/screen" in p -> HttpStatusCode.OK to SCREEN

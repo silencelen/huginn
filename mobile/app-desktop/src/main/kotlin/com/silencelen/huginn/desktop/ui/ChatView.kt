@@ -1,7 +1,18 @@
 package com.silencelen.huginn.desktop.ui
 
+import androidx.compose.ui.draw.clip
+import com.silencelen.huginn.desktop.ui.common.LocalConversation
+import com.silencelen.huginn.desktop.ui.common.conversationColumn
+import com.silencelen.huginn.ui.ChatStops
+import com.silencelen.huginn.ui.OpenedRows
+import com.silencelen.huginn.ui.OpenCards
+import com.silencelen.huginn.ui.LocalOpenedRows
+import com.silencelen.huginn.ui.LocalOpenCards
+import com.silencelen.huginn.ui.LocalPlanOnCard
 import com.silencelen.huginn.ui.LocalQueuedMessages
 import com.silencelen.huginn.ui.QueuedEditNotes
+import com.silencelen.huginn.ui.WithCause
+import com.silencelen.huginn.ui.keepsReading
 import com.silencelen.huginn.ui.rememberQueuedMessages
 import com.silencelen.huginn.ui.PromptGate
 import com.silencelen.huginn.ui.QuestionCard
@@ -33,11 +44,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.silencelen.huginn.ui.system.SENT_LATER
 import com.silencelen.huginn.ui.system.Scale
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -45,6 +57,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -106,6 +119,7 @@ import com.silencelen.huginn.ui.composeMessage
 import com.silencelen.huginn.desktop.ui.chat.ChatTopBar
 import com.silencelen.huginn.desktop.ui.common.WithTranscriptSelectionMenu
 import com.silencelen.huginn.desktop.ui.common.rememberSelectionVerbs
+import com.silencelen.huginn.ui.BoxText
 import com.silencelen.huginn.ui.HistoryWalk
 import com.silencelen.huginn.ui.handleHistoryKey
 import com.silencelen.huginn.ui.exitRecallIfDiverged
@@ -114,6 +128,7 @@ import com.silencelen.huginn.ui.FollowNewest
 import com.silencelen.huginn.ui.MarkdownText
 import com.silencelen.huginn.ui.BackToBottomPill
 import com.silencelen.huginn.ui.onScrollInput
+import com.silencelen.huginn.ui.rememberReading
 import com.silencelen.huginn.ui.Suggest
 import com.silencelen.huginn.ui.SuggestionChips
 import com.silencelen.huginn.ui.TranscriptEventItem
@@ -125,6 +140,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
+import com.silencelen.huginn.desktop.KeyboardWish
+import androidx.compose.runtime.SideEffect
 
 /**
  * One chat: the session's real Claude Code transcript, plus whatever the live run
@@ -154,13 +171,17 @@ fun ChatView(
     store: AppStore? = AppStore.current,
 ) {
     val scope = rememberCoroutineScope()
+    // The message box, for a message that comes back, while there is one.
+    val back = remember(chatId) { arrayOfNulls<(String) -> Unit>(1) }
     val controller = remember(chatId) {
         ChatController(client, chatId, scope, questionDraftBook = store?.questionDrafts ?: com.silencelen.huginn.ui.QuestionDraftBook(),
             onSessionStarted = { store?.let { st -> scope.launch { st.refreshSessions() } } },
             onRefusedSend = { text ->
             // A refused send costs nothing typed: the message returns to the
-            // composer it was cleared from a moment earlier.
-            store?.drafts?.set(DraftBook.chatKey(chatId), text)
+            // composer it was cleared from a moment earlier, in front of what
+            // has been typed since.
+            val key = DraftBook.chatKey(chatId)
+            back[0]?.invoke(text) ?: store?.drafts?.let { it.set(key, BoxText.cameBack(text, it[key])) }
         })
     }
     // Keyed on the chat: switching chats must not carry a half-uploaded screenshot
@@ -243,7 +264,7 @@ fun ChatView(
     val restoreDraft: (String) -> Unit = { text ->
         if (!controller.deleted.value) {
             val typedSince = drafts?.get(draftKey) ?: fallback.value[draftKey].orEmpty()
-            setDraft(appendDropped(text, typedSince))
+            setDraft(BoxText.cameBack(text, typedSince))
         }
     }
 
@@ -256,13 +277,23 @@ fun ChatView(
     val fastSupported by (store?.claudeSettingsAvailable ?: remember { MutableStateFlow<Boolean?>(null) }).collectAsState()
     val selectionVerbs = rememberSelectionVerbs(store, draftKey, detail?.mode, quickActions)
 
-    val events = page?.events ?: emptyList()
-    val rows = remember(events) { TranscriptGroups.group(events) }
+    // Where somebody stopped it, the conversation says so, with what was written by then: the chat's record has both, the transcript often neither.
+    val events = remember(page, detail, messagesGone, pendingSend) { ChatStops.conversation(page, detail, messagesGone, pendingSend) }
+    val rows = remember(events, page?.cut) { TranscriptGroups.group(events, page?.cut == true) }
     val rowKeys = remember(rows) { TranscriptGroups.keys(rows) }
+    // ⚠ WHAT WAITS STANDS AT THE END (2026-12-28), under the answer it waits for and not between that and its question. The server has it at the
+    // end of the page already; what is being written now comes before it.
+    val waiting = remember(rows) { rows.size - rows.takeLastWhile { (it as? TranscriptGroups.Row.Single)?.event?.queued == true }.size }
+    val unsent by controller.unsent.collectAsState()
     val streaming = partial.isNotEmpty() || activity != null
     val busy = running || streaming || pendingSend != null
-    val itemCount = rows.size + (if (pendingSend != null) 1 else 0) + (if (streaming) 1 else 0)
+    val atWork = (if (pendingSend != null) 1 else 0) + (if (streaming) 1 else 0)
+    val itemCount = rows.size + atWork
 
+    // What somebody has opened stays open while this chat is.
+    val openedRows = remember(chatId) { OpenedRows() }
+    val openCards = remember(chatId) { OpenCards() }
+    val planOnCard = PromptGate.cardQuestion(controller.questions.collectAsState().value)?.planShownWhole(ask = false)
     val listState = rememberLazyListState()
     // The wheel is this client's finger. Without a count of real scroll input the
     // follow latch has nothing a mouse can break — see FollowNewest — and reading
@@ -283,14 +314,16 @@ fun ChatView(
     )
     // partial.length is what makes a live answer follow: the item count does not
     // change while tokens arrive into the same block.
+    val reading = rememberReading(listState, chatId)
     val follow = FollowNewest(
         listState = listState,
+        reading = reading,
         itemCount = itemCount,
-        revision = tailRevision(page?.nextOffset, events.size, partial.length, activity, pendingSend, pendingEdits.says),
+        revision = tailRevision(page?.nextOffset, events.size, partial.length, activity, pendingSend, pendingEdits.says, unsent),
         key = chatId,
         scrolls = scrolls,
         scrollbar = thumb,
-        writing = pendingEdits.writing(rows, rowKeys),
+        writing = pendingEdits.writing(rows, rowKeys, lead = atWork),
     )
 
     // Suggestions are asked for by the CONTROLLER, at the turn boundary it can
@@ -316,7 +349,7 @@ fun ChatView(
     val showPanel = padPanel && panelFits && padsAvailable == true
     Row(Modifier.fillMaxSize()) {
     Column(Modifier.weight(1f).fillMaxHeight()) {
-        ChatTopBar(
+        CompositionLocalProvider(LocalConversation provides chatId) { ChatTopBar(
             title = ChatRules.title(detail?.title) ?: "Untitled",
             running = running,
             activity = activity,
@@ -353,21 +386,18 @@ fun ChatView(
             // control that does nothing reads as a broken control.
             onTogglePadPanel = store?.takeIf { padsAvailable == true && panelFits }
                 ?.let { s -> { s.togglePadPanel() } },
-        )
+        ) }
         HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
 
         notice?.let {
             Row(
-                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 2.dp),
+                Modifier.conversationColumn().padding(top = 6.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = { controller.dismissNotice() }) { Text("dismiss") }
+                WithCause(it, Modifier.weight(1f)) {
+                    Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+                }
+                TextButton(onClick = { controller.dismissNotice() }) { Text("Dismiss") }
             }
         }
 
@@ -405,7 +435,7 @@ fun ChatView(
                 // menu of the composer the text is being staged into.
                 else -> WithTranscriptSelectionMenu(selectionVerbs, quickActions) {
                     SelectionContainer {
-                      CompositionLocalProvider(LocalQueuedMessages provides pendingEdits) {
+                      CompositionLocalProvider(LocalQueuedMessages provides pendingEdits, LocalOpenedRows provides openedRows, LocalOpenCards provides openCards, LocalPlanOnCard provides planOnCard) {
                         // The rows are the phone's rows and carry no outer margin of
                         // their own, so the gap between them belongs to whoever lists
                         // them — and that gap is a density decision the shell owns,
@@ -413,7 +443,7 @@ fun ChatView(
                         val metrics = LocalTranscriptMetrics.current
                         LazyColumn(
                             Modifier.fillMaxSize().padding(horizontal = 16.dp)
-                                .onScrollInput { scrolls.value++ },
+                                .onScrollInput { scrolls.value++ }.keepsReading(reading),
                             state = listState,
                             contentPadding = PaddingValues(vertical = metrics.rowPadding),
                             verticalArrangement = Arrangement.spacedBy(metrics.rowSpacing),
@@ -422,11 +452,12 @@ fun ChatView(
                             // through the same reading measure — the answer, the
                             // message still going out, and the turn arriving —
                             // or the column would change width as a reply lands.
-                            items(rows.size, key = { rowKeys[it] }) { i ->
+                            fun said(from: Int, to: Int) = items(to - from, key = { rowKeys[from + it] }) { i ->
                                 TranscriptColumn {
-                                    TranscriptRowItem(rows[i], onCopy = rememberCopy())
+                                    TranscriptRowItem(rows[from + i], onCopy = rememberCopy())
                                 }
                             }
+                            said(0, waiting)
                             pendingSend?.let { text ->
                                 item("pending") {
                                     TranscriptColumn {
@@ -437,9 +468,21 @@ fun ChatView(
                                     }
                                 }
                             }
-                            item("queued-notes") { TranscriptColumn { QueuedEditNotes(pendingEdits, rememberCopy()) } }
                             if (streaming) {
                                 item("streaming") { TranscriptColumn { StreamingBlock(partial, activity) } }
+                            }
+                            said(waiting, rows.size)
+                            item("queued-notes") {
+                                TranscriptColumn {
+                                    Column {
+                                        QueuedEditNotes(pendingEdits, rememberCopy())
+                                        if (unsent.isNotEmpty()) UnsentAfterStop(
+                                            unsent.size,
+                                            onBack = { restoreDraft(unsent.joinToString("\n\n")); controller.dismissUnsent(); store?.keyboard?.asks(draftKey) },
+                                            onDismiss = { controller.dismissUnsent() },
+                                        )
+                                    }
+                                }
                             }
                         }
                       }
@@ -468,7 +511,7 @@ fun ChatView(
             // The strip ends in a wash rather than a hard cut: same reason as the
             // session pane's, and the pages panel narrows this column too.
             // The affordance is inside SuggestionChips now — see EdgeFade.
-            SuggestionChips(suggestions, onPick = setDraft)
+            SuggestionChips(suggestions, onPick = setDraft, Modifier.conversationColumn(), ends = 0.dp)
         }
 
         // Claude asked for a NEW SESSION (appd 3.17). A chat has no pane to steer
@@ -484,21 +527,23 @@ fun ChatView(
             val answering by controller.answering.collectAsState()
             val answerNote by controller.answerNote.collectAsState()
             val questionDrafts by controller.questionDrafts.collectAsState()
-            BoxWithConstraints(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+            BoxWithConstraints(Modifier.conversationColumn().padding(vertical = 6.dp)) {
                 QuestionCard(
                     question = cardQuestion,
                     answering = answering,
                     note = answerNote,
                     maxHeight = this@BoxWithConstraints.maxHeight * 0.7f,
-                    draft = questionDrafts[cardQuestion.id] ?: QuestionDraft.of(cardQuestion),
-                    onDraft = { controller.setQuestionDraft(cardQuestion.id, it) },
+                    draft = questionDrafts[cardQuestion.cardKey] ?: QuestionDraft.of(cardQuestion),
+                    onDraft = { controller.setQuestionDraft(cardQuestion.cardKey, it) },
                     onAnswer = { body -> controller.answerQuestion(cardQuestion, body) },
-                    nowMs = System.currentTimeMillis(),
+                    nowMs = com.silencelen.huginn.data.ServerClock.app.nowMs(),
                 )
             }
         }
         }) {
         HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
+        // ⚠ Its own box, as for a session: Ctrl Z in it is for what was written in it.
+        key(draftKey) {
         Composer(
             // Same rule as the phone, read off the detail this view already holds.
             sealedRun = detail?.closed == true,
@@ -514,6 +559,9 @@ fun ChatView(
             onDraft = setDraft,
             onSent = clearDraft,
             onRestore = restoreDraft,
+            back = back,
+            wish = store?.keyboard,
+            wishKey = draftKey,
             history = history,
             onRecord = { store?.sentHistory?.record(draftKey, it) },
             attachments = attachments,
@@ -529,6 +577,7 @@ fun ChatView(
                 store?.setPadRef(padRefKey, null)
             },
         )
+        }
         }
     }
     // `store` is what publishes padsAvailable, so a true there already proves it
@@ -566,6 +615,8 @@ private fun Composer(
     onDraft: (String) -> Unit,
     onSent: () -> Unit,
     onRestore: (String) -> Unit,
+    /** Where this box says how a message comes back to it. */
+    back: Array<((String) -> Unit)?>,
     history: List<String>,
     onRecord: (String) -> Unit,
     attachments: AttachmentController,
@@ -575,11 +626,14 @@ private fun Composer(
     pads: List<com.silencelen.huginn.data.Scratchpad> = emptyList(),
     padRefId: String? = null,
     onPadRef: (String?) -> Unit = {},
+    /** Whose message box is to have the keyboard, and by which key this one is known there. */
+    wish: KeyboardWish? = null,
+    wishKey: String = "",
     /** The message, and the page riding with it — the daemon composes the frame. */
     onSend: (String, String?) -> Unit,
 ) {
     if (sealedRun) {
-        SealedNote(Modifier.fillMaxWidth(), onContinue = onContinueRound)
+        SealedNote(Modifier.padding(vertical = 8.dp).conversationColumn().clip(RoundedCornerShape(10.dp)), onContinue = onContinueRound)
         return
     }
     val pending by attachments.items.collectAsState()
@@ -594,16 +648,33 @@ private fun Composer(
     // FAILED is not something to send a message about, so it does not enable Send
     // on its own — exactly the Electron rule. With several of them the rule is
     // per-item: four uploads and one refusal still have three things to say.
-    val canSend = draft.isNotBlank() || pending.any { it.status != AttachStatus.FAILED }
+    // A page goes alone as well.
+    val chosenPad = pads.firstOrNull { it.id == padRefId }
+    val canSend = draft.isNotBlank() || pending.any { it.status != AttachStatus.FAILED } || chosenPad != null
 
     // Up/Down recalls previously sent messages, like a shell. The reducer is in
-    // :core (HistoryWalk); this holds only the active walk. The composer is
-    // recreated per chat, so a plain remember resets it per conversation.
-    val recall = remember { mutableStateOf<HistoryWalk.Cursor?>(null) }
+    // :core (HistoryWalk); the active walk is kept for each conversation.
+    val recall = remember { wish?.walk(wishKey) ?: mutableStateOf<HistoryWalk.Cursor?>(null) }
+
+    // What the field holds, and not the draft as it was drawn last: Enter comes sooner than the next frame after fast typing or a paste.
+    // At its end: the box takes the keyboard by itself, and what somebody types goes on from there.
+    var field by remember { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
+    if (field.text != draft) field = BoxText.follows(field, draft)
+    val copy = remember { FieldsCopy(field) }
+    SideEffect { copy.drawn(field) }
+
+    val restores: (String) -> Unit = { body ->
+        onRestore(body)
+        // Here as well, or the next letter comes before the box is drawn and writes over it.
+        field = BoxText.follows(field, BoxText.cameBack(body, field.text))
+    }
+    SideEffect { back[0] = restores }
+    DisposableEffect(back) { onDispose { back[0] = null } }
 
     val submit: () -> Unit = {
-        if (canSend) {
-            val body = draft
+        val body = field.text
+        if (body.isNotBlank() || pending.any { it.status != AttachStatus.FAILED } || chosenPad != null) {
+            field = TextFieldValue("")
             if (body.isNotBlank()) onRecord(body)      // recorded BEFORE the send can fail
             recall.value = null
             onSent()
@@ -611,7 +682,7 @@ private fun Composer(
             scope.launch {
                 try {
                     val taken = attachments.take()
-                    val full = composeMessage(body, taken.markers)
+                    val full = composeMessage(body, taken.markers).ifEmpty { if (chosenPad != null) ScratchpadRules.PAGE_ALONE else "" }
                     // Cancellation is cooperative, so a scope killed while take()
                     // was returning would otherwise let this through to a launch
                     // that never runs, and count as sent.
@@ -624,7 +695,7 @@ private fun Composer(
                     // chat mid-upload cancels the send. The draft is already
                     // cleared by then: without this the message is simply gone,
                     // with no error and nothing left to retry from.
-                    if (!posted) onRestore(body)
+                    if (!posted) restores(body)
                 }
             }
         }
@@ -639,20 +710,21 @@ private fun Composer(
         Modifier.fillMaxWidth()
             .attachmentDropTarget(
                 controller = attachments,
-                onText = { onDraft(appendDropped(draft, it)) },
+                // Of what the field holds by now, which may not have been drawn yet.
+                onText = { said -> field = BoxText.follows(field, appendDropped(field.text, said)); onDraft(field.text) },
                 onDragOver = { dragOver = it },
+                onDrops = { wish?.drawn?.settles() },
             )
             .background(
                 if (dragOver) MaterialTheme.colorScheme.surfaceContainerHigh
                 else MaterialTheme.colorScheme.background
             )
-            .padding(12.dp),
+            .padding(vertical = 12.dp).conversationColumn(),
     ) {
         // ONLY when one is set. The empty-state invitation moved into the attach
         // button's chooser; what stays is the mark that a whole page is riding
         // out with this message — beside the file chip on ONE wrapping line, so
         // two attachments cost one band rather than two.
-        val chosenPad = pads.firstOrNull { it.id == padRefId }
         AttachChipRow(
             pending.map { it.chip() },
             attachments::remove,
@@ -674,7 +746,7 @@ private fun Composer(
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { attachments.dismissFailure() }) { Text("dismiss") }
+                TextButton(onClick = { attachments.dismissFailure() }) { Text("Dismiss") }
             }
         }
     // The field owns a TextFieldValue rather than a bare String, because it has
@@ -692,20 +764,21 @@ private fun Composer(
     // cancelled-send, dropped text and suggestion chips all write to; when one of
     // them changes it underneath, this adopts the new text and puts the caret at
     // the end.
-        var field by remember { mutableStateOf(TextFieldValue(draft)) }
-        if (field.text != draft) {
-            field = TextFieldValue(draft, TextRange(draft.length))
-        }
         // The shape is [ComposerFrame], shared with the session composer: below
         // ~560dp of composer the field takes the whole width and Attach, Stop and
         // Send become their own icons on a line beneath it. Nothing about the
         // keyboard moves — see the block below, which is unchanged.
         ComposerFrame(
+            wish = wish,
+            wishKey = wishKey,
+            held = { field.text },
+            puts = { text -> field = TextFieldValue(text, TextRange(text.length)); onDraft(text) },
+            onPaste = { AwtTransfer.consumeClipboard(attachments) },
             value = field,
-            onValueChange = { field = it; onDraft(it.text); exitRecallIfDiverged(recall, it.text) },
+            onValueChange = { said -> copy.after(said, field).let { field = it; onDraft(it.text); exitRecallIfDiverged(recall, it.text) } },
             placeholder = { layout ->
                 if (running) {
-                    "Send anyway — it will queue behind this turn"
+                    SENT_LATER.first()
                 } else {
                     Composer.placeholder(
                         "Message…",
@@ -753,15 +826,18 @@ private fun Composer(
                         val bareArrowOrEsc = !e.isCtrlPressed && !e.isAltPressed &&
                             !e.isMetaPressed && !e.isShiftPressed &&
                             (e.key == Key.DirectionUp || e.key == Key.DirectionDown || e.key == Key.Escape)
+                        val enter = e.key == Key.Enter || e.key == Key.NumPadEnter
                         when {
                             e.type != KeyEventType.KeyDown -> false
-                            e.key == Key.Enter && e.isShiftPressed -> {
+                            // It ends what an input method has begun, and is that one's.
+                            enter && field.composition != null -> true
+                            enter && e.isShiftPressed -> {
                                 val next = newlineIn(field)
                                 field = next
                                 onDraft(next.text)
                                 true
                             }
-                            e.key == Key.Enter -> { submit(); true }
+                            enter -> { submit(); true }
                             // ⚠ TAB IS FOCUS, NOT A CHARACTER. See [tabMove]: it
                             // typed a tab and the ring never left this box, so
                             // Send, the clip and the chips had no keyboard route
@@ -780,7 +856,7 @@ private fun Composer(
                                 TabMove.PREVIOUS -> { focusManager.moveFocus(FocusDirection.Previous); true }
                                 TabMove.NONE -> false
                             }
-                            e.isCtrlPressed && e.key == Key.V -> AwtTransfer.consumeClipboard(attachments)
+                            e.isCtrlPressed && !e.isAltPressed && e.key == Key.V -> AwtTransfer.consumeClipboard(attachments)
                             bareArrowOrEsc -> handleHistoryKey(
                                 e.key, field, recall, history, suppressed = false,
                                 setField = { field = it }, onDraft = onDraft,
@@ -793,6 +869,15 @@ private fun Composer(
 }
 
 /** The turn currently arriving: markdown as it lands, then what it is doing. */
+/** What waited when somebody pressed Stop was not sent, as the line above says. Their words are not lost by that, and one press has them back. */
+@Composable
+private fun UnsentAfterStop(count: Int, onBack: () -> Unit, onDismiss: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        TextButton(onClick = onBack) { Text(if (count == 1) "Put it back in the message box" else "Put them back in the message box") }
+        TextButton(onClick = onDismiss) { Text("Dismiss") }
+    }
+}
+
 @Composable
 private fun StreamingBlock(partial: String, activity: String?) {
     Column(Modifier.fillMaxWidth()) {
@@ -871,11 +956,9 @@ private fun LoadFailed(message: String, onRetry: () -> Unit) {
         verticalArrangement = Arrangement.Center,
     ) {
         Text("Could not load this conversation", style = MaterialTheme.typography.titleMedium)
-        Text(
-            message,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        WithCause(message) {
+            Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         TextButton(onClick = onRetry) { Text("Try again") }
     }
 }

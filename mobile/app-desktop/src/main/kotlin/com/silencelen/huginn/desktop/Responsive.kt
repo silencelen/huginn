@@ -60,17 +60,20 @@ object Responsive {
      * threshold is the single crossing of `w = rail + drawn(w) + min`, solved in
      * closed form; `w - drawn(w)` only rises with `w`, so it is one number per
      * remembered width and cannot flicker at the seam.
+     *
+     * @param text how large the text is drawn, 1 as it was designed. A conversation in larger letters needs more room beside a list; in
+     *   smaller ones it needs no less, for its controls do not shrink.
      */
-    fun foldBelow(persistedListDp: Float): Float {
-        val fixed = RAIL_DP + MIN_CONVERSATION_DP
+    fun foldBelow(persistedListDp: Float, text: Float = 1f): Float {
+        val fixed = RAIL_DP + MIN_CONVERSATION_DP * text.coerceAtLeast(1f)
         val uncapped = fixed + Splitter.clamp(persistedListDp)
         val capped = fixed / (1f - LIST_MAX_FRACTION)
         return maxOf(COMPACT_BELOW_DP, minOf(uncapped, capped))
     }
 
     /** Is this window too narrow for the list and a usable conversation side by side. */
-    fun compact(windowDp: Float, persistedListDp: Float): Boolean =
-        windowDp < foldBelow(persistedListDp)
+    fun compact(windowDp: Float, persistedListDp: Float, text: Float = 1f): Boolean =
+        windowDp < foldBelow(persistedListDp, text)
 
     /**
      * Whether a manual "show the list" on a narrow window survives a resize.

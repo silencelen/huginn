@@ -276,4 +276,14 @@ class TermKeysTest {
             Key.Z to 'z',
         )
     }
+
+    /** As Windows reports it: Ctrl and Alt are down, and the key comes with its character. */
+    @Test
+    fun `AltGr types its character into the pane`() {
+        for ((key, char) in listOf(Key.Q to '@', Key.E to '€', Key.Seven to '{', Key.Eight to '[', Key.Nine to ']', Key.Zero to '}', Key.N to 'ñ')) {
+            assertEquals("$char", text(KeyEvent(key, KeyEventType.KeyDown, codePoint = char.code, isCtrlPressed = true, isAltPressed = true)))
+        }
+        // A real chord of the two has no character.
+        assertEquals("C-q", named(KeyEvent(Key.Q, KeyEventType.KeyDown, codePoint = 17, isCtrlPressed = true, isAltPressed = true)))
+    }
 }

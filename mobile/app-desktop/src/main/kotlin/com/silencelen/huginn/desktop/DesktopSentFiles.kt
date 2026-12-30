@@ -42,7 +42,7 @@ class DesktopSentFiles(
         val dir = Files.createTempDirectory("huginn-sent-").toFile().apply { deleteOnExit() }
         val copy = File(dir, SentFiles.saveName(file)).apply { writeBytes(bytes); deleteOnExit() }
         markOfTheWeb(copy)
-        if (opener(copy)) null else "Nothing on this computer opens it - Download keeps it"
+        if (opener(copy)) null else "No program here opens it. Download saves it."
     }
 
     companion object {

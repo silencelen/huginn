@@ -58,13 +58,13 @@ fun StatusView(status: Status?, plan: Plan?, usage: Usage?, route: String, watch
     ) {
         Text("Status", style = MaterialTheme.typography.titleMedium)
 
-        Section("Host")
+        Section("Your server")
         if (status == null) {
-            Muted("no answer from $route yet")
+            Muted("No answer from your server yet ($route)")
         } else {
-            Field("host", status.host ?: "?")
-            Field("appd", status.appdVersion ?: "?")
-            Field("claude", status.claude ?: "?")
+            Field("name", status.host ?: "?")
+            Field("Huginn", status.appdVersion ?: "?")
+            Field("Claude Code", status.claude ?: "?")
             Field("uptime", humanUptime(status.uptimeSec))
             Field("load", status.load.joinToString(" ") { fmt(it, 2) } + "  (${status.cores} cores)")
             status.disk?.let { Field("disk", "${it.used ?: "?"} / ${it.size ?: "?"} used (${it.usedPercent ?: "?"})") }
@@ -73,8 +73,8 @@ fun StatusView(status: Status?, plan: Plan?, usage: Usage?, route: String, watch
         }
 
         Section("Connection")
-        Field("route", route)
-        Field("watch stream", if (watchConnected) "attached" else "detached")
+        Field("address", route)
+        Field("news from the server", if (watchConnected) "arriving" else "not arriving")
 
         // Both sections are :ui's, drawn from :core's decisions — the same pixels
         // the phone gets, including the extra-usage card this pane never had and

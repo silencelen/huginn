@@ -1,5 +1,6 @@
 package com.silencelen.huginn.desktop.notify
 
+import java.util.concurrent.CompletableFuture
 import com.silencelen.huginn.desktop.PrivateFiles
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -10,6 +11,10 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.nio.channels.FileChannel
+import java.nio.channels.FileLock
+import java.nio.channels.OverlappingFileLockException
+import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.Semaphore
@@ -82,6 +87,8 @@ class SingleInstance private constructor(
     private val portFile: File,
     /** What became of this launch's attempt to hand over before it took the slot. */
     val handoff: Handoff = Handoff.NOBODY,
+    /** Held for as long as this process lives; null where no file could be locked. See [Held]. */
+    private val held: Held? = null,
 ) {
 
     /** What a launch's hand-off came to. */
@@ -100,6 +107,15 @@ class SingleInstance private constructor(
          * itself; this launch took over.
          */
         UNPROVEN,
+    }
+
+    /** The person, asked what to do about a copy that has the place and does not answer. */
+    interface Hung {
+        /** Waits up to [waitMs] for the answer: true opens the app all the same, false leaves it. Null: none yet. */
+        fun openAnyway(waitMs: Long): Boolean?
+
+        /** The question is settled, or needless: the other one has answered. */
+        fun over()
     }
 
     private val stopped = AtomicBoolean(false)
@@ -196,6 +212,42 @@ class SingleInstance private constructor(
         if (!stopped.compareAndSet(false, true)) return
         runCatching { server?.close() }
         runCatching { portFile.delete() }
+        held?.release()
+    }
+
+    /**
+     * ⚠ ONE START AT A TIME. The record names a listener that is already there; two launches in the same moment (an icon pressed twice)
+     * both found none, and both became the app. The lock is the operating system's, on a file beside the record: it is gone with the
+     * process that held it, however that ended.
+     */
+    class Held private constructor(private val channel: FileChannel, private val lock: FileLock) {
+        fun release() {
+            runCatching { lock.release() }
+            runCatching { channel.close() }
+        }
+
+        companion object {
+            /** The lock, and whether somebody else has it. Neither: no such file can be had in [dir]. */
+            fun take(dir: File): Pair<Held?, Boolean> {
+                val channel = try {
+                    PrivateFiles.dir(dir)
+                    FileChannel.open(File(dir, "instance.held").toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+                } catch (_: Exception) {
+                    return null to false
+                }
+                val lock = try {
+                    channel.tryLock()
+                } catch (_: OverlappingFileLockException) {
+                    null // this very process has it
+                } catch (_: Exception) {
+                    runCatching { channel.close() }
+                    return null to false
+                }
+                if (lock != null) return Held(channel, lock) to false
+                runCatching { channel.close() }
+                return null to true
+            }
+        }
     }
 
     companion object {
@@ -305,10 +357,63 @@ class SingleInstance private constructor(
          * Returns null when another instance took delivery — the caller must then
          * exit AT ONCE, before starting any loop or claiming any lease.
          */
-        fun claimOrForward(configDir: File, url: String?): SingleInstance? {
-            val portFile = File(configDir, "instance.lock")
-            val handoff = forward(portFile, url)
+        fun claimOrForward(
+            configDir: File,
+            url: String?,
+            otherDir: File? = placeOfThisLogin(),
+            waitMs: Long = OTHER_START_WAIT_MS,
+            sayAfterMs: Long = SAY_AFTER_MS,
+            onHung: () -> Hung? = { null },
+        ): SingleInstance? {
+            val began = System.nanoTime()
+            // Where the record is, and where it goes when the settings' folder cannot be written (no rights, a full disk).
+            val dirs = listOfNotNull(configDir, otherDir)
+            fun ask(): Handoff {
+                val said = dirs.map { forward(File(it, "instance.lock"), url).also { h -> if (h == Handoff.DELIVERED) return h } }
+                return said.firstOrNull { it != Handoff.NOBODY } ?: Handoff.NOBODY
+            }
+            var handoff = ask()
             if (handoff == Handoff.DELIVERED) return null
+
+            var held: Held? = null
+            val until = System.nanoTime() + waitMs * 1_000_000L
+            var hung: Hung? = null
+            var said = false
+            var asking: CompletableFuture<Handoff>? = null
+            while (true) {
+                var others = false
+                for (d in dirs) {
+                    val (mine, taken) = Held.take(d)
+                    held = mine
+                    others = taken
+                    if (mine != null || taken) break
+                }
+                // Another start has it and is on its way to the door, which it opens right after. One that never does is no reason to
+                // have no app at all: after a few seconds the person is asked, and the clock decides only where nobody can be.
+                if (!others) break
+                if (!said && System.nanoTime() - began >= sayAfterMs * 1_000_000L) { said = true; hung = onHung() }
+                val h = hung
+                if (h == null) {
+                    if (System.nanoTime() >= until) break
+                    Thread.sleep(100)
+                    handoff = ask()
+                    if (handoff == Handoff.DELIVERED) return null
+                    continue
+                }
+                // One that hangs takes its time over each question: that is asked beside the person, who is not to wait for it.
+                val now = asking ?: CompletableFuture.supplyAsync(::ask).also { asking = it }
+                val open = h.openAnyway(100)
+                if (now.isDone) {
+                    asking = null
+                    handoff = runCatching { now.get() }.getOrDefault(Handoff.UNPROVEN)
+                    if (handoff == Handoff.DELIVERED) { h.over(); return null }
+                }
+                if (open == null) continue
+                h.over()
+                if (!open) return null
+                break
+            }
+            hung?.over()
 
             // Either nothing was listening or the record was stale (a crash, a
             // kill -9, a port another account took over). Take over; the file is
@@ -325,21 +430,37 @@ class SingleInstance private constructor(
                 // Running WITHOUT the guard beats refusing to start: what degrades
                 // is protocol activation, and it degrades to opening a second
                 // window rather than to an app that will not launch.
-                return SingleInstance(null, "", portFile, handoff)
+                return SingleInstance(null, "", File(configDir, "instance.lock"), handoff, held)
             }
 
             val secret = SecureRandom().ints(24, 0, ALPHABET.length)
                 .toArray().joinToString("") { ALPHABET[it].toString() }
 
-            runCatching {
-                PrivateFiles.dir(configDir)
-                val record = "${server.localPort}\n$secret\n".toByteArray(Charsets.UTF_8)
-                // Windows keeps the in-place write it always had: no POSIX modes
-                // to get wrong, and the file sits under the user's own profile.
-                if (PrivateFiles.posix) PrivateFiles.replace(portFile, record) else portFile.writeBytes(record)
+            val record = "${server.localPort}\n$secret\n".toByteArray(Charsets.UTF_8)
+            val portFile = dirs.map { File(it, "instance.lock") }.firstOrNull { file ->
+                runCatching {
+                    PrivateFiles.dir(file.parentFile)
+                    // Windows keeps the in-place write it always had: no POSIX modes
+                    // to get wrong, and the file sits under the user's own profile.
+                    if (PrivateFiles.posix) PrivateFiles.replace(file, record) else file.writeBytes(record)
+                }.isSuccess
             }
-            return SingleInstance(server, secret, portFile, handoff)
+            return SingleInstance(server, secret, portFile ?: File(configDir, "instance.lock"), handoff, held)
         }
+
+        /** From when on a launch says that another copy has the place and does not answer. */
+        internal const val SAY_AFTER_MS: Long = 4_000
+
+        /** How long a launch waits for another start to open its door. */
+        internal const val OTHER_START_WAIT_MS: Long = 10_000
+
+        /**
+         * A folder of this login that is not on the disk of the settings. ⚠ ONLY ONE NOBODY ELSE CAN MAKE: a record there is believed,
+         * so a shared /tmp would let another account answer for the app, and be handed this user's links.
+         */
+        private fun placeOfThisLogin(): File? =
+            if (PrivateFiles.posix) System.getenv("XDG_RUNTIME_DIR")?.takeIf { it.startsWith("/") }?.let { File(it, "huginn-desktop-kt") }
+            else System.getenv("LOCALAPPDATA")?.takeIf { it.isNotBlank() }?.let { File(it, "Temp\\huginn-desktop-kt") }
 
         /**
          * Hands [url] to the instance [portFile] records, if one answers there and

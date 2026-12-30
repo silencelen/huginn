@@ -1,5 +1,7 @@
 package com.silencelen.huginn.desktop.core
 
+import kotlin.test.assertNull
+import kotlin.test.assertNotNull
 import com.silencelen.huginn.data.PinnedRoute
 import com.silencelen.huginn.data.RouteKind
 import kotlinx.coroutines.runBlocking
@@ -121,5 +123,39 @@ class CoreBootTest {
         val out = runBlocking { CoreBoot.decide(core, own(), waitForCoreMs = 0) {} }
         assertIs<CoreBoot.Outcome.Direct>(out)
         assertEquals(2, core.looks, "one look to decide, one to say why")
+    }
+
+    /** The first start of a fresh install stood there for 30 s: no token, no core, and no service that could bring one. */
+    @Test
+    fun `a start waits for a core that comes back, starts one that served before, and nothing else holds it up`() {
+        val none = FakeCore(present = false)
+        val said = mutableListOf<String>()
+        var starts = 0
+        fun absent(comesBack: Boolean, served: Boolean, start: Result<Unit> = Result.success(Unit)) =
+            CoreBoot.Absent({ comesBack }, { served }, { starts++; start })
+
+        assertEquals(0L, CoreBoot.waitFor(none, absent(comesBack = false, served = false), said::add))
+        assertEquals(0 to emptyList<String>(), starts to said.toList(), "a fresh install: nothing to say, nothing to start")
+
+        assertEquals(CoreBoot.CORE_RESTART_WAIT_MS, CoreBoot.waitFor(none, absent(comesBack = true, served = true), said::add))
+        assertEquals(0, starts, "a service brings it: this start only waits")
+
+        assertTrue(CoreBoot.waitFor(none, absent(comesBack = false, served = true), said::add) in 1..10_000)
+        assertEquals(1, starts)
+        assertEquals(listOf(CoreBoot.WAITING_FOR_CORE, CoreBoot.STARTING_CORE), said)
+        assertEquals(0L, CoreBoot.waitFor(none, absent(comesBack = false, served = true, start = Result.failure(Exception("no"))), said::add))
+
+        val unasked = CoreBoot.Absent({ error("asked") }, { error("asked") }, { error("started") })
+        assertEquals(0L, CoreBoot.waitFor(FakeCore(), unasked, { error(it) }), "a core that answers needs none of it")
+    }
+
+    /** The app's own screen started the core: the run that began without one goes through it from then on. */
+    @Test
+    fun `a core that comes up later is joined, if it is paired`() = runBlocking {
+        val core = FakeCore()
+        assertEquals("https://192.168.10.20:8787", assertNotNull(CoreBoot.join(core)).url)
+        assertEquals(emptyList(), core.paired.toList())
+        assertNull(CoreBoot.join(FakeCore(st = CoreStatus(version = "2.5.1", paired = false, url = "", pins = emptyList()))))
+        assertNull(CoreBoot.join(FakeCore(present = false)))
     }
 }

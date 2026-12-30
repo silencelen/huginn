@@ -3,6 +3,7 @@ package com.silencelen.huginn.desktop.core
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.ConnectException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -43,7 +44,7 @@ import javax.net.SocketFactory
  *     in OkHttp. Both closed-flavours become the [SocketException] a real socket
  *     throws.
  */
-internal class CoreSocket(private val path: Path) : Socket() {
+internal class CoreSocket(private val path: Path, private val onClose: (CoreSocket) -> Unit = {}) : Socket() {
     private lateinit var ch: SocketChannel
     private lateinit var readSel: Selector
     private lateinit var writeSel: Selector
@@ -52,9 +53,34 @@ internal class CoreSocket(private val path: Path) : Socket() {
     @Volatile private var inShut = false
     @Volatile private var outShut = false
 
+    /** A byte [hungUp] took from the channel, for whoever reads next. */
+    private var ahead = -1
+    @Volatile private var gone = false
+    private val taking = Any()
+
+    /**
+     * Whether the core has closed its end, seen without waiting. Looks at the channel, as only a read tells; a byte that is there is
+     * kept and read first. OkHttp asks that only of a connection that has waited for ten seconds.
+     */
+    fun hungUp(): Boolean = synchronized(taking) {
+        if (closedFlag || ahead >= 0) return closedFlag
+        val one = ByteBuffer.allocate(1)
+        val n = try { ch.read(one) } catch (e: IOException) { -1 }
+        if (n > 0) { ahead = one.get(0).toInt() and 0xff; readSel.wakeup() }
+        gone = n < 0
+        gone
+    }
+
     override fun connect(endpoint: SocketAddress?, timeout: Int) {
         ch = SocketChannel.open(StandardProtocolFamily.UNIX)
-        ch.connect(UnixDomainSocketAddress.of(path)) // local: completes or fails at once
+        try {
+            ch.connect(UnixDomainSocketAddress.of(path)) // local: completes or fails at once
+        } catch (e: ConnectException) {
+            throw e
+        } catch (e: IOException) {
+            // A socket file that is not there is a plain SocketException, which also names a connection that broke. Nothing has left here.
+            throw ConnectException(e.message).apply { initCause(e) }
+        }
         ch.configureBlocking(false)
         readSel = Selector.open()
         writeSel = Selector.open()
@@ -64,7 +90,8 @@ internal class CoreSocket(private val path: Path) : Socket() {
 
     override fun connect(endpoint: SocketAddress?) = connect(endpoint, 0)
     override fun isConnected(): Boolean = ::ch.isInitialized && ch.isConnected
-    override fun isClosed(): Boolean = closedFlag
+    // One whose other end is closed counts as closed: OkHttp asks before it takes one that has waited.
+    override fun isClosed(): Boolean = closedFlag || gone
     override fun isInputShutdown(): Boolean = inShut
     override fun isOutputShutdown(): Boolean = outShut
     override fun setSoTimeout(timeout: Int) { timeoutMs = timeout }
@@ -82,6 +109,7 @@ internal class CoreSocket(private val path: Path) : Socket() {
     override fun close() {
         if (closedFlag) return
         closedFlag = true
+        onClose(this)
         if (!::ch.isInitialized) return
         // Wake both selectors so a read parked in select() sees the close.
         runCatching { readSel.wakeup(); writeSel.wakeup() }
@@ -108,7 +136,9 @@ internal class CoreSocket(private val path: Path) : Socket() {
             try {
                 while (true) {
                     if (closedFlag) throw SocketException("Socket closed")
-                    val n = ch.read(bb)
+                    val n = synchronized(taking) {
+                        if (ahead >= 0) { bb.put(ahead.toByte()); ahead = -1; 1 } else ch.read(bb)
+                    }
                     if (n != 0) return n // data, or -1 at EOF
                     if (deadline == Long.MAX_VALUE) {
                         readSel.select()
@@ -154,7 +184,12 @@ internal class CoreSocket(private val path: Path) : Socket() {
 
 /** Hands OkHttp a [CoreSocket] for every connection. */
 internal class CoreSocketFactory(private val path: Path) : SocketFactory() {
-    override fun createSocket(): Socket = CoreSocket(path)
+    private val open = java.util.concurrent.ConcurrentHashMap.newKeySet<CoreSocket>()
+
+    /** Whether the core has closed one of the connections to it: it was started again, and so the others lead nowhere either. */
+    fun hungUp(): Boolean = open.filter { it.isConnected && it.hungUp() }.isNotEmpty()
+
+    override fun createSocket(): Socket = CoreSocket(path) { open.remove(it) }.also { open.add(it) }
     override fun createSocket(host: String?, port: Int): Socket = createSocket().also { it.connect(null) }
     override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int): Socket = createSocket(host, port)
     override fun createSocket(host: InetAddress?, port: Int): Socket = createSocket("", port)

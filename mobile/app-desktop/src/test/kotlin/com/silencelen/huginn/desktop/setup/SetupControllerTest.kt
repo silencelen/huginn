@@ -458,5 +458,48 @@ class SetupControllerTest {
         assertTrue(SetupController.neverConnected(routeBookEmpty = true, viaCore = false))
         assertFalse(SetupController.neverConnected(routeBookEmpty = true, viaCore = true))
         assertFalse(SetupController.neverConnected(routeBookEmpty = false, viaCore = false))
+        // The address was typed and the token was not: closed there, setup never came back, and every list said it was loading.
+        assertTrue(SetupController.neverConnected(routeBookEmpty = false, viaCore = false, noToken = true))
+        assertFalse(SetupController.neverConnected(routeBookEmpty = false, viaCore = true, noToken = true))
+    }
+
+    @Test
+    fun `a changed field takes the old verdict away, and is checked anew`() {
+        val probes = FakeProbes(routeResult = Result.failure(Exception("Nothing at that address answered as Huginn.")))
+        val c = controller(probes = probes)
+        c.openAt(SetupStep.ROUTE)
+        c.primary()
+        assertTrue(c.state.value.statusOf(SetupStep.ROUTE) is StepStatus.Failed)
+        c.edited()
+        assertEquals(StepStatus.Pending, c.state.value.statusOf(SetupStep.ROUTE))
+        // A pass says nothing of another address either: the button must not walk on with it.
+        probes.routeResult = Result.success("answered")
+        c.primary()
+        c.openAt(SetupStep.ROUTE)
+        assertTrue(c.state.value.statusOf(SetupStep.ROUTE) is StepStatus.Passed)
+        c.edited()
+        assertEquals(StepStatus.Pending, c.state.value.statusOf(SetupStep.ROUTE))
+    }
+
+    @Test
+    fun `a Claude Code that nobody has signed in to is no green tick`() {
+        val said = "/usr/bin/claude — 2.1.4 — ${SetupController.NOT_SIGNED_IN}: open a terminal"
+        val c = controller(probes = FakeProbes(claudeResult = Result.success(said)))
+        c.openAt(SetupStep.CLAUDE)
+        c.primary()
+        assertEquals(StepStatus.Checked(said), c.state.value.statusOf(SetupStep.CLAUDE))
+        assertEquals(said, c.note.value)
+        c.primary()
+        assertTrue(c.state.value.current != SetupStep.CLAUDE, "it holds nobody up")
+    }
+
+    @Test
+    fun `setup that was closed is come back to where it was left`() {
+        val c = controller()
+        c.openAt(SetupStep.TOKEN)
+        c.close()
+        c.resume()
+        assertTrue(c.visible.value)
+        assertEquals(SetupStep.TOKEN, c.state.value.current)
     }
 }

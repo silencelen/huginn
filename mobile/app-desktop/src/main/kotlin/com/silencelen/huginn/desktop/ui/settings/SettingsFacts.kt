@@ -4,6 +4,8 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.silencelen.huginn.settings.TextSize
+import com.silencelen.huginn.settings.ThemeChoice
 import com.silencelen.huginn.data.Account
 import com.silencelen.huginn.data.Device
 import com.silencelen.huginn.data.Headroom
@@ -44,6 +46,8 @@ data class SettingsFacts(
     val present: Boolean = false,
     val notifyEnabled: Boolean = true,
     val closeToTray: Boolean = true,
+    val theme: ThemeChoice = ThemeChoice.SYSTEM,
+    val textSize: Int = TextSize.USUAL,
     /**
      * Whether this machine HAS a system tray. `Main.kt` has always consulted it
      * (`if (closeToTray && isTraySupported) hide else quit()`); the summary and
@@ -220,17 +224,22 @@ object SettingsSummaries {
         // ⚠ THE SETTING IS NOT THE BEHAVIOUR. With no tray there is nothing to
         // close TO, whatever the toggle says, and the app already behaves that way
         // — only this line and the row beneath it claimed otherwise.
-        "appearance" -> when {
-            !f.traySupported -> "closing quits (no system tray here)"
-            f.closeToTray -> "close to tray on"
-            else -> "closing quits"
-        }
+        // Of the look only what they chose themselves.
+        "appearance" -> join(
+            when (f.theme) { ThemeChoice.SYSTEM -> null; ThemeChoice.LIGHT -> "light"; ThemeChoice.DARK -> "dark" },
+            f.textSize.takeIf { it != TextSize.USUAL }?.let { "text $it %" },
+            when {
+                !f.traySupported -> "closing quits (no system tray here)"
+                f.closeToTray -> "close to tray on"
+                else -> "closing quits"
+            },
+        )
 
         "updates" -> join(f.installedVersion.takeIf { it.isNotBlank() }, updateWords(f.update))
 
         "about" -> join(
             f.installedVersion.takeIf { it.isNotBlank() },
-            f.status?.appdVersion?.takeIf { it.isNotBlank() }?.let { "appd $it" },
+            f.status?.appdVersion?.takeIf { it.isNotBlank() }?.let { "Huginn server $it" },
         )
 
         else -> null
@@ -340,6 +349,15 @@ class SettingsPaneState(initial: String?, private val persist: (String) -> Unit)
         arrival++
         select(hit.category.id)
     }
+
+    private val places = HashMap<String, Int>()
+
+    /** How far down somebody was on a page when they left it, to have them there again when they come back. */
+    fun placeOf(page: String): Int = places[page] ?: 0
+    fun leftAt(page: String, place: Int) { places[page] = place }
+
+    /** Settings are closed: a row that was searched for has been found, and coming back is no second search for it. */
+    fun closed() { highlight = null; highlightFor = null }
 
     /** The row to mark in [categoryId], or null when this is not the arrival. */
     fun markFor(categoryId: String): String? =

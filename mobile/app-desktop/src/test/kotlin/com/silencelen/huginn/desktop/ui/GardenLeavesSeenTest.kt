@@ -19,13 +19,6 @@ class GardenLeavesSeenTest : GardenRig() {
     private fun BuddyState.stands() = copy(view = view!!.copy(buddy = view!!.buddy!!.copy(mood = BuddyMood(pose = "idle", mood = "content", energy = 64))))
     private fun left() = asked.any { it.endsWith("/left") }
 
-    /** The client asks again until that is here, before another frame of the page. */
-    private fun has(what: String, there: () -> Boolean) {
-        keeper.look()
-        val end = System.nanoTime() + 10_000_000_000
-        while (!there()) { check(System.nanoTime() < end) { "waited 10 s for $what" }; Thread.sleep(3) }
-    }
-
     private fun ComposeUiTest.begins() {
         far = true
         show()

@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
@@ -57,12 +57,10 @@ fun DevicesPane(store: AppStore) {
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text("No devices yet", style = MaterialTheme.typography.titleMedium)
+            Text("No other computers yet", style = MaterialTheme.typography.titleMedium)
             Text(
-                "A device is another machine that can run work in its own context. " +
-                    "Turn on \"Let huginn run work on this computer\" in Settings, on the machine " +
-                    "you want to offer, and it appears here. A machine with no desktop app " +
-                    "offers itself with \"huginn device on\".",
+                "Another computer can work for Huginn with its own files and programs. On that computer, turn on “Let Huginn work " +
+                "here” in Settings, Devices, or run huginn device on in a terminal. It appears here then.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -83,7 +81,7 @@ fun DevicesPane(store: AppStore) {
     ReadingPane(padding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)) {
         DevicesSection(
             devices = devices,
-            onStart = { d, mode -> scope.launch { store.startChatOn(d.id, mode) } },
+            onStart = { d, mode -> store.keyboard.ahead.begins().let { early -> scope.launch { store.startChatOn(d.id, mode, early) } } },
             onForget = { g -> forgetTarget = g },
             header = null,
             // The machine this window is running on, keyed the way the daemon
@@ -114,14 +112,11 @@ fun DevicesPane(store: AppStore) {
             text = {
                 Text(
                     if (g.serving.isEmpty()) {
-                        "huginn stops offering it work. Nothing changes on ${g.head.name} itself — " +
-                            "if its runner is still going it will enrol again. Stop it there to " +
-                            "make this stick."
+                        "It gets no more work. If Huginn still runs on ${g.head.name}, it comes back by itself: run huginn device " +
+                        "off there to keep it away."
                     } else {
-                        "huginn stops offering it work and its local models. Nothing changes on " +
-                            "${g.head.name} itself — a runner or serving service still going there " +
-                            "simply re-enrols. Stop them there (“huginn device off”, " +
-                            "“huginn local off”) to make this stick."
+                        "It gets no more work, and its local models are not offered. If Huginn still runs on ${g.head.name}, it " +
+                        "comes back by itself: run huginn device off and huginn local off there to keep it away."
                     },
                 )
             },

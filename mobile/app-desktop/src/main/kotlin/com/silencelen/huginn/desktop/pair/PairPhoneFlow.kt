@@ -2,6 +2,7 @@ package com.silencelen.huginn.desktop.pair
 
 import com.silencelen.huginn.desktop.core.CoreClient
 import com.silencelen.huginn.desktop.core.PairPhone
+import com.silencelen.huginn.ui.LinkWords
 import com.silencelen.huginn.ui.pair.QrMatrix
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -100,10 +101,9 @@ class PairPhoneFlow(
         /** What the dialog says for a refusal. A parser's message is never shown: it quotes the answer. */
         fun describe(e: Throwable): String = when {
             e is CoreClient.CoreError && e.status == 409 -> NOT_PAIRED
-            e is CoreClient.CoreError && e.status == 502 -> e.message ?: MALFORMED
-            e is CoreClient.CoreError -> e.message ?: MALFORMED
+            e is CoreClient.CoreError -> LinkWords.of(e, MALFORMED)
             e is SerializationException || e is IllegalArgumentException -> MALFORMED
-            else -> "huginn core did not answer" + (e.message?.let { ": $it" } ?: "")
+            else -> "huginn core did not answer. In a terminal, huginn core status says why."
         }
 
         /**

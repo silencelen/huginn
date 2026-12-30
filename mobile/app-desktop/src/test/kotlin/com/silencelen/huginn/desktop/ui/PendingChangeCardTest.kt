@@ -45,11 +45,11 @@ class PendingChangeCardTest {
         val approved = mutableListOf<Pair<Int, String>>()
         val declined = mutableListOf<String>()
         setContent {
-            HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop, rootSurface = true) {
+            HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop, rootSurface = true) { Unhurried {
                 Box(Modifier.width(600.dp)) {
                     PendingChangeCard(change = change, onApprove = { rev, token -> approved += rev to token }, onDecline = { declined += it }, refusal = "rev 3 moved")
                 }
-            }
+            } }
         }
         waitForIdle()
         onNodeWithTag("change.summary", useUnmergedTree = true).assertTextContains("Add a tester, drop the docs role")
@@ -77,11 +77,11 @@ class PendingChangeCardTest {
             changed = listOf(PendingChanged("firmware", "Tidy the README.\u001B[2J\u2060$tail")),
         )
         setContent {
-            HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop, rootSurface = true) {
+            HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop, rootSurface = true) { Unhurried {
                 Box(Modifier.width(600.dp)) {
                     PendingChangeCard(change = sneaky, onApprove = { _, _ -> }, onDecline = {})
                 }
-            }
+            } }
         }
         waitForIdle()
         onNodeWithTag("change.text.firmware", useUnmergedTree = true).assertIsDisplayed()
@@ -100,11 +100,11 @@ class PendingChangeCardTest {
         val unshown = ProjectPendingChange(rev = 5, token = "x", changed = listOf(PendingChanged("firmware", null)))
         val approved = mutableListOf<Int>()
         setContent {
-            HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop, rootSurface = true) {
+            HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop, rootSurface = true) { Unhurried {
                 Box(Modifier.width(600.dp)) {
                     PendingChangeCard(change = unshown, onApprove = { rev, _ -> approved += rev }, onDecline = {})
                 }
-            }
+            } }
         }
         waitForIdle()
         onNodeWithTag("change.approve", useUnmergedTree = true).assertIsNotEnabled()
@@ -121,11 +121,11 @@ class PendingChangeCardTest {
         val long = ProjectPendingChange(rev = 6, token = "t6", changed = listOf(PendingChanged("firmware", task)))
         val approved = mutableListOf<Int>()
         setContent {
-            HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop, rootSurface = true) {
+            HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop, rootSurface = true) { Unhurried {
                 Box(Modifier.width(600.dp)) {
                     PendingChangeCard(change = long, onApprove = { rev, _ -> approved += rev }, onDecline = {})
                 }
-            }
+            } }
         }
         waitForIdle()
         onNodeWithTag("change.approve", useUnmergedTree = true).assertIsNotEnabled()
@@ -152,11 +152,11 @@ class PendingChangeCardTest {
             changed = listOf(PendingChanged("firmware", task)),
         )
         setContent {
-            HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop, rootSurface = true) {
+            HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop, rootSurface = true) { Unhurried {
                 Box(Modifier.width(600.dp)) {
                     PendingChangeCard(change = two, onApprove = { _, _ -> }, onDecline = {})
                 }
-            }
+            } }
         }
         waitForIdle()
         // The padded prompt folds to three lines and fits; the 120-line task does not.
@@ -172,11 +172,11 @@ class PendingChangeCardTest {
     @Test
     fun `while busy neither verb can be pressed`() = runComposeUiTest {
         setContent {
-            HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop, rootSurface = true) {
+            HuginnTheme(darkTheme = true, monoStyle = MonoStyleDesktop, rootSurface = true) { Unhurried {
                 Box(Modifier.width(600.dp)) {
                     PendingChangeCard(change = change, onApprove = { _, _ -> }, onDecline = {}, busy = true)
                 }
-            }
+            } }
         }
         waitForIdle()
         onNodeWithTag("change.approve", useUnmergedTree = true).assertIsNotEnabled()

@@ -16,6 +16,9 @@ package com.silencelen.huginn.desktop.setup
  * Cleared when the flow closes.
  */
 object SetupDrafts {
+    /** Whether Connect may set huginn core up to start with this computer ([CoreAtBootRow]). */
+    @Volatile var atBoot: Boolean = true
+
 
     /** The address field's current text, as the step body last drew it. */
     @Volatile

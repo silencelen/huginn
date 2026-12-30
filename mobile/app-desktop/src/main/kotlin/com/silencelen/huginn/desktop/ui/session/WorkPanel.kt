@@ -1,12 +1,13 @@
 package com.silencelen.huginn.desktop.ui.session
 
+import com.silencelen.huginn.desktop.ui.common.forText
+import com.silencelen.huginn.desktop.ui.common.conversationColumn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +27,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.Screen
 import com.silencelen.huginn.data.TranscriptPage
+import com.silencelen.huginn.ui.PromptGate
 import com.silencelen.huginn.ui.WorkSummary
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import com.silencelen.huginn.ui.work.PulseDot
@@ -68,16 +70,15 @@ fun StatusBar(sentence: String?, live: Boolean, modifier: Modifier = Modifier) {
     if (sentence == null) return
     Column(
         modifier.fillMaxWidth()
-            .height(STATUS_BAR_HEIGHT)
+            .height(STATUS_BAR_HEIGHT.forText)
             .background(MaterialTheme.colorScheme.background)
             .testTag(STATUS_BAR_TAG),
     ) {
         HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
         Row(
-            Modifier.fillMaxWidth().weight(1f),
+            Modifier.weight(1f).conversationColumn(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Spacer(Modifier.width(14.dp))
             if (live) PulseDot(MaterialTheme.colorScheme.primary) else SettledDot()
             Spacer(Modifier.width(9.dp))
             Text(
@@ -86,7 +87,6 @@ fun StatusBar(sentence: String?, live: Boolean, modifier: Modifier = Modifier) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(end = 14.dp),
             )
         }
     }
@@ -136,8 +136,10 @@ fun rememberStatusLine(
     }
 
     if (!WorkSummary.visible(working, bgWork, lastWorkAt, clock)) return null
-    val live = working || bgWork
+    val asks = screen != null && PromptGate.hasQuestion(screen.prompt, screen.ask, screen.planPending, screen.questions)
+    val live = !asks && (working || bgWork)
     val sentence = WorkSummary.sentence(
+        asks = asks,
         spinner = if (working) screen?.spinner else null,
         working = working,
         tasks = page?.tasks ?: emptyList(),

@@ -79,7 +79,7 @@ class ComposerKeysTest {
         listOf("ChatView.kt", "SessionView.kt").forEach { name ->
             val src = File("src/main/kotlin/com/silencelen/huginn/desktop/ui/$name").readText()
             assertTrue(src.length > 10_000, "$name read as ${src.length} chars — wrong file")
-            val handler = src.substringAfter("e.key == Key.Enter -> { submit(); true }")
+            val handler = src.substringAfter("enter -> { submit(); true }")
                 .substringBefore("else -> false")
             assertTrue(handler.length in 1..3_000, "$name: the composer key handler was not found")
             assertTrue(

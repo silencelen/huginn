@@ -107,10 +107,10 @@ class DeskLowFindingsTest {
     @Test
     fun `the conversation measure is at least the user bubble's ceiling`() {
         assertEquals(Frame.reading, Frame.transcript, "a conversation is a pane that is read")
-        val main = source("Main.kt")
+        val main = source("ui/WindowSurround.kt")
         val bubble = Regex("""userBubbleMaxWidth = (\d+)\.dp""").find(main)
             ?.groupValues?.get(1)?.toInt()
-            ?: error("Main.kt no longer sets userBubbleMaxWidth")
+            ?: error("WindowSurround.kt no longer sets userBubbleMaxWidth")
         assertTrue(
             Frame.transcript.value >= bubble,
             "the column (${Frame.transcript}) must hold the bubble (${bubble}dp)",

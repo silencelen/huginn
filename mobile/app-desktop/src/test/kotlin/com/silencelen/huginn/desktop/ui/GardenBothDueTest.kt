@@ -13,13 +13,6 @@ import kotlin.test.assertTrue
 class GardenBothDueTest : GardenRig() {
     private fun order() = asked.filter { it.endsWith("/carried") || it.endsWith("/left") }.map { it.substringAfterLast('/') }
 
-    /** The client asks again until all of that is here, before another frame of the page. */
-    private fun has(what: String, there: () -> Boolean) {
-        keeper.look()
-        val end = System.nanoTime() + 10_000_000_000
-        while (!there()) { check(System.nanoTime() < end) { "waited 10 s for $what" }; Thread.sleep(3) }
-    }
-
     /** Now both are due, and first it takes what is new to its house, before their eyes. Then it leaves, and they see that as well. */
     private fun ComposeUiTest.takesThatFirst() {
         news = mapOf("w9" to false)
