@@ -87,9 +87,9 @@ cp "$HERE/huginn.sh" "$HOME/.huginn/huginn.sh"
 # reads, and that is not an installer's decision to make.
 #
 # ⚠ AND ~/.profile GETS A DIFFERENT LINE. It is read by /bin/sh logins too, and
-# huginn.sh is bash/zsh source (`[[ ]]`, `${1,,}`, `mapfile`) - sourcing it from
-# dash would spray syntax errors over every login. So that copy is guarded on the
-# shell, and uses `.` rather than the non-POSIX `source`. Both spellings are
+# huginn.sh is bash source (zsh gets a few functions that run it in bash, see its
+# head) - sourcing it from dash would spray syntax errors over every login. So
+# that copy is guarded on the shell, and uses `.` rather than the non-POSIX `source`. Both spellings are
 # known to `huginn uninstall`.
 RCLINE='[ -f ~/.huginn/huginn.sh ] && source ~/.huginn/huginn.sh'
 PROFILELINE='[ -n "${BASH_VERSION-}${ZSH_VERSION-}" ] && [ -f ~/.huginn/huginn.sh ] && . ~/.huginn/huginn.sh'

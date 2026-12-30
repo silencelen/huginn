@@ -226,7 +226,7 @@ function parseFlags(argv, known) {
     // below stores a STRING, and every `if (flags.x)` here reads a non-empty
     // string as yes — so the one spelling somebody reaches for to turn a
     // destructive flag off is the spelling that turns it on.
-    if (['yes', 'system', 'json', 'purge-models', 'purge'].includes(name)) {
+    if (['yes', 'system', 'json', 'purge-models', 'purge', 'asked'].includes(name)) {
       if (eq >= 0) return { error: `--${name} takes no value (write it as --${name})` };
       flags[name] = true; continue;
     }
@@ -516,6 +516,8 @@ const updateElevationRefusal = (detail) =>
 
 /** Where an elevated run is told to leave its mark: see runElevated. */
 const ELEVATED_MARK = 'HUGINN_LOCAL_ELEVATED';
+/** And whose elevated half it is: that run's own `setting-up` does not stop it (anotherOn). */
+const ELEVATED_BY = 'HUGINN_LOCAL_ELEVATED_BY';
 
 /**
  * ⚠ THE MARK, NOT THE STATUS, SAYS WHETHER THE ELEVATED RUN STARTED. pkexec and
@@ -537,6 +539,7 @@ function runElevated(tool, argv) {
       HUGINN_LOCAL_USER: serviceUser(),
       HUGINN_SHIM_SOURCE: process.env.HUGINN_SHIM_SOURCE,
       [ELEVATED_MARK]: mark,
+      [ELEVATED_BY]: process.pid,
     });
     const r = RUN(cmd, args, { stdio: 'inherit' });
     if (r && !r.error && r.status === 0) return { ok: true };
@@ -546,11 +549,16 @@ function runElevated(tool, argv) {
   }
 }
 
+/** The process id of the run this one is the elevated half of, which waits for it; 0 otherwise. */
+let elevatedBy = 0;
+
 /** The elevated half's first act: the mark runElevated looks for. */
 function markElevatedRun() {
   const mark = process.env[ELEVATED_MARK];
   if (!mark) return;
+  elevatedBy = Number(process.env[ELEVATED_BY]) || 0;
   delete process.env[ELEVATED_MARK];   // nothing this run starts writes it again
+  delete process.env[ELEVATED_BY];
   // 'wx': a new file, never through whatever might already be at that name.
   try { fs.writeFileSync(mark, '', { flag: 'wx' }); } catch { /* the parent then has only the status */ }
 }
@@ -697,6 +705,17 @@ function planFor(det, manifest = MANIFEST) {
   return { plan, models, downloads, llamaKey };
 }
 
+/** What this computer can do with it, in words: `plan` said "class C" and nothing else. */
+function planWords(det, plan) {
+  const onCard = String(plan.plan).startsWith('G');
+  const card = det.gpu ? det.gpu.name : null;
+  const how = onCard ? `They run on its graphics card (${card}), so answers come quickly.`
+    : card ? `They run on the processor, as asked, and not on its graphics card (${card}), so answers will be slow.`
+      : 'No graphics card that could run them was found (an NVIDIA card with 8 GB), so they run on the processor and answers will be slow.';
+  const names = plan.models.map((m) => `${m.display}${m.role === 'embed' ? ' (for search)' : ''}`).join(', ');
+  return [`This computer can serve local AI models: ${names}.`, `${how} (class ${det.cls})`];
+}
+
 /** BEFORE any download: need + 2 GiB headroom, both numbers printed. */
 function diskGate(needBytes, freeBytes) {
   const need = needBytes + 2 * GIB;
@@ -782,14 +801,15 @@ function fetchToFile(url, dest, redirects = 0, label = path.basename(dest)) {
   });
 }
 
-/** Download to .dl.tmp, verify sha256 against the pin, then move into place. */
-async function fetchVerified(d, destDir) {
+/** Download to .dl.tmp, verify sha256 against the pin, then move into place. `before` runs only if there is something to download. */
+async function fetchVerified(d, destDir, before = () => {}) {
   fs.mkdirSync(destDir, { recursive: true });
   const dest = path.join(destDir, d.name);
   if (fs.existsSync(dest) && sha256File(dest) === d.sha256) {
     console.log(`  kept    ${d.name} (already present, hash matches)`);
     return dest;
   }
+  before();
   const tmp = dest + '.dl.tmp';
   console.log(`  fetch   ${d.name} (${(d.bytes / (1024 * 1024)).toFixed(0)} MB)`);
   await fetchToFile(d.url, tmp, 0, d.name); // progress names the file, not its .dl.tmp
@@ -1403,6 +1423,210 @@ function seedTokenFromStage() {
   return true;
 }
 
+// ---------------------------------------------- a token nothing here uses
+//
+// ⚠ THE TOKEN OPENS THE WHOLE SERVER, so a copy belongs on this computer only
+// while the tier uses it. `on` used to be handed one before it asked its
+// question, and a No, a Ctrl-C or a refusal left it there, where no verb but
+// uninstall found it. The wrappers ask first and fetch after now (`ask`); what
+// is below takes away what an `on` that ended early, or an earlier version,
+// left behind.
+
+/** How old a copy must be before `status` takes it: `on` may be about to read a newer one. */
+const LEFT_MS = 10 * 60 * 1000;
+/** A mark that cannot be judged by its program counts for this long, and no longer. */
+const RUNNING_MS = 12 * 60 * 60 * 1000;
+/**
+ * The mark of a running `on`: its process id and when that process started.
+ * Every account may read it, because an `on` that runs as root (--system, an
+ * administrator's window) is asked about by programs that do not.
+ */
+const RUNNING = 'setting-up';
+
+/** Something here uses the token, or could: files, not their contents (a torn local.json is a tier). */
+const tierAt = (dir) => fs.existsSync(path.join(dir, 'local.json')) || fs.existsSync(path.join(dir, 'device', 'device.json'));
+const tierHere = () => tierAt(localDir());
+
+/** When the process [pid] started, in the kernel's own count (Linux), '' where that cannot be read. */
+function startOf(pid) {
+  try {
+    const s = fs.readFileSync(`/proc/${pid}/stat`, 'latin1');
+    return s.slice(s.lastIndexOf(')') + 2).split(' ')[19] || '';   // the 22nd field; the name in the 2nd may hold anything
+  } catch { return ''; }
+}
+
+/** Whether the live process [pid] is a huginn-local, going by its name: null where that cannot be read. */
+function namedLikeUs(pid) {
+  if (process.platform === 'win32') {
+    const r = RUN('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH']);
+    const m = String((r && r.stdout) || '').match(new RegExp(`"([^"]+)","${pid}"`));
+    return m ? /^node(\.exe)?$/i.test(m[1]) : null;
+  }
+  try { return fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('huginn-local'); } catch { return null; }
+}
+
+/**
+ * Whether another `on` is at work here: it downloads for minutes with no
+ * local.json yet, and waits as long as a person likes at the password prompt.
+ *
+ * ⚠ WHAT CANNOT BE READ COUNTS AS AT WORK. This read an `on` that ran as root
+ * as "nothing is running", and `status` (the desktop app and doctor ask for it)
+ * took the token away in the middle of its download. A No needs a reason: no
+ * mark, its process is gone, or its number belongs to another program now.
+ */
+function anotherOn(file = P(RUNNING)) {
+  let st;
+  try { st = fs.lstatSync(file); } catch (e) { return e.code !== 'ENOENT' && e.code !== 'ENOTDIR'; }
+  const age = Date.now() - st.mtimeMs;
+  // Where the program cannot be judged: not for ever, and not across a restart.
+  const byAge = () => age < RUNNING_MS && st.mtimeMs > Date.now() - (os.uptime() + 60) * 1000;
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return e.code !== 'ENOENT' && byAge(); }
+  const m = text.match(/^(\d+)(?: (\d+))?\s*$/);
+  if (!m || !Number(m[1])) return age < 60 * 1000;   // being written now, or what a power cut left of it
+  const pid = Number(m[1]);
+  if (pid === process.pid || pid === elevatedBy) return false;
+  const start = startOf(pid);
+  if (m[2] && start) return m[2] === start;
+  try { process.kill(pid, 0); } catch (e) { if (e.code === 'ESRCH') return false; }   // refused: it is there
+  return byAge() && namedLikeUs(pid) !== false;
+}
+
+/**
+ * The copies of the token nothing here uses, by their names alone: on Windows
+ * the core writes one into a folder that no administrator has locked yet, and
+ * a declined administrator window leaves it there. Nothing is read or run from
+ * that folder, and a link in it is not followed.
+ */
+function leftTokens() {
+  const found = [];
+  const look = (dir, re) => {
+    let names = [];
+    try { if (fs.lstatSync(dir).isDirectory()) names = fs.readdirSync(dir); } catch { return; }
+    for (const n of names) if (re.test(n)) found.push(path.join(dir, n));
+  };
+  // Half-written ones too: `appd-token.tmp` is bash's, `.appd-token.<random>` this file's and
+  // PowerShell's, `.appd-token-<random>` the core's and the desktop app's.
+  const within = (dir) => {
+    try { if (!fs.lstatSync(dir).isDirectory() || tierAt(dir)) return; } catch { return; }
+    look(path.join(dir, 'device'), /^(appd-token(\.tmp)?|\.appd-token[.-].+)$/);
+  };
+  const here = localDir();
+  within(here);
+  // A folder that lockTree moved aside took its token with it (asideName).
+  let beside = [];
+  try { beside = fs.readdirSync(path.dirname(here)); } catch { /* nothing there */ }
+  for (const n of beside) if (n.startsWith(`${path.basename(here)}.untrusted-`)) within(path.join(path.dirname(here), n));
+  // Where the Windows doors staged it for the elevated run: the wrapper, and the desktop app.
+  look(path.join(os.homedir(), '.huginn'), /^\.seed-/);
+  if (process.platform === 'win32') look(os.tmpdir(), /^\.huginn-seed-.*\.tmp$/);
+  return found;
+}
+
+/** When something was last downloaded here: an `on` of a version that left no mark is still at work then. */
+function lastDownload() {
+  let at = 0;
+  for (const dir of [P('models'), P('runtime', '.dl')]) {
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch { continue; }
+    for (const n of names) { try { at = Math.max(at, fs.lstatSync(path.join(dir, n)).mtimeMs); } catch { /* gone */ } }
+  }
+  return at;
+}
+
+/**
+ * Removes them, and the tier's folders if that leaves them empty. Returns how
+ * many went and which would not. `olderThan` spares the newer ones.
+ */
+function dropLeftTokens({ olderThan = 0 } = {}) {
+  let removed = 0;
+  const stuck = [];
+  if (anotherOn()) return { removed, stuck };
+  const newest = olderThan ? Date.now() - olderThan : Infinity;
+  if (olderThan && lastDownload() > newest) return { removed, stuck };
+  for (const f of leftTokens()) {
+    try {
+      if (fs.lstatSync(f).mtimeMs > newest || anotherOn()) continue;
+      fs.rmSync(f, { force: true });
+      removed += 1;
+    } catch (e) { if (e.code !== 'ENOENT') stuck.push(f); }
+  }
+  if (removed) {
+    if (!anotherOn()) { try { fs.rmSync(P(RUNNING), { force: true }); } catch { /* its folder stays, then */ } }   // of an `on` that was killed
+    dropEmptyFolders();
+  }
+  return { removed, stuck };
+}
+function dropEmptyFolders() {
+  for (const d of [P('device'), localDir()]) { try { fs.rmdirSync(d); } catch { /* not empty, or not there */ } }
+}
+
+/** What a person is told of it. Never the token. */
+function sayLeftTokens({ removed, stuck }) {
+  if (removed) console.log("removed a copy of the server's token that an earlier set-up left on this computer");
+  for (const f of stuck) console.error(`a copy of the server's token could not be removed: delete ${f}`);
+}
+
+/**
+ * `on` takes its token with it however it ends, unless the tier is there by
+ * then: a No, a refusal, a failed download, Ctrl-C, a closed window.
+ */
+function leaveNoTokenAtExit() {
+  process.once('exit', () => {
+    try { if (parseInt(fs.readFileSync(P(RUNNING), 'utf8'), 10) === process.pid) fs.rmSync(P(RUNNING), { force: true }); } catch { /* no mark */ }
+    if (tierHere()) return;
+    sayLeftTokens({ removed: 0, stuck: dropLeftTokens().stuck });
+    dropEmptyFolders();
+  });
+  for (const [sig, n] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) process.once(sig, () => process.exit(n));
+}
+
+/**
+ * Says that this `on` is at work. False when another one is, also one that
+ * began at the same moment: the mark is a new file or none, and a dead one is
+ * moved away and looked at once more before it goes.
+ *
+ * ⚠ THE FOLDER BELONGS TO THE ACCOUNT AND THIS MAY RUN AS ROOT, so the mark is
+ * written and made readable through its own descriptor, never by its name.
+ */
+function markRunning() {
+  const f = P(RUNNING);
+  for (let i = 0; i < 5; i += 1) {
+    try {
+      fs.mkdirSync(localDir(), { recursive: true, mode: 0o700 });
+      const fd = fs.openSync(f, 'wx', 0o644);
+      try { fs.writeSync(fd, `${process.pid} ${startOf(process.pid)}\n`); fs.fchmodSync(fd, 0o644); } finally { fs.closeSync(fd); }
+      // A slow line needs more than RUNNING_MS for these gigabytes.
+      setInterval(() => { try { fs.lutimesSync(f, new Date(), new Date()); } catch { /* gone */ } }, LEFT_MS).unref();
+      return true;
+    } catch (e) { if (e.code !== 'EEXIST') return true; }   // no mark: `status` goes by the token's age and the downloads
+    if (anotherOn()) return false;
+    const old = `${f}.${process.pid}`;
+    try { fs.renameSync(f, old); } catch { continue; }
+    const taken = anotherOn(old);   // it was replaced by a live one in between: that one goes back
+    if (taken) {
+      try { fs.linkSync(old, f); } catch (e) {   // EEXIST: there is a newer one. Else a disk without hard links.
+        if (e.code !== 'EEXIST') { try { fs.renameSync(old, f); } catch { /* best effort */ } }
+      }
+    }
+    try { fs.rmSync(old, { force: true }); } catch { /* best effort */ }
+    if (taken) return false;
+  }
+  return true;
+}
+
+const atWork = (doing) => `refused: another \`huginn local on\` is at work on this computer, so ${doing}. Wait for it to finish, then look: huginn local status\n`
+  + `If you know that none is (it was ended the hard way), delete ${P(RUNNING)} and run this again.`;
+
+/** Before each download, not at the enrolment after gigabytes: nothing set up here could be offered without the token. */
+function needToken() {
+  let tok = process.env.HUGINN_APPD_TOKEN || '';
+  try { tok = tok.trim() || fs.readFileSync(P('device', 'appd-token'), 'utf8'); } catch { /* none */ }
+  if (tok.trim()) return;
+  console.error("refused: the server's token is not on this computer, so huginn would not take the models once they are here. Nothing more was downloaded. Start again: huginn local on (or the same button in the desktop app)");
+  process.exit(1);
+}
+
 /** icacls the token file to SYSTEM read, the Administrators, and the installer. */
 function restrictTokenFileWin(file) {
   const sid = currentUserSid();
@@ -1802,22 +2026,54 @@ function reportPersistence(conf) {
   console.log(`  persist ${persistenceLine(persistence(conf))}`);
 }
 
-async function cmdOn(flags) {
+/**
+ * What huginn calls this computer's tier unless told otherwise. A host name
+ * that loses letters is told apart by six characters made from the whole of it
+ * (huginn-device safeDeviceName): two of them were both "machine-llm".
+ */
+function defaultDeviceName(host = os.hostname()) {
+  const end = /[^\x00-\x7F]/.test(host) ? `-${crypto.createHash('sha256').update(host).digest('hex').slice(0, 6)}` : '';
+  const name = host.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 34 - end.length);
+  return `${name.replace(/-$/, '') || 'machine'}${end}-llm`;
+}
+
+/**
+ * `huginn local on`. With `askOnly` (the verb `ask`) it is only the first half
+ * of it: every check, the plan and the question, writing nothing. Exit 0 is a
+ * yes. The wrappers run that first, fetch the server's token after it, and then
+ * run `on --asked`, which does not show the plan or ask again (asks-first).
+ */
+async function cmdOn(flags, { askOnly = false } = {}) {
   if (!MANIFEST) { console.error('this file was not generated correctly — run: node scripts/gen-local-manifest.js'); process.exit(2); }
+  if (!askOnly) leaveNoTokenAtExit();
   refuseUnelevated('turning on');
-  if (resolveSystemInstall(flags) === 'done') return;
-  handBackAtExit();
-  lockTree();
-  seedTokenFromStage(); // only after the tree is locked; no-op unless one was staged
+  // Now, not at the enrolment after gigabytes: the server's rule (huginn-device NAME_RE).
+  if (flags.name !== undefined && !/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/.test(flags.name)) {
+    console.error(`refused: huginn does not take the name "${flags.name}": a device name has 1 to 40 letters (a-z), digits, spaces, dots, dashes or underscores, and starts with a letter or a digit`); process.exit(2);
+  }
+  if (anotherOn()) { console.error(atWork('this one did not start')); process.exit(1); }
+  if (!askOnly) {
+    lockTree();
+    // Before the password prompt, which may stay open for as long as it likes. The elevated
+    // half takes the mark over: it goes on when this half is killed.
+    if (!markRunning()) { console.error(atWork('this one did not start')); process.exit(1); }
+    if (resolveSystemInstall(flags) === 'done') return;
+    // The yes was to system services. Without them it is another plan: shown, and asked again.
+    if (flags.lingerFallback) flags.asked = false;
+    handBackAtExit();
+    seedTokenFromStage(); // only after the tree is locked; no-op unless one was staged
+  }
+  const say = (line) => { if (!flags.asked) console.log(line); };
+  const agreed = async (question) => flags.yes || flags.asked || consent(question);
   const det = detectClass();
   if (det.refuse && !flags.adapter) { console.error(`refused: ${det.refuse}`); process.exit(1); }
   if (flags.class) {
     const err = narrowClass(det, flags.class);
     if (err) { console.error(err.error); process.exit(err.exit); }
   }
-  const hostname = os.hostname().toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 34) || 'machine';
-  const conf = loadConf() || {};
-  conf.deviceName = flags.name || conf.deviceName || `${hostname}-llm`;
+  // Before the lock, a tree somebody else planted is not read (localTreeReadable).
+  const conf = (askOnly && !localTreeReadable() ? null : loadConf()) || {};
+  conf.deviceName = flags.name || conf.deviceName || defaultDeviceName();
   conf.url = daemonUrl(flags.url || conf.url);
   if (!conf.url) { console.error('no daemon url — the shell wrapper passes --url (run: huginn local on)'); process.exit(2); }
 
@@ -1852,7 +2108,7 @@ async function cmdOn(flags) {
     const who = await identifyAdapter(url);
     if (who.error) { console.error(`refused: ${who.error}`); process.exit(1); }
     conf.adapter.engine = who.pin;
-    console.log(`  engine  ${url} is served by ${who.line}; this tier talks to that account only`);
+    say(`  engine  ${url} is served by ${who.line}; this tier talks to that account only`);
     const h = await health(conf);
     if (h.refused) { console.error(h.refused); process.exit(1); }
     if (!h.models.length) {
@@ -1873,7 +2129,7 @@ async function cmdOn(flags) {
         console.error(`refused: a KEYLESS completions request to ${url} was answered ${probe} (expected 401/403) — this engine is NOT key-gated, so it is not adoptable. Give llama-server an --api-key-file and try again.`);
         process.exit(1);
       } else {
-        console.log('  ok: keyless completions are refused — the adopted engine enforces its key');
+        say('  ok: keyless completions are refused — the adopted engine enforces its key');
       }
     }
     conf.class = det.refuse ? 'adapter' : det.cls;
@@ -1884,15 +2140,16 @@ async function cmdOn(flags) {
       return { slug, display: n };
     });
     conf.defaultModel = models[0].slug;
-    console.log(`adapter ${kind} at ${url}: ${h.models.length} model(s) — ${h.models.slice(0, 4).join(', ')}${h.models.length > 4 ? ', …' : ''}`);
+    say(`adapter ${kind} at ${url}: ${h.models.length} model(s) — ${h.models.slice(0, 4).join(', ')}${h.models.length > 4 ? ', …' : ''}`);
     // ⚠ RECORDED, not re-derived. `off`, `status` and `update` all ask
     // conf.systemUnits which systemd scope to talk to, and the adapter branch
     // never wrote it — so an adapter runner installed with --system was later
     // looked for on the USER bus, where it does not exist: `status` reported
     // "not installed" for a running service and `off` left it running.
     conf.systemUnits = process.platform === 'win32' ? true : !!flags.system;
+    if (!(await agreed(`Wrap the existing ${kind} at ${url}, install the runner service, and offer "${conf.deviceName}" to huginn at ${conf.url}?`))) process.exit(1);
+    if (askOnly) return;
     installShimCopy();
-    if (!flags.yes && !(await consent(`Wrap the existing ${kind} at ${url}, install the runner service, and offer "${conf.deviceName}" to huginn at ${conf.url}?`))) process.exit(1);
     saveConf(conf);
     settlePersistence(conf);
     // Enrol before the runner service starts — see the managed branch: the
@@ -1911,17 +2168,18 @@ async function cmdOn(flags) {
   if (plan.error) { console.error(`refused: ${plan.error}`); process.exit(1); }
   const needBytes = plan.downloads.reduce((s, d) => s + d.bytes, 0);
   const gate = diskGate(needBytes, freeBytes());
-  console.log(`class ${det.cls}${det.cls !== plan.plan ? ` (serving the ${plan.plan} plan)` : ''}${det.gpu ? ` — GPU ${det.gpu.name} (${det.gpu.uuid})` : ''}`);
-  if (det.note) console.log(`  ${det.note}`);
-  console.log(`  ${gate.line}`);
+  for (const l of planWords(det, plan)) say(l);
+  if (det.note) say(`  ${det.note}`);
+  say(`  ${gate.line}`);
   if (!gate.ok) { console.error('refused: not enough disk'); process.exit(1); }
 
-  console.log('\nThe plan:');
-  for (const d of plan.downloads) console.log(`  ${(d.bytes / (1024 * 1024)).toFixed(0).padStart(6)} MB  ${d.name}`);
-  console.log(`  services ${LLM_SERVICE} + ${RUNNER_SERVICE}${servicePlanLine(flags)}`);
-  console.log(`  llama-swap on 127.0.0.1:8748, api key at ${P('api-key')} — loopback only, authenticated`);
-  console.log(`  device row "${conf.deviceName}" at scope generate → ${conf.url}`);
-  if (!flags.yes && !(await consent('Install all of the above?'))) process.exit(1);
+  say('\nThe plan:');
+  for (const d of plan.downloads) say(`  ${(d.bytes / (1024 * 1024)).toFixed(0).padStart(6)} MB  ${d.name}`);
+  say(`  services ${LLM_SERVICE} + ${RUNNER_SERVICE}${servicePlanLine(flags)}`);
+  say(`  llama-swap on 127.0.0.1:8748, api key at ${P('api-key')} — loopback only, authenticated`);
+  say(`  device row "${conf.deviceName}" at scope generate → ${conf.url}`);
+  if (!(await agreed('Install all of the above?'))) process.exit(1);
+  if (askOnly) return;
 
   conf.mode = 'managed';
   conf.class = det.cls;
@@ -1931,7 +2189,7 @@ async function cmdOn(flags) {
 
   // 1-2: fetch + verify + unpack runtimes
   for (const d of plan.downloads.filter((x) => x.kind !== 'model')) {
-    const file = await fetchVerified(d, P('runtime', '.dl'));
+    const file = await fetchVerified(d, P('runtime', '.dl'), needToken);
     if (d.kind === 'llama') unpack(file, P('runtime', `llama-${MANIFEST.llamaCpp.release}`));
     if (d.kind === 'cudart') unpack(file, path.dirname(serverBinaryPath()));
     if (d.kind === 'swap') unpack(file, P('runtime', `llama-swap-${MANIFEST.llamaSwap.version}`));
@@ -1946,7 +2204,7 @@ async function cmdOn(flags) {
     throw new Error('llama-server not found after unpack — the archive layout changed; refuse and re-pin');
   }
   // 3: models
-  for (const d of plan.downloads.filter((x) => x.kind === 'model')) await fetchVerified(d, P('models'));
+  for (const d of plan.downloads.filter((x) => x.kind === 'model')) await fetchVerified(d, P('models'), needToken);
   // 4: key + config + yaml
   mintKey();
   conf.modelsBySlug = {};
@@ -2040,13 +2298,28 @@ function installRunnerService(flags) {
   else installServiceLinux('runner', { system: !!flags.system });
 }
 
-function consent(question) {
+/**
+ * One line from the person, '' when the input is closed. The input may stay
+ * open after it (`yes |`, ssh without a terminal, a program that asks for the
+ * person), and must not hold this one then: `ask` hung there after a yes.
+ */
+function answer(prompt) {
   return new Promise((resolve) => {
-    process.stdout.write(`${question} [y/N] `);
+    let got = '';
+    const done = () => {
+      process.stdin.removeAllListeners('data');
+      process.stdin.pause();
+      if (process.stdin.unref) process.stdin.unref();
+      resolve(got.split('\n')[0].trim());
+    };
+    process.stdout.write(prompt);
     process.stdin.setEncoding('utf8');
-    process.stdin.once('data', (d) => { process.stdin.pause(); resolve(/^y(es)?$/i.test(String(d).trim())); });
+    process.stdin.on('data', (d) => { got += d; if (got.includes('\n')) done(); });
+    process.stdin.once('end', done);
   });
 }
+
+const consent = async (question) => /^y(es)?$/i.test(await answer(`${question} [y/N] `));
 
 function manifestHash() {
   return crypto.createHash('sha256').update(JSON.stringify(MANIFEST)).digest('hex').slice(0, 16);
@@ -2101,13 +2374,7 @@ function endLeftovers(dir) {
 }
 
 /** The typed confirmation. A y/n is too cheap for a delete this size. */
-function typedDelete(what) {
-  return new Promise((res) => {
-    process.stdout.write(`Type "delete" to remove ${what}: `);
-    process.stdin.setEncoding('utf8');
-    process.stdin.once('data', (d) => { process.stdin.pause(); res(String(d).trim() === 'delete'); });
-  });
-}
+const typedDelete = async (what) => (await answer(`Type "delete" to remove ${what}: `)) === 'delete';
 
 async function cmdOff(flags) {
   const stored = loadConf();
@@ -2116,7 +2383,11 @@ async function cmdOff(flags) {
   // verb — so the SECOND off, the one somebody runs after reading "off, not
   // gone: 12 model file(s) remain", arrives with no config to load. Refusing
   // there would strand the exact files that message just pointed at.
+  if (anotherOn()) { console.error(atWork('nothing was turned off')); process.exit(1); }
+  const left = dropLeftTokens();
+  sayLeftTokens(left);
   if (!stored && !(purging && fs.existsSync(localDir()))) {
+    if (left.removed && !left.stuck.length) { console.log('The local tier is not set up here, so there is nothing else to turn off.'); return; }
     console.error('not set up — nothing to turn off'); process.exit(1);
   }
   // No config left (this is the second run - see probeInstall): read the scope
@@ -2308,7 +2579,9 @@ async function statusInfo() {
 }
 
 async function cmdStatus(flags) {
+  const left = dropLeftTokens({ olderThan: LEFT_MS });
   const s = await statusInfo();
+  if (!flags.json) sayLeftTokens(left);
   if (flags.json) { process.stdout.write(JSON.stringify(s) + '\n'); return; }
   if (!s.setup) { console.log('not set up - run: huginn local on'); return; }
   // The one line grammar (BRAND.md section 3): the one-row raven and the surface,
@@ -2631,7 +2904,6 @@ async function cmdPlan(flags) {
     const err = narrowClass(det, flags.class);
     if (err) { console.error(err.error); process.exit(err.exit); }
   }
-  const hostname = os.hostname().toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 34) || 'machine';
   const conf = loadConf() || {};
   const out = {
     version: VERSION,
@@ -2639,7 +2911,7 @@ async function cmdPlan(flags) {
     platform: process.platform,
     elevated: isElevatedWin(),
     setup: !!conf.mode,
-    deviceName: flags.name || conf.deviceName || `${hostname}-llm`,
+    deviceName: flags.name || conf.deviceName || defaultDeviceName(),
     services: [LLM_SERVICE, RUNNER_SERVICE],
     // What the consent card needs to tell the truth about persistence BEFORE
     // anything is installed. `elevation` is how the one prompt would happen
@@ -2659,6 +2931,7 @@ async function cmdPlan(flags) {
     if (plan.error) { out.refuse = plan.error; }
     else {
       out.plan = plan.plan;
+      out.words = planWords(det, plan);
       out.downloads = plan.downloads.map((d) => ({ kind: d.kind, name: d.name, bytes: d.bytes }));
       out.needBytes = plan.downloads.reduce((s, d) => s + d.bytes, 0);
       const gate = diskGate(out.needBytes, freeBytes());
@@ -2667,12 +2940,13 @@ async function cmdPlan(flags) {
   }
   if (flags.json) { console.log(JSON.stringify(out)); return; }
   if (out.refuse) { console.error(`refused: ${out.refuse}`); process.exit(1); }
-  console.log(`class ${out.cls}${out.cls !== out.plan ? ` (serving the ${out.plan} plan)` : ''}${out.gpu ? ` — GPU ${out.gpu.name}` : ''}`);
+  for (const l of out.words) console.log(l);
   if (out.note) console.log(`  ${out.note}`);
   console.log(`  ${out.gate.line}`);
   for (const d of out.downloads) console.log(`  ${(d.bytes / (1024 * 1024)).toFixed(0).padStart(6)} MB  ${d.name}`);
-  console.log(`  device row "${out.deviceName}" at scope generate`);
+  console.log(`  huginn would show it as "${out.deviceName}", for local models only`);
   if (!out.gate.ok) { console.error('refused: not enough disk'); process.exit(1); }
+  console.log('Nothing was installed. To install it: huginn local on');
 }
 
 // ------------------------------------------------------------------- main
@@ -2703,12 +2977,13 @@ async function main() {
   markElevatedRun();
   const cmd = process.argv[2];
   const rest = process.argv.slice(3);
-  const known = ['class', 'gpu-uuid', 'name', 'url', 'yes', 'system', 'json', 'adapter', 'adapter-url', 'adapter-key', 'adapter-key-file', 'purge-models', 'purge', 'which'];
+  const known = ['class', 'gpu-uuid', 'name', 'url', 'yes', 'system', 'json', 'adapter', 'adapter-url', 'adapter-key', 'adapter-key-file', 'purge-models', 'purge', 'which', 'asked'];
   const parsed = parseFlags(rest, known);
   if (parsed.error) { console.error(`huginn-local ${cmd || ''}: ${parsed.error}`); process.exit(2); }
   const flags = parsed.flags;
   switch (cmd) {
     case 'on': await cmdOn(flags); break;
+    case 'ask': await cmdOn(flags, { askOnly: true }); break;   // the wrappers' first half of `on`
     case 'persist': await cmdPersist(flags); break;
     case 'plan': await cmdPlan(flags); break;
     case 'off': await cmdOff(flags); break;
@@ -2745,7 +3020,7 @@ if (require.main === module) {
     // The pre-existing-tree trust decisions, pure for Linux tests.
     adoptReason, existingTreeAction, asideName, removeLinksIn, treeReadTrusted, parsePathInfo, parseScQuery,
     // The engine key kept off argv: the resolver and the elevated-argv transform.
-    resolveAdapterKey, keyOffElevatedArgv,
+    resolveAdapterKey, keyOffElevatedArgv, planWords, defaultDeviceName,
     // Where the engine identity check is used here (it lives in the shim).
     engineKit, serviceUid, health, identifyAdapter,
     // The elevated hand-back (an update run with sudo writes as root).
@@ -2754,3 +3029,4 @@ if (require.main === module) {
     installServiceWindows,
   };
 }
+// end of huginn-local

@@ -44,7 +44,26 @@
                               (update, solo...)
   huginn solo [name]          attach + detach all OTHER clients
                               (resume solo / full screen)
-  huginn list | ls            list sessions + attach status
+  huginn list | ls            list sessions: who needs you first; what each is
+                              doing, since when, its title, attach status.
+                              Into a pipe: what 'tmux ls' prints.
+                              [--plain: name, state, time, attached and title,
+                              with tabs between them] [--json]
+  huginn show <name>          the last lines of its conversation, and what it
+                              asks, with numbers  [-n LINES: 40] [--json]
+  huginn send <name> "text"   one message to it, without opening it; says
+                              whether it arrived or waits
+                              ('huginn send <name> -' reads stdin; a text that
+                              looks like an option goes behind --)
+  huginn answer <name> <number>
+                              answer what it asks: shows the question and asks
+                              you first; to allow something you type a number
+                              that stands below it [--yes --fingerprint F: for
+                              scripts, F is in 'huginn show <name> --json']
+  huginn wait <name>...       until it is done or needs you
+                              [--for done|needs-you|any] [--timeout 30m];
+                              exit 0: it came, 10: needs you, 11: gone,
+                              124: time over
   huginn status | st          health: uptime, auth, sessions, disk
   huginn rename <old> <new>   rename a session (alias: mv)
   huginn end <name> [--force] soft end: ask Claude to wrap up + commit, then
@@ -53,6 +72,11 @@
                               state)
   huginn rounds               what this host does on a schedule, and what it
                               found
+  huginn rounds run <round>   start one now, beside its schedule: one Claude
+                              Code run, which uses the plan
+  huginn rounds pause <round> do not start it any more, and keep it
+  huginn rounds resume <round>
+                              put it back on its schedule
   huginn headroom [--json]    usage left per account, what huginn moved or is
                               holding, and why
   huginn devices              machines that can run a chat in their own context
@@ -80,7 +104,7 @@
                               [--no-tray | --tray: even from an ssh shell
                               (Linux) | --logon s4u|password: Windows only]
   huginn core status          is the core running and paired, what it offers
-  huginn core start           start it now if it is set up but not running
+  huginn core start           start it now if it is not running
   huginn core pair --url URL  pair it with the server at URL
                               (https://<server>:8787); asks for the token
   huginn core update          take the newest core release (restarts the core)
@@ -93,6 +117,7 @@
   huginn device on            offer this machine
                               [--scope look|work|own] [--root DIR]
                               [--name NAME: how it is listed]
+                              [--claude PATH: the claude program to run]
                               [--act-while-locked | --no-act-while-locked:
                               whether a lock screen withdraws 'act' on this
                               machine (default: it does)]
@@ -119,7 +144,7 @@
   huginn local unit           print the service definitions this tier installs
                               [--system]
   huginn local off            stop serving  [--purge-models] [--purge]
-  huginn kill <name>          hard end: stop the session now
+  huginn kill <name>          hard end: stop the session now (one at a time)
   huginn archive <name>       end it for good and keep the way back: the title,
                               the cwd, a copy of the transcript and the exact
                               'claude --resume' command  [--now: skip wrap-up]
@@ -127,7 +152,9 @@
   huginn revive <id|name>     bring an archived session back to life
   huginn -p "question"        one-shot headless query: reasoning, reading and
                               the web, and nothing that can change anything
-                              (Bash/Edit/Write are denied)
+                              (Bash/Edit/Write are denied); text from a pipe
+                              goes below it: git diff | huginn -p "review it"
+                              (in a loop that reads a list: </dev/null)
   huginn -y "task"            one-shot that may use tools (bash, files, web)
   huginn usage [args]         Claude Code token/cost report (ccusage; default:
                               daily), e.g. huginn usage monthly | session |
@@ -160,7 +187,7 @@
                               the SSH stanza + huginn's own key; --yes: do
                               not ask first]
   huginn version              show client version
-  huginn help | ? | /help     this help
+  huginn help | ? | /help     this help  [<verb>: only what that verb does]
 
   Any verb takes --help for its own usage, answered here without touching the
   host: 'huginn archive --help', 'huginn device --help'.

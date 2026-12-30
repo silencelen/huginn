@@ -46,10 +46,6 @@ line() {   # $1 = ok|fail|warn|skip  $2 = component  $3 = text
 }
 say() { printf '    %s\n' "$*" >&2; }
 die() { line fail "$1" "$2"; exit 1; }
-ask() {   # $1 = question, $2 = preset answer (env), default no
-  if [ -n "$2" ]; then a="$2"; elif has_tty; then printf '    %s [y/N] ' "$1" > /dev/tty; read -r a < /dev/tty || a=""; else a=""; fi
-  case "$a" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
-}
 get() { if command -v curl >/dev/null 2>&1; then curl -fsSL --max-time 60 "$1"; else wget -qO- --timeout=60 "$1"; fi; }
 
 printf '%s(o>%s huginn setup\n' "$(color 95)" "$(color 0)" >&2
@@ -72,13 +68,20 @@ chmod 755 "$T/install.sh"
 line ok release "$TAG, the newest release"
 
 if has_tty; then IN=/dev/tty; else IN=/dev/null; fi
-yes_no() {   # $1 = question, $2 = preset, $3 = default (y|n)
-  if [ -n "$2" ]; then a="$2"
-  elif has_tty; then
+# Only y or yes is a yes and only n or no is a no, in any case. Anything else is
+# asked again, not taken as a No: "Yes" and HUGINN_DEVICE=1 took a computer back
+# that was to stay offered. After three such answers it counts as nobody to ask.
+yes_no() {   # $1 = question, $2 = preset, $3 = what Enter means (y|n), $4 = with nobody to ask (y|n; else n)
+  a="$2"; n=0
+  while :; do
+    case "$a" in [Yy]|[Yy][Ee][Ss]) return 0 ;; [Nn]|[Nn][Oo]) return 1 ;; esac
+    [ -z "$a" ] || say "\"$a\" is neither yes nor no"
+    if [ "$n" -ge 3 ] || ! has_tty; then [ "${4:-n}" = y ]; return; fi
     if [ "$3" = y ]; then printf '    %s [Y/n] ' "$1" > /dev/tty; else printf '    %s [y/N] ' "$1" > /dev/tty; fi
-    read -r a < /dev/tty || a=""; [ -n "$a" ] || a="$3"
-  else a=n; fi
-  case "$a" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
+    read -r a < /dev/tty || :
+    [ -n "$a" ] || a="$3"
+    n=$((n + 1))
+  done
 }
 in_huginn() { bash -c '. "$HOME/.huginn/huginn.sh"; huginn "$@"' _ "$@"; }
 # Where huginn core can run: not Termux (the phone app is the device there).
@@ -138,10 +141,28 @@ else
   fi
   if [ -n "$CORE" ] && [ -n "$PAIRED" ]; then
     printf '\n' >&2
-    # This machine as a device: huginn can run sessions here. Read-only
-    # (scope look) until widened with huginn device on --scope work.
-    if yes_no "Offer this machine to huginn as a device (read-only sessions until you widen it)?" "${HUGINN_DEVICE:-}" y; then
-      if OUT="$(in_huginn device on 2>&1)"; then line ok device "on: huginn can run read-only sessions here (huginn device on --scope work widens it)"
+    # This machine as a device: huginn can run sessions here. Asked of the core
+    # first: a machine that is offered already is said to be, with the scope it
+    # really has, and No takes it back (it used to stay offered, and a Yes said
+    # "read-only" of one at scope work).
+    OFFERED="$(in_huginn device status 2>/dev/null || true)"
+    if printf '%s\n' "$OFFERED" | grep -q '^ *device:  *on '; then
+      case "$(printf '%s\n' "$OFFERED" | sed -n 's/^ *name .* scope \([a-z]*\) [^ ]* root .*/\1/p' | head -n 1)" in
+        work) MAY="scope work: sessions that may change files" ;;
+        own)  MAY="scope own: sessions that may do anything" ;;
+        *)    MAY="scope look: read-only sessions" ;;
+      esac
+      if yes_no "This machine is offered to huginn already ($MAY). Keep it offered?" "${HUGINN_DEVICE:-}" y y; then
+        line ok device "still offered to huginn, $MAY"
+      elif OUT="$(in_huginn device off 2>&1)"; then line skip device "taken back: huginn runs nothing here (huginn device on, any time)"
+      else line fail device "could not take it back:"; printf '%s\n' "$OUT" | sed 's/^/                  /' >&2; fi
+    # Not read, so not known: a yes to "read-only" would narrow one at scope work.
+    elif ! printf '%s\n' "$OFFERED" | grep -q '^ *device:  *off '; then
+      line warn device "huginn core did not say whether this machine is offered, so nothing was changed (huginn device status)"
+    # Read-only is what the question says, so it is what a yes gives, also where
+    # a wider scope was chosen once and the device turned off since.
+    elif yes_no "Offer this machine to huginn as a device (read-only sessions until you widen it)?" "${HUGINN_DEVICE:-}" y; then
+      if OUT="$(in_huginn device on --scope look 2>&1)"; then line ok device "on: huginn can run read-only sessions here (huginn device on --scope work widens it)"
       else line fail device "could not turn it on:"; printf '%s\n' "$OUT" | sed 's/^/                  /' >&2; fi
     else line skip device "not offered (huginn device on, any time)"; fi
     # The local AI tier, only where it would run on a GPU.
@@ -151,7 +172,7 @@ else
         GPU="$(printf '%s' "$PLAN" | sed -n 's/.*"gpu":{"name":"\([^"]*\)".*/\1/p')"
         NEED="$(printf '%s' "$PLAN" | sed -n 's/.*"needBytes":\([0-9]*\).*/\1/p')"
         GB="$(awk -v b="${NEED:-0}" 'BEGIN{printf "%.1f GB", b/1073741824}')"
-        if yes_no "Serve local AI models from this machine's ${GPU:-GPU} ($GB download)?" "${HUGINN_LOCAL:-}" n; then
+        if yes_no "Set up local AI on this computer, on its ${GPU:-GPU} ($GB download)?" "${HUGINN_LOCAL:-}" n; then
           line ok "local AI" "setting up - its own steps follow"
           if in_huginn local on --yes < "$IN"; then line ok "local AI" "serving from the ${GPU:-GPU} (huginn local status)"
           else line fail "local AI" "did not finish (above says why) - run: huginn local on"; fi

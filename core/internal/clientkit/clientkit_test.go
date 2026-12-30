@@ -98,6 +98,38 @@ func TestInstallAndRemoveUnix(t *testing.T) {
 	}
 }
 
+// ~/.huginn/huginn.sh can be a link into a clone: neither the link nor the file it
+// leads to is written over. A link that leads nowhere is replaced.
+func TestInstallLeavesALinkedClient(t *testing.T) {
+	e := Env{GOOS: "linux", Home: t.TempDir(), Shell: "/bin/bash"}
+	mine := filepath.Join(e.Home, "clone.sh")
+	os.MkdirAll(e.Dir(), 0o755)
+	os.WriteFile(mine, []byte("# mine\n"), 0o644)
+	if err := os.Symlink(mine, e.Script()); err != nil {
+		t.Skip("no links here: " + err.Error())
+	}
+	steps, err := Install(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if to, err := os.Readlink(e.Script()); err != nil || to != mine {
+		t.Fatalf("the link was replaced: %q, %v", to, err)
+	}
+	if b, _ := os.ReadFile(mine); string(b) != "# mine\n" {
+		t.Fatalf("the file behind the link was written over: %d bytes", len(b))
+	}
+	if !strings.Contains(strings.Join(steps, "\n"), "left the huginn CLI alone") {
+		t.Fatalf("nothing said about it: %q", steps)
+	}
+	os.Remove(mine)
+	if _, err := Install(e); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(e.Script()); !bytes.Equal(b, shClient) {
+		t.Fatal("a link that leads nowhere was not replaced")
+	}
+}
+
 func TestInstallWindowsProfiles(t *testing.T) {
 	home := t.TempDir()
 	p51 := filepath.Join(home, "Docs", "WindowsPowerShell", "Microsoft.PowerShell_profile.ps1")

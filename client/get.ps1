@@ -58,13 +58,20 @@ _Huginn-UiLine 'ok' 'release' "$tag, the newest release"
 # case-insensitive, and `$gui = $false` once overwrote the [string]$Gui
 # answer with "False", so the desktop question was never asked.
 $canAsk = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
-function Ask-Huginn([string]$q, [string]$preset, [bool]$yesDefault) {
-  if ($preset) { return ($preset -match '^(y|yes)$') }
-  if (-not $canAsk) { return $false }
+# Only y or yes is a yes and only n or no is a no, in any case. Anything else is
+# asked again, not taken as a No: "yeah" and HUGINN_DEVICE=1 took a computer back
+# that was to stay offered. After three such answers it counts as nobody to ask.
+function Ask-Huginn([string]$q, [string]$preset, [bool]$yesDefault, [bool]$nobody = $false) {
   $hint = if ($yesDefault) { '[Y/n]' } else { '[y/N]' }
-  $a = (Read-Host "    $q $hint").Trim()
-  if (-not $a) { return $yesDefault }
-  return ($a -match '^(y|yes)$')
+  $a = $preset.Trim()
+  for ($n = 0; ; $n++) {
+    if ($a -match '^(y|yes)$') { return $true }
+    if ($a -match '^(n|no)$') { return $false }
+    if ($a) { _Huginn-UiNote "'$a' is neither yes nor no" }
+    if ($n -ge 3 -or -not $canAsk) { return $nobody }
+    $a = "$(Read-Host "    $q $hint")".Trim()
+    if (-not $a) { return $yesDefault }
+  }
 }
 
 # THE FIRST QUESTION, before any configuration (owner rule 2026-10-16): with the
@@ -138,10 +145,34 @@ try {
     finally { Remove-Item Env:HUGINN_SETUP, Env:HUGINN_CORE_NOPAIR -ErrorAction SilentlyContinue }
     if ($core -and $paired) {
       Write-Host ''
-      # This machine as a device: huginn can run sessions here. Read-only
-      # (scope look) until widened with huginn device on --scope work.
-      if (Ask-Huginn 'Offer this machine to huginn as a device (read-only sessions until you widen it)?' $env:HUGINN_DEVICE $true) {
-        $out = @(huginn device on 2>&1 | ForEach-Object { "$_" })
+      # This machine as a device: huginn can run sessions here. Asked of the
+      # core first: a machine that is offered already is said to be, with the
+      # scope it really has, and No takes it back (it used to stay offered, and
+      # a Yes said "read-only" of one at scope work).
+      $offered = ''
+      try { $offered = @(huginn device status 2>$null | ForEach-Object { "$_".TrimEnd() }) -join "`n" } catch { $offered = '' }
+      if ($offered -match '(?m)^ *device: +on ') {
+        $scope = if ($offered -cmatch '(?m)^ *name .* scope ([a-z]+) [^ ]* root ') { $Matches[1] } else { 'look' }
+        $may = switch ($scope) {
+          'work'  { 'scope work: sessions that may change files' }
+          'own'   { 'scope own: sessions that may do anything' }
+          default { 'scope look: read-only sessions' }
+        }
+        if (Ask-Huginn "This machine is offered to huginn already ($may). Keep it offered?" $env:HUGINN_DEVICE $true $true) { _Huginn-UiLine 'ok' 'device' "still offered to huginn, $may" }
+        else {
+          $out = @(huginn device off 2>&1 | ForEach-Object { "$_" })
+          if ($LASTEXITCODE -eq 0) { _Huginn-UiLine 'skip' 'device' 'taken back: huginn runs nothing here (huginn device on, any time)' }
+          else { _Huginn-UiLine 'fail' 'device' 'could not take it back:'; $out | ForEach-Object { _Huginn-UiNote $_ } }
+        }
+      }
+      # Not read, so not known: a yes to "read-only" would narrow one at scope work.
+      elseif ($offered -notmatch '(?m)^ *device: +off ') {
+        _Huginn-UiLine 'warn' 'device' 'huginn core did not say whether this machine is offered, so nothing was changed (huginn device status)'
+      }
+      # Read-only is what the question says, so it is what a yes gives, also
+      # where a wider scope was chosen once and the device turned off since.
+      elseif (Ask-Huginn 'Offer this machine to huginn as a device (read-only sessions until you widen it)?' $env:HUGINN_DEVICE $true) {
+        $out = @(huginn device on --scope look 2>&1 | ForEach-Object { "$_" })
         if ($LASTEXITCODE -eq 0) { _Huginn-UiLine 'ok' 'device' 'on: huginn can run read-only sessions here (huginn device on --scope work widens it)' }
         else { _Huginn-UiLine 'fail' 'device' 'could not turn it on:'; $out | ForEach-Object { _Huginn-UiNote $_ } }
       } else { _Huginn-UiLine 'skip' 'device' 'not offered (huginn device on, any time)' }
@@ -154,7 +185,7 @@ try {
       }
       if ($plan -and $plan.gpu -and -not $plan.setup) {
         $gb = '{0:N1} GB' -f ([double]$plan.needBytes / 1GB)
-        if (Ask-Huginn "Serve local AI models from this machine's $($plan.gpu.name) ($gb download; Windows asks for administrator approval)?" $env:HUGINN_LOCAL $false) {
+        if (Ask-Huginn "Set up local AI on this computer, on its $($plan.gpu.name) ($gb download; Windows asks for administrator approval)?" $env:HUGINN_LOCAL $false) {
           $cmd = ". `"$HOME\.huginn\huginn.ps1`"; huginn local on --yes; if (`$LASTEXITCODE) { Read-Host 'It did not finish (above says why). Press Enter to close' }; exit `$LASTEXITCODE"
           $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
           $psExe = (Get-Process -Id $PID).Path

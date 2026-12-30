@@ -162,11 +162,47 @@ function managedLocalTier(conf, localDir) {
   };
 }
 
+/** The server's rule for a device name (appd lib/devices.js NAME_RE), and the same in words. */
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/;
+const NAME_RULE = 'a device name has 1 to 40 letters (a-z), digits, spaces, dots, dashes or underscores, and starts with a letter or a digit';
+
+/**
+ * A name huginn takes, made from one it may refuse (a host name, or one an
+ * earlier version stored): that computer was refused at every start. One that
+ * loses letters ends in six characters made from the whole of it, so that two
+ * computers do not become the same one (the core's SafeDeviceName, to the letter).
+ */
+function safeDeviceName(name) {
+  const n = String(name || '').trim();
+  if (NAME_RE.test(n)) return n;
+  const end = /[^\x00-\x7F]/.test(n) ? `-${crypto.createHash('sha256').update(n).digest('hex').slice(0, 6)}` : '';
+  return (n.replace(/[^A-Za-z0-9 ._-]+/g, '-').replace(/ *-[- ]*/g, '-').replace(/^[ ._-]+/, '')
+    .slice(0, 40 - end.length).replace(/[ ._-]+$/, '') || 'computer') + end;
+}
+
+/**
+ * --root as a job can use it: a whole path to a folder that is there, taken
+ * from the folder the person is in (the service has one of its own).
+ */
+function wholeRoot(root) {
+  let r = String(root).trim();
+  if (!r) return { root: null };
+  if (r === '~' || r.startsWith('~/') || r.startsWith(`~${path.sep}`)) r = path.join(os.homedir(), r.slice(1));
+  let whole;
+  try { whole = path.resolve(r); }
+  catch { return { error: `--root "${root}" cannot be worked out, because the folder this terminal is in is gone; go to another one, or give the whole path` }; }
+  let st = null;
+  try { st = fs.statSync(whole); } catch { /* not there */ }
+  if (!st) return { error: `--root: there is no folder ${whole}` };
+  if (!st.isDirectory()) return { error: `--root: ${whole} is not a folder` };
+  return { root: whole };
+}
+
 function loadConf() {
   let raw = {};
   try { raw = JSON.parse(fs.readFileSync(CONF_FILE, 'utf8')); } catch { /* first run */ }
   const c = { ...DEFAULTS, ...raw };
-  c.name = c.name || os.hostname().slice(0, 40) || 'this machine';
+  c.name = safeDeviceName(c.name || os.hostname());
   // ⚠ STORED UPGRADED, not just dialled upgraded (TLS rule 6): a machine
   // enrolled before 3.11 holds http://<lan-ip>:8787, and `status` printing that
   // after the runner has moved to https:// would be a lie about what is sent.
@@ -1270,6 +1306,10 @@ function runWork(id, item, conf) {
     // guess. It guessed "claude is not on this machine's PATH" — so a deleted
     // work root made every job on the device fail forever with the one piece of
     // advice the operator had already followed.
+    if (!path.isAbsolute(cwd)) {   // stored as it was typed by an earlier version: "." is this service's own folder
+      finish(`${conf.name} cannot start work: its root "${cwd}" is not a whole path. On that computer: huginn device on --root DIR`);
+      return;
+    }
     if (!isDir(cwd)) {
       finish(`${conf.name} cannot start work: ${cwd} is not a directory`);
       return;
@@ -1684,7 +1724,15 @@ async function main() {
         }
         conf.scope = s;
       }
-      if (f.root !== undefined) conf.root = f.root;
+      if (f.root !== undefined) {
+        const w = wholeRoot(f.root);
+        if (w.error) { console.error(termSafe(`huginn-device on: ${w.error}. Nothing was changed.`)); process.exit(2); }
+        conf.root = w.root;
+      }
+      if (f.name !== undefined && !NAME_RE.test(f.name.trim())) {
+        console.error(termSafe(`huginn-device on: huginn does not take the name "${f.name}": ${NAME_RULE}. Nothing was changed.`));
+        process.exit(2);
+      }
       if (f.url !== undefined) conf.url = f.url;
       // Before saveConf, never after: see urlRefusal.
       {
@@ -1698,7 +1746,7 @@ async function main() {
           conf.url = up;
         }
       }
-      if (f.name !== undefined) conf.name = f.name.slice(0, 40);
+      if (f.name !== undefined) conf.name = f.name.trim();
       if (f.claude !== undefined) conf.claude = f.claude;
       // ⚠ SAID OUT LOUD, because the two ends disagreed silently. `root` is the
       // cwd a run STARTS in and the policy matrix only honours it for `work`; an
@@ -1708,7 +1756,7 @@ async function main() {
         console.log('');
         console.log(`  Note: --root is only used at "work" scope. This machine is enrolling as`);
         console.log(`  "${parseScope(conf.scope)}", so work will start in the account's home directory`);
-        console.log(`  instead of ${f.root}. The root is kept in the config in case you narrow the`);
+        console.log(`  instead of ${conf.root}. The root is kept in the config in case you narrow the`);
         console.log('  scope later.');
       }
       saveConf(conf);
@@ -1726,7 +1774,7 @@ async function main() {
         console.log('  This machine has no screen to lock, so it cannot tell when nobody is');
         console.log('  watching — a desktop drops to read-only while locked and this cannot.');
         console.log(`  "${parseScope(conf.scope)}" here means "${parseScope(conf.scope)}", at 3am, unattended.`);
-        console.log('  (That is what "Keep act mode while locked" turns on for a desktop. It is');
+        console.log('  (That is what "Go on working while locked" turns on for a desktop. It is');
         console.log('  already the case here, whatever this machine\'s copy of the setting says.)');
       }
       if (process.platform === 'win32') break; // the desktop app or the manager runs it there
@@ -1961,6 +2009,7 @@ if (require.main === module) {
   main().catch((e) => { console.error(termSafe(`huginn-device: ${e.message}`)); process.exit(1); });
 } else {
   module.exports = {
+    NAME_RE, safeDeviceName, wholeRoot,
     VERSION, MAX_LINE_BYTES, MAX_BATCH_BYTES,
     shrinkLine, batchLines, parseFlags, tokenOrWhy, cwdFor, effectiveScope, allows, argvFor, refusal, runWork,
     workIntake, engineFor,
@@ -1973,3 +2022,4 @@ if (require.main === module) {
     termSafe, CHALLENGE_MAX_BYTES, CHALLENGE_DEADLINE_MS,
   };
 }
+// end of huginn-device

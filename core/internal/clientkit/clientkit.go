@@ -82,6 +82,12 @@ func (e Env) content() []byte {
 	return shClient
 }
 
+// linkLeads: the installed client's name leads to a file (a link to nothing does not).
+func (e Env) linkLeads() bool {
+	fi, err := os.Stat(e.Script())
+	return err == nil && fi.Mode().IsRegular()
+}
+
 // Install writes the client (when it differs) and wires it into the shell's
 // startup files (when it is not there yet). It never touches SSH: pointing the
 // client at a huginn host is `huginn` setup, not a property of the core.
@@ -91,7 +97,12 @@ func Install(e Env) ([]string, error) {
 		return nil, os.ErrNotExist
 	}
 	want := e.content()
-	if have, err := os.ReadFile(e.Script()); err != nil || !bytes.Equal(have, want) {
+	// A link is somebody's own arrangement: a client that lives in a clone or among
+	// their settings. A rename would put a file in its place, and writing through it
+	// would change what it points at.
+	if to, err := os.Readlink(e.Script()); err == nil && e.linkLeads() {
+		steps = append(steps, "left the huginn CLI alone: "+e.Script()+" is a link to "+to)
+	} else if have, err := os.ReadFile(e.Script()); err != nil || !bytes.Equal(have, want) {
 		if err := os.MkdirAll(e.Dir(), 0o755); err != nil {
 			return steps, err
 		}
@@ -280,7 +291,12 @@ func mend(b []byte, line string) ([]byte, bool) {
 }
 
 // replaceFile writes data over file through a temporary file, keeping its mode.
+// Many keep their startup files in a repository and only a link in their home:
+// what the link leads to is written, and the link stays.
 func replaceFile(file string, data []byte) error {
+	if real, err := filepath.EvalSymlinks(file); err == nil {
+		file = real
+	}
 	mode := os.FileMode(0o644)
 	if fi, err := os.Stat(file); err == nil {
 		mode = fi.Mode().Perm()
@@ -377,21 +393,14 @@ func dropLines(file string, lines []string) (hit, other bool, err error) {
 	if !hit {
 		return false, other, nil
 	}
-	fi, _ := os.Stat(file)
-	mode := os.FileMode(0o644)
-	if fi != nil {
-		mode = fi.Mode().Perm()
-	}
 	data := out.Bytes()
 	if o != nil {
 		data = append(b[:2:2], encodeText(out.String(), o)...) // its BOM, then the text
 	}
-	tmp := file + ".huginn-uninstall"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
-		os.Remove(tmp)
+	if err := replaceFile(file, data); err != nil {
 		return false, other, err
 	}
-	return true, other, os.Rename(tmp, file)
+	return true, other, nil
 }
 
 // versionRE reads the client's version constant: HUGINN_VERSION='x.y.z' in

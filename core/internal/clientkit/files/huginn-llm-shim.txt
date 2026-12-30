@@ -938,3 +938,4 @@ if (require.main === module) {
     readProcNet, socketHolders, linuxPeer, peerIdentity, connectEngine, probeEngine, postChat,
   };
 }
+// end of huginn-llm-shim

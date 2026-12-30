@@ -972,7 +972,7 @@ grep -qE '^(set -u|API=|TOKEN_FILE=)' <<<"$LO" \
 # while the host renderers' --help ran to 90, led with an em-dash (PowerShell
 # 5.1 prints mojibake) and opened four different ways. Every one now opens
 # `(o> huginn - <surface>`, is 7-bit, and stops at column 79.
-for r in huginn-archive huginn-devices huginn-rounds huginn-status huginn-llm huginn-headroom huginn-projects; do
+for r in huginn-archive huginn-devices huginn-rounds huginn-status huginn-llm huginn-headroom huginn-projects huginn-sessions; do
   RO=$(server/bin/$r --help 2>/dev/null)
   RLONG=$(awk 'length($0) > 79' <<<"$RO")
   RHI=$(LC_ALL=C grep -P '[^\x00-\x7F]' <<<"$RO")
@@ -1019,7 +1019,7 @@ node scripts/gen-help.js --check >/dev/null 2>&1 \
   && ok "both clients' help bodies match client/help-table.txt" \
   || bad "a client's help body drifted: node scripts/gen-help.js"
 ST_MISS=
-for r in huginn-rounds huginn-devices huginn-headroom huginn-archive huginn-projects huginn-claude-title huginn-status; do
+for r in huginn-rounds huginn-devices huginn-headroom huginn-archive huginn-projects huginn-sessions huginn-claude-title huginn-status; do
   grep -q 'state-table' "server/bin/$r" || ST_MISS="$ST_MISS $r"
 done
 [ -z "$ST_MISS" ] && ok "every state renderer in server/bin reads the state table" \
@@ -1451,6 +1451,14 @@ dt_run 'huginn desktop update'; RC=$?
 dt_publish 9.9.5; dt_run 'huginn desktop update'; RC=$?
 [ "$RC" = 0 ] && [ "$(readlink "$DR/current")" = "versions/9.9.5" ] && grep -q '9.9.2 -> 9.9.5' "$DT/out" \
   && ok "desktop update: 9.9.2 -> 9.9.5 through the verified per-user install" || bad "desktop update (rc=$RC): $(cat "$DT/out")"
+# Two at once: the second one leaves the first one's half-unpacked version alone.
+if command -v flock >/dev/null 2>&1; then
+  dt_publish 9.9.6; mkdir -p "$DR/versions/.tmp-9.9.6"
+  exec 9>"$DR/.lock"; flock 9; dt_run 'huginn desktop update' 9>&-; RC=$?; exec 9>&-
+  [ "$RC" != 0 ] && [ "$(readlink "$DR/current")" = "versions/9.9.5" ] && [ -d "$DR/versions/.tmp-9.9.6" ] && grep -q 'another install' "$DT/out" \
+    && ok "desktop update: while another one runs, it changes nothing and says so" || bad "desktop update beside another (rc=$RC): $(cat "$DT/out")"
+  rm -rf "$DR/versions/.tmp-9.9.6" "$DT/feed/desktop-v9.9.6"
+fi
 rm -rf "$DT/feed/desktop-v9.9.5"; dt_publish 9.9.2
 
 # The listing, per distro: which build is "this machine", and which commands.
@@ -1651,10 +1659,105 @@ FAKE
     && ! grep -q 'Huginn host' <<< "$GD" && ! grep -q 'key       ' <<< "$GD" \
     && ok "get.sh: the desktop path installs the core unpaired and leaves onboarding to the window" \
     || bad "get.sh desktop path drew: $(printf '%s' "$GD" | tail -15)"
+  # Run again on a computer that is offered already. No used to say "not
+  # offered" while it stayed offered, and Yes said "read-only" at scope work.
+  cat > "$GT/paired-core" <<'FAKE'
+#!/bin/sh
+case "$*" in
+  version) echo "(o> huginn 9.9.9 linux/amd64" ;;
+  "core install"*) mkdir -p "$HOME/.local/bin"; cp "$0" "$HOME/.local/bin/huginn" ;;
+  "core status") echo "(o> huginn core 9.9.9  pid 1"; echo "  huginn:  https://192.0.2.10:8787" ;;
+  "device status") cat "$HOME/device-status" ;;
+  "device "*) echo "$*" >> "$HOME/device-asked" ;;
+esac
+FAKE
+  chmod +x "$GT/paired-core"
+  get_again () {   # $1 = the device's scope, or off; $2 = HUGINN_DEVICE; $3 = what is typed (empty: no terminal)
+    rm -rf "$GT/home"; mkdir -p "$GT/home"; touch "$GT/home/.bashrc"
+    if [ "$1" = off ]; then printf '  device:  off  (Off)\n'
+    else printf '  device:  on  (Waiting for work)\n           name box \302\267 scope %s \302\267 root /srv/my scope own x \302\267 act while locked false\n' "$1"
+    fi > "$GT/home/device-status"
+    local -a e=(env -i HOME="$GT/home" PATH="$GT/stub:/usr/bin:/bin" TERM=xterm LANG=C HUGINN_GUI=n HUGINN_LOCAL=n
+                HUGINN_DEVICE="$2" HUGINN_CORE_FILE="$GT/paired-core")
+    if [ -n "$3" ]; then
+      (sleep 3; printf '\n'; sleep 3; printf "$3") | timeout 60 "${e[@]}" script -qfec "sh client/get.sh 192.0.2.10" /dev/null > "$GT/raw3" 2>&1
+    else setsid timeout 60 "${e[@]}" sh client/get.sh 192.0.2.10 > "$GT/raw3" 2>&1 < /dev/null; fi
+    tr '\r' '\n' < "$GT/raw3"; echo "ASKED: $(cat "$GT/home/device-asked" 2>/dev/null | tr '\n' ';')"
+  }
+  GA="$(get_again work n '\n')"
+  grep -q 'taken back' <<< "$GA" && grep -q 'ASKED: device off;$' <<< "$GA" \
+    && ok "get.sh again, No: the device is taken back" || bad "get.sh again, No: $(tail -12 <<< "$GA")"
+  GA="$(get_again work '' '\n')"
+  grep -q 'offered to huginn already (scope work: sessions that may change files)' <<< "$GA" && grep -q 'still offered to huginn, scope work' <<< "$GA" \
+    && ! grep -q 'read-only' <<< "$GA" && grep -q 'ASKED: $' <<< "$GA" \
+    && ok "get.sh again: it says the real scope, and Enter keeps it" || bad "get.sh again, Enter: $(tail -12 <<< "$GA")"
+  GA="$(get_again own '' '')"
+  grep -q 'still offered to huginn, scope own' <<< "$GA" && grep -q 'ASKED: $' <<< "$GA" \
+    && ok "get.sh again with nobody to ask leaves it as it was" || bad "get.sh again, no terminal: $(tail -12 <<< "$GA")"
+  GA="$(get_again off y '\n')"
+  grep -q 'can run read-only sessions' <<< "$GA" && grep -q 'ASKED: device on --scope look;$' <<< "$GA" \
+    && ok "get.sh, Yes to read-only sessions: read-only, whatever scope was set once" || bad "get.sh, Yes: $(tail -12 <<< "$GA")"
+  GA="$(get_again work '' 'ja\nNO\n')"
+  grep -q '"ja" is neither yes nor no' <<< "$GA" && [ "$(grep -o 'Keep it offered?' <<< "$GA" | wc -l)" -ge 2 ] && grep -q 'ASKED: device off;$' <<< "$GA" \
+    && ok "get.sh again: what is neither yes nor no is asked again, and NO takes it back" || bad "get.sh again, ja then NO: $(tail -12 <<< "$GA")"
+  GA="$(get_again off n '\n')"
+  grep -q 'not offered' <<< "$GA" && grep -q 'ASKED: $' <<< "$GA" \
+    && ok "get.sh, No on a computer that is not offered: nothing is done" || bad "get.sh, No: $(tail -12 <<< "$GA")"
   rm -rf "$GT"
 else
   skip "get.sh end to end (no script(1))"
 fi
+# The same step of get.ps1, cut out of it and run on its own: the rest of that
+# file installs into Windows folders.
+if command -v pwsh >/dev/null 2>&1; then
+  GP=$(mktemp -d); STUB_DIRS+=("$GP")
+  cat > "$GP/head.ps1" <<'PS'
+param([string]$state)
+$ErrorActionPreference = 'Stop'
+$canAsk = [bool]$env:TYPED
+function _Huginn-UiLine($m, $c, $t) { Write-Output "$m $c $t" }
+function _Huginn-UiNote($t) { Write-Output "  $t" }
+function Read-Host($q) { Write-Host "ASK $q"; return $env:TYPED }
+function huginn {
+  $global:LASTEXITCODE = 0
+  if ("$args" -ne 'device status') { Write-Host "RAN $args"; return }
+  if ($state -eq 'off') { "  device:  off  (Off)`r"; return }
+  $dot = [char]183
+  "  device:  on  (Waiting for work)`r"
+  "           name box $dot scope $state $dot root C:\my scope own x $dot act while locked false`r"
+}
+PS
+  { cat "$GP/head.ps1"; tr -d '\r' < client/get.ps1 | sed -n '/^function Ask-Huginn(/,/^}/p; /# This machine as a device: huginn can run/,/# The local AI tier, only where/p'; } > "$GP/step.ps1"
+  ps_step () { env HUGINN_DEVICE="$2" TYPED="$3" pwsh -NoProfile -File "$GP/step.ps1" "$1" 2>&1 | tr -d '\r'; }
+  P1="$(ps_step work n '')"; P2="$(ps_step work '' y)"; P3="$(ps_step own '' '')"; P4="$(ps_step off y '')"; P5="$(ps_step work '' n)"
+  grep -q '^RAN device off$' <<< "$P1" && grep -q 'taken back' <<< "$P1" && grep -q '^RAN device off$' <<< "$P5" \
+    && ok "get.ps1 again, No: the device is taken back" || bad "get.ps1 again, No: $P1 / $P5"
+  grep -q 'offered to huginn already (scope work: sessions that may change files)' <<< "$P2" && grep -q 'still offered to huginn, scope work' <<< "$P2" && ! grep -q RAN <<< "$P2" \
+    && grep -q 'still offered to huginn, scope own' <<< "$P3" && ! grep -qE 'RAN|ASK' <<< "$P3" \
+    && ok "get.ps1 again: the real scope is said, a yes keeps it, and nobody to ask leaves it" || bad "get.ps1 again: $P2 / $P3"
+  grep -q '^RAN device on --scope look$' <<< "$P4" && grep -q 'read-only sessions' <<< "$P4" \
+    && ok "get.ps1, Yes to read-only sessions: read-only" || bad "get.ps1, Yes: $P4"
+else
+  skip "get.ps1's device step (no pwsh)"
+fi
+echo
+
+# Which answers take a computer back: only a No.
+if command -v script >/dev/null 2>&1; then
+  RI="$(bash scripts/test-review-installers.sh 2>/dev/null)" && ok "the installers: only a No takes a computer back ($(grep -c '^ok' <<< "$RI") answers)" \
+    || bad "the installers took a computer back: $(grep FAIL <<< "$RI")"
+fi
+# The token of an existing enrolment is reused by `huginn local on`. A copy that
+# failed half way (a full disk) passed for one, and the enrolment failed after
+# the download.
+CT=$(mktemp -d); STUB_DIRS+=("$CT"); mkdir -p "$CT/bin" "$CT/home/.config/huginn"
+printf 'stand-in' > "$CT/home/.config/huginn/appd-token"
+printf '#!/bin/sh\nfor a; do t="$a"; done\nprintf stan > "$t"\necho "cp: No space left on device" >&2\nexit 1\n' > "$CT/bin/cp"; chmod +x "$CT/bin/cp"
+copy_token () { env HOME="$CT/home" PATH="$1$PATH" bash -c '. client/huginn.sh; _huginn_local_token host.example.net "$HOME/tier"' 2>&1; echo "rc=$?"; }
+C1="$(copy_token "$CT/bin:")"; C1F="$(ls -A "$CT/home/tier/device")"; C2="$(copy_token '')"
+grep -q 'rc=1' <<< "$C1" && grep -q 'not save it in' <<< "$C1" && [ -z "$C1F" ] && [ "$C2" = "rc=0" ] && [ "$(cat "$CT/home/tier/device/appd-token")" = stand-in ] \
+  && [ "$(stat -c %a "$CT/home/tier/device/appd-token")" = 600 ] \
+  && ok "sh: local on does not take half a token for one" || bad "sh: local on, a copy that failed: $C1 / left: $C1F / $C2"
 echo
 
 echo "[7/8] the headless runner (client/huginn-device)"
@@ -3091,6 +3194,21 @@ if [ -f "$NSI" ] && [ -f "$REL" ]; then
 else
   skip "desktop uninstaller scope (no $NSI in this tree)"
 fi
+
+echo "[shells/8] the shells, windows and servers people have (scripts/test-client-shells.sh and its two neighbours)"
+# zsh, bash 3.2, a person's own aliases, 40 columns, no ssh set up, a server older
+# than the client, a word too many, completion in both clients. -attack: what goes
+# wrong around the bash client. -update: what `huginn update` may put in place, in both. -links: settings files that are links.
+for SH_T in test-client-shells test-client-shells-attack test-client-verbs test-client-update test-client-links; do
+  SH_OUT=$(bash "scripts/$SH_T.sh" 2>&1); SH_RC=$?
+  SH_N=$(grep -c '^  ok ' <<<"$SH_OUT")
+  if [ "$SH_RC" -eq 0 ] && [ "$SH_N" -gt 0 ]; then
+    ok "$SH_T: $SH_N checks"
+    grep '^  SKIP' <<<"$SH_OUT" >&2
+  else
+    bad "$SH_T FAILED (exit $SH_RC):"; grep -E '^  (FAIL|SKIP)' <<<"$SH_OUT" | head -20 | cut -c1-400 >&2
+  fi
+done
 
 echo "[hardening/8] the host scripts: no token on argv, a proved daemon, clean model output, safe home writes, bounded gates"
 # Five gates of their own, each runnable alone and each with its own WHY: the
