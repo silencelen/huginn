@@ -2,6 +2,10 @@ package com.silencelen.huginn
 
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
+import com.silencelen.huginn.ui.ListStanding
+import com.silencelen.huginn.ui.ListStandings
+import com.silencelen.huginn.ui.growingBar
+import com.silencelen.huginn.ui.high
 import com.silencelen.huginn.ui.system.HouseMenuItem
 import com.silencelen.huginn.ui.system.HouseMenu
 import android.Manifest
@@ -61,6 +65,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -97,13 +102,17 @@ import com.silencelen.huginn.ui.bottomNavInsets
 import com.silencelen.huginn.ui.sideNavInsets
 import com.silencelen.huginn.ui.systemNavPadding
 import com.silencelen.huginn.ui.imeAndSystemNavPadding
+import com.silencelen.huginn.ui.keyboardPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -170,7 +179,8 @@ import com.silencelen.huginn.ui.SendTargetSheet
 import com.silencelen.huginn.ui.SignInDialog
 import com.silencelen.huginn.ui.WebLinks
 import com.silencelen.huginn.ui.StatusScreen
-import com.silencelen.huginn.ui.theme.HuginnTheme
+import com.silencelen.huginn.ui.PhoneLook
+import com.silencelen.huginn.ui.PhoneTheme
 import com.silencelen.huginn.ui.theme.verbInk
 import com.silencelen.huginn.widget.FleetWidget
 import androidx.compose.foundation.background
@@ -207,6 +217,10 @@ class MainActivity : FragmentActivity() {
      */
     private val openTarget = mutableStateOf<OpenTarget?>(null)
     private var targetSeq = 0
+
+    /** Where this start begins, when Android has ended the app since; see [readStart]. */
+    private var start: KeptPlace? = null
+    private var startOver = false
 
     /**
      * A `huginn://pair` link from the system camera or another app, waiting for the app
@@ -271,6 +285,54 @@ class MainActivity : FragmentActivity() {
         if (com.silencelen.huginn.share.ShareRuntime.asker === shareAsker) com.silencelen.huginn.share.ShareRuntime.asker = null
         if (com.silencelen.huginn.share.ShareRuntime.notifier === shareNotifier) com.silencelen.huginn.share.ShareRuntime.notifier = null
         super.onDestroy()
+        // ⚠ FINISHED, NOT ENDED: Back at a root, or swiped away with the app still running behind it. Left on purpose, both.
+        // After the rest is taken down, as the screen says once more where it is while that is done.
+        if (isFinishing) {
+            LastPlace.text = ""
+            val store = SettingsStore(applicationContext)
+            @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+            kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { store.leftOnPurpose() } }
+        }
+    }
+
+    /**
+     * Where to begin. A saved state brings its own place, and only how long ago that was is asked here; without one it is
+     * the place the phone has kept.
+     *
+     * Read before the first frame, so the list is never seen on the way there: the store is open already, for the lock.
+     */
+    private fun readStart(saved: Boolean) {
+        val ended = !LastPlace.seen
+        LastPlace.seen = true
+        val now = System.currentTimeMillis()
+        val text = LastPlace.text ?: runBlocking {
+            runCatching {
+                val store = SettingsStore(applicationContext)
+                // The first start after an update: the version before this kept no more than a session's name.
+                store.place.first().ifEmpty { KeptPlace.ofSession(store.lastOpenSession.first(), now) }
+            }.getOrDefault("")
+        }
+        val at = KeptPlace.decode(text)?.at
+        if (saved) {
+            startOver = ended && at != null && (KeptPlace.tooOld(at, now) || endedBy(FELL_OVER, since = at))
+            return
+        }
+        // The buddy's meadow comes up over whatever is on the screen, and is no place to go to.
+        val sentElsewhere = openTarget.value?.let { !it.buddy } == true
+        start = KeptPlace.toStart(text, now, leftOnPurpose = ended && at != null && endedBy(FELL_OVER + BY_HAND, since = at), sentElsewhere = sentElsewhere)
+    }
+
+    /**
+     * Whether this app has ended [since] then for one of these [reasons]. Android 11 and later say so; before that it
+     * counts as ended by the system. Not only the last end is asked for: a push may have started the app since, with
+     * nothing on the screen, and Android ended that.
+     */
+    private fun endedBy(reasons: Set<Int>, since: Long): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        return runCatching {
+            getSystemService(android.app.ActivityManager::class.java).getHistoricalProcessExitReasons(packageName, 0, 0)
+                .any { it.processName == packageName && it.timestamp >= since && it.reason in reasons }
+        }.getOrDefault(false)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -363,6 +425,7 @@ class MainActivity : FragmentActivity() {
             // by clearing its data, which re-pairs the phone.
             lockEnabledOrLocked { SettingsStore(applicationContext).appLock.first() }
         }
+        PhoneLook.read(this)
         // With the lock ON, the window is SECURE — which is what actually keeps the
         // conversation out of the Recents thumbnail. Set here so a cold start is
         // covered before the first frame; kept in step with the setting by the
@@ -388,11 +451,12 @@ class MainActivity : FragmentActivity() {
         // re-navigated to a notification dealt with long before.
         if (savedInstanceState == null) readTarget(intent)
         else restoreTarget(savedInstanceState)
+        readStart(saved = savedInstanceState != null)
         // This activity is the one that can open Android's screen-capture dialog (and ask for notifications) now.
         com.silencelen.huginn.share.ShareRuntime.asker = shareAsker
         com.silencelen.huginn.share.ShareRuntime.notifier = shareNotifier
         setContent {
-            HuginnTheme {
+            PhoneTheme(this) {
                 // ⚠ THE APP'S PLACE OUTLIVES THE LOCK. The lock replaces the whole
                 // app tree, on purpose: a locked screen narrates nothing and never
                 // counts as looking at a chat. But a tree that leaves composition
@@ -442,7 +506,15 @@ class MainActivity : FragmentActivity() {
                     // something the reader wrote (P-34). Null against a daemon
                     // that does not publish one, which is the old behaviour.
                     val wrapUpPhrase = vm.status.collectAsState().value?.softEndPhrase
+                    // Behind a screen that is off, or another app, nothing counts on.
+                    val shown = remember { MutableStateFlow(true) }
+                    LifecycleStartEffect(shown) { shown.value = true; onStopOrDispose { shown.value = false } }
+                    // One clock for all ages in the lists.
+                    val ages = remember { com.silencelen.huginn.ui.AgeClock() }
+                    LaunchedEffect(ages, shown) { ages.runs(shown) }
                     CompositionLocalProvider(
+                        com.silencelen.huginn.ui.LocalScreenShown provides shown,
+                        com.silencelen.huginn.ui.LocalAgeClock provides ages,
                         LocalAttachmentImages provides vm.attachmentImages,
                         LocalBuddyVoice provides vm.buddy.voice,
                         LocalBuddyPurr provides purr,
@@ -465,6 +537,9 @@ class MainActivity : FragmentActivity() {
                                 },
                                 onLockNow = { lockError.value = null; AppLock.lockedNow = true; locked.value = true },
                                 vm = vm,
+                                start = start,
+                                // Once: the lock composes all of this anew at every unlock.
+                                startOver = { startOver.also { startOver = false } },
                             )
                             }
                         }
@@ -865,27 +940,59 @@ private const val PAD_WATCH_EDITOR = "editor"
 private const val SAVED_TARGET = "huginn.openTarget"
 private const val SAVED_TARGET_SEQ = "huginn.openTargetSeq"
 
+// How the app has ended, for where it begins again (readStart). By somebody's own hand: swiped away among the recent apps,
+// or stopped in the settings. And by itself: a place that brings the app down would do so at every start, and only going to
+// the list gets them in again.
+private val BY_HAND = setOf(android.app.ApplicationExitInfo.REASON_USER_REQUESTED)
+private val FELL_OVER = setOf(
+    android.app.ApplicationExitInfo.REASON_CRASH, android.app.ApplicationExitInfo.REASON_CRASH_NATIVE, android.app.ApplicationExitInfo.REASON_ANR,
+)
+
 // The app tree whose saveable state is held while the lock is up; see setContent.
 private const val APP_STATE_KEY = "app"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HuginnApp(
+internal fun HuginnApp(
     target: OpenTarget? = null,
     /** Called once [target] has been acted on, so it is not acted on again. */
     onTargetHandled: (OpenTarget) -> Unit = {},
     onLockNow: () -> Unit = {},
     vm: HuginnViewModel = viewModel(factory = HuginnViewModel.Factory),
+    /** The place kept on the phone, where Android has ended the app and there is no saved state. */
+    start: KeptPlace? = null,
+    /** The saved state is of long ago: at the list, whatever it says. */
+    startOver: () -> Boolean = { false },
 ) {
     // Sessions is home: the owner's real use is watching and steering the
     // sessions already running, with chats the occasional side door.
-    var tab by rememberSaveable { mutableStateOf(1) }
+    val places = rememberSaveable(saver = Places.Saver) {
+        start?.let { Places(it.way, moved = true) } ?: Places(Way(Stop(Dest.Sessions, Way.SESSIONS_TAB)))
+    }
+    remember(places) { if (startOver()) places.startOver() }
+    var tab by places::tab
     // rememberSaveable, because a fold or a rotate REBUILDS this activity: with a
     // plain remember, unfolding while reading a session threw the reader back to
     // the sessions list every single time. Saved as a short string since Dest is
     // a sealed type Compose cannot bundle on its own.
-    var dest by rememberSaveable(stateSaver = DestSaver) { mutableStateOf<Dest>(Dest.Sessions) }
-    var sessionTab by rememberSaveable { mutableStateOf(0) }
+    // Setting it is going there, with the way back to here (Places).
+    var dest by places::dest
+    var sessionTab by rememberSaveable { mutableStateOf(start?.sessionTab ?: 0) }
+    // What each place on the way keeps of itself: how far down its list was, what was being written in its form.
+    val rooms = rememberSaveableStateHolder()
+    places.onLeft = { gone, behind ->
+        rooms.removeState(destToKey(gone))
+        // A place that was behind takes nothing down any more: its screen has gone already, and left its things for the way back.
+        if (behind) vm.leftForGood(gone)
+    }
+    // Written as somebody goes, and once more as the app is put away: from then on they are away.
+    val keepPlace = { vm.keepPlace(KeptPlace(places.way, System.currentTimeMillis(), sessionTab).encode()) }
+    LaunchedEffect(places.way, sessionTab) { keepPlace() }
+    LifecycleStartEffect(Unit) { onStopOrDispose { keepPlace() } }
+    // Another server has none of what was open on the last one.
+    val serverMoves by vm.serverMoves.collectAsState()
+    var movesSeen by remember { mutableStateOf(serverMoves) }
+    LaunchedEffect(serverMoves) { if (serverMoves != movesSeen) { movesSeen = serverMoves; places.gone(::ofOneServer) } }
     // Saveable for the reason `dest` is: a fold or a rotate while the sheet is
     // open must not drop the share. See [PendingShareSaver].
     var pendingShare by rememberSaveable(stateSaver = PendingShareSaver) { mutableStateOf<OpenTarget?>(null) }
@@ -897,7 +1004,7 @@ fun HuginnApp(
     // Its garden has a tab. Where there is none, nobody stays in it, and nobody comes back to it from the settings.
     val gardenTab by vm.buddy.gardenTab.collectAsState()
     val noGarden by vm.buddy.noGarden.collectAsState()
-    LaunchedEffect(noGarden, dest) { if (noGarden && dest is Dest.Garden) { tab = 1; dest = Dest.Sessions } }
+    LaunchedEffect(noGarden, dest) { if (noGarden && dest is Dest.Garden) places.gone(Dest.Garden) }
 
     // What is on screen, published for notification suppression: a buzz about the
     // conversation the reader is already watching carries nothing. Cleared when
@@ -951,7 +1058,9 @@ fun HuginnApp(
     //    list fetch can answer — opening a pane addressing a session the daemon
     //    no longer has is a flash of a broken screen on every launch. This is
     //    the desktop's `restoreLanding` rule, which has held since it shipped.
-    var restored by rememberSaveable { mutableStateOf(false) }
+    //
+    // A start that is told where to begin has no need of it (readStart, which reads the older version's name too).
+    var restored by rememberSaveable { mutableStateOf(start != null || target != null) }
     val lastOpen by vm.lastOpenSession.collectAsState()
     val sessionsForRestore by vm.sessions.collectAsState()
     LaunchedEffect(restored, lastOpen, sessionsForRestore, target) {
@@ -965,6 +1074,12 @@ fun HuginnApp(
         dest = Dest.SessionView(name)
     }
 
+    // What was open when the app was ended may have gone since. It is off the way then, without a word: nobody did anything
+    // just now. A chat says so itself, when it is asked for (vm.chatMissing).
+    LaunchedEffect(sessionsForRestore) {
+        if (sessionsForRestore.isNotEmpty()) places.gone { d -> d is Dest.SessionView && d != dest && sessionsForRestore.none { it.name == d.name } }
+    }
+
     // Navigation asked for by a notification tap, applied here rather than in the
     // initial state so that a tap arriving at an app that is ALREADY open moves it
     // too — the common case, and the one the previous read-once version missed.
@@ -972,6 +1087,7 @@ fun HuginnApp(
         val t = target ?: return@LaunchedEffect
         // An app that has only just begun does not know yet whether there is one. Where there is none nobody stays in it, see above.
         val over = t.buddy || t.garden && noGarden
+        places.arriving = true
         when {
             // Read here as well: where that session is open already, nothing above changes.
             t.session != null -> { tab = 1; dest = Dest.SessionView(t.session); vm.stopRead(t.session) }
@@ -1018,6 +1134,7 @@ fun HuginnApp(
                 pendingShare = t
             }
         }
+        places.arriving = false
         // ⚠ HANDED BACK, so it is acted on once. The lock composes this tree
         // afresh on every unlock, which ran a target still standing all over
         // again. A target that landed is also a choice the cold-start restore
@@ -1039,6 +1156,7 @@ fun HuginnApp(
     // without the list beside it.
     val archiveRows by vm.archives.collectAsState()
     val archiveRead by vm.archiveRead.collectAsState()
+    val archiveError by vm.archiveError.collectAsState()
     val rounds by vm.rounds.collectAsState()
     val questionDrafts by vm.questionDrafts.collectAsState()
     val agentRequests by vm.agentRequests.collectAsState()
@@ -1060,7 +1178,9 @@ fun HuginnApp(
     val padNote by vm.padSaver.note.collectAsState()
     val overview by vm.overview.collectAsState()
     val sessionGraph by vm.sessionGraph.collectAsState()
-    val overviewNote by vm.overviewNote.collectAsState()
+    val mapStanding by vm.mapStanding.collectAsState()
+    val mapOlder by vm.mapOlder.collectAsState()
+    val mapLayout by vm.mapLayout.collectAsState()
     val metaGoals by vm.metaSaver.goals.collectAsState()
     val metaNotes by vm.metaSaver.notes.collectAsState()
     val metaSaveState by vm.metaSaver.state.collectAsState()
@@ -1103,6 +1223,37 @@ fun HuginnApp(
     // phone and finding an empty field is the same loss as landing back on the
     // sessions list, and on a screen somebody opened to search.
     var settingsQuery by rememberSaveable { mutableStateOf("") }
+    // The same for a page, a project and an archive: whoever comes back to one that is no more is where they came from. One
+    // that they have just made is not on the list yet, and stays. So does a page with words that are not saved: they are
+    // nowhere else.
+    //
+    // ⚠ AT EVERY ANSWER, one that changes nothing too: with the first that has it they are there (Places.arrived), and
+    // what is deleted after that takes nobody out of what they are at.
+    val answered: (ofHere: Boolean, there: (Dest) -> Boolean) -> Unit = { ofHere, there ->
+        val here = dest
+        places.gone { d -> (d != here || places.cameBack) && !there(d) }
+        if (ofHere && dest == here) places.arrived()
+    }
+    val padAnswers by vm.padAnswers.collectAsState()
+    LaunchedEffect(padAnswers) {
+        if (padAnswers > 0) answered(dest is Dest.Scratchpad) { d ->
+            d !is Dest.Scratchpad || vm.scratchpads.value.any { it.id == d.id } || vm.padSaver.owes(d.id)
+        }
+    }
+    val projectAnswers by vm.projectAnswers.collectAsState()
+    LaunchedEffect(projectAnswers) {
+        if (projectAnswers > 0) answered(dest is Dest.Project) { d -> d !is Dest.Project || vm.projects.value.any { it.id == d.id } }
+    }
+    val archiveAnswers by vm.archiveAnswers.collectAsState()
+    LaunchedEffect(archiveAnswers) {
+        if (archiveAnswers > 0) answered(dest is Dest.ArchiveTranscript) { d -> d !is Dest.ArchiveTranscript || vm.archives.value.any { it.id == d.id } }
+    }
+    // A session says so itself, with its first screen: the last one's has been taken away before this one is asked for.
+    LaunchedEffect(dest) {
+        if (dest !is Dest.SessionView) return@LaunchedEffect
+        vm.screen.first { it != null }
+        places.arrived()
+    }
     val nowMs = screenClock()
     val sessions by vm.sessions.collectAsState()
     val status by vm.status.collectAsState()
@@ -1136,7 +1287,7 @@ fun HuginnApp(
     }
     val statusError by vm.statusError.collectAsState()
     val loading by vm.loading.collectAsState()
-    val connected by vm.connected.collectAsState()
+    val standings by vm.listStandings.collectAsState()
     val toast by vm.toast.collectAsState()
     val baseUrl by vm.baseUrl.collectAsState()
     val token by vm.token.collectAsState()
@@ -1161,12 +1312,14 @@ fun HuginnApp(
     val claudeSettingsAvailable by vm.claudeSettingsAvailable.collectAsState()
     val chatStarted by vm.chatStarted.collectAsState()
     val chatGone by vm.chatGone.collectAsState()
+    val chatRecord by vm.chatRecord.collectAsState()
     val chatWaking by vm.chatWaking.collectAsState()
     val models by vm.models.collectAsState()
     val transcript by vm.transcript.collectAsState()
     val hasEarlier by vm.hasEarlier.collectAsState()
     val historyLoad by vm.historyLoad.collectAsState()
     val historyReveal by vm.historyReveal.collectAsState()
+    val historyStays by vm.historyStays.collectAsState()
     val personIndex by vm.personIndex.collectAsState()
     val historyDetachedAt by vm.historyDetachedAt.collectAsState()
     val historyLater by vm.historyLater.collectAsState()
@@ -1298,9 +1451,14 @@ fun HuginnApp(
     val sessionGone by vm.sessionGone.collectAsState()
     LaunchedEffect(sessionGone) {
         sessionGone?.let { gone ->
-            if ((dest as? Dest.SessionView)?.name == gone) dest = Dest.Sessions
+            places.gone(Dest.SessionView(gone))
             vm.sessionGoneHandled()
         }
+    }
+
+    val chatMissing by vm.chatMissing.collectAsState()
+    LaunchedEffect(chatMissing) {
+        chatMissing?.let { if (places.cameBack || dest != Dest.Chat(it)) places.gone(Dest.Chat(it)); vm.chatMissingHandled() }
     }
 
     val context = LocalContext.current
@@ -1337,8 +1495,7 @@ fun HuginnApp(
         voiceReady = granted
         if (!granted) {
             vm.showToast(
-                "Microphone permission was not granted — enable it under App info → " +
-                    "Permissions, or use the dictation mic, which needs none."
+                "Huginn may not use the microphone. Allow it in Android under App info, Permissions."
             )
         }
     }
@@ -1381,14 +1538,13 @@ fun HuginnApp(
     val onTab: (Int) -> Unit = { i ->
         // Its own tab again: out of the house they are in.
         if (i == GARDEN_TAB && dest is Dest.Garden) vm.buddy.visit.leave()
-        tab = i
-        dest = when (i) {
+        places.tapped(i, when (i) {
             0 -> Dest.Chats
             1 -> Dest.Sessions
             3 -> Dest.Rounds
             GARDEN_TAB -> Dest.Garden
             else -> Dest.Status
-        }
+        })
         vm.refreshAll()
     }
 
@@ -1399,9 +1555,10 @@ fun HuginnApp(
         dest is Dest.ArchiveTranscript
     // The system gesture, going where the arrow goes. Without this the commonest
     // gesture on the phone closed the app from every child screen.
-    androidx.activity.compose.BackHandler(enabled = isChild) {
-        backFrom(dest, tab)?.let { dest = it }
-    }
+    //
+    // ⚠ ON ONLY WHERE THERE IS A WAY BACK, never "on, and then nothing": Android shows what is behind the app while a
+    // finger is still on its way in from the edge, and it goes by this alone (enableOnBackInvokedCallback).
+    androidx.activity.compose.BackHandler(enabled = places.canGoBack) { places.back() }
     val visit = vm.buddy.visit
     val title = when (val d = dest) {
         // The TAB's name, not the app's. "Huginn" was the title on one of four
@@ -1470,7 +1627,7 @@ fun HuginnApp(
             onOpenUrl = { url ->
                 when {
                     WebLinks.browsable(url) == null ->
-                        vm.showToast("Not opened: the sign-in link is not an http(s) address")
+                        vm.showToast("Not opened: the server gave a sign-in link that is not a web address.")
                     !openWebLink(context, url) -> vm.copy(url, "sign-in URL")
                 }
             },
@@ -1491,7 +1648,7 @@ fun HuginnApp(
                     val to = renameText.trim().lowercase().replace(Regex("[^a-z0-9_]"), "_")
                     if (to.isNotEmpty() && to != from) {
                         vm.renameSession(from, to)
-                        dest = Dest.SessionView(to)
+                        places.renamed(Dest.SessionView(from), Dest.SessionView(to))
                     }
                     renameTarget = null
                 }) { Text("Rename") }
@@ -1519,11 +1676,11 @@ fun HuginnApp(
         AlertDialog(
             onDismissRequest = { killTarget = null },
             title = { com.silencelen.huginn.ui.ConfirmTitle(EndVerbs.HARD, name) },
-            text = { Text("Ends the tmux session and whatever Claude is doing in it.") },
+            text = { Text("It stops at once, with everything running in it. Unsaved work is lost.") },
             confirmButton = {
                 TextButton(onClick = {
                     vm.killSession(name)
-                    if ((dest as? Dest.SessionView)?.name == name) dest = Dest.Sessions
+                    places.gone(Dest.SessionView(name))
                     killTarget = null
                 }) { Text("Kill") }
             },
@@ -1536,9 +1693,8 @@ fun HuginnApp(
             title = { com.silencelen.huginn.ui.ConfirmTitle(EndVerbs.SOFT, name) },
             text = {
                 Text(
-                    "Sends Claude the wrap-up instruction (finish, commit, prepare to end). " +
-                        "If auto-end is on for the host, the session ends on its own once it settles; " +
-                        "a wrap-up question keeps it open.",
+                    "Claude is asked to finish, commit its work and get ready to end. If the server is set to end sessions by " +
+                    "itself, this one ends then, unless Claude asks something.",
                 )
             },
             // Not destructive: this sends a message and the session lives on, so no
@@ -1547,7 +1703,7 @@ fun HuginnApp(
                 TextButton(onClick = {
                     vm.softEndSession(name)
                     softEndTarget = null
-                }) { Text("Send wrap-up") }
+                }) { Text("Ask to wrap up") }
             },
             dismissButton = { TextButton(onClick = { softEndTarget = null }) { Text("Cancel") } },
         )
@@ -1557,15 +1713,27 @@ fun HuginnApp(
     // the answer here is what lets the restart go through (`force` skips that
     // hold and no other). Not destructive — the conversation resumes — so the
     // default button colour, as the wrap-up above.
+    vm.interrupts.asking.collectAsState().value?.let { name ->
+        com.silencelen.huginn.ui.InterruptAsksDialog(
+            name,
+            onShow = {
+                vm.interrupts.leaves()
+                // The Screen tab shows it itself. From the Overview it is the conversation, where its card is.
+                if (com.silencelen.huginn.ui.SessionFace.ofTabIndex(sessionTab) != com.silencelen.huginn.ui.SessionFace.SCREEN) sessionTab = SESSION_TAB_CONVERSATION
+                if ((dest as? Dest.SessionView)?.name != name) dest = Dest.SessionView(name)
+            },
+            onEsc = { vm.interrupts.anyway(name) },
+            onDismiss = vm.interrupts::leaves,
+        )
+    }
     restartTarget?.let { name ->
         AlertDialog(
             onDismissRequest = { restartTarget = null },
             title = { Text("Restart $name?") },
             text = {
                 Text(
-                    com.silencelen.huginn.ui.SessionRestart.ATTACHED_QUESTION + " Claude Code quits at the next " +
-                        "turn boundary and resumes the same conversation with what a launch loads now; " +
-                        "whoever is attached sees it go and come back.",
+                    com.silencelen.huginn.ui.SessionRestart.ATTACHED_QUESTION + " Claude Code closes there when it " +
+                        "has finished, and starts again with the same conversation and your latest settings.",
                 )
             },
             confirmButton = {
@@ -1581,11 +1749,11 @@ fun HuginnApp(
         AlertDialog(
             onDismissRequest = { deleteChatTarget = null },
             title = { Text("Delete this chat?") },
-            text = { Text("Removes it from huginn. The underlying transcript file stays on the host.") },
+            text = { Text("It is gone from Huginn then. The file with the conversation stays on the server.") },
             confirmButton = {
                 TextButton(onClick = {
                     vm.deleteChat(id)
-                    if ((dest as? Dest.Chat)?.id == id) dest = Dest.Chats
+                    places.gone(Dest.Chat(id))
                     deleteChatTarget = null
                 }) { Text("Delete") }
             },
@@ -1601,7 +1769,7 @@ fun HuginnApp(
             onEnd = { choice ->
                 endProjectTarget = null
                 vm.deleteProject(id, choice.wire)
-                if ((dest as? Dest.Project)?.id == id) dest = Dest.Projects
+                places.gone(Dest.Project(id))
             },
         )
     }
@@ -1686,6 +1854,9 @@ fun HuginnApp(
             if (dest is Dest.SessionView) vm.refreshModels()
         }
 
+        // What is on the way comes back as it was left. Beside a list nothing of that list goes, so there it keeps itself.
+        val room: @Composable (Dest, @Composable () -> Unit) -> Unit = { d, pane -> rooms.SaveableStateProvider(destToKey(d)) { pane() } }
+
         // Each surface once, as a lambda, so the narrow and wide layouts are
         // arrangements of the same pieces rather than two copies of them.
         val chatsPane: @Composable (Boolean) -> Unit = { twoPane ->
@@ -1693,10 +1864,11 @@ fun HuginnApp(
                 chats = chats,
                 devices = devices,
                 onOpenNewChat = { vm.refreshDevices() },
+                standing = standings[ListStandings.CHATS] ?: ListStanding(),
                 loading = loading,
-                connected = connected,
+                onTryAgain = { vm.refreshAll() },
                 selectedId = if (twoPane) (dest as? Dest.Chat)?.id else null,
-                onOpen = { id -> vm.openChat(id); dest = Dest.Chat(id) },
+                onOpen = { id -> vm.openChat(id); places.choose(Dest.Chat(id)) },
                 onNew = { mode, host ->
                     vm.newChat(mode, host) { id -> vm.openChat(id); dest = Dest.Chat(id) }
                 },
@@ -1721,8 +1893,9 @@ fun HuginnApp(
             RoundsScreen(
                 rounds = rounds,
                 nowMs = nowMs,
+                standing = standings[ListStandings.ROUNDS] ?: ListStanding(),
                 loading = loading,
-                connected = connected,
+                onTryAgain = { vm.refreshAll() },
                 onAcknowledgeRound = { r, ack -> vm.acknowledgeRound(r.id, ack) },
                 onOpenRound = { r ->
                     // The report if there is one; otherwise the Round itself. A
@@ -1768,7 +1941,8 @@ fun HuginnApp(
                     // user lands back on the same chat — with the photo they had
                     // attached silently gone. Leaving the screen is a decision;
                     // unfolding the phone is not.
-                    if (stillHere()) return@onDispose
+                    // Nor is going on to somewhere this is behind: leftForGood does it once it is not.
+                    if (stillHere() || places.holds(Dest.Chat(id))) return@onDispose
                     vm.clearAttachment(HuginnViewModel.chatDraftKey(id))
                     vm.dropChatIfLeftEmpty(id)
                 }
@@ -1793,6 +1967,7 @@ fun HuginnApp(
                 page = chatPage,
                 error = chatError,
                 messagesGone = chatGone,
+                record = chatRecord,
                 onRetry = { vm.retryChatTranscript(id) },
                 streamingText = streamingText,
                 activeTool = activeTool,
@@ -1878,6 +2053,10 @@ fun HuginnApp(
             val split = com.silencelen.huginn.ui.ProjectRules.splitByProject(sessions, projects, projectMembers)
             SessionsScreen(
                 sessions = split.outside,
+                standing = standings[ListStandings.SESSIONS] ?: ListStanding(),
+                loading = loading,
+                onTryAgain = { vm.refreshAll() },
+                onOpenSettings = { dest = Dest.Settings },
                 inProjects = split.inProjects.size,
                 projectCount = projects.size,
                 twoPane = twoPane,
@@ -1885,7 +2064,7 @@ fun HuginnApp(
                     vm.refreshProjects(); dest = Dest.Projects
                 }) else null,
                 selectedName = if (twoPane) (dest as? Dest.SessionView)?.name else null,
-                onOpen = { name -> dest = Dest.SessionView(name) },
+                onOpen = { name -> places.choose(Dest.SessionView(name)) },
                 onCreate = { name ->
                     vm.createSession(name) {
                         // Brand new: it opens on Conversation whatever face was
@@ -1924,12 +2103,13 @@ fun HuginnApp(
                 onDeleteArchive = { vm.deleteArchive(it) },
                 // READ it without bringing it back. A child destination, so the
                 // list is still one Back away — and no decision was made.
-                onViewArchive = { row -> dest = Dest.ArchiveTranscript(row.id) },
+                onViewArchive = { row -> places.choose(Dest.ArchiveTranscript(row.id)) },
             )
         }
         val sessionDetail: @Composable (String) -> Unit = { name ->
             // Outlives the Overview tab, so coming back to it keeps the place.
             val overviewList = key(name) { androidx.compose.foundation.lazy.rememberLazyListState() }
+            val overviewOpen = key(name) { rememberSaveable(saver = com.silencelen.huginn.ui.OverviewOpen.Saver) { com.silencelen.huginn.ui.OverviewOpen() } }
             // Tied to the lifecycle, not just to composition: a DisposableEffect
             // does not dispose when the app is merely backgrounded, so polling
             // would keep running — and keep renewing the server-side pane-size
@@ -1939,7 +2119,7 @@ fun HuginnApp(
                 // The strip and, behind another tab, the map wait for its first
                 // answer (SessionLoads).
                 vm.startTranscriptPolling(name)
-                vm.startScreenPolling(name)
+                vm.startScreenPolling(name, cameBack = places.cameBack)
                 // The strip's own list. Lifecycle-gated like everything else
                 // here: `?all=1` lifts the daemon's recency filter, so this is
                 // the one agents call that grows without bound and must not run
@@ -1955,7 +2135,7 @@ fun HuginnApp(
                 vm.startOverviewPolling(name)
                 onStopOrDispose {
                     vm.stopOverviewPolling()
-                    vm.stopScreenPolling(); vm.clearSuggestions(); vm.refreshSessions()
+                    vm.stopScreenPolling(comesBack = places.holds(Dest.SessionView(name))); vm.clearSuggestions(); vm.refreshSessions()
                     vm.stopTypingPolling()
                     // Every stream handle goes with the session: an offset into
                     // one agent's file means nothing in the next session's.
@@ -1971,7 +2151,7 @@ fun HuginnApp(
             val stillHere = rememberStillHere()
             DisposableEffect(name) {
                 onDispose {
-                    if (stillHere()) return@onDispose
+                    if (stillHere() || places.holds(Dest.SessionView(name))) return@onDispose
                     vm.clearAttachment(HuginnViewModel.sessionDraftKey(name))
                 }
             }
@@ -2059,6 +2239,12 @@ fun HuginnApp(
                 onSendAtScreen = { text, enter -> vm.sendText(name, text, enter, atScreen = true) },
                 onSendKeys = { vm.sendKeys(name, it) },
                 onAnswerQuestion = { q, body -> vm.answerQuestion(name, q, body) },
+                questionEnd = vm.questionEnds.collectAsState().value[name]?.end,
+                answeringQuestion = name in vm.questionsAnswering.collectAsState().value,
+                onCloseEnd = { vm.closeQuestionEnd(name) },
+                wholePlan = { vm.wholePlan(name, it) },
+                onChangeHeld = { qid, text, was -> vm.changeHeld(name, qid, text, was) },
+                onHeldText = { vm.heldText(name, it) },
                 questionDrafts = questionDrafts,
                 queuedDrafts = vm.queuedDrafts,
                 onQuestionDraft = { id, d -> vm.setQuestionDraft(id, d) },
@@ -2100,6 +2286,7 @@ fun HuginnApp(
                 onCopy = { vm.copy(it) },
                 onDeleteQueued = { qid -> vm.deleteQueued(name, qid) },
                 onEditQueued = { qid, text -> vm.editQueued(name, qid, text) },
+                onTakeBack = vm::takenBack,
                 onDismissSide = { id -> vm.dismissSide(name, id) },
                 // The card behind the context meter reads through the view model,
                 // so `:ui` holds no client; fast mode is queued like /compact.
@@ -2115,6 +2302,7 @@ fun HuginnApp(
                 hasEarlier = hasEarlier,
                 historyLoad = historyLoad,
                 onLoadEarlier = { retry -> vm.loadEarlierTranscript(name, retry) },
+                historyStays = historyStays,
                 historyReveal = historyReveal,
                 onHistoryRevealed = vm::historyRevealed,
                 historyMissed = historyMissed,
@@ -2143,35 +2331,45 @@ fun HuginnApp(
                         vm.overviewTabShown(true)
                         onStopOrDispose { vm.overviewTabShown(false) }
                     }
-                    SessionOverviewView(
-                        // ⚠ THE LAST CARD USED TO SIT UNDER THE SYSTEM BAR. The
-                        // Conversation and Screen faces both end in a composer
-                        // that pays the inset; this one ends in a list and paid
-                        // nothing. See ui/Insets.kt.
-                        modifier = Modifier.systemNavPadding(),
-                        overview = overview,
-                        graph = sessionGraph,
-                        plan = plan,
-                        nowMs = nowMs,
-                        goals = metaGoals,
-                        notes = metaNotes,
-                        saveState = metaSaveState,
-                        density = overviewDensity,
-                        listState = overviewList,
-                        onGoals = { vm.metaSaver.setGoals(it) },
-                        onNotes = { vm.metaSaver.setNotes(it) },
-                        onDensity = { overviewDensity = it },
-                        unavailable = if (overview == null && sessionGraph == null) overviewNote else null,
-                        note = metaNote,
-                        onDismissNote = { vm.metaSaver.clearNote() },
-                        // The waiting update: one quiet line here, nothing on the list.
-                        runtime = sessions.firstOrNull { it.name == name }?.runtime,
-                        onRestartNow = {
-                            val row = sessions.firstOrNull { it.name == name }
-                            if (com.silencelen.huginn.ui.SessionRestart.needsConfirm(row)) restartTarget = name
-                            else vm.restartSession(name)
-                        },
-                    )
+                    // Goals and notes are where the keyboard comes, so the list ends above it, with room for the line under them.
+                    com.silencelen.huginn.ui.RoomBelowFocused {
+                        Box(Modifier.fillMaxSize().keyboardPadding()) {
+                            SessionOverviewView(
+                                // ⚠ THE LAST CARD USED TO SIT UNDER THE SYSTEM BAR. The
+                                // Conversation and Screen faces both end in a composer
+                                // that pays the inset; this one ends in a list and paid
+                                // nothing. See ui/Insets.kt.
+                                modifier = Modifier.systemNavPadding(),
+                                overview = overview,
+                                graph = sessionGraph,
+                                plan = plan,
+                                nowMs = nowMs,
+                                goals = metaGoals,
+                                notes = metaNotes,
+                                saveState = metaSaveState,
+                                density = overviewDensity,
+                                listState = overviewList,
+                                unfolded = overviewOpen,
+                                onGoals = { vm.metaSaver.setGoals(it) },
+                                onNotes = { vm.metaSaver.setNotes(it) },
+                                onDensity = { overviewDensity = it },
+                                unavailable = if (overview == null && sessionGraph == null) mapStanding.note else null,
+                                standing = mapStanding,
+                                olderServer = mapOlder,
+                                layout = mapLayout,
+                                session = sessions.firstOrNull { it.name == name },
+                                note = metaNote,
+                                onDismissNote = { vm.metaSaver.clearNote() },
+                                // The waiting update: one quiet line here, nothing on the list.
+                                runtime = sessions.firstOrNull { it.name == name }?.runtime,
+                                onRestartNow = {
+                                    val row = sessions.firstOrNull { it.name == name }
+                                    if (com.silencelen.huginn.ui.SessionRestart.needsConfirm(row)) restartTarget = name
+                                    else vm.restartSession(name)
+                                },
+                            )
+                        }
+                    }
                 },
             )
         }
@@ -2214,7 +2412,7 @@ fun HuginnApp(
                 projects = projects,
                 members = projectMembers,
                 nowMs = nowMs,
-                onOpenProject = { row -> vm.openProject(row.id); dest = Dest.Project(row.id) },
+                onOpenProject = { row -> vm.openProject(row.id); places.choose(Dest.Project(row.id)) },
                 // Never into a session that is gone (ProjectRules.opensSession).
                 onOpenMember = { live -> if (com.silencelen.huginn.ui.ProjectRules.opensSession(live)) dest = Dest.SessionView(live.name) },
                 // The fold lives in the view model: the list poll re-fetches the
@@ -2315,11 +2513,17 @@ fun HuginnApp(
          */
         val archiveTranscriptPane: @Composable (String) -> Unit = { id ->
             val row = archiveRows.firstOrNull { it.id == id }
-            LifecycleStartEffect(id) {
+            // Its row may come later than the screen: after a cold start the list is still to be read.
+            LifecycleStartEffect(id, row != null) {
                 if (row != null) vm.openArchiveTranscript(row)
                 onStopOrDispose { }
             }
             val read = archiveRead?.takeIf { it.id == id }
+            val waits = if (read == null) row == null else read.failed
+            LifecycleStartEffect(id, waits) {
+                if (waits) vm.startArchiveWait(id)
+                onStopOrDispose { if (waits) vm.stopArchiveWait() }
+            }
             com.silencelen.huginn.ui.ArchivedTranscriptView(
                 // A pushed destination with no composer and no bar under it, so
                 // the inset is the shell's to pay — the last line of an archived
@@ -2334,7 +2538,8 @@ fun HuginnApp(
                 // While the read is in flight there is nothing to say yet — an
                 // empty list under a title reads as "loading" far better than a
                 // sentence that will be replaced a moment later.
-                note = read?.note,
+                loading = read?.loading ?: true,
+                note = if (read == null) archiveError.takeIf { row == null } else read.note,
             )
         }
 
@@ -2365,6 +2570,7 @@ fun HuginnApp(
         }
         val roundEditPane: @Composable (String?) -> Unit = { id ->
             RoundEditScreen(
+                id = id,
                 // Looked up from the live list rather than carried in the
                 // destination, so a Round edited here is the one the poll is
                 // holding — a stale copy in a nav argument would silently write
@@ -2376,7 +2582,7 @@ fun HuginnApp(
                 onSave = { rid, d, cb -> vm.saveRound(rid, d, cb) },
                 onDelete = { rid, cb -> vm.deleteRound(rid, cb) },
                 onPolish = { d, f, cb -> vm.polishRound(d, f, cb) },
-                onDone = { dest = Dest.Rounds },
+                onDone = { places.gone(Dest.RoundEdit(id)) },
             )
         }
         // The pages themselves. Polled only while one of these two is on screen —
@@ -2391,7 +2597,7 @@ fun HuginnApp(
                 pads = pads,
                 selectedId = null,
                 nowMs = nowMs,
-                onOpen = { p -> vm.openScratchpad(p.id); dest = Dest.Scratchpad(p.id) },
+                onOpen = { p -> vm.openScratchpad(p.id); places.choose(Dest.Scratchpad(p.id)) },
                 onCreate = { name -> vm.createScratchpad(name) { id -> dest = Dest.Scratchpad(id) } },
                 onDelete = { p -> vm.deleteScratchpad(p.id) },
             )
@@ -2423,8 +2629,8 @@ fun HuginnApp(
                 pads = pads,
                 state = padSaveState,
                 note = padNote,
-                onEdit = { vm.padSaver.set(it) },
-                onSwitch = { p -> vm.openScratchpad(p.id); dest = Dest.Scratchpad(p.id) },
+                onEdit = { places.arrived(); vm.padSaver.set(it) },
+                onSwitch = { p -> vm.openScratchpad(p.id); places.instead(Dest.Scratchpad(p.id)) },
                 onDismissNote = { vm.padSaver.clearNote() },
                 // Absent on an empty page rather than present and inert: there
                 // is nothing to send, and a button that does nothing when pressed
@@ -2464,8 +2670,9 @@ fun HuginnApp(
         val devicesPane: @Composable () -> Unit = {
             DevicesScreen(
                 devices = devices,
+                standing = standings[ListStandings.DEVICES] ?: ListStanding(),
                 loading = loading,
-                connected = connected,
+                onTryAgain = { vm.refreshAll() },
                 onStart = { d, mode ->
                     // Straight into the chat it just made: starting work on a
                     // machine and then being left on a list of machines is the
@@ -2493,7 +2700,7 @@ fun HuginnApp(
                 may = may,
                 section = section,
                 onSelectCategory = { id ->
-                    dest = if (id == null) Dest.Settings else Dest.SettingsSection(id)
+                    if (id == null) places.up(Dest.Settings) else places.choose(Dest.SettingsSection(id))
                 },
                 query = settingsQuery,
                 onQuery = { settingsQuery = it },
@@ -2547,9 +2754,11 @@ fun HuginnApp(
 
         Scaffold(
             topBar = {
+                val high = remember { com.silencelen.huginn.ui.BarHeight() }
                 TopAppBar(
+                    expandedHeight = high.high(TopAppBarDefaults.TopAppBarExpandedHeight),
                     title = {
-                        Column {
+                        Column(Modifier.growingBar(high)) {
                             if (dest is Dest.Garden) GardenTitle(visit) else Text(
                                 title,
                                 maxLines = 1,
@@ -2561,8 +2770,8 @@ fun HuginnApp(
                     },
                     navigationIcon = {
                         val back: (() -> Unit)? = when {
-                            dest !is Dest.Garden -> backFrom(dest, tab)?.let { up -> { dest = up } }
-                            visit.house != null -> visit::leave
+                            dest is Dest.Garden && visit.house != null -> visit::leave
+                            places.canGoBack -> places::back
                             else -> null
                         }
                         back?.let { go ->
@@ -2650,7 +2859,7 @@ fun HuginnApp(
                                             }
                                             add(HouseMenuItem("Copy screen") { vm.copy(screenText(vm.screen.value), "screen") })
                                             add(HouseMenuItem("Rename session") { renameTarget = d.name; renameText = d.name })
-                                            add(HouseMenuItem("Fit pane to phone") { vm.forceFit() })
+                                            add(HouseMenuItem("Fit the screen to this phone") { vm.forceFit() })
                                             add(HouseMenuItem("Interrupt (Esc)") { vm.interruptSession(d.name) })
                                             add(HouseMenuItem("Compact context") { vm.compactSession(d.name) })
                                             // This phone's screen, shared with the session at the person's own tap:
@@ -2865,19 +3074,19 @@ fun HuginnApp(
                     if (!wide) {
                         when (val d = dest) {
                             is Dest.Chats -> chatsPane(false)
-                            is Dest.Chat -> chatDetail(d.id)
-                            is Dest.Sessions -> sessionsPane(false)
-                            is Dest.SessionView -> sessionDetail(d.name)
+                            is Dest.Chat -> room(d) { chatDetail(d.id) }
+                            is Dest.Sessions -> room(d) { sessionsPane(false) }
+                            is Dest.SessionView -> room(d) { sessionDetail(d.name) }
                             is Dest.ArchiveTranscript -> archiveTranscriptPane(d.id)
                             is Dest.Rounds -> roundsPane()
-                            is Dest.RoundEdit -> roundEditPane(d.id)
+                            is Dest.RoundEdit -> room(d) { roundEditPane(d.id) }
                             is Dest.Devices -> devicesPane()
                             is Dest.Scratchpads -> scratchpadsPane()
                             is Dest.Scratchpad -> scratchpadPane(d.id)
-                            is Dest.Status -> statusPane()
+                            is Dest.Status -> room(d) { statusPane() }
                             is Dest.Garden -> gardenPane()
                             is Dest.Projects -> projectsPane()
-                            is Dest.Project -> projectPane(d.id)
+                            is Dest.Project -> room(d) { projectPane(d.id) }
                             is Dest.Apps -> appsPane()
                             is Dest.ServerStorage -> storagePane()
                             // ONE call site for both, deliberately. Two `when`
@@ -2895,7 +3104,7 @@ fun HuginnApp(
                                 ListSeam(listShut) { vm.toggleListCollapsed() }
                                 Box(Modifier.weight(1f).fillMaxSize()) {
                                     val open = dest as? Dest.Chat
-                                    if (open != null) chatDetail(open.id)
+                                    if (open != null) room(open) { chatDetail(open.id) }
                                     else if (!inHalf) Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
                                         EmptyState("No chat open", noChatOpenHint(listShut))
                                     }
@@ -2908,7 +3117,7 @@ fun HuginnApp(
                                 Box(Modifier.weight(1f).fillMaxSize()) {
                                     val open = dest as? Dest.SessionView
                                     val archive = dest as? Dest.ArchiveTranscript
-                                    if (open != null) sessionDetail(open.name)
+                                    if (open != null) room(open) { sessionDetail(open.name) }
                                     // The archived conversation takes the detail
                                     // half, so the list it was opened from stays
                                     // beside it — exactly as a live session does.
@@ -2926,7 +3135,7 @@ fun HuginnApp(
                                 Box(Modifier.widthIn(max = 840.dp)) { roundsPane() }
                             }
                             is Dest.RoundEdit -> Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.TopCenter) {
-                                Box(Modifier.widthIn(max = 840.dp)) { roundEditPane(d.id) }
+                                Box(Modifier.widthIn(max = 840.dp)) { room(d) { roundEditPane(d.id) } }
                             }
                             // ⚠ CAPPED AND LEFT-SNAPPED, not capped and centred.
                             // THE OWNER REPORTED THE CENTRED VERSION: *"instead of
@@ -2947,7 +3156,7 @@ fun HuginnApp(
                                 // The ONE left-snapped page, at a wider measure than
                                 // the rest (owner 10-01, same as the desktop's
                                 // Frame.statusReading). Rounds and Apps are centred.
-                                Box(Modifier.widthIn(max = 1200.dp)) { statusPane() }
+                                Box(Modifier.widthIn(max = 1200.dp)) { room(d) { statusPane() } }
                             }
                             // Tree on the left, dashboard on the right — the shape
                             // Chats, Sessions and Pages already take when the fold
@@ -2957,7 +3166,7 @@ fun HuginnApp(
                                 VerticalDivider(color = LocalHuginnColors.current.outlineHairline)
                                 Box(Modifier.weight(1f).fillMaxSize()) {
                                     val open = dest as? Dest.Project
-                                    if (open != null) projectPane(open.id)
+                                    if (open != null) room(open) { projectPane(open.id) }
                                     else Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
                                         EmptyState("No project open", "Pick one on the left, or start a new one.")
                                     }
@@ -2993,7 +3202,7 @@ fun HuginnApp(
                                         pads = pads,
                                         selectedId = (dest as? Dest.Scratchpad)?.id,
                                         nowMs = nowMs,
-                                        onOpen = { p -> vm.openScratchpad(p.id); dest = Dest.Scratchpad(p.id) },
+                                        onOpen = { p -> vm.openScratchpad(p.id); places.choose(Dest.Scratchpad(p.id)) },
                                         onCreate = { name -> vm.createScratchpad(name) { id -> dest = Dest.Scratchpad(id) } },
                                         onDelete = { p -> vm.deleteScratchpad(p.id) },
                                     )
@@ -3135,11 +3344,11 @@ private val SEAM_WIDTH = 24.dp
 
 /** The empty detail pane's hint, worded for where the list is. */
 private fun noChatOpenHint(listShut: Boolean) =
-    if (listShut) "The list is hidden — the notch at the top left brings it back. Or start a new one."
+    if (listShut) "The list is hidden. The notch at the top left shows it. Or start a new one."
     else "Pick one on the left, or start a new one."
 
 private fun noSessionOpenHint(listShut: Boolean) =
-    if (listShut) "The list is hidden — the notch at the top left brings it back."
+    if (listShut) "The list is hidden. The notch at the top left shows it."
     else "Pick one on the left."
 
 /**

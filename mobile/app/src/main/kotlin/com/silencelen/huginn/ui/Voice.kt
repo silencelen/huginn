@@ -61,7 +61,7 @@ fun rememberSpeechInput(onText: (String) -> Unit): () -> Unit {
         }.onFailure {
             android.widget.Toast.makeText(
                 context,
-                "No speech input app is available on this phone.",
+                "This phone has no app that understands speech.",
                 android.widget.Toast.LENGTH_LONG,
             ).show()
         }
@@ -76,5 +76,6 @@ fun rememberSpeechInput(onText: (String) -> Unit): () -> Unit {
 fun appendDictation(draft: String, heard: String): String {
     val t = heard.trim()
     if (t.isEmpty()) return draft
-    return if (draft.isBlank()) t else draft.trimEnd() + " " + t
+    // What is in the draft stays as it is, a new line at its end too: whoever broke the line wants the words on the next one.
+    return if (draft.isEmpty() || draft.last().isWhitespace()) draft + t else "$draft $t"
 }

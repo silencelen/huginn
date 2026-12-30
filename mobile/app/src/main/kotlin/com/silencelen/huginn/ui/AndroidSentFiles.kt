@@ -75,7 +75,7 @@ class AndroidSentFiles(private val context: Context, private val client: () -> H
             context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             null
         } catch (e: ActivityNotFoundException) {
-            "No app on this phone takes it - Save keeps it"
+            "No app here takes it. Save keeps it."
         }
     }
 
@@ -91,7 +91,7 @@ class AndroidSentFiles(private val context: Context, private val client: () -> H
             context.startActivity(Intent.createChooser(view, "Open ${file.name.ifBlank { name }}").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             null
         } catch (e: ActivityNotFoundException) {
-            "No app on this phone opens this type - Download keeps it"
+            "No app here opens it. Download saves it."
         }
     }
 

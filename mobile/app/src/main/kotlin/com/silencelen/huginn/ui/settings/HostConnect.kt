@@ -26,13 +26,12 @@ import com.silencelen.huginn.ui.HuginnViewModel
 
 /** The route list's caption, said the same way wherever the list is drawn. */
 const val HOST_ROUTE_SUMMARY: String =
-    "Android runs one VPN at a time, so which address reaches huginn depends on " +
-        "which tunnel is up. These are tried in order."
+    "Where this app reaches your server, tried in this order. Android runs one VPN at a time, so which one answers can change."
 
 /** "Pair with QR"'s line, on the Host page and in the first run's CONNECT step. */
 const val HOST_PAIR_SUMMARY: String =
-    "Scan the QR code that huginn pair-phone or the desktop's Settings shows, or paste its link. " +
-        "You confirm the server before anything is sent."
+    "Scan the QR code from the desktop app's Settings, or from huginn pair-phone in a terminal, or paste its link. You confirm " +
+    "the server before anything is sent."
 
 /**
  * The bearer field, with its show/hide and the one line that says where to find it.
@@ -53,7 +52,7 @@ fun HostTokenField(
         title = "Token",
         value = value,
         onValueChange = onValueChange,
-        summary = "The bearer this app sends with every request.",
+        summary = "The key that lets this app in to your server.",
         secret = !reveal,
         highlighted = highlighted,
         trailing = {
@@ -66,7 +65,7 @@ fun HostTokenField(
         },
     )
     Text(
-        "On huginn: cat /etc/huginn-appd/token",
+        "On the server: sudo cat /etc/huginn-appd/token",
         style = MaterialTheme.typography.bodySmall,
         fontFamily = com.silencelen.huginn.ui.theme.LocalMonoStyle.current.fontFamily,
         color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -1,7 +1,9 @@
 package com.silencelen.huginn
 
 import android.app.Application
+import android.os.SystemClock
 import android.util.Log
+import com.silencelen.huginn.data.ServerClock
 import com.silencelen.huginn.share.ShareRuntime
 
 /**
@@ -11,6 +13,10 @@ import com.silencelen.huginn.share.ShareRuntime
 open class HuginnApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        // It goes on while the phone sleeps, and nobody can put it right. A push can wake the app before the server has said anything.
+        val kept = getSharedPreferences("server-clock", MODE_PRIVATE)
+        ServerClock.app.runsBy(SystemClock::elapsedRealtime, sleeps = false)
+        ServerClock.app.startsWith(kept.getLong("ahead", 0)) { kept.edit().putLong("ahead", it).apply() }
         try {
             startUp()
         } catch (e: Throwable) {

@@ -212,7 +212,7 @@ class WatchService : Service() {
     }
 
     private fun offlineText(failure: String?): String =
-        if (failure.isNullOrBlank()) "Not connected, retrying"
+        if (failure.isNullOrBlank()) "Not connected, trying again"
         else "Not connected: ${failure.take(60)}"
 
     /** The ongoing notification says what is happening, not merely that we exist. */
@@ -312,7 +312,7 @@ class WatchService : Service() {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_ONGOING, "Watching", NotificationManager.IMPORTANCE_MIN).apply {
-                    description = "The quiet notification Android requires while huginn is watched continuously"
+                    description = "The silent notification that Android asks for while this app watches all the time"
                     setShowBadge(false)
                 }
             )
@@ -343,15 +343,14 @@ class WatchService : Service() {
  */
 /**
  * The ongoing notice's line, in the brand's state words (BRAND.md section 8):
- * "1 needs you · 2 working · 3 chats", and "all waiting", never "all idle" —
- * a session with nothing to do is waiting for you, not asleep.
+ * "1 needs you · 2 working · 3 chats", and "all at rest" where there is nothing of that.
  */
 internal fun ongoingSummary(needing: Int, working: Int, chatsRunning: Int, total: Int): String =
     buildList {
         if (needing > 0) add("$needing needs you")
         if (working > 0) add("$working working")
         if (chatsRunning > 0) add("$chatsRunning chat${if (chatsRunning == 1) "" else "s"}")
-        if (isEmpty()) add("$total session${if (total == 1) "" else "s"}, all waiting")
+        if (isEmpty()) add("$total session${if (total == 1) "" else "s"}, ${if (total == 1) "" else "all "}at rest")
     }.joinToString(" · ")
 
 internal fun needsRevival(job: Job?): Boolean = job?.isActive != true

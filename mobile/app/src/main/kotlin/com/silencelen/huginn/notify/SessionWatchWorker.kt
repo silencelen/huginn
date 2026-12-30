@@ -151,7 +151,7 @@ class SessionWatchWorker(
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL, "Needs you", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                    description = "A Claude Code session on huginn is waiting for an answer"
+                    description = "A session needs you: Claude asks something, or cannot go on"
                 }
             )
             nm.createNotificationChannel(
@@ -319,6 +319,8 @@ class SessionWatchWorker(
             openChat: String? = null,
             openStorage: Boolean = false,
             dress: ((NotificationCompat.Builder) -> Unit)? = null,
+            /** Until when its question waits, by the server's clock. */
+            until: Long? = null,
         ) {
             if (!canNotify(context)) return
             // By NATURE, not by type. A session waiting on you is blocking — work has
@@ -358,6 +360,7 @@ class SessionWatchWorker(
                 .setOnlyAlertOnce(joins)
                 .setContentIntent(pending)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            if (session != null) WaitNotice.counts(builder, until)
 
             if (replyChat != null) {
                 // A chat really is a conversation, so it is rendered as one. This is
@@ -414,6 +417,7 @@ class SessionWatchWorker(
                         putExtra(AnswerReceiver.EXTRA_OPTION, a.number)
                         putExtra(AnswerReceiver.EXTRA_LABEL, a.label)
                         putExtra(AnswerReceiver.EXTRA_FINGERPRINT, fingerprint.orEmpty())
+                        until?.let { putExtra(AnswerReceiver.EXTRA_UNTIL, it) }
                         putExtra(AnswerReceiver.EXTRA_NOTIFICATION_ID, notificationId)
                     }
                     builder.addAction(

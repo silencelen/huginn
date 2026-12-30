@@ -5,7 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import com.silencelen.huginn.data.HuginnClient
+import com.silencelen.huginn.data.ServerClock
 import com.silencelen.huginn.data.SettingsStore
+import com.silencelen.huginn.data.localTimeFormat
+import com.silencelen.huginn.ui.WaitWords
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -80,7 +83,7 @@ class AnswerReceiver : BroadcastReceiver() {
         val pending = goAsync()
 
         CoroutineScope(Dispatchers.IO).launch {
-            try { sends(app, session, option, label, fingerprint) } finally { pending.finish() }
+            try { sends(app, session, option, label, fingerprint, until = until(intent)) } finally { pending.finish() }
         }
     }
 
@@ -98,17 +101,17 @@ class AnswerReceiver : BroadcastReceiver() {
                 val option = intent.getIntExtra(EXTRA_OPTION, 0)
                 val fingerprint = intent.getStringExtra(EXTRA_FINGERPRINT).orEmpty()
                 if (decide(option, fingerprint) != Step.SEND || !asks.answers(nth, at)) return
-                asks.answered(nth, through = sends(app, session, option, intent.getStringExtra(EXTRA_LABEL).orEmpty(), fingerprint, next = true))
+                asks.answered(nth, through = sends(app, session, option, intent.getStringExtra(EXTRA_LABEL).orEmpty(), fingerprint, next = true, until = until(intent)))
             }
         }
         asks.settled()
     }
 
     /** @return whether the answer got through. If not, that has been said. */
-    private suspend fun sends(app: Context, session: String, option: Int, label: String, fingerprint: String, next: Boolean = false): Boolean = try {
-        withTimeoutOrNull(20_000) { answer(app, session, option, label, fingerprint, next) } ?: run {
+    private suspend fun sends(app: Context, session: String, option: Int, label: String, fingerprint: String, next: Boolean = false, until: Long?): Boolean = try {
+        withTimeoutOrNull(20_000) { answer(app, session, option, label, fingerprint, next, until) } ?: run {
             SessionWatchWorker.post(app, "Could not answer $session",
-                "huginn did not respond in time. The question is still waiting.", session)
+                "huginn did not answer in time, so it is not known whether your answer arrived. The question says so itself.", session)
             false
         }
     } catch (e: Exception) {
@@ -116,6 +119,8 @@ class AnswerReceiver : BroadcastReceiver() {
             e.message ?: "Something went wrong sending the answer.", session)
         false
     }
+
+    private fun until(intent: Intent): Long? = intent.getLongExtra(EXTRA_UNTIL, 0).takeIf { it > 0 }
 
     /** @param next the next question comes right after this one: that it got through is said without a sound, and goes by itself. */
     private suspend fun answer(
@@ -125,6 +130,7 @@ class AnswerReceiver : BroadcastReceiver() {
         label: String,
         fingerprint: String,
         next: Boolean,
+        until: Long?,
     ): Boolean {
         val settings = SettingsStore(app)
         val bearer = settings.token.first()
@@ -153,7 +159,7 @@ class AnswerReceiver : BroadcastReceiver() {
                 SessionWatchWorker.post(
                     app,
                     "Not answered: $session",
-                    r.error ?: "The question moved on",
+                    WaitWords.late(until, ServerClock.app.nowMs(), localTimeFormat(until ?: 0), r) ?: r.error ?: "The question moved on",
                     session,
                 )
             }
@@ -199,6 +205,9 @@ class AnswerReceiver : BroadcastReceiver() {
         /** Of the one notice for all who ask: its question is put off, and it was swiped away. */
         const val ACTION_LATER = "com.silencelen.huginn.LATER"
         const val ACTION_SEEN = "com.silencelen.huginn.SEEN"
+
+        /** Until when the question waits, by the server's clock, where that is known: an answer that is refused after that came too late. */
+        const val EXTRA_UNTIL = "until"
 
         /** Which question was shown there ([Ask.nth]), and with [ACTION_SEEN] the last one that was in it. */
         const val EXTRA_NTH = "nth"

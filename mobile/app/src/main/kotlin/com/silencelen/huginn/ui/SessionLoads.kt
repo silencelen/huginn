@@ -149,6 +149,23 @@ internal class SessionLoads(
         wake.trySend(Unit)
     }
 
+    /**
+     * The conversation somebody went away from while they were reading further up, for when they come back to it: what was
+     * loaded, and how far the tail had been read. The last [PARKED] of them: they can be the largest thing the app holds.
+     */
+    private class Parked(val window: TranscriptWindow, val tail: Long?)
+    private val parked = LinkedHashMap<String, Parked>()
+
+    private val _stays = MutableStateFlow(false)
+
+    /** This open brought back what was loaded before: the list stands where it stood, and not at the newest. */
+    val stays: StateFlow<Boolean> = _stays.asStateFlow()
+
+    /** Nobody comes back to [name]: the next time it is opened, it opens at its newest. */
+    fun forget(name: String) {
+        parked.remove(name)
+    }
+
     private var tailJob: Job? = null
     private var agentsJob: Job? = null
 
@@ -178,6 +195,12 @@ internal class SessionLoads(
         earlier.reset()
         indexFeed.reset()
         openFor = name
+        val back = parked.remove(name)
+        _stays.value = back != null
+        if (back != null) {
+            reading = true
+            publish(back.window)
+        }
         // Whatever waited on the previous open is released, never stranded.
         firstAnswer.complete(Unit)
         val answered = CompletableDeferred<Unit>()
@@ -186,7 +209,8 @@ internal class SessionLoads(
         drawnGate = CompletableDeferred()
         _opens.value += 1
         tailJob = scope.launch {
-            tailOffset = null
+            tailOffset = back?.tail
+            var resumed = back != null
             try {
                 while (isActive) {
                     val coldRead = cold
@@ -205,7 +229,11 @@ internal class SessionLoads(
                         // history handle points into its history. Start over; the next
                         // poll reads the new session's tail from scratch.
                         val restart = isTranscriptRestart(_history.value, page)
-                        val first = !restart && window.start == null
+                        val first = !restart && (window.start == null || resumed)
+                        // More came meanwhile than one page holds: what is loaded ends before a gap then, and
+                        // the pages below it are read as somebody gets there, as after a jump far back.
+                        if (resumed && !restart && !window.detached && page.windowStart > (tailOffset ?: 0L)) publish(window.copy(end = tailOffset))
+                        resumed = false
                         if (restart) {
                             tailOffset = null
                             cold = false
@@ -226,9 +254,9 @@ internal class SessionLoads(
                             // with the desktop. See HistoryWindow.
                             publish(HistoryWindow.tail(window, page, reading, maxEvents))
                         }
-                        // The ruler's index: once the history is on screen, and again
-                        // when the tail brings a new message of the person's.
-                        if (first || (!restart && PersonIndexFeed.brings(page))) indexFeed.refresh()
+                        // The ruler's index: whole once the history is on screen, then
+                        // carried on with what the tail brings.
+                        if (!restart) indexFeed.page(page, start = first)
                     }.onFailure { e ->
                         if (_history.value == null) {
                             _historyError.value = when {
@@ -303,9 +331,16 @@ internal class SessionLoads(
      * wrote, and a spinner left true could never be cleared, since only the
      * in-flight request clears it and that request is now for somebody else.
      */
-    fun stopHistory() {
+    fun stopHistory(comesBack: Boolean = false) {
         tailJob?.cancel()
         tailJob = null
+        val name = openFor
+        if (comesBack && reading && name != null && window.page != null) {
+            parked.remove(name)
+            parked[name] = Parked(window, tailOffset)
+            if (parked.size > PARKED) parked.remove(parked.keys.first())
+        }
+        _stays.value = false
         openFor = null
         firstAnswer.complete(Unit)
         drawnGate.complete(Unit)
@@ -405,5 +440,8 @@ internal class SessionLoads(
     companion object {
         /** The history tail's pace while a session is open. */
         const val TAIL_MS: Long = 2_500
+
+        /** So many conversations are kept as they were left, for the way back. */
+        const val PARKED: Int = 2
     }
 }

@@ -88,7 +88,7 @@ fun SignInDialog(
                                 }
                             } else {
                                 Text(
-                                    "The host's sign-in link is not an http(s) address, so huginn will not open it.",
+                                    "The server gave a sign-in link that is not a web address, so it is not opened. Cancel and try again.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error,
                                 )
@@ -126,9 +126,8 @@ fun SignInDialog(
                             ),
                         )
                         Text(
-                            "The sign-in page uses whichever account your browser is already " +
-                                "signed into. To add a different one, sign out of claude.ai in " +
-                                "that browser first, or open the link in a private window.",
+                            "The page takes the account your browser is signed in to. For another one, sign out of claude.ai in " +
+                            "the browser first, or open the link in a private window.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -166,9 +165,8 @@ private fun Finished(state: LoginState) {
         state.duplicate -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Signed in as $captured, which is already saved.", fontWeight = FontWeight.Medium)
             Text(
-                "So this is one account signed in twice: both copies share a single usage " +
-                    "limit and switching between them gains nothing. The browser almost " +
-                    "certainly reused a session it already had.",
+                "So it is the same account twice, with one limit for both: switching between them gains nothing. The browser was " +
+                "probably still signed in to it.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -182,9 +180,8 @@ private fun Finished(state: LoginState) {
         state.mismatch -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Signed in as $captured.", fontWeight = FontWeight.Medium)
             Text(
-                "You were adding ${state.intendedEmail}. The browser authorized the account " +
-                    "it was already signed into. It is saved and usable, but it is not the " +
-                    "one you asked for.",
+                "You wanted to add ${state.intendedEmail}, but your browser was signed in to this one. It is saved and you can " +
+                "use it.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

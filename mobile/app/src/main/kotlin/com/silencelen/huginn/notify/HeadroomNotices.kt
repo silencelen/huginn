@@ -358,8 +358,8 @@ object HeadroomNotices {
             // The SESSION key, deliberately: opening the session takes it down
             // through the read-is-dismissed effect that already cancels this slot.
             key = session,
-            title = "$session hit the usage limit",
-            text = if (resets != null) "Resets in $resets" else "Waiting for the window to reset",
+            title = "$session has reached a usage limit",
+            text = if (resets != null) "Resets in $resets" else "It waits for the limit to reset",
             session = session,
         )
     }
@@ -371,7 +371,7 @@ object HeadroomNotices {
         // this notice rather than stacking on it.
         key = RESUMED_KEY,
         title = "Usage limit reset",
-        text = if (sessions.isEmpty()) "huginn picked its sessions back up"
+        text = if (sessions.isEmpty()) "The sessions that waited go on"
         else "Resumed: " + sessions.joinToString(", ").take(180),
         session = sessions.firstOrNull(),
     )
@@ -379,8 +379,8 @@ object HeadroomNotices {
     fun downgradedNotice(session: String, to: String?): Notice = Notice(
         kind = Kind.DOWNGRADED,
         key = ladderKey(session),
-        title = if (to != null) "$session moved to $to" else "$session moved down the ladder",
-        text = "Its Fable window ran out. Undo puts it back and stops huginn moving it again.",
+        title = if (to != null) "$session moved to $to" else "$session goes on with another model",
+        text = "Fable's week is nearly used up. Undo puts it back on Fable, and Huginn does not move it again for a while.",
         session = session,
         // BOUNDED, and exactly two: put it back, or accept it. No free text ever
         // reaches a notification — the owner's rule for answering from a lock
@@ -404,7 +404,7 @@ object HeadroomNotices {
         text = if (offered) {
             "Claude Code moved $session off Fable when it ran out. The Fable week has reset."
         } else {
-            "Its window reset."
+            "The limit has reset."
         },
         session = session,
         actions = if (offered) listOf(

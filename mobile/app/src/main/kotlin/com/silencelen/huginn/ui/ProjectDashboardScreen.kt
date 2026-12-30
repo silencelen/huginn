@@ -135,8 +135,7 @@ private fun ManifestEditDialog(
         text = {
             Column(Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                 Text(
-                    "The roles and the first message each session gets. Huginn checks these on the " +
-                        "host with the same rules the lead wrote them under.",
+                    "Who joins, and the first message each session gets.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -250,18 +249,16 @@ fun EndProjectDialog(
                 Spacer(Modifier.height(10.dp))
                 EndChoice(
                     "Leave them running",
-                    "Only the project record goes. Every transcript stays exactly where it is, " +
-                        "in the Sessions list.",
+                    "You find them in the list of sessions, with everything in them.",
                 ) { onEnd(ProjectEnd.KEEP) }
                 EndChoice(
                     "Wind them down",
-                    "Each session is asked to finish and commit, and ends on its own once it " +
-                        "settles. One sitting on a question is left alone and named.",
+                    "Each session is asked to finish and commit, and then ends. One that has a question for you stays, and you " +
+                    "are told which.",
                 ) { onEnd(ProjectEnd.GRACEFUL) }
                 EndChoice(
                     "End them now",
-                    "Every session and whatever is running inside it is terminated. Unsaved work " +
-                        "in them is lost.",
+                    "They stop at once, with everything running in them. Unsaved work is lost.",
                     destructive = true,
                 ) { onEnd(ProjectEnd.NOW) }
             }

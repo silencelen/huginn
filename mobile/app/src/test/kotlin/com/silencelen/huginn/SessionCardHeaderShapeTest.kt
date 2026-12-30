@@ -41,7 +41,8 @@ class SessionCardHeaderShapeTest {
         val listRow = File(root, "ui/src/commonMain/kotlin/com/silencelen/huginn/ui/system/ListRow.kt").readText()
             .substringAfter("fun ListRow(")
         assertTrue("ListRow's title column is not weighted", "Column(Modifier.weight(1f))" in listRow)
-        val name = listRow.substringAfter("Text(\n                title,").substringBefore("\n            )")
+        // The title's own Text, where it is not one that wraps. Nothing found is an empty text, which has neither.
+        val name = Regex("""else Text\(title,[^\n]*""").find(listRow)?.value.orEmpty()
         assertTrue("the name must stay on one line and ellipsise", "maxLines = 1" in name && "Ellipsis" in name)
         val age = row.substringAfter("relTime(s.activityAt),").substringBefore(")")
         assertTrue("the age label must not wrap", "maxLines = 1" in age && "softWrap = false" in age)

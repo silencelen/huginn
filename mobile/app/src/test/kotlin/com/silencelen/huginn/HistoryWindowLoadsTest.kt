@@ -36,6 +36,8 @@ class HistoryWindowLoadsTest {
     private var size = 200
     private var users = setOf<Int>()
     private val untils = mutableListOf<Long>()
+    /** So many records a read of the tail holds at most. */
+    private var most = Int.MAX_VALUE
 
     private fun ev(i: Int, seq: Int): String {
         val user = i in users
@@ -66,7 +68,7 @@ class HistoryWindowLoadsTest {
                 val from = maxOf(0, end - 10)
                 page(from, end, 100L * from, until)
             }
-            offset != null -> page((offset / 100).toInt(), size, offset, 100L * size)
+            offset != null -> maxOf((offset / 100).toInt(), size - most).let { page(it, size, 100L * it, 100L * size) }
             else -> page(size - 10, size, 100L * (size - 10), 100L * size)
         }
         respond(content = body, status = HttpStatusCode.OK, headers = headersOf(HttpHeaders.ContentType, "application/json"))
@@ -114,6 +116,64 @@ class HistoryWindowLoadsTest {
         runCurrent()
         assertEquals("following the tail again", 206, loads.nums().last())
         assertContiguous(loads.nums())
+    }
+
+    /** A session, the pages, and back (WayBack): what was loaded is there again at once, with what has come since. */
+    @Test
+    fun `whoever comes back to a conversation they were reading finds it as they left it`() = runTest {
+        val loads = loads(transport())
+        users = setOf(171)
+        pagedBack(loads, 2)
+        loads.setReading(true)
+        loads.stopHistory(comesBack = true)
+        assertNull("nothing of it stays on the screen", loads.history.value)
+        size += 3
+        loads.startHistory("s1")
+        assertTrue("the list stays where it stood", loads.stays.value)
+        assertEquals("there before anything is read", (170 until 200).toList(), loads.nums())
+        runCurrent()
+        assertEquals("and what came meanwhile is under it", (170 until 203).toList(), loads.nums())
+        assertEquals("the ruler is back too", listOf(17_100L), loads.index.value?.messages?.map { it.at })
+        // Once is once: it goes on as any other, and is read back to its start from where it begins.
+        loads.loadEarlier("s1")
+        runCurrent()
+        assertContiguous(loads.nums())
+        assertEquals(160, loads.nums().first())
+    }
+
+    @Test
+    fun `more came than a page holds, so what they read ends before a gap, and the rest is read on the way down`() = runTest {
+        val loads = loads(transport())
+        pagedBack(loads, 1)
+        loads.setReading(true)
+        loads.stopHistory(comesBack = true)
+        most = 10
+        size += 50
+        loads.startHistory("s1")
+        runCurrent()
+        assertEquals((180 until 200).toList(), loads.nums())
+        assertEquals("nothing is put under a gap", 100L * 200, loads.detachedAt.value)
+        repeat(8) { loads.loadLater("s1"); runCurrent() }
+        assertContiguous(loads.nums())
+        assertEquals(249, loads.nums().last())
+        assertNull("at the tail again", loads.detachedAt.value)
+    }
+
+    @Test
+    fun `it opens at its newest for whoever followed it, left it for good, or opens another`() = runTest {
+        val loads = loads(transport())
+        fun again(name: String = "s1") { loads.startHistory(name); runCurrent(); assertEquals(!loads.stays.value, loads.nums().size == 10) }
+        pagedBack(loads, 2)
+        loads.stopHistory(comesBack = true)
+        again(); assertTrue("they followed it", !loads.stays.value)
+        loads.setReading(true)
+        loads.stopHistory()
+        again(); assertTrue("nobody was to come back", !loads.stays.value)
+        loads.setReading(true)
+        loads.stopHistory(comesBack = true)
+        again("s2"); assertTrue("another one", !loads.stays.value)
+        loads.forget("s1")
+        again(); assertTrue("off the way meanwhile", !loads.stays.value)
     }
 
     @Test

@@ -9,6 +9,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.silencelen.huginn.appVersion
+import com.silencelen.huginn.data.ChatArrival
+import com.silencelen.huginn.data.ServerClock
 import com.silencelen.huginn.data.Account
 import com.silencelen.huginn.data.cleanupApi
 import com.silencelen.huginn.data.ArchivedSession
@@ -48,8 +50,11 @@ import com.silencelen.huginn.data.PushStatus
 import com.silencelen.huginn.data.Round
 import com.silencelen.huginn.data.Scratchpad
 import com.silencelen.huginn.data.ScratchpadSaver
+import com.silencelen.huginn.data.MapShelf
+import com.silencelen.huginn.data.OverviewAsks
+import com.silencelen.huginn.data.MapStanding
 import com.silencelen.huginn.data.SessionGraph
-import com.silencelen.huginn.data.SessionMeta
+import com.silencelen.huginn.data.SessionMap
 import com.silencelen.huginn.data.SessionMetaSaver
 import com.silencelen.huginn.data.SessionOverview
 import com.silencelen.huginn.data.LoginSession
@@ -80,6 +85,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -493,7 +499,7 @@ internal class AgentStream {
             supported = false
             note = HuginnViewModel.STREAMS_UNSUPPORTED
         } else if (page == null) {
-            note = message ?: "could not read this agent"
+            note = message ?: "This helper's conversation could not be loaded."
         }
     }
 }
@@ -681,6 +687,14 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     private val _archiveAvailable = MutableStateFlow<Boolean?>(null)
     val archiveAvailable: StateFlow<Boolean?> = _archiveAvailable.asStateFlow()
 
+    private val _archiveAnswers = MutableStateFlow(0)
+    /** The same for the archive. See [padAnswers]. */
+    val archiveAnswers: StateFlow<Int> = _archiveAnswers.asStateFlow()
+
+    private val _archiveError = MutableStateFlow<String?>(null)
+    /** Why the archive could not be read the last time it was asked for. Null once it has answered. */
+    val archiveError: StateFlow<String?> = _archiveError.asStateFlow()
+
     /**
      * The host's scheduled work. Refreshed alongside chats rather than on its own
      * timer: a Round changes at most every few minutes, and a second poll would
@@ -697,6 +711,13 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
      */
     private val _devices = MutableStateFlow<List<Device>>(emptyList())
     val devices: StateFlow<List<Device>> = _devices.asStateFlow()
+
+    private val lists = ListStandings()
+
+    /** Whether a server has said what is in each list, and else what kept it: an empty one is only called empty when it has. */
+    val listStandings: StateFlow<Map<String, ListStanding>> = lists.of
+
+    private fun landChats(rows: List<Chat>) { _chats.value = rows; lists.came(ListStandings.CHATS) }
 
     private val _loading = MutableStateFlow(false)
     val loading: StateFlow<Boolean> = _loading.asStateFlow()
@@ -740,6 +761,10 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
      */
     private val _clients = MutableStateFlow<ClientsInfo?>(null)
     val clients: StateFlow<ClientsInfo?> = _clients.asStateFlow()
+
+    fun setTheme(value: com.silencelen.huginn.settings.ThemeChoice) {
+        viewModelScope.launch { PhoneLook.choose(getApplication(), value) }
+    }
 
     /**
      * The app-lock toggle. The cached copy in [AppLock] is what the activity's
@@ -856,8 +881,8 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                 .onSuccess {
                     _alerts.value = _alerts.value?.copy(mode = it.mode) ?: it
                     _toast.value = if (it.mode == "always")
-                        "The alert relay will carry every alert"
-                    else "The alert relay only when the app is out of contact"
+                        "The server sends its own alert every time."
+                    else "The server sends its own alert only when this app cannot be reached."
                 }
                 .onFailure { _toast.value = errText(it) }
         }
@@ -869,8 +894,8 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                 .onSuccess {
                     _alerts.value = _alerts.value?.copy(enabled = it.enabled) ?: it
                     _toast.value = if (it.enabled)
-                        "huginn will message you when a session needs you"
-                    else "huginn will stop messaging you"
+                        "You are notified when a session needs you."
+                    else "The server no longer notifies you."
                 }
                 .onFailure { _toast.value = errText(it) }
         }
@@ -1194,13 +1219,11 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     val drafts: StateFlow<Map<String, String>> = _drafts.asStateFlow()
 
     /**
-     * The session that was open when this client was last looked at, read once at
-     * startup — see [com.silencelen.huginn.data.HuginnSettings.lastOpenSession].
+     * The session that is open now, "" where none is — see
+     * [com.silencelen.huginn.data.HuginnSettings.lastOpenSession]. Null until the shell has said it once.
      *
-     * ⚠ NULL UNTIL THE STORE HAS BEEN READ, and null is not "nothing was open":
-     * the shell only acts on a NAME, so a slow DataStore delays the restore
-     * rather than cancelling it. Cleared to "" once restored so a reader who
-     * then navigates back to the list is not dragged into the session again.
+     * ⚠ NEVER READ FROM THE STORE HERE. What it held from the last time is asked for before the first frame, where a
+     * start is decided (MainActivity's readStart): read here as well, the slower of the two decided it.
      */
     private val _lastOpenSession = MutableStateFlow<String?>(null)
     val lastOpenSession: StateFlow<String?> = _lastOpenSession.asStateFlow()
@@ -1218,6 +1241,30 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         _lastOpenSession.value = next
         viewModelScope.launch { runCatching { settings.setLastOpenSession(next) } }
     }
+
+    /** The whole place now, for the next cold start (KeptPlace). In memory at once: the next activity may be in this process. */
+    fun keepPlace(text: String) {
+        com.silencelen.huginn.LastPlace.text = text
+        viewModelScope.launch { runCatching { settings.setPlace(text) } }
+    }
+
+    /** [dest] was behind what is on the screen, and nobody can go back to it any more: what its own screen left for that goes. */
+    internal fun leftForGood(dest: com.silencelen.huginn.Dest) {
+        when (dest) {
+            is com.silencelen.huginn.Dest.SessionView -> { clearAttachment(sessionDraftKey(dest.name)); sessionLoads.forget(dest.name) }
+            is com.silencelen.huginn.Dest.Chat -> { clearAttachment(chatDraftKey(dest.id)); dropChatIfLeftEmpty(dest.id) }
+            else -> Unit
+        }
+    }
+
+    private val _serverMoves = MutableStateFlow(0)
+    /** Counts the times the app has gone over to another server. */
+    val serverMoves: StateFlow<Int> = _serverMoves.asStateFlow()
+
+    private val _chatMissing = MutableStateFlow<String?>(null)
+    /** The chat that was asked for and is not on the server any more. */
+    val chatMissing: StateFlow<String?> = _chatMissing.asStateFlow()
+    fun chatMissingHandled() { _chatMissing.value = null }
 
     /** This session is on the screen now: what it asks is read, and the notice that it has stopped. */
     fun stopRead(name: String) {
@@ -1391,7 +1438,6 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             // model has just read, and this model writes its own drafts back over
             // the store. So it is handed over here as well (ReplyReceiver).
             com.silencelen.huginn.notify.HeldReplies.sink = heldReplySink
-            _lastOpenSession.value = settings.lastOpenSession.first()
             _health.value = readHealth()
             _appLock.value = settings.appLock.first()
             _listCollapsed.value = settings.listCollapsed.first()
@@ -1512,9 +1558,9 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             // itself, which is the desktop's behaviour already; the toast stays
             // for the times this runs from somewhere else.
             val words = when (val choice = outcome.choice) {
-                is RouteResolver.Choice.Empty -> "No routes yet — add the address huginn answers on"
-                is RouteResolver.Choice.Pinned -> "Route is pinned — unpin to switch automatically"
-                is RouteResolver.Choice.NoRoute -> "No route to huginn — is a VPN connected?"
+                is RouteResolver.Choice.Empty -> "No address yet. Add your server's."
+                is RouteResolver.Choice.Pinned -> "This app stays on this address: “Switch automatically” is off."
+                is RouteResolver.Choice.NoRoute -> "No address answered. Check your network or VPN."
                 is RouteResolver.Choice.Stay -> "Still on ${choice.route.name}"
                 is RouteResolver.Choice.Switched -> {
                     editRoutesNow { it.activate(choice.route.id) }
@@ -1656,6 +1702,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         if (moved) {
             routeFailures.ok()
             _connected.value = null
+            lists.asksElsewhere()
             buddy.rerouted()
             refreshAll()
         }
@@ -1667,7 +1714,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         if (other) buddy.leaves()
         tokenNow = tok
         _token.value = tok
-        if (other) { buddy.moved(); queuedDrafts.clear() }
+        if (other) { buddy.moved(); queuedDrafts.clear(); lists.forget(); _serverMoves.value++ }
     }
 
     // ---------------------------------------------------------- settings
@@ -1737,7 +1784,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     // "appd 2.33.0" reads as this app's version to anyone who has
                     // not internalised that phone and host are separate lines.
                     _toast.value = "Connected to ${it.host ?: "huginn"} — " +
-                        "app ${appVersion(getApplication())}, appd ${it.version ?: "?"}"
+                        "app ${appVersion(getApplication())}, Huginn server ${it.version ?: "?"}"
                     refreshAll()
                 }
                 .onFailure {
@@ -1769,8 +1816,8 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
      */
     suspend fun setupConnect(tok: String): Result<String> {
         awaitReady()
-        if (baseUrlNow.isBlank()) return Result.failure(IllegalStateException("Add huginn's address first."))
-        if (tok.isBlank()) return Result.failure(IllegalStateException("Paste huginn's token first."))
+        if (baseUrlNow.isBlank()) return Result.failure(IllegalStateException("Add your server's address first."))
+        if (tok.isBlank()) return Result.failure(IllegalStateException("Paste your server's token first."))
         settings.setToken(tok)
         HuginnMessagingService.syncToken(getApplication())
         useToken(tok.trim())
@@ -1784,7 +1831,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                 reportRoutesOnce()
                 refreshAll()
                 Result.success(
-                    "connected to ${st.host ?: "huginn"}" + (st.appdVersion?.let { ", appd $it" } ?: ""),
+                    "connected to ${st.host ?: "huginn"}" + (st.appdVersion?.let { ", Huginn server $it" } ?: ""),
                 )
             },
             onFailure = {
@@ -2301,7 +2348,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { client.logout() }
                 .onSuccess {
                     _account.value = it
-                    _toast.value = "Signed out. huginn cannot run until you sign in again."
+                    _toast.value = "Signed out. What needs Claude on the server does not work until somebody signs in again."
                 }
                 .onFailure { _toast.value = errText(it) }
         }
@@ -2323,7 +2370,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             // `status` alone, the open project's row follows the projects
             // inside one step. `_loading` ends when every step has.
             com.silencelen.huginn.data.runBounded(com.silencelen.huginn.data.COLD_REFRESH_LIMIT, listOf(
-            { runCatching { fetchSessions() }.onSuccess { landSessions(it) } },
+            { runCatching { fetchSessions() }.onSuccess { landSessions(it) }.onFailure { lists.failed(ListStandings.SESSIONS, it) } },
             {
             runCatching { client.status() }
                 .onSuccess {
@@ -2349,12 +2396,12 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             },
-            { runCatching { client.chats() }.onSuccess { _chats.value = it } },
+            { runCatching { client.chats() }.onSuccess { landChats(it) }.onFailure { lists.failed(ListStandings.CHATS, it) } },
             // Silent on failure like the two above: a daemon too old to know about
             // Rounds 404s here, and that must leave the rest of the screen working
             // rather than raising an error about a feature the user never asked for.
-            { runCatching { client.rounds() }.onSuccess { _rounds.value = it } },
-            { runCatching { client.devices() }.onSuccess { _devices.value = it } },
+            { fetchRounds() },
+            { fetchDevices() },
             // The scratchpad probe rides the app-wide refresh: it is the one place
             // that runs once per connection, which is exactly the cadence feature
             // detection wants. A 404 here turns every scratchpad control off.
@@ -2414,7 +2461,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             awaitReady()
             var tick = 0
             while (isActive) {
-                runCatching { fetchSessions() }.onSuccess { landSessions(it) }
+                runCatching { fetchSessions() }.onSuccess { landSessions(it) }.onFailure { lists.failed(ListStandings.SESSIONS, it) }
                 // ⚠ THE TWO LISTS MOVE TOGETHER AND MUST BE REFRESHED TOGETHER. A
                 // graceful archive leaves the session on screen for as long as its
                 // turn runs and then moves it — so a Sessions poll that did not
@@ -2449,6 +2496,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         val cancelled = WrapUpWatch.cancelled(windingDown, rows)
         windingDown = WrapUpWatch.winding(rows)
         _sessions.value = rows
+        lists.came(ListStandings.SESSIONS)
         queuedDrafts.follow(rows.associate { it.name to it.createdAt })
         if (cancelled.isEmpty()) return
         _wrapUpNotices.value = _wrapUpNotices.value + cancelled.associateWith { name -> WrapUpWatch.notice(rows.firstOrNull { it.name == name }) }
@@ -2475,7 +2523,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             awaitReady()
             runCatching { fetchSessions() }
                 .onSuccess { landSessions(it) }
-                .onFailure { _toast.value = errText(it) }
+                .onFailure { lists.failed(ListStandings.SESSIONS, it); _toast.value = errText(it) }
         }
     }
 
@@ -2483,8 +2531,8 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             awaitReady()
             runCatching { client.chats() }
-                .onSuccess { _chats.value = it }
-                .onFailure { _toast.value = errText(it) }
+                .onSuccess { landChats(it) }
+                .onFailure { lists.failed(ListStandings.CHATS, it); _toast.value = errText(it) }
         }
     }
 
@@ -2493,8 +2541,13 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshRounds() {
         viewModelScope.launch {
             awaitReady()
-            runCatching { client.rounds() }.onSuccess { _rounds.value = it }
+            fetchRounds()
         }
+    }
+
+    private suspend fun fetchRounds() {
+        runCatching { client.rounds() }.onSuccess { _rounds.value = it; lists.came(ListStandings.ROUNDS) }
+            .onFailure { lists.failed(ListStandings.ROUNDS, it, absent = true) }
     }
 
     private var roundsPollJob: Job? = null
@@ -2512,7 +2565,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         roundsPollJob = viewModelScope.launch {
             awaitReady()
             while (isActive) {
-                runCatching { client.rounds() }.onSuccess { _rounds.value = it }
+                fetchRounds()
                 delay(10_000)
             }
         }
@@ -2525,20 +2578,15 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
 
     // -------------------------------------------------- the session overview
 
-    private val _overview = MutableStateFlow<SessionOverview?>(null)
-    val overview: StateFlow<SessionOverview?> = _overview.asStateFlow()
+    /** Two maps at most, this one and the last: a phone has little room for what nobody looks at. */
+    private val sessionMap = SessionMap(MapShelf(most = 2), nowMs = { System.currentTimeMillis() })
+    val overview: StateFlow<SessionOverview?> = sessionMap.overview
+    val sessionGraph: StateFlow<SessionGraph?> = sessionMap.graph
+    val mapLayout: StateFlow<GraphLayout.Result> = sessionMap.layout
 
-    private val _sessionGraph = MutableStateFlow<SessionGraph?>(null)
-    val sessionGraph: StateFlow<SessionGraph?> = _sessionGraph.asStateFlow()
-
-    /**
-     * Why there is nothing to show, in the daemon's own words. A plain shell and a
-     * session whose first prompt has not landed both reach this route legitimately
-     * and get a 409 with a reason — neither is a fault, and neither belongs in the
-     * error path beside "no route to host".
-     */
-    private val _overviewNote = MutableStateFlow<String?>(null)
-    val overviewNote: StateFlow<String?> = _overviewNote.asStateFlow()
+    /** Whether those numbers are current, and why there are none ([SessionMap]). */
+    val mapStanding: StateFlow<MapStanding> = sessionMap.standing
+    val mapOlder: StateFlow<Boolean> = sessionMap.older
 
     /**
      * The goals and notes beside a run, and their autosave. APP-SCOPED for the
@@ -2549,21 +2597,13 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         client.saveSessionMeta(name, goals, notes)
     })
 
+    private val overviewAsks = OverviewAsks(sessionMap, metaSaver, ::savesData)
     private var overviewJob: Job? = null
-    /** Which session [_overview] and [_sessionGraph] describe. */
-    private var overviewFor: String? = null
+    /** Which session [overview] and [sessionGraph] describe. */
+    private val overviewFor: String? get() = sessionMap.name
     /** Whether the Overview TAB is on screen. Drives the cadence, not the loop's life. */
     private val overviewOnTab = MutableStateFlow(false)
 
-    /**
-     * The editors were opened and the server's goals and notes have not reached
-     * them yet; while true the graph poll goes WITHOUT its cursor, since a
-     * cursored poll of an idle session answers "unchanged" with no meta.
-     * 2026-10-02: with a kept cache (same session) a failed header left the
-     * editors blank until the transcript grew, and a keystroke then saved over
-     * the real goals.
-     */
-    @Volatile private var metaOwed = false
 
     /**
      * Runs for as long as the SESSION is open and the app is started — not only
@@ -2574,22 +2614,12 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun startOverviewPolling(name: String) {
         overviewJob?.cancel()
-        if (!OverviewCadence.keepCache(overviewFor, name)) {
-            _overview.value = null
-            _sessionGraph.value = null
-            _overviewNote.value = null
-            overviewFor = name
-        }
-        // Opened before the fetch so typing works the instant the tab is up; the
-        // server's copy arrives underneath it through refresh(), which never
-        // overwrites a field somebody is already in. Only on the first visit,
-        // though: re-opening on every return would reset the editors to the last
-        // meta the POLL returned, which after a save from this client is the text
-        // as it read before it was typed.
-        if (metaSaver.session.value != name) {
-            metaSaver.open(name, SessionMeta())
-            metaOwed = true
-        }
+        // The same name can be another conversation by now: ended and begun anew, or cleared.
+        val conversation = _sessions.value.firstOrNull { it.name == name }?.let { it.claudeSessionId.orEmpty() }
+        if (!OverviewCadence.keepCache(overviewFor, name) || !sessionMap.holds(conversation)) sessionMap.open(name, conversation)
+        // Back in the app after hours: what is on the screen is from then, until the first answer.
+        sessionMap.look()
+        overviewAsks.openMeta(name)
         overviewJob = viewModelScope.launch {
             awaitReady()
             // Whether this open's first fetch behind another tab has waited its turn.
@@ -2597,6 +2627,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             // collectLatest: a change of tab cancels the wait in progress, so
             // arriving on Overview is a refresh NOW, not at the end of 30 s.
             overviewOnTab.collectLatest { onTab ->
+                if (onTab) sessionMap.look()
                 // ⚠ Behind another tab the map waits until OPENING IS DONE (12-05):
                 // the conversation's first page on screen and the open's own first
                 // loads answered (SessionLoads), then a settle. The header and the
@@ -2610,32 +2641,8 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 var first = true
                 while (isActive) {
-                    // The generation is captured BEFORE each fetch: what comes back
-                    // was read server-side at that moment, and a save of ours can
-                    // land in between. See SessionMetaSaver's invariant 1.
-                    var at = metaSaver.generation()
-                    // The header on the session's first pass and on each ARRIVAL at
-                    // the tab; after that the cursor poll is enough.
-                    if (first && OverviewCadence.fetchHeader(onTab, _overview.value != null)) {
-                        runCatching { client.sessionOverview(name) }
-                            .onSuccess {
-                                _overview.value = it; _overviewNote.value = null
-                                metaSaver.refresh(name, it.meta, at); metaOwed = false
-                            }
-                            .onFailure { _overviewNote.value = noteFor(it) }
-                        at = metaSaver.generation()
-                    }
+                    overviewAsks.pass(name, onTab, first, header = { client.sessionOverview(name) }, graph = { client.sessionGraph(name, it) })
                     first = false
-                    runCatching { client.sessionGraph(name, if (metaOwed) null else _sessionGraph.value?.cursor) }
-                        .onSuccess { g ->
-                            if (!g.unchanged) {
-                                _sessionGraph.value = g
-                                metaSaver.refresh(name, g.meta, at)
-                                metaOwed = false
-                            }
-                            _overviewNote.value = null
-                        }
-                        .onFailure { _overviewNote.value = noteFor(it) }
                     delay(OverviewCadence.intervalMs(onTab))
                 }
             }
@@ -2661,14 +2668,11 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         metaSaver.flush()
     }
 
-    private fun noteFor(t: Throwable): String? =
-        (t as? HuginnClient.HuginnException)?.let { e ->
-            when (e.code) {
-                // The daemon predates this feature. Nothing to say about it.
-                404 -> null
-                else -> e.message
-            }
-        }
+    /** The person has Android save mobile data, and has not made an exception for this app. */
+    private fun savesData(): Boolean = runCatching {
+        val net = getApplication<Application>().getSystemService(android.net.ConnectivityManager::class.java)
+        net.isActiveNetworkMetered && net.restrictBackgroundStatus == android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+    }.getOrDefault(false)
 
     // ------------------------------------------------------- scratchpads
 
@@ -2686,6 +2690,10 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
      */
     private val _scratchpadsAvailable = MutableStateFlow<Boolean?>(null)
     val scratchpadsAvailable: StateFlow<Boolean?> = _scratchpadsAvailable.asStateFlow()
+
+    private val _padAnswers = MutableStateFlow(0)
+    /** Counts the times the server has said which pages there are. The same ones again are an answer too, and change nothing else. */
+    val padAnswers: StateFlow<Int> = _padAnswers.asStateFlow()
 
     /**
      * The open page and its autosave. APP-SCOPED, like the draft book and for the
@@ -2733,6 +2741,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     private fun landPads(pads: List<Scratchpad>) {
         _scratchpads.value = ScratchpadRules.ordered(pads)
         _scratchpadsAvailable.value = true
+        _padAnswers.value++
     }
 
     private var padsPollJob: Job? = null
@@ -2869,6 +2878,10 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
      */
     private val _projectsAvailable = MutableStateFlow<Boolean?>(null)
     val projectsAvailable: StateFlow<Boolean?> = _projectsAvailable.asStateFlow()
+
+    private val _projectAnswers = MutableStateFlow(0)
+    /** The same for the projects. See [padAnswers]. */
+    val projectAnswers: StateFlow<Int> = _projectAnswers.asStateFlow()
     /** Where the daemon makes a project's folder when none is named; null on an older daemon. */
     private val _projectsDir = MutableStateFlow<String?>(null)
     val projectsDir: StateFlow<String?> = _projectsDir.asStateFlow()
@@ -2991,6 +3004,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                 if (list == null) { _projectsAvailable.value = false; return@onSuccess }
                 _projectsAvailable.value = true
                 _projects.value = ProjectRules.orderedProjects(list.projects)
+                _projectAnswers.value++
                 _projectsDir.value = list.dir
                 // Membership for projects that are GONE goes with them: a map that
                 // kept them would group a session under a heading the tree no
@@ -3271,7 +3285,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             awaitReady()
             runCatching { client.saveProject(id, rev, manifest = manifest) }
                 .onSuccess { saved ->
-                    if (saved.conflict) _toast.value = "That proposal changed on the host — showing the current one."
+                    if (saved.conflict) _toast.value = "The proposal has changed. This is the new one."
                     saved.refusal?.let { _projectRefusal.value = it }
                     openProject(id)
                     refreshProjects()
@@ -3440,7 +3454,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     if (outcome.refusal != null) _projectRefusal.value = outcome.refusal
                     // Said out loud, because "drop" and "end" are one keystroke
                     // apart and the reader has just pressed one of them.
-                    else _toast.value = "Dropped $role — the session is still running"
+                    else _toast.value = "$role is no longer in the project. Its session still runs."
                     openProject(id)
                     refreshProjects()
                 }
@@ -3616,7 +3630,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             }
                 .onSuccess { saved ->
                     if (saved.conflict) {
-                        _toast.value = saved.refusal ?: "That app changed on the host — showing the current one."
+                        _toast.value = saved.refusal ?: "The app has changed. This is how it is now."
                     } else if (AppRules.addressesDropped(sentAddresses(form).orEmpty(), saved.app)) {
                         _toast.value = AppRules.ADDRESSES_DROPPED
                     }
@@ -3643,8 +3657,13 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshDevices() {
         viewModelScope.launch {
             awaitReady()
-            runCatching { client.devices() }.onSuccess { _devices.value = it }
+            fetchDevices()
         }
+    }
+
+    private suspend fun fetchDevices() {
+        runCatching { client.devices() }.onSuccess { _devices.value = it; lists.came(ListStandings.DEVICES) }
+            .onFailure { lists.failed(ListStandings.DEVICES, it, absent = true) }
     }
 
     private var devicesPollJob: Job? = null
@@ -3662,7 +3681,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         devicesPollJob = viewModelScope.launch {
             awaitReady()
             while (isActive) {
-                runCatching { client.devices() }.onSuccess { _devices.value = it }
+                fetchDevices()
                 delay(15_000)
             }
         }
@@ -3687,7 +3706,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             awaitReady()
             runCatching { client.deleteDevice(id) }
-                .onSuccess { _toast.value = "Huginn will not send work to $name"; refreshDevices() }
+                .onSuccess { _toast.value = "$name gets no more work"; refreshDevices() }
                 .onFailure { _toast.value = errText(it); refreshDevices() }
         }
     }
@@ -3905,8 +3924,8 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching { client.softEndSession(name) }
                 .onSuccess { r ->
-                    _toast.value = if (r.auto) "Winding down $name — ends when it goes idle"
-                    else "Sent wrap-up to $name"
+                    _toast.value = if (r.auto) "$name is asked to wrap up, then it ends"
+                    else "$name is asked to wrap up"
                     refreshSessions()
                 }
                 .onFailure { _toast.value = errText(it) }
@@ -3935,7 +3954,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     queuedDrafts.drop(name)
                     _toast.value = when {
                         r.archived -> "Archived $name"
-                        r.queued -> "$name will be archived after this turn"
+                        r.queued -> "$name is archived when Claude has finished"
                         else -> "$name is winding down — it will be archived when it settles"
                     }
                     refreshSessions()
@@ -3960,7 +3979,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     // is the failure this feature exists to prevent, and it is
                     // invisible from the session that opens.
                     _toast.value = if (r.resumed) "Revived as ${r.name}"
-                    else "Started ${r.name} fresh — nothing was left to resume"
+                    else "Started ${r.name} anew: its old conversation is gone"
                     refreshSessions()
                     landArchives()
                     onOpened(r.name)
@@ -3994,6 +4013,8 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         val loading: Boolean = true,
         /** Why there is nothing to show: the copy is gone, or the read failed. */
         val note: String? = null,
+        /** It is the read that failed: asked again, it may answer. */
+        val failed: Boolean = false,
     )
 
     private val _archiveRead = MutableStateFlow<ArchiveRead?>(null)
@@ -4004,9 +4025,11 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
      * a recomposition of the destination does not re-fetch.
      */
     fun openArchiveTranscript(row: ArchivedSession) {
-        if (_archiveRead.value?.id == row.id && _archiveRead.value?.loading == false) return
+        val was = _archiveRead.value?.takeIf { it.id == row.id }
+        if (was != null && (was.loading || !was.failed)) return
         val label = ArchiveRules.label(row)
-        _archiveRead.value = ArchiveRead(id = row.id, title = label, loading = true)
+        // What was said the last time stays until there is an answer.
+        _archiveRead.value = ArchiveRead(id = row.id, title = label, loading = true, note = was?.note, failed = was != null)
         viewModelScope.launch {
             val outcome = runCatching { client.archiveTranscript(row.id) }
             val current = _archiveRead.value
@@ -4022,13 +4045,40 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                         page = page,
                         loading = false,
                         note = if (page == null) ARCHIVE_TRANSCRIPT_GONE else null,
+                        failed = false,
                     )
                 },
                 // The 409 carries the daemon's own sentence about which copies
                 // went, and it is better than any summary of ours.
-                onFailure = { current.copy(loading = false, note = errText(it)) },
+                onFailure = { current.copy(loading = false, note = notLoaded(it), failed = true) },
             )
         }
+    }
+
+    /** In a chat's words. A 409 is a sentence of the server's own, about this very archive. */
+    private fun notLoaded(e: Throwable): String =
+        if (e is HuginnClient.HuginnException && e.code == 409) errText(e) else "Could not load this conversation. ${errText(e)}"
+
+    private var archiveWaitJob: Job? = null
+
+    /**
+     * The archive [id] is on the screen and there was no answer yet: asked again every few seconds. After a start the list
+     * has to say first that there is such a one, and the list of a screen that shows it alone is polled by nobody.
+     */
+    fun startArchiveWait(id: String) {
+        archiveWaitJob?.cancel()
+        archiveWaitJob = viewModelScope.launch {
+            awaitReady()
+            while (isActive) {
+                delay(5_000)
+                _archives.value.firstOrNull { it.id == id }?.let { openArchiveTranscript(it) } ?: landArchives()
+            }
+        }
+    }
+
+    fun stopArchiveWait() {
+        archiveWaitJob?.cancel()
+        archiveWaitJob = null
     }
 
     /** Leaving the view. Keeps nothing: the next open is a fresh read. */
@@ -4037,9 +4087,16 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     /** The one place the list and its feature flag are written. */
     private suspend fun landArchives() {
         runCatching { client.archives() }
-            .onSuccess { _archives.value = ArchiveRules.ordered(it); _archiveAvailable.value = true }
+            .onSuccess {
+                _archives.value = ArchiveRules.ordered(it); _archiveAvailable.value = true
+                _archiveAnswers.value++; _archiveError.value = null
+            }
             .onFailure {
-                if (it is HuginnClient.HuginnException && it.code == 404) _archiveAvailable.value = false
+                if (it is CancellationException) return
+                if (it is HuginnClient.HuginnException && it.code == 404) {
+                    _archiveAvailable.value = false
+                    _archiveAnswers.value++; _archiveError.value = null
+                } else _archiveError.value = notLoaded(it)
             }
     }
 
@@ -4059,7 +4116,19 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Dismiss on the side-question card: appd closes that `/btw` overlay, or says why it sent nothing. */
     suspend fun dismissSide(name: String, id: String) = client.dismissSide(name, id)
+    /** The words of a message that was taken out of the queue again: into the session's text field, whatever is on the screen by now. */
+    fun takenBack(name: String, words: String) {
+        val key = sessionDraftKey(name)
+        setDraft(key, QueuedEdits.intoField(words, drafts.value[key]))
+    }
+
     suspend fun editQueued(name: String, id: String, text: String) = client.editQueued(name, id, text)
+
+    /** The same for one the server holds: not where another device has changed it since it said [was]. */
+    suspend fun changeHeld(name: String, id: String, text: String, was: String) = client.editQueued(name, id, text, was)
+
+    /** All that a message the server holds says. */
+    suspend fun heldText(name: String, id: String): String = client.heldMessage(name, id).text
     suspend fun deleteChatPending(chatId: String, pendingId: String) = client.deleteChatPending(chatId, pendingId)
     suspend fun editChatPending(chatId: String, pendingId: String, text: String) =
         client.editChatPending(chatId, pendingId, text)
@@ -4348,12 +4417,16 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         startScreenPolling(name)
     }
 
+    /** The session that Back or a new start led to, until it has answered: where it has ended since, its end is no news. */
+    private var cameBackTo: String? = null
+
     /**
      * Long-polls the pane. The server holds the request until the screen actually
      * differs, so an idle session costs one parked connection instead of a capture
      * every second, and a busy one updates as fast as it changes.
      */
-    fun startScreenPolling(name: String) {
+    fun startScreenPolling(name: String, cameBack: Boolean = false) {
+        if (cameBack) cameBackTo = name else if (cameBackTo != name) cameBackTo = null
         // Keyed on the name: geometry restarts the pane poll, not this one.
         if (agentRequestsFor != name) startAgentRequestPolling(name)
         currentSession = name
@@ -4385,6 +4458,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
                 r.onSuccess { answer ->
+                    cameBackTo = null
                     val s = queueFeed.take(answer)
                     backoff = 1000L
                     // One shot: a forced resize must not keep renewing the lease
@@ -4392,6 +4466,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     if (useForce) forceResize = false
                     if (s.unchanged) {
                         known = s.hash
+                        looked(name, _screen.value)
                         // Keep the size/attachment flags fresh even with no repaint.
                         _screen.value = _screen.value?.copy(
                             attachedClients = s.attachedClients,
@@ -4399,6 +4474,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                             resizeBlocked = s.resizeBlocked,
                         )
                     } else {
+                        looked(name, s)
                         _screen.value = s
                         known = s.hash
                         // Behind the Screen tab, a second per frame (PanePace).
@@ -4410,7 +4486,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                         // ADDRESS it, which is a different sentence and must not be
                         // reported as an ending. The UI collects this and navigates
                         // back either way; a screen it cannot fetch is no screen.
-                        _toast.value = sessionGoneWords(name, _sessions.value.map { it.name })
+                        if (cameBackTo != name) _toast.value = sessionGoneWords(name, _sessions.value.map { it.name })
                         _sessionGone.value = name
                         return@launch
                     }
@@ -4485,13 +4561,13 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 .onFailure { e ->
-                    _agentRequestNotes.value = _agentRequestNotes.value + (r.id to (e.message ?: "Could not answer"))
+                    _agentRequestNotes.value = _agentRequestNotes.value + (r.id to LinkWords.of(e, "Could not answer"))
                 }
             _agentRequestAnswering.value = _agentRequestAnswering.value - r.id
         }
     }
 
-    fun stopScreenPolling() {
+    fun stopScreenPolling(comesBack: Boolean = false) {
         stopAgentRequestPolling()
         screenJob?.cancel()
         screenJob = null
@@ -4507,7 +4583,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         wantRows = null
         _screen.value = null
         // The history and its handles belong to the session being left.
-        sessionLoads.stopHistory()
+        sessionLoads.stopHistory(comesBack)
         // Hand the pane size back so an attached laptop re-fits immediately
         // instead of waiting out the server-side lease — but ONLY if this phone
         // took it. Closing a session it merely read must put nothing on the wire.
@@ -4567,6 +4643,9 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Whether [name] is still the session on screen — see [loadEarlierAgent]. */
     private fun stillReading(name: String): Boolean = pageStillWanted(name, currentSession)
+
+    /** The conversation is back as it was left, further up than its newest: its list stays where it stood. */
+    val historyStays: StateFlow<Boolean> = sessionLoads.stays
 
     /** Tails the session's Claude transcript: the structured conversation view. See [SessionLoads]. */
     fun startTranscriptPolling(name: String) = sessionLoads.startHistory(name)
@@ -4652,7 +4731,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { client.agentTranscript(name, picked, stream.history.tailFrom()) }
                     .onSuccess { if (stream.land(it, coldRead)) agentEarlier.reset() }
                     .onFailure { e ->
-                        stream.fail((e as? HuginnClient.HuginnException)?.code, e.message)
+                        stream.fail((e as? HuginnClient.HuginnException)?.code, LinkWords.of(e, "This helper's conversation could not be loaded."))
                     }
                 publishStream()
                 // "Jump to latest" cuts the wait short (agentBackToLatest).
@@ -4802,12 +4881,15 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                 // waited for from the first poll: two seconds of a composer that
                 // emptied with no explanation is the whole complaint.
                 settleSend(ticket)
+                queuedDrafts.sent(name, text, result, System.currentTimeMillis())
                 noteSend(name, result)
             }.onFailure {
                 // At a shell the text can be in the pane already: back in the box it would go twice. Said over the box, where it
                 // stays: a toast about the next line would take its place at once.
                 val left = it as? HuginnClient.LeftAtPromptException
                 if (left != null) _draftNotices.value = _draftNotices.value + (name to SendQueue.leftAtPrompt(left.how, text, errText(it.cause ?: it)))
+                // It is back in the box, and this has to be read before it is sent again: a toast is gone by then.
+                else if (HuginnClient.arrivalUnknown(it)) _draftNotices.value = _draftNotices.value + (name to it.message.orEmpty())
                 else _toast.value = errText(it)
                 // A refused send hands everything back: the composer was emptied
                 // on press, so without this the text and the attached page existed
@@ -4907,10 +4989,16 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         typingJob?.cancel()
         typingJob = viewModelScope.launch {
             awaitReady()
+            // Once in any case: one the server is not sure of counts nowhere.
+            var first = true
             while (isActive) {
-                if ((_typing.value[name]?.queued ?: 0) > 0) {
+                // What the row says waits was sent before this, or from somewhere else.
+                if (first || (_typing.value[name]?.queued ?: 0) > 0 || (sessions.value.firstOrNull { it.name == name }?.pendingSends ?: 0) > 0 || queuedDrafts.waits(name)) {
+                    val asked = System.currentTimeMillis()
                     runCatching { client.typingStatus(name) }
                         .onSuccess { st ->
+                            first = false
+                            queuedDrafts.holds(name, st, asked)
                             // DRAINED CLEARS IT. A state with nothing queued and no
                             // error is the absence of a queue, not a queue of zero,
                             // and keeping the row would leave "(0 waiting)" under a
@@ -5031,7 +5119,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                 .onSuccess {
                     _autoswitch.value = (_autoswitch.value ?: Autoswitch()).copy(enabled = it.enabled)
                     _toast.value = if (it.enabled)
-                        "huginn will rotate accounts when one runs out"
+                        "Huginn switches accounts when one is nearly used up"
                     else "Automatic switching off"
                 }
                 .onFailure { _toast.value = errText(it) }
@@ -5079,6 +5167,29 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private val _questionEnds = MutableStateFlow<Map<String, QuestionEnds>>(emptyMap())
+
+    /** What became of each session's questions that ended by themselves. */
+    val questionEnds: StateFlow<Map<String, QuestionEnds>> = _questionEnds.asStateFlow()
+
+    private fun questionEnds(name: String, what: (QuestionEnds) -> QuestionEnds) = _questionEnds.update { all ->
+        val was = all[name] ?: QuestionEnds()
+        what(was).let { if (it == was) all else all + (name to it) }
+    }
+
+    /** What the server says of [name]'s questions now. For every answer of it, also one without news: that a question still stands is one. */
+    private fun looked(name: String, s: Screen?) {
+        if (s != null) questionEnds(name) { it.sees(PromptGate.cardQuestion(s.questions), ServerClock.app.nowMs(), s.questionsOver, s.questions) }
+    }
+
+    /** The sessions to one of whose questions an answer is on its way. */
+    private val _questionsAnswering = MutableStateFlow<Set<String>>(emptySet())
+    val questionsAnswering: StateFlow<Set<String>> = _questionsAnswering.asStateFlow()
+
+    fun closeQuestionEnd(name: String) = questionEnds(name) { it.closed() }
+
+    suspend fun wholePlan(name: String, q: com.silencelen.huginn.data.SessionQuestion) = client.wholePlan(name, q.id)
+
     /**
      * Answers a registry question from the compact card (2026-10-23, decision 23
      * re-opened): one request by id, through Claude Code's own hook, with the
@@ -5088,19 +5199,26 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun answerQuestion(name: String, q: com.silencelen.huginn.data.SessionQuestion, body: kotlinx.serialization.json.JsonObject) {
         val fp = q.fingerprint
-        if (fp.isNullOrEmpty()) { _toast.value = "This question carries no fingerprint, so it cannot be answered safely from here."; return }
+        if (fp.isNullOrEmpty()) { _toast.value = "This question cannot be answered safely from here. Answer it on the Screen tab."; return }
+        // One at a time, as on the desktop: a second press is an answer to what the first one has answered.
+        if (name in _questionsAnswering.value) return
+        _questionsAnswering.update { it + name }
         viewModelScope.launch {
             runCatching { client.answerQuestion(name, q.id, body, fp) }
                 .onSuccess { r ->
                     if (r.ok) {
                         clearQuestionDraft(q.id)                 // answered — drop the draft
+                        questionEnds(name) { it.answered(q) }
                     } else {
-                        if (r.reason == "gone" || r.reason == "changed") clearQuestionDraft(q.id)
-                        _toast.value = if (r.reason == "unbound") "Answer it on the Screen tab — ${r.error ?: "the hook did not take it"}"
+                        if (r.over) clearQuestionDraft(q.id)
+                        val late = if (r.over) (_questionEnds.value[name] ?: QuestionEnds()).refused(q, ServerClock.app.nowMs(), r) else null
+                        if (late != null) questionEnds(name) { late }
+                        else _toast.value = if (r.reason == "unbound") "Answer it on the Screen tab — ${r.error ?: "the hook did not take it"}"
                         else r.error ?: "The question moved on — check the session"
                     }
                 }
                 .onFailure { _toast.value = errText(it) }
+            _questionsAnswering.update { it - name }
         }
     }
 
@@ -5223,6 +5341,10 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
     private val _chatGone = MutableStateFlow(false)
     val chatGone: StateFlow<Boolean> = _chatGone.asStateFlow()
 
+    /** The open chat's own record, read when it is opened and whenever a run of it ends: its page does not say where somebody stopped it. */
+    private val _chatRecord = MutableStateFlow<ChatDetail?>(null)
+    val chatRecord: StateFlow<ChatDetail?> = _chatRecord.asStateFlow()
+
     private var streamJob: Job? = null
     private var chatPollJob: Job? = null
 
@@ -5255,7 +5377,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun answerChatQuestion(id: String, q: com.silencelen.huginn.data.SessionQuestion, body: kotlinx.serialization.json.JsonObject) {
         val fp = q.fingerprint
-        if (fp.isNullOrEmpty()) { _toast.value = "This request carries no fingerprint, so it cannot be answered safely from here."; return }
+        if (fp.isNullOrEmpty()) { _toast.value = "This cannot be answered safely from here. Open the chat again and look once more."; return }
         if (_chatQuestionAnswering.value) return
         _chatQuestionAnswering.value = true
         _chatQuestionNote.value = null
@@ -5278,7 +5400,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                                 clearQuestionDraft(q.id)
                                 _chatQuestions.value = _chatQuestions.value.filterNot { it.id == q.id }
                             }
-                            _chatQuestionNote.value = r.error ?: "The request moved on."
+                            _chatQuestionNote.value = r.error ?: "It was answered or withdrawn in the meantime."
                         }
                     }
                 }
@@ -5296,6 +5418,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         _activeTool.value = null
         _chatError.value = null
         _chatGone.value = false
+        _chatRecord.value = null
         // The model menu must reflect which machines serve RIGHT NOW.
         refreshModels()
         // The meta and the history TOGETHER, shown meta first: see openChatReads.
@@ -5304,6 +5427,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
             client = client,
             id = id,
             applyMeta = { meta ->
+                if (openChatId == id) _chatRecord.value = meta
                 _chatMode.value = meta?.mode ?: "ask"
                 _chatModel.value = meta?.model
                 _chatStarted.value = (meta?.turns ?: 0) > 0 || meta?.claudeSessionId != null
@@ -5342,7 +5466,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
 
     /** A history read's outcome, onto the open chat: the page, or what its absence means. */
     private fun landChatPage(read: Result<TranscriptPage>) {
-        read.onSuccess { _chatPage.value = it; _chatError.value = null }
+        read.onSuccess { _chatGone.value = false; _chatPage.value = it; _chatError.value = null }
             .onFailure { e ->
                 // A cancellation is this job being replaced or the screen
                 // going away, not a chat that would not load. Drawn as one,
@@ -5363,7 +5487,10 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     if (refused) {
                         _chatPage.value = TranscriptPage()
                         _chatGone.value = chatMessagesGone(_chatStarted.value, true)
-                    } else _chatError.value = errText(e)
+                    } else {
+                        _chatError.value = errText(e)
+                        if (e is HuginnClient.HuginnException && e.code == 404) _chatMissing.value = openChatId
+                    }
                 }
             }
     }
@@ -5529,7 +5656,13 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                 // were taken off the composer above, and their markers are what
                 // carries them to a retry. The page reference is dropped only
                 // when the queue accepts, for the same reason.
+                val before = ChatArrival.times(_chatPage.value, text)
                 runCatching { client.queueMessage(id, text, scratchpadId = padId) }
+                    .recoverCatching {
+                        // The link broke before the answer: only what the chat says itself decides whether it goes back into the box.
+                        if (!HuginnClient.arrivalUnknown(it) || !ChatArrival.look(client, id, text, wasRunning = true, before)) throw it
+                        _toast.value = HuginnClient.ARRIVED
+                    }
                     .onSuccess {
                         settleSend(ticket)
                         setPadRef(padKey, null)
@@ -5562,14 +5695,17 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    /** Interrupts a running session the way Esc does at the keyboard. */
-    fun interruptSession(name: String) {
-        viewModelScope.launch {
-            runCatching { client.sendKeys(name, keys = listOf("Escape")) }
-                .onSuccess { _toast.value = "Sent Esc to $name" }
-                .onFailure { _toast.value = errText(it) }
-        }
-    }
+    /** From the message box and from the menu. Not at a question: see [Interrupts]. */
+    fun interruptSession(name: String) = interrupts.presses(name)
+
+    val interrupts = Interrupts(
+        viewModelScope, { client },
+        asks = { name ->
+            val open = name == currentSession
+            Interrupts.known(_sessions.value.firstOrNull { it.name == name }, transcript.value.takeIf { open }, _screen.value.takeIf { open })
+        },
+        tells = { _toast.value = it }, refused = { _toast.value = errText(it) },
+    )
 
     fun cancel(id: String) {
         viewModelScope.launch {
@@ -5620,6 +5756,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         _streamingText.value = null
         _activeTool.value = null
         _chatPage.value = null
+        _chatRecord.value = null
     }
 
     private fun collect(
@@ -5630,6 +5767,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
         ticket: Long? = null,
     ) {
         streamJob?.cancel()
+        val before = sentText?.let { ChatArrival.times(_chatPage.value, it) } ?: 0
         streamJob = viewModelScope.launch {
             // A Failure as the VERY FIRST event is an HTTP refusal — the daemon
             // said no before any run existed — and gets its own honest handling.
@@ -5668,13 +5806,23 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     is ChatEvent.Failure -> {
                         _chatWaking.value = false
-                        _toast.value = ev.text
+                        // Its link broke before a word came back: a look says whether huginn has the message. If it has, this is no
+                        // refusal, and the run is picked up below, as after any stream that ended early.
+                        val has = !sawStream && sentText != null && when (ev.sent) {
+                            ChatEvent.Sent.NO -> false
+                            ChatEvent.Sent.YES -> true
+                            ChatEvent.Sent.MAYBE -> ChatArrival.look(client, id, sentText, wasRunning = false, before)
+                        }
+                        _toast.value = if (has) HuginnClient.ARRIVED else ev.text
                         _streamingText.value = null
                         // The tool is not running for US any more, whatever it is
                         // doing on huginn. Left set, `streaming` stayed true and the
                         // view showed a spinner for a tool that had long finished.
                         _activeTool.value = null
-                        if (!sawStream) {
+                        if (has) {
+                            keeping?.let { settleSend(it); keeping = null }
+                            loadChatTranscript(id)
+                        } else if (!sawStream) {
                             // Refused at the door: no run exists, nothing will
                             // land. The typed message goes back to the composer
                             // it was cleared from a moment earlier — and so does
@@ -5727,6 +5875,7 @@ class HuginnViewModel(app: Application) : AndroidViewModel(app) {
                 delay(wait); wait = (wait * 2).coerceAtMost(8_000L)
                 return@repeat
             }
+            if (openChatId == id) _chatRecord.value = meta
             if (meta.running != true) {
                 _sending.value = false
                 loadChatTranscript(id)

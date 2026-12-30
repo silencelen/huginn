@@ -87,8 +87,8 @@ fun VoiceSheet(
                 onError = { transient ->
                     // A hard mic failure must SAY so on the sheet: the silent
                     // version of this is a button that appears to do nothing.
-                    if (!transient) micNote = "The microphone or speech service is not available. " +
-                        "Check the mic permission, or use the dictation mic instead."
+                    if (!transient) micNote = "Huginn could not listen. The phone's speech service may be missing or busy. Your keyboard's own " +
+                        "dictation may still work."
                     apply(VoiceLoop.reduce(state, VoiceLoop.Event.MicFailed(transient)))
                 },
             )
@@ -154,8 +154,7 @@ fun VoiceSheet(
                     modifier = Modifier.padding(top = 10.dp),
                 )
                 Text(
-                    "If no dialog appears after tapping Grant, the system is blocking " +
-                        "the request — enable Microphone under App info → Permissions.",
+                    "If Android does not ask, allow it under App info, Permissions.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -164,7 +163,7 @@ fun VoiceSheet(
                 androidx.compose.material3.OutlinedButton(
                     onClick = onRequestMic,
                     modifier = Modifier.padding(top = 14.dp),
-                ) { Text("Grant microphone access") }
+                ) { Text("Allow the microphone") }
             }
             return@ModalBottomSheet
         }

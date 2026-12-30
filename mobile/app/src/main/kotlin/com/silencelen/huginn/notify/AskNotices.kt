@@ -83,9 +83,9 @@ internal class AskNotices(private val app: Context, private val scope: Coroutine
     }
 
     /** The server's push that [session] asks something. @return false: it needs a notice of its own */
-    suspend fun pushed(session: String, title: String, text: String, print: String): Boolean {
+    suspend fun pushed(session: String, title: String, text: String, print: String, until: Long? = null): Boolean {
         if (!settings.buddyShown.first()) return false
-        change { AskTurns.pushed(it, session, title, text, print, now()) } ?: return false
+        change { AskTurns.pushed(it, session, title, text, print, now(), until) } ?: return false
         PhoneNotices.takeDown(app, SessionWatchWorker.notificationIdFor(session))
         return true
     }
@@ -195,6 +195,7 @@ internal class AskNotices(private val app: Context, private val scope: Coroutine
             .setGroup(KEY)
             .setGroupAlertBehavior(if (one.heard) NotificationCompat.GROUP_ALERT_ALL else NotificationCompat.GROUP_ALERT_SUMMARY)
             .addExtras(Bundle().apply { putString(STAMP, one.stamp) })
+        WaitNotice.counts(notice, ask.waitsUntil, alone = one.more == 0)
         for (a in one.offers) notice.addAction(0, a.label, when (a) {
             AskTurns.LATER -> tells(AnswerReceiver.ACTION_LATER, ask.nth)
             AskTurns.MORE -> open
@@ -203,6 +204,7 @@ internal class AskNotices(private val app: Context, private val scope: Coroutine
                 putExtra(AnswerReceiver.EXTRA_OPTION, a.number)
                 putExtra(AnswerReceiver.EXTRA_LABEL, a.label)
                 putExtra(AnswerReceiver.EXTRA_FINGERPRINT, ask.read?.print)
+                ask.waitsUntil?.let { putExtra(AnswerReceiver.EXTRA_UNTIL, it) }
             }
         })
         BuddySigns.of(app).dressing(waiting, hatched = true)(notice)

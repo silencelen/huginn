@@ -119,6 +119,7 @@ fun SettingsPhoneScreen(
     val devices by vm.devices.collectAsStateWithLifecycle()
     val appLock by vm.appLock.collectAsStateWithLifecycle()
     val fontScale by vm.fontScale.collectAsStateWithLifecycle()
+    val theme by com.silencelen.huginn.ui.PhoneLook.choice.collectAsStateWithLifecycle()
     val updateState by vm.updateState.collectAsStateWithLifecycle()
     val padsAvailable by vm.scratchpadsAvailable.collectAsStateWithLifecycle()
     val buddyOffered by vm.buddy.offered.collectAsStateWithLifecycle()
@@ -171,6 +172,7 @@ fun SettingsPhoneScreen(
         appLock = appLock,
         appLockAvailable = appLockAvailable,
         fontScale = fontScale,
+        theme = theme,
         buddyOffered = buddyOffered,
         buddyTown = buddy.takesTown,
         buddyShown = buddyNow.shown,
@@ -216,7 +218,8 @@ fun SettingsPhoneScreen(
         ) { categoryId, highlight ->
             val category = SettingsCatalog.category(categoryId)
             SettingsCategoryPage(
-                title = category?.title ?: "Settings",
+                // The bar over it says the title of the page that was opened. Beside the list, before any was, it says "Settings".
+                title = category?.title.takeIf { section == null },
                 blurb = category?.blurb,
             ) {
                 when (categoryId) {
@@ -307,6 +310,8 @@ fun SettingsPhoneScreen(
                         fontScale = fontScale,
                         onFontScale = { vm.setFontScale(it) },
                         highlight = highlight,
+                        theme = theme,
+                        onTheme = vm::setTheme,
                     )
 
                     "updates" -> UpdatesPage(

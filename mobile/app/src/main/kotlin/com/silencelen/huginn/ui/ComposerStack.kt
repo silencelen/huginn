@@ -89,8 +89,11 @@ object CardRoom {
     /** The card's share of the free room, the owner's 0.7 (2026-10-26). */
     const val SHARE: Float = 0.7f
 
-    /** Below this much free room the card takes it all rather than 70% of nothing. */
-    val FLOOR: Dp = 120.dp
+    /**
+     * Below this much free room the card takes it all rather than 70% of nothing: half a screen, or a phone on its side, where a question's
+     * answers and three rows of what it is about need the rest too, or the card says only that there are answers further down.
+     */
+    val FLOOR: Dp = 200.dp
 
     /** What [bottomUp] measured, top to bottom. */
     class Heights(val card: Int, val bar: Int, val composer: Int) {

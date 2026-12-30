@@ -176,9 +176,9 @@ private fun FleetContent(signedIn: Boolean, snapshot: FleetSnapshot?) {
     ) {
         Header(snapshot)
         when {
-            !signedIn -> Empty("Open Huginn to sign in", actionStartActivity(openApp(context)))
-            snapshot == null -> Empty("No data yet — tap to check", actionRunCallback<RefreshFleetAction>())
-            snapshot.sessions.isEmpty() -> Empty("No sessions on huginn", actionStartActivity(openApp(context)))
+            !signedIn -> Empty("Open Huginn to connect", actionStartActivity(openApp(context)))
+            snapshot == null -> Empty("Nothing yet. Tap to look.", actionRunCallback<RefreshFleetAction>())
+            snapshot.sessions.isEmpty() -> Empty("No sessions", actionStartActivity(openApp(context)))
             else -> {
                 CountsLine(snapshot)
                 Spacer(GlanceModifier.height(6.dp))

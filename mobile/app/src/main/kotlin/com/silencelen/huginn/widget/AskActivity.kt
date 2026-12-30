@@ -48,7 +48,8 @@ import com.silencelen.huginn.data.SettingsStore
 import com.silencelen.huginn.data.lockEnabledOrLocked
 import com.silencelen.huginn.notify.AppLock
 import com.silencelen.huginn.notify.SessionWatchWorker
-import com.silencelen.huginn.ui.theme.HuginnTheme
+import com.silencelen.huginn.ui.PhoneLook
+import com.silencelen.huginn.ui.PhoneTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -112,8 +113,9 @@ class AskActivity : FragmentActivity() {
             )
         }
 
+        PhoneLook.read(this)
         setContent {
-            HuginnTheme {
+            PhoneTheme(this, overHome = true) {
                 // ⚠ THE QUESTION OUTLIVES THE LOCK. A lock that comes back takes
                 // the composer out of composition, and what was typed would go
                 // with it; held here, outside the branch, the draft is there again
@@ -202,7 +204,7 @@ class AskActivity : FragmentActivity() {
         requireUnlocked()
         val settings = SettingsStore(applicationContext)
         val bearer = settings.token.first()
-        if (bearer.isBlank()) throw IllegalStateException("Not signed in — open Huginn first")
+        if (bearer.isBlank()) throw IllegalStateException("Not connected yet. Open Huginn first.")
         val base = settings.baseUrl.first()
         val client = HuginnClient({ base }, { bearer })
         return withTimeout(25_000) {
@@ -286,7 +288,7 @@ private fun AskSheet(
                     // The question stays in the field: it was typed once and a
                     // network hiccup must not demand it be typed again.
                     sending = false
-                    error = it.message ?: "Could not reach huginn"
+                    error = com.silencelen.huginn.data.HuginnClient.notSent(it)
                 }
         }
     }

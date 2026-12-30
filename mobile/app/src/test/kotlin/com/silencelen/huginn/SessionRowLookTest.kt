@@ -69,4 +69,18 @@ class SessionRowLookTest {
         assertEquals(Tone.MUTED, l.tone)
         assertEquals(false, l.showBackgroundLine)
     }
+
+    /** One task whose name the server does not know was an empty line in the row. */
+    @Test fun `what runs behind a session is said, and never with an empty line`() {
+        assertEquals("1 background task", SessionRowLook.backgroundLine(null, 1, 0))
+        assertEquals("1 background task", SessionRowLook.backgroundLine(" ", 1, 0))
+        assertEquals("3 background tasks  ·  1 helper", SessionRowLook.backgroundLine(null, 3, 1))
+        assertEquals("◦ sleep 10", SessionRowLook.backgroundLine("sleep 10", 1, 0))
+        assertEquals("◦ sleep 10  ·  +2 more  ·  2 helpers", SessionRowLook.backgroundLine("sleep 10", 3, 2))
+        assertEquals("2 helpers", SessionRowLook.backgroundLine(null, 0, 2))
+        assertEquals(null, SessionRowLook.backgroundLine(null, 0, 0))
+        for (task in listOf(null, "", "x")) for (shells in 0..2) for (agents in 0..2) {
+            assertEquals(true, SessionRowLook.backgroundLine(task, shells, agents)?.isNotBlank() ?: true)
+        }
+    }
 }

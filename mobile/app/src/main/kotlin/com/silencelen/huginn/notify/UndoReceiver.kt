@@ -59,7 +59,7 @@ class UndoReceiver : BroadcastReceiver() {
                     ?: SessionWatchWorker.post(
                         app,
                         "Could not change $session",
-                        "huginn did not respond in time.",
+                        "The server did not answer in time.",
                         session,
                     )
             } catch (e: Exception) {
@@ -114,8 +114,7 @@ class UndoReceiver : BroadcastReceiver() {
                     app,
                     if (verb == HeadroomNotices.VERB_BACK) "Back to Fable sent"
                     else "Undo sent for $session",
-                    "huginn will apply it at the next turn boundary and will not " +
-                        "move this session again for a while.",
+                    "It goes back as soon as Claude has finished, and is not moved again for a while.",
                     session,
                     isResult = true,
                 )
@@ -126,7 +125,7 @@ class UndoReceiver : BroadcastReceiver() {
                 // the one thing the reader pressed the button to find out.
                 val why = (e as? HuginnClient.HuginnException)?.message
                     ?: e.message ?: "Could not change the model"
-                SessionWatchWorker.post(app, "Not changed: $session", why, session, isResult = true)
+                SessionWatchWorker.post(app, if (HuginnClient.arrivalUnknown(e)) session else "Not changed: $session", why, session, isResult = true)
             }
     }
 

@@ -7,6 +7,7 @@ import com.silencelen.huginn.data.QuickActions
 import com.silencelen.huginn.data.StatusHeadroom
 import com.silencelen.huginn.settings.SettingsCategory
 import com.silencelen.huginn.settings.SettingsProbe
+import com.silencelen.huginn.settings.ThemeChoice
 import com.silencelen.huginn.notify.DeliveryCopy
 import com.silencelen.huginn.notify.PushTally
 import com.silencelen.huginn.ui.BuddyRuleWords
@@ -91,6 +92,7 @@ data class PhoneSettingsFacts(
     val appLockAvailable: Boolean = false,
     // --------------------------------------------------------- appearance
     val fontScale: Float = 0f,
+    val theme: ThemeChoice = ThemeChoice.SYSTEM,
     /** There is a buddy to show or hide (`PhoneBuddy.offered`). */
     val buddyOffered: Boolean = false,
     /** Its garden can have a town (`BuddyState.takesTown`). Null: the host has not said yet. */
@@ -191,12 +193,15 @@ fun phoneSummary(category: SettingsCategory, f: PhoneSettingsFacts): String? = w
     "devices" -> devicesSummary(f)
     "privacy" -> if (!f.appLockAvailable) "no screen lock on this phone"
         else if (f.appLock) "lock on" else "lock off"
-    "appearance" -> f.fontScale.takeIf { it > 0f }?.let { "terminal text ${it.roundToInt()} sp" }
+    "appearance" -> listOfNotNull(
+        f.theme.takeIf { it != ThemeChoice.SYSTEM }?.word,
+        f.fontScale.takeIf { it > 0f }?.let { "terminal text ${it.roundToInt()} sp" },
+    ).joinToString(" · ").takeIf { it.isNotEmpty() }
     "updates" -> listOfNotNull(f.appVersion.takeIf { it.isNotBlank() }, f.updateWord.takeIf { it.isNotBlank() })
         .joinToString(" · ").takeIf { it.isNotBlank() }
     "about" -> listOfNotNull(
         f.appVersion.takeIf { it.isNotBlank() },
-        f.appdVersion?.takeIf { it.isNotBlank() }?.let { "appd $it" },
+        f.appdVersion?.takeIf { it.isNotBlank() }?.let { "Huginn server $it" },
     ).joinToString(" · ").takeIf { it.isNotBlank() }
     else -> null
 }
@@ -268,7 +273,7 @@ private fun notifySummary(f: PhoneSettingsFacts): String {
 
 /** "3 machines · 1 serving". */
 private fun devicesSummary(f: PhoneSettingsFacts): String {
-    if (f.deviceCount == 0 && f.servingCount == 0) return "no machines enrolled"
+    if (f.deviceCount == 0 && f.servingCount == 0) return "no computers yet"
     val machines = if (f.deviceCount == 1) "1 machine" else "${f.deviceCount} machines"
     return listOfNotNull(machines, f.servingCount.takeIf { it > 0 }?.let { "$it serving" })
         .joinToString(" · ")

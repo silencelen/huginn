@@ -236,6 +236,20 @@ class KeyboardLayoutTest {
         )
     }
 
+    /**
+     * The goals and the notes of a session stand low on its Overview, and the keyboard comes over exactly that part: the list has to end
+     * above it, or what is being written is never seen and cannot be scrolled to.
+     */
+    @Test
+    fun `the session's overview pays the keyboard and the bar outside its own list`() {
+        val text = source("MainActivity.kt")
+        val call = text.indexOf("SessionOverviewView(\n")
+        assertTrue("this gate is scanning the wrong file", call > 10_000)
+        val around = text.substring(call - 400, call)
+        assertTrue("Goals and notes are laid out under the keyboard again", Regex("""Box\(Modifier\.fillMaxSize\(\)\.keyboardPadding\(\)\) \{\s*$""").containsMatchIn(around))
+        assertTrue("a focused field comes into view without the line under it", around.contains("RoomBelowFocused {"))
+    }
+
     @Test
     fun `the vocabulary says which is which`() {
         val text = source("ui/Insets.kt", atLeast = 2_000)

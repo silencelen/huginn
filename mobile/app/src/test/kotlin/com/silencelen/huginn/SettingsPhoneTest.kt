@@ -74,7 +74,7 @@ class SettingsPhoneTest {
         assertEquals("3 machines · 1 serving", phoneSummary(category("devices"), f))
         assertEquals("lock on", phoneSummary(category("privacy"), f))
         assertEquals("3.1.0 · up to date", phoneSummary(category("updates"), f))
-        assertEquals("3.1.0 · appd 3.0.5", phoneSummary(category("about"), f))
+        assertEquals("3.1.0 · Huginn server 3.0.5", phoneSummary(category("about"), f))
     }
 
     @Test

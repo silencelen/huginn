@@ -245,7 +245,8 @@ class HuginnMessagingService : FirebaseMessagingService() {
         // not. It is posted below, behind the claim and nothing else — the gate
         // is bounded at [PushAnnounce.GATE_WAIT_MS] for exactly that reason.
         // A question goes into the one notice for all who ask, where there is a buddy ([AskNotices]).
-        if (!redundant) posts += { if (kind != "session_attention" || subject == null || !asksTogether(subject, title, text, data["fingerprint"])) SessionWatchWorker.post(
+        val until = data["waitsUntil"]?.toLongOrNull()?.takeIf { kind == "session_attention" }
+        if (!redundant) posts += { if (kind != "session_attention" || subject == null || !asksTogether(subject, title, text, data["fingerprint"], until)) SessionWatchWorker.post(
             applicationContext,
             title,
             text,
@@ -268,6 +269,7 @@ class HuginnMessagingService : FirebaseMessagingService() {
             key = if (com.silencelen.huginn.ui.CleanupRules.opensServerStorage(kind)) "storage" else null,
             openStorage = com.silencelen.huginn.ui.CleanupRules.opensServerStorage(kind),
             dress = dress,
+            until = until,
         ) }
 
         // Then bring the app's own record up to date, so the ten-minute alarm does not
@@ -363,8 +365,8 @@ class HuginnMessagingService : FirebaseMessagingService() {
     }
 
     /** Whatever goes wrong in there, the question is told. But for one that has waited too long for its turn: [PushAnnounce] tells it once more, and with a notice of its own beside that it would be heard twice. */
-    private suspend fun asksTogether(session: String, title: String, text: String, print: String?): Boolean = try {
-        AskNotices.of(applicationContext).pushed(session, title, text, print.orEmpty())
+    private suspend fun asksTogether(session: String, title: String, text: String, print: String?, until: Long?): Boolean = try {
+        AskNotices.of(applicationContext).pushed(session, title, text, print.orEmpty(), until)
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {

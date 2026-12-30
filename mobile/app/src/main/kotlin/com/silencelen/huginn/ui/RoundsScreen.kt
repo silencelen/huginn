@@ -14,7 +14,6 @@ import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,8 +35,9 @@ import com.silencelen.huginn.data.Round
 fun RoundsScreen(
     rounds: List<Round>,
     nowMs: Long,
+    standing: ListStanding,
     loading: Boolean,
-    connected: Boolean?,
+    onTryAgain: () -> Unit,
     onOpenRound: (Round) -> Unit,
     onRunRound: (Round) -> Unit,
     onSetRoundEnabled: (Round, Boolean) -> Unit,
@@ -58,25 +58,15 @@ fun RoundsScreen(
     }
 
     Box(Modifier.fillMaxSize()) {
-        if (rounds.isEmpty() && !loading) {
+        if (rounds.isEmpty()) {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
-                if (connected == false) {
-                    EmptyState(
-                        "Not connected",
-                        "Add the server URL and token in Settings, then pull to refresh.",
-                    )
-                    androidx.compose.foundation.layout.Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        TextButton(onClick = onOpenSettings) { Text("Open Settings") }
-                    }
+                if (!standing.loaded) {
+                    ListNotLoaded("rounds", standing, Modifier.padding(bottom = LIST_FAB_CLEARANCE), trying = loading, onTryAgain = onTryAgain, onOpenSettings = onOpenSettings)
                 } else {
                     EmptyState(
                         "No rounds yet",
-                        "A round is work huginn does on a schedule and reports back on \u2014 " +
-                            "a weekly alert review, a nightly check. Each one runs once against a " +
-                            "goal, then closes and stays here to read.",
+                        "A round is work Huginn does at set times and then reports on: a weekly look at the alerts, a nightly " +
+                        "check. Each run stays here to read.",
                     )
                 }
             }
@@ -107,7 +97,7 @@ fun RoundsScreen(
             // The token, not a copy of the number the clearance is derived
             // from — see [LIST_FAB_CLEARANCE].
             modifier = Modifier.align(Alignment.BottomEnd).padding(FAB_INSET),
-            icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+            icon = { Icon(Icons.Filled.Add, contentDescription = "New round") },
             text = { Text("New round") },
         )
     }

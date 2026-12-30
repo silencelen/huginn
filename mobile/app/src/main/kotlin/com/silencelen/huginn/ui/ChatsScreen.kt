@@ -4,7 +4,6 @@ import com.silencelen.huginn.ui.system.HouseMenu
 import com.silencelen.huginn.ui.system.HouseMenuItem
 import com.silencelen.huginn.ui.system.HouseMenuButton
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -55,6 +54,8 @@ import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.Chat
 import com.silencelen.huginn.data.Device
 import com.silencelen.huginn.data.ModelChoice
+import com.silencelen.huginn.ui.settings.choiceRow
+import com.silencelen.huginn.ui.settings.controlSize
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import com.silencelen.huginn.ui.system.ListRow
@@ -73,8 +74,11 @@ fun ChatsScreen(
     chats: List<Chat>,
     /** Machines a chat can be started on. Empty is the ordinary case. */
     devices: List<Device> = emptyList(),
+    /** Whether a server has said that there are none, and else what kept it. */
+    standing: ListStanding,
+    /** Everything is being asked for again just now, and the way to have it so. */
     loading: Boolean,
-    connected: Boolean?,
+    onTryAgain: () -> Unit,
     selectedId: String? = null,
     onOpen: (String) -> Unit,
     /** (mode, host) — host is null for this machine. */
@@ -121,19 +125,10 @@ fun ChatsScreen(
     Column(Modifier.fillMaxSize()) {
         header?.invoke()
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (chats.isEmpty() && !loading) {
+            if (chats.isEmpty()) {
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
-                    if (connected == false) {
-                        EmptyState(
-                            "Not connected",
-                            "Add the server URL and token in Settings, then pull to refresh.",
-                        )
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                            TextButton(onClick = onOpenSettings) { Text("Open Settings") }
-                        }
-                    } else {
-                        EmptyState("No chats yet", "Start one and huginn answers from the host.")
-                    }
+                    if (standing.loaded) EmptyState("No chats yet", "Start one, and Claude answers from your server.")
+                    else ListNotLoaded("chats", standing, Modifier.padding(bottom = LIST_FAB_CLEARANCE), trying = loading, onTryAgain = onTryAgain, onOpenSettings = onOpenSettings)
                 }
             } else {
                 LazyColumn(
@@ -159,7 +154,7 @@ fun ChatsScreen(
                 // bottom clearance is DERIVED from this inset; a hand-written 16 here
                 // is the shape the clearance bug had in the first place.
                 modifier = Modifier.align(Alignment.BottomEnd).padding(FAB_INSET),
-                icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                icon = { Icon(Icons.Filled.Add, contentDescription = "New chat") },
                 text = { Text("New chat") },
             )
         }
@@ -195,7 +190,7 @@ fun ChatsScreen(
                             modifier = Modifier.padding(top = 10.dp),
                         )
                         HostChoice(
-                            label = "This host",
+                            label = "Your server",
                             detail = "huginn",
                             selected = newHost == null,
                             enabled = true,
@@ -219,7 +214,7 @@ fun ChatsScreen(
                                 // actions from whoever is reading.
                                 detail = when {
                                     !reachable -> "not reachable"
-                                    d.locked -> "locked \u2014 Ask only"
+                                    d.locked -> "locked, so only Ask"
                                     else -> "${d.platform} \u00b7 ${d.effectiveScope}"
                                 },
                                 selected = newHost == d.id,
@@ -250,7 +245,7 @@ fun ChatsScreen(
                             localRows.forEach { (m, reachable) ->
                                 HostChoice(
                                     label = m.display,
-                                    detail = if (reachable) "local model · Ask-only · answers on its machine"
+                                    detail = if (reachable) "local model · only answers (Ask) · runs on its computer"
                                     else "not reachable",
                                     selected = false,
                                     enabled = reachable,
@@ -307,11 +302,11 @@ private fun HostChoice(
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onClick)
+            .choiceRow(selected, onClick, enabled = enabled)
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected = selected, onClick = onClick, enabled = enabled)
+        RadioButton(selected = selected, onClick = null, enabled = enabled, modifier = Modifier.controlSize())
         Column(Modifier.padding(start = 4.dp)) {
             Text(
                 label,
@@ -340,13 +335,17 @@ private fun ChatRow(chat: Chat, selected: Boolean, onOpen: () -> Unit, onDelete:
     // are ListRow's; nothing here pads itself.
     ListRow(
         title = chat.title ?: "Untitled",
-        // MARKERS OFF. This row is drawn in ONE style, so `**` can only
-        // ever be two characters of noise at the front of the one line a
-        // reader scans the list by — and the front is exactly where an
-        // answer that opens with a bold headline puts them.
-        meta = chat.lastSnippet?.let { Markdown.plainInline(it) }?.takeIf { it.isNotBlank() }
+        // MARKERS OFF. This row is drawn in ONE style, so `**` or `#` can only
+        // ever be noise at the front of the one line a reader scans the list by —
+        // and the front is exactly where an answer that opens with a bold
+        // headline or a heading puts them.
+        meta = chat.lastSnippet?.let { WrappedText.markdownSnippet(it) }?.takeIf { it.isNotBlank() }
             ?: "No messages yet",
         metaMaxLines = 2,
+        // Where a chat runs does not change under the reader; the end is "working", an age, or how many messages wait.
+        suffixRoom = "",
+        marksRoom = "+99 queued",
+        marksLines = 2,
         selected = selected,
         onClick = onOpen,
         leading = {
@@ -371,13 +370,13 @@ private fun ChatRow(chat: Chat, selected: Boolean, onOpen: () -> Unit, onDelete:
                 if (elsewhere) Spacer(Modifier.width(Scale.s4))
                 Icon(
                     Icons.Filled.Bolt,
-                    contentDescription = "tools enabled",
+                    contentDescription = "Act",
                     modifier = Modifier.size(Scale.icon),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         },
-        trailing = {
+        marks = {
             Column(horizontalAlignment = Alignment.End) {
                 when {
                     chat.running -> {
@@ -412,6 +411,8 @@ private fun ChatRow(chat: Chat, selected: Boolean, onOpen: () -> Unit, onDelete:
                     )
                 }
             }
+        },
+        trailing = {
             HouseMenuButton(
                 contentDescription = "Chat actions",
                 items = listOf(

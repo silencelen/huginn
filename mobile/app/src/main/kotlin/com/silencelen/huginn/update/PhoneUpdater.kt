@@ -67,7 +67,7 @@ class PhoneUpdater(
         if (!enabled) return fail(DISABLED)
         _state.value = AppUpdateState.Checking
         val releases = runCatching { feed.list() }
-            .getOrElse { return fail("could not reach GitHub releases: ${it.message}") }
+            .getOrElse { return fail("GitHub could not be reached (${it.message})") }
         val release = GithubReleaseIndex.newest(releases, tagPrefixes)
             ?: return fail("no ${tagPrefixes.first()} release published yet")
 

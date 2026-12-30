@@ -124,8 +124,8 @@ fun HostPage(
         title = "Save and connect",
         summary = when (connected) {
             true -> "Connected on ${routeBook.activeName.ifBlank { "this route" }}."
-            false -> "Not connected. Check the token, and that a route on this list is reachable."
-            null -> "Stores the token and reconnects on the route in use."
+            false -> "Not connected. Check the token and the addresses above."
+            null -> "Saves the token and connects again."
         },
         actionLabel = "Save",
         onAction = { onSave(tok) },
@@ -138,8 +138,8 @@ fun HostPage(
     SettingsActionRow(
         id = "host.run-setup-phone",
         title = "Run setup again",
-        summary = "Connecting, Claude on the server, notifications, background and microphone, " +
-            "each showing how it stands now.",
+        summary = "Goes through connecting, Claude on the server, notifications, the background and the microphone, and shows how each " +
+            "stands.",
         actionLabel = "Run",
         onAction = onRunSetup,
         highlighted = SettingsRowStyle.isHighlighted("host.run-setup-phone", highlight),
@@ -166,7 +166,7 @@ fun HostPage(
         SettingsActionRow(
             id = "host.sign-out",
             title = "Sign out",
-            summary = "Signs huginn out of the Claude login that is serving now.",
+            summary = "Signs the server out of the Claude account in use.",
             actionLabel = "Sign out",
             onAction = { confirmSignOut = true },
             destructive = true,
@@ -177,12 +177,11 @@ fun HostPage(
     if (confirmSignOut) {
         AlertDialog(
             onDismissRequest = { confirmSignOut = false },
-            title = { Text("Sign out of Claude on huginn?") },
+            title = { Text("Sign out of Claude on the server?") },
             text = {
                 Text(
-                    "This signs out the whole host, not just this app. Every running session " +
-                        "stops working, and so do the scheduled jobs (briefings, escalation, " +
-                        "status-page investigation) until someone signs back in.",
+                    "This signs out the whole server, not only this app. Everything on it that needs Claude stops working until " +
+                    "somebody signs in again.",
                 )
             },
             confirmButton = {

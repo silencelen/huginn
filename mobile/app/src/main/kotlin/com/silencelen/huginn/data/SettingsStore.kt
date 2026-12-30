@@ -16,6 +16,7 @@ import androidx.datastore.preferences.preferencesDataStoreFile
 import kotlinx.coroutines.flow.catch
 import java.io.File
 import java.io.IOException
+import com.silencelen.huginn.settings.ThemeChoice
 import com.silencelen.huginn.notify.PushTally
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -210,6 +211,7 @@ class SettingsStore(private val context: Context) : HuginnSettings {
 
         /** The session open when this client was last looked at. See [lastOpenSession]. */
         private val LAST_OPEN_SESSION = stringPreferencesKey("last_open_session")
+        private val PLACE = stringPreferencesKey("place")
         private val CLIENT_ID = stringPreferencesKey("client_id")
         private val CHAT_RUNS = stringPreferencesKey("chat_runs")
         private val HEADROOM_STALLED = stringSetPreferencesKey("headroom_stalled")
@@ -217,6 +219,7 @@ class SettingsStore(private val context: Context) : HuginnSettings {
         private val ACCOUNT_STOPS = stringPreferencesKey("account_stops")
         private val ASK_TURNS = stringPreferencesKey("ask_turns")
         private val APP_LOCK = booleanPreferencesKey("app_lock")
+        private val THEME = stringPreferencesKey("theme")
         private val LIST_COLLAPSED = booleanPreferencesKey("list_collapsed")
         private val BUDDY_SHOWN = booleanPreferencesKey("buddy_shown")
         private val BUDDY_LOOKS_OUT = booleanPreferencesKey("buddy_looks_out")
@@ -424,6 +427,13 @@ class SettingsStore(private val context: Context) : HuginnSettings {
 
     suspend fun notePushToken(token: String, atMs: Long) {
         context.dataStore.edit { it[PUSH_TOKEN] = token; it[PUSH_TOKEN_AT] = atMs }
+    }
+
+    /** Light, dark, or as the phone is. A word from a newer version is as the phone is. */
+    val theme: Flow<ThemeChoice> = prefs.map { ThemeChoice.of(it[THEME]) }
+
+    suspend fun setTheme(value: ThemeChoice) {
+        context.dataStore.edit { it[THEME] = value.word }
     }
 
     /** Require the device credential to open the app. */
@@ -678,5 +688,17 @@ class SettingsStore(private val context: Context) : HuginnSettings {
 
     override suspend fun setLastOpenSession(value: String) {
         context.dataStore.edit { it[LAST_OPEN_SESSION] = value }
+    }
+
+    /** Where the app was, and the way there (KeptPlace): any screen, not a session alone. "" where it was left on purpose. */
+    val place: Flow<String> = prefs.map { it[PLACE].orEmpty() }
+
+    suspend fun setPlace(value: String) {
+        context.dataStore.edit { it[PLACE] = value }
+    }
+
+    /** They left the app on purpose: no place, and no session either, in one write. One without the other opened it again. */
+    suspend fun leftOnPurpose() {
+        context.dataStore.edit { it[PLACE] = ""; it[LAST_OPEN_SESSION] = "" }
     }
 }

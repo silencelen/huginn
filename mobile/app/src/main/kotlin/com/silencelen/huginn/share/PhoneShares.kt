@@ -9,6 +9,7 @@ import com.silencelen.huginn.data.ShareCapture
 import com.silencelen.huginn.data.ShareGate
 import com.silencelen.huginn.data.ShareStops
 import com.silencelen.huginn.data.Shares
+import com.silencelen.huginn.ui.LinkWords
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -441,7 +442,7 @@ class PhoneShares(
         }
         held.remove(key)?.let { held[s.id] = it }
         ownIds[key] = s.id
-        if (!(s.capturing && s.boundTo(me()))) { release(s.id); note(key, "huginn did not bind the share to this phone."); return }
+        if (!(s.capturing && s.boundTo(me()))) { release(s.id); note(key, "The server did not accept that this phone shares its screen."); return }
         if (key in withdrawn) {
             withdrawn += s.id
             stops.press(s.id)
@@ -783,13 +784,13 @@ class PhoneShares(
     private fun failure(what: String, e: Throwable): String = when {
         e is HuginnClient.HuginnException && e.code == 409 -> "Could not $what: ${Shares.words(e.message)}."
         e is HuginnClient.HuginnException && e.code == 429 -> "Could not $what yet: ${Shares.words(e.message)}."
-        else -> "Could not $what: ${Shares.words(e.message ?: "no answer")}."
+        else -> "Could not $what: ${Shares.words(LinkWords.of(e, "the server did not answer")).trimEnd('.')}."
     }
 
     companion object {
         const val OWN: String = "own:"
         const val ONE_AT_A_TIME: String = "This phone is already sharing its screen. Stop that share first."
-        const val GONE: String = "This request is no longer open."
+        const val GONE: String = "This question is over."
         const val NO_PROJECTION: String = "Android did not start the screen capture."
         const val TAKEN: String = "Another device has this request."
 

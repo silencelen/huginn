@@ -69,7 +69,8 @@ fun StatusScreen(
             }
         }
         if (status == null) {
-            if (error == null) EmptyState("No status yet", "Pull to refresh once the server URL and token are set.")
+            // Without an address or a token there is an error, which says so.
+            if (error == null) ListNotLoaded("status", ListStanding())
             // Plan and token figures come from their own endpoints, so show them
             // even when the host summary has not arrived.
             SectionLabel("Plan")
@@ -84,14 +85,13 @@ fun StatusScreen(
             return@Column
         }
 
-        SectionLabel("Host")
+        SectionLabel("Your server")
         KeyValueRow("Name", status.host ?: "unknown")
         KeyValueRow("Uptime", formatUptime(status.uptimeSec))
         KeyValueRow(
             "Load",
+            // Never red: in a container this is the whole host's load, over the container's own cores.
             status.load.joinToString(" ") { it.toString() } + "  on ${status.cores} cores",
-            valueColor = if (status.load.firstOrNull()?.let { it > status.cores } == true)
-                MaterialTheme.colorScheme.error else null,
         )
         status.disk?.let { d ->
             KeyValueRow(
@@ -103,29 +103,21 @@ fun StatusScreen(
 
         HorizontalDivider(Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
 
-        SectionLabel("Agent")
-        KeyValueRow("Claude Code", status.claude ?: "unknown")
+        SectionLabel("Versions")
+        KeyValueRow("Claude Code", StatusWords.claudeVersion(status.claude))
         // Adjacent and labelled apart, because they version independently: app
         // 2.36.0 beside appd 2.33.0 is an ordinary state, and a lone "appd" row
         // reads as the app's own version to anyone who has not internalised that
         // the phone and the host daemon are separate release lines.
         KeyValueRow("This app", remember(ctx) { appVersion(ctx) })
-        KeyValueRow("appd (host)", status.appdVersion ?: "unknown")
+        KeyValueRow("Huginn server", status.appdVersion ?: "unknown")
         KeyValueRow(
             "MemPalace",
-            when (status.mempalace) {
-                "ok" -> "connected"
-                "rebuilding" -> "index rebuilding"
-                "daemon-down" -> "write daemon down"
-                "unreachable" -> "not reachable"
-                else -> status.mempalace ?: "unknown"
-            },
-            valueColor = when (status.mempalace) {
-                "ok" -> null
-                // The severity ramp (ui/theme/StateColors.kt): a rebuild is a
-                // warning, not work in progress, so it is not the accent.
-                "rebuilding" -> severityColor(Severity.WARNING)
-                else -> severityColor(Severity.CRITICAL)
+            StatusWords.memory(status.mempalace),
+            valueColor = when (val s = StatusWords.memorySeverity(status.mempalace)) {
+                null -> MaterialTheme.colorScheme.onSurfaceVariant
+                Severity.NORMAL -> null
+                else -> severityColor(s)
             },
         )
 
@@ -145,8 +137,8 @@ fun StatusScreen(
 
         HorizontalDivider(Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
 
-        SectionLabel("Work in flight")
-        KeyValueRow("tmux sessions", sessions.toString())
+        SectionLabel("Open now")
+        KeyValueRow("Sessions", sessions.toString())
         KeyValueRow("Chats running", chatsRunning.toString())
 
         AppsBlock(apps, retrofitApplied, nowMs, onOpenApp, onSeeAllApps)

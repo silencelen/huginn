@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
@@ -36,8 +35,9 @@ import com.silencelen.huginn.data.Device
 @Composable
 fun DevicesScreen(
     devices: List<Device>,
+    standing: ListStanding,
     loading: Boolean,
-    connected: Boolean?,
+    onTryAgain: () -> Unit,
     onStart: (Device, String) -> Unit,
     onForget: (Device) -> Unit,
     onOpenSettings: () -> Unit,
@@ -62,23 +62,16 @@ fun DevicesScreen(
     // hand-written `bottom = 24.dp`, which is not the system navigation bar and
     // was never going to be: the last machine's row sat under it. See Insets.kt.
     Box(Modifier.fillMaxSize().systemNavPadding()) {
-        if (devices.isEmpty() && !loading) {
+        if (devices.isEmpty()) {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
-                if (connected == false) {
-                    EmptyState(
-                        "Not connected",
-                        "Add the server URL and token in Settings, then pull to refresh.",
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                        TextButton(onClick = onOpenSettings) { Text("Open Settings") }
-                    }
+                if (!standing.loaded) {
+                    ListNotLoaded("devices", standing, trying = loading, onTryAgain = onTryAgain, onOpenSettings = onOpenSettings)
                 } else {
                     EmptyState(
-                        "No devices yet",
-                        "A device is another machine that can run work in its own context — " +
-                            "your PC, a server, a build box. A machine offers itself: turn on " +
-                            "\"Give Huginn access to this PC\" in the desktop app, or run " +
-                            "\"huginn device on\" where there is no desktop app.",
+                        "No other computers yet",
+                        "Another computer can work for Huginn with its own files and programs. On that computer, turn " +
+                            "on “Let Huginn work here” in the desktop app under Settings, Devices, or run huginn device on in a " +
+                            "terminal. It appears here then.",
                     )
                 }
             }
@@ -113,14 +106,11 @@ fun DevicesScreen(
             text = {
                 Text(
                     if (g.serving.isEmpty()) {
-                        "Huginn stops offering it work. Nothing changes on ${g.head.name} itself — " +
-                            "if its runner is still going it will enrol again. Stop it there to " +
-                            "make this stick."
+                        "It gets no more work. If Huginn still runs on ${g.head.name}, it comes back by itself: run huginn device " +
+                        "off there to keep it away."
                     } else {
-                        "Huginn stops offering it work and its local models. Nothing changes on " +
-                            "${g.head.name} itself — a runner or serving service still going there " +
-                            "simply re-enrols. Stop them there (“huginn device off”, " +
-                            "“huginn local off”) to make this stick."
+                        "It gets no more work, and its local models are not offered. If Huginn still runs on ${g.head.name}, it " +
+                        "comes back by itself: run huginn device off and huginn local off there to keep it away."
                     },
                 )
             },

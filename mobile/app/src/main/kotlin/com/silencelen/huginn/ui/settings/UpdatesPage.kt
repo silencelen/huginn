@@ -83,7 +83,7 @@ fun UpdatesPage(
                 summary = when (handoff) {
                     UpdateHandoff.Store -> "Installed $installed · devstore installs it"
                     is UpdateHandoff.ReleasePage ->
-                        "Installed $installed · no devstore on this phone; the release page has the APK"
+                        "Installed $installed · the release page has the new one to download"
                 },
                 actionLabel = handoff.label,
                 onAction = { onOpen(handoff) },
@@ -116,8 +116,8 @@ fun UpdatesPage(
         SettingsActionRow(
             id = "updates.copy-diagnostics",
             title = "Copy diagnostics",
-            summary = "The versions, the route, and what has and has not been delivered — as text " +
-                "you can paste. It carries no token.",
+            summary = "This app's version, connection and what arrived, as text you can paste when something is wrong. The token is not " +
+                "in it.",
             actionLabel = "Copy",
             onAction = onCopyDiagnostics,
             highlighted = SettingsRowStyle.isHighlighted("updates.copy-diagnostics", highlight),
@@ -130,7 +130,7 @@ fun UpdatesPage(
         SettingsNavRow(
             id = "updates.server-storage",
             title = "Server storage",
-            summary = "How full huginn's disk is, what it cleaned on its own, and what you can choose to delete.",
+            summary = "How full the server's disk is, what Huginn cleaned by itself, and what you can delete.",
             onOpen = open,
             highlighted = SettingsRowStyle.isHighlighted("updates.server-storage", highlight),
             modifier = Modifier.padding(top = 10.dp),

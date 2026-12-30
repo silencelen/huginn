@@ -28,14 +28,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -55,6 +55,8 @@ import com.silencelen.huginn.data.Screen
 import kotlinx.coroutines.launch
 import com.silencelen.huginn.data.TranscriptPage
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
+
+private val SESSION_TABS = listOf("Conversation", "Screen", "Overview")
 
 /**
  * One tmux session, three ways of looking at it.
@@ -122,6 +124,8 @@ fun SessionScreen(
     historyLoad: EarlierLoad = EarlierLoad.IDLE,
     onLoadEarlier: (retry: Boolean) -> Unit = {},
     historyReveal: Reveal? = null,
+    /** Back where it was left, further up than its newest. */
+    historyStays: Boolean = false,
     onHistoryRevealed: (Reveal) -> Unit = {},
     historyMissed: Reveal? = null,
     onHistoryNotShown: (Reveal) -> Unit = {},
@@ -218,9 +222,17 @@ fun SessionScreen(
     onDismissWrapUpNotice: () -> Unit = {},
     /** The compact card's answer: a registry question and the body `QuestionAnswers` built. */
     onAnswerQuestion: (com.silencelen.huginn.data.SessionQuestion, kotlinx.serialization.json.JsonObject) -> Unit = { _, _ -> },
+    questionEnd: QuestionEnd? = null,
+    onCloseEnd: () -> Unit = {},
+    wholePlan: (suspend (com.silencelen.huginn.data.SessionQuestion) -> com.silencelen.huginn.data.WholePlan)? = null,
+    onChangeHeld: (suspend (String, String, String) -> com.silencelen.huginn.data.QueueEditResult)? = null,
+    onHeldText: (suspend (String) -> String)? = null,
+    answeringQuestion: Boolean = false,
     /** The hoisted question-card drafts and setter — persistence across tabs/chats. */
     questionDrafts: Map<String, QuestionDraft> = emptyMap(),
     queuedDrafts: QueuedDraftBook? = null,
+    /** Puts the words of a message that is taken back into the session's text field. */
+    onTakeBack: ((String, String) -> Unit)? = null,
     onQuestionDraft: (String, QuestionDraft) -> Unit = { _, _ -> },
     /** A background agent's waiting permission requests (appd 3.20), drawn as cards above the composer. */
     agentRequests: List<com.silencelen.huginn.data.AgentRequest> = emptyList(),
@@ -261,23 +273,13 @@ fun SessionScreen(
             else -> historyLoad
         }
         SessionHeaderFrame(headerLoad) {
-        TabRow(selectedTabIndex = tab) {
-            Tab(selected = tab == 0, onClick = { onTab(0) }, text = { Text("Conversation") })
-            Tab(
-                selected = tab == 1,
-                onClick = { onTab(1) },
-                text = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Screen")
-                        if (PromptGate.screenTabDot(hasQuestion, face, bound = cardQuestion != null)) {
-                            Spacer(Modifier.width(6.dp))
-                            TabAttentionDot(true)
-                        }
-                    }
-                },
-            )
-            Tab(selected = tab == 2, onClick = { onTab(2) }, text = { Text("Overview") })
-        }
+        WholeWordTabs(
+            words = SESSION_TABS,
+            selected = tab,
+            onSelect = onTab,
+            marked = 1,
+            mark = if (PromptGate.screenTabDot(hasQuestion, face, bound = cardQuestion != null)) ({ TabAttentionDot(true) }) else null,
+        )
         SessionControls(
             // The pane reports the CURRENT model and mode; the transcript only
             // knows what the last completed turn used, so a just-issued /model
@@ -360,8 +362,14 @@ fun SessionScreen(
                     // this face may draw it; the bar is drawn instead otherwise.
                     cardQuestion = if (questionVisible) cardQuestion else null,
                     onAnswerQuestion = onAnswerQuestion,
+                    questionEnd = questionEnd, answeringQuestion = answeringQuestion,
+                    onCloseEnd = onCloseEnd,
+                    wholePlan = wholePlan,
+                    onChangeHeld = onChangeHeld,
+                    onHeldText = onHeldText,
                     questionDrafts = questionDrafts,
                     queuedDrafts = queuedDrafts,
+                    onTakeBack = onTakeBack,
                     onQuestionDraft = onQuestionDraft,
                     agentRequests = agentRequests,
                     agentRequestNotes = agentRequestNotes,
@@ -394,6 +402,7 @@ fun SessionScreen(
                     historyLoad = historyLoad,
                     onLoadEarlier = onLoadEarlier,
                     historyReveal = historyReveal,
+                    historyStays = historyStays,
                     onHistoryRevealed = onHistoryRevealed,
                     historyMissed = historyMissed,
                     onHistoryNotShown = onHistoryNotShown,
@@ -478,7 +487,14 @@ private fun SessionConversation(
     questionText: String?,
     /** The registry's bound request this face draws as the compact card; null draws the bar. */
     cardQuestion: com.silencelen.huginn.data.SessionQuestion? = null,
+    onTakeBack: ((String, String) -> Unit)? = null,
     onAnswerQuestion: (com.silencelen.huginn.data.SessionQuestion, kotlinx.serialization.json.JsonObject) -> Unit = { _, _ -> },
+    questionEnd: QuestionEnd? = null,
+    answeringQuestion: Boolean = false,
+    onCloseEnd: () -> Unit = {},
+    wholePlan: (suspend (com.silencelen.huginn.data.SessionQuestion) -> com.silencelen.huginn.data.WholePlan)? = null,
+    onChangeHeld: (suspend (String, String, String) -> com.silencelen.huginn.data.QueueEditResult)? = null,
+    onHeldText: (suspend (String) -> String)? = null,
     questionDrafts: Map<String, QuestionDraft> = emptyMap(),
     queuedDrafts: QueuedDraftBook? = null,
     onQuestionDraft: (String, QuestionDraft) -> Unit = { _, _ -> },
@@ -520,6 +536,8 @@ private fun SessionConversation(
     historyLoad: EarlierLoad = EarlierLoad.IDLE,
     onLoadEarlier: (retry: Boolean) -> Unit = {},
     historyReveal: Reveal? = null,
+    /** Back where it was left, further up than its newest. */
+    historyStays: Boolean = false,
     onHistoryRevealed: (Reveal) -> Unit = {},
     historyMissed: Reveal? = null,
     onHistoryNotShown: (Reveal) -> Unit = {},
@@ -587,6 +605,7 @@ private fun SessionConversation(
     // composes (F2: that composed the conversation twice for every pane frame).
     val queuedMessages = rememberQueuedMessages(
         name, chat = false, onDelete = onDeleteQueued, onEdit = onEditQueued, polled = polledQueue, book = queuedDrafts,
+        onTakeBack = onTakeBack, onChange = onChangeHeld, onWhole = onHeldText,
     )
     val shownQueue = queuedMessages.queue
     val events = remember(shown?.events, onAgent, shownQueue) {
@@ -596,7 +615,7 @@ private fun SessionConversation(
     }
     // Grouped so a fan-out reads as delegated units instead of drowning the
     // main thread; recomputed only when the events actually change.
-    val rows = remember(events) { TranscriptGroups.group(events) }
+    val rows = remember(events, shown?.cut) { TranscriptGroups.group(events, shown?.cut == true) }
     val rowKeys = remember(rows) { TranscriptGroups.keys(rows) }
     // The top of the list pages back BY ITSELF (`:ui` EarlierHistory): no button,
     // a slim line over the list while a page loads, and a quiet retry row only
@@ -629,8 +648,14 @@ private fun SessionConversation(
     // A mouse on Android can drag the ruler's band, which moves the list with no
     // list event: the latch is handed those drags too.
     val bandDrags = remember(followKey) { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    // They read further up as this was left for something it is behind, and the list is back where it stood. Another tab
+    // of the session leaves without that: the list begins anew then, and at its beginning is the oldest of it.
+    var readingUp by androidx.compose.runtime.saveable.rememberSaveable(followKey) { mutableStateOf(false) }
+    val listIsBack = remember(followKey) { readingUp }
+    val reading = rememberReading(listState, followKey)
     val follow = FollowNewest(
         listState = listState,
+        reading = reading,
         itemCount = rows.size + headerItems,
         revision = tailRevision(shown?.nextOffset, events.size, events.lastOrNull()?.text?.length, QueuedEdits.followMark(events), queuedMessages.says),
         // Keyed by STREAM as well as session: switching streams is a different
@@ -646,7 +671,9 @@ private fun SessionConversation(
         appends = detachedAtShown,
         scrollbar = bandDrags,
         writing = queuedMessages.writing(rows, rowKeys, headerItems),
+        stays = listIsBack && !onAgent && historyStays,
     )
+    LaunchedEffect(follow.following) { readingUp = !follow.following }
     EarlierHistory(
         listState = listState,
         key = followKey,
@@ -778,7 +805,7 @@ private fun SessionConversation(
             shownError != null && shown == null ->
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     EmptyState(
-                        if (onAgent) "Nothing from this agent" else "No conversation yet",
+                        if (onAgent) "Nothing from this helper yet" else "No conversation yet",
                         // The mapping is written by a hook that fires on the first
                         // prompt, so a brand-new session genuinely has nothing here.
                         shownError,
@@ -825,10 +852,11 @@ private fun SessionConversation(
                     LocalQueuedMessages provides queuedMessages,
                     // Open subagent cards, held by their events: one stays open when a page merges with it.
                     LocalOpenCards provides openCards,
+                    LocalPlanOnCard provides cardQuestion?.planShownWhole(ask = wholePlan != null),
                 ) {
               LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().keepsReading(reading),
                 // The band's room above the first row whether or not it is shown
                 // (it never changes, so nothing moves: F3), and the work line's
                 // below the last only while the line is (F5d).
@@ -895,9 +923,10 @@ private fun SessionConversation(
                         tasks = page?.tasks ?: emptyList(),
                         bgAgents = page?.bgAgents ?: 0,
                         live = working || bgWork,
+                        asks = questionText != null || cardQuestion != null,
                     ),
                     // Background work alone gets the quiet dot, not the pulse.
-                    live = working,
+                    live = working && questionText == null && cardQuestion == null,
                 )
             }
         }
@@ -974,9 +1003,9 @@ private fun SessionConversation(
                 // A BACKGROUND AGENT's requests first: they have no dialog on the
                 // pane, so nothing else on screen can answer them (appd 3.20).
                 if (agentRequests.isNotEmpty()) {
-                    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+                    var nowMs by remember { mutableLongStateOf(com.silencelen.huginn.data.ServerClock.app.nowMs()) }
                     LaunchedEffect(agentRequests) {
-                        while (true) { nowMs = System.currentTimeMillis(); delay(15_000) }
+                        while (true) { nowMs = com.silencelen.huginn.data.ServerClock.app.nowMs(); delay(15_000) }
                     }
                     agentRequests.forEach { r ->
                         AgentRequestCard(
@@ -989,7 +1018,10 @@ private fun SessionConversation(
                         )
                     }
                 }
-                if (cardQuestion != null) {
+                // Another question can stand beside it, one that waited behind it or that only the terminal has; the one that is over cannot.
+                questionEnd?.let { Box(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) { QuestionEndCard(it, onClose = onCloseEnd) } }
+                if (cardQuestion != null && cardQuestion.cardKey == questionEnd?.key) Unit
+                else if (cardQuestion != null) {
                     // The card scrolls inside a height cap so a tall question's
                     // lower options and its OWN answer buttons stay reachable
                     // (owner, 2026-10-26). The stack hands this box the card's
@@ -1002,12 +1034,15 @@ private fun SessionConversation(
                         RoomBelowFocused {
                             QuestionCard(
                                 question = cardQuestion,
+                                answering = answeringQuestion,
                                 maxHeight = if (constraints.hasBoundedHeight) this@BoxWithConstraints.maxHeight
                                 else androidx.compose.ui.unit.Dp.Unspecified,
-                                draft = questionDrafts[cardQuestion.id] ?: QuestionDraft.of(cardQuestion),
-                                onDraft = { onQuestionDraft(cardQuestion.id, it) },
+                                draft = questionDrafts[cardQuestion.cardKey] ?: QuestionDraft.of(cardQuestion),
+                                onDraft = { onQuestionDraft(cardQuestion.cardKey, it) },
                                 onAnswer = { body -> onAnswerQuestion(cardQuestion, body) },
+                                nowMs = rememberCardClock(cardQuestion.cardKey),
                                 onOpenScreen = onOpenScreen,
+                                wholePlan = wholePlan,
                             )
                         }
                     }
@@ -1142,6 +1177,19 @@ private fun SessionConversation(
     }
 }
 
+/** How high the app bar has to be for what stands in it. See [growingBar]. */
+class BarHeight { internal var title by mutableIntStateOf(0) }
+
+/** The bar's own height with ordinary letters, and more where what [growingBar] measures needs that: a bar of one height cut its second line. */
+@Composable
+fun BarHeight.high(least: Dp): Dp = maxOf(least, with(LocalDensity.current) { title.toDp() } + 8.dp)
+
+/** Tells the bar how high this would be with all its lines, whatever room it gets there. */
+fun Modifier.growingBar(bar: BarHeight): Modifier = layout { it, limits ->
+    bar.title = it.maxIntrinsicHeight(limits.maxWidth)
+    it.measure(limits).run { layout(width, height) { placeRelative(0, 0) } }
+}
+
 /** Header line shown in the app bar subtitle for a session. */
 @Composable
 fun SessionSubtitle(page: TranscriptPage?, screen: Screen?) {
@@ -1165,8 +1213,7 @@ fun SessionSubtitle(page: TranscriptPage?, screen: Screen?) {
         // reading out from behind an icon. The bar is a place for a title and a
         // hint, not for a table; what does not fit is on the Overview tab.
         // The reason stands nowhere else on this page, so it may take a second
-        // line. The bar has the height for that; where the letters are set
-        // larger it has not, and Compose gives it the one that fits.
+        // line. The bar grows for it where the letters are set larger ([growingBar]).
         maxLines = if (why != null) 2 else 1,
         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
     )

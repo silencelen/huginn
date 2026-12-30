@@ -48,6 +48,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.ModelChoice
 import com.silencelen.huginn.data.TranscriptEvent
+import com.silencelen.huginn.ui.system.SENT_LATER
 import kotlinx.coroutines.launch
 import com.silencelen.huginn.data.TranscriptPage
 import androidx.compose.foundation.border
@@ -76,6 +77,8 @@ fun ChatScreen(
      * drawn as the empty state of a chat that never ran. See [chatEmptyCopy].
      */
     messagesGone: Boolean = false,
+    /** What the server has written down of the chat itself: where somebody stopped it, and what became of a first message. See [ChatStops]. */
+    record: com.silencelen.huginn.data.ChatDetail? = null,
     onRetry: () -> Unit,
     streamingText: String?,
     activeTool: String?,
@@ -160,8 +163,8 @@ fun ChatScreen(
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val clipRead: () -> String? = { clipboard.getText()?.text }
     val clipWrite: (String) -> Unit = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(it)) }
-    val events = page?.events ?: emptyList()
-    val rows = remember(events) { TranscriptGroups.group(events) }
+    val events = remember(page, record, messagesGone) { ChatStops.conversation(page, record, messagesGone) }
+    val rows = remember(events, page?.cut) { TranscriptGroups.group(events, page?.cut == true) }
     val rowKeys = remember(rows) { TranscriptGroups.keys(rows) }
     val streaming = streamingText != null || activeTool != null
     val itemCount = rows.size + if (streaming) 1 else 0
@@ -180,14 +183,21 @@ fun ChatScreen(
         chatId, chat = true,
         onDelete = onDeletePending, onEdit = onEditPending, onAnswered = onPendingAnswered, book = queuedDrafts,
     )
+    // Left while reading further up, for something this is still behind: they come back to where they read.
+    var readingUp by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val stays = remember { readingUp }
+    val reading = rememberReading(listState, chatId)
     val follow = FollowNewest(
         listState = listState,
+        reading = reading,
         itemCount = itemCount,
         revision = tailRevision(page?.nextOffset, events.size, streamingText?.length, activeTool, pendingEdits.says),
         key = chatId,
         scrollbar = drags,
         writing = pendingEdits.writing(rows, rowKeys),
+        stays = stays,
     )
+    LaunchedEffect(follow.following) { readingUp = !follow.following }
 
     if (voiceOpen) {
         VoiceSheet(
@@ -285,10 +295,11 @@ fun ChatScreen(
                     },
                     // Edit / Delete on the queued bubbles, by pendingId.
                     LocalQueuedMessages provides pendingEdits,
+                    LocalPlanOnCard provides PromptGate.cardQuestion(questions)?.planShownWhole(ask = false),
                 ) {
                   LazyColumn(
                       state = listState,
-                      modifier = Modifier.fillMaxSize(),
+                      modifier = Modifier.fillMaxSize().keepsReading(reading),
                       contentPadding = androidx.compose.foundation.layout.PaddingValues(
                           start = 14.dp, end = 14.dp, top = 8.dp, bottom = 10.dp,
                       ),
@@ -344,10 +355,10 @@ fun ChatScreen(
                                 note = questionNote,
                                 maxHeight = if (constraints.hasBoundedHeight) this@BoxWithConstraints.maxHeight
                                 else androidx.compose.ui.unit.Dp.Unspecified,
-                                draft = questionDrafts[cardQuestion.id] ?: QuestionDraft.of(cardQuestion),
-                                onDraft = { onQuestionDraft(cardQuestion.id, it) },
+                                draft = questionDrafts[cardQuestion.cardKey] ?: QuestionDraft.of(cardQuestion),
+                                onDraft = { onQuestionDraft(cardQuestion.cardKey, it) },
                                 onAnswer = { body -> onAnswerQuestion(cardQuestion, body) },
-                                nowMs = System.currentTimeMillis(),
+                                nowMs = com.silencelen.huginn.data.ServerClock.app.nowMs(),
                             )
                         }
                     }
@@ -441,7 +452,7 @@ private fun StreamingItem(text: String?, activeTool: String?, waking: Boolean, o
             // A cold local model takes up to ~30s to load; a generic thinking
             // shimmer over that silence reads as a hang. Name what is happening.
             Text(
-                "waking the local model…",
+                "starting the local model…",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -514,9 +525,10 @@ private fun Composer(
         value = draft,
         onValueChange = onDraft,
         onSend = onSend,
-        placeholder = if (sending) "Send anyway, it will queue"
+        placeholder = if (sending) SENT_LATER.first()
         else if (mode == "act") "Ask huginn to do something"
         else "Ask huginn",
+        placeholderShorter = if (sending) SENT_LATER.drop(1) else emptyList(),
         canSend = canSend,
         // Nothing typed: the useful action on a running turn is to stop it.
         stopInstead = sending && draft.isBlank(),

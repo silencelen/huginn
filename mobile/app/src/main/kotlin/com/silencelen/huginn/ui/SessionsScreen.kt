@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.ArchivedSession
+import com.silencelen.huginn.data.localTimeFormat
 import com.silencelen.huginn.data.Session
 import com.silencelen.huginn.ui.theme.StateKind
 import com.silencelen.huginn.ui.theme.stateColor
@@ -73,6 +74,11 @@ import com.silencelen.huginn.ui.system.Scale
 @Composable
 fun SessionsScreen(
     sessions: List<Session>,
+    /** Whether a server has said that there are none, and else what kept it. */
+    standing: ListStanding,
+    loading: Boolean,
+    onTryAgain: () -> Unit,
+    onOpenSettings: () -> Unit,
     selectedName: String? = null,
     /**
      * The list is one COLUMN of a two-pane layout rather than the whole screen.
@@ -181,7 +187,8 @@ fun SessionsScreen(
                 Modifier.fillMaxSize().padding(bottom = LIST_FAB_CLEARANCE),
                 verticalArrangement = Arrangement.Center,
             ) {
-                EmptyState("No sessions", "Create one and it opens Claude Code on the host, same as cc.")
+                if (standing.loaded) EmptyState("No sessions", "Start one, and Claude Code opens on your server.")
+                else ListNotLoaded("sessions", standing, trying = loading, onTryAgain = onTryAgain, onOpenSettings = onOpenSettings)
                 if (inProjects > 0) InProjectsLine(inProjects, projectCount, onOpenProjects)
                 if (archiveAvailable == true) {
                     ArchivedSessionsSection(
@@ -262,7 +269,7 @@ fun SessionsScreen(
             ExtendedFloatingActionButton(
                 onClick = { newName = ""; newDirField = StartDirField.picked(""); createError = null; onLoadRecentDirs(); showNew = true },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(FAB_INSET),
-                icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                icon = { Icon(Icons.Filled.Add, contentDescription = "New session") },
                 text = { Text("New session") },
             )
         }
@@ -328,7 +335,7 @@ fun SessionsScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        problem ?: "${SessionNameRules.HINT} Opens Claude Code on the host.",
+                        problem ?: "${SessionNameRules.HINT} Claude Code opens on your server.",
                         style = MaterialTheme.typography.bodySmall,
                         color = if (problem != null) MaterialTheme.colorScheme.error
                         else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -401,7 +408,7 @@ fun SessionsScreen(
             confirmLabel = EndVerbs.HARD,
             onConfirm = { confirmKill = null; onKill(name) },
             destructive = true,
-            text = { Text("The session and anything running inside it are terminated. Unsaved work in that session is lost.") },
+            text = { Text("It stops at once, with everything running in it. Unsaved work is lost.") },
         )
     }
 
@@ -415,9 +422,8 @@ fun SessionsScreen(
             destructive = true,
             text = {
                 Text(
-                    "Claude is asked to wrap up, and the session is ended once it settles. " +
-                        "It moves to Archived with the directory it ran in, a copy of the " +
-                        "conversation and the exact resume command, so you can bring it back.",
+                    "Claude is asked to wrap up, then the session ends. You find it under Archived with a copy of its " +
+                    "conversation, and can bring it back from there.",
                 )
             },
         )
@@ -434,7 +440,7 @@ fun SessionsScreen(
             // Named for what is actually lost. "Delete" against a row that looks
             // like a list entry reads as tidying; the copy of the conversation
             // going with it is the part worth a sentence.
-            text = { Text("The row and the kept copy of its conversation are removed. This cannot be undone.") },
+            text = { Text("Its place in this list and the kept copy of its conversation are deleted. This cannot be undone.") },
         )
     }
 
@@ -444,12 +450,12 @@ fun SessionsScreen(
             title = { ConfirmTitle(EndVerbs.SOFT, name) },
             text = {
                 Text(
-                    "Sends Claude the wrap-up instruction (finish, commit, prepare to end). " +
-                        "If auto-end is on for the host, the session ends on its own once it settles.",
+                    "Claude is asked to finish, commit its work and get ready to end. If the server is set to end sessions by " +
+                    "itself, this one ends then, unless Claude asks something.",
                 )
             },
             confirmButton = {
-                TextButton(onClick = { confirmSoftEnd = null; onSoftEnd(name) }) { Text("Send wrap-up") }
+                TextButton(onClick = { confirmSoftEnd = null; onSoftEnd(name) }) { Text("Ask to wrap up") }
             },
             dismissButton = { TextButton(onClick = { confirmSoftEnd = null }) { Text("Cancel") } },
         )
@@ -480,7 +486,6 @@ private fun SessionRow(
 ) {
     val c = LocalHuginnColors.current
     val look = SessionRowLook.of(s.state, s.bgShells, s.bgAgents, s.runtime)
-    val backgroundWork = look.showBackgroundLine
     // The daemon is cycling this session's Claude Code (appd 3.19): drawn as a
     // session that is starting up — the busy word and the breathing dot — and
     // the stale mark below stays off, because the restart IS its answer.
@@ -489,11 +494,13 @@ private fun SessionRow(
     // ctx, age and the menu trailing. The detail lines below ride ListRow's
     // `detail` slot so the frame, the inset and the selection are the house ones.
     //
-    // ⚠ THE NAME GIVES WAY, NOT THE AGE. 2026-10-02 on a foldable at font scale
-    // 2.0: "now" vanished from one card and was 8 px wide and 252 px tall on
-    // another, and "ctx 48%" took three lines. ListRow measures the trailing
-    // group first and gives the title column (weighted) what is left; the name
-    // ellipsises on one line there, and the trailing ctx and age never wrap.
+    // ⚠ THE NAME WINS, AND NOTHING BESIDE IT IS SQUEEZED. 2026-10-02 on a foldable
+    // at font scale 2.0: "now" vanished from one card and was 8 px wide and 252 px
+    // tall on another, and "ctx 48%" took three lines; so those were measured
+    // first, and by 2026-12-28 the NAME of a session with "background work" beside
+    // it had 5 px left. Now the state word, ctx and age stand beside the name only
+    // while it fits whole, and go to a line under it otherwise ([ListRow]'s
+    // `titleSuffix` and `marks`); none of them ever wraps.
     ListRow(
         title = s.name,
         titleMono = true,
@@ -502,7 +509,7 @@ private fun SessionRow(
         // shells was a lie of omission — the list is where "looks stalled" started.
         titleSuffix = {
             Text(
-                look.word,
+                SessionRowLook.says(look.word),
                 style = MaterialTheme.typography.labelSmall,
                 color = when (look.tone) {
                     SessionRowLook.Tone.WORKING -> MaterialTheme.colorScheme.primary
@@ -510,6 +517,7 @@ private fun SessionRow(
                     SessionRowLook.Tone.MUTED -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         },
         selected = selected,
@@ -526,7 +534,7 @@ private fun SessionRow(
                 }
             }
         },
-        trailing = {
+        marks = {
             // "ctx N%" next to the time; renders nothing when the host didn't report.
             ContextBadge(s.contextPercent, Modifier.padding(end = Scale.s8))
             Text(
@@ -536,6 +544,8 @@ private fun SessionRow(
                 maxLines = 1,
                 softWrap = false,
             )
+        },
+        trailing = {
             Box {
                 IconButton(onClick = { onMenu(true) }) {
                     Icon(Icons.Filled.MoreVert, contentDescription = "Session actions")
@@ -606,13 +616,9 @@ private fun SessionRow(
                 )
             }
 
-            if (backgroundWork) {
+            SessionRowLook.backgroundLine(s.bgTask, s.bgShells, s.bgAgents)?.let { line ->
                 Text(
-                    buildList {
-                        s.bgTask?.let { add("◦ $it") }
-                        if (s.bgShells > 1) add("+${s.bgShells - 1} more")
-                        if (s.bgAgents > 0) add("${s.bgAgents} agent${if (s.bgAgents == 1) "" else "s"}")
-                    }.joinToString("  ·  "),
+                    line,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -620,7 +626,17 @@ private fun SessionRow(
                 )
             }
 
-            if (s.preview.isNotEmpty()) {
+            val asks = if (restarting) null else PromptGate.rowAsk(s)
+            if (asks != null) {
+                // In the place of the last lines of its terminal: those are the ends of its answers.
+                Text(asks, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val clock = LocalServerClock.current
+                ageNow(0) { PromptGate.rowSinceNextIn(s, clock.nowMs()) }
+                val nowMs = clock.nowMs()
+                PromptGate.rowSince(s, nowMs, localTimeFormat(nowMs))?.let {
+                    Text("Waits $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else if (s.preview.isNotEmpty()) {
                 // ⚠ P-14. `❯ run sleep 10 in the background then say doneB` on a
                 // row nobody had typed into: Claude Code's dim inline SUGGESTION,
                 // drawn here in the same weight as output and reading as a
@@ -632,8 +648,7 @@ private fun SessionRow(
                     Text(
                         row.text,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (row.hint) MaterialTheme.colorScheme.outline
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontStyle = if (row.hint) FontStyle.Italic else null,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -653,7 +668,7 @@ private fun SessionRow(
                 AgentRequestLabels.rowMark(s.agentRequests)?.let { add(it) }
                 if (s.cols > 0) add("${s.cols}x${s.rows}")
                 if (s.attachedClients > 0) add("${s.attachedClients} attached")
-                if (s.sizeLeased) add("fitted to phone")
+                if (s.sizeLeased) add("fitted to a device")
             }
             if (meta.isNotEmpty()) {
                 Text(
@@ -664,7 +679,7 @@ private fun SessionRow(
                         }
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

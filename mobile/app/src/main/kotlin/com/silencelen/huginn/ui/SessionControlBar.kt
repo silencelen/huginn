@@ -212,7 +212,7 @@ fun ChatOptionsBar(
                 // exactly when clearing is legal — the audit caught the phone
                 // with no way to return to the host default at all.
                 options = ModelLabels.options(models, ModelLabels.PickerSite.CHAT, current = model, started = started) +
-                    (if (localNow && started) emptyList() else listOf("" to "Host default")),
+                    (if (localNow && started) emptyList() else listOf("" to "The server's default")),
                 disabled = ModelLabels.pendingRows(models, current = model, started = started),
                 enabled = enabled,
                 onPick = onModel,
@@ -222,7 +222,7 @@ fun ChatOptionsBar(
             if (!localNow) {
                 PickerChip(
                     label = if (effort == null) "Default effort" else ModelLabels.effort(effort),
-                    options = ModelLabels.effortOptions() + ("" to "Host default"),
+                    options = ModelLabels.effortOptions() + ("" to "The server's default"),
                     enabled = enabled,
                     onPick = onEffort,
                 )
@@ -241,8 +241,8 @@ fun ChatOptionsBar(
                 PickerChip(
                     label = if (mode == "act") "Act" else "Ask",
                     options = listOf(
-                        "ask" to "Ask — reads and searches, changes nothing",
-                        "act" to "Act — files, commands, the web",
+                        "ask" to "Ask: reads files and the web, changes nothing",
+                        "act" to "Act: also changes files and runs commands",
                     ),
                     enabled = enabled,
                     onPick = onMode,

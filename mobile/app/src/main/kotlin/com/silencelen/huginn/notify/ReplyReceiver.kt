@@ -110,10 +110,10 @@ class ReplyReceiver : BroadcastReceiver() {
                 // because it was typed into a box the system has torn down.
                 when {
                     outcome == null -> update(app, notificationId, title, chat,
-                        theirs = "Not sent — huginn did not respond. Your message: $text", lockOn = lockOn)
+                        theirs = "${HuginnClient.NO_ANSWER_SENT} Your message: $text", lockOn = lockOn)
                     outcome.isEmpty() -> Unit
                     else -> update(app, notificationId, title, chat,
-                        theirs = "Not sent — $outcome. Your message: $text", lockOn = lockOn)
+                        theirs = "$outcome Your message: $text", lockOn = lockOn)
                 }
             } catch (e: Exception) {
                 runCatching {
@@ -130,7 +130,7 @@ class ReplyReceiver : BroadcastReceiver() {
     private suspend fun send(app: Context, chat: String, text: String): String {
         val settings = SettingsStore(app)
         val bearer = settings.token.first()
-        if (bearer.isBlank()) return "no token is set"
+        if (bearer.isBlank()) return "Not sent: there is no token yet."
         val base = settings.baseUrl.first()
         val client = HuginnClient({ base }, { bearer })
         // Always the queueing endpoint, never the streaming one: a broadcast
@@ -138,7 +138,7 @@ class ReplyReceiver : BroadcastReceiver() {
         // starts the run either way — queued if the chat is busy, immediately if
         // it is not — and the answer comes back as the next finish notification.
         return runCatching { client.queueMessage(chat, text) }
-            .fold({ "" }, { it.message ?: "huginn is unreachable" })
+            .fold({ "" }, { replyFailed(it) })
     }
 
     /**
@@ -253,8 +253,8 @@ class ReplyReceiver : BroadcastReceiver() {
         /** The action a chat notification carries instead of the reply box while the app lock is on. */
         const val OPEN_TO_REPLY = "Open Huginn to reply"
 
-        internal const val HELD_AS_DRAFT = "Not sent — Huginn is locked. Your message is kept as this chat's draft."
-        internal const val HELD_NOT_SAVED = "Not sent — Huginn is locked. Your message:"
+        internal const val HELD_AS_DRAFT = "Not sent: Huginn is locked. Your message is kept in this chat's message box."
+        internal const val HELD_NOT_SAVED = "Not sent: Huginn is locked. Your message:"
     }
 }
 
@@ -271,6 +271,13 @@ class ReplyReceiver : BroadcastReceiver() {
 object HeldReplies {
     @Volatile
     var sink: ((key: String, draft: String) -> Unit)? = null
+}
+
+/** What became of a reply that did not go through: "Not sent" only where that is certain. */
+internal fun replyFailed(e: Throwable): String = when {
+    HuginnClient.arrivalUnknown(e) -> e.message.orEmpty()
+    e is java.io.IOException -> "Not sent: your server could not be reached."
+    else -> "Not sent: ${e.message ?: "the server did not take it"}."
 }
 
 /**

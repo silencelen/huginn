@@ -1,16 +1,12 @@
 package com.silencelen.huginn.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
+import com.silencelen.huginn.ui.theme.stateKindOf
 import com.silencelen.huginn.ui.theme.stateWord
-import com.silencelen.huginn.ui.theme.stateColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -21,7 +17,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -37,8 +32,7 @@ import kotlinx.coroutines.delay
 fun StateDot(state: String?, modifier: Modifier = Modifier) {
     // One state language (ui/theme/StateColors.kt): needs-you is the lit accent,
     // never the error red; idle is the ladder's quiet step.
-    val c = stateColor(state)
-    Box(modifier.size(8.dp).clip(CircleShape).background(c))
+    com.silencelen.huginn.ui.theme.StateDot(stateKindOf(state), modifier, quiet = false)
 }
 
 /**
@@ -68,7 +62,8 @@ fun stateLabel(state: String?): String = stateWord(state)
  * surfaces that must tick on their own (Rounds, the session map) take
  * [screenClock] instead.
  */
-fun relTime(epochSec: Long): String = TimeWords.short(epochSec, System.currentTimeMillis())
+@Composable
+fun relTime(epochSec: Long): String = TimeWords.short(epochSec, ageNow(System.currentTimeMillis(), epochSec * 1000L))
 
 /**
  * The phone's timestamp reveal — the first line of the long-press bar.

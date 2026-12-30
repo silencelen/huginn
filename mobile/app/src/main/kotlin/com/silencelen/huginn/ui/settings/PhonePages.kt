@@ -10,6 +10,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -20,11 +21,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.compose.foundation.isSystemInDarkTheme
 import com.silencelen.huginn.buddy.BuddyMay
 import com.silencelen.huginn.buddy.PhoneBuddy
 import com.silencelen.huginn.buddy.animationsOff
@@ -50,6 +54,7 @@ import com.silencelen.huginn.ui.buddy.BuddyTownSheet
 import com.silencelen.huginn.settings.SettingScope
 import com.silencelen.huginn.settings.SettingsCatalog
 import com.silencelen.huginn.settings.Surface as SettingsSurface
+import com.silencelen.huginn.settings.ThemeChoice
 import com.silencelen.huginn.settings.scopeOn
 import kotlin.math.roundToInt
 
@@ -90,7 +95,7 @@ fun ScopeOf(firstId: String, heading: @Composable (SettingScope) -> Unit = { Set
 
 /** The muted meta line. The same weight as the summaries, so it reads as one. */
 @Composable
-fun SettingsNote(text: String, modifier: Modifier = Modifier, maxLines: Int = 3) {
+fun SettingsNote(text: String, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) {
     Text(
         text,
         style = MaterialTheme.typography.labelSmall,
@@ -126,7 +131,7 @@ fun UsagePage(
     SettingsNavRow(
         id = "usage.plan",
         title = "Plan usage",
-        summary = "The live percentages, the windows and when they reset.",
+        summary = "How much is used, and when each limit resets.",
         trailingText = "Status",
         onOpen = onOpenStatus,
         highlighted = SettingsRowStyle.isHighlighted("usage.plan", highlight),
@@ -207,10 +212,10 @@ fun ChatsPage(
     }
     SettingsReadOnlyRow(
         id = "chats.soft-end",
-        title = "Soft end",
+        title = "Wrap up",
         value = if (softEndAuto) "ends itself" else "stays open",
         summary = softEndPhrase?.takeIf { it.isNotBlank() }
-            ?: "The phrase huginn types to wind a session down. Held on the host.",
+            ?: "What Huginn writes to a session you ask to wrap up, and whether it ends by itself then. Kept on the server.",
         highlighted = SettingsRowStyle.isHighlighted("chats.soft-end", highlight),
         modifier = Modifier.padding(top = 10.dp),
     )
@@ -221,8 +226,8 @@ fun ChatsPage(
         SettingsNavRow(
             id = "chats.projects",
             title = "Projects",
-            summary = "A cluster of sessions with roles: a lead sizes the work, proposes the " +
-                "members, and you approve them before anything is started.",
+            summary = "Several sessions that work on one thing: a lead plans the work and proposes who joins, and nothing starts until " +
+                "you approve it.",
             trailingText = if (projectCount == 0) "none" else "$projectCount",
             onOpen = open,
             highlighted = SettingsRowStyle.isHighlighted("chats.projects", highlight),
@@ -237,8 +242,7 @@ fun ChatsPage(
         SettingsNavRow(
             id = "chats.apps",
             title = "Apps",
-            summary = "The pages huginn hosts itself — whether each one answers, and whether " +
-                "this phone can reach it.",
+            summary = "The pages Huginn made and serves itself: whether each one answers, and whether this phone can open it.",
             trailingText = if (appCount == 0) "none" else "$appCount",
             onOpen = open,
             highlighted = SettingsRowStyle.isHighlighted("chats.apps", highlight),
@@ -254,7 +258,7 @@ fun ChatsPage(
             title = "Fast mode by default for new sessions",
             checked = cs.fastModeDefault,
             onCheckedChange = onFastModeDefault,
-            summary = "Whether a session starts in Claude Code's fast mode. A session can still turn it on or off for itself.",
+            summary = "New sessions start in Claude Code's fast mode. You can still turn it on or off in each session.",
             highlighted = SettingsRowStyle.isHighlighted("chats.fast-default", highlight),
             modifier = Modifier.padding(top = 10.dp),
         )
@@ -271,14 +275,12 @@ fun ChatsPage(
 internal fun hostAlertsSummary(al: Alerts): String {
     val relay = al.channel != "none"
     val how = when {
-        al.pushConfigured && relay -> "as a push notification, and over huginn's alert relay when push does not get through"
+        al.pushConfigured && relay -> "as a push notification, and as the server's own alert when that does not arrive"
         al.pushConfigured -> "as a push notification"
-        relay -> "over huginn's alert relay"
-        else -> return "huginn has no way to reach this phone with the app closed: push is not set up on " +
-            "huginn, and it has no alert relay."
+        relay -> "as the server's own alert"
+        else -> return "The server cannot reach this phone while the app is closed: neither push nor alerts of its own are set up there."
     }
-    return "Sent by huginn $how, so it reaches you with this app closed. Also tells you when a long " +
-        "chat finishes." + (if (al.delivered > 0) " ${al.delivered} sent so far." else "")
+    return "Sent by the server $how, so it reaches you while this app is closed. It also tells you when a long chat finishes." + (if (al.delivered > 0) " ${al.delivered} sent so far." else "")
 }
 
 /**
@@ -330,16 +332,14 @@ fun NotifyPage(
             // one that mattered is gone too.
             SettingsToggleRow(
                 id = "notify.host-alerts-mode",
-                title = "Only when the app is out of contact",
+                title = "Only when this app cannot be reached",
                 summary = when {
                     al.mode == "always" ->
-                        "Off, so every alert arrives twice — once in the app and once over huginn's alert relay."
+                        "Off, so you hear everything twice: from this app and from the server's own alerts."
                     al.appOnline ->
-                        "On. huginn can see this phone checking in, so the relay stays quiet and " +
-                            "the app notifies you."
+                        "On. The server hears from this phone, so it stays quiet and this app notifies you."
                     else ->
-                        "On. huginn has not heard from this phone recently, so its alert relay is " +
-                            "carrying alerts."
+                        "On. The server has not heard from this phone lately, so it sends its own alerts."
                 },
                 checked = al.mode != "always",
                 onCheckedChange = { onAlertsMode(if (it) "fallback" else "always") },
@@ -352,9 +352,9 @@ fun NotifyPage(
     SettingsToggleRow(
         id = "notify.device-watch",
         title = "Tell me when a session needs me",
-        summary = "Checks huginn on a schedule, including while the phone is asleep, and notifies " +
-            "when a session starts waiting for an answer. The cadence and when it last ran are " +
-            "under Delivery below.",
+        summary = "This phone looks from time to time, also while it is asleep, and notifies you when a session waits for your answer." +
+            // Delivery is not on the page while this is off.
+            if (notifyEnabled) " How often, and when it last ran, is under Delivery below." else "",
         checked = notifyEnabled,
         onCheckedChange = onNotifyEnabled,
         highlighted = SettingsRowStyle.isHighlighted("notify.device-watch", highlight),
@@ -369,11 +369,10 @@ fun NotifyPage(
         id = "notify.device-watch",
         title = "Watch continuously",
         summary = if (watchEnabled)
-            "Alerts arrive within seconds while the phone is awake. Android requires a quiet " +
-                "ongoing notification, and it shows what huginn is doing."
+            "You hear of it within seconds while the phone is awake. Android asks for a silent notification for that, which shows " +
+            "what is going on."
         else
-            "Off, so alerts wait for the 10-minute check rather than arriving at once. " +
-                "Nothing is missed either way.",
+            "Off: without push you hear of it at this phone's next check, about every 10 minutes.",
         checked = watchEnabled,
         onCheckedChange = onWatchEnabled,
     )
@@ -386,9 +385,8 @@ fun NotifyPage(
         SettingsActionRow(
             id = "notify.background",
             title = "Allow background use",
-            summary = "Android is allowed to put this app to sleep. When it does, the checks still " +
-                "run but cannot reach huginn — this is the usual reason notifications stop " +
-                "arriving overnight.",
+            summary = "Android may put this app to sleep, and then it cannot reach your server. This is the usual reason when no " +
+                "notifications come at night.",
             actionLabel = "Allow",
             onAction = onRequestDozeExemption,
             highlighted = SettingsRowStyle.isHighlighted("notify.background", highlight),
@@ -398,7 +396,7 @@ fun NotifyPage(
             id = "notify.background",
             title = "Background use",
             value = "allowed",
-            summary = "Exempt from battery optimisation, so checks keep working while the phone is asleep.",
+            summary = "Allowed, so this app goes on checking while the phone is asleep.",
             highlighted = SettingsRowStyle.isHighlighted("notify.background", highlight),
         )
     }
@@ -408,7 +406,7 @@ fun NotifyPage(
             id = "notify.permission",
             title = "Android permission",
             value = "blocked",
-            summary = "Android is blocking notifications for this app, so none will arrive.",
+            summary = "Android blocks notifications from this app, so none will arrive.",
             highlighted = SettingsRowStyle.isHighlighted("notify.permission", highlight),
         )
         Row(
@@ -438,18 +436,17 @@ fun NotifyPage(
             value = when {
                 ps.configured && registered -> "push"
                 ps.configured -> "not registered"
-                else -> "check only"
+                else -> "by checking"
             },
             summary = when {
                 ps.configured && registered ->
-                    "huginn sends straight to this phone through Google, which arrives in seconds " +
-                        "even while it is asleep."
+                    "The server sends to this phone through Google. It arrives in seconds, even while the phone is asleep."
                 ps.configured ->
-                    "huginn can push, but this phone has not registered yet. It registers itself " +
-                        "on start — check the token in Host & sign-in."
+                    "Push is set up, but not for this phone yet. The app does that by itself when it starts. If this stays, check " +
+                    "the token in Host & sign-in."
                 else ->
-                    "Push is not set up on huginn, so alerts arrive on the 10-minute check, or " +
-                        "over huginn's alert relay if it has one."
+                    "Push is not set up on the server, so you hear of it at this phone's next check, or by the server's own " +
+                    "alerts, if it has any."
             },
             highlighted = SettingsRowStyle.isHighlighted("notify.delivery", highlight),
         )
@@ -473,7 +470,7 @@ fun NotifyPage(
         // Two witnesses. The app's own record can only be written while the app is
         // alive, so it cannot testify about the hours that matter; huginn's was
         // taken by a machine that never slept.
-        SettingsNote("This app last reached huginn ${witnessWords(health.lastContactAt, nowMs)}")
+        SettingsNote("This app last reached the server ${witnessWords(health.lastContactAt, nowMs)}")
         // ONE SENTENCE for the schedule AND the last run. They used to be two,
         // several lines apart — "Checks huginn about every 10 minutes" above
         // "Background check last ran 7h ago" — and printed together they read as
@@ -482,7 +479,7 @@ fun NotifyPage(
         SettingsNote(DeliveryCopy.cadence(health.heartbeatIntervalMs, health.lastAlarmAt, nowMs))
         clients?.clients?.firstOrNull()?.let { c ->
             SettingsNote(
-                "huginn last heard from this phone " +
+                "The server last heard from this phone " +
                     (agoWordsMs(nowMs - c.ageSeconds * 1000L, nowMs).ifBlank { "just now" }) +
                     (c.kind?.let { " ($it)" } ?: "") + " · ${c.checkIns} check-ins",
             )
@@ -522,12 +519,12 @@ fun DevicesPage(deviceCount: Int, servingCount: Int, onOpenFleet: () -> Unit, hi
     ScopeOf("devices.fleet")
     SettingsNavRow(
         id = "devices.fleet",
-        title = "Machines",
-        summary = "Your PC, a server, a build box. A machine offers ITSELF and decides what it " +
-            "will allow — this phone can see them, start work on one, and withdraw an enrolment.",
+        title = "Computers",
+        summary = "Your computers that work for Huginn. What each may do is set on that computer. From here you can start work on one, " +
+            "or take it off the list.",
         trailingText = when {
             deviceCount == 0 && servingCount == 0 -> "none"
-            servingCount > 0 -> "$deviceCount · $servingCount serving"
+            servingCount > 0 -> "$deviceCount · $servingCount with local AI"
             else -> "$deviceCount"
         },
         onOpen = onOpenFleet,
@@ -557,11 +554,10 @@ fun PrivacyPage(
         id = "privacy.app-lock",
         title = "Lock the app",
         summary = if (!appLockAvailable)
-            "Needs a screen lock on this phone first — there is nothing to unlock with."
+            "This phone has no screen lock yet. Set one up in Android first."
         else
-            "Ask for fingerprint, face or the device PIN when opening the app after it has been " +
-                "away for a minute, and keep huginn out of the recents preview. This app is a " +
-                "hand on huginn; an unlocked phone passed to someone should not include it.",
+            "Asks for your fingerprint, face or PIN when you come back after a minute or more, and hides Huginn in the list of " +
+            "recent apps. Whoever holds this phone unlocked could otherwise write to your sessions.",
         checked = appLock,
         onCheckedChange = onAppLock,
         enabled = appLockAvailable,
@@ -574,7 +570,7 @@ fun PrivacyPage(
         SettingsActionRow(
             id = "privacy.lock-now",
             title = "Lock now",
-            summary = "Locks huginn immediately instead of waiting for the next time it is opened.",
+            summary = "Locks Huginn at once.",
             actionLabel = "Lock",
             onAction = onLockNow,
             highlighted = SettingsRowStyle.isHighlighted("privacy.lock-now", highlight),
@@ -583,10 +579,8 @@ fun PrivacyPage(
     SettingsReadOnlyRow(
         id = "privacy.token",
         title = "What the token is",
-        summary = "The bearer is kept in this app's own storage, which no other app can read. " +
-            "Anyone holding it can do everything this app can do — read every transcript, type " +
-            "into every session, start work on every enrolled machine. It is not a password for " +
-            "an account; it is the key to the host.",
+        summary = "The key to your server. Whoever has it can do everything this app can: read every conversation, write to every " +
+            "session, start work on your computers. It is kept where no other app on this phone can read it.",
         highlighted = SettingsRowStyle.isHighlighted("privacy.token", highlight),
     )
 }
@@ -651,26 +645,30 @@ internal fun buddyNow(buddy: PhoneBuddy): BuddyNow {
 // -------------------------------------------------------------- appearance
 
 /**
- * Nearly empty, and that is the finding rather than a gap to fill.
- *
- * Terminal text size finally gets a home: it has been editable only by pinching
- * the live pane, which is a gesture nobody discovers and cannot be used at all
- * on a session you are not looking at. NO THEME PICKER — the theme is hardcoded
- * in both shells and a picker is a feature, not a reorganisation.
+ * The theme, and the terminal's text size: that is also what pinching the live pane changes, which is a gesture nobody discovers and
+ * cannot be used at all on a session you are not looking at. How large everything else is written is Android's own setting.
  */
 @Composable
 fun AppearancePage(
     fontScale: Float,
     onFontScale: (Float) -> Unit,
     highlight: String?,
+    theme: ThemeChoice = ThemeChoice.SYSTEM,
+    onTheme: (ThemeChoice) -> Unit = {},
 ) {
     var live by remember(fontScale) { mutableFloatStateOf(fontScale) }
-    ScopeOf("appearance.terminal-text-size")
+    ScopeOf("appearance.theme")
+    ThemeRow(
+        theme, "phone",
+        // Android tells an app that has chosen for itself what it has chosen, and no longer what the phone is.
+        systemNote = if (theme != ThemeChoice.SYSTEM) null else if (isSystemInDarkTheme()) "The phone is dark now." else "The phone is light now.",
+        onChoose = onTheme, highlighted = SettingsRowStyle.isHighlighted("appearance.theme", highlight),
+    )
     SettingsReadOnlyRow(
         id = "appearance.terminal-text-size",
         title = "Terminal text size",
         value = "${live.roundToInt()} sp",
-        summary = "How big the session pane's text is. Pinching the pane changes the same setting.",
+        summary = "How large the text on the Screen tab is. Two fingers there change it as well.",
         highlighted = SettingsRowStyle.isHighlighted("appearance.terminal-text-size", highlight),
     )
     Row(
@@ -686,7 +684,12 @@ fun AppearancePage(
             valueRange = 5.5f..22f,
             onValueChange = { live = it },
             onValueChangeFinished = { onFontScale(live) },
-            modifier = Modifier.weight(1f),
+            // Material's own track is `secondaryContainer`, which this theme never defines: a lilac by day and by night.
+            colors = SliderDefaults.colors(
+                inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                inactiveTickColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            ),
+            modifier = Modifier.weight(1f).semantics { contentDescription = "Terminal text size" },
         )
         Text(
             "${live.roundToInt()} sp",
@@ -707,7 +710,7 @@ fun AboutPage(appVersion: String, appdVersion: String?, repo: String, highlight:
         id = "about.version",
         title = "Version",
         value = appVersion.ifBlank { "—" },
-        // The app and the daemon version INDEPENDENTLY — "app 3.1.0 beside appd
+        // The app and the server version INDEPENDENTLY — "app 3.1.0 beside server
         // 3.0.5" is a correct, ordinary state, and a screen showing only one
         // number reads as the other's to anyone who has not internalised that.
         summary = "This app.",
@@ -717,23 +720,22 @@ fun AboutPage(appVersion: String, appdVersion: String?, repo: String, highlight:
         id = "about.repo",
         title = "Source",
         value = "github.com/$repo",
-        summary = "Where this app's source and its releases live.",
+        summary = "Where this app and its updates come from.",
         highlighted = SettingsRowStyle.isHighlighted("about.repo", highlight),
     )
     SettingsReadOnlyRow(
         id = "about.what-this-is",
-        title = "What huginn is",
-        summary = "A front end for Claude Code sessions running on your own machine. Chats are " +
-            "headless turns in huginn's working directory; sessions are the real tmux sessions, " +
-            "so one you open here is the same one your laptop attaches to.",
+        title = "What Huginn is",
+        summary = "Your Claude Code sessions, which run on your own server, from any of your devices. A session you open here is the " +
+            "same one you see in a terminal there.",
         highlighted = SettingsRowStyle.isHighlighted("about.what-this-is", highlight),
     )
     ScopeOf("about.host-version")
     SettingsReadOnlyRow(
         id = "about.host-version",
-        title = "Host version",
+        title = "Huginn server",
         value = appdVersion?.takeIf { it.isNotBlank() } ?: "not answering",
-        summary = "The huginn daemon this app is talking to. It versions separately from the app.",
+        summary = "The version on your server. Its numbers are not the app's.",
         highlighted = SettingsRowStyle.isHighlighted("about.host-version", highlight),
     )
 }

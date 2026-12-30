@@ -3,6 +3,8 @@ package com.silencelen.huginn.ui
 import com.silencelen.huginn.data.RestartResult
 import com.silencelen.huginn.data.Session
 import com.silencelen.huginn.data.SessionRuntime
+import com.silencelen.huginn.ui.theme.StateKind
+import com.silencelen.huginn.ui.theme.stateKindOf
 import com.silencelen.huginn.ui.theme.stateWord
 
 /**
@@ -33,8 +35,11 @@ object SessionRestart {
      */
     const val RESTARTING: String = "restarting"
 
+    /** The word for a session with nothing to do; its row says it in another one ([SessionRowLook.Look.says]). */
+    internal const val WAITING: String = "waiting"
+
     /** The one question, asked once, before a restart is forced past an attached terminal. */
-    const val ATTACHED_QUESTION: String = "A terminal is attached — restart anyway?"
+    const val ATTACHED_QUESTION: String = "This session is open in a terminal. Restart it anyway?"
 
     /** The daemon is cycling this session right now. */
     fun restarting(runtime: SessionRuntime?): Boolean = runtime?.restarting == true
@@ -48,6 +53,7 @@ object SessionRestart {
     fun titleWord(state: String?, backgroundWork: Boolean, runtime: SessionRuntime?): String = when {
         restarting(runtime) -> RESTARTING
         state != "running" && state != "attention" && backgroundWork -> "background work"
+        stateKindOf(state) == StateKind.WAITING -> WAITING
         else -> stateWord(state)
     }
 

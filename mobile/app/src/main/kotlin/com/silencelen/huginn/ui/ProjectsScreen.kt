@@ -115,7 +115,7 @@ fun ProjectsScreen(
             // The token, not a copy of the number the clearance is derived
             // from — see [LIST_FAB_CLEARANCE].
             modifier = Modifier.align(Alignment.BottomEnd).padding(FAB_INSET),
-            icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+            icon = { Icon(Icons.Filled.Add, contentDescription = "New project") },
             text = { Text("New project") },
         )
     }

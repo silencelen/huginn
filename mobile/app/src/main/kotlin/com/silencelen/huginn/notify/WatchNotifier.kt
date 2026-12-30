@@ -114,7 +114,7 @@ object WatchNotifier {
             val asks = AskNotices.of(context)
             val needing = settings.notifiedSessions.first()
             if (!on) for ((name, ask) in asks.apart(needing)) SessionWatchWorker.post(
-                context, ask.title, ask.text, name, ask.answers.map { SessionWatchWorker.Companion.AnswerOption(it.number, it.label) }, ask.read?.print, dress = { it.setSilent(true) },
+                context, ask.title, ask.text, name, ask.answers.map { SessionWatchWorker.Companion.AnswerOption(it.number, it.label) }, ask.read?.print, dress = { it.setSilent(true) }, until = ask.waitsUntil,
             )
             else if (settings.buddyMet.first()) asks.look(needing, emptyMap(), System.currentTimeMillis(), waiting(settings).first())
         }
@@ -318,6 +318,7 @@ object WatchNotifier {
                 answerButtonsFor(prompt),
                 prompt?.fingerprint,
                 dress = { dress?.invoke(it); if (name in apart) it.setSilent(true) },
+                until = prompt?.waitsUntil ?: apart[name]?.waitsUntil,
             )
             posted++
         }

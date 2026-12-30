@@ -56,7 +56,7 @@ class ProjectActionReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 withTimeoutOrNull(30_000) { send(app, projectId, verb, rev, token) }
-                    ?: post(app, projectId, "huginn did not respond in time. The proposal is still waiting.")
+                    ?: post(app, projectId, "The server did not answer in time. The proposal still waits.")
             } catch (e: Exception) {
                 post(app, projectId, e.message ?: "Something went wrong.")
             } finally {
@@ -92,7 +92,7 @@ class ProjectActionReceiver : BroadcastReceiver() {
                     // errors, and a client summary of either helps nobody.
                     val refusal = outcome.refusal
                     if (refusal != null) {
-                        post(app, projectId, refusal, title = "Not spawned")
+                        post(app, projectId, refusal, title = "Not started")
                         return@onSuccess
                     }
                     val result = outcome.result ?: return@onSuccess
@@ -101,7 +101,7 @@ class ProjectActionReceiver : BroadcastReceiver() {
                         app,
                         projectId,
                         lines.joinToString("\n"),
-                        title = if (result.failed.isEmpty()) "Spawned" else "Partly spawned",
+                        title = if (result.failed.isEmpty()) "Started" else "Only some started",
                     )
                 }
                 .onFailure { post(app, projectId, refusalOf(it)) }
@@ -110,7 +110,7 @@ class ProjectActionReceiver : BroadcastReceiver() {
 
     /** The daemon's own sentence when it wrote one; ours only when it did not. */
     private fun refusalOf(e: Throwable): String =
-        (e as? HuginnClient.HuginnException)?.message ?: e.message ?: "The request did not go through"
+        (e as? HuginnClient.HuginnException)?.message ?: e.message ?: "It did not work"
 
     private fun post(app: Context, projectId: String, text: String, title: String = "Project") {
         SessionWatchWorker.post(

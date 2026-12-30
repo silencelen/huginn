@@ -175,9 +175,9 @@ object ProjectNotices {
             // in the payload are for that page, not for a button here.
             return Notice(
                 key = keyFor(id),
-                title = title.ifBlank { if (name != null) "$name proposes a roster change" else "A project proposes a roster change" },
+                title = title.ifBlank { if (name != null) "$name proposes a roster change" else "A project wants to change who works on it" },
                 text = text.ifBlank {
-                    (summary?.let { "$it " } ?: "The lead wants to add, remove or re-role members. ") +
+                    (summary?.let { "$it " } ?: "The lead wants to add or remove members, or change what they do. ") +
                         "Open the project to read the full change and approve it."
                 },
                 projectId = id,
@@ -189,7 +189,7 @@ object ProjectNotices {
             key = keyFor(id),
             title = title.ifBlank { if (name != null) "$name has a proposal" else "A project has a proposal" },
             text = text.ifBlank {
-                summary ?: "The lead has sized the work and proposed the sessions to create."
+                summary ?: "The lead has planned the work and proposes the sessions for it."
             },
             projectId = id,
             manifestRev = rev,

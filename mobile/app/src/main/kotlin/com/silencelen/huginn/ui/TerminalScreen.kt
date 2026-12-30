@@ -325,7 +325,7 @@ fun TerminalScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        "Typing straight into $session — every key goes to the pane",
+                        "Every key goes straight to $session",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.weight(1f),
@@ -371,7 +371,7 @@ fun TerminalScreen(
                     ) {
                         Icon(
                             Icons.AutoMirrored.Outlined.Input,
-                            contentDescription = "Type into the pane",
+                            contentDescription = "Type into this session",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -397,9 +397,8 @@ private fun LoadEarlierRow(loading: Boolean, onClick: () -> Unit) {
 @Composable
 private fun NoScrollbackNote(altScreen: Boolean) {
     Text(
-        if (altScreen) "This pane keeps no scrollback: a full-screen program only has the " +
-            "screen you see. The Conversation tab has the whole session."
-        else "Nothing scrolled off this pane yet.",
+        if (altScreen) "There is nothing further up here. The Conversation tab has the whole session."
+        else "Nothing further up yet.",
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
@@ -414,7 +413,7 @@ private fun AttachedBanner(clients: Int, onForce: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "Another client is attached, so the pane is still its size. Resizing would shrink their window.",
+                "This session is open somewhere else too, so it keeps the size it has there. Fitting it here changes it there as well.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),

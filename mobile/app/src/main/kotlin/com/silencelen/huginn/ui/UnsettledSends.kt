@@ -61,4 +61,4 @@ class UnsettledSends {
  * anything typed since the tap outranks it. The one rule for a refusal and for a
  * message that comes back on a cold start, so both read the same.
  */
-fun foldBack(current: String, text: String): String = if (current.isBlank()) text else current + "\n" + text
+fun foldBack(current: String, text: String): String = if (current.isEmpty()) text else current + "\n" + text
