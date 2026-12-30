@@ -120,8 +120,12 @@ function rig(label, extraEnv = {}, { root = null, bin: firstBin = null } = {}) {
     s.stuck = (words) => (words === null ? fs.rmSync(`${s.frame}.stuck`, { force: true }) : fs.writeFileSync(`${s.frame}.stuck`, words));
     s.typed = () => fs.readFileSync(s.keys, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     s.other = () => { try { return fs.readFileSync(`${s.keys}.other`, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-    s.word = (w, extra = {}) => fs.writeFileSync(path.join(state, name),
-      JSON.stringify({ state: w, sessionId: s.sid, cwd: tmp, ts: Date.now(), ...more, ...extra }));
+    /** In one step, as the hook does it: a daemon that reads an empty file takes the run for ended. */
+    s.word = (w, extra = {}) => {
+      const next = path.join(state, `${name}.${process.pid}.tmp`);
+      fs.writeFileSync(next, JSON.stringify({ state: w, sessionId: s.sid, cwd: tmp, ts: Date.now(), ...more, ...extra }));
+      fs.renameSync(next, path.join(state, name));
+    };
     s.word(word);
     untilDrawn(sock, name, { test: (screen) => screen.includes(rows.filter((l) => l.trim()).pop().trim()) });
     return s;
