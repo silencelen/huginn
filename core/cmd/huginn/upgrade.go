@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -182,6 +183,16 @@ func startAndWait(cur coreSnapshot) (coreSnapshot, bool) {
 	// a desktop starting up finds no core (2026-10-30: the new desktop restarts the
 	// core on its first start, and a launch in that gap came up unlinked).
 	kick := runtime.GOOS == "linux" && serviceInstalled(stableBinary())
+	// A core that runs with no service (startForNow) has nobody who starts it again.
+	alone := runtime.GOOS == "linux" && !kick
+	if alone {
+		// Asked to restart, it starts the next one itself; one from before that, or
+		// one that was stopped, does not.
+		wait = 2 * time.Second
+		if cur.Pid > 0 {
+			proc.WaitExit(cur.Pid, 15*time.Second)
+		}
+	}
 	st, up := waitCore(wait, func(s coreSnapshot, up bool) bool {
 		if up && s.Version == version.Version {
 			return true
@@ -199,8 +210,13 @@ func startAndWait(cur coreSnapshot) (coreSnapshot, bool) {
 		}
 		return false
 	})
-	if !up && runtime.GOOS == "windows" {
+	switch {
+	case up:
+	case runtime.GOOS == "windows":
 		st, up = startDirectly()
+	case alone:
+		startForNow()
+		st, up = coreState(2 * time.Second)
 	}
 	switch {
 	case up && st.Version == version.Version:
@@ -227,6 +243,91 @@ func startDirectly() (coreSnapshot, bool) {
 		return coreSnapshot{}, false
 	}
 	return waitCore(15*time.Second, func(_ coreSnapshot, up bool) bool { return up })
+}
+
+// aloneEnv tells a core that no service runs it (daemon.Options.Alone). In the
+// environment, not among the arguments: an older core would refuse those.
+const aloneEnv = "HUGINN_CORE_ALONE"
+
+// startAlone starts the installed core with no service. What it writes goes to
+// the file at said, and the channel tells how it ended, where said is given.
+func startAlone(said string) (<-chan error, error) {
+	was, had := os.LookupEnv(aloneEnv)
+	os.Setenv(aloneEnv, "1")
+	defer func() {
+		if had {
+			os.Setenv(aloneEnv, was)
+		} else {
+			os.Unsetenv(aloneEnv)
+		}
+	}()
+	if said == "" || runtime.GOOS == "windows" {
+		return nil, proc.StartIndependent(stableBinary(), "core", "run")
+	}
+	return proc.StartLogged(said, stableBinary(), "core", "run")
+}
+
+// startForNow starts the core with nothing that keeps it running: it serves
+// until this login ends, or the computer is turned off.
+func startForNow() int {
+	var st coreSnapshot
+	var up bool
+	if runtime.GOOS == "windows" {
+		if _, err := startAlone(""); err != nil {
+			fmt.Fprintln(os.Stderr, "could not start huginn core: "+err.Error())
+			return 1
+		}
+		st, up = waitCore(15*time.Second, func(_ coreSnapshot, up bool) bool { return up })
+	} else {
+		// What it writes goes to a file: it is the only place that says why a core did not stay.
+		said := filepath.Join(paths().State, "core-start.log")
+		ended, err := startAlone(said)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "could not start huginn core: "+err.Error())
+			return 1
+		}
+		over := false
+		st, up = waitCore(15*time.Second, func(_ coreSnapshot, up bool) bool {
+			select {
+			// One that ended well found another core there, which may not answer yet.
+			case err := <-ended:
+				over = err != nil
+				ended = nil
+			default:
+			}
+			return up || over
+		})
+		if !up {
+			if why := lastLine(said); why != "" {
+				fmt.Fprintln(os.Stderr, why)
+				return 1
+			}
+		}
+	}
+	if !up {
+		fmt.Fprintln(os.Stderr, "huginn core did not answer after starting: huginn core run, in a terminal, says why")
+		return 1
+	}
+	fmt.Println("huginn core " + st.Version + " is running until you sign out (huginn core install starts it with this computer)")
+	return 0
+}
+
+// noUserManager: systemctl could not be asked, because nothing here runs a
+// user's services: no systemd, or a login without one. A unit that failed is
+// not that.
+func noUserManager(err error, out string) bool {
+	if errors.Is(err, exec.ErrNotFound) {
+		return true
+	}
+	return strings.Contains(out, "connect to bus") || strings.Contains(out, "connect to user scope bus") ||
+		strings.Contains(out, "not been booted with systemd")
+}
+
+// lastLine is the last line of a file that says anything, or "".
+func lastLine(path string) string {
+	b, _ := os.ReadFile(path)
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
 }
 
 func windowsRetryNote() string {

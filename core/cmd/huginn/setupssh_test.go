@@ -373,7 +373,14 @@ func fakeCore(t *testing.T, h http.Handler) {
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(dir, "run"))
+	// A folder of its own with a short name: a socket's path holds 107 bytes,
+	// and t.TempDir's carries the test's name.
+	run, err := os.MkdirTemp("", "hc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(run) })
+	t.Setenv("XDG_RUNTIME_DIR", run)
 	sock := daemon.SocketPath(paths())
 	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
 		t.Fatal(err)

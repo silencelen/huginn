@@ -96,6 +96,10 @@ func core(args []string) int {
 				return 0
 			}
 		}
+		if err := tray.NoDesktop(); err != nil {
+			fmt.Fprintln(os.Stderr, "huginn core tray: "+err.Error()+".")
+			return 1
+		}
 		tray.DetachConsole()
 		p := paths()
 		tray.Run(tray.Options{Socket: daemon.SocketPath(p), Lock: filepath.Join(p.Runtime, "tray.lock")})
@@ -152,8 +156,17 @@ func coreRun() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	logger := log.New(os.Stderr, "", log.LstdFlags)
-	if err := daemon.Run(ctx, daemon.Options{Paths: paths(), Logger: logger}); err != nil {
+	alone := os.Getenv(aloneEnv) == "1"
+	if err := daemon.Run(ctx, daemon.Options{Paths: paths(), Logger: logger, Alone: alone}); err != nil {
 		if errors.Is(err, daemon.ErrRestart) {
+			// Windows starts a core through WMI, which hands no environment on; there the service alone says it.
+			if (alone || runtime.GOOS == "windows") && !serviceInstalled(stableBinary()) {
+				// Nobody else starts it again.
+				if _, err := startAlone(filepath.Join(paths().State, "core-start.log")); err != nil {
+					fmt.Fprintln(os.Stderr, "huginn core could not start again: "+err.Error())
+					return 1
+				}
+			}
 			return 0 // the supervisor starts the installed binary (see self-install)
 		}
 		if errors.Is(err, ipc.ErrInUse) {
@@ -253,6 +266,7 @@ func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 func lingerMarker() string { return filepath.Join(paths().State, "linger-enabled") }
 
 func coreInstall(args []string) int {
+	os.Remove(offMarker())
 	// An older copy hands the install to the newer core already here, rather
 	// than putting itself in its place (see downgrade.go).
 	if rest, force := hasFlag(args, "--force"); !force {
@@ -495,21 +509,49 @@ func coreUninstallReport() (service.Report, error) {
 	os.Remove(trayMarker()) // a reinstall offers the tray again
 	os.Remove(filepath.Join(paths().State, "tray-task"))
 	os.Remove(filepath.Join(paths().State, "tray-task-2"))
+	markOff()
 	switch runtime.GOOS {
 	case "linux":
 		o, err := service.LinuxDefaults(bin)
 		if err != nil {
 			return service.Report{}, err
 		}
-		return service.UninstallLinux(o), nil
+		return stopLeftOver(service.UninstallLinux(o)), nil
 	case "windows":
 		o, err := service.WindowsDefaults(bin)
 		if err != nil {
 			return service.Report{}, err
 		}
-		return service.UninstallWindows(o), nil
+		return stopLeftOver(service.UninstallWindows(o)), nil
 	}
 	return service.Report{}, fmt.Errorf("huginn core uninstall: not supported on %s", runtime.GOOS)
+}
+
+// stopLeftOver ends a core that still answers when its service is gone: one
+// that was started without a service, which nothing but this stops.
+func stopLeftOver(rep service.Report) service.Report {
+	st, up := coreState(2 * time.Second)
+	if !up || st.Pid <= 0 {
+		return rep
+	}
+	step := service.Step{Name: "stop huginn core", State: service.Done}
+	if err := proc.Stop(st.Pid); err != nil {
+		step.State, step.Detail = service.Failed, err.Error()
+	} else if !proc.WaitExit(st.Pid, 10*time.Second) {
+		step.State, step.Detail = service.Failed, "it has not ended after 10 s"
+	}
+	rep.Steps = append(rep.Steps, step)
+	return rep
+}
+
+// offMarker says that the person took huginn core away (`huginn core
+// uninstall`), so the desktop app does not start it by itself. It stands
+// beside core.json, where the app looks. An install or a start takes it back.
+func offMarker() string { return filepath.Join(paths().Config, "core-off") }
+
+func markOff() {
+	os.MkdirAll(filepath.Dir(offMarker()), 0o700)
+	os.WriteFile(offMarker(), []byte(version.Version+"\n"), 0o600)
 }
 
 func currentUser() string {
@@ -642,9 +684,11 @@ func corePair(args []string) int {
 		return 2
 	}
 	var out map[string]string
-	if _, err := call(http.MethodPost, "/core/pair", daemon.Pair{URL: *url, Token: tok}, &out); err != nil {
+	if code, err := call(http.MethodPost, "/core/pair", daemon.Pair{URL: *url, Token: tok}, &out); err != nil {
 		fmt.Fprintln(os.Stderr, "huginn core pair: "+err.Error())
-		fmt.Fprintln(os.Stderr, "(the core must be running: `huginn core run`, or `huginn core install`)")
+		if code == 0 { // the core itself did not answer; with a code it is running, and has said why
+			fmt.Fprintln(os.Stderr, "(huginn core must be running: huginn core start, or huginn core install)")
+		}
 		return 1
 	}
 	// The address as the core saved it, which is the one it dials: an
@@ -661,17 +705,22 @@ func corePair(args []string) int {
 	return 0
 }
 
-// coreStart starts an installed core that is not running: through its service,
-// and on Windows directly when Task Scheduler holds the task back. The desktop
-// app's and the console's "Start huginn core" are this.
+// coreStart starts an installed core that is not running: through its service;
+// directly where there is none, or no user manager runs it; and on Windows
+// also directly when Task Scheduler holds the task back. The desktop app's and
+// the console's "Start huginn core" are this.
+//
+// ⚠ NO SERVICE IS NO REASON TO START NOTHING. The desktop app's package brings a
+// core and no service, and this is the command people are sent to when the
+// core does not answer: it said "not set up to start at boot" and left them there.
 func coreStart() int {
+	os.Remove(offMarker())
 	if st, up := coreState(2 * time.Second); up {
 		fmt.Println("huginn core " + st.Version + " is already running")
 		return 0
 	}
 	if !serviceInstalled(stableBinary()) {
-		fmt.Fprintln(os.Stderr, "huginn core is not set up to start at boot: huginn core install")
-		return 1
+		return startForNow()
 	}
 	switch runtime.GOOS {
 	case "windows":
@@ -683,6 +732,9 @@ func coreStart() int {
 		}
 	default:
 		if out, err := exec.Command("systemctl", "--user", "start", service.UnitName).CombinedOutput(); err != nil {
+			if noUserManager(err, string(out)) {
+				return startForNow()
+			}
 			fmt.Fprintln(os.Stderr, "systemctl --user start "+service.UnitName+": "+strings.TrimSpace(string(out)))
 			return 1
 		}

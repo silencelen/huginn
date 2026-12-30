@@ -485,11 +485,10 @@ func (c *Client) probe(ctx context.Context, tok string, pinned bool) (string, er
 		return "", fmt.Errorf("%s: %w (tls.v = %d)", c.origin(), ErrProofVersion, tb.V)
 	}
 	if !ProofMatches(lowerHex(tb.Proof), BoundProof(tok, nonce, seen)) {
-		hint := ""
 		if lowerHex(tb.FP) == seen {
-			hint = tokenHint
+			return "", otherToken{interceptedAt(c.origin(), tokenHint)}
 		}
-		return "", interceptedAt(c.origin(), hint)
+		return "", interceptedAt(c.origin(), "")
 	}
 	return seen, nil
 }

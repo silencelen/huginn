@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -21,7 +22,7 @@ func (m *model) gateView() string {
 	}
 	b.WriteString("\n   " + t.heading.Render("huginn core is not answering on this computer") + "\n\n")
 	b.WriteString("   " + t.text.Render("The console runs on huginn core, the background service that also") + "\n")
-	b.WriteString("   " + t.text.Render("keeps this machine available to huginn.") + "\n\n")
+	b.WriteString("   " + t.text.Render("lets this computer work for Huginn.") + "\n\n")
 	b.WriteString("   " + t.key.Render("s") + t.dim.Render("  start it (it is set up, just stopped)") + "\n")
 	b.WriteString("   " + t.key.Render("i") + t.dim.Render("  set it up to start at boot: huginn core install") + "\n")
 	b.WriteString("   " + t.key.Render("a") + t.dim.Render("  attach to the main session anyway (over ssh)") + "\n\n")
@@ -32,7 +33,7 @@ func (m *model) gateView() string {
 func (m *model) gateKey(s string) tea.Cmd {
 	switch s {
 	case "s":
-		m.say("starting huginn core…", true)
+		m.say("starting huginn core"+m.t.more, true)
 		bin := m.o.Binary
 		return m.act(func(context.Context) (string, error) { return "huginn core started", startCore(bin) })
 	case "i":
@@ -82,11 +83,11 @@ func (m *model) homeView() string {
 	case room >= 2:
 		b.WriteString("  " + tag[1] + "   " + tag[3] + "\n\n")
 	}
-	if m.data.appdErr != nil {
-		b.WriteString("\n  " + t.err.Render("huginn is not reachable from this core: "+clean(m.data.appdErr.Error())) + "\n")
-		if !m.data.core.Paired {
-			b.WriteString("  " + t.dim.Render("pair it: huginn core pair --url https://<host>:8787") + "\n")
-		}
+	if m.data.appdErr != nil && !m.data.core.Paired {
+		b.WriteString("\n  " + t.err.Render("your server cannot be reached from here: "+clean(m.data.appdErr.Error())) + "\n")
+		b.WriteString("  " + t.dim.Render("pair it: huginn core pair --url https://<host>:8787") + "\n")
+	} else if m.data.appdErr != nil && room >= 3 {
+		b.WriteString("  " + t.dim.Render(oneLine(m.data.appdErr.Error())) + "\n\n")
 	}
 	// What needs you, first and alone in the lit accent.
 	var needs []session
@@ -97,14 +98,18 @@ func (m *model) homeView() string {
 	}
 	b.WriteString("  " + t.heading.Render("needs you") + "\n")
 	if len(needs) == 0 {
-		b.WriteString("   " + t.dim.Render("nothing — every session is working or waiting") + "\n")
+		words := "nothing — every session is working or waiting"
+		if m.bad[scrSessions] != nil {
+			words = "not known: " + whyNot(m.bad[scrSessions])
+		}
+		b.WriteString("   " + t.dim.Render(words) + "\n")
 	}
 	for i, s := range needs {
 		if i == 3 {
 			b.WriteString("   " + t.dim.Render(fmt.Sprintf("+%d more in sessions", len(needs)-3)) + "\n")
 			break
 		}
-		b.WriteString("   " + t.glyph(stNeeds) + " " + pad(t.text.Render(s.Name), 22) + " " + pad(t.dim.Render(firstLine(s)), m.w-40) + " " + t.dim.Render(ago(s.ActivityAt)) + "\n")
+		b.WriteString("   " + t.glyph(stNeeds) + " " + pad(t.text.Render(s.Name), 22) + " " + pad(t.dim.Render(m.asksInShort(s)), m.w-40) + " " + t.dim.Render(ago(s.ActivityAt)) + "\n")
 	}
 	b.WriteString("\n")
 	cur := m.cur[scrHome]
@@ -113,7 +118,7 @@ func (m *model) homeView() string {
 		mark := "  "
 		if i == cur {
 			mark = t.key.Render(t.cursor()) + " "
-			row = t.selected.Render(pad(row, m.w-6))
+			row = t.sel(pad(row, m.w-6))
 		}
 		b.WriteString("  " + mark + row + "\n")
 	}
@@ -140,6 +145,13 @@ func (m *model) homeFacts() string {
 
 func (m *model) sectionSummary(s screen) string {
 	t := m.t
+	src := s
+	if s == scrUsage {
+		src = scrCore // this line is the server's own summary
+	}
+	if s != scrCore && s != scrSettings && m.bad[src] != nil && m.okAt[src].IsZero() {
+		return t.dim.Render("not loaded")
+	}
 	switch s {
 	case scrSessions:
 		vis, inProj := m.visibleSessions()
@@ -229,6 +241,14 @@ func (m *model) homeKey(s string) tea.Cmd {
 	case "enter", "right", "l":
 		m.open(sections[m.cur[scrHome]].scr)
 		return nil
+	case "w":
+		for _, x := range m.data.sessions {
+			if x.state() == stNeeds {
+				return m.openAsk(x.Name)
+			}
+		}
+		m.say("no session needs you", true)
+		return nil
 	}
 	m.move(s, len(sections))
 	return nil
@@ -258,7 +278,7 @@ func (m *model) sessionsView() string {
 			b.WriteString("   " + t.dim.Render("no session matches the filter (esc clears it)") + "\n")
 			return b.String()
 		}
-		b.WriteString("   " + t.dim.Render("no sessions yet. n starts one, or: huginn <name>") + "\n")
+		b.WriteString("   " + t.dim.Render(m.none(scrSessions, "no sessions yet. n starts one, or: huginn <name>")) + "\n")
 		return b.String()
 	}
 	cur := m.cur[scrSessions]
@@ -278,11 +298,11 @@ func (m *model) sessionsView() string {
 	for i := start; i < len(vis) && i < start+listRows; i++ {
 		s := vis[i]
 		meta := t.dim.Render(pad(s.LiveModel, 10) + " " + pad(ago(s.ActivityAt), 4))
-		row := t.glyph(s.state()) + " " + pad(t.text.Render(s.Name), nameW) + " " + pad(t.dim.Render(firstLine(s)), m.w-nameW-24) + " " + meta
+		row := t.glyph(s.state()) + " " + pad(t.text.Render(s.Name), nameW) + " " + pad(t.dim.Render(firstLine(s)), m.w-nameW-25) + " " + meta
 		mark := "  "
 		if i == cur {
 			mark = t.key.Render(t.cursor()) + " "
-			row = t.selected.Render(pad(row, m.w-6))
+			row = t.sel(pad(row, m.w-6))
 		}
 		b.WriteString("  " + mark + row + "\n")
 	}
@@ -310,12 +330,16 @@ func (m *model) sessionsView() string {
 		b.WriteString("  " + t.dim.Render("· "+strings.Join(facts, " · ")))
 	}
 	b.WriteString("\n")
+	if p := m.askPanel(s, m.w-6, 4); p != "" && s.state() == stNeeds {
+		b.WriteString(p)
+		return b.String()
+	}
 	shown := 0
 	for _, p := range s.Preview {
 		if p = strings.TrimSpace(p); p == "" || shown == 4 {
 			continue
 		}
-		b.WriteString("    " + t.dim.Render(truncate(p, m.w-6)) + "\n")
+		b.WriteString("    " + t.dim.Render(truncate(t.asIs(p), m.w-6)) + "\n")
 		shown++
 	}
 	return b.String()
@@ -328,6 +352,14 @@ func (m *model) selectedSession() (session, bool) {
 		return session{}, false
 	}
 	return vis[c], true
+}
+
+// sessionName says what is wrong with v as the name of a session.
+func sessionName(v string) string {
+	if !validName.MatchString(strings.ToLower(v)) {
+		return "not a session name: letters, digits, - and _, up to 50"
+	}
+	return ""
 }
 
 func (m *model) sessionsKey(s string) tea.Cmd {
@@ -343,15 +375,16 @@ func (m *model) sessionsKey(s string) tea.Cmd {
 			return m.attachTo(sel.Name, true)
 		}
 	case "n":
-		return m.ask("new session name:", "", "", func(name string) tea.Cmd {
-			name = strings.ToLower(name)
-			if !validName.MatchString(name) {
-				m.say(fmt.Sprintf("%q is not a session name (letters, digits, - and _; up to 50)", name), false)
-				return nil
+		return m.askFor("new session name:", "", "", sessionName, func(name string) tea.Cmd {
+			name, p, b := strings.ToLower(name), m.replied, m.b
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				if err := b.newSession(ctx, name); err != nil {
+					return done{err: err, refetch: true, again: p}
+				}
+				return revived{name: name, how: "started "}
 			}
-			return tea.Sequence(m.act(func(ctx context.Context) (string, error) {
-				return "started " + name, m.b.newSession(ctx, name)
-			}), m.attachTo(name, false))
 		})
 	case "s":
 		if ok {
@@ -362,6 +395,10 @@ func (m *model) sessionsKey(s string) tea.Cmd {
 					return name + ": " + r, err
 				})
 			})
+		}
+	case "w":
+		if ok {
+			return m.openAsk(sel.Name)
 		}
 	case "e":
 		if ok {
@@ -375,9 +412,9 @@ func (m *model) sessionsKey(s string) tea.Cmd {
 	case "R":
 		if ok {
 			old := sel.Name
-			return m.ask("rename "+old+" to:", old, "", func(to string) tea.Cmd {
+			return m.askFor("rename "+old+" to:", old, "", sessionName, func(to string) tea.Cmd {
 				to = strings.ToLower(to)
-				return m.act(func(ctx context.Context) (string, error) {
+				return m.actAgain(func(ctx context.Context) (string, error) {
 					return old + " is now " + to, m.b.renameSession(ctx, old, to)
 				})
 			})
@@ -392,7 +429,7 @@ func (m *model) sessionsKey(s string) tea.Cmd {
 			})
 		}
 	case "r":
-		m.say("refreshing…", true)
+		m.say("refreshing"+m.t.more, true)
 		return m.fetch()
 	}
 	m.move(s, len(vis))
@@ -440,7 +477,7 @@ func (m *model) devicesView() string {
 	if len(devs) == 0 && m.filter[scrDevices] != "" {
 		b.WriteString("   " + t.dim.Render("no device matches the filter (esc clears it)") + "\n")
 	} else if len(devs) == 0 {
-		b.WriteString("   " + t.dim.Render("no devices. o makes this machine one, or: huginn device on") + "\n")
+		b.WriteString("   " + t.dim.Render(m.none(scrDevices, "no devices. o makes this machine one, or: huginn device on")) + "\n")
 	}
 	cur := m.cur[scrDevices]
 	for i, d := range devs {
@@ -457,7 +494,7 @@ func (m *model) devicesView() string {
 		mark := "  "
 		if i == cur {
 			mark = t.key.Render(t.cursor()) + " "
-			row = t.selected.Render(pad(row, m.w-6))
+			row = t.sel(pad(row, m.w-6))
 		}
 		b.WriteString("  " + mark + row + "\n")
 	}
@@ -477,17 +514,21 @@ func (m *model) devicesKey(s string) tea.Cmd {
 			return w, m.b.setDevice(ctx, map[string]any{"enabled": want})
 		})
 	case "c":
-		cur := "look"
+		now := "look"
 		if c.Settings.Scope != nil {
-			cur = *c.Settings.Scope
+			now = *c.Settings.Scope
 		}
-		next := map[string]string{"look": "work", "work": "own", "own": "look"}[cur]
-		if next == "" {
-			next = "look"
-		}
-		return m.ask(fmt.Sprintf("scope %s → %s (look reads, work edits in its root, own runs anything)? type %s:", cur, next, next), "", next, func(string) tea.Cmd {
-			return m.act(func(ctx context.Context) (string, error) {
-				return "scope is now " + next, m.b.setDevice(ctx, map[string]any{"scope": next})
+		// Typed, any of the three at once: from work to look there is no way
+		// through own.
+		return m.askFor("new scope (now "+now+"):", "", "look reads · work edits in its folder · own runs anything", func(v string) string {
+			if v = strings.ToLower(v); v != "look" && v != "work" && v != "own" {
+				return "type look, work or own"
+			}
+			return ""
+		}, func(v string) tea.Cmd {
+			v = strings.ToLower(v)
+			return m.actAgain(func(ctx context.Context) (string, error) {
+				return "scope is now " + v, m.b.setDevice(ctx, map[string]any{"scope": v})
 			})
 		})
 	}
@@ -558,13 +599,29 @@ func (m *model) usageView() string {
 		}
 		b.WriteString("  " + t.heading.Render(who) + live + "\n")
 		keys := make([]string, 0, len(a.Windows))
-		for k := range a.Windows {
-			keys = append(keys, k)
+		resets := 0
+		for k, w := range a.Windows {
+			if w != nil { // null: this account has no such limit
+				keys = append(keys, k)
+				resets = max(resets, lipgloss.Width(until(w.ResetsAt)))
+			}
 		}
 		sort.Strings(keys)
+		// The bar and the name give way before the time does.
+		free := m.w - 3 - 1 - 1 - 5 - 2 - len("resets ") - resets
+		barW := min(24, free*4/10)
+		nameW := min(28, free-barW)
 		for _, k := range keys {
 			w := a.Windows[k]
-			b.WriteString(fmt.Sprintf("   %s %s %s  %s\n", pad(t.text.Render(strings.ToLower(w.Label)), 28), m.bar(w.Percent, 24), pad(t.text.Render(fmt.Sprintf("%3d%%", w.Percent)), 5), t.dim.Render("resets "+until(w.ResetsAt))))
+			when := ""
+			if u := until(w.ResetsAt); u != "" {
+				when = "resets " + u
+			}
+			label := w.Label
+			if label == "" {
+				label = k
+			}
+			b.WriteString(fmt.Sprintf("   %s %s %s  %s\n", pad(t.text.Render(strings.ToLower(label)), nameW), m.bar(int(w.Percent), barW), pad(t.text.Render(fmt.Sprintf("%3d%%", w.Percent)), 5), t.dim.Render(when)))
 		}
 		b.WriteString("\n")
 	}
@@ -585,7 +642,7 @@ func (m *model) usageView() string {
 		b.WriteString("  " + t.dim.Render("last decision: "+h.Arbiter.Why) + "\n")
 	}
 	if len(ids) == 0 {
-		b.WriteString("  " + t.dim.Render("no usage reported yet") + "\n")
+		b.WriteString("  " + t.dim.Render(m.none(scrUsage, "no usage reported yet")) + "\n")
 	}
 	return b.String()
 }

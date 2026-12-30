@@ -360,7 +360,7 @@ Each phase ships as one lockstep release train (core and GUI at the same version
   and the token store.
 - The core adopts the existing device id from `~/.config/huginn/device.json` or the desktop's
   `settings.json`, so no machine gets a second row (Q7).
-- Desktop: `DeviceRunner.kt` deleted; the Settings "Available to huginn" panel drives
+- Desktop: `DeviceRunner.kt` deleted; the Settings panel "Let Huginn work here" drives
   `/core/device`. With no core installed, the GUI says so and offers to install its bundled core.
 - The shell scripts stay as the interactive front; `huginn device` and `huginn core` dispatch to
   the binary.

@@ -27,13 +27,20 @@ func afresh(t *testing.T, w, h int, screen string) *glass {
 	t.Helper()
 	g := wideGlass(t, w, h)
 	runs(t, g, slides{all: []string{screen}})
+	stands(t, g, screen)
+	return g
+}
+
+// stands waits until the last line of this screen, the first one, is there. What a program writes as it starts is no screen
+// yet, and whoever goes on at that skips one: when the one after it is like the one before, nothing is written any more.
+func stands(t *testing.T, g *glass, screen string) {
+	t.Helper()
 	lines := strings.Split(strings.TrimRight(plain(screen), " \n"), "\n")
 	for end := time.Now().Add(5 * time.Second); !strings.Contains(strings.Join(g.reads(), "\n"), lines[len(lines)-1]); time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatalf("it does not show\n%s", plain(screen))
 		}
 	}
-	return g
 }
 
 // next shows the screen after this one, and waits until it is written.
@@ -189,6 +196,7 @@ func TestNothingIsLeftOfWideBlocks(t *testing.T) {
 		screens = slices.Compact(append(screens, m.View()))
 		g := wideGlass(t, c.w, c.h)
 		p := runs(t, g, slides{all: screens})
+		stands(t, g, screens[0])
 		for range screens[1:] {
 			next(t, g, p)
 		}

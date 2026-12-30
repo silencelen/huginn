@@ -120,9 +120,9 @@ func printRoutes(v daemon.RoutesView) {
 	}
 	u.Say("")
 	if v.AutoSwitch {
-		u.Say(u.Dim("auto-switch on: an address that does not answer hands over to the next (huginn core route auto off)"))
+		u.Say(u.Dim("switches by itself: when an address does not answer, the next one is used (huginn core route auto off)"))
 	} else {
-		u.Say(u.Dim("auto-switch off: requests stay on the active address (huginn core route auto on)"))
+		u.Say(u.Dim("stays on the active address, even when it does not answer (huginn core route auto on)"))
 	}
 }
 

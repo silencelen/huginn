@@ -1,0 +1,24 @@
+ (!> huginn  ›  sessions                          host nest · core 2.3.0 · live
+                                                                               
+  › ▲ notes                    Release notes                                   
+                                                                               
+  notes  ▲ needs you                                                           
+    Bash: npm test -- --watch=false && npm run build                           
+    Yes, this once · No: it stops and waits for you · No, and say what to…     
+    w shows all of it, and there a number answers                              
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+ w answer  ⏎ attach  n new  s send  e end  R rename  x kill  …  : go to / run  
+ same as: huginn ls                                                            

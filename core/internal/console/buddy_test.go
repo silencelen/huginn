@@ -1051,7 +1051,7 @@ func TestItsMovingCostsLittle(t *testing.T) {
 	defer cancel()
 	m := newModel(ctx, Options{Socket: core.sock, Proto: "1", Version: "2.3.0", Home: t.TempDir()})
 	runs(t, g, m)
-	for end := time.Now().Add(5 * time.Second); !strings.Contains(strings.Join(g.shows(), ""), "t{2;116;125;119  }"); time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(5 * time.Second); !strings.Contains(strings.Join(g.shows(), ""), "t{2;162;171;165  }"); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("the console does not come up")
 		}

@@ -577,3 +577,30 @@ func TestRender(t *testing.T) {
 		t.Fatalf("healthy summary:\n%s", b.String())
 	}
 }
+
+// A token changed on the server is said as that, with pairing again as the
+// way out: the route and the service were suggested, and both were fine.
+func TestATokenThatIsNotTheServersIsSaid(t *testing.T) {
+	m := healthy(t)
+	m.core["/appd/v1/status"] = errors.New("reaching huginn: https://192.0.2.20:8787: this address could not prove it is your huginn daemon; " +
+		"someone may be intercepting the connection (if the token was changed recently, check it first)")
+	c := byID(Run(m.p))["server.status"]
+	if c.State != Fail || !strings.Contains(c.Detail, "token") || !strings.Contains(c.Fix, "huginn core pair --url https://") {
+		t.Fatalf("%+v", c)
+	}
+}
+
+// What the core says of a stored name or root it cannot use is a row of its own.
+func TestAStoredNameHuginnRefusesIsARow(t *testing.T) {
+	m := healthy(t)
+	dev := m.core["/core/status"].(map[string]any)["device"].(map[string]any)
+	dev["warnings"] = []any{`huginn does not take the name "a. b/c", so it shows this computer as "a. b-c": a rule. Choose another: huginn device on --name NAME`}
+	got := byID(Run(m.p))
+	c := got["device.settings.1"]
+	if c.State != Warn || !strings.Contains(c.Detail, `"a. b/c"`) || c.Fix != "Choose another: huginn device on --name NAME" {
+		t.Fatalf("%+v", c)
+	}
+	if got["device"].State != OK {
+		t.Fatalf("the device itself: %+v", got["device"])
+	}
+}

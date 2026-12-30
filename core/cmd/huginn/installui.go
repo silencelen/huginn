@@ -77,15 +77,18 @@ func installBinaryUI(u *ui.Out, compact bool) (string, bool) {
 // cliSummary: where the CLI is and what loads it.
 func cliSummary(home string, e clientkit.Env, steps []string) string {
 	var rc []string
-	fresh := false
+	fresh, left := false, false
 	for _, s := range steps {
 		if f, ok := strings.CutPrefix(s, "the CLI loads in new shells: "); ok {
 			rc = append(rc, filepath.Base(f))
 		}
 		fresh = fresh || strings.HasPrefix(s, "installed the huginn CLI")
+		left = left || strings.HasPrefix(s, "left the huginn CLI alone")
 	}
 	script := tilde(home, e.Script())
 	switch {
+	case left:
+		return "left " + script + " as it is: it is a link to a file of your own"
 	case len(rc) > 0:
 		return "installed " + script + "; new shells load it (" + strings.Join(rc, ", ") + ")"
 	case fresh:

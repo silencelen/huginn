@@ -174,6 +174,7 @@ type coreSnap struct {
 			Root           *string `json:"root"`
 			ActWhileLocked *bool   `json:"actWhileLocked"`
 		} `json:"settings"`
+		Warnings []string `json:"warnings"`
 	} `json:"device"`
 }
 
@@ -464,7 +465,7 @@ func (r *report) routes() {
 		id := "route:" + raw
 		u, err := url.Parse(raw)
 		if err != nil || u.Hostname() == "" {
-			r.add(id, "route", Fail, raw+" is not an address this client can dial", "huginn core route remove "+raw)
+			r.add(id, "route", Fail, raw+" is not an address Huginn can use", "huginn core route remove "+raw)
 			continue
 		}
 		port := u.Port()
@@ -483,7 +484,7 @@ func (r *report) routes() {
 			}
 			lat, err := r.p.DialTCP(hostport, dialTimeout)
 			if err != nil {
-				r.add(id, "route", Fail, raw+": "+oneLine(err.Error()), "is the daemon on this machine running? systemctl status huginn-appd")
+				r.add(id, "route", Fail, raw+": "+oneLine(err.Error()), "is Huginn running on this computer? systemctl status huginn-appd")
 				continue
 			}
 			r.add(id, "route", Warn, fmt.Sprintf("%s answers in %s; plain http, so nothing proves who answers (only HUGINN_APPD_PLAINTEXT=local allows it)", raw, ms(lat)), "")
@@ -530,7 +531,11 @@ func (r *report) server() {
 		return
 	}
 	var st serverStatus
-	if err := r.p.Core("GET", "/appd/v1/status", &st); err != nil {
+	if err := r.p.Core("GET", "/appd/v1/status", &st); appd.OtherToken(err) {
+		r.add("server.status", "server", Fail, "the token this computer holds is not the server's (it was changed there, or another machine answers at that address)",
+			"pair again with the server's token: huginn core pair --url "+r.core.URL)
+		return
+	} else if err != nil {
 		r.add("server.status", "server", Fail, "the server did not answer through huginn core: "+oneLine(err.Error()),
 			"huginn core route (which address is active); on the server: systemctl status huginn-appd")
 		return
@@ -564,6 +569,14 @@ func (r *report) device() {
 	if d.Settings.Scope != nil && *d.Settings.Scope != "" {
 		scope = *d.Settings.Scope
 	}
+	// Before anything else said of it: the computer may not be known by its name.
+	for i, w := range d.Warnings {
+		if at := strings.LastIndex(w, ". "); at > 0 {
+			r.add(fmt.Sprintf("device.settings.%d", i+1), "device", Warn, oneLine(w[:at]), oneLine(w[at+2:]))
+		} else {
+			r.add(fmt.Sprintf("device.settings.%d", i+1), "device", Warn, oneLine(w), "huginn device status")
+		}
+	}
 	lock := "unlocked"
 	switch {
 	case !d.Status.LockKnown:
@@ -578,7 +591,7 @@ func (r *report) device() {
 	if !d.Status.Enrolled {
 		note := d.Status.Note
 		if note == "" {
-			note = "not enrolled yet"
+			note = "not on your server's list yet"
 		}
 		r.add("device", "device", Warn, fmt.Sprintf("offered as %s (scope %s) but not enrolled: %s", name, scope, oneLine(note)), "huginn device status; huginn core route")
 		return

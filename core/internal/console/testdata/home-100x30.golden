@@ -1,9 +1,9 @@
- (!> huginn                                                         host huginn · core 2.3.0 · live
+ (!> huginn                                                         host huginn - core 2.3.0 - live
                                                                                                    
   |  | |  | .---.   _#"#__  |\   | |\   |                                                          
   |  | |  | |      ######"  | \  | | \  |    thought, on call from anywhere                        
   |--| |  | | --.  ######   |  \ | |  \ |                                                          
-  |  | |  | |   | _#####"   |   \| |   \|    host huginn · 2 of 3 devices online                   
+  |  | |  | |   | _#####"   |   \| |   \|    host huginn - 2 of 3 devices online                   
   |  | '--' '---' ####""    |    | |    |                                                          
                                                                                                    
   needs you                                                                                        
@@ -17,7 +17,7 @@
     6 usage              worst: current week, all models 66%                                       
     7 archive        1                                                                             
     8 settings           this terminal, this machine, the core                                     
-    9 core               core 2.3.0 · this machine is a device                                     
+    9 core               core 2.3.0 - this machine is a device                                     
                                                                                                    
                                                                                                    
                                                                                                    
@@ -26,5 +26,5 @@
                                                                                                    
                                                                                                    
                                                                                                    
- up/dn move  enter open  1-9 jump  ? help  q quit  : go to / run                                   
+ w answer  up/dn move  enter open  1-9 jump  ? help  q quit  : go to / run                         
                                                                                                    

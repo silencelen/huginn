@@ -52,6 +52,7 @@ func (g *restartRig) answered(t *testing.T, id string) string {
 // and ending were lost, so appd failed the chat. Now the edit only re-routes.
 func TestRouteEditsDuringAJobLeaveItAlone(t *testing.T) {
 	g := newRestartRig(t, 3)
+	release := g.hold(t)
 	g.startJob(t, "w1")
 	other := "https://192.0.2.10:8787"
 	for _, c := range []struct{ method, path, body string }{
@@ -63,8 +64,8 @@ func TestRouteEditsDuringAJobLeaveItAlone(t *testing.T) {
 		{"PATCH", "/core/routes", `{"autoSwitch":true}`},
 	} {
 		code, body, took := g.call(t, c.method, c.path, c.body)
-		if code != 200 || took > time.Second {
-			t.Fatalf("%s %s %s: %d after %v: %s", c.method, c.path, c.body, code, took.Round(time.Millisecond), body)
+		if code != 200 || !g.d.busy() {
+			t.Fatalf("%s %s %s: %d after %v, the job still running: %v: %s", c.method, c.path, c.body, code, took.Round(time.Millisecond), g.d.busy(), body)
 		}
 		if code, body, _ := g.call(t, "GET", "/appd/v1/status", ""); code != 200 {
 			t.Fatalf("the desktop's link through the core after %s %s: %d %s", c.method, c.body, code, body)
@@ -73,6 +74,7 @@ func TestRouteEditsDuringAJobLeaveItAlone(t *testing.T) {
 	if !g.d.busy() {
 		t.Fatal("the job was over before the edits were: the test proves nothing")
 	}
+	release()
 	if why := g.answered(t, "w1"); why != "" {
 		t.Fatal(why)
 	}
@@ -141,11 +143,13 @@ func TestUnpairDuringAJobStopsItAndAnswers(t *testing.T) {
 // report to the one this core left.
 func TestPairingAgainDuringAJob(t *testing.T) {
 	g := newRestartRig(t, 3)
+	release := g.hold(t)
 	g.startJob(t, "w1")
 	code, body, took := g.call(t, "POST", "/core/pair", `{"url":"`+g.url+`","token":"`+g.tok+`"}`)
-	if code != 200 || took > 2*time.Second {
-		t.Fatalf("pairing again with the same huginn: %d after %v: %s", code, took.Round(time.Millisecond), body)
+	if code != 200 || !g.d.busy() {
+		t.Fatalf("pairing again with the same huginn: %d after %v, the job still running: %v: %s", code, took.Round(time.Millisecond), g.d.busy(), body)
 	}
+	release()
 	if why := g.answered(t, "w1"); why != "" {
 		t.Fatal(why)
 	}
@@ -153,6 +157,7 @@ func TestPairingAgainDuringAJob(t *testing.T) {
 		t.Fatalf("pairing with the same huginn enrolled the machine %d times", g.f.enrols)
 	}
 
+	release = g.hold(t)
 	g.f.queueJob("w2")
 	g.waitFor(t, "w2 to be running", 10*time.Second, func() bool { return g.d.busy() })
 	f2 := &devFake{handed: map[string]bool{}, lines: map[string][]string{}, done: map[string]*appd.Events{}}
@@ -162,9 +167,10 @@ func TestPairingAgainDuringAJob(t *testing.T) {
 	// be gone before srv2's Close, which waits for every open request.
 	t.Cleanup(func() { g.d.stopRunner(true) })
 	code, body, took = g.call(t, "POST", "/core/pair", `{"url":"`+srv2.URL+`","token":"`+tok2+`"}`)
-	if code != 200 || took > 2*time.Second {
-		t.Fatalf("pairing with another huginn: %d after %v: %s", code, took.Round(time.Millisecond), body)
+	if code != 200 || g.marked() != 1 {
+		t.Fatalf("pairing with another huginn: %d after %v, and %d jobs ran to their end: %s", code, took.Round(time.Millisecond), g.marked(), body)
 	}
+	release()
 	g.waitFor(t, "the runner to enrol with the new huginn", 10*time.Second, func() bool {
 		f2.mu.Lock()
 		defer f2.mu.Unlock()

@@ -1,13 +1,23 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/silencelen/huginn/core/internal/daemon"
+	"github.com/silencelen/huginn/core/internal/policy"
+	"github.com/silencelen/huginn/core/internal/runner"
 )
+
+// confirmWait is how long `device on` waits for huginn to confirm the change,
+// and failWait how long an old failure may still be what the core reports.
+var confirmWait, failWait = 10 * time.Second, 3 * time.Second
 
 // deviceOn is `huginn device on [--scope look|work|own] [--root DIR]
 // [--name N] [--act-while-locked|--no-act-while-locked] [--claude PATH]`.
@@ -33,7 +43,12 @@ func deviceOn(args []string) int {
 		in.Scope = scope
 	}
 	if set("root") {
-		in.Root = root
+		whole, err := wholeRoot(*root)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "huginn device on: "+err.Error()+". Nothing was changed.")
+			return 2
+		}
+		in.Root = &whole
 	}
 	if set("name") {
 		in.Name = name
@@ -54,8 +69,96 @@ func deviceOn(args []string) int {
 		fmt.Fprintln(os.Stderr, "huginn device on: "+err.Error())
 		return 1
 	}
+	v = awaitConfirmed(v)
 	printDevice(v)
+	printConfirmed(v)
 	return 0
+}
+
+// wholeRoot is --root as the core can use it: a whole path to a folder that is
+// there, taken from the folder the person is in (the core has one of its own).
+// "" takes the root away.
+func wholeRoot(root string) (string, error) {
+	r := strings.TrimSpace(root)
+	if r == "" {
+		return "", nil
+	}
+	// The shell does this one, but not in --root=~/x and not in quotes.
+	if r == "~" || strings.HasPrefix(r, "~/") || strings.HasPrefix(r, "~"+string(filepath.Separator)) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		r = filepath.Join(home, r[1:])
+	}
+	whole, err := filepath.Abs(r)
+	if err != nil {
+		return "", fmt.Errorf("--root %q cannot be worked out, because the folder this terminal is in is gone; go to another one, or give the whole path", root)
+	}
+	switch fi, err := os.Stat(whole); {
+	case errors.Is(err, os.ErrNotExist):
+		return "", fmt.Errorf("--root: there is no folder %s", whole)
+	case err != nil:
+		return "", fmt.Errorf("--root: %w", err)
+	case !fi.IsDir():
+		return "", fmt.Errorf("--root: %s is not a folder", whole)
+	}
+	return whole, nil
+}
+
+// awaitConfirmed waits until huginn has confirmed the change, or the core says
+// why it has not. What the core answers first is the moment before: it said
+// "on (Off)" there. An older core does not say, and is not waited for.
+func awaitConfirmed(v daemon.DeviceView) daemon.DeviceView {
+	start := time.Now()
+	for time.Since(start) < confirmWait && v.Confirmed != nil && !*v.Confirmed {
+		failed := v.Status.RowError != "" || !v.Status.Enrolled && strings.HasPrefix(v.Status.Note, runner.NoteNotReached)
+		if failed && time.Since(start) > failWait || strings.HasPrefix(v.Status.Note, daemon.NoteNotPaired) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+		var now daemon.DeviceView
+		if _, err := call(http.MethodGet, "/core/device", nil, &now); err != nil {
+			break
+		}
+		v = now
+	}
+	return v
+}
+
+// printConfirmed says what huginn holds for this computer now.
+func printConfirmed(v daemon.DeviceView) {
+	switch {
+	case v.Confirmed == nil:
+	case *v.Confirmed && v.Status.Row != nil:
+		w := v.Status.Row
+		root := ""
+		if w.Root != "" && w.Scope == "work" {
+			root = ", root " + w.Root
+		}
+		fmt.Printf("Huginn has it: %s, scope %s (%s)%s.\n", w.Name, w.Scope, scopeWords(w.Scope), root)
+	case strings.HasPrefix(v.Status.Note, daemon.NoteNotPaired):
+		fmt.Println("Saved here. Huginn hears of it once this computer is paired: huginn core pair --url https://HOST:8787")
+	default:
+		why := v.Status.RowError
+		if why == "" {
+			why = v.Status.Note
+		}
+		fmt.Printf("Saved here, but huginn has not confirmed it yet: %s. Huginn core sends it again by itself; look with: huginn device\n", strings.TrimRight(why, "."))
+	}
+}
+
+// scopeWords is what a scope lets huginn do here.
+func scopeWords(scope string) string {
+	switch policy.ParseScope(scope) {
+	case "look":
+		return "read-only sessions"
+	case "work":
+		return "sessions that may change files"
+	case "own":
+		return "sessions that may do anything"
+	}
+	return "local AI models"
 }
 
 func deviceOff() int {
@@ -65,7 +168,7 @@ func deviceOff() int {
 		fmt.Fprintln(os.Stderr, "huginn device off: "+err.Error())
 		return 1
 	}
-	fmt.Println("Turned off. The core removes this machine's row from huginn (and keeps trying until it lands).")
+	fmt.Println("Turned off. This computer is taken off your server, as soon as the server can be reached.")
 	printDevice(v)
 	return 0
 }
@@ -80,6 +183,8 @@ func deviceStatus() int {
 	return 0
 }
 
+// printDevice: ⚠ client/get.sh and get.ps1 read "device:  on" and "scope X"
+// out of these lines.
 func printDevice(v daemon.DeviceView) {
 	s, c := v.Status, v.Settings
 	str := func(p *string) string {
@@ -95,6 +200,12 @@ func printDevice(v daemon.DeviceView) {
 			c.ActWhileLocked != nil && *c.ActWhileLocked)
 		if s.DeviceID != "" {
 			fmt.Printf("           id %s · enrolled %v · busy %v · %s\n", s.DeviceID, s.Enrolled, s.Busy, lockWords(s.Locked, s.LockKnown))
+		}
+		if s.RowError != "" {
+			fmt.Printf("           the last change has not reached huginn: %s\n", s.RowError)
+		}
+		for _, w := range v.Warnings {
+			fmt.Println("  NOTE:    " + w)
 		}
 	}
 }

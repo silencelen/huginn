@@ -56,16 +56,23 @@ func proxyRig(t *testing.T, appdH http.HandlerFunc) (*httptest.Server, *seen) {
 // A chat message POSTed with ?stream=1 answers with events over time: the first
 // must reach the caller while appd is still writing the rest.
 func TestProxyStreamsPostEvents(t *testing.T) {
+	// The answer goes on only when its first event has been read at the other
+	// end: a proxy that keeps the stream until it is whole never gets that far.
+	read := make(chan struct{})
 	front, _ := proxyRig(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fl := w.(http.Flusher)
 		for i := 0; i < 3; i++ {
 			fmt.Fprintf(w, "data: %d\n\n", i)
 			fl.Flush()
-			time.Sleep(400 * time.Millisecond)
+			select {
+			case <-read:
+			case <-time.After(20 * time.Second):
+				t.Error("the first event did not come through while the answer was being written: the stream was buffered")
+				return
+			}
 		}
 	})
-	t0 := time.Now()
 	res, err := http.Post(front.URL+"/appd/v1/chats/c1/messages?stream=1", "application/json", strings.NewReader(`{"text":"hi"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -78,9 +85,7 @@ func TestProxyStreamsPostEvents(t *testing.T) {
 	if err != nil || line != "data: 0\n" {
 		t.Fatalf("first line %q, %v", line, err)
 	}
-	if el := time.Since(t0); el > 350*time.Millisecond {
-		t.Fatalf("first event after %v: the stream was buffered", el)
-	}
+	close(read)
 }
 
 // The Screen tab's long poll waits on appd for up to 25 s; nothing in the proxy

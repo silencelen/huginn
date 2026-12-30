@@ -8,7 +8,6 @@ import (
 	"fmt"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 )
 
 // Run opens the console and returns when the person quits.
@@ -20,7 +19,7 @@ func Run(o Options) error {
 	// terminal and would swallow the answer: bubbletea's own init did this for
 	// every command, so huginn's copy leaves it to the console
 	// (third_party/bubbletea/HUGINN-PATCH.md).
-	_ = lipgloss.HasDarkBackground()
+	o.ground = terminalGround()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	p := tea.NewProgram(newModel(ctx, o), onScreen()...)

@@ -4,6 +4,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -66,6 +67,8 @@ var ErrRestart = errors.New("restart requested")
 type Options struct {
 	Paths  store.Paths
 	Logger *log.Logger
+	// Alone: no service runs this core. It ends when its socket is gone.
+	Alone bool
 }
 
 // OpenSecretsForService picks the secrets backend for the core.
@@ -132,6 +135,8 @@ func Run(ctx context.Context, o Options) error {
 	select {
 	case <-ctx.Done():
 	case err = <-errc:
+	case <-cutOff(ctx, o.Alone, srv, d.busy):
+		logger.Printf("huginn core %s: its socket is gone, so nobody reaches it, and it was started without a service: it ends", version.Version)
 	case <-d.restartNow:
 		logger.Printf("huginn core %s exiting for a restart onto the installed binary", version.Version)
 		err = ErrRestart
@@ -143,6 +148,38 @@ func Run(ctx context.Context, o Options) error {
 	// asking, and a service manager stopping the core signals the child too.
 	d.stopRunner(false)
 	return err
+}
+
+// cutOffEvery is how often a core with no service looks whether its socket is
+// still there.
+const cutOffEvery = 2 * time.Second
+
+// cutOff closes when nobody can reach this core any more. Only one that was
+// started with no service asks: signing out takes the runtime folder away and,
+// where processes outlive that, not the core. The next sign-in starts another,
+// and the first would go on taking work for this computer with the settings it
+// had, where no switch reaches it. A job that runs is let end first.
+func cutOff(ctx context.Context, alone bool, srv *ipc.Server, busy func() bool) <-chan struct{} {
+	gone := make(chan struct{})
+	if !alone {
+		return gone
+	}
+	go func() {
+		tick := time.NewTicker(cutOffEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				if !srv.Reachable() && !busy() {
+					close(gone)
+					return
+				}
+			}
+		}
+	}()
+	return gone
 }
 
 // tokenSource reads the token from the secrets store on every request, so a
@@ -220,7 +257,7 @@ func (d *Daemon) restartRunnerLocked(ctx context.Context) {
 	}
 	if cfg.Appd.URL == "" {
 		d.setRunner(nil, nil, nil, nil)
-		d.publishDevice(runner.Status{Enabled: cfg.Device.Enabled, Note: "Not paired with huginn — run `huginn core pair`"})
+		d.publishDevice(runner.Status{Enabled: cfg.Device.Enabled, Note: NoteNotPaired + " — run `huginn core pair`"})
 		return
 	}
 	api, err := appd.New(d.apiConfig(cfg))
@@ -343,12 +380,8 @@ func (d *Daemon) runnerConf() runner.Config {
 		return runner.Config{} // disabled until the file reads again
 	}
 	dv := cfg.Device
-	name := dv.Name
-	if name == "" {
-		name = defaultName()
-	}
 	return runner.Config{
-		Enabled: dv.Enabled, ID: dv.ID, Name: name, Scope: deviceScope(dv), Root: dv.Root,
+		Enabled: dv.Enabled, ID: dv.ID, Name: appd.SafeDeviceName(cmp.Or(dv.Name, defaultName())), Scope: deviceScope(dv), Root: dv.Root,
 		Claude: dv.Claude, LLM: dv.LLM, Node: dv.Node, ActWhileLocked: dv.ActWhileLocked,
 		UnenrolOwed: dv.UnenrolOwed,
 	}
@@ -369,12 +402,24 @@ func deviceScope(dv store.Device) string {
 	return policy.ParseScope(dv.Scope)
 }
 
+// defaultName is the computer's own name, as huginn takes it.
 func defaultName() string {
 	h, _ := os.Hostname()
-	if r := []rune(h); len(r) > 40 {
-		h = string(r[:40])
+	return appd.SafeDeviceName(h)
+}
+
+// deviceWarnings says what of the stored settings cannot be used as it stands:
+// an earlier version took any name and any folder.
+func deviceWarnings(dv store.Device) []string {
+	var w []string
+	if dv.Name != "" && !appd.DeviceNameOK(dv.Name) {
+		w = append(w, fmt.Sprintf("huginn does not take the name %q, so it shows this computer as %q: %s. Choose another: huginn device on --name NAME",
+			dv.Name, appd.SafeDeviceName(dv.Name), appd.DeviceNameRule))
 	}
-	return h
+	if dv.Root != "" && !filepath.IsAbs(dv.Root) {
+		w = append(w, fmt.Sprintf("the root %q is not a whole path, so no work starts in it. Set it again: huginn device on --root DIR", dv.Root))
+	}
+	return w
 }
 
 func (d *Daemon) saveID(id, llmSlug string) {
@@ -406,7 +451,15 @@ func (d *Daemon) publishDevice(s runner.Status) {
 type DeviceView struct {
 	Status   runner.Status  `json:"status"`
 	Settings DeviceSettings `json:"settings"`
+	// Confirmed: huginn has this machine with the name, scope and root above.
+	// Absent from a core older than it. Warnings: what of the stored settings
+	// cannot be used as it stands, a sentence each.
+	Confirmed *bool    `json:"confirmed,omitempty"`
+	Warnings  []string `json:"warnings,omitempty"`
 }
+
+// NoteNotPaired begins the device's note while there is no huginn to be offered to.
+const NoteNotPaired = "Not paired with huginn"
 
 // DeviceSettings is the editable half (PATCH /core/device).
 type DeviceSettings struct {
@@ -431,14 +484,23 @@ func (d *Daemon) deviceView(s *runner.Status) DeviceView {
 	cfg, _, _ := d.st.Load()
 	dv := cfg.Device
 	scope := deviceScope(dv)
-	name := dv.Name
-	if name == "" {
-		name = defaultName()
+	name := cmp.Or(dv.Name, defaultName())
+	d.mu.Lock()
+	r := d.run
+	d.mu.Unlock()
+	// The runner's word can be from before the change: say what goes on now.
+	st := *s
+	switch {
+	case dv.Enabled && (!st.Enabled && st.Note == runner.NoteOff || r != nil && strings.HasPrefix(st.Note, NoteNotPaired)):
+		st.Note = "Turning on"
+	case !dv.Enabled && st.Enabled:
+		st.Note = "Turning off"
 	}
-	return DeviceView{Status: *s, Settings: DeviceSettings{
+	confirmed := r != nil && r.Confirmed(d.runnerConf())
+	return DeviceView{Status: st, Settings: DeviceSettings{
 		Enabled: &dv.Enabled, Name: &name, Scope: &scope, Root: &dv.Root,
 		ActWhileLocked: &dv.ActWhileLocked, Claude: &dv.Claude,
-	}}
+	}, Confirmed: &confirmed, Warnings: deviceWarnings(dv)}
 }
 
 // ApplyDevice writes a settings change. Turning OFF with a registered row
@@ -456,9 +518,11 @@ func ApplyDevice(c *store.Config, in DeviceSettings) error {
 		c.Device.Scope = sc
 	}
 	if in.Name != nil {
+		// Refused here, not by huginn at the next start. "" is the computer's own
+		// name; a stored one sent back unchanged is not this change's fault.
 		n := strings.TrimSpace(*in.Name)
-		if r := []rune(n); len(r) > 40 {
-			n = string(r[:40])
+		if n != "" && n != c.Device.Name && !appd.DeviceNameOK(n) {
+			return fmt.Errorf("huginn does not take the name %q: %s", n, appd.DeviceNameRule)
 		}
 		c.Device.Name = n
 	}
@@ -553,6 +617,12 @@ func (d *Daemon) pair(ctx context.Context, p Pair) (fp, saved string, err error)
 	// under HUGINN_APPD_PLAINTEXT=local, which has no certificate to prove.
 	if !(strings.HasPrefix(url, "http://") && appd.PlaintextLoopback()) {
 		if fp, err = probe.Prove(pctx); err != nil {
+			// The likely cause first: a mistyped token was answered with
+			// "someone may be intercepting the connection" alone.
+			if errors.Is(err, appd.ErrOtherToken) {
+				err = fmt.Errorf("this is not the token of the huginn at %s, so nothing was changed. The right one is on that server: sudo cat /etc/huginn-appd/token. "+
+					"If you are sure of the token, stop here: %w", url, appd.ErrIntercepted)
+			}
 			return "", "", err
 		}
 	}
@@ -835,4 +905,3 @@ func (d *Daemon) publishGUI() {
 		CloseToTray: d.watch.keepTray.Load() == 1,
 	}})
 }
-

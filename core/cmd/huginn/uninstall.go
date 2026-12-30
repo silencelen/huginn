@@ -138,7 +138,7 @@ func uninstall(args []string) int {
 
 	// The plan: what is here, what goes, in the order it goes.
 	u.Head("huginn uninstall")
-	u.Say("Takes huginn off this machine, top down:")
+	u.Say("This takes Huginn off this computer:")
 	u.Say("")
 	row := func(here bool, comp, what, absent string) {
 		if here {
@@ -148,13 +148,13 @@ func uninstall(args []string) int {
 		}
 	}
 	svc := serviceInstalled(stableBinary())
-	row(desktopPresent(home), "desktop", "Huginn Desktop and its settings (they hold a copy of the appd token)", "not installed here")
+	row(desktopPresent(home), "desktop", "Huginn Desktop and its settings (they hold a copy of your server's token)", "not installed here")
 	localSize := ""
 	if dirExists(ldir) {
 		localSize = humanSize(dirSize(ldir))
 	}
 	row(dirExists(ldir), "local AI", h(ldir)+": models, sessions, runtime ("+localSize+") - asked separately", "not installed here")
-	row(deviceEnrolled(p), "device", "this machine's row on huginn, retired first, while the token exists", "none enrolled here")
+	row(deviceEnrolled(p), "device", "this computer on your server's list, taken off first, while the token exists", "not on the list")
 	se, seErr := skills.DefaultEnv()
 	skillsDir := h(filepath.Join(home, ".claude", "skills"))
 	row(seErr == nil && skills.AnyOurs(se), "skills", "huginn's Claude Code skills in "+skillsDir+" (links to the core's copy)", "none installed")
@@ -196,10 +196,7 @@ func uninstall(args []string) int {
 		if runtime.GOOS == "windows" && !proc.Elevated() {
 			q += " Windows asks for administrator approval for it."
 		}
-		u.Prompt(q + " [Y/n] ")
-		ans, _ := in.ReadString('\n')
-		a := strings.ToLower(strings.TrimSpace(ans))
-		removeLocal = !(a == "n" || a == "no")
+		removeLocal = askYes(in, u.Prompt, u.Say, q)
 	}
 	if !yes {
 		u.Say("")
@@ -235,7 +232,7 @@ func uninstall(args []string) int {
 
 	t = part("device")
 	retireDevice(t, p)
-	end(t, "this machine's device row on huginn", "none enrolled here")
+	end(t, "this computer on your server's list", "not on the list")
 
 	t = part("skills")
 	if seErr == nil {
@@ -260,9 +257,9 @@ func uninstall(args []string) int {
 		if cfg, _, err := st.Load(); err == nil {
 			if sec, sel := daemon.OpenSecretsForService(p, cfg.Secrets); sel.Backend != store.BackendFile {
 				if err := sec.Delete(store.SecretToken); err != nil {
-					t.stays("the appd token in the " + sel.Backend + " - " + err.Error())
+					t.stays("your server's token in the " + sel.Backend + " - " + err.Error())
 				} else {
-					t.gone("the appd token in the " + sel.Backend)
+					t.gone("your server's token in the " + sel.Backend)
 				}
 			}
 		}
@@ -429,7 +426,7 @@ func retireDevice(t *tally, p store.Paths) {
 	if !up {
 		if s, err := store.Open(p); err == nil {
 			if cfg, _, err := s.Load(); err == nil && cfg.Device.ID != "" {
-				t.stays("device " + cfg.Device.ID + " may still be enrolled on huginn (the core was not running to retire it) - remove it from `huginn devices`")
+				t.stays("device " + cfg.Device.ID + " may still be on your server's list (huginn core was not running, so it could not be taken off) - remove it with `huginn devices`")
 			}
 		}
 		return
@@ -441,7 +438,7 @@ func retireDevice(t *tally, p store.Paths) {
 	t.spin("retiring " + id + " on huginn")
 	off := false
 	if _, err := call(http.MethodPatch, "/core/device", daemon.DeviceSettings{Enabled: &off}, nil); err != nil {
-		t.stays("this machine's device row - turning it off failed: " + err.Error())
+		t.stays("this computer on your server's list - taking it off failed: " + err.Error())
 		return
 	}
 	end, ok := waitCore(20*time.Second, func(s coreSnapshot, up bool) bool {
@@ -600,7 +597,12 @@ func sshStep(t *tally, home string, all bool) {
 		t.keep("'Host huginn' in " + tilde(home, cfg) + " and its key (huginn uninstall --all removes them)")
 		return
 	}
-	if err := store.WriteFileAtomic(cfg, []byte(strings.Join(out, "\n")), 0o600); err != nil {
+	// Where the config is a link into somebody's repository, the file it leads to is written and the link stays.
+	to := cfg
+	if real, err := filepath.EvalSymlinks(cfg); err == nil {
+		to = real
+	}
+	if err := store.WriteFileAtomic(to, []byte(strings.Join(out, "\n")), 0o600); err != nil {
 		t.stays("the 'Host huginn' stanza in " + cfg + " - " + err.Error())
 	} else {
 		t.gone("the 'Host huginn' stanza in " + cfg)

@@ -1,4 +1,4 @@
- (!> huginn  >  settings                                            host huginn · core 2.3.0 · live
+ (!> huginn  >  settings                                            host huginn - core 2.3.0 - live
                                                                                                    
   this terminal                                                                                    
    plain huginn opens        the console  HUGINN_CONSOLE=0 attaches to main instead                
@@ -7,8 +7,8 @@
                                                                                                    
   this machine                                                                                     
    available to huginn       on  devices (5) changes it                                            
-   scope                     work  look · work · own                                               
-   tray                      attached  starts at login                                             
+   scope                     work  look - work - own                                               
+   tray                      attached                                                              
                                                                                                    
   huginn core                                                                                      
    version                   2.3.0  core (9) updates it                                            

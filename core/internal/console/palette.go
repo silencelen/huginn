@@ -122,7 +122,7 @@ func (m *model) roundRows() (out []round) {
 
 func (m *model) archiveRows() (out []archived) {
 	for _, a := range m.data.lists.archive {
-		if m.matches(scrArchive, a.Title, a.Model, a.LastMessage) {
+		if m.matches(scrArchive, a.Title, a.TmuxName, a.Model, a.LastMessage) {
 			out = append(out, a)
 		}
 	}
@@ -344,7 +344,7 @@ func (m *model) paletteView() string {
 		mark := "  "
 		if i == m.pal.cur {
 			mark = t.key.Render(t.cursor()) + " "
-			r = t.selected.Render(pad(r, m.w-6))
+			r = t.sel(pad(r, m.w-6))
 		}
 		b.WriteString("  " + mark + r + "\n")
 	}

@@ -51,6 +51,23 @@ const (
 	tokenHint = " (if the token was changed recently, check it first)"
 )
 
+// ErrOtherToken goes with ErrIntercepted when the far end named the
+// certificate this client saw and only the proof was wrong: the token held
+// here is most likely not that server's. Not proved either way.
+var ErrOtherToken = errors.New("not the token of that huginn")
+
+// otherToken is that refusal: the words of ErrIntercepted, and both errors.
+type otherToken struct{ error }
+
+func (otherToken) Is(t error) bool { return t == ErrOtherToken }
+func (e otherToken) Unwrap() error { return e.error }
+
+// OtherToken is whether err, or the text of one that came through the core's
+// API, says so.
+func OtherToken(err error) bool {
+	return err != nil && (errors.Is(err, ErrOtherToken) || strings.Contains(err.Error(), tokenHint))
+}
+
 var (
 	// ErrIntercepted: an address failed the proof, or the certificate changed
 	// again between a successful re-proof and the retry. Never retried as-is

@@ -75,3 +75,30 @@ func TestUninstallAllTakesTheWholeHuginnStanza(t *testing.T) {
 		t.Fatal("the plan still sees a 'Host huginn' stanza")
 	}
 }
+
+// A config that lives in a repository, with a link in ~/.ssh: the link stays,
+// and the stanza goes out of the file it leads to.
+func TestUninstallAllWritesThroughALinkedConfig(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	file, cfg := filepath.Join(repo, "ssh-config"), filepath.Join(home, ".ssh", "config")
+	if err := os.MkdirAll(filepath.Dir(cfg), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("Host github.com\n  User git\n\nHost huginn\n  HostName 192.0.2.10\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file, cfg); err != nil {
+		t.Skip("no links here: ", err)
+	}
+	tl := &tally{comp: "ssh", home: home, log: io.Discard}
+	sshStep(tl, home, true)
+	if to, err := os.Readlink(cfg); err != nil || to != file {
+		t.Errorf("no link to %s any more: %q %v", file, to, err)
+	}
+	if b, _ := os.ReadFile(file); strings.Contains(string(b), "huginn") || !strings.Contains(string(b), "Host github.com") {
+		t.Errorf("the file behind the link: %q", b)
+	}
+	if len(tl.removed) != 1 {
+		t.Errorf("said: %q", tl.removed)
+	}
+}

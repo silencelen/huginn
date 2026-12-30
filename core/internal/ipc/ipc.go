@@ -55,6 +55,7 @@ type Server struct {
 	mu     sync.Mutex
 	srv    *http.Server
 	closed bool
+	file   os.FileInfo // the socket as this server made it
 }
 
 // New prepares a server for the socket at path; register handlers on Mux, then Serve.
@@ -101,8 +102,25 @@ func (s *Server) Listen() error {
 			return err
 		}
 	}
+	// Closing it would take away whatever is at that path by then, and that can
+	// be the next core's socket: Shutdown looks whose it is first.
+	if u, ok := ln.(*net.UnixListener); ok {
+		u.SetUnlinkOnClose(false)
+	}
+	s.file, _ = os.Lstat(s.Path)
 	s.ln = &peerCheckedListener{Listener: ln, log: s.Log}
 	return nil
+}
+
+// Reachable: the socket this server listens on is still the one at its path.
+// It is not once the folder was cleared (a sign-out does that) or another core
+// listens there: nobody can reach this one any more.
+func (s *Server) Reachable() bool {
+	now, err := os.Lstat(s.Path)
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	return s.file == nil || os.SameFile(s.file, now)
 }
 
 // Serve blocks until Shutdown. Call Listen first.
@@ -148,7 +166,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	} else if s.ln != nil {
 		s.ln.Close() // Serve has not started: it sees closed and returns
 	}
-	os.Remove(s.Path)
+	if s.Reachable() {
+		os.Remove(s.Path)
+	}
 	return err
 }
 

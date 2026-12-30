@@ -35,7 +35,16 @@ func (d *Daemon) apiClient() *appd.Client {
 	return d.api
 }
 
+// askHeader numbers a front end's request, and the answer carries the same
+// number: on a connection that fell out of step the answers are those of earlier
+// requests, whole and well-formed, and nothing else tells them apart (#84).
+const askHeader = "X-Huginn-Ask"
+
 func (d *Daemon) proxy(w http.ResponseWriter, r *http.Request) {
+	if n := r.Header.Get(askHeader); n != "" {
+		w.Header().Set(askHeader, n)
+		r.Header.Del(askHeader) // between these two only
+	}
 	// ⚠ THE PATH AS IT ARRIVED, STILL ESCAPED, never r.URL.Path. That one is
 	// decoded, and the appd client parses its path as a URL: a segment a front
 	// end escaped on purpose (HuginnClient.seg makes the chat id
@@ -80,6 +89,12 @@ func (d *Daemon) proxy(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil {
 			return // the caller went; nobody to answer
 		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && appd.MayHaveArrived(err) {
+			// It had left, and no answer came: "could not reach" would have it sent twice. The kind stays what
+			// it was: a screen's capture sends a smaller frame after "unreachable".
+			ipc.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": "The link to huginn broke before it answered, so it is not known whether this arrived. Look before you send it again.", "kind": linkKind(err)})
+			return
+		}
 		ipc.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": "reaching huginn: " + err.Error(), "kind": linkKind(err)})
 		return
 	}
@@ -90,7 +105,15 @@ func (d *Daemon) proxy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(res.StatusCode)
-	copyFlushing(w, res.Body)
+	if err := copyFlushing(w, res.Body); err != nil && r.Context().Err() == nil {
+		// ⚠ THE LINK BROKE IN THE MIDDLE OF THE ANSWER, AND WHOEVER ASKED HAS TO
+		// HEAR IT. Returning here ends the answer in good order wherever it has no
+		// length of its own, and that is every one appd packed (unpacked on the way,
+		// its length is not known): the app got half a session list as a whole
+		// one and said "that address answered, but not like huginn does" (#84).
+		// This closes the connection instead, as huginn itself would have.
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // linkKind names why appd could not be reached, for the front end's banner.
@@ -108,21 +131,26 @@ func linkKind(err error) string {
 
 // copyFlushing copies src to w, flushing after every read: an event stream's
 // line, a long poll's answer and a download's chunks all leave as they come.
-func copyFlushing(w http.ResponseWriter, src io.Reader) {
+// The error is src's: it broke before its end. nil when it ended, and when w is
+// gone.
+func copyFlushing(w http.ResponseWriter, src io.Reader) error {
 	fl, _ := w.(http.Flusher)
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := src.Read(buf)
 		if n > 0 {
 			if _, werr := w.Write(buf[:n]); werr != nil {
-				return
+				return nil
 			}
 			if fl != nil {
 				fl.Flush()
 			}
 		}
+		if err == io.EOF {
+			return nil
+		}
 		if err != nil {
-			return
+			return err
 		}
 	}
 }

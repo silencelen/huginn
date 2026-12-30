@@ -173,3 +173,23 @@ func TestStoredLoopbackAddressesAreUpgradedOnce(t *testing.T) {
 		t.Fatalf("with the hatch the pairing was rewritten: %s", cfg.Appd.URL)
 	}
 }
+
+// A mistyped token is said first: it was answered with "someone may be
+// intercepting the connection" alone. The warning stays, for whoever is sure.
+func TestPairWithAWrongTokenSaysSo(t *testing.T) {
+	d := pairRig(t)
+	srv := appdtest.NewServer(t, strings.Repeat("b", 64), http.NotFoundHandler())
+	_, _, err := d.pair(context.Background(), Pair{URL: srv.URL, Token: strings.Repeat("a", 64)})
+	if err == nil || !strings.HasPrefix(err.Error(), "this is not the token of the huginn at "+srv.URL) {
+		t.Fatalf("answered %v", err)
+	}
+	if !errors.Is(err, appd.ErrIntercepted) || !strings.Contains(err.Error(), appd.InterceptedText) {
+		t.Fatalf("and the warning is gone: %v", err)
+	}
+	if strings.Contains(err.Error(), strings.Repeat("a", 8)) {
+		t.Fatalf("the token is in the answer: %v", err)
+	}
+	if cfg, _, _ := d.st.Load(); cfg.Appd.URL != "" {
+		t.Fatalf("a refused pairing saved the address %s", cfg.Appd.URL)
+	}
+}

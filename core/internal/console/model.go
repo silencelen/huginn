@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // Options is what the core binary hands the console.
@@ -25,6 +26,8 @@ type Options struct {
 	Version string // this binary's version
 	Binary  string // this binary, for `huginn core …` children
 	Home    string
+
+	ground ground // the terminal's background, asked by Run
 }
 
 // The minimum supported terminal: below it the console says so and offers the verbs.
@@ -46,6 +49,7 @@ const (
 	scrHelp
 	scrChat    // one conversation (from chats or a round)
 	scrProject // one project's dashboard
+	scrAsk     // what one session asks (ask.go)
 )
 
 type section struct {
@@ -80,6 +84,8 @@ func sectionFor(s screen) section {
 		return section{scr: s, name: "chat", verb: "the desktop or phone app", ready: true}
 	case scrProject:
 		return section{scr: s, name: "project", verb: "huginn projects show <name>", ready: true}
+	case scrAsk:
+		return section{scr: s, name: "question", verb: "huginn <session>, and answer it there", ready: true}
 	}
 	return section{scr: s, name: "help", verb: "huginn help", ready: true}
 }
@@ -93,8 +99,8 @@ type fetched struct {
 	sessions []session
 	devices  []device
 	hr       headroom
-	cnt      counts
 	lists    lists
+	bad      map[screen]error // what could not be loaded this time (loader)
 	appdErr  error
 	gen      int
 	// live: a watch change's reload (fetchLive), which leaves core and st as
@@ -108,7 +114,8 @@ type done struct {
 	text    string
 	err     error
 	refetch bool
-	left    *left // it was an attach
+	again   *prompt // the question whose answer was refused: it is asked again
+	left    *left   // it was an attach
 }
 
 // left is a session that was attached to until just now. If the next list has
@@ -146,16 +153,30 @@ type model struct {
 	live    bool
 	events  chan tea.Msg
 
+	bad   map[screen]error     // what the newest load could not get, by the page that shows it
+	okAt  map[screen]time.Time // when that last came
+	drops int                  // how often the change signal has failed since it last spoke
+
 	// One watch reload at a time: a change while one is on its way is owed
 	// one more after it, never one each (fetchLive).
 	liveBusy, liveOwed bool
 	fullGen            int // the gen of the newest full load (fetch)
+	fullBack           int // and of the newest one that has come back
+	listGen            int // that of the lists on the screen
 
 	cur map[screen]int // cursor per screen, kept across refetches
 
 	chat    chatState
 	follows int // numbers each follow of a chat's events (chatState.gen)
 	proj    projState
+	q       asking           // the question on screen (ask.go)
+	asks    map[string]asked // what the sessions that need their person ask, by session
+	settled map[string]bool  // questions answered here, by id: a list read just before still has them
+	unsure  map[string]bool  // an answer to it was sent, and no reply came
+
+	asksBusy, asksOwed bool          // as liveBusy and liveOwed (loadAsks)
+	beating            bool          // a beat is on its way (seen.go)
+	turn               time.Duration // writeFor; nothing where a test has no renderer
 
 	filter    map[screen]string // kept `/` filters, per screen
 	filtering *textinput.Model  // the `/` field while it has focus
@@ -166,6 +187,7 @@ type model struct {
 	buddy buddy
 
 	input   *prompt
+	replied *prompt // the one that was submitted last
 	flash   string
 	flashOK bool
 	flashAt time.Time
@@ -178,13 +200,22 @@ type prompt struct {
 	submit func(string) tea.Cmd
 	// must, when set, is the exact text the answer has to be (typed confirmation).
 	must string
+	// check, when set, says what is wrong with an answer. The question stays,
+	// with what was typed, until it is right.
+	check func(string) string
+	note  string // a line above the question
+	err   string // why the last answer was not taken
+	scr   screen // where it was asked
+	about string // the id of the request it answers (ask.go)
 }
 
 func newModel(ctx context.Context, o Options) *model {
-	t := newTheme()
+	t := newTheme(o.ground)
 	return &model{
 		o: o, b: newBackend(o.Socket, o.Proto), t: t, ctx: ctx,
 		cur: map[screen]int{}, events: make(chan tea.Msg, 16), filter: map[screen]string{},
+		bad: map[screen]error{}, okAt: map[screen]time.Time{}, settled: map[string]bool{}, unsure: map[string]bool{},
+		asks: map[string]asked{}, turn: writeFor,
 		keyAt: time.Now(), buddy: newBuddy(t),
 	}
 }
@@ -230,6 +261,43 @@ func (m *model) next() tea.Cmd {
 	}
 }
 
+// loader gets lists in parallel, and keeps for each page why it has none.
+type loader struct {
+	f  *fetched
+	wg sync.WaitGroup
+	mu sync.Mutex
+}
+
+func (l *loader) get(s screen, fn func() error) {
+	l.wg.Add(1)
+	go func() {
+		defer l.wg.Done()
+		if err := fn(); err != nil {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			l.f.bad[s] = err
+			switch s {
+			case scrCore, scrSessions, scrDevices, scrUsage:
+				if l.f.appdErr == nil {
+					l.f.appdErr = err
+				}
+			}
+		}
+	}()
+}
+
+// lists gets what a change on the server can have moved.
+func (l *loader) lists(ctx context.Context, b *backend) {
+	f := l.f
+	l.get(scrSessions, func() (err error) { f.sessions, err = b.sessions(ctx); return err })
+	l.get(scrDevices, func() (err error) { f.devices, err = b.devices(ctx); return err })
+	l.get(scrUsage, func() (err error) { f.hr, err = b.headroom(ctx); return err })
+	l.get(scrChats, func() (err error) { f.lists.chats, err = b.chats(ctx); return err })
+	l.get(scrProjects, func() (err error) { f.lists.projects, err = b.projects(ctx); return err })
+	l.get(scrRounds, func() (err error) { f.lists.rounds, err = b.rounds(ctx); return err })
+	l.get(scrArchive, func() (err error) { f.lists.archive, err = b.archive(ctx); return err })
+}
+
 // fetch loads everything the screens show, in parallel; a generation number
 // keeps a late answer from overwriting a newer one.
 func (m *model) fetch() tea.Cmd {
@@ -240,30 +308,15 @@ func (m *model) fetch() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		f := fetched{gen: gen}
+		f := fetched{gen: gen, bad: map[screen]error{}}
 		f.core, f.coreErr = b.coreStatus(ctx)
 		if f.coreErr != nil {
 			return f
 		}
-		var wg sync.WaitGroup
-		var mu sync.Mutex
-		setErr := func(err error) {
-			mu.Lock()
-			if err != nil && f.appdErr == nil {
-				f.appdErr = err
-			}
-			mu.Unlock()
-		}
-		run := func(fn func()) { wg.Add(1); go func() { defer wg.Done(); fn() }() }
-		run(func() { var err error; f.st, err = b.appdStatus(ctx); setErr(err) })
-		run(func() { var err error; f.sessions, err = b.sessions(ctx); setErr(err) })
-		run(func() { var err error; f.devices, err = b.devices(ctx); setErr(err) })
-		run(func() { var err error; f.hr, err = b.headroom(ctx); setErr(err) })
-		run(func() { f.lists.chats, _ = b.chats(ctx) })
-		run(func() { f.lists.projects, _ = b.projects(ctx) })
-		run(func() { f.lists.rounds, _ = b.rounds(ctx) })
-		run(func() { f.lists.archive, _ = b.archive(ctx) })
-		wg.Wait()
+		l := loader{f: &f}
+		l.get(scrCore, func() (err error) { f.st, err = b.appdStatus(ctx); return err })
+		l.lists(ctx, b)
+		l.wg.Wait()
 		return f
 	}
 }
@@ -289,25 +342,10 @@ func (m *model) fetchLive() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		f := fetched{gen: gen, live: true}
-		var wg sync.WaitGroup
-		var mu sync.Mutex
-		setErr := func(err error) {
-			mu.Lock()
-			if err != nil && f.appdErr == nil {
-				f.appdErr = err
-			}
-			mu.Unlock()
-		}
-		run := func(fn func()) { wg.Add(1); go func() { defer wg.Done(); fn() }() }
-		run(func() { var err error; f.sessions, err = b.sessions(ctx); setErr(err) })
-		run(func() { var err error; f.devices, err = b.devices(ctx); setErr(err) })
-		run(func() { var err error; f.hr, err = b.headroom(ctx); setErr(err) })
-		run(func() { f.lists.chats, _ = b.chats(ctx) })
-		run(func() { f.lists.projects, _ = b.projects(ctx) })
-		run(func() { f.lists.rounds, _ = b.rounds(ctx) })
-		run(func() { f.lists.archive, _ = b.archive(ctx) })
-		wg.Wait()
+		f := fetched{gen: gen, live: true, bad: map[screen]error{}}
+		l := loader{f: &f}
+		l.lists(ctx, b)
+		l.wg.Wait()
 		return f
 	}
 }
@@ -342,17 +380,21 @@ func (m *model) back() bool {
 	if m.scr == scrChat {
 		m.stopFollow() // the run itself goes on on the host
 	}
+	if m.scr == scrAsk {
+		m.q = asking{}
+	}
 	m.scr = m.stack[len(m.stack)-1]
 	m.stack = m.stack[:len(m.stack)-1]
 	return true
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	m.q.passes(m.turn)
 	if _, ok := msg.(tea.KeyMsg); ok {
 		m.keyAt = time.Now()
 	}
 	_, cmd := m.update(msg)
-	return m, tea.Batch(cmd, m.stirs())
+	return m, tea.Batch(cmd, m.stirs(), m.beats(msg))
 }
 
 func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -361,12 +403,21 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.w, m.h = msg.Width, msg.Height
 		return m, nil
 	case fetched:
+		// Whether this has the sessions as they are now, not the last ones kept.
+		heard := msg.coreErr == nil && msg.bad[scrSessions] == nil && msg.sessions != nil
+		if !msg.live {
+			m.fullBack = max(m.fullBack, msg.gen)
+		}
+		// The newest full load can have been overtaken by watch reloads.
+		full := !msg.live && msg.gen >= m.fullGen
 		switch {
-		case msg.gen == m.gen || !m.loaded:
+		case msg.gen == m.gen || !m.loaded || full && msg.gen > m.listGen:
 			// ⚠ A cursor stays on its ROW, not its index: a refetch reorders the
 			// lists (chats and the archive newest first, sessions by state), and an
 			// index kept across one put x (delete, forget) on another row.
 			was := m.selectedKeys()
+			m.listGen = msg.gen
+			m.keep(&msg)
 			if msg.live {
 				// The core's status and appd's are the last full load's.
 				msg.core, msg.coreErr, msg.st = m.data.core, m.data.coreErr, m.data.st
@@ -378,20 +429,24 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.coreErr == nil && msg.appdErr == nil {
 				m.live = true
 			}
-		case !msg.live && msg.gen >= m.fullGen:
-			// The newest full load, overtaken only by watch reloads: their lists
-			// are newer, its statuses are still the newest there are.
+		case full:
+			// Their lists are here and newer, its statuses are still the newest
+			// there are.
+			m.keepStatus(&msg)
 			m.data.core, m.data.coreErr, m.data.st, m.fetchAt = msg.core, msg.coreErr, msg.st, time.Now()
 		}
 		if msg.live {
 			m.liveBusy = false
 		}
-		if l := m.left; l != nil && msg.gen > l.gen && msg.sessions != nil {
+		if l := m.left; l != nil && msg.gen > l.gen && heard {
 			if m.left = nil; l.in(msg.sessions) && l.at.After(m.keyAt) {
 				m.keyAt = l.at
 			}
 		}
-		var next, look tea.Cmd
+		var next, look, ask tea.Cmd
+		if heard {
+			ask = m.loadAsks()
+		}
 		if m.liveOwed && !m.liveBusy && m.loaded {
 			m.liveOwed = false
 			next = m.fetchLive()
@@ -399,7 +454,11 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.coreErr == nil && !(msg.live && m.buddy.none) {
 			look = m.askBuddy()
 		}
-		return m, tea.Batch(next, look)
+		return m, tea.Batch(next, look, ask)
+	case allAsked:
+		return m, m.onAllAsked(msg)
+	case beat:
+		return m, nil
 	case buddyMsg:
 		return m, m.onBuddy(msg)
 	case sheetMsg:
@@ -408,11 +467,21 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case buddyStep:
 		m.buddy.onStep(msg)
 		return m, nil
+	case askTick:
+		return m, m.onAskTick(msg)
+	case askLoaded:
+		return m, m.onAsked(msg)
+	case answered:
+		return m, m.onAnswered(msg)
 	case changed:
-		m.live = true
+		back := m.drops > 0 || m.down()
+		m.live, m.drops = true, 0
 		switch {
-		case m.loaded && m.data.coreErr != nil:
-			// The core answers again (the change came through it): everything.
+		case m.loaded && (m.data.coreErr != nil || back) && m.fullBack >= m.fullGen:
+			// The core or the server answers again (the change came through
+			// both): everything, also what only a full load has, the server's
+			// name and its status. One at a time: a server that is slower than
+			// its own changes would never be done with the newest.
 			return m, tea.Batch(m.fetch(), m.next())
 		case m.liveBusy || !m.loaded:
 			m.liveOwed = true // once the reload on its way (or the first load) lands
@@ -421,13 +490,21 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.fetchLive(), m.next())
 	case linkState:
 		m.live = msg.live
+		if msg.live {
+			return m, m.next()
+		}
+		// Once is a dropped stream, which is back in three seconds. Twice is a
+		// server that does not answer: the pages ask, so that they can say so.
+		if m.drops++; m.drops == 2 && m.loaded && !m.down() {
+			return m, tea.Batch(m.fetch(), m.next())
+		}
 		return m, m.next()
 	case tick:
 		if m.flash != "" && time.Since(m.flashAt) > 8*time.Second {
 			m.flash = ""
 		}
 		var cmd tea.Cmd
-		if m.data.coreErr != nil || time.Since(m.fetchAt) > time.Minute {
+		if m.data.coreErr != nil || m.down() || time.Since(m.fetchAt) > time.Minute {
 			cmd = m.fetch()
 		}
 		return m, tea.Batch(cmd, every())
@@ -435,8 +512,12 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.left != nil {
 			m.left = msg.left
 			m.left.at, m.left.gen = time.Now(), m.gen
+			m.q.anew() // the session had the terminal
 		}
-		if msg.err != nil {
+		if p := msg.again; msg.err != nil && p != nil && m.input == nil && m.scr == p.scr {
+			p.err = clean(msg.err.Error())
+			m.input = p // with what was typed
+		} else if msg.err != nil {
 			m.say(msg.err.Error(), false)
 		} else if msg.text != "" {
 			m.say(msg.text, true)
@@ -471,8 +552,12 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case revived:
-		m.say("revived as "+msg.name, true)
-		return m, tea.Batch(m.fetch(), m.attachTo(msg.name, false))
+		m.say(msg.text(), true)
+		cmd := m.attachTo(msg.name, false)
+		if cmd == nil { // it is there all the same
+			m.say(msg.text()+". "+m.flash, false)
+		}
+		return m, tea.Batch(m.fetch(), cmd)
 	case tea.KeyMsg:
 		switch {
 		case m.input != nil:
@@ -492,23 +577,50 @@ func (m *model) ask(label, value string, must string, submit func(string) tea.Cm
 	ti.Prompt = ""
 	ti.SetValue(value)
 	ti.CharLimit = 2000
-	ti.Width = 50
 	ti.Cursor.SetMode(cursor.CursorStatic)
 	ti.Focus()
-	m.input = &prompt{label: label, ti: ti, submit: submit, must: must}
+	m.input = &prompt{label: label, ti: ti, submit: submit, must: must, scr: m.scr}
 	return nil
+}
+
+// askFor is ask for an answer that can be wrong: check says how, and note is
+// what to know before typing.
+func (m *model) askFor(label, value, note string, check func(string) string, submit func(string) tea.Cmd) tea.Cmd {
+	m.ask(label, value, "", submit)
+	m.input.note, m.input.check = note, check
+	return nil
+}
+
+// actAgain is act for what a question at the bottom asked: when the server
+// refuses it, the question comes back with the reason and what was typed.
+func (m *model) actAgain(fn func(ctx context.Context) (string, error)) tea.Cmd {
+	p, act := m.replied, m.act(fn)
+	return func() tea.Msg {
+		msg := act()
+		if d, ok := msg.(done); ok && d.err != nil {
+			d.again = p
+			return d
+		}
+		return msg
+	}
 }
 
 func (m *model) promptKey(k tea.KeyMsg) tea.Cmd {
 	switch k.Type {
 	case tea.KeyEsc, tea.KeyCtrlC:
 		m.input = nil
+		m.q.wait(calmFor)
 		m.say("cancelled", true)
 		return nil
 	case tea.KeyEnter:
 		p := m.input
 		v := strings.TrimSpace(p.ti.Value())
-		m.input = nil
+		if p.check != nil {
+			if p.err = p.check(v); p.err != "" {
+				return nil
+			}
+		}
+		m.input, m.replied, m.flash = nil, p, ""
 		if p.must != "" && v != p.must {
 			m.say("not done: type "+p.must+" exactly to confirm", false)
 			return nil
@@ -519,12 +631,20 @@ func (m *model) promptKey(k tea.KeyMsg) tea.Cmd {
 		return p.submit(v)
 	}
 	var cmd tea.Cmd
+	// From the first key on the part around the cursor is in view.
+	m.input.ti.Width = m.entryRoom(m.input.label)
 	m.input.ti, cmd = m.input.ti.Update(k)
+	m.input.err = ""
 	return cmd
 }
 
 func (m *model) key(k tea.KeyMsg) tea.Cmd {
 	s := k.String()
+	if m.scr == scrAsk && m.data.coreErr == nil {
+		if cmd, taken := m.askKey(s); taken {
+			return cmd
+		}
+	}
 	switch s {
 	case "ctrl+c", "q":
 		return tea.Quit
@@ -543,7 +663,7 @@ func (m *model) key(k tea.KeyMsg) tea.Cmd {
 		return nil
 	case "r":
 		if m.scr != scrSessions {
-			m.say("refreshing…", true)
+			m.say("refreshing"+m.t.more, true)
 			return m.fetch()
 		}
 	case "ctrl+l":
@@ -563,10 +683,7 @@ func (m *model) key(k tea.KeyMsg) tea.Cmd {
 	}
 	for _, x := range sections {
 		if s == x.key {
-			m.stack = nil
-			if m.scr != scrHome {
-				m.stack = []screen{scrHome}
-			}
+			m.stack = []screen{scrHome} // Escape goes back there, also from Home itself
 			m.scr = x.scr
 			return nil
 		}
@@ -691,7 +808,7 @@ func (m *model) reselect(sel map[screen]string) {
 
 func (m *model) attachTo(name string, solo bool) tea.Cmd {
 	if !hasSSHHost(m.o.Home, sshHost()) {
-		m.say("attaching needs SSH to the huginn host: run huginn setup ssh (or :setup ssh)", false)
+		m.say("attaching needs SSH to your server: run huginn setup ssh (or :setup ssh)", false)
 		return nil
 	}
 	a, err := newAttach(sshHost(), name, solo)
@@ -705,6 +822,7 @@ func (m *model) attachTo(name string, solo bool) tea.Cmd {
 			was.born = s.CreatedAt
 		}
 	}
+	m.q.anew()
 	return tea.Exec(a, func(err error) tea.Msg {
 		if errors.Is(err, errStopped) {
 			return done{text: "stopped reconnecting to " + name, refetch: true, left: was}
@@ -740,10 +858,17 @@ func startCore(bin string) error {
 
 // ---- view ---------------------------------------------------------------------
 
-func (m *model) View() string { return m.withBuddy(m.text()) }
+func (m *model) View() string {
+	m.q.next = shown{}
+	s := m.withBuddy(m.text())
+	m.q.drew()
+	return s
+}
 
 // text is the screen in words: all of it but the buddy.
-func (m *model) text() string {
+func (m *model) text() string { return m.t.plain(m.words()) }
+
+func (m *model) words() string {
 	if m.w == 0 {
 		return ""
 	}
@@ -751,9 +876,17 @@ func (m *model) text() string {
 		return fmt.Sprintf("huginn: make this window at least %d × %d (it is %d × %d), or use the verbs: huginn help", minW, minH, m.w, m.h)
 	}
 	var body string
+	notice := m.notice(m.scr)
+	if notice != "" && m.loaded && m.data.coreErr == nil && m.pal == nil {
+		was := m.t
+		m.t = m.t.quiet()
+		defer func() { m.t = was }()
+	} else {
+		notice = ""
+	}
 	switch {
 	case !m.loaded:
-		body = m.t.dim.Render("  connecting to huginn core…")
+		body = m.t.dim.Render("  connecting to huginn core" + m.t.more)
 	case m.data.coreErr != nil:
 		body = m.gateView()
 	case m.pal != nil:
@@ -786,9 +919,14 @@ func (m *model) text() string {
 			body = m.archiveView()
 		case scrSettings:
 			body = m.settingsView()
+		case scrAsk:
+			body = m.askView()
 		default:
 			body = m.laterView()
 		}
+	}
+	if notice != "" { // in the empty row every page starts with
+		body = "  " + m.t.err.Render(notice) + "\n" + strings.TrimPrefix(body, "\n")
 	}
 	head := clamp(m.header(), m.w)
 	foot := m.foot()
@@ -833,8 +971,15 @@ func clamp(s string, w int) string {
 	return strings.Join(lines, "\n")
 }
 
+// truncate cuts s to w cells, and says so with its last one.
 func truncate(s string, w int) string {
-	return lipgloss.NewStyle().MaxWidth(w).Render(s)
+	if w < 1 {
+		return ""
+	}
+	if lipgloss.Width(strings.TrimRight(ansi.Strip(s), " ")) <= w {
+		return ansi.Truncate(s, w, "") // only empty cells go
+	}
+	return ansi.Truncate(s, w, "…")
 }
 
 func (m *model) header() string {
@@ -861,7 +1006,7 @@ func (m *model) header() string {
 	case m.live:
 		bits = append(bits, t.ok.Render("live"))
 	default:
-		bits = append(bits, t.needs.Render("reconnecting…"))
+		bits = append(bits, t.needs.Render("reconnecting"+t.more))
 	}
 	right := t.dim.Render(strings.Join(bits, " · "))
 	// Narrow: the facts go first, the connection word last of all.
@@ -876,16 +1021,39 @@ func (m *model) header() string {
 	return " " + left + crumb + strings.Repeat(" ", gap) + right
 }
 
+// entry is a line that is being typed, under a line about it. A question that
+// leaves no room to type goes above the line, so that the end of it, often the
+// word one must type, is never lost.
+func (m *model) entry(note, label string, ti textinput.Model, hint string) string {
+	if m.above(label) {
+		note, label = label, m.t.cursor()
+	}
+	return " " + m.t.dim.Render(note) + "\n " + m.t.key.Render(label) + " " + m.t.asIs(ti.View()) + "\n " + hint
+}
+
+func (m *model) above(label string) bool { return lipgloss.Width(label) > m.w-22 }
+
+func (m *model) entryRoom(label string) int {
+	if m.above(label) {
+		label = m.t.cursor()
+	}
+	return max(m.w-lipgloss.Width(label)-4, 8)
+}
+
 func (m *model) footer() string {
 	t := m.t
-	if m.input != nil {
-		return "\n " + t.key.Render(m.input.label) + " " + m.input.ti.View() + "\n " + t.dim.Render("⏎ ok · esc cancel")
+	if p := m.input; p != nil {
+		hint := t.dim.Render(m.keyWords("⏎ ok · esc cancel"))
+		if p.err != "" {
+			hint = t.err.Render(p.err)
+		}
+		return m.entry(p.note, p.label, p.ti, hint)
 	}
 	if m.pal != nil {
-		return "\n " + t.key.Render(":") + " " + m.pal.ti.View() + "\n " + t.dim.Render("⏎ go · ↑↓ choose · esc close")
+		return m.entry("", ":", m.pal.ti, t.dim.Render(m.keyWords("⏎ go · ↑↓ choose · esc close")))
 	}
 	if m.filtering != nil {
-		return "\n " + t.key.Render("/") + " " + m.filtering.View() + "\n " + t.dim.Render("narrows as you type · ⏎ keep · esc clear")
+		return m.entry("", "/", *m.filtering, t.dim.Render(m.keyWords("narrows as you type · ⏎ keep · esc clear")))
 	}
 	keys := m.keysFor()
 	same := ""
@@ -901,10 +1069,20 @@ func (m *model) footer() string {
 		if !m.flashOK {
 			st = t.err
 		}
-		line2 = st.Render(m.flash)
+		line2 = st.Render(oneLine(m.flash))
 	}
 	return "\n " + keys + "\n " + line2
 }
+
+// keyWords is s with the keys' names in 7 bits, where that was asked for.
+func (m *model) keyWords(s string) string {
+	if !m.t.ascii {
+		return s
+	}
+	return keysIn7Bits.Replace(s)
+}
+
+var keysIn7Bits = strings.NewReplacer("↑↓", "up/dn", "↑", "up", "↓", "down", "←", "left", "⏎", "enter")
 
 func (m *model) keysFor() string {
 	t := m.t
@@ -915,8 +1093,16 @@ func (m *model) keysFor() string {
 		parts = []string{k("s", "start core"), k("i", "set it up"), k("a", "attach main"), k("q", "quit")}
 	case m.scr == scrHome:
 		parts = []string{k("↑↓", "move"), k("⏎", "open"), k("1-9", "jump"), k("?", "help"), k("q", "quit")}
+		if m.attention() == stNeeds {
+			parts = slices.Insert(parts, 0, k("w", "answer"))
+		}
+	case m.scr == scrAsk:
+		parts = m.askKeys(k)
 	case m.scr == scrSessions:
 		parts = []string{k("⏎", "attach"), k("n", "new"), k("s", "send"), k("e", "end"), k("R", "rename"), k("x", "kill"), k("esc", "back")}
+		if s, ok := m.selectedSession(); ok && s.state() == stNeeds {
+			parts = slices.Insert(parts, 0, k("w", "answer"))
+		}
 	case m.scr == scrDevices:
 		parts = []string{k("o", "this machine on/off"), k("c", "scope"), k("esc", "back")}
 	case m.scr == scrCore:
@@ -928,7 +1114,7 @@ func (m *model) keysFor() string {
 	case m.scr == scrProjects:
 		parts = []string{k("⏎", "dashboard"), k("e", "end"), k("esc", "back")}
 	case m.scr == scrProject:
-		parts = []string{k("⏎", "attach member"), k("esc", "back")}
+		parts = []string{k("⏎", "attach member"), k("w", "answer"), k("esc", "back")}
 	case m.scr == scrRounds:
 		parts = []string{k("⏎", "last run"), k("p", "pause/resume"), k("x", "delete"), k("esc", "back")}
 	case m.scr == scrArchive:
@@ -942,12 +1128,22 @@ func (m *model) keysFor() string {
 	if !(m.loaded && m.data.coreErr != nil) {
 		parts = append(parts, k(":", "go to / run"))
 	}
-	if t.ascii {
-		for i := range parts {
-			parts[i] = strings.ReplaceAll(strings.ReplaceAll(parts[i], "↑↓", "up/dn"), "⏎", "enter")
+	for i := range parts {
+		parts[i] = m.keyWords(parts[i])
+	}
+	// Whole hints only: those anybody would try give way first, the last one,
+	// which leads everywhere, never, and … says that there are more.
+	line := strings.Join(parts, "  ")
+	for _, give := range []string{"up/dn", "↑↓", "esc", "/", "1-9", "S", "R", "x", "e", "s", "p", "tab", "?"} {
+		if lipgloss.Width(line) <= m.w-2 {
+			break
+		}
+		if i := slices.IndexFunc(parts, func(p string) bool { return strings.HasPrefix(ansi.Strip(p), give+" ") }); i >= 0 && i < len(parts)-1 {
+			parts = slices.Delete(parts, i, i+1)
+			line = strings.Join(slices.Insert(slices.Clone(parts), len(parts)-1, t.dim.Render("…")), "  ")
 		}
 	}
-	return strings.Join(parts, "  ")
+	return line
 }
 
 // attention: any session or the tray summary needs you.

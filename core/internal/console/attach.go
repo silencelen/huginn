@@ -10,7 +10,10 @@ import (
 	"os/signal"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 // attach is `huginn attach <name>` in Go: the same `ssh -tt <host> cc <name>`
@@ -77,9 +80,19 @@ func (a *attach) Run() error {
 	for {
 		t0 := time.Now()
 		cmd := exec.Command("ssh", "-tt", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", a.host, remote)
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = a.stdin, a.stdout, a.stderr
+		said := &lastWords{}
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = a.stdin, a.stdout, io.MultiWriter(a.stderr, said)
+		// A master connection ssh leaves behind (ControlPersist) keeps this
+		// pipe open after the session has ended: it is not waited for.
+		cmd.WaitDelay = time.Second
 		err := cmd.Run()
+		if errors.Is(err, exec.ErrWaitDelay) {
+			err = nil
+		}
 		if err == nil || os.Getenv("HUGINN_NO_RECONNECT") != "" {
+			if w := said.line(); err != nil && w != "" {
+				return fmt.Errorf("%s: %s (%w)", a.host, w, err)
+			}
 			return err
 		}
 		if _, isExit := err.(*exec.ExitError); !isExit {
@@ -96,7 +109,12 @@ func (a *attach) Run() error {
 		if time.Since(t0) < 5*time.Second {
 			quick++
 			if quick >= 3 {
-				return fmt.Errorf("%s is failing immediately (%d attempts, last: %v); the remote error is printed above", a.host, quick, err)
+				// The console draws over what ssh printed: its own words go along.
+				why := said.line()
+				if why == "" {
+					why = fmt.Sprintf("ssh gave no reason (%v)", err)
+				}
+				return fmt.Errorf("cannot attach to %s: %s (tried %d times)", a.session, why, quick)
 			}
 		} else {
 			quick = 0
@@ -113,6 +131,42 @@ func (a *attach) Run() error {
 			delay = 15
 		}
 	}
+}
+
+// lastWords keeps the end of what ssh writes to its error output.
+type lastWords struct {
+	mu  sync.Mutex
+	end []byte
+}
+
+func (l *lastWords) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.end = append(l.end, p...)
+	if n := len(l.end) - 4096; n > 0 {
+		l.end = append([]byte(nil), l.end[n:]...)
+	}
+	return len(p), nil
+}
+
+// line is the last line that says something. "Connection to x closed." only
+// says that it is over, so it counts when there is nothing else.
+func (l *lastWords) line() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	lines, over := strings.FieldsFunc(string(l.end), func(r rune) bool { return r == '\n' || r == '\r' }), ""
+	for i := len(lines) - 1; i >= 0; i-- {
+		switch s := oneLine(clean(ansi.Strip(lines[i]))); {
+		case s == "":
+		case strings.Contains(s, "onnection to ") && strings.HasSuffix(s, " closed."):
+			if over == "" {
+				over = s
+			}
+		default:
+			return s
+		}
+	}
+	return over
 }
 
 // errStopped: the person pressed Ctrl-C while the link was down.

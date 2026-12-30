@@ -34,7 +34,7 @@ func (d *Daemon) localHandlers(mux *http.ServeMux) {
 		}
 		tok, err := d.secrets.Get(store.SecretToken)
 		if err != nil || tok == "" {
-			ipc.WriteJSON(w, http.StatusConflict, map[string]string{"error": "huginn core holds no appd token (" + d.secrets.Backend() + ")"})
+			ipc.WriteJSON(w, http.StatusConflict, map[string]string{"error": "huginn core has no token for your server (" + d.secrets.Backend() + ")"})
 			return
 		}
 		home, _ := os.UserHomeDir()

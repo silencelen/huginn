@@ -24,7 +24,7 @@ type chatRow struct {
 	Title       string `json:"title"`
 	Mode        string `json:"mode"`
 	Running     bool   `json:"running"`
-	Pending     int    `json:"pending"`
+	Pending     whole  `json:"pending"`
 	UpdatedAt   int64  `json:"updatedAt"`
 	LastSnippet string `json:"lastSnippet"`
 	HostName    string `json:"hostName"`
@@ -96,11 +96,21 @@ type round struct {
 type archived struct {
 	ID          string `json:"id"`
 	Title       string `json:"title"`
+	TmuxName    string `json:"tmuxName"` // the session it was
 	Model       string `json:"model"`
 	LastMessage string `json:"lastMessage"`
 	ArchivedAt  int64  `json:"archivedAt"`
 	Live        bool   `json:"live"`
 	RevivedAs   string `json:"revivedAs"`
+}
+
+// name is the title, or the session's name where it has none, as huginn
+// archive shows it.
+func (a archived) name() string {
+	if oneLine(a.Title) != "" {
+		return a.Title
+	}
+	return a.TmuxName
 }
 
 // ---- calls ---------------------------------------------------------------------
@@ -213,7 +223,7 @@ func (m *model) chatsView() string {
 		return b.String()
 	}
 	if len(rows) == 0 {
-		b.WriteString("   " + t.dim.Render("no chats yet. n starts one (ask answers, act can change things)") + "\n")
+		b.WriteString("   " + t.dim.Render(m.none(scrChats, "no chats yet. n starts one (ask answers, act can change things)")) + "\n")
 		return b.String()
 	}
 	m.listRows(&b, scrChats, len(rows), func(i int) string {
@@ -263,7 +273,7 @@ func (m *model) listRows(b *strings.Builder, s screen, n int, row func(int) stri
 		mark := "  "
 		if i == cur {
 			mark = t.key.Render(t.cursor()) + " "
-			r = t.selected.Render(pad(r, m.w-6))
+			r = t.sel(pad(r, m.w-6))
 		}
 		b.WriteString("  " + mark + r + "\n")
 	}
@@ -287,11 +297,12 @@ func (m *model) chatsKey(s string) tea.Cmd {
 			return m.openChat(c.ID)
 		}
 	case "n":
-		return m.ask("new chat — ask (answers) or act (can change things)?", "ask", "", func(mode string) tea.Cmd {
-			if mode != "ask" && mode != "act" {
-				m.say("ask or act", false)
-				return nil
+		return m.askFor("new chat — ask (answers) or act (can change things)?", "ask", "", func(v string) string {
+			if v != "ask" && v != "act" {
+				return "type ask or act"
 			}
+			return ""
+		}, func(mode string) tea.Cmd {
 			return func() tea.Msg {
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				defer cancel()
@@ -306,7 +317,7 @@ func (m *model) chatsKey(s string) tea.Cmd {
 		if c, ok := sel(); ok {
 			id := c.ID
 			return m.ask("title:", c.Title, "", func(title string) tea.Cmd {
-				return m.act(func(ctx context.Context) (string, error) {
+				return m.actAgain(func(ctx context.Context) (string, error) {
 					return "renamed", m.b.do(ctx, http.MethodPatch, "/appd/v1/chats/"+esc(id), map[string]string{"title": title}, nil)
 				})
 			})
@@ -314,7 +325,7 @@ func (m *model) chatsKey(s string) tea.Cmd {
 	case "x":
 		if c, ok := sel(); ok {
 			id := c.ID
-			return m.ask("delete the chat "+named(c.Title)+" and its transcript? type delete:", "", "delete", func(string) tea.Cmd {
+			return m.ask("delete the chat "+named(c.Title)+" and its conversation? type delete:", "", "delete", func(string) tea.Cmd {
 				return m.act(func(ctx context.Context) (string, error) {
 					return "deleted", m.b.do(ctx, http.MethodDelete, "/appd/v1/chats/"+esc(id), nil, nil)
 				})
@@ -402,8 +413,8 @@ func (m *model) send(text string) tea.Cmd {
 	go func() {
 		pctx, pcancel := context.WithTimeout(ctx, 30*time.Second)
 		var r struct {
-			Queued   bool `json:"queued"`
-			Position int  `json:"position"`
+			Queued   whole `json:"queued"`
+			Position whole `json:"position"`
 		}
 		err := b.do(pctx, http.MethodPost, "/appd/v1/chats/"+esc(id)+"/messages", map[string]string{"text": text}, &r)
 		pcancel()
@@ -412,8 +423,8 @@ func (m *model) send(text string) tea.Cmd {
 			events <- chatEvent{id: id, gen: gen, event: "done"}
 			return
 		}
-		if r.Queued {
-			events <- chatEvent{id: id, gen: gen, event: "queued", data: mustJSON(map[string]int{"position": r.Position})}
+		if r.Queued > 0 {
+			events <- chatEvent{id: id, gen: gen, event: "queued", data: mustJSON(map[string]whole{"position": r.Position})}
 			events <- chatEvent{id: id, gen: gen, event: "done"}
 			return
 		}
@@ -451,7 +462,7 @@ func (m *model) onChatEvent(e chatEvent) tea.Cmd {
 	case "tool_start":
 		m.chat.tool = d.Name
 	case "queued":
-		m.say(fmt.Sprintf("queued behind the running turn (position %d)", d.Position), true)
+		m.say(fmt.Sprintf("waiting until Claude has finished (number %d)", d.Position), true)
 	case "error":
 		m.say(d.Text, false)
 	case "done":
@@ -486,7 +497,7 @@ func (m *model) chatView() string {
 	c := &m.chat
 	w := m.w - 6
 	if c.loading {
-		return "\n   " + t.dim.Render("loading…")
+		return "\n   " + t.dim.Render("loading"+t.more)
 	}
 	if c.err != nil {
 		return "\n   " + t.err.Render(clean(c.err.Error()))
@@ -502,10 +513,10 @@ func (m *model) chatView() string {
 	if c.busy || live != "" {
 		lines = append(lines, "", "  "+t.heading.Render("huginn")+" "+t.glyph(stWorking))
 		if live != "" {
-			lines = wrapInto(lines, w, t.text, "  ", live)
+			lines = wrapInto(lines, w, t.text, "  ", t.asIs(live))
 		}
 		if c.tool != "" {
-			lines = append(lines, "  "+t.glyph(stInfo)+" "+t.dim.Render(c.tool+"…"))
+			lines = append(lines, "  "+t.glyph(stInfo)+" "+t.dim.Render(t.asIs(c.tool)+t.more))
 		}
 	}
 	if len(lines) == 0 {
@@ -538,12 +549,12 @@ func (m *model) historyLines(w int) []string {
 		switch msg.Type {
 		case "user":
 			lines = append(lines, "", "  "+t.key.Render("you"))
-			lines = wrapInto(lines, w, t.text, "  ", msg.Text)
+			lines = wrapInto(lines, w, t.text, "  ", t.asIs(msg.Text))
 		case "assistant":
 			lines = append(lines, "", "  "+t.heading.Render("huginn"))
-			lines = wrapInto(lines, w, t.text, "  ", msg.Text)
+			lines = wrapInto(lines, w, t.text, "  ", t.asIs(msg.Text))
 		case "tool":
-			lines = append(lines, "  "+t.glyph(stInfo)+" "+t.dim.Render(truncate(msg.Name+"  "+oneLine(msg.Input), w-4)))
+			lines = append(lines, "  "+t.glyph(stInfo)+" "+t.dim.Render(truncate(t.asIs(msg.Name+"  "+oneLine(msg.Input)), w-4)))
 		case "result":
 			st, word := stOK, "done"
 			if msg.Ok != nil && !*msg.Ok {
@@ -551,7 +562,7 @@ func (m *model) historyLines(w int) []string {
 			}
 			lines = append(lines, "  "+t.glyph(st)+" "+t.dim.Render(fmt.Sprintf("%s · %d turns · $%.2f", word, msg.Turns, msg.CostUsd)))
 		case "error":
-			lines = append(lines, "  "+t.glyph(stError)+" "+t.err.Render(msg.Text))
+			lines = append(lines, "  "+t.glyph(stError)+" "+t.err.Render(t.asIs(msg.Text)))
 		}
 	}
 	return lines
@@ -598,7 +609,7 @@ func (m *model) projectsView() string {
 		return b.String()
 	}
 	if len(rows) == 0 {
-		b.WriteString("   " + t.dim.Render("no projects. Start one from the desktop or: huginn projects new") + "\n")
+		b.WriteString("   " + t.dim.Render(m.none(scrProjects, "no projects. Start one from the desktop or: huginn projects new")) + "\n")
 		return b.String()
 	}
 	m.listRows(&b, scrProjects, len(rows), func(i int) string {
@@ -635,7 +646,7 @@ func (m *model) projectsKey(s string) tea.Cmd {
 	case "e":
 		if c >= 0 && c < len(rows) {
 			p := rows[c]
-			return m.ask("end "+p.Name+" gracefully (its sessions wrap up)? type its name:", "", p.Name, func(string) tea.Cmd {
+			return m.ask("end "+p.Name+" (its sessions are asked to wrap up)? type its name:", "", p.Name, func(string) tea.Cmd {
 				return m.act(func(ctx context.Context) (string, error) {
 					return p.Name + " is winding down", m.b.do(ctx, http.MethodDelete, "/appd/v1/projects/"+esc(p.ID)+"?end=graceful", nil, nil)
 				})
@@ -676,7 +687,7 @@ func (m *model) projectView() string {
 	b.WriteString("\n")
 	switch {
 	case ps.loading:
-		b.WriteString("   " + t.dim.Render("loading…") + "\n")
+		b.WriteString("   " + t.dim.Render("loading"+t.more) + "\n")
 	case ps.err != nil:
 		b.WriteString("   " + t.err.Render(clean(ps.err.Error())) + "\n")
 	default:
@@ -695,6 +706,12 @@ func (m *model) projectView() string {
 func (m *model) projectKey(s string) tea.Cmd {
 	ps := &m.proj
 	switch s {
+	case "w":
+		if c := m.cur[scrProject]; c >= 0 && c < len(ps.members) && memberState(ps.members[c]) == stNeeds {
+			return m.openAsk(ps.members[c].Name)
+		}
+		m.say("that member asks nothing", true)
+		return nil
 	case "enter", "a", "right", "l":
 		c := m.cur[scrProject]
 		if c >= 0 && c < len(ps.members) && ps.members[c].Alive {
@@ -739,7 +756,7 @@ func (m *model) roundsView() string {
 		return b.String()
 	}
 	if len(rows) == 0 {
-		b.WriteString("   " + t.dim.Render("no rounds. Rounds are scheduled runs: create them in the desktop or phone app") + "\n")
+		b.WriteString("   " + t.dim.Render(m.none(scrRounds, "no rounds. Rounds are scheduled runs: create them in the desktop or phone app")) + "\n")
 		return b.String()
 	}
 	m.listRows(&b, scrRounds, len(rows), func(i int) string {
@@ -816,7 +833,7 @@ func (m *model) archiveView() string {
 		return b.String()
 	}
 	if len(rows) == 0 {
-		b.WriteString("   " + t.dim.Render("the archive is empty: ended sessions land here, ready to revive") + "\n")
+		b.WriteString("   " + t.dim.Render(m.none(scrArchive, "the archive is empty: ended sessions land here, ready to revive")) + "\n")
 		return b.String()
 	}
 	m.listRows(&b, scrArchive, len(rows), func(i int) string {
@@ -825,7 +842,7 @@ func (m *model) archiveView() string {
 		if a.Live {
 			g = t.glyph(stWorking)
 		}
-		title := a.Title
+		title := a.name()
 		if title == "" {
 			title = "(untitled)"
 		}
@@ -857,7 +874,7 @@ func (m *model) archiveKey(s string) tea.Cmd {
 			return revived{name: r.Name}
 		}
 	case "x":
-		return m.ask("forget the archived conversation "+named(a.Title)+"? type forget:", "", "forget", func(string) tea.Cmd {
+		return m.ask("forget the archived conversation "+named(a.name())+"? type forget:", "", "forget", func(string) tea.Cmd {
 			return m.act(func(ctx context.Context) (string, error) {
 				return "forgotten", m.b.do(ctx, http.MethodDelete, "/appd/v1/archive/"+esc(a.ID), nil, nil)
 			})
@@ -867,7 +884,15 @@ func (m *model) archiveKey(s string) tea.Cmd {
 	return nil
 }
 
-type revived struct{ name string }
+// revived is a session to attach to: one brought back, or a new one.
+type revived struct{ name, how string }
+
+func (r revived) text() string {
+	if r.how == "" {
+		return "revived as " + r.name
+	}
+	return r.how + r.name
+}
 
 // ---- settings -------------------------------------------------------------------
 
@@ -908,7 +933,7 @@ func (m *model) settingsView() string {
 	if c.Device.Settings.Scope != nil {
 		b.WriteString(row("scope", *c.Device.Settings.Scope, "look · work · own"))
 	}
-	b.WriteString(row("tray", map[bool]string{true: "attached", false: "not attached"}[c.Tray], "starts at login"))
+	b.WriteString(row("tray", map[bool]string{true: "attached", false: "not attached"}[c.Tray], ""))
 	b.WriteString("\n  " + t.heading.Render("huginn core") + "\n")
 	b.WriteString(row("version", c.Version, "core (9) updates it"))
 	b.WriteString(row("paired with", c.URL, "huginn core pair re-pairs"))

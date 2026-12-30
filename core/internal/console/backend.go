@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -41,6 +43,9 @@ func newBackend(sock, proto string) *backend {
 type apiError struct {
 	Status int
 	Msg    string
+	Reason string // why an answer to a question was not taken: gone, changed, unbound, unsupported
+	Kind   string // the core's: why it could not reach huginn (unreachable, tls, auth, unpaired)
+	said   bool   // Msg is a sentence of huginn's, not the page of something in between
 }
 
 func (e *apiError) Error() string { return e.Msg }
@@ -74,16 +79,19 @@ func (b *backend) do(ctx context.Context, method, path string, body, out any) er
 	raw, _ := io.ReadAll(io.LimitReader(res.Body, most))
 	if res.StatusCode >= 400 {
 		var e struct {
-			Error string `json:"error"`
+			Error  string `json:"error"`
+			Reason string `json:"reason"`
+			Kind   string `json:"kind"`
 		}
 		json.Unmarshal(raw, &e)
-		if e.Error == "" {
+		said := e.Error != ""
+		if !said {
 			e.Error = strings.TrimSpace(string(raw))
 		}
 		if e.Error == "" {
 			e.Error = http.StatusText(res.StatusCode)
 		}
-		return &apiError{Status: res.StatusCode, Msg: clean(e.Error)}
+		return &apiError{Status: res.StatusCode, Msg: clean(e.Error), Reason: e.Reason, Kind: e.Kind, said: said}
 	}
 	if out != nil && len(raw) > 0 {
 		err := json.Unmarshal(raw, out)
@@ -95,6 +103,30 @@ func (b *backend) do(ctx context.Context, method, path string, body, out any) er
 
 func (b *backend) get(ctx context.Context, path string, out any) error {
 	return b.do(ctx, http.MethodGet, path, nil, out)
+}
+
+// whole is a count or a percentage as appd sends it. Not every one of them has
+// always been a whole number: `queued` is how many wait in one answer and
+// yes/no in another, and a percentage can have a fraction. A field read with
+// the wrong type fails the whole answer, and the person was told that a line
+// that had arrived was not sent.
+type whole int
+
+func (n *whole) UnmarshalJSON(b []byte) error {
+	switch s := string(b); s {
+	case "null":
+	case "true":
+		*n = 1
+	case "false":
+		*n = 0
+	default:
+		// What is no number at all is left out: an error here would end the
+		// reading of everything after it.
+		if f, err := strconv.ParseFloat(strings.Trim(s, `"`), 64); err == nil && f < 1<<31 && f > -1<<31 {
+			*n = whole(f)
+		}
+	}
+	return nil
 }
 
 // ---- shapes (appd 3.12; see docs/reference/api.md § API) --------------------------
@@ -136,7 +168,7 @@ type appdStatus struct {
 		UsedPercent string `json:"usedPercent"`
 	} `json:"disk"`
 	Headroom struct {
-		WorstPercent int    `json:"worstPercent"`
+		WorstPercent whole  `json:"worstPercent"`
 		WorstLabel   string `json:"worstLabel"`
 		NextResetAt  string `json:"nextResetAt"`
 		Mode         string `json:"mode"`
@@ -152,8 +184,8 @@ type session struct {
 	CreatedAt       int64    `json:"createdAt"`
 	AttachedClients int      `json:"attachedClients"`
 	LiveModel       string   `json:"liveModel"`
-	ContextPercent  int      `json:"contextPercent"`
-	PendingSends    int      `json:"pendingSends"`
+	ContextPercent  whole    `json:"contextPercent"`
+	PendingSends    whole    `json:"pendingSends"`
 	SoftEnding      bool     `json:"softEnding"`
 	Project         *struct {
 		Name string `json:"name"`
@@ -178,11 +210,11 @@ type device struct {
 	Version     string `json:"version"`
 	LastSeenSec int64  `json:"lastSeenSec"`
 	Running     bool   `json:"running"`
-	Queued      int    `json:"queued"`
+	Queued      whole  `json:"queued"`
 }
 
 type window struct {
-	Percent  int    `json:"percent"`
+	Percent  whole  `json:"percent"`
 	ResetsAt string `json:"resetsAt"`
 	Severity string `json:"severity"`
 	Label    string `json:"label"`
@@ -191,9 +223,9 @@ type window struct {
 type headroom struct {
 	Mode     string `json:"mode"`
 	Accounts map[string]struct {
-		Email   string            `json:"email"`
-		Live    bool              `json:"live"`
-		Windows map[string]window `json:"windows"`
+		Email   string             `json:"email"`
+		Live    bool               `json:"live"`
+		Windows map[string]*window `json:"windows"` // null: this account has no such limit
 	} `json:"accounts"`
 	Sentinels map[string]*struct {
 		Reason string `json:"reason"`
@@ -203,8 +235,6 @@ type headroom struct {
 		Why string `json:"why"`
 	} `json:"arbiter"`
 }
-
-type counts struct{ chats, rounds, projects int }
 
 // ---- calls -------------------------------------------------------------------
 
@@ -237,29 +267,6 @@ func (b *backend) headroom(ctx context.Context) (headroom, error) {
 	return h, b.get(ctx, "/appd/v1/headroom", &h)
 }
 
-func (b *backend) counts(ctx context.Context) counts {
-	var c counts
-	var ch struct {
-		Chats []json.RawMessage `json:"chats"`
-	}
-	if b.get(ctx, "/appd/v1/chats", &ch) == nil {
-		c.chats = len(ch.Chats)
-	}
-	var ro struct {
-		Rounds []json.RawMessage `json:"rounds"`
-	}
-	if b.get(ctx, "/appd/v1/rounds", &ro) == nil {
-		c.rounds = len(ro.Rounds)
-	}
-	var pr struct {
-		Projects []json.RawMessage `json:"projects"`
-	}
-	if b.get(ctx, "/appd/v1/projects", &pr) == nil {
-		c.projects = len(pr.Projects)
-	}
-	return c
-}
-
 func esc(name string) string { return url.PathEscape(name) }
 
 func (b *backend) newSession(ctx context.Context, name string) error {
@@ -277,15 +284,22 @@ func (b *backend) renameSession(ctx context.Context, from, to string) error {
 // sendLine types text into the session and presses Enter (a SEND, not a draft).
 func (b *backend) sendLine(ctx context.Context, name, text string) (string, error) {
 	var r struct {
-		Queued    bool    `json:"queued"`
+		Queued    whole   `json:"queued"`
 		Delivered bool    `json:"delivered"`
 		BlockedBy *string `json:"blockedBy"`
 		Duplicate bool    `json:"duplicate"`
 	}
 	err := b.do(ctx, http.MethodPost, "/appd/v1/sessions/"+esc(name)+"/keys", map[string]any{"text": text, "keys": []string{"Enter"}}, &r)
+	// The server has taken the line once it answers 200. Words about it that
+	// cannot be read are no reason to say that it was not sent.
+	var odd *json.UnmarshalTypeError
 	switch {
+	case errors.As(err, &odd):
+		return "sent", nil
 	case err != nil:
 		return "", err
+	case r.Duplicate && !r.Delivered:
+		return "already queued", nil
 	case r.Duplicate:
 		return "already sent", nil
 	case r.Delivered:

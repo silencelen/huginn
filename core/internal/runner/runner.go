@@ -63,13 +63,31 @@ type Status struct {
 	Locked    bool   `json:"locked"`
 	LockKnown bool   `json:"lockKnown"`
 	Note      string `json:"note"`
+	// Row is this machine's row as huginn last answered it. RowError is why a
+	// change made since has not reached it; it is sent again by itself.
+	Row      *Row   `json:"row,omitempty"`
+	RowError string `json:"rowError,omitempty"`
 }
+
+// Row is what huginn holds for this machine.
+type Row struct {
+	Name  string `json:"name"`
+	Scope string `json:"scope"`
+	Root  string `json:"root,omitempty"`
+}
+
+// offer is the part of the settings that only an enrolment carries (the scope
+// rides the beat too, so that a narrowing never waits for this).
+type offer struct{ name, scope, root string }
+
+func offerOf(c Config) offer { return offer{c.Name, policy.ParseScope(c.Scope), c.Root} }
 
 // Notes the GUI matches on to decide whether to re-resolve routes. Prefixes,
 // kept as constants so a reworded sentence cannot silently unhandle a case.
 const (
 	NoteRetrying   = "Retrying"
 	NoteNotReached = "Not reaching huginn"
+	NoteOff        = "Off"
 )
 
 // Hooks is everything the runner needs from the rest of the core.
@@ -95,6 +113,7 @@ type Runner struct {
 	pollCancel func()        // cancels the in-flight long poll, if any
 	beatNow    chan struct{} // the enrolled session's "beat now", if any
 	cancelAll  bool          // CancelJobs was called: every job is cancelled as it starts
+	told       offer         // what huginn last confirmed
 }
 
 // New returns a runner; call Serve.
@@ -145,6 +164,13 @@ func (r *Runner) Kick() {
 	}
 }
 
+// Confirmed is whether huginn has confirmed the name, scope and root in c.
+func (r *Runner) Confirmed(c Config) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.status.Enrolled && r.told == offerOf(c)
+}
+
 // CancelJobs stops the job running now as a Stop from huginn does (the child
 // is killed and the run ends as cancelled), and any job that starts after it.
 // For a runner leaving its pairing for good (unpair, a pairing with another
@@ -182,6 +208,9 @@ var (
 	pollBlipPause  = 3 * time.Second
 	flushEvery     = 500 * time.Millisecond
 	startupSilence = 180 * time.Second
+	// reofferEvery spaces the enrolments a change of name, scope or root asks
+	// for: the first goes at once, and Settings sends one change per keystroke.
+	reofferEvery = time.Second
 	// endPatience bounds the retries of a run's last POSTs: appd gives a run
 	// up after five minutes without a word, and the next job waits on this one.
 	endPatience = 5 * time.Minute
@@ -208,7 +237,7 @@ func (r *Runner) Serve(ctx context.Context) {
 				continue
 			}
 			unenrolTries = 0
-			r.set(func(s *Status) { *s = Status{Note: "Off"} })
+			r.set(func(s *Status) { *s = Status{Note: NoteOff} })
 			r.waitOrWake(ctx, retryAfter)
 			continue
 		}
@@ -245,7 +274,7 @@ func (r *Runner) retire(ctx context.Context, id string, tries *int) bool {
 			r.h.ClearOwe()
 		}
 		*tries = 0
-		r.set(func(s *Status) { *s = Status{Note: "Off"} })
+		r.set(func(s *Status) { *s = Status{Note: NoteOff} })
 		return true
 	}
 	*tries++
@@ -269,22 +298,35 @@ func (r *Runner) waitOrWake(ctx context.Context, d time.Duration) {
 // device is turned off.
 func (r *Runner) session(ctx context.Context, conf Config) error {
 	lk := r.h.Lock(ctx)
-	id, err := r.enrol(ctx, conf, lk)
+	dev, err := r.enrol(ctx, conf, lk)
 	if err != nil {
 		return err
 	}
+	id := dev.ID
 	r.h.Logf("enrolled as %s (%s) → %s", conf.Name, policy.ParseScope(conf.Scope), r.h.API.URL())
 	r.set(func(s *Status) {
-		*s = Status{Enabled: true, DeviceID: id, Enrolled: true, Locked: lk.Locked, LockKnown: lk.Known, Note: idleNote(lk, conf.ActWhileLocked)}
+		*s = Status{Enabled: true, DeviceID: id, Enrolled: true, Locked: lk.Locked, LockKnown: lk.Known, Note: idleNote(lk, conf.ActWhileLocked), Row: rowOf(dev)}
+		r.told = offerOf(conf)
 	})
 
 	sctx, stop := context.WithCancel(ctx)
-	defer stop()
 	beatNow := make(chan struct{}, 1)
-	go r.beatLoop(sctx, id, beatNow)
+	beats := make(chan struct{})
+	go func() { defer close(beats); r.beatLoop(sctx, ctx, id, beatNow) }()
+	// ⚠ WAITED FOR. An enrolment on its way when the machine is turned off
+	// would otherwise land after the DELETE that follows, and bring the row back.
+	defer func() { stop(); <-beats }()
 	r.mu.Lock()
 	r.beatNow = beatNow // Kick's way to the daemon while the poll stays open
 	r.mu.Unlock()
+	// A change made while that enrolment was on its way had no beat to ride:
+	// its Kick came before there was one, and the next is a minute away.
+	if live := r.h.Conf(); offerOf(live) != offerOf(conf) || live.ActWhileLocked != conf.ActWhileLocked {
+		select {
+		case beatNow <- struct{}{}:
+		default:
+		}
+	}
 	defer func() { r.mu.Lock(); r.beatNow = nil; r.mu.Unlock() }()
 
 	failures := 0
@@ -353,7 +395,15 @@ func (r *Runner) session(ctx context.Context, conf Config) error {
 	return nil
 }
 
-func (r *Runner) enrol(ctx context.Context, conf Config, lk Lock) (string, error) {
+func rowOf(d *appd.Device) *Row {
+	w := &Row{Name: d.Name, Scope: d.Scope}
+	if d.Root != nil {
+		w.Root = *d.Root
+	}
+	return w
+}
+
+func (r *Runner) enrol(ctx context.Context, conf Config, lk Lock) (*appd.Device, error) {
 	scope := policy.ParseScope(conf.Scope)
 	var root *string
 	if conf.Root != "" {
@@ -366,26 +416,58 @@ func (r *Runner) enrol(ctx context.Context, conf Config, lk Lock) (string, error
 		Models: conf.Models, Persistent: conf.Persistent, ActWhileLocked: conf.ActWhileLocked,
 	})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if err := policy.ScopeEcho(scope, dev.Scope); err != nil {
-		return "", err
+		return nil, err
 	}
 	if dev.ID != conf.ID || dev.LlmSlug != "" {
 		if r.h.SaveID != nil {
 			r.h.SaveID(dev.ID, dev.LlmSlug)
 		}
 	}
-	return dev.ID, nil
+	return dev, nil
+}
+
+// reoffer enrols again under the same row with the settings of now: a new
+// name or root is on no beat. The poll stays open and a running job goes on.
+// ctx is the runner's, not the session's (see session).
+func (r *Runner) reoffer(ctx context.Context, id string, conf Config) {
+	conf.ID = id
+	dev, err := r.enrol(ctx, conf, r.h.Lock(ctx))
+	if err != nil {
+		// Without a clear refusal it may have landed all the same: then nothing
+		// is known of the row, and also the old settings must be said again.
+		var se *appd.StatusError
+		if !errors.As(err, &se) || se.Status >= 500 {
+			r.mu.Lock()
+			r.told = offer{}
+			r.mu.Unlock()
+		}
+		why := short(err)
+		if ctx.Err() == nil && r.Status().RowError != why {
+			r.h.Logf("the changed name, scope or folder did not reach huginn: %v — sent again with the next beat", err)
+			r.set(func(s *Status) { s.RowError = why })
+		}
+		return
+	}
+	r.h.Logf("huginn has this machine as %s (%s)", conf.Name, policy.ParseScope(conf.Scope))
+	r.set(func(s *Status) {
+		s.Row, s.RowError = rowOf(dev), ""
+		r.told = offerOf(conf)
+	})
 }
 
 // beatLoop says "I am still here, and this is what I will do now" every minute
-// (and at once on a scope change). Separate from the poll because they answer
+// (and at once on a scope change), and enrols again when the name, the scope or
+// the root is not what huginn last confirmed; a failed one is tried again with
+// the next beat. Separate from the poll because they answer
 // different questions. A cancel on the beat reaches a run sitting in a quiet
 // tool, where no event batch would carry it.
-func (r *Runner) beatLoop(ctx context.Context, id string, now <-chan struct{}) {
+func (r *Runner) beatLoop(ctx, run context.Context, id string, now <-chan struct{}) {
 	t := time.NewTicker(beatEvery)
 	defer t.Stop()
+	var offered time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -401,6 +483,27 @@ func (r *Runner) beatLoop(ctx context.Context, id string, now <-chan struct{}) {
 		})
 		if err == nil && rep.Cancel {
 			r.cancelActive()
+		}
+		if !live.Enabled {
+			continue
+		}
+		if r.Confirmed(live) {
+			// Also after a refused change was taken back: nothing is owed then.
+			if r.Status().RowError != "" {
+				r.set(func(s *Status) { s.RowError = "" })
+			}
+			continue
+		}
+		if wait := reofferEvery - time.Since(offered); wait > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+		}
+		if live = r.h.Conf(); live.Enabled && ctx.Err() == nil {
+			offered = time.Now()
+			r.reoffer(run, id, live)
 		}
 	}
 }

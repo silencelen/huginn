@@ -37,6 +37,7 @@ type devFake struct {
 	open    int
 	maxOpen int
 	enrols  int
+	rows    []map[string]any // what each enrolment said
 	deleted bool
 	beats   []string      // the scope each beat carried
 	hold    time.Duration // how long an idle poll is held; 0 is 300 ms
@@ -56,6 +57,7 @@ func (f *devFake) handler() http.Handler {
 		json.NewDecoder(r.Body).Decode(&e)
 		f.mu.Lock()
 		f.enrols++
+		f.rows = append(f.rows, e)
 		f.deleted = false
 		f.mu.Unlock()
 		w.WriteHeader(201)
@@ -170,8 +172,8 @@ func newRestartRig(t *testing.T, seconds int) *restartRig {
 	marks := filepath.Join(dir, "marks")
 	engine := filepath.Join(dir, "claude")
 	script := fmt.Sprintf("#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"system\",\"subtype\":\"init\"}'\n"+
-		"i=0\nwhile [ $i -lt %d ]; do sleep 0.25; echo \"{\\\"type\\\":\\\"tick\\\",\\\"n\\\":$i}\"; i=$((i+1)); done\n"+
-		"echo '{\"type\":\"result\",\"result\":\"THE ANSWER\"}'\necho done >> %s\n", seconds*4, marks)
+		"i=0\nwhile [ $i -lt %d ] || [ -e '%s' ]; do sleep 0.25; echo \"{\\\"type\\\":\\\"tick\\\",\\\"n\\\":$i}\"; i=$((i+1)); done\n"+
+		"echo '{\"type\":\"result\",\"result\":\"THE ANSWER\"}'\necho done >> %s\n", seconds*4, filepath.Join(dir, "hold"), marks)
 	if err := os.WriteFile(engine, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -233,6 +235,22 @@ func (g *restartRig) startJob(t *testing.T, id string) {
 		g.f.mu.Unlock()
 		return n > 0 && g.d.busy()
 	})
+}
+
+// hold keeps the jobs of this rig from ending until the returned function is
+// called: what is to happen WHILE one runs is then no race against its length.
+// Something that waits for the job to end would wait for ever: after 20 s the
+// job is let go, and the test sees it over.
+func (g *restartRig) hold(t *testing.T) (release func()) {
+	t.Helper()
+	f := filepath.Join(filepath.Dir(g.marks), "hold")
+	if err := os.WriteFile(f, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release = func() { os.Remove(f) }
+	late := time.AfterFunc(20*time.Second, release)
+	t.Cleanup(func() { late.Stop(); release() })
+	return release
 }
 
 // call sends one IPC request and says how long it took.

@@ -107,3 +107,9 @@ func StartIndependent(bin string, args ...string) error {
 	}
 	return nil
 }
+
+// StartLogged is for the other systems; Windows starts through WMI, which keeps
+// nothing of what a program writes.
+func StartLogged(_, bin string, args ...string) (<-chan error, error) {
+	return make(chan error), StartIndependent(bin, args...)
+}

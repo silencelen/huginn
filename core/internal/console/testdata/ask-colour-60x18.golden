@@ -1,0 +1,18 @@
+ (!> huginn  ›  question      host nest · core 2.3.0 · live
+                                                           
+  ▲ notes asks a question                                  
+                                                           
+    Look                                                   
+    Which colour?                                          
+                                                           
+  Your answer:                                             
+  1  Red                                                   
+     Warm                                                  
+  2  Blue, dark                                            
+     Cold                                                  
+  3  Something else: type it                               
+                                                           
+                                                           
+                                                           
+ 1-3 answer  a attach  esc back  : go to / run             
+ same as: huginn <session>, and answer it there            

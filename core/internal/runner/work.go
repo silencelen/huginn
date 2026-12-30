@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -144,6 +145,12 @@ func (r *Runner) runWork(ctx context.Context, id string, w appd.WorkItem, conf C
 	// ⚠ CHECKED BEFORE THE SPAWN: exec reports a missing executable and a
 	// missing cwd the same way, and "claude is not on PATH" for a deleted work
 	// root sent the operator after the one thing they had already done.
+	if !filepath.IsAbs(cwd) {
+		// An earlier version stored the folder as it was typed, and "." is this
+		// core's own folder: the whole home.
+		finish(fmt.Sprintf("%s cannot start work: its root %q is not a whole path. On that computer: huginn device on --root DIR", conf.Name, cwd), nil)
+		return
+	}
 	if !isDir(cwd) {
 		finish(fmt.Sprintf("%s cannot start work: %s is not a directory", conf.Name, cwd), nil)
 		return
