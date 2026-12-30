@@ -338,7 +338,7 @@ object ProjectRules {
     const val PROPOSAL_LANG: String = "huginn-project"
 
     /** Where the owner approves it — said on the card, because the block cannot. */
-    const val PROPOSAL_WHERE: String = "Approve it from Projects — nothing starts until you do."
+    const val PROPOSAL_WHERE: String = "Approve it in Projects. Nothing starts until you do."
 
     /** What a proposal block says, read off its JSON: the summary line and the roles. */
     data class ProposalPreview(val summary: String?, val roles: List<String>)

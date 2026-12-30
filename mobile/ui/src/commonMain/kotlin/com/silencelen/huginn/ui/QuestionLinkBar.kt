@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.semantics.Role
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -23,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.silencelen.huginn.ui.system.focusMark
 
 /**
  * What the one-line question bar says, or null when it must not draw at all.
@@ -107,7 +109,7 @@ fun QuestionLinkBar(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenScreen),
+            modifier = Modifier.fillMaxWidth().focusMark().clickable(role = Role.Button, onClick = onOpenScreen),
         ) {
             Row(
                 // CAPPED, not fixed: 40dp is the budget decision 23 bought, and a

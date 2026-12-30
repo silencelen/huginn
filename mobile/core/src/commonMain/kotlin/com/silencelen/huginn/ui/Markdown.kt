@@ -30,7 +30,8 @@ import androidx.compose.ui.text.withStyle
 sealed interface MdBlock {
     data class Paragraph(val text: AnnotatedString) : MdBlock
     data class Heading(val text: AnnotatedString, val level: Int) : MdBlock
-    data class Bullet(val text: AnnotatedString, val ordinal: String?) : MdBlock
+    /** @param level how deep in other items it is: 0 is the list itself. */
+    data class Bullet(val text: AnnotatedString, val ordinal: String?, val level: Int = 0) : MdBlock
     /**
      * [lang] is the first word after the fence; [info] is the rest of the line,
      * when there is one — a lead's proposal opens "```huginn-project <tag>" and
@@ -65,14 +66,18 @@ object Markdown {
      * because the colour is the theme's — `:core` has no theme — and null keeps
      * the old signature working for every caller that renders text with no
      * colours at all ([plainInline] and the chats-list snippets).
+     * @param targets where a link that is not one here (a file, another scheme) leads stands behind its words: for a text one says yes to.
      */
-    fun parse(src: String, linkStyles: TextLinkStyles? = null): List<MdBlock> {
+    fun parse(src: String, linkStyles: TextLinkStyles? = null, targets: Boolean = false): List<MdBlock> {
         val out = mutableListOf<MdBlock>()
         val lines = src.replace("\r\n", "\n").split("\n")
         var i = 0
         val para = StringBuilder()
+        // How far in each item stands that the next line could belong to, the outermost first.
+        val within = ArrayDeque<Int>()
 
-        fun inline(s: String) = inline(s, linkStyles)
+        // A tab has no picture in a font: drawn as it is, it is a box.
+        fun inline(s: String) = inline(s.replace("\t", TAB), linkStyles, targets)
 
         fun flushPara() {
             if (para.isNotBlank()) out.add(MdBlock.Paragraph(inline(para.toString().trim())))
@@ -81,17 +86,22 @@ object Markdown {
 
         while (i < lines.size) {
             val line = lines[i]
-            val fence = FENCE.matchEntire(line.trim())
+            val fence = opens(line)
+            val item = BULLET.find(line)?.takeIf { free(it.groupValues[1]) || within.isNotEmpty() }
+            // A line at the edge that is no item ends the list. An empty one does not, nor what stands under an item.
+            if (item == null && line.isNotBlank() && !goesOn(line)) within.clear()
             when {
                 fence != null -> {
                     flushPara()
                     val open = fence.groupValues[1]
                     val lang = fence.groupValues[2].takeIf { it.isNotBlank() }
                     val info = fence.groupValues[3].trim().takeIf { it.isNotEmpty() }
+                    // Under an item the whole block is set in, and that is no part of the code.
+                    val setIn = indent(blankOf(line))
                     val body = StringBuilder()
                     i++
                     while (i < lines.size && !closes(lines[i].trim(), open)) {
-                        body.append(lines[i]).append('\n')
+                        body.append(without(setIn, lines[i])).append('\n')
                         i++
                     }
                     i++ // closing fence (or end of input, which we accept)
@@ -133,18 +143,23 @@ object Markdown {
                     out.add(MdBlock.Quote(inline(QUOTE.find(line)!!.groupValues[1].trim())))
                     i++
                 }
-                BULLET.matches(line) -> {
+                item != null -> {
                     flushPara()
-                    val m = BULLET.find(line)!!
+                    val m = item
+                    val at = indent(m.groupValues[1])
+                    while (within.isNotEmpty() && at < within.last() + NEST_INDENT) within.removeLast()
+                    val level = within.size
+                    within.addLast(at)
                     // Continuation lines of the same item are indented; fold them in
-                    // so a wrapped bullet stays one bullet.
+                    // so a wrapped bullet stays one bullet. Code, a table and a picture
+                    // right under its words are blocks of their own.
                     val text = StringBuilder(m.groupValues[3])
                     i++
-                    while (i < lines.size && CONT.matches(lines[i]) && BULLET.find(lines[i]) == null) {
+                    while (i < lines.size && goesOn(lines[i]) && BULLET.find(lines[i]) == null && !block(lines, i)) {
                         text.append(' ').append(lines[i].trim()); i++
                     }
                     val marker = m.groupValues[2]
-                    out.add(MdBlock.Bullet(inline(text.toString().trim()), if (marker.firstOrNull()?.isDigit() == true) marker else null))
+                    out.add(MdBlock.Bullet(inline(text.toString().trim()), if (marker.firstOrNull()?.isDigit() == true) marker else null, level))
                 }
                 else -> { para.append(line).append('\n'); i++ }
             }
@@ -164,15 +179,47 @@ object Markdown {
     private val FENCE = Regex("^(`{3,}|~{3,})\\s*([A-Za-z0-9+#._-]*)(?:\\s+(\\S.*?))?\\s*$")
     /** A closing fence carries no words (CommonMark): the same bar, at least as long. */
     private val CLOSE = Regex("^(`{3,}|~{3,})\\s*$")
+
+    /** The fence [line] opens, if it does. With a backtick further on in it, it is code within a line (CommonMark), and opens nothing. */
+    private fun opens(line: String): MatchResult? =
+        FENCE.matchEntire(line.trim())?.takeUnless { it.groupValues[1][0] == '`' && '`' in it.groupValues[3] }
+
     private fun closes(line: String, open: String): Boolean {
         val bar = CLOSE.matchEntire(line)?.groupValues?.get(1) ?: return false
         return bar[0] == open[0] && bar.length >= open.length
     }
     private val HEADING = Regex("^(#{1,6})\\s+(.*)$")
-    private val BULLET = Regex("^(\\s{0,3})([-*+]|\\d{1,2}[.)])\\s+(.*)$")
+    private val BULLET = Regex("^(\\s*)([-*+]|\\d{1,2}[.)])\\s+(.*)$")
+
+    /** An item may stand so far in without being under another one. Or a tab: many set their lists in with one. */
+    private const val FREE_INDENT = 3
+    private fun free(blank: String): Boolean = indent(blank) <= FREE_INDENT + if (blank.count { it == '\t' } == 1) TAB.length else 0
+
+    /** And so much further in than another one it is under that one. */
+    private const val NEST_INDENT = 2
+
+    /** A tab counts as four. */
+    private const val TAB = "    "
+    private fun indent(blank: String): Int = blank.sumOf { if (it == '\t') TAB.length else 1 as Int }
+    private fun blankOf(line: String): String = line.takeWhile { it.isWhitespace() }
+
+    /** [line] without the first [columns] of what it is set in by, or as much of that as it has. */
+    private fun without(columns: Int, line: String): String {
+        var from = 0
+        var left = columns
+        while (left > 0 && from < line.length && line[from].isWhitespace()) { left -= if (line[from] == '\t') TAB.length else 1; from++ }
+        return line.substring(from)
+    }
+
+    /** Whether [line] can go on with the item above it. */
+    private fun goesOn(line: String): Boolean = line.isNotBlank() && indent(blankOf(line)) >= NEST_INDENT
+
+    /** Whether the line at [i] begins something that is a block wherever it stands. */
+    private fun block(lines: List<String>, i: Int): Boolean =
+        opens(lines[i]) != null || IMAGE_LINE.matches(lines[i].trim()) ||
+            isTableRow(lines[i]) && i + 1 < lines.size && isTableRow(lines[i + 1])
     private val QUOTE = Regex("^>\\s?(.*)$")
     private val RULE = Regex("^(-{3,}|\\*{3,}|_{3,})$")
-    private val CONT = Regex("^\\s{2,}\\S.*$")
     private val IMAGE_LINE = Regex("^!\\[([^\\]]*)\\]\\(([^()]+)\\)$")
 
     // ------------------------------------------------------------ pipe tables
@@ -365,8 +412,8 @@ object Markdown {
      * a link or another emphasis sit inside a strong span. An unmatched run is
      * shown as written.
      */
-    fun inline(src: String, linkStyles: TextLinkStyles? = null): AnnotatedString = buildAnnotatedString {
-        appendInline(src, linkStyles ?: PLAIN_LINK_STYLES, links = true)
+    fun inline(src: String, linkStyles: TextLinkStyles? = null, targets: Boolean = false): AnnotatedString = buildAnnotatedString {
+        appendInline(src, linkStyles ?: PLAIN_LINK_STYLES, links = true, targets)
     }
 
     /** One piece of a line, before emphasis is paired. */
@@ -374,8 +421,8 @@ object Markdown {
     private class Plain(val text: String) : Tok
     private class Code(val text: String) : Tok
 
-    /** `[label](url)`: [url] null when the scheme is refused — the label is then plain words. */
-    private class LinkTok(val label: String, val url: String?) : Tok
+    /** `[label](target)`: [url] null when the scheme is refused — the label is then plain words. */
+    private class LinkTok(val label: String, val target: String) : Tok { val url: String? = target.takeIf { isLinkable(it) } }
     private class AutoLink(val url: String) : Tok
 
     /**
@@ -391,7 +438,7 @@ object Markdown {
 
     private class Match(val opener: Delim, val closer: Delim, val use: Int)
 
-    private fun AnnotatedString.Builder.appendInline(src: String, styles: TextLinkStyles, links: Boolean) {
+    private fun AnnotatedString.Builder.appendInline(src: String, styles: TextLinkStyles, links: Boolean, targets: Boolean) {
         val toks = tokenize(src, links)
         val matches = pairDelimiters(toks)
         for (t in toks) when (t) {
@@ -400,9 +447,10 @@ object Markdown {
             // A link's words are inline markdown too — `[**docs**](…)` is a bold
             // link — but never a second link: `links = false` inside one.
             is LinkTok -> if (t.url != null) {
-                withLink(LinkAnnotation.Url(t.url, styles = styles)) { appendInline(t.label, styles, links = false) }
+                withLink(LinkAnnotation.Url(t.url, styles = styles)) { appendInline(t.label, styles, links = false, targets) }
             } else {
-                appendInline(t.label, styles, links = false)
+                appendInline(t.label, styles, links = false, targets)
+                if (targets && t.target.isNotEmpty() && t.target != t.label) append(" (${t.target})")
             }
             is AutoLink -> if (isLinkable(t.url)) {
                 withLink(LinkAnnotation.Url(t.url, styles = styles)) { append(t.url) }
@@ -482,7 +530,7 @@ object Markdown {
                         flush()
                         // The label carries the meaning; the URL is the click
                         // target and the hover/long-press reveal, not prose.
-                        out.add(LinkTok(src.substring(i + 1, close), url.takeIf { isLinkable(it) }))
+                        out.add(LinkTok(src.substring(i + 1, close), url))
                         i = paren + 1
                     } else { text.append(c); i++ }
                 }

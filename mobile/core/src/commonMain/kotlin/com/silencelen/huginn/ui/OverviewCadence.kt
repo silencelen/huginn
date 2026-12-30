@@ -55,6 +55,9 @@ object OverviewCadence {
     /** How long to wait between graph polls. */
     fun intervalMs(onTab: Boolean): Long = if (onTab) FOREGROUND_MS else BACKGROUND_MS
 
+    /** Whether anything is asked at all: behind the other tabs not while the phone saves its owner's mobile data. */
+    fun asks(onTab: Boolean, savesData: Boolean): Boolean = onTab || !savesData
+
     /**
      * Whether this pass should also fetch the header (`/overview`, which carries
      * meta and the totals the map does not): on the first pass for a session, and

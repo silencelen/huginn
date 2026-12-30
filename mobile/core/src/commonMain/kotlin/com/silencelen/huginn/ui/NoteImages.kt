@@ -120,7 +120,7 @@ object NoteImages {
     fun insertProblem(text: String, ref: String): String? {
         val grown = insert(text, text.length, ref).text
         return if (ScratchpadRules.contentProblem(grown) != null)
-            "the page is too full to hold the reference (at most ${ScratchpadRules.MAX_CONTENT} characters)"
+            "the page is full (at most ${ScratchpadRules.MAX_CONTENT} characters)"
         else null
     }
 }

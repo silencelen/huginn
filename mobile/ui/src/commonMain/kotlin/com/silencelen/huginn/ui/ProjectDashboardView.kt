@@ -1,5 +1,6 @@
 package com.silencelen.huginn.ui
 
+import androidx.compose.ui.semantics.Role
 import com.silencelen.huginn.ui.system.HouseMenu
 import com.silencelen.huginn.ui.system.HouseMenuItem
 import androidx.compose.animation.animateContentSize
@@ -17,16 +18,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import com.silencelen.huginn.ui.system.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.ProjectDashboard
 import com.silencelen.huginn.data.ProjectDashboardMember
+import com.silencelen.huginn.ui.system.tabGoesOn
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -44,6 +47,7 @@ import kotlin.math.floor
 import androidx.compose.material3.Icon
 import androidx.compose.foundation.layout.size
 import com.silencelen.huginn.ui.system.Scale
+import com.silencelen.huginn.ui.system.focusMark
 
 /**
  * A cluster, seen whole: what it is doing, who is stuck, and the proposal waiting
@@ -98,12 +102,7 @@ fun ProjectDashboardView(
     }
     val members = remember(dashboard.members) { ProjectRules.ordered(dashboard.members) }
     Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-        Text(
-            dashboardCaption(dashboard, nowMs),
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp),
-        )
+        Caption(dashboard, nowMs)
         dashboard.project?.cwd?.trim()?.takeIf { it.isNotEmpty() }?.let {
             Text(
                 it,
@@ -133,7 +132,7 @@ fun ProjectDashboardView(
         // Only when the daemon actually walked the transcripts. A header of zeroes
         // is worse than no header: it reads as a cluster that has done nothing.
         dashboard.totals?.let {
-            StatsHeader(it, null, nowMs)
+            StatsHeader(it, null, it.activeAgents)
             Spacer(Modifier.height(10.dp))
         }
         manifest?.let {
@@ -216,7 +215,7 @@ class ProjectMemberActions(
 /** ⚠ SAYS WHAT IT DOES: a request to finish, not a kill. */
 const val PROJECT_END_VERB: String = "Ask to wrap up"
 
-const val PROJECT_END_NOTE: String = "Asked to finish and end; the row stays until it has."
+const val PROJECT_END_NOTE: String = "Asked to finish and end. It stays here until it has."
 
 const val PROJECT_REROLE_VERB: String = "Re-role"
 
@@ -229,18 +228,19 @@ const val PROJECT_REROLE_VERB: String = "Re-role"
 @Composable
 private fun AddMemberRow(actions: ProjectMemberActions, members: List<ProjectDashboardMember>) {
     val onAdd = actions.onAddMember ?: return
-    var open by remember { mutableStateOf(false) }
-    var role by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
-    var model by remember { mutableStateOf<String?>(null) }
-    var effort by remember { mutableStateOf<String?>(null) }
-    var cwd by remember { mutableStateOf("") }
+    // Saved, here and in the forms under it: this page is left for a member's session, and they come back to it.
+    var open by rememberSaveable { mutableStateOf(false) }
+    var role by rememberSaveable { mutableStateOf("") }
+    var description by rememberSaveable { mutableStateOf("") }
+    var model by rememberSaveable { mutableStateOf<String?>(null) }
+    var effort by rememberSaveable { mutableStateOf<String?>(null) }
+    var cwd by rememberSaveable { mutableStateOf("") }
     val taken = remember(members) { members.map { it.role } }
     val problem = when {
         !open -> null
         else -> ProjectRules.roleProblem(role, taken)
             ?: ProjectRules.capProblem(members.size, 1)
-            ?: description.trim().takeIf { it.isEmpty() }?.let { "Say what the member should do: that is its whole first message." }
+            ?: description.trim().takeIf { it.isEmpty() }?.let { "Say what the member should do. It gets exactly this as its first message." }
             ?: cwd.trim().takeIf { it.isNotEmpty() }?.let { ProjectRules.cwdProblem(it) }
     }
 
@@ -264,7 +264,7 @@ private fun AddMemberRow(actions: ProjectMemberActions, members: List<ProjectDas
                 value = description, onValueChange = { description = it },
                 label = { Text("What it should do") },
                 minLines = 2, maxLines = 6,
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("member.add.description"),
+                modifier = Modifier.fillMaxWidth().tabGoesOn().padding(top = 4.dp).testTag("member.add.description"),
             )
             WordChips("Model", MEMBER_MODELS, model) { model = it }
             WordChips("Effort", MEMBER_EFFORTS, effort) { effort = it }
@@ -327,9 +327,9 @@ val MEMBER_EFFORTS: List<String> = listOf("low", "medium", "high", "xhigh", "max
  */
 @Composable
 private fun AdoptMemberRow(actions: ProjectMemberActions, members: List<ProjectDashboardMember>) {
-    var open by remember { mutableStateOf(false) }
-    var role by remember { mutableStateOf("") }
-    var picked by remember { mutableStateOf<String?>(null) }
+    var open by rememberSaveable { mutableStateOf(false) }
+    var role by rememberSaveable { mutableStateOf("") }
+    var picked by rememberSaveable { mutableStateOf<String?>(null) }
     var picking by remember { mutableStateOf(false) }
 
     val free = remember(actions.liveSessions, members) {
@@ -352,7 +352,7 @@ private fun AdoptMemberRow(actions: ProjectMemberActions, members: List<ProjectD
                     actions.clearRefusal()
                 },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-            ) { Text(if (open) "Cancel" else if (actions.onAddMember != null) "Adopt a running session" else "Add member") }
+            ) { Text(if (open) "Cancel" else if (actions.onAddMember != null) "Bring in a running session" else "Add member") }
         }
         if (open) {
             // ⚠ A PICKER, NOT A FREE-TEXT FIELD. The daemon adopts a session BY
@@ -430,11 +430,11 @@ private fun DashboardMemberRow(
     onOpen: () -> Unit,
     membership: ProjectMemberActions? = null,
 ) {
-    var open by remember(member.name) { mutableStateOf(false) }
+    var open by rememberSaveable(member.name) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
         Row(
             // Static for an ended member whose session is gone (ProjectRules.opensSession).
-            Modifier.fillMaxWidth().let { if (ProjectRules.opensSession(member)) it.clickable(onClick = onOpen) else it }
+            Modifier.fillMaxWidth().let { if (ProjectRules.opensSession(member)) it.focusMark().clickable(role = Role.Button, onClick = onOpen) else it }
                 .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -450,7 +450,7 @@ private fun DashboardMemberRow(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    memberSubtitle(member, nowMs),
+                    memberSubtitle(member, ageNow(nowMs, (member.endedAt ?: member.lastActivityTs)?.times(1000L))),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -461,7 +461,7 @@ private fun DashboardMemberRow(
                 if (open) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
                 contentDescription = if (open) "Collapse" else "Expand",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.clickable { open = !open }.padding(horizontal = 6.dp, vertical = 4.dp).size(Scale.iconLarge),
+                modifier = Modifier.focusMark().clickable { open = !open }.padding(horizontal = 6.dp, vertical = 4.dp).size(Scale.iconLarge),
             )
         }
         // ⚠⚠ HEIGHT ONLY — see the file KDoc and DisclosureHeightOnlyTest.
@@ -487,8 +487,8 @@ private fun DashboardMemberRow(
                     // Re-role: a new task, typed into the member as owner-approved.
                     val onRerole = membership.onRerole
                     if (onRerole != null && !ProjectRules.ended(member)) {
-                        var reroling by remember(member.name) { mutableStateOf(false) }
-                        var task by remember(member.name) { mutableStateOf("") }
+                        var reroling by rememberSaveable(member.name) { mutableStateOf(false) }
+                        var task by rememberSaveable(member.name) { mutableStateOf("") }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             TextButton(
                                 onClick = { reroling = !reroling },
@@ -502,7 +502,7 @@ private fun DashboardMemberRow(
                                 value = task, onValueChange = { task = it },
                                 label = { Text("New task for ${memberLabel(member)}") },
                                 minLines = 2, maxLines = 6,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().tabGoesOn(),
                             )
                             TextButton(
                                 onClick = { onRerole(member, task.trim()); reroling = false; task = "" },
@@ -546,6 +546,16 @@ private fun DashboardMemberRow(
             }
         }
     }
+}
+
+@Composable
+private fun Caption(dashboard: ProjectDashboard, nowMs: Long) {
+    Text(
+        dashboardCaption(dashboard, ageNow(nowMs, dashboard.generatedAt * 1000L)),
+        style = MaterialTheme.typography.bodyMedium,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp),
+    )
 }
 
 /**

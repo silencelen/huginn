@@ -3,6 +3,7 @@ package com.silencelen.huginn.ui
 import com.silencelen.huginn.data.DegradedAsk
 import com.silencelen.huginn.data.PanePrompt
 import com.silencelen.huginn.data.PlanPending
+import com.silencelen.huginn.data.Session
 import com.silencelen.huginn.data.SessionQuestion
 
 /**
@@ -222,6 +223,37 @@ object PromptGate {
      */
     fun cardQuestion(questions: List<SessionQuestion>): SessionQuestion? =
         questions.filter { it.bound && it.fingerprint?.isNotEmpty() == true }.minByOrNull { it.since }
+
+    /** The first of [questions] in one row, for the row of its session in a list, and how many wait. Null where there is none. */
+    fun rowLine(questions: List<SessionQuestion>): String? {
+        val first = questions.minByOrNull { it.since } ?: return null
+        val says = PromptDisplay.marked(first.headline().replace(Regex("\\s+"), " ").trim())
+        return if (questions.size > 1) "1 of ${questions.size}: $says" else says
+    }
+
+    private const val DAY_MS = 86_400_000L
+
+    /** What the row of [session] says while it waits for its person: its question, where the server says that. */
+    fun rowAsk(session: Session): String? = session.asks?.text?.takeIf { it.isNotBlank() && session.state == "attention" && session.needs == null }
+        ?.let { PromptDisplay.marked(it.replace(Regex("\\s+"), " ").trim()) }
+
+    /** And since when, or until when it waits. For behind the question, where nothing is cut. */
+    fun rowSince(session: Session, nowMs: Long, fmt: TimeFormat): String? {
+        val asks = session.asks ?: return null
+        asks.waitsUntil?.takeIf { it > nowMs }?.let { return "until ${TimeWords.atClock(it, fmt)}" }
+        return asks.since.takeIf { it > 0 }?.let { if (nowMs - it < DAY_MS) "since ${TimeWords.atClock(it, fmt)}" else sinceDays(TimeWords.agoMs(it, nowMs)) }
+    }
+
+    /** In how many milliseconds [rowSince] says something else, or null: once its time is up, and with each day it has waited. */
+    fun rowSinceNextIn(session: Session, nowMs: Long): Long? {
+        val asks = session.asks ?: return null
+        asks.waitsUntil?.takeIf { it > nowMs }?.let { return it - nowMs }
+        val waited = nowMs - (asks.since.takeIf { it > 0 } ?: return null)
+        return if (waited < 0) DAY_MS - waited else DAY_MS - waited % DAY_MS
+    }
+
+    /** "Waits" stands before it: "since yesterday", "for 2 days". */
+    private fun sinceDays(ago: String): String = if (ago.endsWith(" ago")) "for ${ago.removeSuffix(" ago")}" else "since $ago"
 
     /**
      * "A question is pending" for a session: a readable pane prompt, the

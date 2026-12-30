@@ -26,6 +26,8 @@ import org.jetbrains.skia.Typeface
  * differently from its regular, and a character grid where bold text is a
  * fraction of a pixel wider per glyph drifts out of its columns across a long
  * line. Skewing for italic is synthetic for the same reason.
+ *
+ * What the bundled face lacks is drawn by [CellSigns], or else borrowed from the computer's own faces.
  */
 class SkiaCellPainter(textSizePx: Float) : CellPainter {
 
@@ -60,8 +62,46 @@ class SkiaCellPainter(textSizePx: Float) : CellPainter {
         else -> font
     }
 
-    override fun advanceOf(text: String, bold: Boolean, italic: Boolean): Float =
-        fontFor(bold, italic).measureTextWidth(text)
+    private val signs = CellSigns(cellWidth)
+
+    /** The computer's own faces for what the bundled one lacks, by character and style; null where no face has it. */
+    private val borrowed = HashMap<Int, Font?>()
+
+    private fun plain(text: String): Boolean = text.isEmpty() || text[0].code < 0x80
+
+    /**
+     * A face of this computer that has [sign], no wider than the cells the terminal gives it. Skia draws an empty box for what a face
+     * lacks and looks nowhere else, so whoever draws by hand has to.
+     */
+    private fun borrow(sign: Int, bold: Boolean, italic: Boolean): Font? =
+        borrowed.getOrPut(sign * 4 + (if (bold) 2 else 0) + (if (italic) 1 else 0)) {
+            val face = runCatching { FontMgr.default.matchFamilyStyleCharacter(null, FontStyle.NORMAL, null, sign) }.getOrNull()
+                ?.takeIf { it.getUTF32Glyph(sign) != 0.toShort() } ?: return@getOrPut null
+            val room = TerminalGrid.charWidth(sign).coerceAtLeast(1) * cellWidth
+            val wide = Font(face, font.size).measureTextWidth(String(Character.toChars(sign)))
+            Font(face, if (wide > room) font.size * room / wide else font.size).apply {
+                isEmboldened = bold
+                if (italic) skewX = -0.25f
+            }
+        }
+
+    /** [text] without the marks that [font] has no glyph for: they take no cell, and each would be a box over the sign it belongs to. */
+    private fun shown(text: String, font: Font): String {
+        if (text.length <= Character.charCount(text.codePointAt(0))) return text
+        val out = StringBuilder()
+        text.codePoints().forEach { if (out.isEmpty() || (font.getUTF32Glyph(it) != 0.toShort() && it !in 0xFE00..0xFE0F)) out.appendCodePoint(it) }
+        return out.toString()
+    }
+
+    override fun advanceOf(text: String, bold: Boolean, italic: Boolean): Float {
+        val own = fontFor(bold, italic)
+        if (plain(text)) return own.measureTextWidth(text)
+        val sign = text.codePointAt(0)
+        if (own.getUTF32Glyph(sign) != 0.toShort()) return own.measureTextWidth(shown(text, own))
+        if (signs.has(sign)) return cellWidth
+        val other = borrow(sign, bold, italic) ?: own
+        return other.measureTextWidth(shown(text, other))
+    }
 
     override fun drawRun(
         scope: DrawScope,
@@ -73,8 +113,15 @@ class SkiaCellPainter(textSizePx: Float) : CellPainter {
         italic: Boolean,
     ) {
         paint.color = color.toArgb()
+        val own = fontFor(bold, italic)
         scope.drawIntoCanvas {
-            it.nativeCanvas.drawString(text, x, baseline, fontFor(bold, italic), paint)
+            val sign = if (plain(text)) 0 else text.codePointAt(0)
+            when {
+                sign == 0 -> it.nativeCanvas.drawString(text, x, baseline, own, paint)
+                own.getUTF32Glyph(sign) != 0.toShort() -> it.nativeCanvas.drawString(shown(text, own), x, baseline, own, paint)
+                signs.has(sign) -> signs.draw(it.nativeCanvas, sign, x, baseline, color.toArgb(), bold)
+                else -> (borrow(sign, bold, italic) ?: own).let { f -> it.nativeCanvas.drawString(shown(text, f), x, baseline, f, paint) }
+            }
         }
     }
 

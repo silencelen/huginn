@@ -12,11 +12,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
+import com.silencelen.huginn.ui.system.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,7 +25,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.silencelen.huginn.ui.system.tabGoesOn
 import com.silencelen.huginn.ui.theme.huginnFilterChipColors
+import com.silencelen.huginn.ui.system.takesKeyboard
 
 /**
  * Starting a project: a name, what kind it is, the brief, and where it runs.
@@ -105,13 +107,13 @@ fun CreateProjectSheet(
                         supportingText = {
                             if (slug.isNotEmpty()) {
                                 Text(
-                                    "sessions will be called $slug/lead, $slug/<role>",
+                                    "Its sessions are called $slug/lead, $slug/<role>",
                                     style = MaterialTheme.typography.labelSmall,
                                 )
                             }
                         },
                         isError = nameProblem != null,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().takesKeyboard(),
                     )
                     nameProblem?.let { Problem(it) }
                     Spacer(Modifier.height(8.dp))
@@ -139,9 +141,9 @@ fun CreateProjectSheet(
                         value = brief,
                         onValueChange = { brief = it },
                         label = { Text("Brief") },
-                        placeholder = { Text("what this cluster is for, and what the lead should size") },
+                        placeholder = { Text("what it is for, and what the lead should plan") },
                         isError = briefProblem != null,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
+                        modifier = Modifier.fillMaxWidth().tabGoesOn().heightIn(min = 96.dp),
                     )
                     briefProblem?.let { Problem(it) }
                     Spacer(Modifier.height(8.dp))
@@ -206,5 +208,5 @@ private fun Problem(text: String) {
 
 /** What creating a project actually does, said before it is done. */
 const val CREATE_PROJECT_BLURB: String =
-    "This starts one session — the lead — and types the brief into it. It sizes the work " +
-        "and proposes the members; nothing else is started until you approve them."
+    "This starts one session, the lead, and gives it the brief. The lead plans the work and proposes who joins. Nothing else " +
+    "starts until you approve it."

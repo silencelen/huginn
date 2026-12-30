@@ -128,6 +128,76 @@ object PromptDisplay {
             (c in 0xFFF0..0xFFF8)
     }
 
+    /**
+     * A COMMAND as it is shown on a card ([visible] is for a prompt's prose): as written, with every sign that draws nothing of its own
+     * spelled out. The spaces a line begins with are kept, up to [INDENT] of them (a script reads by them); a longer run, and one of
+     * three or more in the middle, is the [GAP], since what follows it is out of sight. A tab is a sign one can see, because some fonts
+     * draw none at all and `rm<tab>-rf` would read as one word.
+     */
+    fun command(text: String): String {
+        val out = StringBuilder(text.length)
+        text.split('\n').forEachIndexed { n, line ->
+            if (n > 0) out.append('\n')
+            val lead = line.takeWhile { it == ' ' || it == '\t' }
+            if (lead.length in 1..INDENT && lead.length < line.length) {
+                out.append(lead.replace("\t", TAB))
+                visibleLine(line.substring(lead.length), out)
+            } else visibleLine(line, out)
+        }
+        return marked(out.toString().replace("\t", TAB))
+    }
+
+    /** [text] with what cannot be seen in it spelled out, and nothing else changed: for one that is drawn in some other way, such as a plan. */
+    fun marked(text: String): String {
+        if (text.none { isHidden(it) || it.isSurrogate() || it.code == 0x2028 || it.code == 0x2029 || it.code in 0xFE00..0xFE0F }) return text
+        val out = StringBuilder(text.length)
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            val next = text.getOrNull(i + 1)
+            if (ch.isHighSurrogate() && next != null && next.isLowSurrogate()) {
+                val code = 0x10000 + ((ch.code - 0xD800) shl 10) + (next.code - 0xDC00)
+                // Tag letters and the variation selectors beyond the first plane: a whole sentence can be written in them, unseen.
+                if (code in 0xE0000..0xE0FFF || code in 0x1D173..0x1D17A) out.append(mark(code)) else out.append(ch).append(next)
+                i += 2
+                continue
+            }
+            // One that says how the sign before it is drawn belongs to that; behind a letter there is nothing for it to do.
+            val selects = ch.code in 0xFE00..0xFE0F && i > 0 && (text[i - 1].code > 0x2000 || text[i - 1] in "0123456789#*")
+            out.append(if (!selects && (isHidden(ch) || ch.isSurrogate() || ch.code == 0x2028 || ch.code == 0x2029 || ch.code in 0xFE00..0xFE0F)) mark(ch) else ch.toString())
+            i++
+        }
+        return out.toString()
+    }
+
+    /**
+     * [shown] with every run of letters that are read from the right held together: to be drawn, never to be sent or copied. Between two
+     * Hebrew words a `/` or a `&&` turns round with them, and the parts of a path stand in an order in which nobody runs them.
+     */
+    fun inOrder(shown: String): String {
+        if (shown.none { fromRight(it) }) return shown
+        val out = StringBuilder(shown.length + 16)
+        var inside = false
+        for (ch in shown) {
+            val r = fromRight(ch)
+            if (r != inside) out.append(if (r) '\u2067' else '\u2069')
+            inside = r
+            out.append(ch)
+        }
+        if (inside) out.append('\u2069')
+        return out.toString()
+    }
+
+    private fun fromRight(ch: Char): Boolean = ch.code in 0x0590..0x08FF || ch.code in 0xFB1D..0xFDFF || ch.code in 0xFE70..0xFEFC
+
+    /** What a tab is shown as in a [command]. */
+    const val TAB: String = "→ "
+
+    /** So many spaces at the start of a line are a script's own. */
+    const val INDENT: Int = 24
+
+    private fun mark(code: Int): String = "⟨U+" + code.toString(16).uppercase() + "⟩"
+
     /** `⟨U+202E⟩` — the code point, spelled, where the character was. */
     fun mark(ch: Char): String = "⟨U+" + ch.code.toString(16).uppercase().padStart(4, '0') + "⟩"
 

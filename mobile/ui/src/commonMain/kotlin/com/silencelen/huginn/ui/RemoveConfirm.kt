@@ -4,7 +4,7 @@ import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 
 /**
@@ -57,10 +57,8 @@ fun RemoveConfirmDialog(
 
 /** What removing an app costs, and what it does not. One sentence, both shells. */
 const val REMOVE_APP_BODY: String =
-    "The row and its cached icon are removed from huginn. Nothing is stopped or " +
-        "uninstalled on the machine it runs on — you can add it again."
+    "It goes from this list only. The app itself runs on where it is, and you can add it again."
 
 /** The same for a pinned route. */
 const val REMOVE_ROUTE_BODY: String =
-    "The address is unpinned. If it is the one in use, huginn moves to the next " +
-        "route that answers; nothing on the host changes."
+    "If it is the one in use, this app goes on with the next one that answers. Nothing on the server changes."

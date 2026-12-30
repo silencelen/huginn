@@ -48,7 +48,7 @@ fun chatEmptyCopy(messagesGone: Boolean, mode: String): ChatEmptyCopy = when {
         // Claude Code deletes its own transcripts on its own schedule. And it
         // says where the one surviving line is, since the reader has just come
         // from a row that showed it.
-        "Claude Code has swept its transcript. The list keeps its last line; the conversation itself is gone.",
+        "Claude Code deletes old conversations, and has swept this one away. Only its last line is left, in the list.",
     )
     mode == "act" -> ChatEmptyCopy("Act mode", "Runs on the host with tools: files, commands, the web.")
     else -> ChatEmptyCopy("Ask mode", "Reads files and the web; changes nothing.")

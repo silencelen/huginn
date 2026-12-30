@@ -19,10 +19,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.ui.theme.Severity
 import com.silencelen.huginn.ui.theme.severityColor
+import com.silencelen.huginn.ui.system.focusMark
 
 /**
  * The "context used" reading (the statusline's `ctx N%`) and the "Compacting…"
@@ -39,6 +42,15 @@ import com.silencelen.huginn.ui.theme.severityColor
 /** Above this fraction used, the meter tints to error (compaction is near). */
 private const val CONTEXT_HIGH = 80
 
+/** What stands in a percent's place while nobody can know it. */
+internal const val CONTEXT_UNKNOWN: String = "not known yet"
+
+/**
+ * Whether [percent] says how full a session's context is. 0 does not: no session has nothing in it (its instructions alone take
+ * some), and right after a compaction that is what is reported until the next answer has been counted.
+ */
+internal fun contextKnown(percent: Int?): Boolean = percent != null && percent > 0
+
 /**
  * A thin context-usage bar with its percentage, for a session/chat header or
  * detail row. Renders nothing when [percent] is null.
@@ -51,12 +63,13 @@ private const val CONTEXT_HIGH = 80
 fun ContextMeter(percent: Int?, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
     if (percent == null) return
     val p = percent.coerceIn(0, 100)
+    val known = contextKnown(percent)
     val high = p >= CONTEXT_HIGH
     // The severity ramp (theme/StateColors.kt): 80 % is a warning, not a failure.
     val fill = severityColor(if (high) Severity.WARNING else Severity.NORMAL)
     val target = if (onClick == null) modifier else modifier
         .clip(RoundedCornerShape(6.dp))
-        .clickable(onClick = onClick)
+        .focusMark().clickable(role = Role.Button, onClick = onClick)
         .padding(horizontal = 4.dp, vertical = 2.dp)
         .testTag("context.meter")
     Row(target, verticalAlignment = Alignment.CenterVertically) {
@@ -77,7 +90,7 @@ fun ContextMeter(percent: Int?, modifier: Modifier = Modifier, onClick: (() -> U
         }
         Spacer(Modifier.width(6.dp))
         Text(
-            "$p%",
+            if (known) "$p%" else CONTEXT_UNKNOWN,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = if (high) FontWeight.SemiBold else FontWeight.Normal,
             color = if (high) severityColor(Severity.WARNING)
@@ -92,13 +105,13 @@ fun ContextMeter(percent: Int?, modifier: Modifier = Modifier, onClick: (() -> U
  * button: the context card opens from the header and strip meters only, by design.
  */
 @Composable
-fun ContextBadge(percent: Int?, modifier: Modifier = Modifier) {
-    if (percent == null) return
+fun ContextBadge(percent: Int?, modifier: Modifier = Modifier, style: TextStyle = MaterialTheme.typography.labelSmall) {
+    if (percent == null || !contextKnown(percent)) return
     val p = percent.coerceIn(0, 100)
     val high = p >= CONTEXT_HIGH
     Text(
         "ctx $p%",
-        style = MaterialTheme.typography.labelSmall,
+        style = style,
         fontWeight = if (high) FontWeight.SemiBold else FontWeight.Normal,
         color = if (high) severityColor(Severity.WARNING)
         else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -123,21 +136,26 @@ fun CompactingChip(modifier: Modifier = Modifier) {
         shape = RoundedCornerShape(6.dp),
         modifier = modifier,
     ) {
-        Row(
-            Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CircularProgressIndicator(
-                Modifier.height(11.dp).width(11.dp),
-                strokeWidth = 1.5.dp,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                "Compacting…",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        CompactingWords(Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+    }
+}
+
+/** The same without the pill, for a line of words: no higher than they are. */
+@Composable
+fun CompactingWords(modifier: Modifier = Modifier, style: TextStyle = MaterialTheme.typography.labelSmall) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(
+            Modifier.height(11.dp).width(11.dp),
+            strokeWidth = 1.5.dp,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            "Compacting…",
+            style = style,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }

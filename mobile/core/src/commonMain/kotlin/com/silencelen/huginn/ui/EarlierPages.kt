@@ -1,6 +1,7 @@
 package com.silencelen.huginn.ui
 
 import com.silencelen.huginn.data.PersonIndex
+import com.silencelen.huginn.data.PersonMark
 import com.silencelen.huginn.data.TranscriptPage
 import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CoroutineScope
@@ -468,9 +469,10 @@ class EarlierPager(
 
 /**
  * The person's index for one open session (`GET .../transcript/index`), for the
- * ruler: asked on open, again when the tail brings a new message of the person
- * ([brings]), and forgotten on [reset] (another session, or another Claude
- * session under the same name).
+ * ruler: asked whole on open, then carried on from the tail's own pages ([page]),
+ * and forgotten on [reset] (another session, or another Claude session under the
+ * same name). It is some 60 bytes for each message of a session's whole life, and
+ * was asked for again at every new one of them.
  *
  * One ask at a time; asks that arrive meanwhile fold into one more. A daemon
  * older than the route answers null ([com.silencelen.huginn.data.HuginnClient.sessionTranscriptIndex])
@@ -488,6 +490,93 @@ class PersonIndexFeed(
     @Volatile private var again = false
     @Volatile private var generation = 0L
     private var supported = true
+
+    // What follows is guarded by this object: the tail's loop and an answer's job can be on two threads.
+
+    /** Where the last page of the tail ended: the next one goes on from there, or something is missing. */
+    private var reached: Long? = null
+    private var asking = false
+
+    /** The pages that came while an ask was on its way: its answer may end before them. */
+    private val meanwhile = ArrayList<News>()
+
+    /** The messages that wait to be delivered, oldest first: where they stand, and their text. A page names them by that alone. */
+    private val waiting = ArrayList<Pair<Long?, String?>>()
+
+    /**
+     * What a page has for the index: its messages, the ones delivered in it (where they stand, and when), and the ones pulled
+     * back. [unclear]: it may not go on from the last one, or a message in it may be one that waited, written down again.
+     */
+    private class News(val page: TranscriptPage, val delivered: List<Pair<Long?, Long?>>, val pulled: List<Long?>, val unclear: Boolean)
+
+    /** The last ask failed: the next message of the person's asks again, not every page. */
+    private var owed = false
+
+    /**
+     * A page of the tail has come. The first of an open ([start]) has the whole index asked for. After that a message in it is
+     * put at the end of the index that is held, and the whole is asked for only when that cannot be right: something was
+     * missed, the file was rewound or compacted, or the two do not fit.
+     */
+    fun page(page: TranscriptPage, start: Boolean) {
+        val ask = synchronized(this) {
+            val follows = reached == null || page.windowStart == reached
+            val rewound = reached.let { it != null && page.nextOffset < it }
+            reached = page.nextOffset
+            if (start || rewound || !follows) waiting.clear()
+            // The queue gives copies of one message up in the order they were sent.
+            fun leaves(text: String) = waiting.indexOfFirst { it.second == text }.let { if (it < 0) null else waiting.removeAt(it).first }
+            val delivered = page.deliveredQueued.mapIndexed { i, t -> leaves(t) to page.deliveredAt.getOrNull(i) }
+            val pulled = page.pulledQueued.map(::leaves)
+            // A queue that is emptied with one message from this page and one from before has the older one here once more.
+            val twice = page.events.count { it.kind == "user" && !it.queued && !it.sidechain && leaves(it.text.orEmpty()) != null } > 0
+            val news = News(page, delivered, pulled, unclear = !follows || twice)
+            page.events.filter { it.queued && it.kind == "user" }.mapTo(waiting) { it.at to it.text }
+            if (asking) meanwhile += news
+            when {
+                start || rewound -> true
+                asking -> false
+                owed -> brings(page)
+                else -> !append(news)
+            }
+        }
+        if (ask) refresh()
+    }
+
+    /** Puts what the page brings at the end of the held index; false when the two do not fit. */
+    private fun append(news: News): Boolean {
+        val page = news.page
+        val held = _index.value ?: return !brings(page)
+        if (page.nextOffset <= held.size) return true
+        val own = page.events.filter { it.kind == "user" && !it.sidechain }
+        if (page.windowStart > held.size || page.events.any { it.fold == "compact" } || own.any { it.at == null }) return false
+        if (news.unclear) return false
+        if (own.isEmpty() && news.delivered.isEmpty() && news.pulled.isEmpty()) {
+            _index.value = held.copy(size = page.nextOffset)
+            return true
+        }
+        val (known, new) = own.partition { it.at!! < held.size }
+        val messages = held.messages.toMutableList()
+        fun place(at: Long) = messages.binarySearchBy(at) { it.at }
+        // Older than what the server keeps: it has no mark.
+        fun dropped(at: Long) = held.dropped > 0 && messages.isNotEmpty() && at < messages.first().at
+        for (e in known) {
+            val i = place(e.at!!)
+            if (i < 0 && dropped(e.at)) continue
+            if (i < 0 || messages[i].text != preview(e.text.orEmpty())) return false
+            // It waited when the index was made, and may have been delivered since.
+            messages[i] = messages[i].copy(ts = e.ts)
+        }
+        for ((at, ts) in news.delivered) {
+            val i = place(at ?: return false)
+            if (i >= 0 && ts != null) messages[i] = messages[i].copy(ts = ts) else if (i < 0 && !dropped(at)) return false
+        }
+        for (at in news.pulled) place(at ?: return false).let { if (it >= 0) messages.removeAt(it) }
+        // By their place in the file: one that was delivered stands in the page where that happened.
+        new.sortedBy { it.at }.mapTo(messages) { PersonMark(it.at!!, it.ts, preview(it.text.orEmpty())) }
+        val over = (messages.size - MOST).coerceAtLeast(0)
+        _index.value = held.copy(messages = if (over > 0) messages.drop(over) else messages, size = page.nextOffset, dropped = held.dropped + over)
+        return true
+    }
 
     /**
      * Returns once the ask in flight WHEN CALLED has answered (a failure and an
@@ -508,15 +597,24 @@ class PersonIndexFeed(
             return
         }
         again = false
+        synchronized(this) { asking = true }
         val gen = generation
         val ask = scope.launch {
             val r = runCatching { fetch() }
             if (r.isFailure) currentCoroutineContext().ensureActive()
             if (gen != generation) return@launch
-            r.onSuccess { got ->
-                if (got == null) supported = false
-                _index.value = got
+            val misfit = synchronized(this@PersonIndexFeed) {
+                asking = false
+                owed = r.isFailure
+                r.onSuccess { got ->
+                    if (got == null) supported = false
+                    _index.value = got
+                }
+                val came = meanwhile.toList()
+                meanwhile.clear()
+                r.getOrNull() != null && came.any { !append(it) }
             }
+            if (misfit) again = true
         }
         job = ask
         // The asks that arrived meanwhile fold into ONE more, as its own job. Not
@@ -529,6 +627,7 @@ class PersonIndexFeed(
         job?.cancel()
         job = null
         again = false
+        synchronized(this) { reached = null; asking = false; owed = false; meanwhile.clear(); waiting.clear() }
         supported = true
         _index.value = null
     }
@@ -536,6 +635,37 @@ class PersonIndexFeed(
     companion object {
         /** Whether a tail page carries a new message of the person's, which moves the index. */
         fun brings(page: TranscriptPage): Boolean = page.events.any { it.kind == "user" && !it.sidechain }
+
+        /** The server's own numbers (lib/personindex.js): the messages it keeps, and how long the words of one are. */
+        private const val MOST = 5000
+        private const val WORDS = 60
+
+        /** One clean line of a message, as the server makes it: without what cannot be seen, blanks as one, an ellipsis when cut. */
+        internal fun preview(text: String): String {
+            val out = StringBuilder()
+            var gap = false
+            val end = minOf(text.length, WORDS * 8)
+            var i = 0
+            while (i < end) {
+                val pair = text[i].isHighSurrogate() && i + 1 < end && text[i + 1].isLowSurrogate()
+                val c = if (pair) 0x10000 + ((text[i].code - 0xd800) shl 10) + (text[i + 1].code - 0xdc00) else text[i].code
+                val n = if (pair) 2 else 1
+                if (unseen(c) || blank(c)) {
+                    gap = out.isNotEmpty()
+                } else {
+                    if (out.length + n + (if (gap) 1 else 0) > WORDS) return out.append('…').toString()
+                    if (gap) out.append(' ')
+                    out.append(text, i, i + n)
+                    gap = false
+                }
+                i += n
+            }
+            return out.toString()
+        }
+
+        private fun unseen(c: Int) = c < 0x20 || c in 0x7f..0x9f || c in 0x200b..0x200f || c in 0x2028..0x202e || c in 0x2060..0x206f || c == 0xfeff || c == 0x061c || c in 0xe0000..0xe007f
+
+        private fun blank(c: Int) = c == 0x20 || c == 0xa0 || c == 0x1680 || c in 0x2000..0x200a || c == 0x202f || c == 0x205f || c == 0x3000
     }
 }
 

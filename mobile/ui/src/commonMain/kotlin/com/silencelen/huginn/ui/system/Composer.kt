@@ -3,6 +3,7 @@ package com.silencelen.huginn.ui.system
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -21,7 +22,6 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -40,6 +41,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.remember
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.SideEffect
+import com.silencelen.huginn.ui.BoxText
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.material3.TextFieldColors
@@ -64,6 +72,26 @@ data class ComposerNotice(val text: String, val onDismiss: (() -> Unit)? = null)
  */
 fun firstNotice(vararg notices: ComposerNotice?): ComposerNotice? = notices.firstOrNull { it != null }
 
+/** What the message box says while Claude works, in as many words as there is room for: beside three buttons and Stop a narrow phone has hardly any. */
+val SENT_LATER: List<String> = listOf("Sent when Claude is done", "Sent when done", "Sent later", "Later")
+
+/** [words] on one line, or the first of [shorter] that is not cut off there. */
+@Composable
+private fun Placeholder(words: String, shorter: List<String>) {
+    val style = MaterialTheme.typography.bodyLarge
+    @Composable
+    fun line(said: String) = Text(said, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant, style = style)
+    if (shorter.isEmpty()) line(words) else BoxWithConstraints {
+        val measurer = rememberTextMeasurer()
+        val room = constraints.maxWidth
+        line(
+            remember(words, shorter, room, style, measurer) {
+                (listOf(words) + shorter).firstOrNull { measurer.measure(it, style, softWrap = false, maxLines = 1).size.width <= room }.orEmpty()
+            },
+        )
+    }
+}
+
 /**
  * THE ONE COMPOSER (UI-AUDIT.md section 3, "Composer"; brief PR 4): Chat, Session
  * and Terminal on the phone draw through this.
@@ -81,6 +109,7 @@ fun firstNotice(vararg notices: ComposerNotice?): ComposerNotice? = notices.firs
  * them ([canSend], [stopInstead]), is the caller's send contract and is passed
  * through untouched.
  *
+ * @param placeholderShorter the same in fewer words, longest first, for a field in which [placeholder] has no room. Where none of them has any, nothing stands there.
  * @param stopInstead show Stop in Send's place.
  * @param sendAlongsideStop when [stopInstead] and [canSend] are both true, keep
  *   Send beside Stop rather than hiding it — for a composer where something other
@@ -97,6 +126,7 @@ fun Composer(
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
     placeholder: String? = null,
+    placeholderShorter: List<String> = emptyList(),
     enabled: Boolean = true,
     canSend: Boolean = value.isNotBlank(),
     sendLabel: String = "Send",
@@ -143,6 +173,12 @@ fun Composer(
             // OutlinedTextField is 56 dp at minimum, which sat every 46 dp control
             // 5 dp below the field's centre. One gap (Scale.s8) between everything.
             val interaction = remember { MutableInteractionSource() }
+            // With its caret, for the text changes by itself, too: a message comes back, words are dictated, a page is quoted. The field alone
+            // leaves the caret at the same count of letters, and what one went on typing stood in the middle of the message. See [BoxText].
+            var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+            val shown = BoxText.follows(field, value)
+            SideEffect { if (field != shown) field = shown }
+            var said by remember(value) { mutableStateOf(value) }
             Row(
                 rowModifier
                     .fillMaxWidth()
@@ -152,8 +188,8 @@ fun Composer(
             ) {
                 leading()
                 BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
+                    value = shown,
+                    onValueChange = { now -> field = now; val other = now.text != said; said = now.text; if (other) onValueChange(said) },
                     modifier = fieldModifier.weight(1f).heightIn(min = COMPOSER_VERB),
                     enabled = enabled,
                     maxLines = maxLines,
@@ -171,15 +207,7 @@ fun Composer(
                             visualTransformation = VisualTransformation.None,
                             interactionSource = interaction,
                             placeholder = if (placeholder != null) {
-                                {
-                                    Text(
-                                        placeholder,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        color = scheme.onSurfaceVariant,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                    )
-                                }
+                                { Placeholder(placeholder, placeholderShorter) }
                             } else {
                                 null
                             },

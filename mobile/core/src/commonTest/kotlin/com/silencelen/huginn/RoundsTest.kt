@@ -193,6 +193,14 @@ class RoundsTest {
         assertTrue(roundLastLine(bad).startsWith("Unreported: "), roundLastLine(bad))
     }
 
+    /** The server's report of a crash: short of its goal and without a report. Nobody looked at the goal. */
+    @Test
+    fun `a round that crashed says that it failed, and why`() {
+        fun line(headline: String) = roundLastLine(round().copy(lastRun = RoundRun(goalMet = false, malformed = true, status = "action", headline = headline)))
+        assertEquals("Run failed: claude exited 1", line("run failed: claude exited 1"))
+        for (nothing in listOf("", "  ", "\n")) assertEquals("Run failed", line(nothing))
+    }
+
     @Test
     fun itemsSurviveTheRoundTrip() {
         val r = round(last = RoundRun(at = now / 1000, status = "action", headline = "h",

@@ -13,7 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
@@ -77,7 +77,7 @@ fun PendingChangeCard(
     busy: Boolean = false,
     /** The daemon's refusal, shown verbatim. */
     refusal: String? = null,
-) {
+) = Grounded(change.token to change.rev) { ground ->
     // Which roles' text blocks have been scrolled to their end, for THIS proposal:
     // a new token is a new card and the reading starts over.
     val read = remember(change.token, change.rev) { mutableStateMapOf<String, Boolean>() }
@@ -86,7 +86,7 @@ fun PendingChangeCard(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(12.dp),
-        modifier = modifier.padding(horizontal = 14.dp).fillMaxWidth().testTag("change.card"),
+        modifier = modifier.padding(horizontal = 14.dp).fillMaxWidth().testTag("change.card").pressGround(ground),
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(Modifier.fillMaxWidth()) {
@@ -97,7 +97,7 @@ fun PendingChangeCard(
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    "rev ${change.rev}",
+                    "version ${change.rev}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -156,13 +156,13 @@ fun PendingChangeCard(
             )
             Row(horizontalArrangement = Arrangement.Start, verticalAlignment = Alignment.CenterVertically) {
                 TextButton(
-                    onClick = { onApprove(change.rev, change.token) },
+                    onClick = { ground.answer { onApprove(change.rev, change.token) } },
                     enabled = !busy && unshown == null,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     modifier = Modifier.testTag("change.approve"),
                 ) { Text(PendingChangeRules.APPROVE) }
                 TextButton(
-                    onClick = { onDecline(change.token) },
+                    onClick = { ground.answer { onDecline(change.token) } },
                     enabled = !busy,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     modifier = Modifier.testTag("change.decline"),

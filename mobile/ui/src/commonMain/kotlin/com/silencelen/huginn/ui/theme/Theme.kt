@@ -14,10 +14,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.silencelen.huginn.ui.resources.Res
@@ -33,9 +35,8 @@ import com.silencelen.huginn.ui.VerbTone
 
 // Moss & Heather: a dark grey ground with a breath of green in it, cool bone ink,
 // moss as the one accent, heather as the second voice. A terminal that does not
-// look like a terminal emulator. Dark is the primary target (this app is read at
-// night, on a phone, next to a laptop running the same sessions) but light is
-// fully styled because Android will hand us either.
+// look like a terminal emulator. Dark was first; light is its equal, a cool white
+// on the phone and paper on the desktop (Looks.kt).
 //
 // Every value here is a token from assets/brand/source/color/
 // color-04-moss-heather/tokens.json, proved by that folder's contrast.txt: text
@@ -205,7 +206,8 @@ fun verbInk(tone: VerbTone, scheme: ColorScheme): Color = when (tone) {
  * palette rather than a rainbow, chosen so the classes that carry meaning
  * (comment, string, keyword, number) separate at a glance without the code block
  * turning into decoration. Every one is >= 4.5:1 on the code ground
- * (`surfaceContainerLowest`), by the same proof as the scheme.
+ * (`surfaceContainerLowest`) and on a tool's card (`surfaceContainer`), where
+ * a command and what it said stand, on a desk also under the pointer.
  */
 data class SyntaxColors(
     val keyword: Color,
@@ -222,7 +224,7 @@ val DarkSyntax = SyntaxColors(
     keyword = Color(0xFFC3A8E8),
     string = Color(0xFF9FD3AD),
     number = Color(0xFFE3C58A),
-    comment = Color(0xFF8C958F),
+    comment = Color(0xFF939C96),
     function = Color(0xFF86B5E6),
     meta = Color(0xFF7FC9B8),
     added = Color(0xFF9FD3AD),
@@ -233,7 +235,7 @@ val LightSyntax = SyntaxColors(
     keyword = Color(0xFF5B3E8A),
     string = Color(0xFF1F5A3A),
     number = Color(0xFF8A5A00),
-    comment = Color(0xFF6B746E),
+    comment = Color(0xFF616A64),
     function = Color(0xFF2A5FA5),
     meta = Color(0xFF176B66),
     added = Color(0xFF1F5A3A),
@@ -348,9 +350,10 @@ fun HuginnTypography(sans: FontFamily, mono: FontFamily): Typography {
 }
 
 /**
- * @param darkTheme the phone follows the system; the desktop passes `true`
- *   outright, because a light scheme nobody has asked for is a scheme nobody has
- *   checked.
+ * @param darkTheme what the person chose, or the machine is (`ThemeChoice`).
+ * @param light which light one, where it is not dark: the phone's cool white, or
+ *   the desktop's paper ([PaperLook]).
+ * @param textScale the letters, by so much larger than the machine sets them.
  * @param monoStyle [MonoStylePhone] or [MonoStyleDesktop]; see above.
  * @param rootSurface wrap the content in a [Surface]. **Load-bearing on desktop
  *   and silent when missing.** Material3's `Text` falls back to
@@ -367,8 +370,12 @@ fun HuginnTheme(
     rootSurface: Boolean = false,
     /** How rows sit on this platform (ui/system/Scale.kt): phone 16/10, desktop 12/6. */
     rowMetrics: com.silencelen.huginn.ui.system.RowMetrics = com.silencelen.huginn.ui.system.PhoneRowMetrics,
+    light: HuginnLook = LightLook,
+    textScale: Float = 1f,
     content: @Composable () -> Unit,
 ) {
+    val look = if (darkTheme) DarkLook else light
+    val density = LocalDensity.current
     val mono = plexMonoFamily()
     val sans = plexSansFamily()
     val typography = remember(sans, mono) { HuginnTypography(sans = sans, mono = mono) }
@@ -381,12 +388,15 @@ fun HuginnTheme(
     }
     CompositionLocalProvider(
         com.silencelen.huginn.ui.system.LocalRowMetrics provides rowMetrics,
-        LocalSyntaxColors provides if (darkTheme) DarkSyntax else LightSyntax,
-        LocalHuginnColors provides if (darkTheme) DarkHuginnColors else LightHuginnColors,
+        LocalSyntaxColors provides look.syntax,
+        LocalHuginnColors provides look.colors,
         LocalMonoStyle provides resolvedMono,
+        // Always given, or what is on the screen begins anew when the size leaves 100 %.
+        // At 100 % it is the machine's own: Android's makes large text larger by less than small text.
+        LocalDensity provides remember(density, textScale) { if (textScale == 1f) density else Density(density.density, density.fontScale * textScale) },
     ) {
         MaterialTheme(
-            colorScheme = if (darkTheme) HuginnDarkColorScheme else HuginnLightColorScheme,
+            colorScheme = look.scheme,
             typography = typography,
         ) {
             if (rootSurface) {

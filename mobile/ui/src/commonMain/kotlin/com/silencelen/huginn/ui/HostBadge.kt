@@ -77,7 +77,7 @@ fun SealedNote(
                 modifier = Modifier.weight(1f).padding(vertical = 8.dp),
             )
             if (onContinue != null) {
-                androidx.compose.material3.TextButton(onClick = onContinue) { Text("Carry on") }
+                com.silencelen.huginn.ui.system.TextButton(onClick = onContinue) { Text("Go on") }
             }
         }
     }

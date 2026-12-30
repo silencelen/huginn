@@ -87,8 +87,9 @@ object SettingsSearch {
         limit: Int = DEFAULT_LIMIT,
     ): List<Hit> {
         val normalised = normalise(query)
-        if (normalised.isEmpty() || limit <= 0) return emptyList()
-        val terms = normalised.split(' ')
+        // Split as the titles and keywords are: "heads-up" was one word here and two there, so nothing began with it.
+        val terms = tokens(normalised)
+        if (terms.isEmpty() || limit <= 0) return emptyList()
 
         val out = ArrayList<Hit>()
         for (category in SettingsCatalog.categories) {

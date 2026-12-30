@@ -15,10 +15,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.semantics.Role
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -43,6 +44,7 @@ import androidx.compose.material3.Icon
 import com.silencelen.huginn.ui.system.Scale
 import com.silencelen.huginn.ui.system.ListRow
 import com.silencelen.huginn.ui.system.LocalRowMetrics
+import com.silencelen.huginn.ui.system.focusMark
 
 /**
  * The projects, each one folding open to the sessions it is made of.
@@ -228,7 +230,7 @@ private fun ProjectRowItem(
     val ordered = remember(members) { ProjectRules.ordered(members.orEmpty()) }
     Column(Modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().clickable(onClick = onOpen)
+            Modifier.fillMaxWidth().focusMark().clickable(role = Role.Button, onClick = onOpen)
                 .padding(start = LocalRowMetrics.current.inset, end = 10.dp, top = LocalRowMetrics.current.vertical, bottom = LocalRowMetrics.current.vertical),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -238,7 +240,7 @@ private fun ProjectRowItem(
                 if (expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
                 contentDescription = if (expanded) "Collapse" else "Expand",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.clickable(onClick = onToggle).padding(horizontal = 4.dp, vertical = 2.dp).size(Scale.iconLarge),
+                modifier = Modifier.focusMark().clickable(role = Role.Button, onClick = onToggle).padding(horizontal = 4.dp, vertical = 2.dp).size(Scale.iconLarge),
             )
             Spacer(Modifier.width(6.dp))
             Column(Modifier.weight(1f)) {
@@ -251,7 +253,7 @@ private fun ProjectRowItem(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    projectSubtitle(project, nowMs, members),
+                    projectSubtitle(project, ageNow(nowMs, project.updatedAt.takeIf { !ProjectRules.live(project) }?.times(1000L)), members),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -336,14 +338,15 @@ private fun MemberRow(
     tip: (@Composable (String, @Composable () -> Unit) -> Unit)?,
     trailing: (@Composable () -> Unit)? = null,
 ) {
-    // An ended member's end IS its last activity, and its row says so in words. A record
-    // listed under a name a live member now holds ended, whatever answers to that name.
-    val ended = if (shown) ProjectRules.endedWords(member, nowMs) else ProjectRules.formerWords(member, nowMs)
     // Only its own session's activity: not a reused name's, a gone session's, or an older
     // session's of the same name (ProjectRules.shownActivity).
     val at = ProjectRules.shownActivity(member, activityAt, shown)
-    val time = at?.let { TimeWords.short(it, nowMs) }?.takeIf { it.isNotEmpty() }
-    val timeTip = at?.let { s -> TimeWords.ago(s, nowMs).takeIf { it.isNotBlank() }?.let { "Last activity $it" } }.orEmpty()
+    val now = ageNow(nowMs, at?.times(1000L), member.endedAt?.times(1000L))
+    // An ended member's end IS its last activity, and its row says so in words. A record
+    // listed under a name a live member now holds ended, whatever answers to that name.
+    val ended = if (shown) ProjectRules.endedWords(member, now) else ProjectRules.formerWords(member, now)
+    val time = at?.let { TimeWords.short(it, now) }?.takeIf { it.isNotEmpty() }
+    val timeTip = at?.let { s -> TimeWords.ago(s, now).takeIf { it.isNotBlank() }?.let { "Last activity $it" } }.orEmpty()
     val tipped: @Composable (String, @Composable () -> Unit) -> Unit = tip ?: { _, mark -> mark() }
     val end: (@Composable RowScope.() -> Unit)? = if (ended == null && time == null && trailing == null) null else {
         {
@@ -432,14 +435,14 @@ const val PROJECTS_EMPTY: String = "No projects yet."
 
 /** What a project IS, said once, in the pane wide enough for it. */
 const val PROJECTS_BLURB: String =
-    "A project is a cluster of sessions with roles: a lead sizes the work, proposes " +
-        "the members, and you approve them before anything is started."
+    "In a project several sessions work on one thing: a lead sizes the work and proposes who joins, and you approve it before " +
+    "anything is started."
 
 /** The disclosure of a project whose membership the shell has not fetched yet. */
-const val PROJECT_MEMBERS_LOADING: String = "Reading the cluster…"
+const val PROJECT_MEMBERS_LOADING: String = "Loading its sessions…"
 
 /** The disclosure of a project that genuinely has nobody in it yet. */
-const val PROJECT_NO_MEMBERS: String = "No members yet — the lead is still sizing this one."
+const val PROJECT_NO_MEMBERS: String = "No members yet. The lead is still sizing the work."
 
 /** The test tag on a member row's state dot (one per member row, in the unmerged tree). */
 const val PROJECT_MEMBER_DOT_TAG: String = "project.member.dot"

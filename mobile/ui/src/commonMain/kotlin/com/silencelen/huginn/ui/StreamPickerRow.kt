@@ -48,6 +48,7 @@ import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
+import com.silencelen.huginn.ui.system.focusMark
 
 /**
  * The strip above a session's conversation that chooses WHICH stream is being
@@ -375,14 +376,9 @@ private val DISMISS_TAP_WINDOW = 250.milliseconds
 /** Why the chips are disabled, said once at the end of the strip: one line, never a second row. */
 @Composable
 private fun StripNote(note: String) {
-    Text(
-        note,
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        softWrap = false,
-        modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
-    )
+    WithCause(note, Modifier.padding(horizontal = 4.dp, vertical = 3.dp)) {
+        Text(note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
+    }
 }
 
 /**
@@ -493,7 +489,7 @@ private fun SheetRow(
             // PINNED, so the cap above can only ever cut between rows.
             .height(STREAM_SHEET_ROW_HEIGHT)
             .background(if (selected) scheme.surfaceContainerHigh else scheme.surface)
-            .clickable(enabled = enabled, onClick = onPick)
+            .focusMark().clickable(enabled = enabled, role = Role.Button, onClick = onPick)
             .semantics { this.selected = selected }
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -585,7 +581,7 @@ private fun OverflowPill(item: StreamPicker.Item, expanded: Boolean, onToggle: (
                 if (expanded) scheme.surfaceContainerHigh
                 else scheme.surfaceContainerHighest,
             )
-            .clickable(role = Role.Button, onClick = onToggle)
+            .focusMark().clickable(role = Role.Button, onClick = onToggle)
             .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -601,7 +597,7 @@ private fun OverflowPill(item: StreamPicker.Item, expanded: Boolean, onToggle: (
             Text(
                 item.count.toString(),
                 style = MaterialTheme.typography.labelSmall,
-                color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
+                color = scheme.onSurfaceVariant,
                 maxLines = 1,
             )
         }
@@ -638,7 +634,7 @@ private fun StreamChip(
                     else -> scheme.surfaceContainerHighest
                 },
             )
-            .clickable(enabled = enabled, role = role, onClick = onPick)
+            .focusMark().clickable(enabled = enabled, role = role, onClick = onPick)
             // Said to the semantics tree as well as in weight and tint, so a screen
             // reader — and a test — can tell which stream is on screen.
             .semantics { this.selected = selected }
@@ -669,7 +665,8 @@ private fun StreamChip(
             Text(
                 STREAM_FINISHED_HINT,
                 style = MaterialTheme.typography.labelSmall,
-                color = scheme.onSurfaceVariant.copy(alpha = streamChipTextAlpha(true, enabled)),
+                // The muted ink is as faint as words may be.
+                color = scheme.onSurfaceVariant.copy(alpha = streamChipTextAlpha(false, enabled)),
                 maxLines = 1,
             )
         }

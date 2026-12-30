@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.AgentRun
 import kotlinx.coroutines.delay
@@ -38,6 +39,7 @@ import com.silencelen.huginn.data.AgentsInfo
 import com.silencelen.huginn.data.BgTask
 import com.silencelen.huginn.ui.WorkSummary
 import androidx.compose.runtime.withFrameMillis
+import com.silencelen.huginn.ui.system.focusMark
 
 /**
  * "What is this session doing right now", for both clients.
@@ -116,7 +118,7 @@ fun WorkStrip(
 ) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = modifier.fillMaxWidth()) {
         Column(
-            Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 7.dp),
+            Modifier.fillMaxWidth().focusMark().clickable(role = Role.Button, onClick = onClick).padding(horizontal = 14.dp, vertical = 7.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (live) PulseDot(MaterialTheme.colorScheme.primary) else SettledDot()
@@ -170,7 +172,7 @@ fun WorkDetail(
         }
 
         if (tasks.isNotEmpty()) {
-            SectionHeading("Background shells")
+            SectionHeading("Commands in the background")
             tasks.forEach { t ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     PulseDot(MaterialTheme.colorScheme.primary)

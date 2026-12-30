@@ -185,7 +185,7 @@ object SetupFlow {
     val GATE: Set<SetupStep> = setOf(SetupStep.ROUTE, SetupStep.TOKEN)
 
     /** The sentence a gated step carries when it never got its chance. */
-    const val GATE_SKIP: String = "huginn has to answer first"
+    const val GATE_SKIP: String = "The server has to answer first."
 
     // ------------------------------------------------------------- questions
 
@@ -284,7 +284,7 @@ object SetupFlow {
             // ⚠ A CHECKED STEP IS LANDED ON, NOT REASONED ABOUT. Its probe has
             // already run, so neither of the two clauses below can be true of it
             // honestly: an installer's decline is older than the check, and
-            // "huginn has to answer first" would relabel a reader's open choice
+            // "The server has to answer first." would relabel a reader's open choice
             // as a decline they never made when the gate re-opens under it (a
             // retry on the address does exactly that).
             if (s.statusOf(step) is StepStatus.Checked) {

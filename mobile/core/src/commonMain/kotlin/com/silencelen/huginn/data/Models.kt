@@ -226,6 +226,8 @@ data class Session(
     val bgTask: String? = null,
     /** Model ladder + resume state for this row; null on a pre-3.0.0 daemon. */
     val headroom: SessionHeadroom? = null,
+    /** What it waits for somebody to answer, in one line. Null: nothing, not known, or an older server. */
+    val asks: SessionAsks? = null,
     /**
      * Sends the daemon is holding for this session because the turn has not
      * ended yet. 0 on an older daemon, which is also the honest answer there:
@@ -347,6 +349,8 @@ data class PanePrompt(
     val body: String? = null,
     /** There is more to it than [body], or may be. */
     val bodyCut: Boolean = false,
+    /** Until when Claude Code waits before it takes the question back, in ms, where its dialog counts down. */
+    val waitsUntil: Long? = null,
 )
 
 /** One tab of a multi-question dialog's header strip. */
@@ -386,6 +390,23 @@ data class PlanPending(
     val ts: Long? = null,
     val plan: String? = null,
     val planFilePath: String? = null,
+    /** As on [SessionQuestion]. */
+    val planCut: Boolean = false,
+    val planLength: Int? = null,
+)
+
+/**
+ * What a session that waits asks, for its row in the list: for reading, not for answering from.
+ *
+ * @property text one line, in the words of the notice and with passwords hidden as there.
+ * @property since when it asked, in ms.
+ * @property waitsUntil until when Claude Code waits before it blocks the request by itself, in ms, where its dialog counts down.
+ */
+@Serializable
+data class SessionAsks(
+    val text: String = "",
+    val since: Long = 0,
+    val waitsUntil: Long? = null,
 )
 
 /** What POST /v1/sessions/:name/soft-end reports back. */
@@ -583,6 +604,8 @@ data class Screen(
      * the compact card; see [SessionQuestion]. Empty on a daemon older than 3.15.
      */
     val questions: List<SessionQuestion> = emptyList(),
+    /** How those of the last minutes ended that are not in [questions] any more, where the server knows it yet. Null: an older one, which never says. */
+    val questionsOver: List<QuestionOver>? = null,
     /**
      * Claude Code's own input queue, as on the session row ([Session.ccQueue]).
      * Left out by appd 3.29+ when the poll echoed [ccQueueHash] as `qheld`: the
@@ -697,12 +720,27 @@ data class QueueEditResult(
     val blockedBy: String? = null,
     val unsent: List<String>? = null,
     val ccQueue: CcQueue? = null,
+    /** `taken-back` beside `unknown`: this message was taken back before, here or on another device. */
+    val reason: String? = null,
+    /**
+     * All of a held message that was taken back, as it stood last (`deleted`); or what it says now, where it was changed on another
+     * device since (`changed`). Null for a message in Claude Code's own queue, and from an older server.
+     */
+    val text: String? = null,
+    /** Beside `deleted`: nobody knows whether it had been sent before it was taken out. */
+    val unsure: Boolean = false,
 ) {
     /** False only when the daemon had no such route at all. */
     val supported: Boolean get() = result != UNSUPPORTED
 
+    /** The server has let go of it: it waits no longer, however that came. */
+    val gone: Boolean get() = result == "deleted" || result == "already_delivered" || result == "gone" || reason == TAKEN_BACK
+
     companion object {
+        const val TAKEN_BACK: String = "taken-back"
         const val UNSUPPORTED: String = "unsupported"
+        /** By the client: only the start of the message is here and the rest could not be had, so it was not taken out. */
+        const val NOT_WHOLE: String = "not-whole"
 
         fun unsupported(): QueueEditResult = QueueEditResult(
             ok = false, result = UNSUPPORTED,
@@ -990,6 +1028,15 @@ data class TranscriptEvent(
      * from `GET /v1/outbox/<id>`. Null on every other row, and from an older daemon.
      */
     val file: SentFile? = null,
+    /**
+     * Which call this is, or which one this is the result of: on a `tool` that had no result yet when its page was read, and on a
+     * `tool_result` whose call is on another page. What the two have in common puts the output into its call's row
+     * ([com.silencelen.huginn.ui.TranscriptGroups]). Null on every other row, and from an older daemon. The daemon sends it beside the
+     * rows: [TranscriptPage.withToolIds].
+     */
+    val toolId: String? = null,
+    /** How many rows before it in the same second are the same as this one in all they say. The app's own count, for what is opened by hand. */
+    @kotlinx.serialization.Transient val twin: Int = 0,
 )
 
 /**
@@ -1082,6 +1129,8 @@ data class TranscriptPage(
      * copy to reconcile. Absent from daemons older than 2.53.0, hence the default.
      */
     val deliveredQueued: List<String> = emptyList(),
+    /** When each of [deliveredQueued] was delivered, in seconds; empty from a daemon that does not say. */
+    val deliveredAt: List<Long?> = emptyList(),
     /**
      * Text of queued messages PULLED back out of the queue in this window but
      * enqueued in an earlier one: Edit and Delete press Up in the pane, which
@@ -1094,6 +1143,8 @@ data class TranscriptPage(
      * from older daemons, where a pulled message stayed "queued".
      */
     val pulledQueued: List<String> = emptyList(),
+    /** [TranscriptEvent.toolId] of the rows that have one, by their number in this page. Empty from an older daemon. */
+    val toolIds: Map<Int, String> = emptyMap(),
     val nextOffset: Long = 0,
     /**
      * The byte this page's first record begins at. Zero means the very start of
@@ -1155,7 +1206,15 @@ data class TranscriptPage(
     val transcriptTruncated: Boolean = false,
     /** Beside [state], as on the session's row: see [Session.needs]. */
     val needs: String? = null,
-)
+) {
+    /** It begins in the middle of the conversation: there is something above its first row. */
+    val cut: Boolean get() = windowStart > 0L || truncated || transcriptTruncated
+
+    /** The page with [toolIds] on their rows, where they stay whatever numbers the rows get in the conversation. */
+    fun withToolIds(): TranscriptPage =
+        if (toolIds.isEmpty()) this
+        else copy(events = events.map { ev -> toolIds[ev.seq]?.let { ev.copy(toolId = it) } ?: ev }, toolIds = emptyMap())
+}
 
 /** Automatic account rotation state, held by the host. */
 @Serializable
@@ -1370,9 +1429,10 @@ data class ApiError(@SerialName("error") val error: String? = null)
  *
  * @param reason `shell`: only a shell is left in the pane, where a message would run as a command (`/keys`)
  * @param typed and the text stands at its prompt already
+ * @param pending the session is still being counted (`/graph`), [readBytes] of [totalBytes] so far
  */
 @Serializable
-internal data class ApiReason(val reason: String? = null, val typed: Boolean = false)
+internal data class ApiReason(val reason: String? = null, val typed: Boolean = false, val pending: Boolean = false, val readBytes: Long = 0, val totalBytes: Long = 0)
 
 /** A decoded SSE frame from a chat run. */
 sealed interface ChatEvent {
@@ -1382,7 +1442,10 @@ sealed interface ChatEvent {
     data class ToolStart(val name: String) : ChatEvent
     data class Tool(val name: String, val input: String?) : ChatEvent
     data class Result(val ok: Boolean, val durationMs: Long?, val costUsd: Double?) : ChatEvent
-    data class Failure(val text: String) : ChatEvent
+    data class Failure(val text: String, val sent: Sent = Sent.NO) : ChatEvent
+
+    /** What is known of the message a stream carried, where the stream failed before it said anything: whether huginn has it. */
+    enum class Sent { NO, MAYBE, YES }
     /** The chat's question list changed while the run is alive (`questions` frame, appd 3.17). */
     data class Questions(val questions: List<SessionQuestion>) : ChatEvent
     data object Done : ChatEvent
@@ -2200,6 +2263,39 @@ data class TypingState(
     val intoDraft: IntoDraft? = null,
     /** The same instant as [serverTime], in SECONDS on every route (appd 3.6.0). */
     val serverTimeSec: Long = 0,
+    /** The messages somebody sent that wait here, in their order. Null: an older server, which says only how many ([queued]). */
+    val held: List<HeldMessage>? = null,
+    /** So many more wait than [held] lists. */
+    val heldMore: Int = 0,
+)
+
+/**
+ * A message that the server holds for a session, whoever sent it and from which device.
+ *
+ * @property id the send's `sendId`: the same for as long as it waits.
+ * @property text its text, or the start of it where [textCut]: all of it is at `GET /v1/sessions/:name/queued/:id`.
+ * @property sentAt in ms.
+ * @property attachments how many files its text names.
+ * @property canChange it can be taken back or reworded now.
+ * @property typing it is on its way into the session.
+ * @property unsure it is not sent by itself any more: the server does not know whether it arrived, or would go where it was meant to. It
+ *   does not wait; it can be taken back, and no more.
+ * @property why of one that is [unsure]: what is the matter, in a sentence for people.
+ * @property inBox of one that is [unsure]: it stands in the session's message box, not sent, and cannot be taken back while it does.
+ */
+@Serializable
+data class HeldMessage(
+    val id: String = "",
+    val text: String = "",
+    val textLength: Int = 0,
+    val textCut: Boolean = false,
+    val sentAt: Long = 0,
+    val attachments: Int = 0,
+    val canChange: Boolean = false,
+    val typing: Boolean = false,
+    val unsure: Boolean = false,
+    val why: String? = null,
+    val inBox: Boolean = false,
 )
 
 /**
@@ -2545,9 +2641,41 @@ data class AnswerResult(
     val option: Int = 0,
     val label: String? = null,
     val labels: List<String>? = null,
-    val reason: String? = null,
-    val error: String? = null,
-)
+    override val reason: String? = null,
+    override val error: String? = null,
+    override val ended: String? = null,
+) : AnswerRefused
+
+/** What the server says of an answer that it does not take, whichever way that was given. */
+interface AnswerRefused {
+    val reason: String?
+    val error: String?
+
+    /** With `gone`: how the question had ended ([QuestionOver.how]), where the server knows. */
+    val ended: String?
+
+    /** The question is not there any more, or another one is. */
+    val over: Boolean get() = reason == "gone" || reason == "changed"
+
+    /** How it had ended; an older server has only its sentence for that. */
+    val how: String? get() = ended ?: QuestionOver.ANSWERED.takeIf { error?.contains("already been answered") == true }
+}
+
+/**
+ * How a question ended, by the server: [how] is [BLOCKED] (Claude Code took it back by itself: it did not run), [ANSWERED] or [SAID_NO];
+ * a newer server may have another word for it, which says nothing here. [at] is when, in ms.
+ */
+@Serializable
+data class QuestionOver(val id: String = "", val how: String = "", val at: Long = 0) {
+    /** Somebody has answered it, whichever way. */
+    val answered: Boolean get() = how == ANSWERED || how == SAID_NO
+
+    companion object {
+        const val BLOCKED: String = "blocked"
+        const val ANSWERED: String = "answered"
+        const val SAID_NO: String = "refused"
+    }
+}
 
 @Serializable
 data class PushRegistration(
@@ -3086,7 +3214,16 @@ data class GraphWorkflow(
  * "unchanged" for exactly the stretch worth watching.
  */
 @Serializable
-data class GraphCursor(val size: Long = 0, val agentBytes: Long = 0)
+data class GraphCursor(
+    val size: Long = 0,
+    val agentBytes: Long = 0,
+    /** The held map's [SessionGraph.rev], put here by [SessionMap], so that a question says all of what is held. The server sends none in it. */
+    val rev: String? = null,
+)
+
+/** How long the lists of a map are once what is new is joined. */
+@Serializable
+data class GraphCounts(val nodes: Int = 0, val agents: Int = 0, val workflows: Int = 0)
 
 /** The goals and notes a person keeps against a run. */
 @Serializable
@@ -3104,6 +3241,53 @@ data class SessionMeta(
     val autoResume: Boolean? = null,
 )
 
+/**
+ * About how much of the plan's week a session used. An estimate: say "about".
+ *
+ * @param percent of the weekly limit for all models; null is "not known", which is not 0
+ * @param accounts how many accounts that is of. The parts are added as parts of ONE week, so with several it can be more than 100
+ * @param since epoch seconds: what the session did before is not in it. Null: the whole week is
+ * @param elsewhere others work on one of its accounts too, and some of what they did may be in it: "at most"
+ */
+@Serializable
+data class WeekShare(val percent: Double? = null, val accounts: Int = 0, val since: Long? = null, val elsewhere: Boolean = false)
+
+/**
+ * When a session worked, when it waited for the person and how many helpers ran, up to the last thing that was written
+ * ([until]). From there to the present the app draws what goes on: helpers while [GraphTotals.activeAgents] says so, and
+ * nobody is waited for then; else [open], `wait`, or `work` while the session's state says that it works.
+ */
+@Serializable
+data class SessionPicture(
+    val until: Long = 0,
+    val open: String = "wait",
+    /** The last 25 hours up to [until]. */
+    val day: PictureSteps = PictureSteps(),
+    /** All of it. */
+    val life: PictureSteps = PictureSteps(),
+    /** Waiting is rest from here on, in epoch seconds. Null: it does not come to that, or the server does not say it. */
+    val restsAt: Long? = null,
+)
+
+/**
+ * Step `i` begins at [from] + i * [step] (epoch seconds). [work], [wait] and [rest] are percent of it, [helpers] the most at once; one that is
+ * empty is never any. [sums]: how long all of it was each, or null from an older server.
+ */
+@Serializable
+data class PictureSteps(
+    val from: Long = 0,
+    val step: Long = 0,
+    val work: List<Int> = emptyList(),
+    val wait: List<Int> = emptyList(),
+    val helpers: List<Int> = emptyList(),
+    val rest: List<Int> = emptyList(),
+    val sums: PictureSums? = null,
+)
+
+/** In seconds, and exact, where a percent of a long step is minutes. */
+@Serializable
+data class PictureSums(val work: Long = 0, val wait: Long = 0, val rest: Long = 0)
+
 @Serializable
 data class SessionOverview(
     val name: String = "",
@@ -3112,8 +3296,15 @@ data class SessionOverview(
     val generatedAt: Long = 0,
     val totals: GraphTotals = GraphTotals(),
     val rate: GraphRate = GraphRate(),
+    /** Null from a server that does not say it. */
+    val week: WeekShare? = null,
+    val picture: SessionPicture? = null,
     val cursor: GraphCursor = GraphCursor(),
     val meta: SessionMeta = SessionMeta(),
+    /** Still being counted: [totals] and [rate] are not in the answer, and their zeros are not true. */
+    val pending: Boolean = false,
+    val readBytes: Long = 0,
+    val totalBytes: Long = 0,
 )
 
 @Serializable
@@ -3131,13 +3322,27 @@ data class SessionGraph(
     val generatedAt: Long = 0,
     /** True when the cursor matched: everything else is absent and the held copy stands. */
     val unchanged: Boolean = false,
+    /** The map's revision, for [GraphCursor.rev]. Opaque; null from a server that sends the whole map every time. */
+    val rev: String? = null,
+    /** True when [nodes], [agents] and [workflows] hold only what is new since the revision [since] ([MapNews.join]). */
+    val delta: Boolean = false,
+    val since: String? = null,
+    val counts: GraphCounts? = null,
+    /** Still being counted: [readBytes] of [totalBytes] are read, and nothing else but [meta] is in the answer. */
+    val pending: Boolean = false,
+    val readBytes: Long = 0,
+    val totalBytes: Long = 0,
     val totals: GraphTotals = GraphTotals(),
     val rate: GraphRate = GraphRate(),
+    /** In every answer, [unchanged] too; null from a server that does not say it. */
+    val week: WeekShare? = null,
+    val picture: SessionPicture? = null,
     val nodes: List<GraphNode> = emptyList(),
     val agents: List<GraphAgent> = emptyList(),
     val workflows: List<GraphWorkflow> = emptyList(),
     val cursor: GraphCursor = GraphCursor(),
-    val meta: SessionMeta = SessionMeta(),
+    /** Null when the answer has none, as "unchanged" from an older server: that is not the same as empty goals. */
+    val meta: SessionMeta? = null,
 )
 
 // ----------------------------------------------------------------- projects

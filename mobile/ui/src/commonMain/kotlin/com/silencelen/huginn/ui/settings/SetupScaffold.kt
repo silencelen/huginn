@@ -15,12 +15,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import com.silencelen.huginn.ui.system.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,13 +31,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import com.silencelen.huginn.settings.SetupFlow
 import com.silencelen.huginn.ui.system.ListRow
 import com.silencelen.huginn.ui.system.Scale
 import com.silencelen.huginn.settings.SetupState
 import com.silencelen.huginn.settings.SetupStep
 import com.silencelen.huginn.settings.StepStatus
+import com.silencelen.huginn.ui.theme.StateSign
 
 /**
  * The frame the first-run flow is drawn in — one step at a time, with the rest
@@ -107,15 +107,14 @@ object SetupScaffoldRules {
 
     // Short and plain (owner, 2026-10-16: the first run read as complicated).
     const val BLURB: String =
-        "Connect this computer to huginn, then choose what it does. Skip anything you like; " +
-            "Settings can run this again."
+        "Connect this computer to your server, then choose what it does. Skip anything you like: Settings can run this again."
 
     fun title(step: SetupStep): String = when (step) {
         SetupStep.ROUTE -> "huginn's address"
-        SetupStep.TOKEN -> "huginn's token"
+        SetupStep.TOKEN -> "Your server's token"
         SetupStep.CLAUDE -> "Claude on this computer"
-        SetupStep.DEVICE -> "Let huginn run work here"
-        SetupStep.LOCAL_AI -> "Serve local AI from this computer"
+        SetupStep.DEVICE -> "Let Huginn work here"
+        SetupStep.LOCAL_AI -> "Local AI on this computer"
         SetupStep.NOTIFY -> "Notifications"
         SetupStep.AUTOSTART -> "Open at sign-in"
     }
@@ -125,18 +124,17 @@ object SetupScaffoldRules {
         // ⚠ NO IP LITERAL IN THE EXAMPLE. The store's string scan reads any
         // private address in the APK as an endpoint the app talks to, and app
         // 3.12.0 was held at the last good build for exactly this sentence.
-        SetupStep.ROUTE -> "The address of your huginn host: its IP address, or a name such as huginn.example.net."
+        SetupStep.ROUTE -> "The address of your server: its IP address, or a name such as huginn.example.net."
         SetupStep.TOKEN ->
-            "On the huginn host, sudo cat /etc/huginn-appd/token prints it. Connecting hands it to " +
-                "huginn core, which keeps it."
-        SetupStep.CLAUDE -> "Finds claude on this computer and checks that it starts."
+            "The key to your server. There, sudo cat /etc/huginn-appd/token shows it. huginn core, the background service on this " +
+            "computer, keeps it."
+        SetupStep.CLAUDE -> "Finds Claude Code on this computer and checks that it starts."
         SetupStep.DEVICE ->
-            "Lets huginn run sessions here. Nothing listens on a port: huginn core asks huginn for work."
+            "Huginn can run sessions here then. This computer asks the server for work, and nobody can reach it from outside."
         SetupStep.LOCAL_AI ->
-            "Runs small models here and offers them in huginn's chat menus. The plan is shown in full " +
-                "before anything downloads."
-        SetupStep.NOTIFY -> "Sends a test notification; tell it whether it appeared."
-        SetupStep.AUTOSTART -> "huginn core's tray already starts at sign-in. This opens the window too."
+            "Runs small models here that you can choose in a chat. You see what would be downloaded before it is."
+        SetupStep.NOTIFY -> "Sends a test notification and asks whether you saw it."
+        SetupStep.AUTOSTART -> "Huginn's tray icon is there at sign-in anyway. This opens the window as well."
     }
 
     /** The short name beside the step number in the rail. */
@@ -155,8 +153,8 @@ object SetupScaffoldRules {
         SetupStep.ROUTE -> "Check the address"
         SetupStep.TOKEN -> "Connect"
         SetupStep.CLAUDE -> "Find claude"
-        SetupStep.DEVICE -> "Enrol this computer"
-        SetupStep.LOCAL_AI -> "Show the plan"
+        SetupStep.DEVICE -> "Add this computer"
+        SetupStep.LOCAL_AI -> "Show what it needs"
         SetupStep.NOTIFY -> "Send a test notification"
         SetupStep.AUTOSTART -> "Turn it on"
     }
@@ -191,16 +189,16 @@ object SetupScaffoldRules {
      * both of them fine (owner, 2026-10-17).
      */
     const val WORKING_CHOICE: String =
-        "This can take a while. Continue setup now and it finishes in the background; the list above " +
-            "says when it is done. Or wait here and watch it."
+        "This can take a while. Go on with setup and it finishes in the background, or wait and watch it here. The list above " +
+        "says when it is done."
 
     /** The finish card, when something is still setting up. */
     fun finishedBlurb(state: SetupState): String {
         val still = SetupFlow.STEPS.filter { state.statusOf(it) is StepStatus.Working }
         if (still.isEmpty()) return FINISHED_BLURB
         val names = still.joinToString(" and ") { railLabel(it) }
-        return "$names is still setting up in the background. It carries on after you close setup; " +
-            "Settings > Devices shows how far it is.\n\n" + FINISHED_BLURB
+        return "$names is still setting up in the background. That goes on when you close setup: Settings, Devices shows how far it " +
+            "is.\n\n" + FINISHED_BLURB
     }
 
     /**
@@ -214,8 +212,8 @@ object SetupScaffoldRules {
 
     /** Under the heading: what to do about whatever did not prove itself. */
     const val FINISHED_BLURB: String =
-        "Anything that did not prove itself is listed above with the reason. " +
-            "Nothing here is final — Settings can run this again, and a re-run changes nothing that already works."
+        "What did not work is listed above with the reason. Settings can run this again at any time and changes nothing that " +
+        "works."
 
     /**
      * ⚠ ONE WAY OUT, CALLED ONE THING (D-14).
@@ -355,7 +353,7 @@ fun SetupScaffold(
     finishedExtra: @Composable ColumnScope.() -> Unit = {},
     stepBody: @Composable ColumnScope.(SetupStep) -> Unit,
 ) {
-    Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), horizontalAlignment = Alignment.CenterHorizontally) {
         Column(
             // ⚠ CAP BEFORE FILL. The other order compiles, reads as a capped
             // column and spans the whole window; `CapBeforeFillTest` greps for it.
@@ -374,7 +372,7 @@ fun SetupScaffold(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Column(
                 Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.Start,
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Column(
                     Modifier.widthIn(max = SETTINGS_READING_WIDTH).fillMaxWidth().padding(20.dp),
@@ -448,6 +446,15 @@ fun SetupScaffold(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // Reachable at every step: a flow you cannot leave is one people
+            // force-quit rather than finish. ⚠ EXCEPT ON THE FINISH CARD, where
+            // the primary button is already this action under a second name —
+            // see [SetupScaffoldRules.CLOSE]. ⚠ AND AT THE OTHER END FROM THE STEP'S
+            // OWN BUTTONS: those come and go and change their width, and between them
+            // it slid under a pointer that had just pressed "Add this computer".
+            if (SetupScaffoldRules.showsCloseButton(state)) {
+                TextButton(onClick = onClose, enabled = !busy) { Text(SetupScaffoldRules.CLOSE) }
+            }
             if (!state.finished && SetupFlow.canGoBack(state)) {
                 TextButton(onClick = onBack, enabled = !busy) { Text("Back") }
             }
@@ -458,13 +465,6 @@ fun SetupScaffold(
                 modifier = Modifier.padding(horizontal = 12.dp),
             )
             Spacer(Modifier.weight(1f))
-            // Reachable at every step: a flow you cannot leave is one people
-            // force-quit rather than finish. ⚠ EXCEPT ON THE FINISH CARD, where
-            // the primary button is already this action under a second name —
-            // see [SetupScaffoldRules.CLOSE].
-            if (SetupScaffoldRules.showsCloseButton(state)) {
-                TextButton(onClick = onClose, enabled = !busy) { Text(SetupScaffoldRules.CLOSE) }
-            }
             if (SetupScaffoldRules.canSkip(state)) {
                 TextButton(onClick = onSkip, enabled = !busy) { Text(SetupScaffoldRules.SKIP) }
             }
@@ -548,11 +548,7 @@ internal fun <K> SetupRailRows(
                     // for a step that is only waiting or was declined.
                     val quiet = tone == SetupTone.WAITING || tone == SetupTone.DECLINED
                     Box(Modifier.size(Scale.dot), contentAlignment = Alignment.Center) {
-                        Box(
-                            Modifier.size(if (quiet) Scale.dotQuiet else Scale.dot)
-                                .clip(CircleShape)
-                                .background(toneColour(tone)),
-                        )
+                        StateSign(toneColour(tone), failed = tone == SetupTone.REFUSED, size = if (quiet) Scale.dotQuiet else Scale.dot)
                     }
                 },
                 trailing = if (compact) null else {

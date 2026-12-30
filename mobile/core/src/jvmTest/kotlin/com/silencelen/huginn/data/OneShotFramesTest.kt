@@ -1,6 +1,7 @@
 package com.silencelen.huginn.data
 
 import io.ktor.client.HttpClient
+import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.content.ByteArrayContent
@@ -28,9 +29,9 @@ import kotlin.test.assertTrue
  *
  * Through the PRODUCTION engine ([OkHttpDaemonTransport]): a first call opens the
  * connection the pool keeps, the second rides it and the stand-in resets it after
- * part of the body. Every other route is the baseline: OkHttp still recovers it as
- * before (the stand-in answers the re-send), which also proves the reset here is
- * one the engine would have re-sent.
+ * part of the body. A read is the baseline: OkHttp still recovers it as before
+ * (the stand-in answers the re-send), which also proves the reset here is one the
+ * engine would have re-sent.
  */
 class OneShotFramesTest {
 
@@ -113,11 +114,22 @@ class OneShotFramesTest {
         }
     }
 
+    /** What stood here until #84 was the opposite: that OkHttp sends every other route again. A message went twice that way. */
     @Test
-    fun `every other route is still recovered by the engine as before`() {
-        for (path in listOf("/v1/attachments", "/v1/shares/0b6f4c1e/stop", "/v1/shares")) {
-            val (asked, failed) = run(path)
-            assertEquals(3 to false, asked to failed, "$path: the baseline, OkHttp sends it again on a new connection")
+    fun `whatever else changes something is not sent again by the engine either`() {
+        for (path in listOf("/v1/attachments", "/v1/shares/0b6f4c1e/stop", "/v1/shares", "/v1/sessions/orchard/keys")) {
+            assertEquals(2 to true, run(path), path)
+        }
+    }
+
+    @Test
+    fun `a read is still recovered by the engine as before`() = Stand(resetAt = 2).use { st ->
+        val client = HttpClient(OkHttpDaemonTransport().engine { emptyList() })
+        try {
+            runBlocking { repeat(2) { client.get("http://127.0.0.1:${st.port}/v1/sessions") } }
+            assertEquals(3, st.asked.get())
+        } finally {
+            client.close()
         }
     }
 }

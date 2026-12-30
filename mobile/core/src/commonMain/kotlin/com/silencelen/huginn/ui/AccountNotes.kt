@@ -40,8 +40,7 @@ object AccountNotes {
         val head = listOfNotNull(
             weekly.ifEmpty { null },
             a.subscriptionType,
-            // `fresh` is the ordinary state and is left unsaid (as it always was).
-            a.freshness?.takeIf { it != "fresh" },
+            freshWords(a, nowMs),
             if (a.isActive) "active" else null,
         )
         if (head.isNotEmpty()) out += head.joinToString(" · ")
@@ -60,11 +59,7 @@ object AccountNotes {
         if (!a.planLive && age != null && age >= 60L && (a.weeklyPercent != null || a.sessionPercent != null)) {
             tail += "as of ${TimeWords.agoMs(nowMs - age * 1000L, nowMs)}"
         }
-        val expiry = a.tokenExpiresAt
-        if (expiry != null && expiry > 0L && a.freshness != "expired" && a.freshness != "unrefreshable") {
-            HeadroomRules.shortUntilMs(expiry * 1000L, nowMs)?.takeIf { it != "now" && expiry * 1000L > nowMs }
-                ?.let { tail += "token expires in $it" }
-        }
+        renewal(a, nowMs)?.let { tail += it }
         val last = a.lastActiveAt
         if (!a.isActive && last != null && last > 0L) {
             tail += "last active ${lastActiveWord(last, nowMs, fmtAt)}"
@@ -72,6 +67,38 @@ object AccountNotes {
         if (tail.isNotEmpty()) out += tail.joinToString(" · ")
         return out
     }
+
+    /**
+     * How a saved login stands, in words that say whether somebody must do something. The daemon's own words did not:
+     * "unrefreshable" is a login to sign in to again, and "expiring" is one that needs nothing. `fresh` is the ordinary state and
+     * is left unsaid. A word this app does not know is shown as it came.
+     */
+    private fun freshWords(a: SavedAccount, nowMs: Long): String? = when (a.freshness) {
+        null, "", "fresh" -> null
+        // The time under it says the same, while there is one: it may have passed since the server was last asked.
+        "expiring" -> if (renewal(a, nowMs) != null) null else "renews itself soon"
+        "refreshing" -> "renewing now"
+        // The login in use is Claude Code's to renew, which it does with its next request; Refresh leaves that one alone.
+        "expired" -> if (a.isActive) "ran out, renews itself with the next message" else "ran out, Refresh renews it"
+        "unrefreshable" -> "ran out, sign in again"
+        else -> a.freshness
+    }
+
+    /** "renews itself within 5h": not "expires", for nobody has to do anything. Null without a time that is still to come. */
+    private fun renewal(a: SavedAccount, nowMs: Long): String? {
+        val at = (a.tokenExpiresAt ?: 0L) * 1000L
+        if (at <= nowMs || a.freshness == "expired" || a.freshness == "unrefreshable") return null
+        return HeadroomRules.shortUntilMs(at, nowMs)?.takeIf { it != "now" }?.let { "renews itself within $it" }
+    }
+
+    /**
+     * For a login that Claude did not vouch for when huginn asked just now, or null. Every login is asked each time, so this is one
+     * of two things: Claude could not be reached, which passes, or it refused the login (revoked, the account closed), which takes a
+     * sign-in. The server does not say which, so neither is claimed. One that has run out says so in its own words above.
+     */
+    fun unchecked(a: SavedAccount): String? =
+        if (a.verified || a.freshness == "unrefreshable" || a.freshness == "expired" || a.freshness == "refreshing") null
+        else "Claude did not confirm this login just now. If that stays so, sign in again."
 
     /** "resets Tue 2:00 pm (in 3d 2h)", or null when there is no future reset. */
     private fun resetPhrase(atSec: Long?, nowMs: Long, fmtAt: (Long) -> TimeFormat): String? {

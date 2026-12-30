@@ -1,6 +1,8 @@
 package com.silencelen.huginn.notify
 
 import com.silencelen.huginn.data.Screen
+import com.silencelen.huginn.data.localTimeFormat
+import com.silencelen.huginn.ui.WaitWords
 import com.silencelen.huginn.ui.DeskCall
 import com.silencelen.huginn.ui.DeskCalls
 import com.silencelen.huginn.ui.PromptGate
@@ -24,12 +26,13 @@ private const val ROOM = 900
  * @param tried it could not be read just now
  * @param sent an answer to it is on its way
  * @param seen its person has swiped it away
+ * @param until until when it waits by the server's clock, where the server's push has said so
  */
 @Serializable
 data class Ask(
     val session: String, val nth: Long, val title: String, val says: String, val since: Long, val from: Long = since, val off: Boolean = false,
     val prints: Set<String> = emptySet(), val read: Read? = null, val sure: Boolean = false, val tried: Boolean = false,
-    val sent: Boolean = false, val seen: Boolean = false,
+    val sent: Boolean = false, val seen: Boolean = false, val until: Long? = null,
 ) {
     /**
      * What a session's screen says of it: what it is [about], what is asked, and the [answers] that one press can give. None of them where it
@@ -38,7 +41,13 @@ data class Ask(
      * @param whole that is all of the question
      */
     @Serializable
-    data class Read(val about: String = "", val asks: String = "", val whole: Boolean = false, val print: String = "", val answers: List<Answer> = emptyList(), val prints: Set<String> = emptySet())
+    data class Read(val about: String = "", val asks: String = "", val whole: Boolean = false, val print: String = "", val answers: List<Answer> = emptyList(), val prints: Set<String> = emptySet(), val until: Long? = null)
+
+    /**
+     * Until when it waits by the server's clock, where its session waits only so long. Once its screen has been read that alone says so: a
+     * key in the terminal stops the clock, and what the push said is not so any more.
+     */
+    val waitsUntil: Long? get() = if (read != null) read.until else until
 
     @Serializable
     data class Answer(val number: Int, val label: String)
@@ -46,7 +55,7 @@ data class Ask(
     private val words: PromptWords? get() = read?.run { PromptWords(about, asks, whole) }
 
     /** What a notice says of it. Of one that is too long for that the question is there to its end, and no more than a part of what it is about. */
-    val text: String get() = words?.inOne(ROOM)?.takeIf { it.isNotBlank() } ?: says.ifBlank { "Waiting for your answer" }.take(ROOM)
+    val text: String get() = words?.inOne(ROOM)?.takeIf { it.isNotBlank() }?.let { read -> waitsUntil?.let { "$read\n${WaitWords.notice(it, localTimeFormat(it))}" } ?: read } ?: says.ifBlank { "Waiting for your answer" }.take(ROOM)
 
     /** The same where there is one row for all of it. */
     val row: String get() = PromptWords.oneRow(text)
@@ -148,12 +157,12 @@ object AskTurns {
     }
 
     /** The server's push that [session] asks something. [print]: what it knows that by, or nothing: then it is no word of one that has been seen. */
-    fun pushed(was: State, session: String, title: String, says: String, print: String, now: Long): Change {
+    fun pushed(was: State, session: String, title: String, says: String, print: String, now: Long, until: Long? = null): Change {
         val prints = setOf(print).filter { it.isNotBlank() }.toSet()
         val old = was.asks.firstOrNull { it.session == session }
         val same = old != null && !old.sent && now - old.since in 0 until LATE_MS && (if (prints.isEmpty()) !old.seen else old.prints.isEmpty() || print in old.prints)
-        if (old != null && same) return Change(was.with(old.copy(title = title, says = says, prints = old.prints + prints)))
-        val new = Ask(session, was.count + 1, title, says, now, prints = prints)
+        if (old != null && same) return Change(was.with(old.copy(title = title, says = says, prints = old.prints + prints, until = until ?: old.until)))
+        val new = Ask(session, was.count + 1, title, says, now, prints = prints, until = until)
         // As on the desktop: it has the turn of the last one, if that could have been told of now.
         val asks = if (old == null) was.asks + new else was.asks.map { if (it === old) new.copy(from = if (old.waits(now)) minOf(old.from, now) else now) else it }
         return Change(was.copy(asks = asks, count = new.nth, done = was.done.filter { it.session != session }), news = true)
@@ -288,7 +297,7 @@ object AskTurns {
         val one = print.isNotEmpty() && !prompt.multiSelect && !PromptGate.paneOnlyMultiQuestion(prompt)
         return Ask.Read(
             words.about, words.asks, words.whole, print, if (one) prompt.options.filter { !it.extra && it.number > 0 }.map { Ask.Answer(it.number, it.label.trim()) } else emptyList(),
-            setOf(print, request).filter { it.isNotEmpty() }.toSet(),
+            setOf(print, request).filter { it.isNotEmpty() }.toSet(), prompt.waitsUntil,
         )
     }
 

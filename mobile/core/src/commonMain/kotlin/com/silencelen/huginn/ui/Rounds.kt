@@ -145,7 +145,7 @@ fun agoWordsMs(atMs: Long?, nowMs: Long): String = TimeWords.agoMs(atMs, nowMs)
  * that knows the zone rules it actually fires by.
  */
 fun roundSubtitle(round: Round, nowMs: Long): String {
-    val cadence = round.cadence.ifBlank { "no cadence" }
+    val cadence = round.cadence.ifBlank { "no set time" }
     if (!round.enabled) return "$cadence · paused"
     if (round.running) return "$cadence · running now"
     return "$cadence · ${untilWords(round.nextRunAt, nowMs)}"
@@ -160,14 +160,17 @@ fun roundSubtitle(round: Round, nowMs: Long): String {
  */
 fun roundLastLine(round: Round): String {
     val last = round.lastRun ?: return "No runs yet"
+    // A run that crashed is sent as short of its goal AND without a report: nobody looked at the goal, and its headline
+    // ("run failed: claude exited 1") says what happened.
+    if (last.goalMet == false && last.malformed) return last.headline.trim().replaceFirstChar { it.uppercaseChar() }.ifEmpty { "Run failed" }
     // Order matters: an unmet goal is the more important of the two, because a
     // headline can be perfectly cheerful while the job was not done.
     val prefix = when {
-        last.goalMet == false -> "Did not finish: "
+        last.goalMet == false -> "Goal not met: "
         last.malformed -> "Unreported: "
         else -> ""
     }
-    return prefix + last.headline.ifBlank { "(no headline)" }
+    return prefix + last.headline.ifBlank { "(it wrote no summary)" }
 }
 
 /**
@@ -180,7 +183,7 @@ fun roundLastLine(round: Round): String {
  */
 fun chatHostLabel(host: String?, hostName: String?): String? {
     if (host.isNullOrBlank() || host == "local") return null
-    return hostName?.takeIf { it.isNotBlank() } ?: "another machine"
+    return hostName?.takeIf { it.isNotBlank() } ?: "another computer"
 }
 
 /** The one line a sealed run shows instead of a composer. */

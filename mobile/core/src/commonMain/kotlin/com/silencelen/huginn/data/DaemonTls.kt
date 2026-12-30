@@ -1,5 +1,7 @@
 package com.silencelen.huginn.data
 
+import kotlinx.io.IOException
+import io.ktor.client.network.sockets.ConnectTimeoutException
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.http.Url
 import kotlinx.coroutines.flow.first
@@ -106,6 +108,28 @@ object DaemonTls {
      * nothing about what is refused.
      */
     const val LOOPBACK_HINT: String = " (on this machine that is another program holding the port, or a daemon older than 3.11)"
+
+    /** What may stand before those sentences when somebody passes one on: huginn core's "reaching huginn", the request, the address. */
+    private val BEFORE_REFUSAL: Regex = Regex("""^(?:reaching huginn: )?(?:[A-Z]{3,7} /\S*: )?(?:https?://\S+: )?$""")
+
+    /**
+     * The refusal in [raw] as a person reads it: [INTERCEPTED] or [TOO_OLD] with what this client says after it, wherever in [raw] it stands.
+     * Null where neither is there, or where it is a part of somebody else's sentence.
+     *
+     * ⚠ LOOKED FOR ANYWHERE, NOT AT THE START: huginn core puts the address in front ("reaching huginn: https://192.0.2.10:8787: this address
+     * could not prove…"), and a failed proof read like a server that is switched off. What the core says in brackets after it (an address, a
+     * certificate, a setting for its own command) is for its log.
+     */
+    fun refusal(raw: String): String? {
+        val text = raw.trim()
+        val sentence = listOf(INTERCEPTED, TOO_OLD).firstOrNull { it in text } ?: return null
+        val at = text.indexOf(sentence)
+        if (at == 0) return text
+        if (!BEFORE_REFUSAL.matches(text.substring(0, at))) return null
+        val after = text.substring(at + sentence.length)
+        val hint = listOf(TOKEN_HINT, TOO_OLD_HINT, LOOPBACK_HINT).firstOrNull { after.startsWith(it) }
+        return sentence + (hint ?: if (sentence == TOO_OLD) TOO_OLD_HINT else "")
+    }
 
     /**
      * The ONE switch that lets this client send the bearer over plain HTTP, and
@@ -402,6 +426,9 @@ object DaemonTls {
     fun sha256Hex(bytes: ByteArray): String = DaemonChallenge.sha256(bytes).toHex()
 }
 
+/** What was to be sent never left this device: no connection was made that it could have gone out on. */
+class NeverLeftException(override val message: String?, cause: Throwable) : IOException(message, cause)
+
 /**
  * Why a request was not sent: the address failed the TLS proof, or the daemon
  * cannot do TLS at all.
@@ -581,4 +608,14 @@ interface DaemonTransport {
      * failure, which then surfaces exactly as it always did.
      */
     fun unpinnedLeaf(failure: Throwable): String?
+
+    /**
+     * Whether [failure] ended a request on a connection that was up, so that the request may have arrived. False only where it is
+     * certain that nothing of it left. A transport that cannot tell says that it may have: whoever is told "not sent" sends it again.
+     */
+    fun brokeOff(failure: Throwable): Boolean =
+        failure is IOException && failure !is NeverLeftException && failure !is ConnectTimeoutException
+
+    /** No connection that is open now carries another request: one of them gave an answer that was cut, or that was not this request's. */
+    fun forgetConnections() {}
 }

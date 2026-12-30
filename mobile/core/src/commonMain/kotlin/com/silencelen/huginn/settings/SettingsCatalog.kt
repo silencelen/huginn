@@ -250,12 +250,12 @@ object SettingsCatalog {
     private val host = SettingsCategory(
         id = "host",
         title = "Host & sign-in",
-        blurb = "Which huginn this app talks to, and which Claude login serves it.",
+        blurb = "Which server this app talks to, and which Claude account it uses.",
         items = listOf(
             SettingsItem(
                 id = "host.route",
-                title = "Routes",
-                summary = "The addresses that reach huginn, in the order they are tried, and which one is in use.",
+                title = "Addresses",
+                summary = "Where this app reaches your server: tried in this order. It also says which one is in use.",
                 keywords = listOf(
                     "tailscale", "yggdrasil", "network", "address", "pin", "unpin", "auto", "connection",
                     "route", "routes", "server", "host", "url", "base url", "switch", "vpn", "allowlist",
@@ -269,7 +269,7 @@ object SettingsCatalog {
                 title = "Token",
                 // Neutral about WHO sends it: through huginn core (the desktop's
                 // standard path) the core holds it and this app never sees it.
-                summary = "The bearer huginn accepts from this device, and where it is kept.",
+                summary = "The key that lets this device in to your server, and where it is kept.",
                 keywords = listOf("bearer", "secret", "auth", "password", "key"),
                 inventory = listOf(5, 6, 31, 32),
                 scope = SettingScope.DEVICE,
@@ -278,7 +278,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "host.connect",
                 title = "Save and connect",
-                summary = "Stores the address and token together and reconnects with them.",
+                summary = "Saves the address and the token and connects with them.",
                 keywords = listOf("save", "connect", "reconnect"),
                 surface = Surface.PHONE,
                 inventory = listOf(7),
@@ -289,24 +289,23 @@ object SettingsCatalog {
             SettingsItem(
                 id = "host.pair-qr",
                 title = "Pair with QR",
-                summary = "Scans the QR code huginn shows (or takes its pasted link) and sets this phone's " +
-                    "routes and token from it, after you confirm the server.",
+                summary = "Scan the QR code your server shows, or paste its link. Nothing changes until you confirm the server.",
                 keywords = listOf("qr", "scan", "pair", "pairing", "code", "link", "camera", "paste", "connect"),
                 surface = Surface.PHONE,
                 scope = SettingScope.DEVICE,
             ),
             SettingsItem(
                 id = "host.saved-logins",
-                title = "Saved logins",
-                summary = "The Claude logins kept on the host, which one is serving, and how usable each token is.",
-                keywords = listOf("accounts", "claude", "switch", "use", "forget", "refresh", "expired", "duplicate", "freshness"),
+                title = "Saved accounts",
+                summary = "The Claude accounts saved on the server, which one is in use, and whether each can still be used.",
+                keywords = listOf("accounts", "login", "logins", "claude", "switch", "use", "forget", "refresh", "expired", "duplicate", "freshness"),
                 inventory = listOf(14, 15, 16, 33, 34, 35),
                 scope = SettingScope.SERVER,
             ),
             SettingsItem(
                 id = "host.sign-in",
-                title = "Add a login",
-                summary = "Signs another Claude account in on the host, through the browser and back.",
+                title = "Add an account",
+                summary = "Sign in to another Claude account on the server, by way of your browser.",
                 keywords = listOf("sign in", "login", "add account", "authorize", "code", "browser", "email"),
                 inventory = listOf(17, 36, 37, 38, 39, 40, 41),
                 scope = SettingScope.SERVER,
@@ -314,7 +313,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "host.sign-out",
                 title = "Sign out",
-                summary = "Signs the host out of the Claude login that is serving now.",
+                summary = "Signs the server out of the Claude account in use.",
                 keywords = listOf("logout", "sign out", "claude"),
                 surface = Surface.PHONE,
                 // The page draws it while somebody IS signed in, which saved
@@ -328,8 +327,8 @@ object SettingsCatalog {
             SettingsItem(
                 id = "host.pair-phone",
                 title = "Pair a phone",
-                summary = "A one-time QR code the Huginn app on a phone scans to connect to this huginn, " +
-                    "good for ten minutes and for one phone.",
+                summary = "Shows a QR code for the Huginn app on a phone, which connects it to this server. It lasts ten minutes and " +
+                    "works for one phone.",
                 keywords = listOf("phone", "qr", "qr code", "pair", "pairing", "android", "mobile", "scan", "code", "connect"),
                 surface = Surface.DESKTOP,
                 availability = { it.viaCore },
@@ -342,8 +341,8 @@ object SettingsCatalog {
             SettingsItem(
                 id = "host.run-setup",
                 title = "Run setup again",
-                summary = "Walks the address, the token, claude, this computer, local AI, notifications " +
-                    "and autostart, checking each one against the real thing.",
+                summary = "Goes through the address, the token, Claude, this computer, local AI, notifications and opening at sign-in, " +
+                    "and checks each one.",
                 keywords = listOf(
                     "setup", "set up", "wizard", "first run", "onboarding", "check", "validate",
                     "test", "connection", "diagnose", "again",
@@ -356,8 +355,8 @@ object SettingsCatalog {
             SettingsItem(
                 id = "host.run-setup-phone",
                 title = "Run setup again",
-                summary = "Walks connecting to huginn, Claude on the server, notifications, working in the " +
-                    "background and the microphone, each showing how it stands now.",
+                summary = "Goes through connecting, Claude on the server, notifications, the background and the microphone, and shows " +
+                    "how each stands.",
                 keywords = listOf(
                     "setup", "set up", "wizard", "first run", "onboarding", "permissions", "battery",
                     "microphone", "notifications", "again",
@@ -399,76 +398,76 @@ object SettingsCatalog {
     private val usage = SettingsCategory(
         id = "usage",
         title = "Usage & headroom",
-        blurb = "When huginn warns, when it moves a session down the ladder, and when it picks one back up.",
+        blurb = "What Huginn does when a limit is nearly used up, and when it resets.",
         items = listOf(
             SettingsItem(
                 id = "usage.heads-up-pct",
-                title = "Heads-up at",
-                summary = "How full a window gets before huginn says so.",
-                keywords = listOf("warn", "warning", "threshold", "percent", "limit"),
+                title = "Ask for a handoff note at",
+                summary = "How much of Fable's week is used before a session on Fable is asked for a handoff note.",
+                keywords = listOf("warn", "warning", "heads-up", "threshold", "percent", "limit"),
                 availability = headroomOn,
                 scope = SettingScope.SERVER,
             ),
             SettingsItem(
                 id = "usage.ladder-pct",
-                title = "Move down the ladder at",
-                summary = "How full a window gets before a live session is moved to the next model.",
+                title = "Change to the next model at",
+                summary = "How much of Fable's week is used before a session on Fable goes on with the next model.",
                 keywords = listOf("threshold", "percent", "downgrade", "model", "ladder"),
                 availability = headroomOn,
                 scope = SettingScope.SERVER,
             ),
             SettingsItem(
                 id = "usage.ladder-up-pct",
-                title = "Move back up below",
-                summary = "How empty a window has to be before a moved session goes back to its own model.",
+                title = "Change back below",
+                summary = "How little of Fable's week is used before such a session goes back to Fable.",
                 keywords = listOf("threshold", "percent", "upgrade", "restore", "ladder"),
                 availability = headroomOn,
                 scope = SettingScope.SERVER,
             ),
             SettingsItem(
                 id = "usage.stop-pct",
-                title = "Hold new subagents at",
-                summary = "How full a window gets before new subagents stop being spawned.",
-                keywords = listOf("threshold", "percent", "agents", "subagent", "spawn", "hold"),
+                title = "Let new helpers wait at",
+                summary = "How much of the 5-hour limit is used before new helpers have to wait.",
+                keywords = listOf("threshold", "percent", "agents", "subagents", "spawn", "hold"),
                 availability = headroomOn,
                 scope = SettingScope.SERVER,
             ),
             SettingsItem(
                 id = "usage.stop-fable-pct",
-                title = "Hold Fable subagents at",
-                summary = "The same hold, at its own level, for subagents on Fable.",
-                keywords = listOf("threshold", "percent", "fable", "subagent", "spawn", "hold"),
+                title = "Let new helpers on Fable wait at",
+                summary = "The same for sessions on Fable, by how much of its week is used.",
+                keywords = listOf("threshold", "percent", "fable", "subagents", "spawn", "hold"),
                 availability = headroomOn,
                 scope = SettingScope.SERVER,
             ),
             SettingsItem(
                 id = "usage.clear-below-pct",
-                title = "Treat a window as cleared below",
-                summary = "How empty a window has to read before huginn counts it as reset.",
-                keywords = listOf("threshold", "percent", "reset", "cleared"),
+                title = "A limit counts as free again below",
+                summary = "How little of a limit has to be used before Huginn takes it as reset.",
+                keywords = listOf("threshold", "percent", "reset", "cleared", "window"),
                 availability = headroomOn,
                 scope = SettingScope.SERVER,
             ),
             SettingsItem(
                 id = "usage.ladder",
-                title = "Ladder",
-                summary = "The order a live session is moved through when its window runs out.",
-                keywords = listOf("models", "fable", "opus", "sonnet", "haiku", "order", "fallback"),
+                title = "Order of the models",
+                summary = "Which model a session on Fable goes on with when Fable's week is nearly used up.",
+                keywords = listOf("models", "ladder", "fable", "opus", "sonnet", "haiku", "order", "fallback"),
                 availability = headroomOn,
                 scope = SettingScope.SERVER,
             ),
             SettingsItem(
                 id = "usage.auto-resume",
                 title = "Auto-resume",
-                summary = "Whether a stopped session picks itself back up when the window resets.",
+                summary = "Whether a session that a limit stopped goes on by itself when the limit resets.",
                 keywords = listOf("resume", "restart", "continue", "automatic"),
                 availability = headroomOn,
                 scope = SettingScope.SERVER,
             ),
             SettingsItem(
                 id = "usage.resume-phrase",
-                title = "What to type on resume",
-                summary = "The message typed into a session when it picks itself back up.",
+                title = "What Huginn writes after a limit",
+                summary = "The message a session gets when its limit has reset.",
                 keywords = listOf("resume", "phrase", "continue", "prompt"),
                 availability = headroomOn,
                 scope = SettingScope.SERVER,
@@ -483,16 +482,16 @@ object SettingsCatalog {
             ),
             SettingsItem(
                 id = "usage.heads-up-text",
-                title = "Heads-up message",
-                summary = "What is typed into a session before it is moved down the ladder.",
-                keywords = listOf("message", "warning", "text", "handoff", "pct"),
+                title = "Asking for the handoff note",
+                summary = "What Huginn writes to a session before it changes the model.",
+                keywords = listOf("heads-up message", "warning", "text", "handoff", "pct"),
                 availability = headroomOn,
                 scope = SettingScope.SERVER,
             ),
             SettingsItem(
                 id = "usage.account-switch",
                 title = "Account switching",
-                summary = "Whether huginn rotates to another saved login when this one runs out.",
+                summary = "Whether Huginn switches to another saved account when this one is nearly used up.",
                 keywords = listOf("autoswitch", "rotate", "accounts", "switch", "automatic"),
                 availability = canRotate,
                 inventory = listOf(13),
@@ -501,22 +500,22 @@ object SettingsCatalog {
             SettingsItem(
                 id = "usage.switch-at",
                 title = "Switch at",
-                summary = "How full the active login gets before huginn rotates away from it.",
+                summary = "How much of the account in use is used up before Huginn switches.",
                 keywords = listOf("autoswitch", "threshold", "percent", "rotate"),
                 availability = switchingOn,
                 scope = SettingScope.SERVER,
             ),
             SettingsItem(
                 id = "usage.switch-margin",
-                title = "Only to an account this much freer",
-                summary = "How much more room another login needs before it is worth switching to.",
+                title = "Only to an account with this much more left",
+                summary = "How much more another account must have left before Huginn switches to it.",
                 keywords = listOf("autoswitch", "margin", "percent", "rotate"),
                 availability = switchingOn,
                 scope = SettingScope.SERVER,
             ),
             SettingsItem(
                 id = "usage.keep-awake",
-                title = "Keep a window rotating",
+                title = "Keep the 5-hour limit running",
                 summary = KeepAwakeCopy.WHAT,
                 keywords = listOf("keep awake", "keepawake", "window", "5-hour", "session", "rotating", "ping", "cost", "spend", "idle"),
                 availability = headroomOn,
@@ -525,7 +524,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "usage.keep-awake-model",
                 title = "Model for that request",
-                summary = "Which model the keep-awake request runs on. The cheapest one that counts.",
+                summary = "Which model that small request goes to. The cheapest is enough.",
                 keywords = listOf("keep awake", "haiku", "model", "cheap", "cost"),
                 availability = keepAwakeOn,
                 scope = SettingScope.SERVER,
@@ -533,7 +532,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "usage.keep-awake-quiet",
                 title = "Quiet hours",
-                summary = "A span of the day when huginn spends nothing keeping a window open.",
+                summary = "Hours of the day when Huginn sends no such request.",
                 keywords = listOf("keep awake", "quiet", "hours", "night", "overnight", "schedule", "pause"),
                 availability = keepAwakeOn,
                 scope = SettingScope.SERVER,
@@ -541,7 +540,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "usage.plan",
                 title = "Plan usage",
-                summary = "Where the live percentages for every saved login are shown.",
+                summary = "How much each saved account has used, and when its limits reset.",
                 keywords = listOf("plan", "percent", "limit", "week", "session", "status", "numbers"),
                 availability = headroomOn,
                 scope = SettingScope.SERVER,
@@ -554,7 +553,7 @@ object SettingsCatalog {
     private val chats = SettingsCategory(
         id = "chats",
         title = "Chats & sessions",
-        blurb = "The wording huginn puts in the composer for you, and what it says when it stops.",
+        blurb = "What Huginn writes for you, and how it asks a session to wrap up.",
         items = listOf(
             SettingsItem(
                 id = "chats.quick-actions",
@@ -567,8 +566,8 @@ object SettingsCatalog {
             ),
             SettingsItem(
                 id = "chats.soft-end",
-                title = "Soft end",
-                summary = "The phrase huginn types to wind a session down, and whether it does so on its own.",
+                title = "Wrap up",
+                summary = "What Huginn writes to a session you ask to wrap up, and whether it ends by itself then.",
                 keywords = listOf("soft end", "wrap up", "finish", "phrase", "end"),
                 // The same `/v1/status` shelf the templates come from.
                 availability = { it.quickActions },
@@ -577,8 +576,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "chats.apps",
                 title = "Apps",
-                summary = "The pages huginn hosts itself, whether each one answers, and whether " +
-                    "your devices can reach it.",
+                summary = "The pages Huginn made and serves itself: whether each one answers, and whether your devices can open it.",
                 keywords = listOf("app", "apps", "console", "consoles", "dashboard", "page", "link", "retrofit"),
                 // ⚠ ITS OWN FACT, NOT THE STATUS SHELF (2026-10-23 audit). It was
                 // gated on `quickActions` while the shells drew it only when
@@ -592,7 +590,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "chats.projects",
                 title = "Projects",
-                summary = "Clusters of sessions with roles: the tree, each project's dashboard, and a lead's proposals.",
+                summary = "Several sessions that work on one thing: a lead plans the work, you approve who joins.",
                 keywords = listOf("project", "projects", "cluster", "members", "lead", "spawn", "proposal", "manifest"),
                 // Reached from the Sessions screen too; the row exists so search finds it.
                 // Gated on `/v1/projects` itself, which is what both shells draw
@@ -627,12 +625,12 @@ object SettingsCatalog {
     private val notify = SettingsCategory(
         id = "notify",
         title = "Notifications",
-        blurb = "What huginn sends when a session needs you, and what this device does with it.",
+        blurb = "How you hear of it when a session needs you.",
         items = listOf(
             SettingsItem(
                 id = "notify.host-alerts",
                 title = "Message me when a session needs me",
-                summary = "Whether huginn itself reaches out when a session is waiting on an answer.",
+                summary = "Whether the server writes to you when a session waits for your answer.",
                 keywords = listOf("alerts", "telegram", "huginn", "attention", "escalation"),
                 surface = Surface.PHONE,
                 availability = { it.alerts },
@@ -641,8 +639,8 @@ object SettingsCatalog {
             ),
             SettingsItem(
                 id = "notify.host-alerts-mode",
-                title = "Only when the app is out of contact",
-                summary = "Holds huginn's own messages back while this app is awake and watching.",
+                title = "Only when this app cannot be reached",
+                summary = "The server sends its own alerts only while it has not heard from this app.",
                 keywords = listOf("alerts", "telegram", "fallback", "quiet", "mode"),
                 surface = Surface.PHONE,
                 // Drawn only while huginn's alerts are on AND it has a relay to hold
@@ -666,7 +664,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "notify.device-watch",
                 title = "Tell me when a session needs me",
-                summary = "Whether this device raises its own notification, and whether it keeps watching between them.",
+                summary = "Whether this phone notifies you, and whether it watches all the time.",
                 keywords = listOf("push", "notification", "watch", "continuously", "attention"),
                 surface = Surface.PHONE,
                 availability = { true },
@@ -676,7 +674,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "notify.background",
                 title = "Background use",
-                summary = "Lets Android keep this app's watch awake while the screen is off.",
+                summary = "Whether this app may go on checking while the screen is off.",
                 keywords = listOf("doze", "battery", "background", "android", "exemption"),
                 surface = Surface.PHONE,
                 availability = { it.deviceNotify },
@@ -686,7 +684,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "notify.delivery",
                 title = "Delivery details",
-                summary = "Which route the last notifications actually took, and when each was last heard from.",
+                summary = "How the last notifications came, and when phone and server last heard from each other.",
                 keywords = listOf("push", "fcm", "delivery", "witness", "cadence", "diagnostics"),
                 surface = Surface.PHONE,
                 availability = { it.deviceNotify && it.pushKnown },
@@ -706,7 +704,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "notify.path",
                 title = "How notifications reach this computer",
-                summary = "Which backend a notification is posted through here, or that there is none.",
+                summary = "How a notification is shown on this computer, or why it cannot be.",
                 keywords = listOf(
                     "path", "backend", "libnotify", "tray", "toast", "route", "telegram", "none", "desktop",
                 ),
@@ -721,8 +719,8 @@ object SettingsCatalog {
             ),
             SettingsItem(
                 id = "notify.claim-route",
-                title = "Claim the notification route",
-                summary = "Sends attention here instead of Telegram while this window is attended.",
+                title = "Notify me here while I use Huginn",
+                summary = "While you are at this window, what needs you is shown here and not on your other devices.",
                 keywords = listOf("claim", "telegram", "route", "desktop", "attended"),
                 surface = Surface.DESKTOP,
                 availability = { it.alerts },
@@ -846,13 +844,13 @@ object SettingsCatalog {
     private val devices = SettingsCategory(
         id = "devices",
         title = "Devices",
-        blurb = "Whether huginn may run work on this machine, and what the rest of the fleet may do.",
+        blurb = "Which of your computers work for Huginn, and what each may do.",
         items = listOf(
             SettingsItem(
                 id = "devices.this-machine",
-                title = "Available to huginn",
-                summary = "Whether huginn may run work on this computer, in its own context.",
-                keywords = listOf("enrol", "enroll", "device", "runner", "machine", "work"),
+                title = "Let Huginn work here",
+                summary = "Whether Huginn may run sessions on this computer.",
+                keywords = listOf("enrol", "enroll", "device", "runner", "machine", "work", "available to huginn"),
                 surface = Surface.DESKTOP,
                 availability = { it.enrolable },
                 inventory = listOf(48),
@@ -861,7 +859,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "devices.scope",
                 title = "What it may do",
-                summary = "Whether huginn may only read here, may change and run things, or owns the machine.",
+                summary = "Whether Huginn may only read here, may also change files and run commands, or may do anything.",
                 keywords = listOf("scope", "look", "work", "own", "permission", "lock"),
                 surface = Surface.DESKTOP,
                 availability = deviceOn,
@@ -870,11 +868,11 @@ object SettingsCatalog {
             ),
             SettingsItem(
                 id = "devices.act-while-locked",
-                title = "Keep act mode while locked",
-                summary = "Lets huginn change and run things here while the screen is locked. " +
-                    "Off by default: a locked machine is read-only until someone unlocks it.",
+                title = "Go on working while locked",
+                summary = "Lets Huginn change files and run commands here while the screen is locked. Off by default: while it is " +
+                    "locked, Huginn only reads.",
                 keywords = listOf(
-                    "act", "lock", "locked", "unlock", "screen", "persistent", "unattended",
+                    "keep act mode while locked", "act", "lock", "locked", "unlock", "screen", "persistent", "unattended",
                     // What somebody types when they arrive here from the symptom
                     // rather than from the feature: a box they reach over remote
                     // desktop used to read as locked and refuse every Act.
@@ -889,8 +887,8 @@ object SettingsCatalog {
             ),
             SettingsItem(
                 id = "devices.work-folder",
-                title = "Folder for Work runs",
-                summary = "Where a run starts on this machine.",
+                title = "Folder to work in",
+                summary = "Where Huginn starts its work on this computer.",
                 keywords = listOf("folder", "directory", "path", "root", "work", "cwd"),
                 surface = Surface.DESKTOP,
                 availability = { deviceOn(it) && it.workScope },
@@ -899,8 +897,8 @@ object SettingsCatalog {
             ),
             SettingsItem(
                 id = "devices.claude-path",
-                title = "Path to claude",
-                summary = "Which claude binary this machine runs, when PATH is not the right answer.",
+                title = "Where Claude Code is",
+                summary = "Which claude program Huginn starts here, if it does not find the right one by itself.",
                 keywords = listOf("claude", "binary", "path", "executable", "cli"),
                 surface = Surface.DESKTOP,
                 availability = deviceOn,
@@ -910,8 +908,8 @@ object SettingsCatalog {
             SettingsItem(
                 id = "devices.local-ai",
                 title = "Local AI",
-                summary = "Whether this computer downloads and serves models locally for huginn, " +
-                    "and whether it keeps serving while you are logged out.",
+                summary = "Whether this computer runs small models of its own for your chats, and whether it goes on when you are " +
+                    "signed out.",
                 keywords = listOf(
                     "local", "llm", "serve", "models", "kvasir", "offline", "download",
                     // What somebody types when they want the feature this page
@@ -926,7 +924,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "devices.fleet",
                 title = "All devices",
-                summary = "The machines enrolled with huginn, what each is doing, and which may be asked for work.",
+                summary = "Your computers that work for Huginn, what each is doing, and what it may do.",
                 keywords = listOf("fleet", "machines", "devices", "manage", "ask", "act", "forget"),
                 availability = { it.enrolable },
                 inventory = listOf(10),
@@ -950,7 +948,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "privacy.app-lock",
                 title = "Lock the app",
-                summary = "Asks for your screen lock before showing huginn, and keeps it out of the recents preview.",
+                summary = "Asks for your screen lock before it shows anything, and hides Huginn in the list of recent apps.",
                 keywords = listOf("lock", "biometric", "fingerprint", "pin", "secure", "flag_secure", "recents"),
                 surface = Surface.PHONE,
                 availability = { it.appLockAvailable },
@@ -960,7 +958,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "privacy.lock-now",
                 title = "Lock now",
-                summary = "Locks huginn immediately instead of waiting for the next time it is opened.",
+                summary = "Locks Huginn at once.",
                 keywords = listOf("lock", "now", "immediately"),
                 surface = Surface.PHONE,
                 availability = { it.appLockAvailable && it.appLockOn },
@@ -970,7 +968,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "privacy.remove-this-computer",
                 title = "Remove this computer's access",
-                summary = "Unenrols this machine from huginn and forgets its token here. Nothing on huginn is deleted.",
+                summary = "Takes this computer off your server and forgets the token here. Nothing on the server is deleted.",
                 keywords = listOf("remove", "unenrol", "unenroll", "revoke", "forget", "access", "uninstall"),
                 surface = Surface.DESKTOP,
                 inventory = listOf(61),
@@ -980,7 +978,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "privacy.token",
                 title = "What the token is",
-                summary = "Where the bearer is kept on this device and what holding it lets somebody do.",
+                summary = "Where it is kept on this device, and what somebody who has it can do.",
                 keywords = listOf("token", "bearer", "secret", "stored", "keystore", "risk"),
                 scope = SettingScope.DEVICE,
                 scopeViaCore = SettingScope.CORE,
@@ -990,22 +988,31 @@ object SettingsCatalog {
 
     // ------------------------------------------------------------ appearance
 
-    /**
-     * Nearly empty, and that is the finding rather than a gap to fill. Its one
-     * real member today is `closeToTray`, stranded in a tray menu, and terminal
-     * text size finally getting a home — pinch-only on the phone, dead plumbing
-     * on the desktop. NO THEME PICKER: the theme is hardcoded in both shells and
-     * a picker is a feature, not a reorganisation.
-     */
     private val appearance = SettingsCategory(
         id = "appearance",
         title = "Appearance & behaviour",
-        blurb = "How this client behaves on its own machine.",
+        blurb = "How this app looks and behaves here.",
         items = listOf(
+            SettingsItem(
+                id = "appearance.theme",
+                title = "Theme",
+                summary = "Light, dark, or as this machine is set.",
+                keywords = listOf("theme", "light", "dark", "night", "day", "colour", "color", "mode", "appearance", "white", "black", "contrast"),
+                surface = Surface.BOTH,
+                scope = SettingScope.DEVICE,
+            ),
+            SettingsItem(
+                id = "appearance.text-size",
+                title = "Text size",
+                summary = "How large everything in this window is written.",
+                keywords = listOf("font", "text", "size", "zoom", "scale", "larger", "smaller", "bigger", "letters"),
+                surface = Surface.DESKTOP,
+                scope = SettingScope.DEVICE,
+            ),
             SettingsItem(
                 id = "appearance.close-to-tray",
                 title = "Close to tray",
-                summary = "Whether closing the window leaves huginn running in the tray.",
+                summary = "Whether Huginn goes on in the tray when you close its window.",
                 keywords = listOf("tray", "close", "minimise", "minimize", "background", "quit"),
                 surface = Surface.DESKTOP,
                 scope = SettingScope.DEVICE,
@@ -1015,7 +1022,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "appearance.tray-icon",
                 title = "Tray icon",
-                summary = "Whether huginn core's icon shows in the notification area.",
+                summary = "Whether Huginn's icon is shown in the notification area.",
                 keywords = listOf("tray", "icon", "notification area", "system tray", "hide", "show", "bring back"),
                 surface = Surface.DESKTOP,
                 // The page draws it only where huginn core is installed; elsewhere
@@ -1034,7 +1041,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "appearance.shortcuts",
                 title = "Keyboard shortcuts",
-                summary = "Every key this window answers to.",
+                summary = "All keys you can use in this window.",
                 keywords = listOf("keyboard", "shortcuts", "keys", "f1", "hotkey"),
                 surface = Surface.DESKTOP,
                 scope = SettingScope.DEVICE,
@@ -1045,11 +1052,11 @@ object SettingsCatalog {
             // Startup shortcut and no autostart file of any kind.
             SettingsItem(
                 id = "appearance.autostart",
-                title = "Start with your session",
-                summary = "Whether huginn starts when you sign in, so the window is already watching.",
+                title = "Open at sign-in",
+                summary = "Whether Huginn opens by itself when you sign in to this computer.",
                 keywords = listOf(
                     "autostart", "auto start", "startup", "login", "boot", "sign in", "launch",
-                    "run at startup", "shortcut",
+                    "run at startup", "shortcut", "start with your session",
                 ),
                 surface = Surface.DESKTOP,
                 scope = SettingScope.DEVICE,
@@ -1061,7 +1068,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "appearance.terminal",
                 title = "Terminal",
-                summary = "Which terminal opens a session when you ask for one from a row, the palette or the session's name.",
+                summary = "Which terminal “Open in terminal” uses for a session.",
                 keywords = listOf(
                     "terminal", "powershell", "pwsh", "windows terminal", "wt", "shell", "console",
                     "open in terminal", "kitty", "alacritty", "gnome-terminal", "konsole", "xterm",
@@ -1078,7 +1085,7 @@ object SettingsCatalog {
     private val updates = SettingsCategory(
         id = "updates",
         title = "Updates & diagnostics",
-        blurb = "Which build is installed, and how to hand somebody the facts about it.",
+        blurb = "Which version is installed, and what to send when something is wrong.",
         items = listOf(
             SettingsItem(
                 id = "updates.check",
@@ -1097,7 +1104,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "updates.server-storage",
                 title = "Server storage",
-                summary = "How full huginn's disk is, what it cleaned on its own, and what you can choose to delete.",
+                summary = "How full the server's disk is, what Huginn cleaned by itself, and what you can delete.",
                 keywords = listOf(
                     "storage", "disk", "space", "full", "free", "cleanup", "clean", "delete", "transcripts",
                     "worktree", "cache", "compress", "reclaim",
@@ -1108,7 +1115,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "updates.copy-diagnostics",
                 title = "Copy diagnostics",
-                summary = "Puts this client's version, connection, delivery and recent log on the clipboard. Carries no token.",
+                summary = "Copies this app's version, connection and latest log, to send when something is wrong. The token is not in it.",
                 keywords = listOf("diagnostics", "report", "copy", "log", "support", "paste", "debug"),
                 availability = { it.diagnostics },
                 inventory = listOf(60),
@@ -1117,7 +1124,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "updates.log-path",
                 title = "Log file",
-                summary = "Where this client writes its own log.",
+                summary = "Where this app writes its log.",
                 keywords = listOf("log", "file", "path", "debug"),
                 surface = Surface.DESKTOP,
                 scope = SettingScope.DEVICE,
@@ -1125,7 +1132,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "updates.install-path",
                 title = "This install",
-                summary = "Where this copy lives and whether it is a packaged build or running from source.",
+                summary = "Where this copy of Huginn is, and how it was installed.",
                 keywords = listOf("install", "path", "packaged", "source", "build"),
                 surface = Surface.DESKTOP,
                 scope = SettingScope.DEVICE,
@@ -1133,7 +1140,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "updates.client-id",
                 title = "Client id",
-                summary = "The identity this copy enrols and claims notifications under.",
+                summary = "The name under which the server knows this copy of the app.",
                 keywords = listOf("client", "id", "identity", "enrolment", "enrollment"),
                 surface = Surface.DESKTOP,
                 scope = SettingScope.DEVICE,
@@ -1146,8 +1153,8 @@ object SettingsCatalog {
             SettingsItem(
                 id = "updates.core",
                 title = "huginn core",
-                summary = "The background service on this computer that holds the link to huginn and runs " +
-                    "its work, which the huginn command uses too: its version, and whether it starts at boot.",
+                summary = "The background service on this computer that keeps the connection to your server and does its work here. The " +
+                    "huginn command uses it too. Its version, and whether it starts with the computer.",
                 keywords = listOf(
                     // Not "daemon": in this product that word is huginn's own appd.
                     "core", "cli", "sync", "command", "huginn", "terminal", "service", "boot", "background",
@@ -1162,8 +1169,7 @@ object SettingsCatalog {
             SettingsItem(
                 id = "updates.notify",
                 title = "Tell me when an update is ready",
-                summary = "Whether a downloaded, verified update is announced in the session and chat lists, " +
-                    "on the rail and in the tray menu.",
+                summary = "Whether Huginn tells you, in the lists and in the tray menu, that an update is ready to install.",
                 keywords = listOf(
                     "update", "notice", "notify", "remind", "reminder", "ready", "card", "dismiss",
                     "don't remind", "later", "silence", "announce",
@@ -1180,19 +1186,19 @@ object SettingsCatalog {
     private val about = SettingsCategory(
         id = "about",
         title = "About",
-        blurb = "What this is and which pieces are talking to each other.",
+        blurb = "What Huginn is, and which versions you have.",
         items = listOf(
             SettingsItem(
                 id = "about.version",
                 title = "Version",
-                summary = "Which build of this client is installed.",
+                summary = "Which version of this app is installed.",
                 keywords = listOf("version", "build", "release", "number"),
                 scope = SettingScope.DEVICE,
             ),
             SettingsItem(
                 id = "about.host-version",
-                title = "Host version",
-                summary = "Which version of the huginn daemon is answering.",
+                title = "Huginn server",
+                summary = "Which version the server is on.",
                 keywords = listOf("appd", "daemon", "server", "host", "version"),
                 scope = SettingScope.SERVER,
             ),
@@ -1205,8 +1211,8 @@ object SettingsCatalog {
             ),
             SettingsItem(
                 id = "about.what-this-is",
-                title = "What huginn is",
-                summary = "A front end for Claude Code sessions running on your own machine.",
+                title = "What Huginn is",
+                summary = "Your Claude Code sessions, which run on your own server, from any of your devices.",
                 keywords = listOf("what", "about", "help", "claude", "sessions"),
                 scope = SettingScope.DEVICE,
             ),
@@ -1303,8 +1309,8 @@ object KeepAwakeCopy {
 
     /** What it DOES and what it costs. The row, the search hit, and the on-state. */
     const val WHAT: String =
-        "Sends one tiny request when no 5-hour window is running, at most once per window — " +
-            "a fraction of a cent, and a sliver of the weekly pool."
+        "Sends one tiny request whenever the 5-hour limit is not running, so that it resets sooner. Each costs a fraction of a " +
+        "cent and a very small part of the week."
 
     /**
      * What turning it OFF means. It still says nothing is spent, because that is
@@ -1312,6 +1318,5 @@ object KeepAwakeCopy {
      * the feature, which is the whole of P-20.
      */
     const val OFF: String =
-        "Off — huginn sends nothing. A session that starts after an idle spell begins a fresh " +
-            "5-hour window and gets all of it."
+        "Off: Huginn sends nothing, and the 5 hours begin with your next message."
 }

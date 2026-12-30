@@ -333,9 +333,9 @@ DIRECTIONS.append(dict(
         stateSuccess='#176B66', stateError='#B3262E', stateInfo='#5B3E8A',
         inkMark='#141615', boneTile='#E2E6E1', accent='#1F5A3A',
     ),
-    syntax_dark=dict(keyword='#C3A8E8', string='#9FD3AD', number='#E3C58A', comment='#8C958F',
+    syntax_dark=dict(keyword='#C3A8E8', string='#9FD3AD', number='#E3C58A', comment='#939C96',
                      function='#86B5E6', meta='#7FC9B8', added='#9FD3AD', removed='#EE757D'),
-    syntax_light=dict(keyword='#5B3E8A', string='#1F5A3A', number='#8A5A00', comment='#6B746E',
+    syntax_light=dict(keyword='#5B3E8A', string='#1F5A3A', number='#8A5A00', comment='#616A64',
                       function='#2A5FA5', meta='#176B66', added='#1F5A3A', removed='#B3262E'),
     ansi=dict(
         black='#3A423E', red='#D65A62', green='#7CB98E', yellow='#D4B872', blue='#6C9BD6',

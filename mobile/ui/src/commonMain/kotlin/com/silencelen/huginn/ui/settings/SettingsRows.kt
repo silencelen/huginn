@@ -1,24 +1,34 @@
 package com.silencelen.huginn.ui.settings
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import com.silencelen.huginn.ui.WithCause
+import com.silencelen.huginn.ui.system.focusMark
+import com.silencelen.huginn.ui.system.NameLine
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import com.silencelen.huginn.ui.system.Button
 import androidx.compose.material3.MaterialTheme
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
+import com.silencelen.huginn.ui.system.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +41,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,7 +57,7 @@ import com.silencelen.huginn.data.RouteHealth
 import com.silencelen.huginn.settings.SettingScope
 import com.silencelen.huginn.settings.Surface as SettingsSurface
 import com.silencelen.huginn.settings.heading
-import androidx.compose.material3.OutlinedButton
+import com.silencelen.huginn.ui.system.OutlinedButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -54,6 +67,8 @@ import com.silencelen.huginn.ui.system.ListRow
 import com.silencelen.huginn.ui.system.LocalRowMetrics
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.ArrowDownward
+import com.silencelen.huginn.ui.theme.StateSign
+import com.silencelen.huginn.ui.system.takesKeyboard
 
 /**
  * The five shapes a settings row can be, drawn once for both shells.
@@ -91,10 +106,10 @@ object SettingsRowStyle {
         highlightItemId != null && highlightItemId == id
 }
 
-/** The one state mark this product uses. A dot in the text flow — never a bar. */
+/** The one state mark this product uses, in the text flow: a dot, or a cross for what has [failed]. Never a bar. */
 @Composable
-fun SettingsStateDot(color: Color) {
-    Box(Modifier.padding(end = 6.dp).size(7.dp).clip(CircleShape).background(color))
+fun SettingsStateDot(color: Color, failed: Boolean = false) {
+    StateSign(color, failed, Modifier.padding(end = 6.dp), 7.dp)
 }
 
 /**
@@ -137,6 +152,12 @@ private fun RowFrame(
     highlighted: Boolean,
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    /** The row's own gesture and what it says of itself, where the row IS the control. */
+    control: Modifier = Modifier,
+    /** A value: beside the title while both fit, under it otherwise. */
+    value: @Composable (() -> Unit)? = null,
+    /** Under the explanation: a button that would leave the title no room beside it. */
+    below: @Composable (() -> Unit)? = null,
     trailing: @Composable (() -> Unit)? = null,
 ) {
     // THE HOUSE ROW (UI-AUDIT section 3, PR 3). The arrival target is the
@@ -145,20 +166,55 @@ private fun RowFrame(
     // cap before fill (see the file comment).
     ListRow(
         title = title,
-        meta = summary,
-        metaMaxLines = 3,
+        titleWraps = true,
+        metaLine = if (summary.isNullOrBlank() && below == null) null else ({
+            if (!summary.isNullOrBlank()) Explanation(summary)
+            below?.invoke()
+        }),
+        marks = if (value == null) null else ({ value() }),
+        marksUnderTitle = true,
         selected = highlighted,
         onClick = onClick,
         modifier = modifier
             .testTag(id)
             .widthIn(max = SettingsRowStyle.ROW_MAX_WIDTH)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(Scale.radiusCard)),
+            .clip(RoundedCornerShape(Scale.radiusCard))
+            .then(control),
         trailing = if (trailing == null) null else ({ trailing() }),
     )
 }
 
-/** A setting that is on or off. */
+/**
+ * A row that is ONE control: a screen reader hears its words and its state together, and a finger may land anywhere on it. The switch
+ * or the tick box in it takes no press of its own (`onCheckedChange = null`) and has [controlSize] for the room it had.
+ */
+@Composable
+fun Modifier.controlRow(checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true, role: Role = Role.Switch): Modifier =
+    clip(RoundedCornerShape(Scale.radiusCard)).focusMark(RoundedCornerShape(Scale.radiusCard)).toggleable(value = checked, enabled = enabled, role = role, onValueChange = onChange)
+
+/** The same for one of several to choose from. */
+@Composable
+fun Modifier.choiceRow(selected: Boolean, onChoose: () -> Unit, enabled: Boolean = true): Modifier =
+    clip(RoundedCornerShape(Scale.radiusCard)).focusMark(RoundedCornerShape(Scale.radiusCard)).selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onChoose)
+
+/** The room a switch has as a control of its own. */
+fun Modifier.controlSize(): Modifier = minimumInteractiveComponentSize()
+
+/** A switch that is off has a knob to be seen as well: Material's own is as faint as its edge, on the darkest of its grounds. */
+@Composable
+fun switchColors(): SwitchColors = SwitchDefaults.colors(uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant)
+
+/** From this size of text on, a button stands under its setting: beside it, it left the title one word to a line. */
+private const val LARGE_TEXT = 1.3f
+
+/** And from this one on a switch does as well: beside it, a title's longest word had no line to itself. */
+private const val VERY_LARGE_TEXT = 1.8f
+
+/**
+ * A setting that is on or off. THE WHOLE ROW IS THE SWITCH: a screen reader hears its title, its explanation and its state as one
+ * control (the switch alone had no name), and a finger may land anywhere on it.
+ */
 @Composable
 fun SettingsToggleRow(
     id: String,
@@ -170,9 +226,15 @@ fun SettingsToggleRow(
     highlighted: Boolean = false,
     enabled: Boolean = true,
 ) {
-    RowFrame(id, title, summary, highlighted, modifier) {
-        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
-    }
+    // The row takes the press; the switch keeps the room it has as a control of its own.
+    val switch: @Composable () -> Unit = { Switch(checked = checked, onCheckedChange = null, enabled = enabled, colors = switchColors(), modifier = Modifier.controlSize()) }
+    val under = LocalDensity.current.fontScale >= VERY_LARGE_TEXT
+    RowFrame(
+        id, title, summary, highlighted, modifier,
+        control = Modifier.focusMark().toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange),
+        below = if (under) switch else null,
+        trailing = if (under) null else switch,
+    )
 }
 
 /**
@@ -195,6 +257,10 @@ fun SettingsFieldRow(
     secret: Boolean = false,
     singleLine: Boolean = true,
     isError: Boolean = false,
+    /** What Enter does in a field of one line; null: nothing. */
+    onEnter: (() -> Unit)? = null,
+    /** It is the field to begin with. */
+    first: Boolean = false,
     trailing: @Composable (() -> Unit)? = null,
 ) {
     // Framed like [RowFrame]'s ListRow: the house inset, and the arrival target
@@ -214,15 +280,7 @@ fun SettingsFieldRow(
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
         )
-        if (!summary.isNullOrBlank()) {
-            Text(
-                summary,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        if (!summary.isNullOrBlank()) Explanation(summary)
         Row(
             Modifier.padding(top = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -234,9 +292,11 @@ fun SettingsFieldRow(
                 singleLine = singleLine,
                 enabled = enabled,
                 isError = isError,
+                keyboardOptions = if (onEnter == null) KeyboardOptions.Default else KeyboardOptions(imeAction = ImeAction.Go),
+                keyboardActions = if (onEnter == null) KeyboardActions.Default else KeyboardActions(onGo = { onEnter() }),
                 visualTransformation =
                     if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-                modifier = Modifier.weight(1f),
+                modifier = (if (first) Modifier.takesKeyboard() else Modifier).weight(1f),
             )
             trailing?.invoke()
         }
@@ -256,7 +316,7 @@ fun SettingsActionRow(
     enabled: Boolean = true,
     destructive: Boolean = false,
 ) {
-    RowFrame(id, title, summary, highlighted, modifier) {
+    val button: @Composable () -> Unit = {
         if (destructive) {
             // A TextButton in the error colour, not a filled one: the weight of a
             // primary button is an invitation, and this is not.
@@ -267,6 +327,12 @@ fun SettingsActionRow(
             OutlinedButton(onClick = onAction, enabled = enabled) { Text(actionLabel) }
         }
     }
+    val under = LocalDensity.current.fontScale >= LARGE_TEXT
+    RowFrame(
+        id, title, summary, highlighted, modifier,
+        below = if (under) button else null,
+        trailing = if (under) null else button,
+    )
 }
 
 /** A setting that lives somewhere else — the fleet, the shortcut list, Status. */
@@ -319,23 +385,20 @@ fun SettingsReadOnlyRow(
      */
     onCopy: (() -> Unit)? = null,
 ) {
-    RowFrame(id, title, summary, highlighted, modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (!value.isNullOrBlank()) {
-                Text(
-                    value,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = maxLines,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 320.dp),
-                )
-            }
-            if (onCopy != null) {
-                TextButton(onClick = onCopy) { Text("Copy") }
-            }
-        }
-    }
+    RowFrame(
+        id, title, summary, highlighted, modifier,
+        value = if (value.isNullOrBlank()) null else ({
+            Text(
+                value,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = maxLines,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 320.dp),
+            )
+        }),
+        trailing = if (onCopy == null) null else ({ TextButton(onClick = onCopy) { Text("Copy") } }),
+    )
 }
 
 // ------------------------------------------------------------- pinned routes
@@ -482,6 +545,7 @@ internal fun routeFormSave(
  * That is what keeps the cap, the guard and the duplicate rule out of the UI,
  * where they would exist twice and disagree once.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsRouteListRow(
     book: RouteBook,
@@ -490,7 +554,7 @@ fun SettingsRouteListRow(
     health: Map<String, RouteHealth> = emptyMap(),
     nowMs: Long = 0,
     id: String = "host.route",
-    title: String = "Routes",
+    title: String = "Addresses",
     summary: String? = null,
     highlighted: Boolean = false,
     finding: Boolean = false,
@@ -538,15 +602,7 @@ fun SettingsRouteListRow(
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
         )
-        if (!summary.isNullOrBlank()) {
-            Text(
-                summary,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        if (!summary.isNullOrBlank()) Explanation(summary)
 
         if (book.routes.isEmpty()) {
             // ⚠ THE EMPTY STATE IS THE CONNECT FLOW. A fresh install pins
@@ -554,7 +610,7 @@ fun SettingsRouteListRow(
             // about connecting — it has to say what to type, not that a list is
             // empty.
             Text(
-                "No routes yet. Add the address huginn answers on and it becomes the first one.",
+                "No address yet. Add the one at which your server answers.",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 8.dp),
@@ -579,9 +635,9 @@ fun SettingsRouteListRow(
             )
         }
 
-        Row(
+        // One under the other where they have no room side by side: with large text "Try them all" stood there a letter to a line.
+        FlowRow(
             Modifier.padding(top = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // ⚠⚠ ONE CANCEL, NOT TWO (P-31/D-12). This control used to turn
@@ -595,18 +651,19 @@ fun SettingsRouteListRow(
                 // Nothing. The form below is the whole control set.
             } else if (!book.isFull) {
                 TextButton(onClick = { adding = true; actions.clearNote() }) {
-                    Text("Add a route")
+                    Text("Add an address")
                 }
             } else {
                 Text(
-                    "Eight routes is the limit.",
+                    "Eight addresses are the most there can be.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.CenterVertically),
                 )
             }
             if (book.routes.isNotEmpty()) {
                 TextButton(onClick = actions.findLive, enabled = !finding) {
-                    Text(if (finding) "Finding…" else "Find live route")
+                    Text(if (finding) "Looking…" else "Try them all")
                 }
             }
         }
@@ -630,9 +687,9 @@ fun SettingsRouteListRow(
                 checked = book.autoSwitch,
                 onCheckedChange = actions.setAutoSwitch,
                 summary = if (book.autoSwitch) {
-                    "Uses the first route on this list that answers."
+                    "Uses the first address on this list that answers."
                 } else {
-                    "Stays on ${book.activeName.ifBlank { "the chosen route" }} even when it is not answering."
+                    "Stays on ${book.activeName.ifBlank { "the chosen route" }}, even when it does not answer."
                 },
                 modifier = Modifier.padding(top = 4.dp),
             )
@@ -664,12 +721,9 @@ fun SettingsRouteListRow(
         }
 
         if (!note.isNullOrBlank()) {
-            Text(
-                note,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(top = 6.dp, start = 8.dp),
-            )
+            WithCause(note, Modifier.padding(top = 6.dp, start = 8.dp)) {
+                Text(note, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            }
         }
     }
 }
@@ -686,6 +740,9 @@ fun routeCandidateOffer(candidate: PinnedRoute): String =
 
 /** Just enough room for a glyph or a short verb — see [RouteRow]. */
 private val TIGHT = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+
+/** The state dot and its gap (7 and 6), which everything under a route's name is moved in by. */
+private val ROUTE_INSET = 13.dp
 
 /** One pinned route: the name, the badge, the state, the address, the handles. */
 @Composable
@@ -711,66 +768,67 @@ private fun RouteRow(
         // reached" at exactly the moment somebody is reading the list to find
         // out which route still works. A name is short and an address is not;
         // they do not belong in the same column.
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            SettingsStateDot(dotColour(health))
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    route.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    // ⚠ TWO LINES (P-30). A route called `rv-route-test` rendered
-                    // as **"rv-route-te…"** with a third of the row empty — four
-                    // controls take their intrinsic widths out of this row first,
-                    // so what is left for a NAME is narrow and was spent on an
-                    // ellipsis. A name wraps where an address cannot (it has no
-                    // scheme and no port to lose), and the owner chose this
-                    // string, so it is the one thing in the row they will look
-                    // for. Past two lines, Edit holds the whole of it in a field.
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
+        //
+        // ⚠ AND THE NAME HAS THE FIRST WORD ([NameLine]). The controls took their widths first, so "Home" read "Ho / me" beside
+        // "Localin use" on half an open foldable. Where the name, its two words and the controls do not fit on one line, the
+        // words and the controls go under the name.
+        NameLine(
+            inset = ROUTE_INSET,
+            name = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SettingsStateDot(dotColour(health), failed = health?.reachable == false)
+                    Text(
+                        route.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        // Past two lines, Edit holds the whole of it in a field.
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            },
+            beside = {
                 Text(
                     route.kind.label,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    modifier = Modifier.padding(start = 8.dp),
                 )
-            }
-            // "In use" is a WORD, not a tint: the state dot already owns colour
-            // in this row and a second colour-coded thing beside it would be two
-            // vocabularies for two different facts.
-            if (active) {
-                Text(
-                    "in use",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(end = 4.dp),
-                )
-            } else {
-                TextButton(onClick = { actions.activate(route.id) }, contentPadding = TIGHT) { Text("Use") }
-            }
-            // ⚠ TIGHT CONTENT PADDING. A Material TextButton is 64dp wide at
-            // minimum, and three of them at full width spread one route's controls
-            // across a third of the page — the arrows end up further from the row
-            // they reorder than from each other.
-            TextButton(onClick = { actions.move(route.id, -1) }, enabled = !first, contentPadding = TIGHT) { Icon(Icons.Outlined.ArrowUpward, contentDescription = "Move up", modifier = Modifier.size(Scale.icon)) }
-            TextButton(onClick = { actions.move(route.id, 1) }, enabled = !last, contentPadding = TIGHT) { Icon(Icons.Outlined.ArrowDownward, contentDescription = "Move down", modifier = Modifier.size(Scale.icon)) }
-            TextButton(onClick = onEdit, contentPadding = TIGHT) { Text(if (editing) "Done" else "Edit") }
-        }
+                // "In use" is a WORD, not a tint: the state dot already owns colour
+                // in this row and a second colour-coded thing beside it would be two
+                // vocabularies for two different facts.
+                if (active) {
+                    Text(
+                        "in use",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = Scale.s8),
+                    )
+                }
+            },
+            end = {
+                if (!active) TextButton(onClick = { actions.activate(route.id) }, contentPadding = TIGHT) { Text("Use") }
+                // ⚠ TIGHT CONTENT PADDING. A Material TextButton is 64dp wide at
+                // minimum, and three of them at full width spread one route's controls
+                // across a third of the page — the arrows end up further from the row
+                // they reorder than from each other.
+                TextButton(onClick = { actions.move(route.id, -1) }, enabled = !first, contentPadding = TIGHT) { Icon(Icons.Outlined.ArrowUpward, contentDescription = "Move up", modifier = Modifier.size(Scale.icon)) }
+                TextButton(onClick = { actions.move(route.id, 1) }, enabled = !last, contentPadding = TIGHT) { Icon(Icons.Outlined.ArrowDownward, contentDescription = "Move down", modifier = Modifier.size(Scale.icon)) }
+                TextButton(onClick = onEdit, contentPadding = TIGHT) { Text(if (editing) "Done" else "Edit") }
+            },
+        )
         Text(
             routeAddressLine(route.url, health, nowMs),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            // Two lines, because the whole width is now available and a wrapped
-            // address is readable where a cut one is not. [middleElide] is the
-            // backstop past that, and it takes the MIDDLE.
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            // Indented past the state dot (7dp + its 6dp gap) so it reads as this
+            // As many lines as it takes at this size of text: a wrapped address is
+            // readable where a cut one is not. [middleElide] is the backstop for one
+            // that is long in itself, and it takes the MIDDLE.
+            //
+            // Indented past the state dot so it reads as this
             // route's address rather than as a line of its own.
-            modifier = Modifier.padding(start = 13.dp, top = 1.dp),
+            modifier = Modifier.padding(start = ROUTE_INSET, top = 1.dp),
         )
         if (editing) {
             RouteForm(
@@ -867,7 +925,7 @@ private fun RouteForm(
     }
     if (confirmRemove && onRemove != null) {
         RemoveConfirmDialog(
-            verb = "Remove route",
+            verb = "Remove address",
             // The name the owner gave it, falling back to the address — never an
             // empty headline.
             name = name.ifBlank { url },
@@ -887,7 +945,7 @@ private fun RouteForm(
 private fun dotColour(health: RouteHealth?): Color = when (health?.reachable) {
     true -> LocalHuginnColors.current.stateSuccess
     false -> MaterialTheme.colorScheme.error
-    null -> LocalHuginnColors.current.stateIdle.copy(alpha = 0.35f)
+    null -> MaterialTheme.colorScheme.outline
 }
 
 /**

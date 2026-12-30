@@ -694,9 +694,14 @@ class BuddyKeeperTest {
             withContext(Dispatchers.Default) {
                 val following = launch { k.follow() }
                 until { if (what == "its buddy") server.reads() == 1 else server.sheetsAsked() == 1 }
+                // The next read is held as well until it was looked at what is there without one.
+                until { server.gate == null }
+                val next = CompletableDeferred<Unit>()
+                server.gate = next
                 withTimeout(5_000) {
                     k.forget()
                     assertNull(k.state.value.view, what)
+                    next.complete(Unit)
                     k.state.first { it.view != null && !it.away }
                 }
                 assertEquals(2, server.reads(), what)

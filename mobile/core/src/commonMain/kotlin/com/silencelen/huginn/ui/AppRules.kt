@@ -305,14 +305,14 @@ object AppRules {
      */
     fun addressProblem(host: String): String? {
         val h = host.trim()
-        if (h.isEmpty()) return "an address needs a host"
+        if (h.isEmpty()) return "Write an address, such as 192.0.2.20."
         if (h.any { it == '/' || it == '?' || it == '#' || it == '@' || it == '\\' || it.isWhitespace() }) {
-            return "an address is a bare host, with no port, path or user"
+            return "Only the address itself: no port, no path, no user."
         }
         val inner = if (h.startsWith("[") && h.endsWith("]")) h.substring(1, h.length - 1) else h
-        if (inner.isEmpty() || '[' in inner || ']' in inner) return "an address is a bare host, with no port, path or user"
+        if (inner.isEmpty() || '[' in inner || ']' in inner) return "Only the address itself: no port, no path, no user."
         // One colon is host:port; a v6 literal has at least two.
-        if (inner.count { it == ':' } == 1) return "an address is a bare host, with no port, path or user"
+        if (inner.count { it == ':' } == 1) return "Only the address itself: no port, no path, no user."
         val authority = if (':' in inner) "[$inner]" else inner
         return urlProblem("http://$authority/")
     }
@@ -377,9 +377,8 @@ object AppRules {
     fun routeNotice(refused: List<String>): String? {
         val hosts = refused.filter { it.isNotBlank() }.distinct()
         if (hosts.isEmpty()) return null
-        return "Not checked from ${hosts.joinToString(", ")}: huginn only checks apps from loopback, " +
-            "private LAN, tailnet and mesh addresses and names with no dot, so this device's route there " +
-            "is not one every app has to answer on"
+        return "Not checked from ${hosts.joinToString(", ")}: Huginn checks apps only at addresses at home, in your VPN and on the server itself, so an app need not answer at " +
+            "this device's address there."
     }
 
     /** The page's bottom note: the retrofit line and the route notice, whichever there are. */
@@ -404,7 +403,7 @@ object AppRules {
     fun addressesDropped(sent: List<String>, row: App): Boolean = sent.isNotEmpty() && row.addresses.isEmpty()
 
     const val ADDRESSES_DROPPED: String =
-        "Saved, but without “Also check from”: this huginn's daemon is older than 3.9 and does not keep it."
+        "Saved, but without “Also check from”: that needs Huginn 3.9 or newer on the server."
 
     /**
      * Every fix line, VERBATIM and in order.

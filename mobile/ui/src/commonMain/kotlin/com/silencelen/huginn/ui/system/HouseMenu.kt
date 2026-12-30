@@ -1,6 +1,9 @@
 package com.silencelen.huginn.ui.system
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -11,10 +14,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Text
@@ -24,6 +25,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -33,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.ui.VerbTone
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
+import com.silencelen.huginn.ui.theme.Faint
 import com.silencelen.huginn.ui.theme.verbInk
 
 /**
@@ -62,6 +65,8 @@ class HouseMenuItem(
      * never pressable; [onClick] is never called. See [MenuSectionTitle].
      */
     val header: Boolean = false,
+    /** Why it cannot be done now, in a few words. It stands under the label, and goes with [enabled] = false. */
+    val why: String? = null,
     val onClick: () -> Unit,
 )
 
@@ -85,9 +90,6 @@ fun MenuSectionTitle(label: String, modifier: Modifier = Modifier) {
         modifier = modifier.semantics { heading() }.testTag(HOUSE_MENU_SECTION_TAG),
     )
 }
-
-/** The disabled-content alpha Material uses, so a disabled verb reads as one. */
-private const val DISABLED_ALPHA = 0.38f
 
 /** The tighter picker row (owner, 10-01: the model/effort/mode lists were "loose"). */
 private val DENSE_ROW_DP = 40.dp
@@ -148,21 +150,34 @@ private fun HouseMenuRows(
             MenuSectionTitle(item.label, Modifier.padding(horizontal = Scale.s12, vertical = Scale.s8))
             return@forEachIndexed
         }
-        val ink = verbInk(item.tone, scheme).let {
-            if (item.enabled) it else it.copy(alpha = DISABLED_ALPHA)
+        // Under the pointer the row's ground comes nearer to the red, which could not be read there any more.
+        val touch = remember { MutableInteractionSource() }
+        val held by touch.collectIsHoveredAsState()
+        // What cannot be done now is no warning: that red made as faint as this was not to be read.
+        val toneInk = when {
+            !item.enabled -> scheme.onSurface
+            held && item.tone == VerbTone.DESTRUCTIVE -> scheme.onErrorContainer
+            else -> verbInk(item.tone, scheme)
         }
-        val iconInk = (if (item.tone == VerbTone.PLAIN) scheme.onSurfaceVariant else verbInk(item.tone, scheme))
-            .let { if (item.enabled) it else it.copy(alpha = DISABLED_ALPHA) }
+        val ink = if (item.enabled) toneInk else toneInk.copy(alpha = Faint.NOT_NOW)
+        val iconInk = (if (item.tone == VerbTone.PLAIN) scheme.onSurfaceVariant else toneInk)
+            .let { if (item.enabled) it else it.copy(alpha = Faint.NOT_NOW) }
         DropdownMenuItem(
             text = {
-                Text(
-                    item.label,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = ink,
-                    fontWeight = if (item.selected) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val label = @Composable {
+                    Text(
+                        item.label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ink,
+                        fontWeight = if (item.selected) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (item.why == null) label() else Column {
+                    label()
+                    Text(item.why, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                }
             },
             leadingIcon = item.icon?.let { icon ->
                 {
@@ -176,7 +191,8 @@ private fun HouseMenuRows(
             },
             enabled = item.enabled,
             onClick = { onDismiss(); item.onClick() },
-            modifier = if (dense) Modifier.height(DENSE_ROW_DP) else Modifier,
+            interactionSource = touch,
+            modifier = if (dense) Modifier.height(DENSE_ROW_DP * LocalDensity.current.fontScale.coerceAtLeast(1f)) else Modifier,
             contentPadding = if (dense) PaddingValues(horizontal = Scale.s12) else MenuDefaults.DropdownMenuItemContentPadding,
         )
     }

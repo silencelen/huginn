@@ -1,5 +1,7 @@
 package com.silencelen.huginn.ui
 
+import com.silencelen.huginn.ui.system.escapeDoes
+import com.silencelen.huginn.ui.system.tabGoesOn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,26 +18,33 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
+import com.silencelen.huginn.ui.system.Button
+import com.silencelen.huginn.ui.system.Checkbox
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import com.silencelen.huginn.ui.system.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import com.silencelen.huginn.data.ServerClock
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -51,11 +60,15 @@ import com.silencelen.huginn.data.PlanPending
 import com.silencelen.huginn.data.PromptOption
 import com.silencelen.huginn.data.QuestionAnswers
 import com.silencelen.huginn.data.SessionQuestion
+import com.silencelen.huginn.data.WholePlan
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import com.silencelen.huginn.ui.theme.LocalMonoStyle
 import com.silencelen.huginn.ui.theme.StateKind
 import com.silencelen.huginn.ui.theme.stateColor
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
+import com.silencelen.huginn.ui.system.focusMark
 
 // ⚠ WHO DRAWS THESE CARDS, AS OF 2026-09-15 (owner decision 23).
 //
@@ -149,8 +162,10 @@ fun PromptCard(
     compact: Boolean = false,
     onAnswer: (Int) -> Unit,
     onAnswerMulti: (List<Int>) -> Unit,
-) {
+) = Grounded(prompt.question to prompt.options.map { it.label }, prompt.questionIndex) { ground ->
     val metrics = promptCardMetrics(compact)
+    val answer = ground.answers(onAnswer)
+    val answerMulti = ground.answers(onAnswerMulti)
     // Local checkbox state, seeded from what the dialog already shows (it may be
     // half-answered in tmux) and RECONCILED against later pane frames by delta —
     // an external toggle arrives, a local pick survives (PromptChoices' rule; the
@@ -166,7 +181,7 @@ fun PromptCard(
         baseline = paneNow
     }
 
-    CardShell(metrics) {
+    CardShell(metrics, ground) {
         QuestionHeader(
             question = prompt.question.ifBlank { "Claude is asking" },
             questionIndex = prompt.questionIndex,
@@ -197,14 +212,14 @@ fun PromptCard(
                         highlighted = option.selected && !prompt.multiSelect,
                         enabled = !answering,
                         wrap = wrap,
-                        onClick = { onAnswer(option.number) },
+                        onClick = { answer(option.number) },
                     )
                 }
             }
         }
         if (prompt.multiSelect) {
             Button(
-                onClick = { onAnswerMulti(chosen.toList().sorted()) },
+                onClick = { answerMulti(chosen.toList().sorted()) },
                 enabled = !answering,
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
             ) {
@@ -239,9 +254,10 @@ fun DegradedAskCard(
     compact: Boolean = false,
     onAnswer: (Int) -> Unit,
     onOpenScreen: (() -> Unit)? = null,
-) {
+) = Grounded(ask.question, ask.questionIndex) { ground ->
     val metrics = promptCardMetrics(compact)
-    CardShell(metrics) {
+    val answer = ground.answers(onAnswer)
+    CardShell(metrics, ground) {
         QuestionHeader(
             question = ask.question.ifBlank { "Claude is asking" },
             questionIndex = ask.questionIndex,
@@ -250,8 +266,7 @@ fun DegradedAskCard(
         )
         if (ask.multiPart) {
             Text(
-                "This question has more than one part. Answer it on the Screen tab — " +
-                    "the parts are stepped through there.",
+                "This question has more than one part. Answer it on the Screen tab, one part after the other.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 2.dp),
@@ -278,7 +293,7 @@ fun DegradedAskCard(
             return@CardShell
         }
         Text(
-            "The dialog is on screen but not readable from here — answers are verified against the live screen.",
+            "The screen could not be read just now. Your answer is only given if this question still stands there.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 2.dp),
@@ -291,7 +306,7 @@ fun DegradedAskCard(
                     highlighted = false,
                     enabled = !answering,
                     wrap = metrics.wrapOptions,
-                    onClick = { onAnswer(option.number) },
+                    onClick = { answer(option.number) },
                 )
             }
         }
@@ -320,8 +335,8 @@ fun PlanApprovalCard(
     hasButtons: Boolean,
     compact: Boolean = false,
     onOpenScreen: (() -> Unit)? = null,
-) {
-    CardShell(promptCardMetrics(compact)) {
+) = Grounded(plan.plan) { ground ->
+    CardShell(promptCardMetrics(compact), ground) {
         Text(
             "Plan ready — approve to continue",
             style = MaterialTheme.typography.bodyMedium,
@@ -341,7 +356,7 @@ fun PlanApprovalCard(
         if (!hasButtons) {
             Spacer(Modifier.height(8.dp))
             Text(
-                "The approval dialog is on the Screen tab — approve or keep planning there.",
+                "The plan waits on the Screen tab. Approve it there, or go on planning.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -356,7 +371,7 @@ fun PlanApprovalCard(
 }
 
 @Composable
-private fun CardShell(metrics: PromptCardMetrics, maxHeight: Dp = Dp.Unspecified, content: @Composable () -> Unit) {
+internal fun CardSurface(metrics: PromptCardMetrics, ground: PressGround, content: @Composable () -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -368,20 +383,20 @@ private fun CardShell(metrics: PromptCardMetrics, maxHeight: Dp = Dp.Unspecified
         // second; same rule as the user bubble's (TranscriptView.kt:207).
         modifier = Modifier
             .then(if (metrics.maxWidth == Dp.Unspecified) Modifier else Modifier.widthIn(max = metrics.maxWidth))
-            .fillMaxWidth(),
-    ) {
-        // ⚠ A TALL QUESTION SCROLLS INSIDE A HEIGHT CAP when the host gives one.
-        // A long description, five options each with their own, or a diff preview
-        // grew the card past the pinned region above the composer and stranded its
-        // OWN answer buttons below the fold — on a single-choice question the lower
-        // options were then unselectable (owner, 2026-10-26). The cap is the host's
-        // (it knows the room); uncapped callers draw as before.
-        val scroll = rememberScrollState()                   // unconditional: Compose call-site rule
-        val body = if (maxHeight == Dp.Unspecified) Modifier
-        else Modifier.heightIn(max = maxHeight).verticalScroll(scroll)
-        Column(body.padding(12.dp)) { content() }
-    }
+            .fillMaxWidth()
+            // Under all of them, whatever they get one day: no card takes a press before it was there to be read.
+            .pressGround(ground),
+    ) { content() }
 }
+
+/**
+ * ⚠ A TALL QUESTION SCROLLS INSIDE A HEIGHT CAP when the host gives one. A long description, five options each with their own, or a diff
+ * preview grew the card past the pinned region above the composer and stranded its OWN answer buttons below the fold: on a single-choice
+ * question the lower options were then unselectable (2026-10-26). The cap is the host's (it knows the room); uncapped callers draw as before.
+ */
+@Composable
+private fun CardShell(metrics: PromptCardMetrics, ground: PressGround, maxHeight: Dp = Dp.Unspecified, content: @Composable () -> Unit) =
+    ScrollingCard(metrics, maxHeight, ground, content)
 
 /**
  * The options, as a column of full-width buttons or as a row that wraps.
@@ -490,7 +505,7 @@ private fun CheckRow(
 ) {
     Column(
         Modifier.fillMaxWidth()
-            .clickable(enabled = enabled) { onToggle() }
+            .focusMark().clickable(enabled = enabled) { onToggle() }
             .padding(vertical = 2.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -512,12 +527,7 @@ private fun CheckRow(
 @Composable
 private fun NoteLine(note: String?) {
     note?.let {
-        Text(
-            it,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.padding(top = 6.dp),
-        )
+        WithCause(it, Modifier.padding(top = 6.dp)) { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error) }
     }
 }
 
@@ -532,10 +542,7 @@ private fun NoteLine(note: String?) {
 // card is [promptCardMetrics] `compact` — cap before fill, options in a wrapping
 // row, four lines of question with "more" — and nothing wider.
 
-/** How many lines of a permission's detail (an Edit's old text) show before "more". */
-const val DETAIL_FOLD_LINES: Int = 6
-
-/** How tall a plan's text may draw before it scrolls inside the card. */
+/** How tall an option's preview may draw before it scrolls inside the card. */
 val PLAN_FOLD_HEIGHT: Dp = 220.dp
 
 /**
@@ -559,6 +566,10 @@ fun QuestionCard(
     onOpenScreen: (() -> Unit)? = null,
     /** The clock, for a session request's expiry line; 0 draws no expiry. */
     nowMs: Long = 0L,
+    /** A plan lies open from the start: where there is room to read it. */
+    planOpen: Boolean = false,
+    /** Asks the server for all of a plan that came cut. */
+    wholePlan: (suspend (SessionQuestion) -> WholePlan)? = null,
 ) {
     // Controlled when the shell hoists a draft (the phone keeps it in the view
     // model, so a half answer outlives the card leaving the tree); otherwise a
@@ -566,12 +577,24 @@ fun QuestionCard(
     val fallback = remember(question.id, question.fingerprint) { mutableStateOf(QuestionDraft.of(question)) }
     val cur = draft ?: fallback.value
     val set: (QuestionDraft) -> Unit = { d -> fallback.value = d; onDraft(d) }
-    when {
-        question.isAsk -> AskQuestionCard(question, answering, note, compact, maxHeight, cur, set, onAnswer)
-        question.isPlan -> PlanQuestionCard(question, answering, note, compact, maxHeight, cur, set, onAnswer, onOpenScreen)
-        question.isSession -> SessionQuestionCard(question, answering, note, compact, maxHeight, cur, set, onAnswer, nowMs)
-        else -> PermissionQuestionCard(question, answering, note, compact, maxHeight, cur, set, onAnswer)
+    // ⚠ AN ANSWER GOES TO THE QUESTION THE FINGER WAS COMING DOWN ON ([PressGround]). The next part of a question is another question, too.
+    Grounded(question.cardKey, if (question.isAsk) cur.stepper.index else null) { ground ->
+        val answer = ground.answers(onAnswer)
+        when {
+            question.isAsk -> AskQuestionCard(question, answering, note, compact, maxHeight, cur, set, answer, ground)
+            question.isPlan -> PlanQuestionCard(question, answering, note, compact, maxHeight, cur, set, answer, onOpenScreen, planOpen, wholePlan, ground)
+            question.isSession -> SessionQuestionCard(question, answering, note, compact, maxHeight, cur, set, answer, nowMs, ground)
+            else -> PermissionQuestionCard(question, answering, note, compact, maxHeight, cur, set, answer, ground)
+        }
     }
+}
+
+/** The server's time for a card that says how long it waits: it goes on by itself while the card is there. */
+@Composable
+fun rememberCardClock(card: Any?): Long {
+    var now by remember { mutableStateOf(ServerClock.app.nowMs()) }
+    LaunchedEffect(card) { while (true) { now = ServerClock.app.nowMs(); kotlinx.coroutines.delay(15_000) } }
+    return now
 }
 
 /**
@@ -616,21 +639,22 @@ private fun SessionQuestionCard(
     onDraft: (QuestionDraft) -> Unit,
     onAnswer: (JsonObject) -> Unit,
     nowMs: Long,
+    ground: PressGround,
 ) {
     val metrics = promptCardMetrics(compact)
     val req = question.sessionRequest()
-    CardShell(metrics, maxHeight) {
+    CardShell(metrics, ground, maxHeight) {
         HeaderChip("New session", question.agentType)
-        Text(question.headline(), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("question.session.headline"))
+        Text(PromptDisplay.marked(question.headline()), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("question.session.headline"))
         req?.directory?.takeIf { it.isNotBlank() }?.let {
+            // All of it: what is cut, or turned round by a sign nobody sees, may be the very part that matters.
             Text(
-                it, style = LocalMonoStyle.current, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                PromptDisplay.inOrder(PromptDisplay.command(it)), style = LocalMonoStyle.current.copy(textDirection = TextDirection.Ltr), color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 2.dp).testTag("question.session.directory"),
             )
         }
         val meta = listOfNotNull(
-            question.requesterWords(),
+            question.requesterWords()?.let(PromptDisplay::marked),
             if (nowMs > 0) question.expiryWords(nowMs) else null,
         ).joinToString("  ·  ")
         if (meta.isNotEmpty()) {
@@ -732,6 +756,7 @@ private fun AskQuestionCard(
     draft: QuestionDraft,
     onDraft: (QuestionDraft) -> Unit,
     onAnswer: (JsonObject) -> Unit,
+    ground: PressGround,
 ) {
     val metrics = promptCardMetrics(compact)
     // The stepper and the free text live in the hoisted [draft] now, so a
@@ -741,11 +766,12 @@ private fun AskQuestionCard(
     var previewOf by remember(question.id, stepper.index) { mutableStateOf<Int?>(null) }
     val spec = stepper.current
     // Submit when the walk is complete: the hook answers the whole call once.
-    fun advance(next: QuestionDraft) {
+    // (A click by a screen reader is held against the question here, too: it is not yet an answer where more parts follow.)
+    val advance = ground.answers { next: QuestionDraft ->
         onDraft(next)
         if (next.stepper.complete && next.stepper.isLast) next.stepper.body(question)?.let(onAnswer)
     }
-    CardShell(metrics, maxHeight) {
+    CardShell(metrics, ground, maxHeight) {
         if (spec == null) {
             Text("Claude is asking a question", style = MaterialTheme.typography.bodyMedium)
             NoteLine(note)
@@ -836,7 +862,9 @@ private fun AskQuestionCard(
                 } else {
                     OutlinedTextField(
                         value = draft.typed, onValueChange = { onDraft(draft.copy(typed = it)) }, placeholder = { Text("Something else…") },
-                        enabled = !answering, minLines = 1, maxLines = 4, modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        enabled = !answering, minLines = 1, maxLines = 4,
+                        // Escape takes this back and nothing else; what was typed is there when it is opened again.
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).tabGoesOn().escapeDoes { onDraft(draft.copy(otherOpen = false)) },
                     )
                     StepButtons(stepper, answering, enabled = draft.typed.isNotBlank(),
                         label = if (stepper.isLast) "Answer" else "Next",
@@ -985,10 +1013,12 @@ private fun MonoBlock(text: String, maxHeight: Dp = PLAN_FOLD_HEIGHT) {
 private fun trimNumber(d: Double): String = if (d == kotlin.math.floor(d) && !d.isInfinite()) d.toLong().toString() else d.toString()
 
 /**
- * A tool permission: what the tool wants to do (the command, the file, the URL
- * — [SessionQuestion.headline]), the rest of its input folded under "more", and
- * Yes / Always allow (only when the CLI offered suggestions) / No. A No opens a
+ * A tool permission: what the tool wants to do, start and end, and in full on a press ([LongTextBlock]); everything else it was called
+ * with; what "Always allow" allows ([AlwaysAllow]); and Yes / Always allow (only when the CLI offered suggestions) / No. A No opens a
  * line for "tell Claude what to change"; sent empty it is the TUI's own No.
+ *
+ * ⚠ WHAT WAS NOT SHOWN IS SAID BESIDE THE BUTTONS ([Unseen]), and what is said stands OVER them, the server's refusal too: a line that
+ * comes or goes moves the card's top, never a button.
  */
 @Composable
 private fun PermissionQuestionCard(
@@ -1000,39 +1030,52 @@ private fun PermissionQuestionCard(
     draft: QuestionDraft,
     onDraft: (QuestionDraft) -> Unit,
     onAnswer: (JsonObject) -> Unit,
+    ground: PressGround,
 ) {
-    val metrics = promptCardMetrics(compact)
-    // The "No, tell Claude" box and its words are hoisted (a typed message
-    // survives navigation); `more` is a pure fold and stays local.
-    var more by remember(question.id) { mutableStateOf(false) }
-    val lines = question.permissionLines()
-    CardShell(metrics, maxHeight) {
+    val onChange = ground::moved
+    val unseen = remember { Unseen() }
+    val detail = remember(question.input) { question.permissionDetail()?.let(PromptDisplay::command) }
+    val rest = remember(question.input) { question.permissionRest()?.let(PromptDisplay::command) }
+    val always = remember(question.suggestions, question.always) { AlwaysAllow.of(question) }
+    FootedCard(promptCardMetrics(compact), maxHeight, ground, body = {
         HeaderChip(question.toolName.let { t -> question.mcpServer?.let { "$it · ${t.removePrefix("mcp__${it}__")}" } ?: t }, question.agentType)
-        val detail = question.permissionDetail()
+        // From the first frame on, though the server may say it a moment later: nothing on the card moves for it.
+        WaitLine(question.waitsUntil, Modifier.padding(bottom = 4.dp))
         if (detail != null) {
-            MonoBlock(detail, maxHeight = 120.dp)
+            LongTextBlock(detail, if (question.input?.get("command") != null) "the command" else "what it asks for", unseen, onChange, tag = "question.detail")
         } else {
             Text("Claude wants to use ${question.toolName}", style = MaterialTheme.typography.bodyMedium)
         }
-        if (lines.isNotEmpty()) {
-            if (more) {
-                Spacer(Modifier.height(4.dp))
-                MonoBlock(lines.joinToString("\n"))
-            }
-            TextButton(onClick = { more = !more }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
-                Text(if (more) "less" else "more (${lines.size} more field${if (lines.size == 1) "" else "s"})",
-                    style = MaterialTheme.typography.labelSmall)
-            }
+        if (rest != null) {
+            Spacer(Modifier.height(6.dp))
+            LongTextBlock(rest, "the details", unseen, onChange, head = 2, tail = 2, tag = "question.rest")
         }
-        Spacer(Modifier.height(6.dp))
+        // Also something to be read. Over the answers it left them no room on a low card.
+        if (always != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(PromptDisplay.marked(always.lead), style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 2.dp).testTag("question.always.lead"))
+            LongTextBlock(always.lines.joinToString("\n") { PromptDisplay.command(it.replace("\n", "⏎ ")) }, "what “Always allow” allows",
+                unseen, onChange, head = 3, tail = 2, tag = "question.always")
+        }
+    }, said = {
+        NoteOver(note)
+        UnseenLine(unseen)
+    }, brief = {
+        if (note == null) UnseenBrief(unseen)
+    }, answers = {
         OptionLayout(wrap = true) {
-            Button(onClick = { onAnswer(QuestionAnswers.permissionBody(question, allow = true)) }, enabled = !answering) { Text("Yes") }
-            if (!question.suggestions.isNullOrEmpty()) {
-                OutlinedButton(onClick = { onAnswer(QuestionAnswers.permissionBody(question, allow = true, always = true)) }, enabled = !answering) {
-                    Text("Always allow")
-                }
+            // Not what one is meant to press any more once its time is up. It is the same button in the same place.
+            val late = rememberTimeIsUp(question.waitsUntil)
+            Button(onClick = { onAnswer(QuestionAnswers.permissionBody(question, allow = true)) }, enabled = !answering,
+                colors = if (late) ButtonDefaults.outlinedButtonColors() else ButtonDefaults.buttonColors(),
+                border = if (late) ButtonDefaults.outlinedButtonBorder(enabled = !answering) else null,
+                modifier = Modifier.testTag("question.yes")) { Text("Yes") }
+            if (always != null) {
+                OutlinedButton(onClick = { onAnswer(QuestionAnswers.permissionBody(question, allow = true, always = true)) }, enabled = !answering,
+                    modifier = Modifier.testTag("question.yes.always")) { Text("Always allow") }
             }
-            OutlinedButton(onClick = { onDraft(draft.copy(noOpen = !draft.noOpen)) }, enabled = !answering) { Text("No") }
+            OutlinedButton(onClick = { onDraft(draft.copy(noOpen = !draft.noOpen)) }, enabled = !answering, modifier = Modifier.testTag("question.no")) { Text("No") }
         }
         if (draft.noOpen) {
             OutlinedTextField(
@@ -1042,18 +1085,59 @@ private fun PermissionQuestionCard(
             )
             Button(
                 onClick = { onAnswer(QuestionAnswers.permissionBody(question, allow = false, message = draft.words)) },
-                enabled = !answering, modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                enabled = !answering, modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("question.no.send"),
             ) { Text(if (draft.words.isBlank()) "No" else "No, and tell Claude") }
         }
-        NoteLine(note)
+    })
+}
+
+/** What of this card was not shown yet, over its answers. */
+@Composable
+private fun UnseenLine(unseen: Unseen) {
+    unseen.words?.let {
+        Text(it, style = MaterialTheme.typography.labelMedium, color = stateColor(StateKind.NEEDS_YOU), modifier = Modifier.padding(bottom = 6.dp).testTag("question.unseen"))
     }
 }
 
+/** The same where that has no room: large text over an open keyboard. A screen reader has all of it. */
+@Composable
+private fun UnseenBrief(unseen: Unseen) {
+    unseen.words?.let { all ->
+        Text("↓ Not all shown", style = MaterialTheme.typography.labelMedium, color = stateColor(StateKind.NEEDS_YOU), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(bottom = 2.dp).semantics { contentDescription = all }.testTag("question.unseen.brief"))
+    }
+}
+
+/** The server's refusal, over the answers: under them it would push them up as it comes. */
+@Composable
+private fun NoteOver(note: String?) {
+    note?.let {
+        WithCause(it, Modifier.padding(bottom = 6.dp)) { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+/** A plan is wider than a question: it is read, with its tables and its code. */
+private val PLAN_MAX_WIDTH: Dp = 760.dp
+
+/** So many lines of a plan are drawn at first. More are there on a press: a plan of thousands would hold up the app as it comes. */
+const val PLAN_FIRST_LINES: Int = 250
+
+/** Where somebody has asked for all of a plan, up to so many lines are drawn at once. */
+private const val PLAN_ALL_LINES: Int = 1_000
+
+private const val PLAN_CUT = "The server sent only the start of this plan. Read the rest on the Screen tab."
+private const val PLAN_CHANGED = "This plan has just changed. The new one is asked about in a moment."
+private const val PLAN_FAILED = "The rest of the plan could not be read. Try again."
+
 /**
- * A plan approval: the plan itself, folded, then "Yes" (approval by the dialog's
- * own keys, keeping the mode) and "No, tell Claude what to change" with the
- * words (through the hook when one waits, else typed into the dialog's row).
+ * A plan approval: the plan as the app draws an answer (what cannot be seen in it spelled out), over "Yes" (approval by the dialog's
+ * own keys, keeping the mode) and "No, tell Claude what to change" with the words (through the hook when one waits, else typed into
+ * the dialog's row). The choices stay in sight while the plan scrolls ([FootedCard]).
+ *
+ * ⚠ OF ONE THAT CAME CUT THE FIRST CHOICE IS TO SEE ALL OF IT, and "Yes" is the last: also once all of it is there, so that no choice
+ * takes the place of another.
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun PlanQuestionCard(
     question: SessionQuestion,
@@ -1065,27 +1149,106 @@ private fun PlanQuestionCard(
     onDraft: (QuestionDraft) -> Unit,
     onAnswer: (JsonObject) -> Unit,
     onOpenScreen: (() -> Unit)?,
+    openAtFirst: Boolean,
+    wholePlan: (suspend (SessionQuestion) -> WholePlan)?,
+    ground: PressGround,
 ) {
-    val metrics = promptCardMetrics(compact)
-    // The feedback box and its words are hoisted (survive navigation); the
-    // "read the plan" fold is a pure view toggle and stays local.
-    var planOpen by remember(question.id) { mutableStateOf(false) }
-    CardShell(metrics, maxHeight) {
-        Text("Plan ready — approve to continue", style = MaterialTheme.typography.bodyMedium)
-        question.planText()?.let { plan ->
-            TextButton(onClick = { planOpen = !planOpen }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
-                Text(if (planOpen) "hide the plan" else "read the plan", style = MaterialTheme.typography.labelSmall)
+    val onChange = ground::moved
+    val metrics = promptCardMetrics(compact).let { if (it.maxWidth == Dp.Unspecified) it else it.copy(maxWidth = PLAN_MAX_WIDTH) }
+    val unseen = remember { Unseen() }
+    var whole by remember { mutableStateOf<WholePlan?>(null) }
+    var asking by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val plan = remember(question.input, whole) { (whole?.plan ?: question.planText())?.let(PromptDisplay::marked) }
+    val cut = whole?.planCut ?: question.planGoesOn()
+    val pages = (whole?.planLength ?: question.planLength)?.let(PlanPages::words)
+    val canShowAll = question.planCut && whole == null && wholePlan != null
+    val cutWords = when {
+        pages == null || !canShowAll && whole == null -> PLAN_CUT
+        whole == null -> "This plan is $pages long. Only its start is here."
+        else -> "This plan is $pages long. The server gives no more of it than this: the rest is in its file."
+    }
+    val lines = remember(plan) { plan?.trimEnd('\n')?.lines().orEmpty() }
+    // The feedback box and its words are hoisted (survive navigation); how much of the plan lies open is a pure view toggle and local.
+    var open by remember { mutableStateOf(openAtFirst) }
+    var showsAll by remember { mutableStateOf(false) }
+    val more = if (showsAll) 0 else (lines.size - PLAN_FIRST_LINES).coerceAtLeast(0)
+    var end by remember { mutableStateOf<Boolean?>(null) }
+    var seen by remember { mutableStateOf(false) }
+    LaunchedEffect(open, more, end, whole) {
+        if (open && more == 0 && !canShowAll && end == true) seen = true
+        unseen.tell("plan", when {
+            plan == null -> null
+            canShowAll -> cutWords
+            seen && !cut -> null
+            seen -> cutWords
+            !open -> "The plan is not shown."
+            more > 0 -> "${LongText.count(more)} lines of the plan not shown."
+            end == false -> "Scroll down: the end of the plan was not shown yet."
+            else -> null
+        })
+    }
+    FootedCard(metrics, maxHeight, ground, body = {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Plan ready — approve to continue", style = MaterialTheme.typography.titleSmall, modifier = Modifier.align(Alignment.CenterVertically))
+            if (plan != null) {
+                TextButton(onClick = { onChange(); open = !open; end = null }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                    modifier = Modifier.testTag("question.plan.fold")) {
+                    Text(if (open) "Hide the plan" else "Read the plan", style = MaterialTheme.typography.labelMedium)
+                }
             }
-            if (planOpen) MonoBlock(plan)
         }
+        if (plan == null) Text("The server did not send the plan. Read it on the Screen tab.", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
         question.planFilePath()?.let {
-            Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(PromptDisplay.marked(it), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Spacer(Modifier.height(6.dp))
+        if (open && plan != null) {
+            Spacer(Modifier.height(6.dp))
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp).testTag("question.plan")) {
+                    MarkdownText(remember(plan, more) { if (more == 0) plan else lines.take(PLAN_FIRST_LINES).joinToString("\n") }, whole = true)
+                }
+            }
+            if (more > 0) {
+                TextButton(onClick = { onChange(); showsAll = true; end = null }, modifier = Modifier.testTag("question.plan.all")) {
+                    Text("${LongText.count(more)} lines not shown. Show all", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            else if (cut) Text(cutWords, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+            EndMark { end = it }
+        }
+    }, said = {
+        NoteOver(note ?: failed)
+        UnseenLine(unseen)
+    }, brief = {
+        if (note == null && failed == null) UnseenBrief(unseen)
+    }, answers = {
         OptionLayout(wrap = true) {
-            Button(onClick = { QuestionAnswers.planBody(approve = true)?.let(onAnswer) }, enabled = !answering) { Text("Yes") }
+            val yes = { QuestionAnswers.planBody(approve = true)?.let(onAnswer); Unit }
+            // It stays once it has done its work: without it "Yes" would come to where "No" was.
+            if (question.planCut && wholePlan != null) Button(enabled = canShowAll && !asking, modifier = Modifier.testTag("question.plan.whole"), onClick = {
+                asking = true
+                scope.launch {
+                    failed = try {
+                        val all = wholePlan!!(question)
+                        if (all.fingerprint.isNotEmpty() && all.fingerprint != question.fingerprint) PLAN_CHANGED
+                        else {
+                            onChange()
+                            whole = all
+                            open = true
+                            showsAll = all.plan.count { it == '\n' } < PLAN_ALL_LINES
+                            end = null
+                            null
+                        }
+                    } catch (e: CancellationException) { throw e } catch (e: Exception) { PLAN_FAILED }
+                    asking = false
+                }
+            }) { Text("Show all of the plan") }
+            if (!question.planCut) Button(onClick = yes, enabled = !answering, modifier = Modifier.testTag("question.yes")) { Text("Yes") }
             OutlinedButton(onClick = { onDraft(draft.copy(noOpen = !draft.noOpen)) }, enabled = !answering) { Text("No, tell Claude what to change") }
+            if (question.planCut) OutlinedButton(onClick = yes, enabled = !answering, modifier = Modifier.testTag("question.yes")) { Text("Yes") }
             onOpenScreen?.let { TextButton(onClick = it) { Text("Screen tab") } }
         }
         if (draft.noOpen) {
@@ -1099,8 +1262,7 @@ private fun PlanQuestionCard(
                 enabled = !answering && draft.words.isNotBlank(), modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
             ) { Text("Send feedback") }
         }
-        NoteLine(note)
-    }
+    })
 }
 
 // ---- a background agent's permission request (appd 3.20) ----------------------
@@ -1145,11 +1307,12 @@ fun AgentRequestCard(
     nowMs: Long = 0L,
     modifier: Modifier = Modifier,
     onAnswer: (allow: Boolean) -> Unit,
-) {
+) = Grounded(request.id + ":" + request.digest.orEmpty()) { ground ->
+    val answer = ground.answers(onAnswer)
     val metrics = promptCardMetrics(compact)
     val body = AgentRequestLabels.body(request)
     var read by remember(request.id, request.digest, body) { mutableStateOf(body == null) }
-    BoxWithConstraints(modifier.testTag("agentRequest")) { CardShell(metrics, if (constraints.hasBoundedHeight) maxHeight else Dp.Unspecified) {
+    BoxWithConstraints(modifier.testTag("agentRequest")) { CardShell(metrics, ground, if (constraints.hasBoundedHeight) maxHeight else Dp.Unspecified) {
         HeaderChip(AgentRequestLabels.HEADER, null)
         Text(
             AgentRequestLabels.headline(request), style = MaterialTheme.typography.bodyMedium,
@@ -1177,11 +1340,11 @@ fun AgentRequestCard(
         Spacer(Modifier.height(6.dp))
         OptionLayout(wrap = true) {
             Button(
-                onClick = { onAnswer(true) },
+                onClick = { answer(true) },
                 enabled = !answering && read && AgentRequestLabels.canAllow(request),
                 modifier = Modifier.testTag("agentRequest.allow"),
             ) { Text(AgentRequestLabels.ALLOW) }
-            OutlinedButton(onClick = { onAnswer(false) }, enabled = !answering,
+            OutlinedButton(onClick = { answer(false) }, enabled = !answering,
                 modifier = Modifier.testTag("agentRequest.deny")) { Text(AgentRequestLabels.DENY) }
         }
         if (!read) {

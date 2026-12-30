@@ -29,7 +29,7 @@ object ModelLabels {
     val EFFORTS: List<String> = listOf("low", "medium", "high", "xhigh", "max")
 
     /** The reason the mode control is pinned on a local chat. One string, both platforms. */
-    const val LOCAL_ASK_ONLY = "local models are Ask-only"
+    const val LOCAL_ASK_ONLY = "local models only answer (Ask)"
 
     /**
      * A session's permission mode as people read it: Claude Code reports
@@ -61,11 +61,20 @@ object ModelLabels {
      * server formats ids into "Opus 4.8" — so this must NOT collapse them to a
      * family name. The phone's did once, which is why the control said "Opus"
      * when the difference between Opus 5 and Opus 4.8 is the whole question.
-     * A local id shows its display name when the list carries it.
+     * A local id shows its display name when the list carries it, and a Claude id the list lacks is called by its [named] name.
      */
     fun model(model: String?, models: List<ModelChoice> = emptyList()): String {
         val m = model?.trim()?.takeIf { it.isNotEmpty() } ?: return "Model"
-        return models.firstOrNull { it.id == m }?.display?.takeIf { it.isNotBlank() } ?: m
+        return models.firstOrNull { it.id == m }?.display?.takeIf { it.isNotBlank() } ?: named(m)
+    }
+
+    /** A Claude model's id as its name: "claude-opus-5-5" is "Opus 5.5", with or without a date behind it. Any other id stays as it is. */
+    fun named(id: String): String {
+        val parts = id.takeIf { it.startsWith("claude-") }?.removePrefix("claude-")?.removeSuffix("-latest")?.split("-")
+            ?.filterNot { it.length == 8 && it.all(Char::isDigit) }?.filter { it.isNotEmpty() }.orEmpty()
+        val (numbers, words) = parts.partition { it.first().isDigit() }
+        if (words.isEmpty()) return id
+        return (words.map { w -> w.replaceFirstChar { it.uppercase() } } + numbers.joinToString(".")).filter { it.isNotEmpty() }.joinToString(" ")
     }
 
     /**
@@ -270,7 +279,7 @@ object ChatFastLabels {
     // The menu row for a state reads as the chip does for that state (house rule:
     // one wording for one control), so the default is "Default speed" in both.
     fun options(): List<Pair<String, String>> = listOf(
-        ON_VALUE to "Fast — Claude Code's fast mode for this chat's runs",
+        ON_VALUE to "Fast: Claude Code's fast mode, in this chat",
         OFF_VALUE to label(false),
         DEFAULT_VALUE to label(null),
     )

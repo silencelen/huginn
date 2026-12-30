@@ -168,12 +168,12 @@ object SendQueue {
         if (d.at <= 0) return null
         val composer = d.composer.trim()
         if (composer.isEmpty()) return DRAFT_NOTICE_BARE
-        return "$DRAFT_NOTICE_LEAD “$composer” — check the session"
+        return "$DRAFT_NOTICE_LEAD “$composer”. Please check the session"
     }
 
     /** The lead-in, alone in the suite so the two sentences below cannot drift. */
     const val DRAFT_NOTICE_LEAD: String =
-        "Your message was sent into text someone was still typing:"
+        "Your message was sent into text somebody was still typing:"
 
     /**
      * When the daemon reported the delivery but not what it landed in — an empty
@@ -181,7 +181,7 @@ object SendQueue {
      * raced the paste. Still worth saying: the fact is the merge, not the quote.
      */
     const val DRAFT_NOTICE_BARE: String =
-        "Your message was sent into text someone was still typing — check the session"
+        "Your message was sent into text somebody was still typing. Please check the session"
 
     /**
      * Whether a `/typing` answer is worth reading [draftNotice] out of yet.

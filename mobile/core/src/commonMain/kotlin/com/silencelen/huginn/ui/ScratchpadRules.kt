@@ -14,6 +14,9 @@ import com.silencelen.huginn.data.Scratchpad
  */
 object ScratchpadRules {
 
+    /** What a chat is sent with a page when nothing was typed: a message there has words. A session takes the page alone. */
+    const val PAGE_ALONE: String = "Read this page."
+
     /** The pad every install has, and the one a reference with no id resolves to. */
     const val MAIN_NAME: String = "Main"
 

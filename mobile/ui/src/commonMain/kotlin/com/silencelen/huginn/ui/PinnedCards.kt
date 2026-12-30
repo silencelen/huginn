@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
@@ -46,7 +47,7 @@ fun PinnedCards(modifier: Modifier = Modifier, share: Float = 1f, content: @Comp
         val scroll = rememberScrollState()                   // unconditional: Compose call-site rule
         val viewport = if (!bounded) Modifier
         else Modifier.heightIn(max = with(LocalDensity.current) { room.toDp() }).verticalScroll(scroll)
-        Layout(content, viewport) { cards, outer ->
+        Layout({ CompositionLocalProvider(LocalCardScroll provides scroll.takeIf { bounded }, content) }, viewport) { cards, outer ->
             val each = outer.copy(minHeight = 0, maxHeight = room)
             val placed = cards.map { it.measure(each) }
             val width = (placed.maxOfOrNull { it.width } ?: 0).coerceIn(outer.minWidth, outer.maxWidth)

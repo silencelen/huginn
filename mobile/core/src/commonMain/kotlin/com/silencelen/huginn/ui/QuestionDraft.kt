@@ -89,6 +89,8 @@ class QuestionDraftBook {
 
     /** Answered, or the request is gone or changed: the draft has nothing left to answer. */
     fun clear(id: String) {
-        if (_drafts.value.containsKey(id)) _drafts.value = _drafts.value - id
+        // Also what the cards of it were kept under ([SessionQuestion.cardKey]), whatever the question said then.
+        val gone = _drafts.value.keys.filter { it == id || it.startsWith("$id:") }
+        if (gone.isNotEmpty()) _drafts.value = _drafts.value - gone.toSet()
     }
 }

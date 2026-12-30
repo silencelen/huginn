@@ -3,7 +3,7 @@ package com.silencelen.huginn.ui
 import com.silencelen.huginn.ui.system.HouseMenuItem
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.EditNote
-import androidx.compose.material3.DropdownMenuItem
+import com.silencelen.huginn.ui.system.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text

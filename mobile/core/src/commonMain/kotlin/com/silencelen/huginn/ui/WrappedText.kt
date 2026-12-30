@@ -116,21 +116,40 @@ object WrappedText {
     fun markdownPreview(body: String, label: String? = null, max: Int = 110): String {
         val repeat = label?.let { squash(it) }
         for (raw in body.lineSequence()) {
-            var t = raw.trim().replace(HEADING_MARK, "")
-            // A table row reads as its cells; its `|---|` rule reads as nothing.
-            if (t.startsWith("|")) {
-                val cells = t.trim('|').split('|').map { it.trim() }.filter { it.isNotEmpty() }
-                if (cells.all { TABLE_RULE.matches(it) }) continue
-                t = cells.joinToString(" · ")
-            }
-            val line = Markdown.plainInline(t)
-            if (line.isEmpty() || RULE_LINE.matches(line)) continue
+            val line = plainLine(raw) ?: continue
             if (repeat != null && squash(line) == repeat) continue
             return line.take(max)
         }
         return ""
     }
 
+    /**
+     * The same marks off EVERY line, run together: the last words of a chat under its title, where there is room for two lines
+     * of one style. "# Orchard status, …" stood there with its mark (2026-12-28). No more of it is read than can be seen there.
+     */
+    fun markdownSnippet(body: String): String = buildString {
+        for (raw in body.lineSequence()) {
+            val line = plainLine(raw.take(4 * SNIPPET_MOST))?.takeIf { !it.startsWith("```") } ?: continue
+            if (isNotEmpty()) append(' ')
+            append(line)
+            if (length >= SNIPPET_MOST) break
+        }
+    }
+
+    /** One line of Markdown as words, or null when it is only a mark: an empty line, a rule, the `|---|` under a table's head. */
+    private fun plainLine(raw: String): String? {
+        // The mark goes before the line is trimmed: a heading with no words is "# " and says nothing.
+        var t = raw.trimStart().replace(HEADING_MARK, "").trim()
+        // A table row reads as its cells.
+        if (t.startsWith("|")) {
+            val cells = t.trim('|').split('|').map { it.trim() }.filter { it.isNotEmpty() }
+            if (cells.all { TABLE_RULE.matches(it) }) return null
+            t = cells.joinToString(" · ")
+        }
+        return Markdown.plainInline(t).takeIf { it.isNotEmpty() && !RULE_LINE.matches(it) }
+    }
+
+    private const val SNIPPET_MOST = 600
     private val HEADING_MARK = Regex("^#{1,6}\\s+")
     private val RULE_LINE = Regex("^[-*_=\\s]{3,}$")
     private val TABLE_RULE = Regex("^:?-+:?$")

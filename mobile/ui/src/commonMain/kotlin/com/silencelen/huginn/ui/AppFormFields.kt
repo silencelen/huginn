@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilterChip
+import com.silencelen.huginn.ui.system.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.AppForm
+import com.silencelen.huginn.ui.system.tabGoesOn
 import com.silencelen.huginn.ui.theme.huginnFilterChipColors
 
 /**
@@ -107,7 +108,7 @@ fun AppFormFields(
             value = form.unit,
             onValueChange = { edit(form.copy(unit = it)) },
             singleLine = true,
-            label = { Text("Unit (optional)") },
+            label = { Text("Its service on the server (optional)") },
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(6.dp))
@@ -123,8 +124,8 @@ fun AppFormFields(
                 // The daemon's own limit and shape, said where it is typed (2026-10-02:
                 // the two sides used to count and split differently).
                 Text(
-                    "Addresses this app must also answer at, besides loopback and your devices' routes. " +
-                        "Up to ${AppRules.MAX_APP_ADDRS} bare hosts, no port, separated by spaces or commas.",
+                    "Other addresses at which this app has to answer. Up to ${AppRules.MAX_APP_ADDRS}, without a port, with " +
+                    "spaces or commas between them.",
                 )
             },
             modifier = Modifier.fillMaxWidth(),
@@ -135,7 +136,7 @@ fun AppFormFields(
             onValueChange = { edit(form.copy(notes = it)) },
             label = { Text("Note") },
             minLines = 2,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().tabGoesOn(),
         )
         form.refusal?.takeIf { it.isNotBlank() }?.let { refusal ->
             Spacer(Modifier.height(8.dp))

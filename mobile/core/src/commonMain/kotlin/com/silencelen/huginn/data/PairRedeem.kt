@@ -55,6 +55,8 @@ class PairRedeemer(
                 requestTimeoutMillis = timeoutMs
             }
         }
+        // A route that broke off with the code on its way: the code works once, and may have been taken there.
+        var lost = false
         try {
             for (route in link.routes) {
                 // Every route is https by the parser; re-checked where the request leaves.
@@ -67,6 +69,7 @@ class PairRedeemer(
                     throw e
                 } catch (e: Throwable) {
                     if (transport.unpinnedLeaf(e) != null) return PairOutcome.Failed(PairOutcome.Reason.MISMATCH, PairWords.MISMATCH)
+                    if (transport.brokeOff(e)) lost = true
                     continue
                 }
                 val status = resp.status.value
@@ -77,7 +80,8 @@ class PairRedeemer(
                         if (!plausibleToken(token)) PairOutcome.Failed(PairOutcome.Reason.REFUSED, PairWords.NOT_AN_ANSWER)
                         else prove(route, link, token)
                     }
-                    404 -> PairOutcome.Failed(PairOutcome.Reason.EXPIRED, PairWords.EXPIRED)
+                    404 -> if (lost) PairOutcome.Failed(PairOutcome.Reason.UNREACHABLE, PairWords.LOST_BEFORE_PROOF)
+                    else PairOutcome.Failed(PairOutcome.Reason.EXPIRED, PairWords.EXPIRED)
                     429 -> PairOutcome.Failed(PairOutcome.Reason.RATE_LIMITED, PairWords.TOO_MANY)
                     else -> PairOutcome.Failed(PairOutcome.Reason.REFUSED, PairWords.refused(status))
                 }
@@ -139,14 +143,14 @@ object PairWords {
         "Could not reach the server at any address in the code. Check that this phone is on the same " +
             "network or VPN as the server, then try again."
     const val LOST_BEFORE_PROOF: String =
-        "The server stopped answering before it could prove itself — make a new code and try again."
-    const val NOT_AN_ANSWER: String = "The server's answer was not a pairing answer — make a new code and try again."
-    fun refused(status: Int): String = "The server did not accept the code (HTTP $status) — make a new one"
+        "The server stopped answering halfway. Make a new code and try again."
+    const val NOT_AN_ANSWER: String = "The server gave an answer this app does not know. Make a new code and try again."
+    fun refused(status: Int): String = "The server did not accept the code (HTTP $status). Make a new one."
 
-    const val NOT_A_LINK: String = "That is not a Huginn pairing link — a pairing link starts huginn://pair"
+    const val NOT_A_LINK: String = "That is not a Huginn pairing link. It has to start with huginn://pair"
     const val UPDATE: String = "Update Huginn to use this code"
-    const val DAMAGED: String = "This pairing link is damaged — make a new one"
-    const val NOT_HTTPS: String = "This pairing link names an address that is not https — make a new one"
+    const val DAMAGED: String = "This pairing link is damaged. Make a new one."
+    const val NOT_HTTPS: String = "This pairing link has an address without https. Make a new one."
 
     /** Why a parsed text cannot be offered. */
     fun refusal(error: PairLink.Error): String = when (error) {

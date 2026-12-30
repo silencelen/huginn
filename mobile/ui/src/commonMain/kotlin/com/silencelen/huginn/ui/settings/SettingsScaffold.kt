@@ -21,7 +21,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.ui.semantics.Role
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -47,6 +48,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.foundation.layout.size
 import com.silencelen.huginn.ui.system.Scale
 import com.silencelen.huginn.ui.system.ListRow
+import com.silencelen.huginn.ui.system.focusMark
 
 /**
  * The frame both Settings screens are drawn in: one search field, one category
@@ -187,7 +189,7 @@ fun SettingsScaffold(
         Row(modifier.fillMaxSize()) {
             Column(Modifier.width(LIST_WIDTH).fillMaxHeight()) {
                 SettingsSearchField(query, onQuery)
-                SettingsListPane(shown, selectedCategory, summaryOf, ::openCategory, ::openHit)
+                SettingsListPane(shown, landing, summaryOf, ::openCategory, ::openHit)
             }
             VerticalDivider(color = LocalHuginnColors.current.outlineHairline)
             Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -286,7 +288,9 @@ fun SettingsCategoryList(
             // SemiBold, nothing else. The pill tint and the 7 dp dot are gone.
             ListRow(
                 title = c.title,
+                titleWraps = true,
                 meta = summaryOf(c)?.takeIf { it.isNotBlank() },
+                metaMaxLines = 2,
                 selected = c.id == selected,
                 onClick = { onOpen(c.id) },
                 trailing = {
@@ -308,7 +312,7 @@ private fun SettingsHitRow(hit: SettingsSearch.Hit, onOpen: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen)
+            .focusMark().clickable(role = Role.Button, onClick = onOpen)
             .padding(horizontal = 20.dp, vertical = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -346,12 +350,13 @@ private fun SettingsHitRow(hit: SettingsSearch.Hit, onOpen: () -> Unit) {
  * this tree, once in a file shared with the phone, which is why
  * `CapBeforeFillTest` greps for it.
  *
+ * @param title null where the bar over the page already says it: a page has its title once.
  * @param scroll the caller's scroll state, so the desktop can hang its own
  *   scrollbar off the same one. Defaulted, so the phone does not have to care.
  */
 @Composable
 fun SettingsCategoryPage(
-    title: String,
+    title: String?,
     blurb: String?,
     modifier: Modifier = Modifier,
     scroll: ScrollState = rememberScrollState(),
@@ -370,7 +375,7 @@ fun SettingsCategoryPage(
             Modifier.widthIn(max = SETTINGS_READING_WIDTH).fillMaxWidth().padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
+            if (title != null) Text(title, style = MaterialTheme.typography.titleMedium)
             if (!blurb.isNullOrBlank()) {
                 Text(
                     blurb,

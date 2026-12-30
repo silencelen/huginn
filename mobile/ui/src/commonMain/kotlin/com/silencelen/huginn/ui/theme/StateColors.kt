@@ -2,12 +2,16 @@ package com.silencelen.huginn.ui.theme
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -40,7 +44,8 @@ fun stateKindOf(wire: String?): StateKind = when (wire) {
 fun stateWord(kind: StateKind): String = when (kind) {
     StateKind.WORKING -> "working"
     StateKind.NEEDS_YOU -> "needs you"
-    StateKind.WAITING -> "waiting"
+    // Not "waiting": that is what one does that asks something.
+    StateKind.WAITING -> "at rest"
     StateKind.SHELL -> "shell"
     StateKind.OK -> "ok"
     StateKind.ERROR -> "error"
@@ -75,7 +80,29 @@ val STATE_DOT_QUIET: Dp = 6.dp
 /** One dot, in the state's colour. Pass [quiet] for the smaller dot. */
 @Composable
 fun StateDot(kind: StateKind, modifier: Modifier = Modifier, quiet: Boolean = kind == StateKind.WAITING) {
-    Box(modifier.size(if (quiet) STATE_DOT_QUIET else STATE_DOT).clip(CircleShape).background(stateColor(kind)))
+    StateSign(stateColor(kind), failed = kind == StateKind.ERROR, modifier, if (quiet) STATE_DOT_QUIET else STATE_DOT)
+}
+
+/** On a cross, for tests: what has failed is not a dot. */
+const val FAILED_SIGN_TAG: String = "state-failed"
+
+/**
+ * A state as a sign that stands alone, in the room of a dot.
+ *
+ * ⚠ WHAT HAS FAILED IS A CROSS, and everything else is round. Somebody who does not tell red from green sees needs-you and failed as one and the
+ * same olive, and on the rail, in a list and on a line there is no word beside it. The cross is never smaller than the live dot: at 6 dp its arms run
+ * together. What of it does not fit is drawn over the edge, so nothing moves.
+ */
+@Composable
+fun StateSign(color: Color, failed: Boolean, modifier: Modifier = Modifier, size: Dp = STATE_DOT) {
+    if (!failed) { Box(modifier.size(size).clip(CircleShape).background(color)); return }
+    Spacer(
+        modifier.size(size).testTag(FAILED_SIGN_TAG).drawBehind {
+            val wide = 2.dp.toPx()
+            val arm = maxOf(this.size.minDimension, STATE_DOT.toPx()) / 2f - wide * 0.35f
+            for (way in listOf(1f, -1f)) drawLine(color, center + Offset(-arm, -arm * way), center + Offset(arm, arm * way), wide)
+        },
+    )
 }
 
 @Composable

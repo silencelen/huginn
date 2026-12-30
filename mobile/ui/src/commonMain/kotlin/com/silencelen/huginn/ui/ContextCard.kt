@@ -26,7 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -102,8 +102,9 @@ fun ContextCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Context", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
-            val total = ContextFormat.totalLine(facts.usage, breakdown)
-                ?: facts.contextPercent?.let { "$it% of the window" }
+            // The meter beside this card says "not known yet" for a nought, and so does the total: no "0%" next to it.
+            val total = if (percent != null && !contextKnown(percent)) CONTEXT_UNKNOWN
+                else ContextFormat.totalLine(facts.usage, breakdown) ?: percent?.let { "$it% of the window" }
             if (total != null) {
                 Text(
                     total,
@@ -129,7 +130,7 @@ fun ContextCard(
         // fast mode are facts about the window, not controls — the header has
         // the controls.
         val settings = listOfNotNull(
-            facts.model?.takeIf { it.isNotBlank() },
+            facts.model?.takeIf { it.isNotBlank() }?.let(ModelLabels::named),
             facts.effort?.takeIf { it.isNotBlank() }?.let { "effort $it" },
             facts.fast?.let { if (it.on) "fast on" else if (it.available) "fast off" else "fast unavailable" },
         )
@@ -282,6 +283,11 @@ fun ContextMeterCard(
         }
     }
 }
+
+/** The same card without its meter, over the place it is called at: where the meter had no room and is a row in a menu. */
+@Composable
+fun ContextCardOver(name: String, source: ContextSource, facts: ContextCardFacts, nowMs: Long, onDismiss: () -> Unit) =
+    ContextCardPopup(0, onDismiss) { ContextCardBody(name, source, facts, nowMs) }
 
 /**
  * The card, fed: reads the breakdown while shown and carries the Refresh answer.

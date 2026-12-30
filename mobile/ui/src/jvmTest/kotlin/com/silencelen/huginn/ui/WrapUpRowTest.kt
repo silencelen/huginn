@@ -59,7 +59,8 @@ class WrapUpRowTest {
     fun `both shells hand down the host's phrase and neither carries its own`() {
         val shells = mapOf(
             "the phone" to "app/src/main/kotlin/com/silencelen/huginn/MainActivity.kt",
-            "the desktop" to "app-desktop/src/main/kotlin/com/silencelen/huginn/desktop/Main.kt",
+            // What is around the desktop's window is one piece since 29 December, and no longer in Main.kt.
+            "the desktop" to "app-desktop/src/main/kotlin/com/silencelen/huginn/desktop/ui/WindowSurround.kt",
         )
         for ((who, path) in shells) {
             val text = source(path)
@@ -69,6 +70,7 @@ class WrapUpRowTest {
         for (path in listOf(
             "ui/src/commonMain/kotlin/com/silencelen/huginn/ui/TranscriptView.kt",
             "core/src/commonMain/kotlin/com/silencelen/huginn/ui/TranscriptVoice.kt",
+            "app-desktop/src/main/kotlin/com/silencelen/huginn/desktop/Main.kt",
         ) + shells.values) {
             assertTrue(
                 "Finish outstanding items" !in source(path),

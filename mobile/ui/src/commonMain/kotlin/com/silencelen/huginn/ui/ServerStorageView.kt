@@ -8,16 +8,16 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
+import com.silencelen.huginn.ui.system.Button
+import com.silencelen.huginn.ui.system.Checkbox
+import com.silencelen.huginn.ui.system.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
+import com.silencelen.huginn.ui.system.OutlinedButton
+import com.silencelen.huginn.ui.system.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,6 +38,9 @@ import com.silencelen.huginn.data.CleanupDeleteResult
 import com.silencelen.huginn.data.CleanupItem
 import com.silencelen.huginn.data.CleanupReport
 import com.silencelen.huginn.data.localTimeFormat
+import com.silencelen.huginn.ui.settings.controlRow
+import com.silencelen.huginn.ui.settings.controlSize
+import com.silencelen.huginn.ui.settings.switchColors
 
 /** The testTag on the page's outer column: a page test walks the texts under it. */
 const val STORAGE_ROOT_TAG: String = "storage.root"
@@ -143,17 +147,16 @@ fun ServerStorageView(
 
         // ---- what ran on its own
         Heading(CleanupWords.autoHeading(r.auto), Modifier.testTag("storage.auto.heading"))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        val nightly = ui.settings.autoEnabled && !ui.settings.autoDisabledByEnv
+        Row(
+            Modifier.testTag("storage.auto").controlRow(nightly, onAutoEnabled, enabled = !ui.settings.autoDisabledByEnv),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Body("Clean automatically every night", Modifier.weight(1f))
-            Switch(
-                checked = ui.settings.autoEnabled && !ui.settings.autoDisabledByEnv,
-                onCheckedChange = onAutoEnabled,
-                enabled = !ui.settings.autoDisabledByEnv,
-                modifier = Modifier.testTag("storage.auto"),
-            )
+            Switch(checked = nightly, onCheckedChange = null, colors = switchColors(), enabled = !ui.settings.autoDisabledByEnv, modifier = Modifier.controlSize())
         }
         if (ui.settings.autoDisabledByEnv) Muted(CleanupWords.AUTO_ENV_OFF)
-        if (!r.auto.enabled && !ui.settings.autoDisabledByEnv) Muted(CleanupWords.AUTO_OFF)
+        if (!r.auto.enabled && !ui.settings.autoDisabledByEnv) Muted(if (nightly) CleanupWords.AUTO_WAS_OFF else CleanupWords.AUTO_OFF)
         r.auto.actions.forEach { a ->
             SizedLine(CleanupWords.actionLine(a), a.bytes)
         }
@@ -228,6 +231,7 @@ private fun TranscriptsBlock(
         Modifier.testTag("storage.transcripts"),
     )
     t?.let { CleanupWords.liveLine(it.live) }?.let { Muted(it, Modifier.testTag("storage.transcripts.live")) }
+    CleanupWords.keptLine(t?.kept)?.let { Muted(it, Modifier.testTag("storage.transcripts.kept")) }
     CleanupWords.claudePeriod(r.host.claudeCleanupPeriodDays)?.let { Muted(it) }
     items.forEach { ItemRow(it, it.id in ui.selected, ui.results[it.id], ui.canChange, onToggle) }
 
@@ -238,7 +242,7 @@ private fun TranscriptsBlock(
     val compress = CleanupRules.canCompressTranscripts(r)
     var confirming by remember { mutableStateOf<String?>(null) }
     if (age == null) {
-        Muted("No transcript of an ended session is old enough to offer yet.", Modifier.testTag("storage.transcripts.none"))
+        Muted("No conversation of an ended session is old enough yet.", Modifier.testTag("storage.transcripts.none"))
     } else {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             choices.forEach { b ->
@@ -266,22 +270,24 @@ private fun TranscriptsBlock(
         }
     }
     if (compress) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.testTag("storage.transcripts.prefer-compress").controlRow(ui.settings.compressTranscripts, onCompressTranscripts),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Body("Compress rather than delete by default", Modifier.weight(1f))
-            Switch(
-                checked = ui.settings.compressTranscripts,
-                onCheckedChange = onCompressTranscripts,
-                modifier = Modifier.testTag("storage.transcripts.prefer-compress"),
-            )
+            Switch(checked = ui.settings.compressTranscripts, onCheckedChange = null, colors = switchColors(), modifier = Modifier.controlSize())
         }
     }
     if (age != null) confirming?.let { action ->
         val size = CleanupRules.bucketBytes(t, age)?.let { " (${CleanupWords.bytes(it)})" } ?: ""
         ConfirmLine(
-            text = if (action == "compress") {
-                "Compress transcripts of ended sessions older than $age days$size? They can be restored."
+            // A server that says what it keeps leaves the chats theirs. An older one does not know a chat's from an ended session's.
+            text = if (t?.kept != null) {
+                if (action == "compress") "Compress the conversations of ended sessions older than $age days$size? They can be restored. Chats keep theirs."
+                else "Delete the conversations of ended sessions older than $age days$size? This cannot be undone. Chats keep theirs."
             } else {
-                "Delete transcripts of ended sessions older than $age days$size? This cannot be undone."
+                if (action == "compress") "Compress the conversations of ended sessions and of chats older than $age days$size? They can be restored."
+                else "Delete the conversations of ended sessions and of chats older than $age days$size? This cannot be undone."
             },
             verb = if (action == "compress") "Compress" else "Delete",
             enabled = ui.canChange,
@@ -311,15 +317,11 @@ private fun ConfirmLine(text: String, verb: String, enabled: Boolean, tag: Strin
 @Composable
 private fun ItemRow(item: CleanupItem, checked: Boolean, result: CleanupDeleteResult?, enabled: Boolean, onToggle: (String) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().testTag("storage.item.${item.id}"),
+        Modifier.fillMaxWidth().testTag("storage.item.${item.id}")
+            .controlRow(checked, { onToggle(item.id) }, enabled = enabled, role = Role.Checkbox),
         verticalAlignment = Alignment.Top,
     ) {
-        Checkbox(
-            checked = checked,
-            onCheckedChange = { onToggle(item.id) },
-            enabled = enabled,
-            modifier = Modifier.testTag("storage.check.${item.id}"),
-        )
+        Checkbox(checked = checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.controlSize())
         Column(Modifier.weight(1f).padding(top = 12.dp, end = 8.dp)) {
             Text(
                 item.title.ifBlank { CleanupWords.kindLabel(item.kind) },

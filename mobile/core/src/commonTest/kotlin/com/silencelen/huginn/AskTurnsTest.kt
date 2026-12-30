@@ -443,6 +443,23 @@ class AskTurnsTest {
         assertEquals("Bash command · Tidy up · # look at it first · rm -rf ~/work · Do you want to proceed?", ask.row)
     }
 
+    @Test fun `it says until when it waits, and that outlives the app`() {
+        val until = 1_790_000_120_000L
+        val phone = Phone().does { AskTurns.pushed(it, "a", "a needs you", "Which color?\nIt waits until 14:32.", "p1", 1_790_000_000_000L, until) }
+        // The server's own words have it already.
+        assertEquals("Which color?\nIt waits until 14:32.", phone.up!!.ask.text)
+        assertEquals(until, phone.dies().wakes().state.asks.single().waitsUntil)
+        // What is read from the screen is said in our words, and so is this.
+        phone.read(Ask.Read(asks = "Which color?", whole = true, print = "p1", until = until))
+        assertEquals(1, Regex("It waits until ").findAll(phone.up!!.ask.text).count(), phone.up!!.ask.text)
+        assertTrue(phone.up!!.ask.text.startsWith("Which color?"))
+        // A key in the terminal has stopped the clock.
+        phone.read(Ask.Read(asks = "Which color?", whole = true, print = "p1"))
+        assertEquals(null to "Which color?", phone.up!!.ask.run { waitsUntil to text })
+        // The next one has none.
+        assertNull(Phone().asks("b").read().up!!.ask.waitsUntil)
+    }
+
     @Test
     fun `what a screen says of its question`() {
         val prompt = PanePrompt("Do you want to proceed?", listOf(PromptOption(1, "Yes "), PromptOption(2, "No"), PromptOption(3, "Type something.", extra = true)), fingerprint = "p1", bodyDigest = "d", body = "rm -rf build\n\nDo you want to proceed?")

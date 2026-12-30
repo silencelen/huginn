@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import com.silencelen.huginn.ui.theme.Severity
 import com.silencelen.huginn.ui.theme.severityColor
 import com.silencelen.huginn.ui.theme.severityOf
 import androidx.compose.material3.Surface
@@ -123,7 +124,7 @@ fun UsageSection(usage: Usage?, modifier: Modifier = Modifier) {
             CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
             Spacer(Modifier.width(8.dp))
             Text(
-                "Counting tokens across every transcript, this takes about half a minute.",
+                "Counting. This takes about half a minute.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -132,17 +133,17 @@ fun UsageSection(usage: Usage?, modifier: Modifier = Modifier) {
             val today = data.today
             val week = data.week
             if (today != null) UsageRow("Today", today.totalTokens, today.costUsd)
-            UsageRow("Last ${week.days} days", week.totalTokens, week.costUsd)
+            UsageRow(if (week.days == 1) "Last day" else "Last ${week.days} days", week.totalTokens, week.costUsd)
             if (week.totalTokens > 0) {
                 Text(
-                    "Cache reads are ${PlanFormat.sharePercent(week.cacheReadTokens, week.totalTokens)} of the total.",
+                    "${PlanFormat.sharePercent(week.cacheReadTokens, week.totalTokens)} of them were read again from the cache, which costs little.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Text(
-                "Token counts are exact. The dollar figures are list-price estimates and " +
-                    "run high on a Max plan, so treat them as a trend, not a bill.",
+                "The tokens are counted exactly. The dollars are what they would cost at API prices; your plan covers them, so " +
+                "this is not a bill.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -175,7 +176,7 @@ private fun LimitBar(limit: PlanLimit, nowMs: Long) {
                 "${pct.toInt()}%",
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
-                color = bar,
+                color = meterInk(limit.severity, pct),
             )
         }
         Meter(pct, bar)
@@ -223,7 +224,7 @@ private fun ExtraUsageCard(card: PlanFormat.ExtraUsageCard) {
                     "${pct.toInt()}%",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
-                    color = bar,
+                    color = meterInk(card.severity, pct),
                 )
             }
             Meter(pct, bar)
@@ -262,6 +263,11 @@ private fun Meter(percent: Double, color: Color) {
 @Composable
 internal fun meterColor(severity: String?, percent: Double): Color =
     severityColor(severityOf(severity, percent))
+
+/** The same for the figure beside the bar: while all is well the bar is in the colour of an edge, which is too faint for a word. */
+@Composable
+internal fun meterInk(severity: String?, percent: Double): Color =
+    if (severityOf(severity, percent) == Severity.NORMAL) MaterialTheme.colorScheme.onSurface else meterColor(severity, percent)
 
 @Composable
 private fun UsageRow(label: String, tokens: Long, cost: Double?) {

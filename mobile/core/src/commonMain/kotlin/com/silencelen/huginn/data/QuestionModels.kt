@@ -31,6 +31,10 @@ import kotlinx.serialization.json.jsonPrimitive
  *   chat's id, whichever it came from. Null on every other kind.
  * @property expiresAt when a session request is withdrawn by the daemon (ms), an
  *   hour after it was asked. Null on every other kind.
+ * @property waitsUntil until when Claude Code waits before it blocks a permission by itself (ms), where its dialog counts down.
+ * @property planCut the plan in [input] is the start of one of [planLength] characters: the rest is at `…/questions/:id/plan`
+ *   ([WholePlan]). False from an older server, which does not say it.
+ * @property always what [suggestions] allow, in the server's words. Null where nothing is offered, and from an older server.
  * @property suggestions the CLI's own permission suggestions, what "Always allow"
  *   would write; passed back verbatim, never composed here.
  * @property bound answerable from the card (through the hook, or the keys for a
@@ -52,6 +56,10 @@ data class SessionQuestion(
     val fallback: String? = null,
     val requester: QuestionRequester? = null,
     val expiresAt: Long? = null,
+    val waitsUntil: Long? = null,
+    val planCut: Boolean = false,
+    val planLength: Int? = null,
+    val always: AlwaysAllowed? = null,
 ) {
     val isAsk: Boolean get() = kind == KIND_ASK
     val isPermission: Boolean get() = kind == KIND_PERMISSION
@@ -100,6 +108,12 @@ data class SessionQuestion(
     /** The plan's markdown, when the runtime shipped it. */
     fun planText(): String? = input?.get("plan")?.stringOrNull()?.takeIf { it.isNotBlank() }
 
+    /** Whether the plan goes on after what is here. An older server does not say that it cut one: it sends the first 8,000 characters. */
+    fun planGoesOn(): Boolean = planCut || planLength == null && input?.get("plan")?.stringOrNull()?.length == PLAN_SENT_MAX
+
+    /** The plan, or its start, where its card can show all of it: it is all here, or the server has the rest and this app can [ask] for it. */
+    fun planShownWhole(ask: Boolean): String? = if (isPlan && (!planGoesOn() || planCut && ask)) planText() else null
+
     fun planFilePath(): String? = input?.get("planFilePath")?.stringOrNull()?.takeIf { it.isNotBlank() }
 
     /**
@@ -122,12 +136,12 @@ data class SessionQuestion(
      * The field of a permission's input a person actually reviews: the command,
      * else the path, the URL, the pattern, else the first string field.
      */
-    fun permissionDetail(): String? {
-        val i = input ?: return null
-        for (k in listOf("command", "file_path", "url", "pattern", "query", "prompt")) {
-            i[k]?.stringOrNull()?.let { if (it.isNotBlank()) return it }
-        }
-        return i.values.firstNotNullOfOrNull { it.stringOrNull()?.takeIf { s -> s.isNotBlank() } }
+    fun permissionDetail(): String? = shownFirst()?.value?.stringOrNull()
+
+    private fun shownFirst(): Map.Entry<String, JsonElement>? {
+        fun says(e: Map.Entry<String, JsonElement>) = !e.value.stringOrNull().isNullOrBlank()
+        val i = input?.entries ?: return null
+        return listOf("command", "file_path", "url", "pattern", "query", "prompt").firstNotNullOfOrNull { k -> i.firstOrNull { it.key == k && says(it) } } ?: i.firstOrNull(::says)
     }
 
     /**
@@ -138,13 +152,26 @@ data class SessionQuestion(
      */
     fun permissionLines(): List<String> {
         val i = input ?: return emptyList()
-        val shown = permissionDetail()
+        val shown = shownFirst()?.key
         return i.entries
-            .filter { (_, v) -> v.stringOrNull() != shown }
+            .filter { (k, _) -> k != shown }
             .map { (k, v) -> "$k: ${(v.stringOrNull() ?: v.toString()).take(DETAIL_CLIP)}" }
     }
 
+    /** What [permissionLines] lists, all of it: nothing on a card that asks for a yes is cut without a word. Null where there is no more. */
+    fun permissionRest(): String? {
+        val i = input ?: return null
+        val shown = shownFirst()?.key
+        return i.entries.filter { (k, _) -> k != shown }
+            .joinToString("\n") { (k, v) -> (v.stringOrNull() ?: v.toString()).let { if ('\n' in it) "$k:\n$it" else "$k: $it" } }.takeIf { it.isNotEmpty() }
+    }
+
+    /** The question as a card holds it: another [fingerprint] under the same id is another question, and nothing of the old card is left. */
+    val cardKey: String get() = "$id:${fingerprint.orEmpty()}"
+
     companion object {
+        private const val PLAN_SENT_MAX = 8_000
+
         const val KIND_ASK = "ask"
         const val KIND_PERMISSION = "permission"
         const val KIND_PLAN = "plan"
@@ -152,6 +179,29 @@ data class SessionQuestion(
         const val DETAIL_CLIP = 2000
     }
 }
+
+/**
+ * What "Always allow" allows, for how long and where, in words.
+ *
+ * @property known false where some of it is not known in words: that line is what Claude Code sent.
+ * @property lead stands over [lines], one for each thing.
+ */
+@Serializable
+data class AlwaysAllowed(
+    val known: Boolean = false,
+    val lead: String = "",
+    val lines: List<String> = emptyList(),
+)
+
+/** `GET /v1/sessions/:name/questions/:id/plan`. [fingerprint] is the question's: a yes with it is one to the plan that was read. */
+@Serializable
+data class WholePlan(
+    val id: String = "",
+    val fingerprint: String = "",
+    val plan: String = "",
+    val planLength: Int = 0,
+    val planCut: Boolean = false,
+)
 
 private fun JsonElement.stringOrNull(): String? =
     (this as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
@@ -241,8 +291,9 @@ data class QuestionAnswerResult(
     /** `hook` when Claude Code's own hook took the decision, `keys` when the pane was typed into, `daemon` for a session request. */
     val via: String? = null,
     /** `gone`, `changed` or `unbound` on a refusal; ordinary, never retried. */
-    val reason: String? = null,
-    val error: String? = null,
+    override val reason: String? = null,
+    override val error: String? = null,
+    override val ended: String? = null,
     /** A session request: whether the session was created. Null on every other kind. */
     val started: Boolean? = null,
     /** The name the created session actually got. */
@@ -254,7 +305,7 @@ data class QuestionAnswerResult(
      * stays up, shows [error], and can be answered again with another name.
      */
     val question: SessionQuestion? = null,
-)
+) : AnswerRefused
 
 /**
  * The answer bodies, built in one place so both apps send the same bytes.

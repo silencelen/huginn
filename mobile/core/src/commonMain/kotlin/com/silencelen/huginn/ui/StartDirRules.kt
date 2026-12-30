@@ -3,7 +3,7 @@ package com.silencelen.huginn.ui
 import com.silencelen.huginn.data.RecentDirs
 
 /**
- * The New Session dialog's "Starting directory" field (appd 3.17: `POST
+ * The New Session dialog's "Folder to start in" field (appd 3.17: `POST
  * /v1/sessions` takes `cwd`).
  *
  * The field is OPTIONAL and the daemon decides what empty means (its default,
@@ -13,7 +13,7 @@ import com.silencelen.huginn.data.RecentDirs
  * verbatim.
  */
 object StartDirRules {
-    const val LABEL: String = "Starting directory"
+    const val LABEL: String = "Folder to start in"
 
     /** The hint under an empty field, with the server default when it is known. */
     fun hint(recent: RecentDirs?): String {
@@ -29,8 +29,8 @@ object StartDirRules {
     fun cwdProblem(raw: String): String? {
         val s = raw.trim()
         if (s.isEmpty()) return null
-        if ('\n' in s || '\r' in s) return "a directory is one line"
-        if (!s.startsWith("/")) return "an absolute path on the server, starting with /"
+        if ('\n' in s || '\r' in s) return "The folder has to be on one line."
+        if (!s.startsWith("/")) return "The whole path on the server, starting with /"
         return null
     }
 

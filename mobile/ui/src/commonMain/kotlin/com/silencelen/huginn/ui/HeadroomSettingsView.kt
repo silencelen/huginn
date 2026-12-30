@@ -1,5 +1,10 @@
 package com.silencelen.huginn.ui
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import com.silencelen.huginn.ui.settings.controlRow
+import com.silencelen.huginn.ui.settings.controlSize
+import com.silencelen.huginn.ui.settings.switchColors
 import com.silencelen.huginn.ui.system.HouseMenu
 import com.silencelen.huginn.ui.system.HouseMenuItem
 import androidx.compose.foundation.layout.Arrangement
@@ -17,18 +22,18 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material3.Button
+import com.silencelen.huginn.ui.system.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
-import androidx.compose.material3.DropdownMenuItem
+import com.silencelen.huginn.ui.system.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
+import com.silencelen.huginn.ui.system.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +43,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -45,6 +52,7 @@ import com.silencelen.huginn.data.AccountSwitch
 import com.silencelen.huginn.settings.KeepAwakeCopy
 import com.silencelen.huginn.data.HeadroomSettings
 import com.silencelen.huginn.data.ModelChoice
+import com.silencelen.huginn.ui.system.focusMark
 
 /**
  * The owner-editable half of headroom: when to warn, when to move a session down
@@ -92,7 +100,7 @@ object HeadroomForm {
      *
      * ⚠ ONE RANGE PER FIELD, read by both controls. They used to disagree: the
      * slider was a flat 50..100 for everything and the box clamped to 1..100, so
-     * a typed 20 in "Treat a window as cleared below" was silently snapped back
+     * a typed 20 in "A limit counts as free again below" was silently snapped back
      * to 50 by the next touch of the slider beside it — the box accepted a value
      * the control next to it could not hold, which is a form that argues with
      * itself. Named for the daemon's own field names, the same strings
@@ -103,6 +111,20 @@ object HeadroomForm {
         "accountSwitch.threshold" -> SWITCH_AT_RANGE
         "accountSwitch.margin" -> SWITCH_MARGIN_RANGE
         else -> HIGH_RANGE
+    }
+
+    /** A family's name as people say it: "fable" is Fable. */
+    fun family(name: String): String = name.replaceFirstChar { it.uppercase() }
+
+    /** What the page calls a level: a problem names it by the word that stands beside its slider. */
+    fun label(field: String): String = when (field) {
+        "headsUpPct" -> "Ask for a handoff note at"
+        "ladderPct" -> "Change to the next model at"
+        "ladderUpBelowPct" -> "Change back below"
+        "stopPct" -> "Let new helpers wait at"
+        "stopFablePct" -> "Let new helpers on Fable wait at"
+        "clearBelowPct" -> "A limit counts as free again below"
+        else -> field
     }
 
     const val PHRASE_MAX: Int = 300
@@ -127,56 +149,56 @@ object HeadroomForm {
             "stopFablePct" to s.stopFablePct,
             "clearBelowPct" to s.clearBelowPct,
         )) {
-            if (v !in 1..100) out += Problem(name, "$name must be between 1 and 100")
+            if (v !in 1..100) out += Problem(name, "${label(name)}: from 1 to 100")
         }
 
         // THE ORDERING RULES, and they are the whole point of the thresholds: a
         // heads-up that fires at or after the ladder move is a warning about
         // something that has already happened.
         if (s.headsUpPct >= s.ladderPct) {
-            out += Problem("headsUpPct", "the heads-up has to come before the ladder move")
+            out += Problem("headsUpPct", "The handoff note has to come before the change to the next model.")
         }
         if (s.clearBelowPct >= s.stopPct) {
-            out += Problem("clearBelowPct", "a window cannot clear at or above the level that stops spawns")
+            out += Problem("clearBelowPct", "“${label("clearBelowPct")}” has to be lower than “${label("stopPct")}”.")
         }
         if (s.ladderUpBelowPct >= s.ladderPct) {
-            out += Problem("ladderUpBelowPct", "going back up at or above the level that moved it down would loop")
+            out += Problem("ladderUpBelowPct", "“${label("ladderUpBelowPct")}” has to be lower than “${label("ladderPct")}”.")
         }
 
         val ladder = s.ladder.map { it.trim().lowercase() }
         when {
-            ladder.isEmpty() -> out += Problem("ladder", "the ladder needs at least one model")
-            ladder.size != ladder.toSet().size -> out += Problem("ladder", "a model can only be on the ladder once")
+            ladder.isEmpty() -> out += Problem("ladder", "Choose at least one model.")
+            ladder.size != ladder.toSet().size -> out += Problem("ladder", "Each model can stand in the order only once.")
             ladder.any { it !in FAMILIES } ->
-                out += Problem("ladder", "the ladder can only hold ${FAMILIES.joinToString(", ")}")
+                out += Problem("ladder", "The order can only hold ${FAMILIES.joinToString(", ", transform = ::family)}.")
         }
 
         val phrase = s.resumePhrase.trim()
         when {
-            phrase.isEmpty() -> out += Problem("resumePhrase", "a resume needs something to say")
-            phrase.length > PHRASE_MAX -> out += Problem("resumePhrase", "at most $PHRASE_MAX characters")
+            phrase.isEmpty() -> out += Problem("resumePhrase", "Write what Huginn says to a session after the limit.")
+            phrase.length > PHRASE_MAX -> out += Problem("resumePhrase", "At most $PHRASE_MAX characters.")
             // A slash command is not a resume: typing one would run a command into
             // a session that was waiting to carry on working.
-            phrase.startsWith("/") -> out += Problem("resumePhrase", "cannot start with a slash — that is a command, not a resume")
+            phrase.startsWith("/") -> out += Problem("resumePhrase", "This cannot start with a slash: that would be a command.")
         }
 
         val headsUp = s.headsUpText
         when {
-            headsUp.length > HEADS_UP_MAX -> out += Problem("headsUpText", "at most $HEADS_UP_MAX characters")
+            headsUp.length > HEADS_UP_MAX -> out += Problem("headsUpText", "At most $HEADS_UP_MAX characters.")
             headsUp.isNotEmpty() && !headsUp.contains("{pct}") ->
-                out += Problem("headsUpText", "must contain {pct} — the number is the point of the message")
+                out += Problem("headsUpText", "The message needs {pct}, where the percentage goes.")
         }
 
         val sw = s.accountSwitch
-        if (sw.threshold !in 1..100) out += Problem("accountSwitch", "the switch threshold must be between 1 and 100")
-        if (sw.margin !in 0..100) out += Problem("accountSwitch", "the margin must be between 0 and 100")
+        if (sw.threshold !in 1..100) out += Problem("accountSwitch", "Switch at: from 1 to 100")
+        if (sw.margin !in 0..100) out += Problem("accountSwitch", "Only to an account with this much more left: from 0 to 100")
 
         if (s.keepAwakeModel.isBlank()) {
-            out += Problem("keepAwakeModel", "pick a model for the keep-awake request")
+            out += Problem("keepAwakeModel", "Choose a model for that request.")
         }
         val quiet = s.keepAwakeQuietHours
         if (quiet != null && quiet.isNotBlank() && parseQuietHours(quiet) == null) {
-            out += Problem("keepAwakeQuietHours", "quiet hours read as two clock times, like 01:00-07:00")
+            out += Problem("keepAwakeQuietHours", "Quiet hours are two times, like 01:00-07:00.")
         }
 
         return out
@@ -220,6 +242,7 @@ object HeadroomForm {
  * @param onSave handed the whole edited object; the caller sends the fields that
  *   changed as a PATCH so two open forms cannot overwrite each other.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HeadroomSettingsSection(
     settings: HeadroomSettings?,
@@ -231,7 +254,7 @@ fun HeadroomSettingsSection(
 ) {
     if (settings == null) {
         Text(
-            "This host has no headroom settings — it is running a daemon older than 3.0.",
+            "This server has no such settings yet. They come with Huginn 3.0 or newer on the server.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = modifier,
@@ -251,18 +274,19 @@ fun HeadroomSettingsSection(
     // Measured on the desktop at 1440: sliders 1105px wide for a 0-100 value, and
     // the intro paragraph set ~135 characters on one line. Both clients, one file.
     Column(modifier.widthIn(max = 760.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Label("Thresholds")
-        PctRow("Heads-up at", draft.headsUpPct, HeadroomForm.range("headsUpPct"), tag = "usage.heads-up-pct") { draft = draft.copy(headsUpPct = it) }
-        PctRow("Move down the ladder at", draft.ladderPct, HeadroomForm.range("ladderPct"), tag = "usage.ladder-pct") { draft = draft.copy(ladderPct = it) }
-        PctRow("Move back up below", draft.ladderUpBelowPct, HeadroomForm.range("ladderUpBelowPct"), tag = "usage.ladder-up-pct") { draft = draft.copy(ladderUpBelowPct = it) }
-        PctRow("Hold new subagents at", draft.stopPct, HeadroomForm.range("stopPct"), tag = "usage.stop-pct") { draft = draft.copy(stopPct = it) }
-        PctRow("Hold Fable subagents at", draft.stopFablePct, HeadroomForm.range("stopFablePct"), tag = "usage.stop-fable-pct") { draft = draft.copy(stopFablePct = it) }
-        PctRow("Treat a window as cleared below", draft.clearBelowPct, HeadroomForm.range("clearBelowPct"), tag = "usage.clear-below-pct") { draft = draft.copy(clearBelowPct = it) }
-        Muted2("Holding a foreground Agent call freezes the turn that made it — the parent waits too.")
+        Label("When Huginn acts")
+        PctRow(HeadroomForm.label("headsUpPct"), draft.headsUpPct, HeadroomForm.range("headsUpPct"), tag = "usage.heads-up-pct") { draft = draft.copy(headsUpPct = it) }
+        PctRow(HeadroomForm.label("ladderPct"), draft.ladderPct, HeadroomForm.range("ladderPct"), tag = "usage.ladder-pct") { draft = draft.copy(ladderPct = it) }
+        PctRow(HeadroomForm.label("ladderUpBelowPct"), draft.ladderUpBelowPct, HeadroomForm.range("ladderUpBelowPct"), tag = "usage.ladder-up-pct") { draft = draft.copy(ladderUpBelowPct = it) }
+        PctRow(HeadroomForm.label("stopPct"), draft.stopPct, HeadroomForm.range("stopPct"), tag = "usage.stop-pct") { draft = draft.copy(stopPct = it) }
+        PctRow(HeadroomForm.label("stopFablePct"), draft.stopFablePct, HeadroomForm.range("stopFablePct"), tag = "usage.stop-fable-pct") { draft = draft.copy(stopFablePct = it) }
+        PctRow(HeadroomForm.label("clearBelowPct"), draft.clearBelowPct, HeadroomForm.range("clearBelowPct"), tag = "usage.clear-below-pct") { draft = draft.copy(clearBelowPct = it) }
+        Muted2("The first three are for sessions on Fable and go by its limit for the week. A session that waits for its helper " +
+            "waits as long as the helper does.")
 
-        Label("Ladder")
-        Muted2("The order a live session is moved through when its window runs out.")
-        Row(Modifier.testTag("usage.ladder"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Label("Order of the models")
+        Muted2("When Fable's week is nearly used up, a session on Fable goes on with the next one in this order.")
+        FlowRow(Modifier.testTag("usage.ladder"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val rungs = draft.ladder
             for (i in 0 until 3) {
                 FamilyPicker(
@@ -277,20 +301,23 @@ fun HeadroomSettingsSection(
             }
         }
 
-        Label("Auto-resume")
-        Row(Modifier.testTag("usage.auto-resume"), verticalAlignment = Alignment.CenterVertically) {
-            Switch(checked = draft.autoResume, onCheckedChange = { draft = draft.copy(autoResume = it) })
+        Label("After a limit")
+        Row(
+            Modifier.testTag("usage.auto-resume").controlRow(draft.autoResume, { draft = draft.copy(autoResume = it) }),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Switch(checked = draft.autoResume, onCheckedChange = null, colors = switchColors(), modifier = Modifier.controlSize())
             Spacer(Modifier.width(10.dp))
             Text(
-                if (draft.autoResume) "Sessions pick themselves back up when the window resets"
-                else "Sessions stay stopped until somebody types",
+                if (draft.autoResume) "Sessions go on by themselves when the limit resets"
+                else "Sessions stay stopped until you write to them",
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
         OutlinedTextField(
             value = draft.resumePhrase,
             onValueChange = { draft = draft.copy(resumePhrase = it) },
-            label = { Text("What to type on resume") },
+            label = { Text("What Huginn writes after a limit") },
             // MULTI-LINE, like the heads-up message below it. This is a sentence
             // typed into a live session, up to PHRASE_MAX characters; on one line
             // the owner's own phrase showed as "Your usage limit has reset.
@@ -312,29 +339,31 @@ fun HeadroomSettingsSection(
             )
         }
 
-        Label("Heads-up message")
+        Label("Asking for the handoff note")
         OutlinedTextField(
             value = draft.headsUpText,
             onValueChange = { draft = draft.copy(headsUpText = it) },
-            label = { Text("Typed into the session before it is moved") },
+            label = { Text("What Huginn writes before the change") },
             // Multiline: this is a paragraph asking for a handoff note, and a
             // single-line field hides all but the first clause of it.
             singleLine = false,
             minLines = 3,
             isError = problems.any { it.field == "headsUpText" },
-            supportingText = { Text("{pct} becomes the percentage, {next} the model it is moving to, {ladderPct} the trigger.") },
+            supportingText = { Text("{pct} becomes the percentage used, {next} the next model, {ladderPct} the percentage at which it changes.") },
             modifier = Modifier.fillMaxWidth().testTag("usage.heads-up-text"),
         )
 
         Label("Account switching")
-        Row(Modifier.testTag("usage.account-switch"), verticalAlignment = Alignment.CenterVertically) {
-            Switch(
-                checked = draft.accountSwitch.enabled,
-                onCheckedChange = { draft = draft.copy(accountSwitch = draft.accountSwitch.copy(enabled = it)) },
-            )
+        Row(
+            Modifier.testTag("usage.account-switch").controlRow(
+                draft.accountSwitch.enabled, { draft = draft.copy(accountSwitch = draft.accountSwitch.copy(enabled = it)) },
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Switch(checked = draft.accountSwitch.enabled, onCheckedChange = null, colors = switchColors(), modifier = Modifier.controlSize())
             Spacer(Modifier.width(10.dp))
             Text(
-                "Rotate to another saved login when this one runs out",
+                "Switch to another saved account when this one is nearly used up",
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
@@ -345,14 +374,17 @@ fun HeadroomSettingsSection(
             PctRow("Switch at", sw.threshold, HeadroomForm.range("accountSwitch.threshold"), tag = "usage.switch-at") {
                 draft = draft.copy(accountSwitch = sw.copy(threshold = it))
             }
-            PctRow("Only to an account this much freer", sw.margin, HeadroomForm.range("accountSwitch.margin"), tag = "usage.switch-margin") {
+            PctRow("Only to an account with this much more left", sw.margin, HeadroomForm.range("accountSwitch.margin"), tag = "usage.switch-margin") {
                 draft = draft.copy(accountSwitch = sw.copy(margin = it))
             }
         }
 
-        Label("Keep a window rotating")
-        Row(Modifier.testTag("usage.keep-awake"), verticalAlignment = Alignment.CenterVertically) {
-            Switch(checked = draft.keepAwake, onCheckedChange = { draft = draft.copy(keepAwake = it) })
+        Label("Keep the 5-hour limit running")
+        Row(
+            Modifier.testTag("usage.keep-awake").controlRow(draft.keepAwake, { draft = draft.copy(keepAwake = it) }),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Switch(checked = draft.keepAwake, onCheckedChange = null, colors = switchColors(), modifier = Modifier.controlSize())
             Spacer(Modifier.width(10.dp))
             // ⚠ THE COPY SAYS WHAT IT COSTS, in both states. This is the only
             // control in the product that spends the owner's quota with nobody
@@ -381,8 +413,7 @@ fun HeadroomSettingsSection(
                 )
             }
             Muted2(
-                "The 5-hour window is account-wide, so the cheapest model opens the same window " +
-                    "every other model then shares.",
+                "All models share the 5-hour limit, so the cheapest one is enough.",
             )
             OutlinedTextField(
                 // `?: ""` rather than a nullable field: an empty box IS "no quiet
@@ -393,7 +424,7 @@ fun HeadroomSettingsSection(
                 label = { Text("Quiet hours (optional)") },
                 singleLine = true,
                 isError = problems.any { it.field == "keepAwakeQuietHours" },
-                supportingText = { Text("Local time, as 01:00-07:00. A span crossing midnight is fine. Empty means never quiet.") },
+                supportingText = { Text("The server's time, like 01:00-07:00. It may go past midnight. Empty: no quiet hours.") },
                 modifier = Modifier.fillMaxWidth().testTag("usage.keep-awake-quiet"),
             )
         }
@@ -416,7 +447,7 @@ fun HeadroomSettingsSection(
                 onClick = { onSave(draft) },
             ) { Text(if (busy) "Saving…" else "Save") }
             if (dirty) {
-                TextButton(enabled = !busy, onClick = { draft = settings }) { Text("Revert") }
+                TextButton(enabled = !busy, onClick = { draft = settings }) { Text("Undo changes") }
             }
         }
     }
@@ -491,7 +522,7 @@ private fun PctRow(
                 // range", which is what the end of the track already means and
                 // what the number in the box beside it says outright.
                 track = { state -> SliderDefaults.Track(sliderState = state, colors = colors, drawStopIndicator = null) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).focusMark(inset = 2.dp).semantics { contentDescription = label },
             )
         }
 
@@ -503,7 +534,7 @@ private fun PctRow(
             // be typed at all: the first digit clamped to 50, the second landed
             // mid-string and clamped to 100, and the box could never be emptied.
             // The first keystroke therefore SET the setting — one character into
-            // "Hold new subagents at" disabled the hold gate.
+            // "Let new helpers wait at" disabled the hold gate.
             var text by remember(value) { mutableStateOf(value.toString()) }
             OutlinedTextField(
                 value = text,
@@ -619,11 +650,11 @@ private fun PickerButton(label: String, onClick: () -> Unit) {
 private fun FamilyPicker(value: String?, onPick: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Column {
-        PickerButton(value?.ifEmpty { "—" } ?: "—") { open = true }
+        PickerButton(value?.ifEmpty { null }?.let(HeadroomForm::family) ?: "None") { open = true }
         HouseMenu(
             expanded = open,
             onDismiss = { open = false },
-            items = HeadroomForm.FAMILIES.map { f -> HouseMenuItem(f) { onPick(f) } },
+            items = HeadroomForm.FAMILIES.map { f -> HouseMenuItem(HeadroomForm.family(f)) { onPick(f) } },
         )
     }
 }
@@ -636,7 +667,7 @@ private fun ModelPicker(value: String, models: List<ModelChoice>, onPick: (Strin
     val options = ModelLabels.options(models, ModelLabels.PickerSite.SESSION)
     Column {
         PickerButton(
-            options.firstOrNull { it.first == value }?.second ?: value.ifEmpty { "host default" },
+            options.firstOrNull { it.first == value }?.second ?: ModelLabels.named(value).ifEmpty { "The server's default" },
         ) { open = true }
         HouseMenu(
             expanded = open,

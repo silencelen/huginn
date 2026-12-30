@@ -118,6 +118,9 @@ class ScratchpadSaver(
     /** One quiet line about something true that the state alone cannot say. */
     val note: StateFlow<String?> = _note.asStateFlow()
 
+    /** Whether the page [id] is the one here, with words the server does not have: not sent yet, on their way, or refused. */
+    fun owes(id: String): Boolean = _pad.value?.id == id && _state.value.let { it != State.IDLE && it != State.SAVED }
+
     fun clearNote() {
         _note.value = null
         onLane { _pad.value?.id?.let { pageOf(it).note = null } }
@@ -525,7 +528,7 @@ class ScratchpadSaver(
             // cap on every retry. Held, said out loud, and NOT retried until the
             // page changes — see invariant 5.
             page.terminal = code == 413
-            page.note = if (code == 413) TOO_LARGE else (e.message ?: "could not save that")
+            page.note = if (code == 413) TOO_LARGE else (e.message ?: "Not saved.")
             page.line = State.FAILED
             if (showing(w.id)) {
                 _state.value = State.FAILED
@@ -545,7 +548,7 @@ class ScratchpadSaver(
          * What a 409 means in words. Quiet on purpose — the other device saving is
          * a normal thing to have happened, and the text on screen is now theirs.
          */
-        const val OTHER_DEVICE: String = "Updated on another device"
+        const val OTHER_DEVICE: String = "Changed on another device"
 
         /**
          * The same, for a conflict that discarded text this reader had typed
@@ -553,14 +556,14 @@ class ScratchpadSaver(
          * thing to have happened to the person watching the screen.
          */
         const val OTHER_DEVICE_LOST: String =
-            "Updated on another device — the text you typed after your last save was not kept"
+            "Changed on another device. What you typed since the last save here was not kept."
 
         /**
          * What a 413 means in words. Actionable, because the only way out is the
          * person shortening the page — and the moment they do, the retry it names
          * happens on its own.
          */
-        const val TOO_LARGE: String = "Too long to save — shorten the page and it saves itself"
+        const val TOO_LARGE: String = "Too long to save. Shorten the page and it saves itself."
 
         /**
          * One lane per saver: single-parallelism, so the bookkeeping is

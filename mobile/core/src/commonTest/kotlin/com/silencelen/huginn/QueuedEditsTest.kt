@@ -148,6 +148,8 @@ class QueuedEditsTest {
         fun note(result: String, text: String = "x") = QueuedEdits.noteFor(QueueEditResult(result = result), text)
         assertNull(note("deleted"))
         assertNull(note("edited"))
+        assertEquals(QueuedEdits.MAY_HAVE_GONE, QueuedEdits.noteFor(QueueEditResult(ok = true, result = "deleted", unsure = true), "x"))
+        assertEquals(QueuedEdits.NOT_WHOLE, note(QueueEditResult.NOT_WHOLE))
         assertEquals(QueuedEdits.ALREADY_TOOK, note("already_delivered"))
         assertEquals(QueuedEdits.BUSY, note("busy"))
         assertEquals(QueuedEdits.UNKNOWN, note("unknown"))

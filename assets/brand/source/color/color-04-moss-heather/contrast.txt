@@ -47,7 +47,7 @@ primary                    surfaceContainerHighest  3.0   #7CB98E on #383E3B: 4.
 syntax.keyword             surfaceContainerLowest   4.5   #C3A8E8 on #0E100F: 9.17:1  AAA
 syntax.string              surfaceContainerLowest   4.5   #9FD3AD on #0E100F: 11.27:1  AAA
 syntax.number              surfaceContainerLowest   4.5   #E3C58A on #0E100F: 11.48:1  AAA
-syntax.comment             surfaceContainerLowest   4.5   #8C958F on #0E100F: 6.19:1  AA
+syntax.comment             surfaceContainerLowest   4.5   #939C96 on #0E100F: 6.76:1  AA
 syntax.function            surfaceContainerLowest   4.5   #86B5E6 on #0E100F: 8.88:1  AAA
 syntax.meta                surfaceContainerLowest   4.5   #7FC9B8 on #0E100F: 9.96:1  AAA
 syntax.added               surfaceContainerLowest   4.5   #9FD3AD on #0E100F: 11.27:1  AAA
@@ -96,7 +96,7 @@ primary                    surfaceContainerHighest  3.0   #1F5A3A on #D6DCD6: 5.
 syntax.keyword             surfaceContainerLowest   4.5   #5B3E8A on #FFFFFF: 8.40:1  AAA
 syntax.string              surfaceContainerLowest   4.5   #1F5A3A on #FFFFFF: 8.13:1  AAA
 syntax.number              surfaceContainerLowest   4.5   #8A5A00 on #FFFFFF: 5.93:1  AA
-syntax.comment             surfaceContainerLowest   4.5   #6B746E on #FFFFFF: 4.83:1  AA
+syntax.comment             surfaceContainerLowest   4.5   #616A64 on #FFFFFF: 5.59:1  AA
 syntax.function            surfaceContainerLowest   4.5   #2A5FA5 on #FFFFFF: 6.41:1  AA
 syntax.meta                surfaceContainerLowest   4.5   #176B66 on #FFFFFF: 6.30:1  AA
 syntax.added               surfaceContainerLowest   4.5   #1F5A3A on #FFFFFF: 8.13:1  AAA

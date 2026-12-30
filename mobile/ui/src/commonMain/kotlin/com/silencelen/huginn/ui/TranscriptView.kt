@@ -1,5 +1,6 @@
 package com.silencelen.huginn.ui
 
+import com.silencelen.huginn.ui.system.focusMark
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -44,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -208,7 +210,7 @@ fun rowSelectionText(ev: TranscriptEvent): String = when (ev.kind) {
     ).joinToString("\n\n")
     // A shell-mode record quotes the command or what it printed, not its tags;
     // anything else quotes the pasted words, not the tags around them.
-    "user" -> ShellRecords.parse(ev.text)?.let { ShellRecords.plain(it) } ?: WrappedText.plain(ev.text.orEmpty())
+    "user" -> if (ChatStops.isInterruption(ev)) ChatStops.YOU else ShellRecords.parse(ev.text)?.let { ShellRecords.plain(it) } ?: WrappedText.plain(ev.text.orEmpty())
     // A folded note quotes what it holds, not its clipped headline.
     "system" -> ev.body?.takeIf { it.isNotBlank() } ?: ev.text.orEmpty()
     else -> ev.text.orEmpty()
@@ -291,10 +293,13 @@ fun TranscriptEventItem(
                 val shell = remember(ev.text) { ShellRecords.parse(ev.text) }
                 if (TranscriptVoice.isWrapUp(ev, phrase)) {
                     SystemNote(TranscriptVoice.wrapUpNote(phrase.orEmpty()))
+                } else if (ChatStops.isInterruption(ev)) {
+                    // Claude Code writes a stop as if the person had typed it.
+                    SystemNote(ChatStops.YOU)
                 } else if (shell is ShellRecords.Input) {
                     reveal.Wrap(ev.ts) { ShellCommandRow(shell.command) }
                 } else if (shell is ShellRecords.Output) {
-                    ShellOutputBlock(shell, key = ev.seq)
+                    ShellOutputBlock(shell, ev.openMark())
                 } else {
                     val host = LocalQueuedMessages.current.takeIf { ev.queued }
                     reveal.Wrap(ev.ts) { UserBubble(host?.words(ev) ?: ev.text.orEmpty(), ev.queued, ev) }
@@ -306,7 +311,7 @@ fun TranscriptEventItem(
             "assistant" -> reveal.Wrap(ev.ts) {
                 if (isLimitNotice(ev)) LimitNotice(ev) else AssistantBlock(ev, onCopy)
             }
-            "thinking" -> ThinkingBlock(ev.text.orEmpty())
+            "thinking" -> ThinkingBlock(ev.text.orEmpty(), ev.openMark())
             // A file Claude sent the person (send_file) replaces its tool row: the
             // file is the message, the call that carried it is not.
             "tool" -> when {
@@ -335,7 +340,7 @@ fun TranscriptEventItem(
                         label = foldLabel(ev),
                         body = body,
                         icon = if (ev.fold == "compact") Icons.Filled.Summarize else Icons.Filled.Forum,
-                        key = "fold:${ev.seq}:${body.hashCode()}",
+                        row = ev.openMark(),
                         markdown = true,
                         onCopy = onCopy,
                         // The /context card previews the total, the one line a
@@ -460,6 +465,9 @@ private fun TranscriptEvent.cardMark(): Long {
     return h
 }
 
+/** The plan that waits for an answer beside this conversation, where its card can show all of it; null for none. */
+val LocalPlanOnCard = compositionLocalOf<String?> { null }
+
 /** The open cards of the conversation on screen; null outside one (a card then keeps its own state). */
 val LocalOpenCards = staticCompositionLocalOf<OpenCards?> { null }
 
@@ -481,7 +489,7 @@ private fun SubagentsCard(group: TranscriptGroups.Row.Subagents, onCopy: (String
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f),
         shape = RoundedCornerShape(10.dp),
-        modifier = Modifier.fillMaxWidth().clickable { if (cards != null) cards.set(group, !open) else own = !own },
+        modifier = Modifier.fillMaxWidth().focusMark().clickable { if (cards != null) cards.set(group, !open) else own = !own },
     ) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -541,9 +549,13 @@ private fun SubagentsCard(group: TranscriptGroups.Row.Subagents, onCopy: (String
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UserBubble(text: String, queued: Boolean = false, ev: TranscriptEvent? = null) {
+    val row = ev?.openMark() ?: text
     val metrics = LocalTranscriptMetrics.current
     // A queued bubble being edited in place: its words are in the editor then.
-    val open = queued && ev != null && LocalQueuedMessages.current?.draft(ev) != null
+    val host = LocalQueuedMessages.current.takeIf { queued && ev != null }
+    val open = host != null && ev != null && host.draft(ev) != null
+    // Its buttons are higher than they look, to be pressed: that is air enough under them.
+    val buttons = !open && host != null && ev != null && host.actions(ev).let { it.edit || it.delete }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -561,7 +573,7 @@ private fun UserBubble(text: String, queued: Boolean = false, ev: TranscriptEven
                 )
                 .fillMaxWidth(metrics.userBubbleFraction),
         ) {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Column(Modifier.padding(start = 14.dp, top = 10.dp, end = 14.dp, bottom = if (buttons) 0.dp else 10.dp)) {
                 // The photos the message attached, as actual thumbnails when the
                 // shell provided a loader and the files are still on the host.
                 // Until ONE of them loads (and on every failure: pruned, offline,
@@ -599,7 +611,7 @@ private fun UserBubble(text: String, queued: Boolean = false, ev: TranscriptEven
                                         .heightIn(max = size)
                                         .widthIn(max = size)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .clickable { viewer.open(path, shown) },
+                                        .focusMark().clickable { viewer.open(path, shown) },
                                 )
                             } else {
                                 Box(
@@ -620,10 +632,10 @@ private fun UserBubble(text: String, queued: Boolean = false, ev: TranscriptEven
                     }
                     if (remainder.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
-                        UserWords(remainder)
+                        UserWords(remainder, row)
                     }
                 } else if (!open) {
-                    UserWords(text.trim())
+                    UserWords(text.trim(), row)
                 }
                 // Sent while Claude was mid-turn: it is waiting its turn, which is
                 // worth saying so the message does not look ignored. Edit and
@@ -652,7 +664,7 @@ private fun UserBubble(text: String, queued: Boolean = false, ev: TranscriptEven
  * card with its first line showing, instead of the markup around it.
  */
 @Composable
-private fun UserWords(text: String) {
+private fun UserWords(text: String, row: String) {
     if (!WrappedText.hasWrapped(text)) {
         Text(AttachmentText.displayText(text), style = MaterialTheme.typography.bodyMedium)
         return
@@ -668,7 +680,7 @@ private fun UserWords(text: String) {
                     label = label,
                     body = seg.text,
                     icon = if (label.startsWith("Pasted")) Icons.Filled.ContentPaste else Icons.Filled.Forum,
-                    key = "paste:$i:${seg.text.hashCode()}",
+                    row = "$row:$i",
                     markdown = !label.startsWith("Pasted"),
                     onCopy = null,
                 )
@@ -694,12 +706,12 @@ private fun FoldCard(
     label: String,
     body: String,
     icon: ImageVector,
-    key: String,
+    row: String,
     markdown: Boolean,
     onCopy: ((String) -> Unit)?,
     previewLine: String? = null,
 ) {
-    var open by rememberSaveable(key) { mutableStateOf(false) }
+    var open by rememberOpened(row)
     val preview = remember(body, markdown, label, previewLine) {
         previewLine ?: if (markdown) WrappedText.markdownPreview(body, label) else WrappedText.preview(body)
     }
@@ -707,7 +719,7 @@ private fun FoldCard(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         shape = RoundedCornerShape(10.dp),
-        modifier = Modifier.fillMaxWidth().clickable { open = !open },
+        modifier = Modifier.fillMaxWidth().focusMark().clickable { open = !open },
     ) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -767,7 +779,7 @@ private fun AssistantBlock(ev: TranscriptEvent, onCopy: (String) -> Unit) {
                 )
                 Spacer(Modifier.width(5.dp))
                 Text(
-                    "subagent",
+                    "helper",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -784,15 +796,15 @@ private fun AssistantBlock(ev: TranscriptEvent, onCopy: (String) -> Unit) {
  * doing?"), and also the longest, so it must not push the answer off-screen.
  */
 @Composable
-private fun ThinkingBlock(text: String) {
-    var open by rememberSaveable(text.hashCode()) { mutableStateOf(false) }
+private fun ThinkingBlock(text: String, row: String) {
+    var open by rememberOpened(row)
     val firstLine = remember(text) {
         text.trim().lineSequence().firstOrNull { it.isNotBlank() }?.take(110).orEmpty()
     }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         shape = RoundedCornerShape(10.dp),
-        modifier = Modifier.fillMaxWidth().clickable { open = !open },
+        modifier = Modifier.fillMaxWidth().focusMark().clickable { open = !open },
     ) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -849,7 +861,7 @@ private fun ThinkingBlock(text: String) {
  */
 @Composable
 private fun ToolCard(ev: TranscriptEvent) {
-    var open by rememberSaveable(ev.seq) { mutableStateOf(false) }
+    var open by rememberOpened(ev.openMark())
     val hasResult = !ev.result.isNullOrBlank()
     val failed = ev.ok == false
     // Bound to locals: these are public properties of another module (:core), so
@@ -863,7 +875,7 @@ private fun ToolCard(ev: TranscriptEvent) {
         shape = RoundedCornerShape(8.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (hasResult) Modifier.clickable { open = !open } else Modifier),
+            .then(if (hasResult) Modifier.focusMark().clickable { open = !open } else Modifier),
     ) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -871,7 +883,8 @@ private fun ToolCard(ev: TranscriptEvent) {
                     if (failed) Icons.Filled.ErrorOutline
                     else if (ev.name == "Workflow" || ev.name == "Agent" || ev.name == "Task") Icons.Filled.AccountTree
                     else Icons.Filled.Build,
-                    contentDescription = null,
+                    // The colour and the picture say it to whoever sees them.
+                    contentDescription = if (failed) "Failed" else null,
                     modifier = Modifier.size(13.dp),
                     tint = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -894,8 +907,9 @@ private fun ToolCard(ev: TranscriptEvent) {
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                if (hasResult) {
-                    Icon(
+                // Its place is there before the output is: with small text it is what the line is as high as, and the row grew as the tool ended.
+                Box(Modifier.size(15.dp)) {
+                    if (hasResult) Icon(
                         if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                         contentDescription = null,
                         modifier = Modifier.size(15.dp),
@@ -903,7 +917,14 @@ private fun ToolCard(ev: TranscriptEvent) {
                     )
                 }
             }
-            if (!input.isNullOrBlank()) {
+            val plan = if (ev.name == PlanStart.TOOL) remember(input) { PlanStart.of(input) } else null
+            if (plan != null) {
+                Spacer(Modifier.height(3.dp))
+                MarkdownText(remember(plan) { PromptDisplay.marked(plan.text) })
+                // Not where the whole of it can be read on its card.
+                val onCard = LocalPlanOnCard.current
+                if (plan.cut && !remember(plan, onCard) { plan.startsIn(onCard) }) Text(PlanStart.CUT, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp))
+            } else if (!input.isNullOrBlank()) {
                 Spacer(Modifier.height(3.dp))
                 // A command must not wrap into ambiguity: scroll it instead.
                 Box(Modifier.horizontalScroll(rememberScrollState())) {
@@ -1135,7 +1156,7 @@ private fun ShellCommandRow(command: String) {
  * an install log must not bury the conversation it sits in.
  */
 @Composable
-private fun ShellOutputBlock(out: ShellRecords.Output, key: Int) {
+private fun ShellOutputBlock(out: ShellRecords.Output, row: String) {
     if (out.empty) {
         Text(
             "no output",
@@ -1145,7 +1166,7 @@ private fun ShellOutputBlock(out: ShellRecords.Output, key: Int) {
         )
         return
     }
-    var open by rememberSaveable(key) { mutableStateOf(false) }
+    var open by rememberOpened(row)
     val lines = if (open) Int.MAX_VALUE else SHELL_OUTPUT_LINES
     val stdout = remember(out.stdout, lines) { ShellRecords.fold(out.stdout, lines) }
     val stderr = remember(out.stderr, lines) { ShellRecords.fold(out.stderr, lines) }
@@ -1175,32 +1196,21 @@ private fun ShellOutputBlock(out: ShellRecords.Output, key: Int) {
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.clickable { open = !open },
+                    modifier = Modifier.focusMark().clickable { open = !open },
                 )
             }
         }
     }
 }
 
+/**
+ * An output whose call is above the loaded window: folded, as it is in its call's row, with its first line to know it by. Lying open while one
+ * watched and folded after reopening, one conversation looked like two (2026-12-28).
+ */
 @Composable
-private fun ToolResultOrphan(ev: TranscriptEvent) {
-    // A result whose call is above the loaded window. Shown plainly rather than
-    // dropped, so a cold open at the tail is not silently missing output.
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(8.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Box(Modifier.padding(10.dp).horizontalScroll(rememberScrollState())) {
-            Text(
-                ev.result.orEmpty(),
-                style = LocalMonoStyle.current,
-                color = if (ev.ok == false) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
+private fun ToolResultOrphan(ev: TranscriptEvent) = ToolCard(
+    remember(ev) { ev.copy(name = "Output", detail = WrappedText.preview(ev.result.orEmpty()).ifEmpty { "nothing" }, input = null) },
+)
 
 /**
  * A slash command and its output. Shown as a compact centred note because it is

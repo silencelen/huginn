@@ -9,11 +9,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import com.silencelen.huginn.ui.LinkWords
+import com.silencelen.huginn.ui.WithCause
+import com.silencelen.huginn.ui.system.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -92,7 +94,7 @@ fun AccountsEditor(
     openLink: (String) -> Boolean,
     modifier: Modifier = Modifier,
     showAutoswitch: Boolean = true,
-    intro: String? = "Saved Claude logins on the host. The active one serves every chat and session.",
+    intro: String? = "The Claude accounts saved on the server. Every new chat and session uses the active one.",
 ) {
     val scope = rememberCoroutineScope()
     var current by remember { mutableStateOf<Account?>(null) }
@@ -118,7 +120,7 @@ fun AccountsEditor(
 
     // Cap before fill.
     Column(modifier.widthIn(max = SETTINGS_READING_WIDTH).fillMaxWidth()) {
-        intro?.let { EditorNote(it, maxLines = 2) }
+        intro?.let { EditorNote(it, maxLines = 3) }
 
         val who = current
         Text(
@@ -134,7 +136,7 @@ fun AccountsEditor(
             modifier = Modifier.testTag("host.saved-logins").padding(top = 8.dp),
         )
         if (showAutoswitch) {
-            EditorNote(autoswitchLine(autoswitch), Modifier.padding(top = 2.dp), maxLines = 2)
+            EditorNote(autoswitchLine(autoswitch), Modifier.padding(top = 2.dp), maxLines = 3)
         }
 
         saved.forEach { a ->
@@ -150,14 +152,13 @@ fun AccountsEditor(
                 // liveness.
                 SettingsStateDot(
                     if (a.isActive) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.outlineVariant,
+                    else MaterialTheme.colorScheme.outline,
                 )
                 Column(Modifier.weight(1f)) {
                     Text(
                         buildString {
                             append(a.email ?: a.slug)
-                            if (!a.verified) append(" (unconfirmed)")
-                            if (a.duplicateOf) append(" (duplicate)")
+                            if (a.duplicateOf) append(" (saved twice)")
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = if (a.isActive) FontWeight.SemiBold else FontWeight.Normal,
@@ -170,12 +171,14 @@ fun AccountsEditor(
                     // cut by an ellipsis is the one thing this line is for.
                     val nowMs = kotlin.time.Clock.System.now().toEpochMilliseconds()
                     AccountNotes.lines(a, nowMs) { localTimeFormat(it) }.forEach { EditorNote(it, maxLines = 3) }
+                    AccountNotes.unchecked(a)?.let { EditorNote(it, maxLines = 6) }
                 }
                 // A token that has expired but whose REFRESH token has not is one
                 // request away from working. Offered only for that state:
                 // `unrefreshable` needs a re-login and `fresh` needs nothing, and
-                // a button that is always there teaches nothing.
-                if (a.freshness == "expired") {
+                // a button that is always there teaches nothing. Nor for the login
+                // in use: that one is Claude Code's to renew, and the server skips it.
+                if (a.freshness == "expired" && !a.isActive) {
                     TextButton(
                         enabled = !busy,
                         onClick = {
@@ -191,7 +194,7 @@ fun AccountsEditor(
                                         onSuccess = { word ->
                                             loginNote = "${a.email ?: a.slug}: ${HeadroomRules.refreshWords(word)}"
                                         },
-                                        onFailure = { loginNote = it.message ?: "could not refresh" },
+                                        onFailure = { loginNote = LinkWords.of(it, "Not refreshed.") },
                                     )
                                 reload()
                                 busy = false
@@ -211,10 +214,10 @@ fun AccountsEditor(
                                     // THE DAEMON'S OWN SENTENCE, verbatim. A 409
                                     // here carries the reason — "its login expired
                                     // on <date> — sign in again" — and the string
-                                    // this replaced ("could not switch") threw that
+                                    // this replaced ("Not switched.") threw that
                                     // away and left the reader with the one
                                     // question they pressed the button to answer.
-                                    .onFailure { loginNote = it.message ?: "could not switch" }
+                                    .onFailure { loginNote = LinkWords.of(it, "Not switched.") }
                                 reload()
                                 busy = false
                             }
@@ -227,7 +230,7 @@ fun AccountsEditor(
             }
         }
         if (loaded && saved.isEmpty()) {
-            EditorNote("No saved logins on the host yet.", Modifier.padding(top = 8.dp))
+            EditorNote("No saved accounts yet.", Modifier.padding(top = 8.dp))
         }
 
         // The three steps, stated. A sign-in that leaves the app for a browser and
@@ -261,31 +264,31 @@ fun AccountsEditor(
                     onClick = {
                         scope.launch {
                             busy = true
-                            loginNote = "Starting sign-in on the host…"
+                            loginNote = "Starting the sign-in on the server…"
                             runCatching { io.startLogin(loginEmail.trim().ifBlank { null }) }
                                 .onSuccess { s ->
                                     val link = s.url
                                     if (link.isNullOrBlank()) {
-                                        loginNote = "The host did not produce a sign-in URL — check the login tmux session."
+                                        loginNote = "The server gave no link for the sign-in. Cancel and try again."
                                     } else {
                                         loginUrl = link
                                         loginNote = if (openLink(link)) {
                                             "Approve the sign-in in the browser, then paste the code here."
                                         } else {
-                                            "No browser could be opened here — copy the link, approve it, then paste the code."
+                                            "No browser could be opened here. Copy the link, open it in a browser, approve the sign-in, then paste the code."
                                         }
                                     }
                                 }
-                                .onFailure { loginNote = it.message ?: "could not start sign-in" }
+                                .onFailure { loginNote = LinkWords.of(it, "The sign-in could not be started.") }
                             busy = false
                         }
                     },
-                ) { Text("Add login") }
+                ) { Text("Add an account") }
             }
             EditorNote(
-                "Naming the account aims the authorize page at it; leave it blank to use whatever session the browser carries.",
+                "With an email, the sign-in page asks for that account. Without one it takes the account your browser is signed in to.",
                 Modifier.padding(top = 4.dp),
-                maxLines = 2,
+                maxLines = 3,
             )
         } else {
             FieldAndVerb {
@@ -306,11 +309,11 @@ fun AccountsEditor(
                                 .onSuccess { s ->
                                     loginNote = when {
                                         s.duplicate ->
-                                            "Already saved: ${s.email ?: "that account"} — the same login twice, so switching to it changes nothing."
+                                            "Already saved: ${s.email ?: "that account"}. It is the same account twice, so switching to it changes nothing."
                                         s.mismatch ->
                                             "Signed in as ${s.email ?: "someone else"}, not ${s.intendedEmail ?: "the intended account"}."
                                         s.done -> "Added ${s.email ?: "account"}."
-                                        else -> s.message ?: "Still waiting on the host."
+                                        else -> s.message ?: "Still waiting for the server."
                                     }
                                     if (s.done) {
                                         loginUrl = null
@@ -319,7 +322,7 @@ fun AccountsEditor(
                                         reload()
                                     }
                                 }
-                                .onFailure { loginNote = it.message ?: "could not submit the code" }
+                                .onFailure { loginNote = LinkWords.of(it, "The code did not reach the server. Try again.") }
                             busy = false
                         }
                     },
@@ -339,12 +342,9 @@ fun AccountsEditor(
         }
 
         loginNote?.let {
-            Text(
-                it,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 8.dp).widthIn(max = 760.dp),
-            )
+            WithCause(it, Modifier.padding(top = 8.dp).widthIn(max = 760.dp)) {
+                Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 
@@ -353,11 +353,10 @@ fun AccountsEditor(
         DisableSelection {
             AlertDialog(
                 onDismissRequest = { forgetting = null },
-                title = { Text("Forget saved login") },
+                title = { Text("Forget saved account") },
                 text = {
                     Text(
-                        "Remove ${victim.email ?: victim.slug} from the host's saved logins? " +
-                            "Signing in again re-adds it.",
+                        "Forget ${victim.email ?: victim.slug} on the server? To use this account again, sign in to it anew.",
                     )
                 },
                 confirmButton = {
@@ -365,7 +364,7 @@ fun AccountsEditor(
                         forgetting = null
                         scope.launch {
                             runCatching { io.forgetAccount(victim.slug) }
-                                .onFailure { loginNote = it.message ?: "could not forget that login" }
+                                .onFailure { loginNote = LinkWords.of(it, "Not forgotten.") }
                             reload()
                         }
                     }) { Text("Forget", color = MaterialTheme.colorScheme.error) }
@@ -378,11 +377,12 @@ fun AccountsEditor(
 
 /** The one sentence about rotation, until the shells move it into *Usage*. */
 internal fun autoswitchLine(a: Autoswitch?): String {
-    if (a == null) return "autoswitch: unknown"
-    if (!a.enabled) return "autoswitch off — a login that runs out stays the active one"
-    val last = a.last ?: return "autoswitch on · ${a.accounts} accounts · nothing switched yet"
-    return "autoswitch on · ${a.accounts} accounts · last: ${last.fromEmail ?: "?"} (${last.fromPercent}%) → " +
-        "${last.toEmail ?: "?"} (${last.toPercent}%)"
+    if (a == null) return "Switches by itself: not known yet"
+    if (!a.enabled) return "Switches by itself: no. An account that is used up stays the active one."
+    val yes = "Switches by itself: yes · ${if (a.accounts == 1) "1 account" else "${a.accounts} accounts"}"
+    val last = a.last ?: return "$yes · not switched yet"
+    return "$yes · last from ${last.fromEmail ?: "an unknown account"} (${last.fromPercent}% used) to " +
+        "${last.toEmail ?: "an unknown account"} (${last.toPercent}% used)"
 }
 
 /**
@@ -394,7 +394,7 @@ internal fun autoswitchLine(a: Autoswitch?): String {
  * field first: at 420dp of window the field takes its minimum and the button is
  * handed the remainder, which is nothing. It does not disappear — it renders as
  * a 32px-wide stripe with one letter per line, which reads as a rendering bug
- * rather than as a window that is too narrow. "Add login" did exactly that.
+ * rather than as a window that is too narrow. "Add account" did exactly that.
  *
  * So the row becomes a COLUMN under the width where both fit, explicitly and
  * with a measured threshold, rather than by handing the problem to a flow

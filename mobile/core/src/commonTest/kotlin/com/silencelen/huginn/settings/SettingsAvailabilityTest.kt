@@ -34,13 +34,13 @@ class SettingsAvailabilityTest {
 
     /**
      * The degraded case: an unreachable or ancient host. What is left is the
-     * honest answer — how to connect, what the token is, and what this program
-     * is. Everything else would be a drawer that cannot do anything.
+     * honest answer — how to connect, what the token is, whether this app is light
+     * or dark, and what this program is. Everything else would be a drawer that cannot do anything.
      */
     @Test
-    fun anAllFalseProbeLeavesOnlyHostPrivacyAndAbout() {
+    fun anAllFalseProbeLeavesOnlyHostPrivacyAppearanceAndAbout() {
         assertEquals(
-            listOf("host", "privacy", "about"),
+            listOf("host", "privacy", "appearance", "about"),
             SettingsCatalog.visibleCategories(nothing, Surface.BOTH).map { it.id },
         )
     }

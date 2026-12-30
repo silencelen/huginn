@@ -47,8 +47,7 @@ object SessionNameRules {
                 "so the name you asked for would not be the name you got"
         }
         if (!NAME.matches(s)) {
-            return "invalid session name: letters, digits, underscore and dash, " +
-                "starting with a letter, digit or underscore, up to 50 characters"
+            return "A session name has letters, digits, _ and -, starts with a letter, a digit or _, and is at most 50 long."
         }
         return null
     }

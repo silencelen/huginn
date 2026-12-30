@@ -184,17 +184,15 @@ class SettingsCatalogTest {
     }
 
     /**
-     * The three settings the redesign says may NOT be invented, asserted so a
-     * later round cannot quietly add them: there is no update channel and by
-     * explicit security decision never will be, the theme is hardcoded in both
-     * shells, and the default model is a headroom field rather than a second
-     * copy of one.
+     * Settings that may NOT be invented, asserted so a later round cannot quietly
+     * add them: there is no update channel and by explicit security decision never
+     * will be, and the default model is a headroom field rather than a second copy
+     * of one. (The theme was a third, until it became a choice.)
      */
     @Test
     fun theForbiddenSettingsWereNotInvented() {
         val ids = SettingsCatalog.items.map { it.id }.toSet()
         assertTrue("updates.channel" !in ids, "there is no update channel and never will be")
-        assertTrue(ids.none { it.startsWith("appearance.theme") }, "the theme is hardcoded, not a setting")
         assertTrue("chats.default-model" !in ids, "the default model lives in usage, once")
     }
 

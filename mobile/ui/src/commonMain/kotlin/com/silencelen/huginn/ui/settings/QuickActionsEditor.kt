@@ -1,11 +1,13 @@
 package com.silencelen.huginn.ui.settings
 
+import kotlin.math.ceil
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.Button
+import com.silencelen.huginn.ui.system.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -18,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.QuickActions
+import com.silencelen.huginn.ui.system.tabGoesOn
 
 /**
  * The wording Explain, Execute and Ask in a new chat put in the composer.
@@ -61,8 +64,8 @@ import com.silencelen.huginn.data.QuickActions
  */
 const val QUICK_ACTIONS_BLURB: String =
     "What Explain, Execute and Ask in a new chat put in the composer when you select text and " +
-        "pick an action. {selection} is the text you selected. Nothing is ever sent — it is " +
-        "staged for you to edit."
+        "pick an action. {selection} is the text you selected. Nothing is ever sent: you " +
+        "can change the text first, and send it yourself."
 
 /** Gesture words a shared blurb may not use. One of them was in it. */
 val PLATFORM_GESTURE_WORDS: List<String> = listOf("right-click", "right click", "long-press", "long press", "tap")
@@ -91,11 +94,11 @@ fun QuickActionsEditor(
         Field("Explain", explain) { explain = it }
         Field("Execute", execute) { execute = it }
         Field("Ask in new chat", askInNewChat) { askInNewChat = it }
-        Field("Quote lead-in (optional, no {selection})", quote) { quote = it }
+        Field("Line above a quote (optional, without {selection})", quote) { quote = it }
         // The frame itself is not editable and is not shown as a field: "> " in
         // front of every line is a markdown fact this client owns, not a phrase.
         EditorNote(
-            "Quote always frames the selection as a > block; the lead-in sits above it.",
+            "Quote puts the selected text in as a > block, with this line above it.",
             Modifier.padding(top = 4.dp),
             // THREE, because EditorNote's default is one and this sentence does
             // not fit on one line of a phone: it ellipsised at "Quote always
@@ -132,10 +135,10 @@ private fun Field(label: String, value: String, onChange: (String) -> Unit) {
         minLines = 2,
         maxLines = 4,
         // CAP BEFORE FILL, then fill. Without the fill the field is only as wide
-        // as its content asks for, so "Quote lead-in (optional, no {selection})"
+        // as its content asks for, so "Line above a quote (optional, without {selection})"
         // — the longest label of the four — overflowed the box it labels on a
         // phone. The cap is what keeps it a readable measure on a desktop.
-        modifier = Modifier.padding(top = 10.dp).widthIn(min = 280.dp, max = 560.dp).fillMaxWidth(),
+        modifier = Modifier.padding(top = 10.dp).widthIn(min = 280.dp, max = 560.dp).fillMaxWidth().tabGoesOn(),
     )
 }
 
@@ -150,7 +153,8 @@ internal fun EditorNote(text: String, modifier: Modifier = Modifier, maxLines: I
         text,
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = maxLines,
+        // Counted at normal text. The same words take more lines when they are larger, by their height and by their width.
+        maxLines = if (maxLines == 1) 1 else LocalDensity.current.fontScale.coerceAtLeast(1f).let { ceil(maxLines * it * it).toInt() },
         overflow = TextOverflow.Ellipsis,
         modifier = modifier,
     )

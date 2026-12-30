@@ -1,5 +1,15 @@
 package com.silencelen.huginn.ui
 
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import com.silencelen.huginn.ui.system.focusMark
 import com.silencelen.huginn.ui.system.HouseMenu
 import com.silencelen.huginn.ui.system.HouseMenuItem
 import androidx.compose.foundation.background
@@ -27,15 +37,15 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import com.silencelen.huginn.ui.system.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.silencelen.huginn.ui.system.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -50,6 +60,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -65,6 +76,9 @@ import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import com.silencelen.huginn.ui.system.ListHeader
 import com.silencelen.huginn.ui.system.ListRow
 import com.silencelen.huginn.ui.system.Scale
+import com.silencelen.huginn.ui.system.takesKeyboard
+import com.silencelen.huginn.ui.system.LocalTypesAhead
+import com.silencelen.huginn.ui.system.enterDoes
 
 /**
  * The user's own pages: the list of them, the editor, and the composer control
@@ -93,12 +107,13 @@ fun ScratchpadListView(
     modifier: Modifier = Modifier,
 ) {
     var naming by remember { mutableStateOf(false) }
+    val ahead = LocalTypesAhead.current
     var deleting by remember { mutableStateOf<Scratchpad?>(null) }
 
     Column(modifier.fillMaxSize()) {
         // The house header: Title Case, its count, the list's one verb, a hairline.
         ListHeader("Pages", count = pads.size, verb = {
-            TextButton(onClick = { naming = true }) { Text("New page") }
+            TextButton(onClick = { ahead?.opens(); naming = true }) { Text("New page") }
         })
         if (pads.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -168,7 +183,7 @@ private fun PadRow(
     // a left accent bar — house rule.
     ListRow(
         title = pad.name,
-        meta = padSubtitle(pad, nowMs),
+        meta = padSubtitle(pad, ageNow(nowMs, pad.updatedAt * 1000L)),
         selected = selected,
         onClick = onOpen,
         leading = {
@@ -229,6 +244,7 @@ private fun NewPadDialog(taken: List<String>, onDismiss: () -> Unit, onConfirm: 
                         singleLine = true,
                         isError = problem != null,
                         placeholder = { Text("What is it for") },
+                        modifier = Modifier.takesKeyboard().enterDoes { if (name.isNotBlank() && problem == null) onConfirm(name.trim()) },
                     )
                     problem?.let {
                         Text(
@@ -263,6 +279,7 @@ private fun NewPadDialog(taken: List<String>, onDismiss: () -> Unit, onConfirm: 
  *   both make sense; the general one is the overflow, because the specific one is
  *   right nearly every time the panel is open.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ScratchpadEditorView(
     pad: Scratchpad?,
@@ -290,6 +307,7 @@ fun ScratchpadEditorView(
         return
     }
     var renaming by remember(pad.id) { mutableStateOf(false) }
+    val ahead = LocalTypesAhead.current
 
     Column(modifier.fillMaxSize()) {
         Row(
@@ -300,7 +318,7 @@ fun ScratchpadEditorView(
             // Main cannot be renamed — it is the name every client calls the
             // fallback by — so the control is absent rather than refusing.
             if (onRename != null && !pad.main) {
-                TextButton(onClick = { renaming = true }) { Text("Rename") }
+                TextButton(onClick = { ahead?.opens(); renaming = true }) { Text("Rename") }
             }
         }
         // The field holds a selection as well as text, because a reference to an
@@ -330,10 +348,20 @@ fun ScratchpadEditorView(
             }
         }
         val pasteKey = remember { IntArray(1) }
+        // Tab types a tab here, as in any editor of text. So Escape comes first, and the next Tab goes on.
+        val focus = LocalFocusManager.current
+        val leaving = remember { booleanArrayOf(false) }
+        // ⚠ EVERY PAGE HAS ITS OWN FIELD, for Ctrl Z is the field's: it put the words of the page before into this one, and they were saved there.
+        // Whoever was writing in that one goes on in this.
+        val writes = remember { booleanArrayOf(false) }
+        key(pad.id) {
+        val at = remember { FocusRequester() }
+        val goesOn = remember { writes[0] }
+        LaunchedEffect(Unit) { if (goesOn) at.requestFocus() }
         OutlinedTextField(
             value = shown,
             onValueChange = { next -> field = next; if (next.text != pad.content) onEdit(next.text) },
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp)
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp).focusRequester(at).onFocusChanged { writes[0] = it.isFocused }
                 // Ctrl/Cmd+V with an image on the clipboard is the shell's to take;
                 // anything else (text, an empty clipboard) falls through to the
                 // field's own paste, so a text paste stays a text paste.
@@ -341,7 +369,16 @@ fun ScratchpadEditorView(
                 // the key repeats KeyDown with no flag to tell it, so the first
                 // KeyDown decides (1 = taken by us, 2 = left to the field) until
                 // the matching KeyUp: one paste per press.
+                .semantics { stateDescription = "Escape and then Tab leaves this page's text" }
                 .onPreviewKeyEvent { e ->
+                    if (e.type == KeyEventType.KeyDown && e.key !in SHIFTS) {
+                        val leaves = leaving[0] && e.key == Key.Tab
+                        // The first Escape is for this. The second is for whatever the page is in.
+                        val asks = e.key == Key.Escape && !leaving[0]
+                        leaving[0] = asks
+                        if (leaves) focus.moveFocus(if (e.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
+                        if (leaves || asks) return@onPreviewKeyEvent true
+                    }
                     if (e.key != Key.V) return@onPreviewKeyEvent false
                     when (e.type) {
                         KeyEventType.KeyUp -> { pasteKey[0] = 0; false }
@@ -361,18 +398,22 @@ fun ScratchpadEditorView(
             placeholder = { Text("Anything worth keeping") },
             textStyle = MaterialTheme.typography.bodyMedium,
         )
-        Row(
+        }
+        // The buttons take another line where one has no room for all of it: in the panel beside a conversation they left the words before them
+        // so little that "Saved" stood there with one letter on each line.
+        FlowRow(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 saveWords(state),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).widthIn(min = 96.dp).align(Alignment.CenterVertically),
             )
-            images?.attachButton?.invoke()
+            images?.attachButton?.let { Box(Modifier.align(Alignment.CenterVertically)) { it() } }
             onSendElsewhere?.let { TextButton(onClick = it) { Text("Send to…") } }
             onSendHere?.let { TextButton(onClick = it) { Text(sendHereLabel) } }
         }
@@ -479,7 +520,7 @@ private fun PadSwitcher(
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
         Row(
-            Modifier.clickable { open = true }.padding(vertical = 6.dp, horizontal = 4.dp),
+            Modifier.focusMark().clickable { open = true }.padding(vertical = 6.dp, horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -526,6 +567,7 @@ private fun RenamePadDialog(
                         onValueChange = { name = it },
                         singleLine = true,
                         isError = problem != null,
+                        modifier = Modifier.takesKeyboard().enterDoes { if (name.isNotBlank() && problem == null && name != current) onConfirm(name.trim()) },
                     )
                     problem?.let {
                         Text(
@@ -584,7 +626,7 @@ fun ScratchpadRefBadge(
             shape = RoundedCornerShape(8.dp),
         ) {
             Row(
-                Modifier.clickable { open = true }.padding(horizontal = 8.dp, vertical = 4.dp),
+                Modifier.focusMark().clickable { open = true }.padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
@@ -645,3 +687,5 @@ fun scratchpadPickerItems(
         add(HouseMenuItem("No page", dividerBefore = true) { onPick(null) })
     }
 }
+
+private val SHIFTS = setOf(Key.ShiftLeft, Key.ShiftRight)

@@ -206,4 +206,13 @@ class WrappedTextTest {
             assertTrue(took.inWholeMilliseconds < 2_000, "took $took on ${text.length} characters")
         }
     }
+
+    @Test
+    fun aChatsLastWordsCarryNoMarks() {
+        assertEquals("Orchard status, Monday Done: the pears.", WrappedText.markdownSnippet("# Orchard status, Monday\n\n**Done:** the pears.\n---\n"))
+        assertEquals("Bed · Seeds North · beans", WrappedText.markdownSnippet("| Bed | Seeds |\n|---|---|\n| North | beans |"))
+        assertEquals("npm test", WrappedText.markdownSnippet("```sh\nnpm test\n```"))
+        assertEquals("", WrappedText.markdownSnippet("\n---\n#  \n"))
+        assertEquals("#93 is done", WrappedText.markdownSnippet("#93 is done"), "a number is no heading")
+    }
 }

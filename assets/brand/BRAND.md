@@ -139,6 +139,24 @@ conhost, PowerShell 5.1, Campbell and xterm. Source:
 | stateSuccess / stateError / stateInfo | `#80CFC9` / `#EE757D` / `#B49CDB` | `#176B66` / `#B3262E` / `#5B3E8A` | text semantics by hue |
 | inkMark / boneTile | `#141615` / `#E2E6E1` | same | the raven on light grounds; the icon tile |
 
+The desktop's light one is **paper** (`PaperLook` in `theme/Looks.kt`), a soft warm white of the family of the sheet in the
+garden. Accent, heather, teal and `onPrimary` are the light scheme's; the rest is its own, measured by `LooksContrastTest`:
+
+| role | paper |
+|---|---|
+| background / surface | `#FAF6EA` |
+| surfaceContainerLowest / Low / (mid) / High / Highest | `#FFFDF6` / `#F2ECDB` / `#ECE5D1` / `#E6DDC6` / `#DED4BA` |
+| onSurface / onSurfaceVariant | `#26231B` / `#5C5646` |
+| outline / outlineVariant / outlineHairline | `#7D745E` / `#D3C8AC` / `#E4DBC4` |
+| primaryContainer · onPrimaryContainer | `#D6E6CC` · `#0A3320` |
+| tertiary | `#7A2C4C` |
+| error · errorContainer · onErrorContainer | `#850D11` · `#F8DAD2` · `#5E1814` |
+| stateIdle / stateWorking / stateAttention | `#686150` / `#184B2F` / `#994800` |
+
+Needs-you is amber there, 12 L* lighter than working: gold darkened until it can be read on white is almost black, and says
+nothing. Error is a dark red there, 12 L* below needs-you: as light as amber may be on paper it is still dark, so the red gives
+way. The terminal and the garden stay on the dark ground in every theme.
+
 ANSI-16 (`terminal/moss-heather.ansi.json`; ground `#141615`, foreground
 `#E2E6E1`, cursor `#7CB98E`, selection `#2C4035`): black `#3A423E` · red
 `#D65A62` · green `#7CB98E` · yellow `#D4B872` · blue `#6C9BD6` · magenta
@@ -158,6 +176,9 @@ Rules:
 - **Needs-you is the lit accent**, not error. The apps draw dots; the pulse
   breathes stateWorking at the `PulseDot` table; the tray shows the tinted tile
   plus the badge.
+- **A dot is not a failure.** Where a sign stands alone (the rail, a list, the line at the foot of the window) what has
+  failed or cannot be reached is a cross and everything else is round (`StateSign`): to whoever does not tell red from
+  green, gold and red are one olive.
 - **Trade-offs, settled in round 7 (2026-10-13, on a phone):** success left the
   green family for teal, so working is the only green; heather reached the ladder
   as the info voice and the blue left; needs-you warmed toward gold so the lit

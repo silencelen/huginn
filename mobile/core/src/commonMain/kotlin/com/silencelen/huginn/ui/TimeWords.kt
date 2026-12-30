@@ -157,6 +157,19 @@ object TimeWords {
     }
 
     /**
+     * In how many milliseconds the words for [atMs] are other ones: [shortMs] and [agoMs] of a time that is over, and "in 5m" of one that
+     * comes. Null where there is no time.
+     */
+    fun nextIn(atMs: Long?, nowMs: Long): Long? {
+        if (atMs == null || atMs <= 0L) return null
+        val d = nowMs - atMs
+        fun step(of: Long) = if (of < HOUR) MIN else if (of < DAY) HOUR else DAY
+        if (d >= 0L) return step(d) - d % step(d)
+        // What comes counts down, and changes just after the minute and not with it.
+        return if (-d < MIN) -d else -d % step(-d) + 1
+    }
+
+    /**
      * The reveal register: relative while that is the shorter answer, an exact
      * clock time once it is not. Epoch SECONDS. See the band table above.
      */
@@ -263,6 +276,48 @@ object TimeWords {
     fun dayDelta(atMs: Long, nowMs: Long, fmt: TimeFormat): Long =
         civil(atMs, fmt).days - civil(nowMs, fmt).days
 
+    // ------------------------------------------------------------- a place on the calendar, for a picture of time
+
+    /** The day's number in the reader's zone; day 0 was Thursday 1 January 1970. */
+    fun localDay(atMs: Long, fmt: TimeFormat): Long = civil(atMs, fmt).days
+
+    fun secondOfDay(atMs: Long, fmt: TimeFormat): Long = civil(atMs, fmt).secOfDay.toLong()
+
+    fun dayOfMonth(atMs: Long, fmt: TimeFormat): Int = civil(atMs, fmt).day
+
+    /** When [day] ([localDay]) begins, in epoch seconds: by the zone as it is then, on the days the clocks change too. */
+    fun midnight(day: Long, zone: (Long) -> TimeFormat): Long {
+        val by = day * 86_400L
+        val guess = by - zone(by * 1000).tzOffsetSec
+        return by - zone(guess * 1000).tzOffsetSec
+    }
+
+    /** `14:20`, or `2:20 pm`. */
+    fun time(atMs: Long, fmt: TimeFormat): String = clock(civil(atMs, fmt), fmt)
+
+    /** As short as it goes: `06:00`; or `6 am`, `noon`, `midnight`, `6:15 am`. */
+    fun hour(atMs: Long, fmt: TimeFormat): String {
+        val at = civil(atMs, fmt)
+        return when {
+            fmt.hour24 -> clock(at, fmt)
+            at.secOfDay < 60 -> "midnight"
+            at.secOfDay in 43_200 until 43_260 -> "noon"
+            else -> clock(at, fmt).replace(":00 ", " ")
+        }
+    }
+
+    /** `Tue`, or `Tuesday`. */
+    fun weekday(atMs: Long, fmt: TimeFormat, whole: Boolean = false): String = (if (whole) DAY_LONG else DAY_SHORT)[civil(atMs, fmt).dow]
+
+    /** `22 Dec`. */
+    fun dayAndMonth(atMs: Long, fmt: TimeFormat): String = civil(atMs, fmt).let { "${it.day} ${MONTH_SHORT[it.month - 1]}" }
+
+    /** `Dec`, or, when [nowMs] is given and in another year, `Dec 2025`. */
+    fun month(atMs: Long, fmt: TimeFormat, nowMs: Long? = null): String =
+        civil(atMs, fmt).let { MONTH_SHORT[it.month - 1] + if (nowMs == null || civil(nowMs, fmt).year == it.year) "" else " ${it.year}" }
+
+    fun year(atMs: Long, fmt: TimeFormat): Int = civil(atMs, fmt).year
+
     // ------------------------------------------------------------- internals
 
     private class Civil(
@@ -303,6 +358,9 @@ object TimeWords {
         val year = (if (m <= 2) y + 1L else y).toInt()
         return Civil(days, year, m, d, ((days + 4L).mod(7L)).toInt(), sod)
     }
+
+    /** `14:32` or `2:32 pm`, and nothing of the day. */
+    fun atClock(atMs: Long, fmt: TimeFormat): String = clock(civil(atMs, fmt), fmt)
 
     private fun clock(at: Civil, fmt: TimeFormat): String {
         val h = at.secOfDay / 3600

@@ -12,13 +12,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
+import com.silencelen.huginn.ui.system.Button
+import com.silencelen.huginn.ui.system.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import com.silencelen.huginn.data.Device
 import com.silencelen.huginn.data.PolishResult
 import com.silencelen.huginn.device.DevicePolicy
+import com.silencelen.huginn.ui.system.tabGoesOn
 import com.silencelen.huginn.ui.theme.huginnFilterChipColors
 
 /**
@@ -103,7 +104,7 @@ fun RoundEditor(
                 label = { Text("What should it do?") },
                 placeholder = { Text("Read the last week of Telegram alerts and find anything that needs a decision.") },
                 minLines = 4,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().tabGoesOn(),
             )
             Polish(
                 field = "prompt",
@@ -127,12 +128,11 @@ fun RoundEditor(
                 // reported instead of smoothed into a cheerful headline.
                 supportingText = {
                     Text(
-                        "A completion test. With one, each run answers whether it got there — " +
-                            "and a run that did not is flagged even if it sounds pleased with itself.",
+                        "With this, every run says whether it got there, and you see at once which one did not.",
                     )
                 },
                 minLines = 2,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().tabGoesOn(),
             )
             Polish(
                 field = "goal",
@@ -245,7 +245,7 @@ fun RoundEditor(
             // something on a schedule does not imply consent to an unattended run
             // holding a shell at 3am, and those are different risks.
             Text(
-                "This runs unattended. Nobody will be watching it, and it will not stop to ask.",
+                "Nobody watches this run, and it does not stop to ask.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
             )
@@ -292,14 +292,14 @@ fun RoundEditor(
                         colors = huginnFilterChipColors(),
                         selected = true,
                         onClick = { },
-                        label = { Text("a machine that is gone") },
+                        label = { Text("a computer that is gone") },
                     )
                 }
             }
             if (pinnedElsewhere && devices.none { it.id == draft.host }) {
                 Text(
-                    "This round is pinned to a machine huginn no longer knows, so it cannot run. " +
-                        "Pick Huginn to bring it back here.",
+                    "This round belongs to a computer Huginn no longer knows, so it cannot run. Choose Huginn to run it on the " +
+                    "server.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -316,12 +316,9 @@ fun RoundEditor(
         // The daemon's word wins over the local guess: if it refused, that text is
         // the real reason and the local one is at best a near miss.
         (error ?: problem)?.let {
-            Text(
-                it,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(top = 2.dp),
-            )
+            WithCause(it, Modifier.padding(top = 2.dp)) {
+                Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+            }
         }
 
         Row(
@@ -384,7 +381,7 @@ private fun Polish(
         // somebody's afternoon.
         if (failed) {
             Text(
-                "Polish is unavailable right now",
+                "Polish cannot help right now.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

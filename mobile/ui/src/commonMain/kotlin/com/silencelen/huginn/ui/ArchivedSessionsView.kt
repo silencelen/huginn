@@ -15,13 +15,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.semantics.Role
+import com.silencelen.huginn.ui.system.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.silencelen.huginn.ui.system.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +43,7 @@ import com.silencelen.huginn.ui.system.Scale
 import com.silencelen.huginn.ui.system.HouseMenuButton
 import com.silencelen.huginn.ui.system.HouseMenuItem
 import com.silencelen.huginn.ui.system.LocalRowMetrics
+import com.silencelen.huginn.ui.system.focusMark
 
 /**
  * The sessions that were ended on purpose, and the way back into each of them.
@@ -86,7 +88,7 @@ fun ArchivedSessionsSection(
         Row(
             Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onToggle)
+                .focusMark().clickable(role = Role.Button, onClick = onToggle)
                 .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -148,6 +150,7 @@ private fun ArchivedSessionRow(
     onView: (() -> Unit)?,
 ) {
     val live = ArchiveRules.liveName(row)
+    val now = ageNow(nowMs, row.archivedAt * 1000L)
     Row(
         Modifier.fillMaxWidth().padding(start = LocalRowMetrics.current.inset, end = 4.dp, top = LocalRowMetrics.current.vertical, bottom = LocalRowMetrics.current.vertical),
         verticalAlignment = Alignment.Top,
@@ -162,7 +165,7 @@ private fun ArchivedSessionRow(
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                archivedSubtitle(row, nowMs),
+                archivedSubtitle(row, now),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -196,7 +199,7 @@ private fun ArchivedSessionRow(
                 Text(
                     it,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -272,9 +275,8 @@ const val ARCHIVE_COPY_RESUME: String = "Copy resume"
 
 /** What a section with nothing in it says, so an empty list is not a broken one. */
 const val ARCHIVE_EMPTY: String =
-    "Nothing archived yet. Archiving a session ends it for good and keeps the way " +
-        "back — the directory it ran in, a copy of the conversation, and the exact " +
-        "claude --resume command."
+    "Nothing archived yet. Archiving a session ends it for good and keeps a copy of its conversation. You can read that here, and " +
+    "bring the session back with Revive or with claude --resume."
 
 /**
  * The one line under an archived row: when, where, and on what.
@@ -305,8 +307,8 @@ fun archivedSubtitle(row: ArchivedSession, nowMs: Long): String {
 fun archivedWarning(row: ArchivedSession): String? = when {
     row.live -> null    // said by the button itself ("Open <name>"), not twice
     ArchiveRules.startsFresh(row) ->
-        "The conversation is gone — Claude Code clears old transcripts, so a revive would start fresh here."
+        "The conversation is gone: Claude Code deletes old ones. Revive would start fresh in the same folder."
     row.transcriptTruncated ->
-        "Only the end of this conversation was kept; a revive resumes from there."
+        "Only the end of this conversation was kept. Revive goes on from there."
     else -> null
 }

@@ -1,5 +1,6 @@
 package com.silencelen.huginn.ui
 
+import com.silencelen.huginn.ui.system.focusMark
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,7 +21,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -121,7 +122,7 @@ fun SentFileCard(file: SentFile, modifier: Modifier = Modifier) {
                         .heightIn(max = 260.dp)
                         .widthIn(max = 400.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { viewer.open(file.name, shown) },
+                        .focusMark().clickable { viewer.open(file.name, shown) },
                 )
                 Spacer(Modifier.size(6.dp))
             }

@@ -6,6 +6,7 @@ import com.silencelen.huginn.data.CleanupAuto
 import com.silencelen.huginn.data.CleanupDeleteResult
 import com.silencelen.huginn.data.CleanupDisk
 import com.silencelen.huginn.data.CleanupItem
+import com.silencelen.huginn.data.CleanupKept
 import com.silencelen.huginn.data.CleanupReport
 import com.silencelen.huginn.data.CleanupTranscripts
 import com.silencelen.huginn.data.CleanupTranscriptsAnswer
@@ -28,6 +29,9 @@ object CleanupWords {
     const val NOTHING_TO_APPROVE: String = "Nothing to approve."
     const val NO_REPORT: String = "No scan yet. The server scans every night; you can scan now."
     const val AUTO_OFF: String = "Automatic cleaning is off, so nothing was removed on its own."
+
+    /** Switched on since the last scan. */
+    const val AUTO_WAS_OFF: String = "It was off at the last scan, so nothing was removed on its own yet."
     const val TITLE: String = "Server storage"
 
     /** The first prompt "Review with Claude" puts in a new session. It proposes only. */
@@ -110,6 +114,14 @@ object CleanupWords {
         live <= 0 -> null
         live == 1 -> "1 live session is kept and never offered."
         else -> "$live live sessions are kept and never offered."
+    }
+
+    /** What is left alone beside the live sessions, where the server says so. */
+    fun keptLine(kept: CleanupKept?): String? = when {
+        kept == null -> null
+        kept.all <= 0 -> "Chats keep their conversations."
+        kept.all == 1 -> "1 conversation of a chat, a round, a project or an archived session is kept."
+        else -> "${kept.all} conversations of chats, rounds, projects and archived sessions are kept."
     }
 
     fun claudePeriod(days: Int?): String? = days?.let { "Claude Code itself removes transcripts after $it days." }

@@ -4,6 +4,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,7 +24,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -45,6 +47,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -85,6 +88,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.CcQueue
+import androidx.compose.ui.semantics.contentDescription
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.NonCancellable
+import com.silencelen.huginn.data.TypingState
+import com.silencelen.huginn.data.SendKeysResult
+import com.silencelen.huginn.data.CcQueueItem
+import com.silencelen.huginn.data.HeldMessage
 import com.silencelen.huginn.data.QueueEditResult
 import com.silencelen.huginn.data.Screen
 import com.silencelen.huginn.data.TranscriptEvent
@@ -103,6 +113,9 @@ import kotlin.math.abs
 interface QueuedMessageHost {
     fun actions(ev: TranscriptEvent): QueuedEdits.Actions
     fun delete(ev: TranscriptEvent)
+
+    /** Out of the queue and back into the text field, or null where that cannot be done here. */
+    fun takeBack(ev: TranscriptEvent): (() -> Unit)? = null
     fun edit(ev: TranscriptEvent, text: String)
 
     /** The words of [ev] as somebody is changing them. Null: it is not open for that. */
@@ -122,6 +135,9 @@ interface QueuedMessageHost {
 
     /** Why the change to [ev] was not made, or null. */
     fun note(ev: TranscriptEvent): String? = null
+
+    /** Why [ev] is not sent by itself any more. Null: it is, or has been. */
+    fun doubt(ev: TranscriptEvent): String? = null
 
     /** The row of [ev], which is open, is there, and [keyboard] is whether that is in it. Null: the list has let go of the row. */
     fun opened(ev: TranscriptEvent, keyboard: Boolean?) {}
@@ -180,6 +196,52 @@ class QueuedDrafts internal constructor() {
     /** A chat's messages that have been changed, and what each said before: until the conversation has been read again it says that still. */
     internal val saved = mutableStateMapOf<String, Pair<String, String>>()
 
+    /**
+     * The messages the SERVER holds for this session (a question waits, or somebody's text is in the box), as this app sent them:
+     * the server says how many there are, and not what they say. With the time this app sent them.
+     */
+    internal var held: List<CcQueueItem> by mutableStateOf(emptyList())
+
+    /** Those that were asked back and no answer came: the server may have taken them out, and then nobody else has what they say. */
+    internal var asked: Set<String> by mutableStateOf(emptySet())
+
+    /**
+     * How many the server held for this session when it last said so, whoever sent them, and which of them each of [held] is: the first
+     * one goes first, so what it holds less is gone from the front.
+     */
+    internal var total = 0
+    internal var totalAt = Long.MIN_VALUE
+    internal val places = HashMap<String, Int>()
+
+    /** Those of [held] that the server has listed itself, each by its id: an older one says only how many there are. */
+    internal var listed: Set<String> = emptySet()
+
+    /** Those that it does not send by itself any more, each with what is the matter with it. */
+    internal var unsure: Map<String, String> by mutableStateOf(emptyMap())
+
+    /** Those of [held] of which only the start is here. */
+    internal var cut by mutableStateOf<Set<String>>(emptySet())
+
+    /** So many more wait there than it lists. */
+    internal var heldMore: Int by mutableStateOf(0)
+
+    /** What the server said last could not be sent. It says so until something can be: it is news only once. */
+    internal var error: String? = null
+
+    /** The server holds [now] messages, said at [at]. */
+    internal fun counts(now: Int, at: Long) {
+        val less = total - now
+        if (less > 0) for (id in places.keys.toList()) places[id] = places.getValue(id) - less
+        total = now
+        totalAt = at
+    }
+
+    /** Those of [held] that the session was over for before Claude got them. */
+    internal var lost: List<String> by mutableStateOf(emptyList())
+
+    /** Those of [held] that the server let go of while it said that something could not be sent. */
+    internal var failed: List<String> by mutableStateOf(emptyList())
+
     internal fun close(id: String): Draft? {
         open = open - id
         return drafts.remove(id)
@@ -191,6 +253,9 @@ class QueuedDrafts internal constructor() {
         left = emptyList()
         unsent = emptyList()
         saved.clear()
+        holdsNothing()
+        lost = emptyList()
+        failed = emptyList()
     }
 
     /** The messages it was written in are gone, with their whole conversation: whoever wrote it is told that. */
@@ -199,6 +264,20 @@ class QueuedDrafts internal constructor() {
         drafts.clear()
         open = emptyList()
         saved.clear()
+        lost = lost + held.map { it.text }
+        holdsNothing()
+    }
+
+    private fun holdsNothing() {
+        held = emptyList()
+        asked = emptySet()
+        places.clear()
+        total = 0
+        totalAt = Long.MIN_VALUE
+        listed = emptySet()
+        unsure = emptyMap()
+        heldMore = 0
+        error = null
     }
 
     /** All of it, for another place: nothing stays here. */
@@ -214,6 +293,15 @@ class QueuedDrafts internal constructor() {
             other.drafts[id]?.takeIf { it.isWritten && !sameLines(it.words.text, drafts.getValue(id).words.text) }?.let { Left("", it) }
         }
         unsent = unsent + other.unsent
+        held = other.held + held.filter { mine -> other.held.none { it.id == mine.id } }
+        asked = asked + other.asked
+        if (other.totalAt > totalAt) { total = other.total; totalAt = other.totalAt; error = other.error }
+        places += other.places
+        listed = listed + other.listed
+        unsure = unsure + other.unsure
+        heldMore = maxOf(heldMore, other.heldMore)
+        lost = lost + other.lost
+        failed = failed + other.failed
     }
 }
 
@@ -247,6 +335,78 @@ class QueuedDraftBook {
     internal fun of(name: String, chat: Boolean): QueuedDrafts = synchronized(all) {
         all.getOrPut(keyOf(name, chat)) { Place(born = if (chat) 0 else listed[name] ?: 0) }.drafts
     }
+
+    /** What became of a message that was sent to [session]: the server may hold it, and from then on it stands in the conversation as one that waits. */
+    fun sent(session: String, text: String, result: SendKeysResult, now: Long) {
+        val id = result.sendId ?: return
+        if (result.landed && !result.duplicate || result.queued <= 0) return
+        change(session) { held ->
+            if (held.any { it.id == id }) return@change held
+            // This one is the last of them: whatever was there before it and is not any more has gone.
+            counts(result.queued - 1, now)
+            total = result.queued
+            places[id] = result.queued
+            held.filter { isThere(it) } + CcQueueItem(id = id, text = text, at = now, editable = true)
+        }
+    }
+
+    /**
+     * What the server says it still holds for [session], of this app and of all others. The first it was given goes first, and one that it
+     * is just delivering is not counted, though it can come back into the queue.
+     *
+     * @param asked when it was asked, by this app's clock. ⚠ An answer can be older than a send whose own answer was faster: it knows
+     *   nothing of that one, and may not take it, or the one before it, off the screen.
+     */
+    fun holds(session: String, state: TypingState, asked: Long = Long.MAX_VALUE) = change(session) { held ->
+        state.held?.let { return@change lists(it, state, asked) }
+        val holds = state.queued + if (state.delivering) 1 else 0
+        val (known, newer) = held.partition { (it.at ?: 0L) < asked }
+        if (asked > totalAt) counts(holds, if (asked == Long.MAX_VALUE) totalAt else asked)
+        val there = known.takeLast(holds.coerceIn(0, known.size)).filter { isThere(it) } + newer
+        val (stay, gone) = held.partition { it in there || it.id in this.asked }
+        // What it said before is about one before, or somebody took this one out elsewhere: only what is new is about those that are gone now.
+        val says = state.lastError?.takeIf { it.isNotBlank() }
+        if (says != null && says != error) failed = failed + gone.map { it.text }
+        error = says
+        places.keys.retainAll(stay.mapTo(HashSet()) { it.id })
+        stay
+    }
+
+    /**
+     * A server that lists what it holds, one by one. Beside that only what it cannot know of yet: one that was sent after it was asked.
+     * And one that is being asked back, for as long as it is not known who has it. ⚠ The times it gives are by its own clock and those
+     * of this app's sends by ours, which can be minutes apart: so what it has listed once goes by its id alone.
+     */
+    private fun QueuedDrafts.lists(theirs: List<HeldMessage>, state: TypingState, now: Long): List<CcQueueItem> {
+        val ids = theirs.mapTo(HashSet()) { it.id }
+        val (stay, gone) = held.filter { it.id !in ids }.partition { it.id in asked || it.id !in listed && (it.at ?: 0L) >= now }
+        val says = state.lastError?.takeIf { it.isNotBlank() }
+        if (says != null && says != error) failed = failed + gone.map { it.text }
+        error = says
+        listed = ids
+        places.clear()
+        unsure = theirs.filter { it.unsure }.associate { it.id to (it.why?.takeIf(String::isNotBlank) ?: QueuedEdits.UNSURE) }
+        cut = theirs.filter { it.textCut }.mapTo(HashSet()) { it.id }
+        heldMore = state.heldMore.coerceAtLeast(0)
+        // Of one it is not sure of only the way back is offered: that one does not wait, and rewording it would send nothing.
+        return theirs.map { CcQueueItem(id = it.id, text = it.text, at = it.sentAt.takeIf { at -> at > 0 }, editable = it.canChange || it.unsure && !it.inBox, truncated = it.textCut || it.unsure) } + stay
+    }
+
+    private fun QueuedDrafts.isThere(it: CcQueueItem): Boolean = it.id in asked || it.id in listed || (places[it.id] ?: 1) > 0
+
+    /** Whether the server is to be asked about [session]: this app may have been elsewhere while it let go of what it held. */
+    fun waits(session: String): Boolean = synchronized(all) { all[keyOf(session, chat = false)]?.drafts?.let { d -> d.held.any { it.id !in d.asked && it.id !in d.unsure } } } == true
+
+    /** What of [session]'s messages still waits, or did when it was over: for where that is said. */
+    fun waiting(session: String): List<String> = synchronized(all) { all[keyOf(session, chat = false)]?.drafts?.let { it.lost + it.failed + it.held.map(CcQueueItem::text) } }.orEmpty()
+
+    private fun change(session: String, how: QueuedDrafts.(List<CcQueueItem>) -> List<CcQueueItem>) {
+        val place = of(session, chat = false)
+        synchronized(all) { place.how(place.held).let { if (it != place.held) place.held = it } }
+    }
+
+    internal fun nameOf(controller: QueuedMessageController): String? =
+        synchronized(all) { all.entries.firstOrNull { controller.isFor(it.value.drafts) }?.key?.takeIf { it.startsWith(SESSION) }?.removePrefix(SESSION) }
 
     /** The session [from] is called [to] from now on. */
     fun move(from: String, to: String) {
@@ -283,7 +443,7 @@ class QueuedDraftBook {
                 val moved = sessions.entries.singleOrNull { (other, at) -> at == place.born && at != 0L && before[other] != at }?.key
                 if (born == null) {
                     // Nobody is called that now: what may be on the screen goes along.
-                    if (moved != null) { all.remove(key); going += moved to place }
+                    if (moved != null) { all.remove(key); place.sure = true; going += moved to place }
                     continue
                 }
                 // This one stays for the session that has the name now: that can be on the screen.
@@ -352,7 +512,22 @@ class QueuedMessageController internal constructor(
     internal var onAnswered: () -> Unit = {}
 
     /** The queue a session draws: the last answer's, until a newer poll arrives. */
-    val queue: CcQueue? get() = state.queue(polled)
+    val queue: CcQueue? get() = QueuedEdits.withHeld(state.queue(polled), own.held)
+
+    internal var onChange: (suspend (String, String, String) -> QueueEditResult)? = null
+    /** Null: this conversation has no way to ask for all of a message, and has what the server says when it takes one out. */
+    internal var onWhole: (suspend (String) -> String)? = null
+
+    /** Where words go that are taken back: the text field of this conversation, wherever somebody looks by then. */
+    internal var onTakeBack: ((session: String, words: String) -> Unit)? = null
+
+    /** What this conversation is called by now: it can have got another name while the server was asked. */
+    internal var named: () -> String = { "" }
+
+    /** What the session was over for before Claude got it. */
+    val lost: List<String> get() = own.lost
+    internal fun isFor(drafts: QueuedDrafts): Boolean = drafts === own
+    val failed: List<String> get() = own.failed
 
     /** Of the messages that are open those whose rows the list has, and the one the keyboard is in. */
     private var there: Set<String> by mutableStateOf(emptySet())
@@ -394,11 +569,16 @@ class QueuedMessageController internal constructor(
     override fun note(ev: TranscriptEvent): String? =
         state.note?.takeIf { it.id == ev.pendingId }?.text ?: QueuedEdits.CHANGED.takeIf { own.drafts[ev.pendingId]?.other == true }
 
+    override fun doubt(ev: TranscriptEvent): String? = own.unsure[ev.pendingId]
+
     /** What the last answer left to say, unless the message it is about is open and says it itself. */
     internal val note: String? get() = state.note?.takeUnless { it.id in own.drafts && it.id in there }?.text
 
     /** What the list's last row says now: for whoever follows, something new there is something new at the end of the conversation. */
-    val says: Any get() = listOf(note, unsent, left)
+    val says: Any get() = listOf(note, unsent, left, lost, failed, more)
+
+    /** So many more messages wait on the server than are shown. */
+    val more: Int get() = own.heldMore
 
     /** Which of [rows] is open to be written in, for [FollowNewest]: they have these [keys] in the list, and [lead] others are before them. */
     @Composable
@@ -526,15 +706,59 @@ class QueuedMessageController internal constructor(
 
     override fun delete(ev: TranscriptEvent) = run(ev, null) { id -> onDelete(id) }
 
+    /**
+     * ⚠ NEVER TWICE AND NEVER LOST. The words go into the text field once the server says that it has taken the message out, and not
+     * before: one that is just being delivered is Claude's. Once asked it is seen through, whatever is on the screen by then. Where no
+     * answer comes it is asked again, and "no such message" after that means that the first time did it: the server says "unknown" for
+     * one it holds no longer, and "already_delivered" for one that Claude has got.
+     */
+    override fun takeBack(ev: TranscriptEvent): (() -> Unit)? {
+        val into = onTakeBack ?: return null
+        val key = ev.pendingId ?: return null
+        val held = own.held.firstOrNull { it.id == key }
+        if (chat || draft(ev) != null || !actions(ev).run { edit || delete && held != null }) return null
+        return {
+            run(ev, null) { id ->
+                withContext(NonCancellable) {
+                    val why = own.unsure[id]
+                    // All of it before it is taken out: where that answer gets lost nobody else has it. Without all of it nothing is taken out.
+                    val all = onWhole
+                    val words = if (held == null || id !in own.cut || all == null) words(ev) else try { all(id) } catch (e: Exception) { null }
+                    if (words == null) return@withContext QueueEditResult(ok = false, result = QueueEditResult.NOT_WHOLE)
+                    var r: QueueEditResult? = null
+                    var tries = 0
+                    while (r == null) {
+                        r = try { onDelete(id) } catch (e: Exception) {
+                            own.asked += id
+                            if (++tries >= ASK_TIMES) {
+                                // Its bubble stays, whatever the queue says: there it can be asked back again.
+                                if (own.held.none { it.id == id }) own.held += CcQueueItem(id = id, text = words, at = ev.ts?.times(1000), editable = true)
+                                throw e
+                            }
+                            delay(ASK_AGAIN_MS * tries)
+                            null
+                        }
+                    }
+                    val out = if ((r.result == "gone" || r.result == "unknown") && id in own.asked) r.copy(ok = true, result = "deleted", unsure = why != null) else r
+                    if (out.result == "deleted") into(named(), out.text ?: words)
+                    own.asked -= id
+                    if (QueuedEdits.wasNotSent(why)) out.copy(unsure = false) else out
+                }
+            }
+        }
+    }
+
     override fun edit(ev: TranscriptEvent, text: String) {
         // All of them would be typed anew for nothing.
-        if (text == words(ev)) write(ev, null) else run(ev, text) { id -> onEdit(id, text) }
+        if (text == words(ev)) write(ev, null) else words(ev).let { was -> run(ev, text) { id -> onChange?.takeIf { own.held.any { it.id == id } }?.invoke(id, text, was) ?: onEdit(id, text) } }
     }
 
     fun dismiss() {
         state = state.dismiss()
         own.left = emptyList()
         own.unsent = emptyList()
+        own.lost = emptyList()
+        own.failed = emptyList()
     }
 
     private fun run(ev: TranscriptEvent, text: String?, call: suspend (String) -> QueueEditResult) {
@@ -554,6 +778,10 @@ class QueuedMessageController internal constructor(
         scope.launch {
             state = try {
                 val r = call(id)
+                // One the server held is in no queue the answer could show.
+                val says = if (r.result == "edited") text else r.text.takeIf { r.result == "changed" }
+                if (r.gone) { own.held = own.held.filter { it.id != id }; own.unsure -= id }
+                else if (says != null) own.held = own.held.map { if (it.id == id) it.copy(text = says) else it }
                 own.unsent += r.unsent.orEmpty().filter { it.isNotEmpty() }
                 // What was not changed stays open, with all that they have typed.
                 if (r.ok || QueuedEdits.noteFor(r, about) == null) {
@@ -570,7 +798,7 @@ class QueuedMessageController internal constructor(
                 // The queue may have said so before this: then there is nothing left to confirm.
                 state = state.copy(inFlight = null)
                 compare()
-                if (text != null && key !in own.drafts) state else state.failed(key, e.message)
+                if (text != null && key !in own.drafts) state else state.failed(key, LinkWords.of(e, "").ifEmpty { null })
             }
             onAnswered()
         }
@@ -597,6 +825,12 @@ fun rememberQueuedMessages(
     onAnswered: () -> Unit = {},
     polled: State<CcQueue?>? = null,
     book: QueuedDraftBook? = null,
+    /** Puts words into the text field of the session of that name, before what is in it. It is called after the screen has gone, too. */
+    onTakeBack: ((session: String, words: String) -> Unit)? = null,
+    /** As [onEdit], for a message the server holds: with what it said when somebody began to change it. */
+    onChange: (suspend (id: String, text: String, was: String) -> QueueEditResult)? = null,
+    /** All of a message the server holds whose text came cut. */
+    onWhole: (suspend (id: String) -> String)? = null,
 ): QueuedMessageController {
     val scope = rememberCoroutineScope()
     val c = remember(key, chat, book, book?.server) { QueuedMessageController(scope, chat, book?.of(key, chat) ?: QueuedDrafts()) }
@@ -606,6 +840,10 @@ fun rememberQueuedMessages(
     c.onDelete = { id -> del(id) }
     c.onEdit = { id, text -> ed(id, text) }
     c.onAnswered = { after() }
+    c.onTakeBack = onTakeBack
+    c.onChange = onChange
+    c.onWhole = onWhole
+    c.named = { book?.nameOf(c) ?: key }
     // Where to read it, not the value: no snapshot write while composing.
     c.polledFrom = polled
     return c
@@ -626,6 +864,7 @@ fun rememberPolledQueue(screen: State<Screen?>): State<CcQueue?> =
  * is confirmed; Save with nothing left asks before deleting; Delete always asks
  * once. Nothing here is error-coloured.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun QueuedBubbleFooter(ev: TranscriptEvent) {
     val host = LocalQueuedMessages.current
@@ -665,8 +904,13 @@ internal fun QueuedBubbleFooter(ev: TranscriptEvent) {
         val returns = remember { keyboard[0].also { keyboard[0] = false } }
         LaunchedEffect(Unit) { if (returns) runCatching { back.requestFocus() } }
         Spacer(Modifier.height(3.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (slow) QueuedEdits.DELETING else if (host?.kept(ev) == true) "queued · ${QueuedEdits.KEPT}" else "queued", style = MaterialTheme.typography.labelSmall, color = muted)
+        // It is not queued any more.
+        val doubt = host?.doubt(ev)
+        if (doubt != null) Text(doubt, style = MaterialTheme.typography.labelMedium, color = muted)
+        // In a narrow pane, and with large letters, the last of them goes on to the next row: beside the others it had room for one letter.
+        FlowRow {
+            if (doubt == null || slow) Text(if (slow) QueuedEdits.DELETING else if (host?.kept(ev) == true) "queued · ${QueuedEdits.KEPT}" else "queued", Modifier.align(Alignment.CenterVertically),
+                style = MaterialTheme.typography.labelSmall, color = muted)
             if (actions.edit) {
                 TextButton(
                     enabled = actions.enabled,
@@ -674,6 +918,10 @@ internal fun QueuedBubbleFooter(ev: TranscriptEvent) {
                     contentPadding = QUIET_PAD,
                     modifier = Modifier.heightIn(min = 32.dp).focusRequester(back),
                 ) { Text("Edit", style = MaterialTheme.typography.labelSmall) }
+            }
+            host?.takeBack(ev)?.let { back ->
+                TextButton(enabled = actions.enabled, onClick = back, contentPadding = QUIET_PAD, modifier = Modifier.heightIn(min = 32.dp)
+                    .semantics { contentDescription = "Take back into the text field" }) { Text("Take back", style = MaterialTheme.typography.labelSmall) }
             }
             if (actions.delete) {
                 TextButton(
@@ -722,6 +970,10 @@ internal fun QueuedBubbleFooter(ev: TranscriptEvent) {
         }
     }
 }
+
+/** So often a message is asked back while no answer comes, and so long between them, longer each time. */
+private const val ASK_TIMES = 4
+private const val ASK_AGAIN_MS = 600L
 
 private val QUIET_PAD = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
 
@@ -941,17 +1193,20 @@ private fun Modifier.keptInView(under: Dp, host: QueuedMessageHost, caret: Caret
 @Composable
 fun QueuedEditNotes(controller: QueuedMessageController, onCopy: (String) -> Unit) {
     val (unsent, left) = controller.unsent to controller.left
-    if (controller.note == null && unsent.isEmpty() && left.isEmpty()) return
+    val (lost, failed) = controller.lost to controller.failed
+    if (controller.more > 0) Text(if (controller.more == 1) "1 more message waits" else "${controller.more} more messages wait", style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp))
+    if (controller.note == null && unsent.isEmpty() && left.isEmpty() && lost.isEmpty() && failed.isEmpty()) return
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalAlignment = Alignment.End) {
         val told = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
         controller.note?.let { Text(it, told, style = MaterialTheme.typography.labelMedium, color = muted) }
-        for ((lead, words) in listOf(QueuedEdits.UNSENT_LEAD to unsent, QueuedEdits.LEFT_LEAD to left)) if (words.isNotEmpty()) {
+        for ((lead, words) in listOf(QueuedEdits.UNSENT_LEAD to unsent, QueuedEdits.LEFT_LEAD to left, QueuedEdits.LOST_LEAD to lost, QueuedEdits.FAILED_LEAD to failed)) if (words.isNotEmpty()) {
             Text(lead, told, style = MaterialTheme.typography.labelMedium, color = muted)
             words.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
         Row {
-            val words = unsent + left
+            val words = unsent + left + lost + failed
             if (words.isNotEmpty()) {
                 TextButton(onClick = { onCopy(words.joinToString("\n\n")) }, contentPadding = QUIET_PAD) {
                     Text("Copy", style = MaterialTheme.typography.labelSmall)

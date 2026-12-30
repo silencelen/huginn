@@ -13,12 +13,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import com.silencelen.huginn.ui.system.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import com.silencelen.huginn.ui.system.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,11 +48,10 @@ object PhoneSetupRules {
     const val TITLE: String = "Set up huginn on this phone"
 
     const val BLURB: String =
-        "Connect this phone to huginn, then choose what it may do. Skip anything you like; " +
-            "Settings can run this again."
+        "Connect this phone to your server, then choose what it may do. Skip anything you like: Settings can run this again."
 
     fun title(step: PhoneSetupStep): String = when (step) {
-        PhoneSetupStep.CONNECT -> "Connect to huginn"
+        PhoneSetupStep.CONNECT -> "Connect to your server"
         PhoneSetupStep.CLAUDE -> "Claude on the server"
         PhoneSetupStep.NOTIFY -> "Notifications"
         PhoneSetupStep.BATTERY -> "Work in the background"
@@ -62,14 +61,13 @@ object PhoneSetupRules {
     fun blurb(step: PhoneSetupStep): String = when (step) {
         // ⚠ NO IP LITERAL IN THE EXAMPLE — see SetupScaffoldRules.blurb.
         PhoneSetupStep.CONNECT ->
-            "The quickest way is the QR code below. By hand: add huginn's address, then paste its " +
-                "token; on the huginn host, sudo cat /etc/huginn-appd/token prints it."
+            "The quickest way is the QR code. By hand: add your server's address, then paste its token. On the server, sudo cat " +
+            "/etc/huginn-appd/token shows it."
         PhoneSetupStep.CLAUDE ->
-            "What huginn reports about Claude Code on the server. Anything wrong here is fixed on the " +
-                "server, not on this phone."
-        PhoneSetupStep.NOTIFY -> "Lets huginn tell you when a session needs you."
-        PhoneSetupStep.BATTERY -> "Lets alerts arrive while the phone sleeps. Android asks you to allow it."
-        PhoneSetupStep.MIC -> "For voice mode. Without it the mic button uses the system's dictation dialog."
+            "Whether Claude Code on your server is ready. What is wrong here is mended on the server, not on this phone."
+        PhoneSetupStep.NOTIFY -> "Huginn tells you when a session needs you."
+        PhoneSetupStep.BATTERY -> "Notifications arrive while the phone sleeps. Android asks you to allow it."
+        PhoneSetupStep.MIC -> "For talking with Huginn. Without it, the microphone button opens the phone's own dictation."
     }
 
     fun railLabel(step: PhoneSetupStep): String = when (step) {
@@ -131,8 +129,8 @@ object PhoneSetupRules {
     const val FINISHED_TITLE: String = SetupScaffoldRules.FINISHED_TITLE
 
     const val FINISHED_BLURB: String =
-        "Anything that is not set up is listed above with the reason. Settings > Host & sign-in > Run setup again " +
-            "comes back here, and changes nothing that already works."
+        "What is not set up is listed above with the reason. You can run this again in Settings, Host & sign-in, at any time: it " +
+        "changes nothing that works."
 
     fun canSkip(state: PhoneSetupState): Boolean =
         !state.finished && PhoneSetupFlow.skippable(state.current) &&

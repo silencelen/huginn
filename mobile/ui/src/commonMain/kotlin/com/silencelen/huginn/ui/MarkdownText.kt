@@ -1,5 +1,6 @@
 package com.silencelen.huginn.ui
 
+import com.silencelen.huginn.ui.system.focusMark
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,10 +24,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.silencelen.huginn.ui.system.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,6 +46,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -55,6 +57,10 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.withTimeoutOrNull
@@ -63,6 +69,7 @@ import com.silencelen.huginn.ui.theme.LocalSyntaxColors
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
+import kotlin.math.ceil
 
 /**
  * What Claude writes, rendered — on the phone and on the desktop, from here.
@@ -88,6 +95,8 @@ fun MarkdownText(
     text: String,
     onCopy: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
+    /** For a text one says yes to: code wraps in place of running off to the right, and a link that is none here says where it leads. */
+    whole: Boolean = false,
 ) {
     // Links are painted in the theme's primary, which `:core` cannot know, so
     // the styles are a parameter and the parse is keyed on them as well as on
@@ -104,15 +113,17 @@ fun MarkdownText(
             ),
         )
     }
-    val blocks = remember(text, linkStyles) { Markdown.parse(text, linkStyles) }
+    val blocks = remember(text, linkStyles, whole) { Markdown.parse(text, linkStyles, targets = whole) }
     // Paths the answer NAMED rather than embedded. Drawn after the prose, in the
     // order written — see ImageMentions for why the rules are so narrow.
     val mentions = remember(text) { ImageMentions.paths(text) }
     val viewer = remember { ImageViewerState() }
+    val numbers = if (blocks.any { it is MdBlock.Bullet && it.ordinal != null }) numberColumn() else 0.dp
 
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         blocks.forEach { b ->
-            when (b) {
+            // Each of them is a place somebody can be at ([Reading]).
+            Box(Modifier.landmark()) { when (b) {
                 is MdBlock.Paragraph -> LinkableText(b.text, MaterialTheme.typography.bodyMedium)
                 is MdBlock.Heading -> LinkableText(
                     b.text,
@@ -123,14 +134,16 @@ fun MarkdownText(
                     },
                     fontWeight = FontWeight.Bold,
                 )
-                is MdBlock.Bullet -> Row(Modifier.fillMaxWidth()) {
+                // Under another item it stands further in, to a depth where there is still room for words on a phone.
+                is MdBlock.Bullet -> Row(Modifier.fillMaxWidth().padding(start = LIST_STEP * LocalDensity.current.fontScale.coerceIn(1f, 1.25f) * b.level.coerceAtMost(LIST_DEEPEST))) {
                     // A fixed marker column, wider for "10." than for "•", so the
                     // text of a list starts on one vertical line.
                     Text(
                         b.ordinal ?: "•",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.width(if (b.ordinal != null) 22.dp else 14.dp),
+                        softWrap = false,
+                        modifier = Modifier.width(if (b.ordinal != null) numbers else 14.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)),
                     )
                     LinkableText(b.text, MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                 }
@@ -153,13 +166,26 @@ fun MarkdownText(
                 is MdBlock.Table -> TableGrid(b)
                 is MdBlock.Image -> PathImage(b.src, b.alt, viewer)
                 is MdBlock.Code ->
-                    if (b.lang == ProjectRules.PROPOSAL_LANG) ProposalCard(b, onCopy) else CodeCard(b, onCopy)
+                    if (b.lang == ProjectRules.PROPOSAL_LANG) ProposalCard(b, onCopy) else CodeCard(b, onCopy, whole)
                 MdBlock.Rule -> HorizontalDivider(color = LocalHuginnColors.current.outlineHairline)
-            }
+            } }
         }
         mentions.forEach { PathImage(it, it, viewer) }
     }
     FullImageViewer(viewer)
+}
+
+/**
+ * How wide the numbers of a list stand: as wide as the longest there is, two digits, in the size of text there is. From the first item on,
+ * so that an answer that is still being written does not move when it comes to its tenth.
+ */
+@Composable
+private fun numberColumn(): Dp {
+    val measurer = rememberTextMeasurer(cacheSize = 1)
+    val style = MaterialTheme.typography.bodyMedium
+    val density = LocalDensity.current
+    val wide = remember(measurer, style, density) { measurer.measure("00.", style, softWrap = false, maxLines = 1).size.width }
+    return with(density) { wide.toDp() } + 4.dp
 }
 
 /**
@@ -192,7 +218,7 @@ private fun PathImage(src: String, alt: String, viewer: ImageViewerState) {
                 .heightIn(max = THUMB_MAX)
                 .widthIn(max = THUMB_MAX)
                 .clip(RoundedCornerShape(10.dp))
-                .clickable { viewer.open(src, shown) },
+                .focusMark().clickable { viewer.open(src, shown) },
         )
         // Settled and still nothing: say which file, quietly.
         settled -> Surface(
@@ -232,50 +258,74 @@ private val THUMB_MAX = 260.dp
  */
 @Composable
 private fun TableGrid(b: MdBlock.Table) {
-    val widths = remember(b) { columnWidths(b.rows) }
-    val total = remember(widths) { widths.fold(0.dp) { acc, w -> acc + w } }
+    val cells = remember(b) {
+        b.rows.map { row ->
+            row.mapIndexed { c, cell ->
+                // ⚠⚠ D-5. EVERY CELL IS ITS OWN `Text` INSIDE THE TRANSCRIPT'S SelectionContainer — which is what makes this a
+                // grid, and which means the toolkit hands a selection across it back as every cell's characters run together
+                // with nothing between them: `PlanetMoonsEarthThe MoonMarsPhobos, Deimos`. So the structure is drawn INTO the
+                // text, invisibly: zero-width marks that change nothing on screen and let `QuickActionRules.tableRows` put the
+                // pipes back in Copy and Quote.
+                cell + AnnotatedString((if (c == row.lastIndex) TableMarks.ROW else TableMarks.CELL).toString())
+            }
+        }
+    }
+    val columns = cells.firstOrNull()?.size ?: 0
+    val face = MaterialTheme.typography.bodySmall
+    val measurer = rememberTextMeasurer(cacheSize = 0)
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         shape = RoundedCornerShape(8.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        // ⚠ EVERY CHILD IN HERE IS EXPLICITLY WIDTH-SET. Inside a horizontal
-        // scroll the incoming maxWidth is infinite, so a `fillMaxWidth()` child —
-        // the divider was one — has nothing to fill.
-        Box(Modifier.horizontalScroll(rememberScrollState())) {
-            Column(Modifier.padding(horizontal = 6.dp, vertical = 6.dp)) {
-                b.rows.forEachIndexed { r, row ->
-                    Row {
-                        row.forEachIndexed { c, cell ->
-                            Text(
-                                // ⚠⚠ D-5. EVERY CELL IS ITS OWN `Text` INSIDE THE
-                                // TRANSCRIPT'S SelectionContainer — which is what
-                                // makes this a grid, and which means the toolkit
-                                // hands a selection across it back as every cell's
-                                // characters run together with nothing between
-                                // them: `PlanetMoonsEarthThe MoonMarsPhobos,
-                                // Deimos`. So the structure is drawn INTO the
-                                // text, invisibly: zero-width marks that change
-                                // nothing on screen and let
-                                // `QuickActionRules.tableRows` put the pipes back
-                                // in Copy and Quote.
-                                cell + AnnotatedString((if (c == row.lastIndex) TableMarks.ROW else TableMarks.CELL).toString()),
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = if (b.header && r == 0) FontWeight.Bold else null,
-                                color = if (b.header && r == 0) MaterialTheme.colorScheme.onSurface
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .width(widths.getOrElse(c) { TABLE_COL_MIN })
-                                    .padding(horizontal = 5.dp, vertical = 3.dp),
-                            )
-                        }
-                    }
-                    if (r == 0 && b.header) {
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                            modifier = Modifier.width(total),
+        // As wide as there is room before it scrolls, so that the grid is told how much of it is seen at once: past that there is no end to it.
+        Layout(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 6.dp),
+            content = {
+                cells.forEachIndexed { r, row ->
+                    val head = b.header && r == 0
+                    row.forEach { cell ->
+                        Text(
+                            cell,
+                            style = face,
+                            fontWeight = if (head) FontWeight.Bold else null,
+                            color = if (head) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = CELL_SIDE, vertical = 3.dp),
                         )
                     }
+                }
+                if (b.header) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            },
+        ) { parts, limits ->
+            // The text says itself how wide it is, in its own face and size ([tableWidths]). Its longest word is looked for only where it does not fit in one line anyway.
+            val most = (TABLE_COL_MAX * fontScale).roundToPx()
+            val want = IntArray(columns)
+            val word = IntArray(columns)
+            // Only what is longer than a line of [most] can ask for more, and no letter is wider than this.
+            val letter = face.fontSize.toPx() * 1.3f
+            fun longest(n: Int): Int {
+                val cell = cells[n / columns][n % columns]
+                if (longestWord(cell.text) * letter < most) return 0
+                val bold = if (b.header && n < columns) face.copy(fontWeight = FontWeight.Bold) else face
+                val drawn = measurer.measure(wordByWord(cell), bold, softWrap = false, layoutDirection = layoutDirection, density = Density(density, fontScale))
+                return ceil(drawn.multiParagraph.maxIntrinsicWidth).toInt() + 2 * CELL_SIDE.roundToPx()
+            }
+            for (n in 0 until cells.size * columns) {
+                val one = parts[n].maxIntrinsicWidth(Constraints.Infinity)
+                if (one > want[n % columns]) want[n % columns] = one
+                if (one > most) word[n % columns] = maxOf(word[n % columns], longest(n))
+            }
+            val wide = tableWidths(want, word, room = limits.minWidth, least = TABLE_COL_MIN.roundToPx(), most = most, last = (TABLE_COL_LAST * fontScale).roundToPx())
+            val drawn = List(cells.size * columns) { parts[it].measure(Constraints.fixedWidth(wide[it % columns])) }
+            val high = IntArray(cells.size) { r -> (0 until columns).maxOfOrNull { drawn[r * columns + it].height } ?: 0 }
+            val rule = if (b.header) parts.last().measure(Constraints.fixedWidth(wide.sum())) else null
+            layout(maxOf(wide.sum(), limits.minWidth), high.sum() + (rule?.height ?: 0)) {
+                var y = 0
+                for (r in cells.indices) {
+                    var x = 0
+                    for (c in 0 until columns) { drawn[r * columns + c].placeRelative(x, y); x += wide[c] }
+                    y += high[r]
+                    if (r == 0 && rule != null) { rule.placeRelative(0, y); y += rule.height }
                 }
             }
         }
@@ -283,20 +333,21 @@ private fun TableGrid(b: MdBlock.Table) {
 }
 
 private val TABLE_COL_MIN = 44.dp
+private val CELL_SIDE = 5.dp
+
+/** A cell with more in it than this wraps, unless there is free room beside the table. At the usual size of letters, like the next one. */
 private val TABLE_COL_MAX = 210.dp
+
+/** No word makes a column wider than this. */
+private val TABLE_COL_LAST = 640.dp
 
 /** Rough width of one character of `bodySmall`, plus a cell's own padding. */
 private const val TABLE_CHAR_DP = 6.6f
 private const val TABLE_CELL_PAD_DP = 12f
 
 /**
- * How wide a table column is drawn, from the longest cell in it.
- *
- * AN ESTIMATE, DELIBERATELY. Measuring text to size a column needs a
- * SubcomposeLayout and two passes over every cell, on a surface that re-renders
- * on every streamed delta. The cost of being wrong is bounded in the direction
- * that matters: a cell that overruns its estimate WRAPS inside its column, so a
- * bad guess buys a taller row and never a cut word.
+ * About how wide a column is, from how many letters its longest cell has. Only a guess, which knows neither the face nor the size of the
+ * letters: a table is drawn as wide as [tableWidths] says.
  */
 fun tableColumnWidth(longestCellChars: Int): Dp =
     (longestCellChars * TABLE_CHAR_DP + TABLE_CELL_PAD_DP).dp.coerceIn(TABLE_COL_MIN, TABLE_COL_MAX)
@@ -475,7 +526,7 @@ private fun ProposalCard(b: MdBlock.Code, onCopy: ((String) -> Unit)?) {
 }
 
 @Composable
-private fun CodeCard(b: MdBlock.Code, onCopy: ((String) -> Unit)?) {
+private fun CodeCard(b: MdBlock.Code, onCopy: ((String) -> Unit)?, wraps: Boolean = false) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         shape = RoundedCornerShape(8.dp),
@@ -505,11 +556,13 @@ private fun CodeCard(b: MdBlock.Code, onCopy: ((String) -> Unit)?) {
             }
             // Code does not wrap: a wrapped shell command is a shell command you
             // cannot read. It scrolls sideways instead.
-            Box(Modifier.horizontalScroll(rememberScrollState()).padding(start = 10.dp, end = 10.dp, bottom = 8.dp)) {
+            // In a plan it does: there the end of a line out of sight is one that somebody says yes to unseen.
+            val aside = rememberScrollState()
+            Box((if (wraps) Modifier else Modifier.horizontalScroll(aside)).padding(start = 10.dp, end = 10.dp, bottom = 8.dp)) {
                 Text(
                     highlighted(b.code, b.lang),
                     style = LocalMonoStyle.current,
-                    softWrap = false,
+                    softWrap = wraps,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }
@@ -549,3 +602,7 @@ fun highlighted(code: String, lang: String?): AnnotatedString {
         }
     }
 }
+
+/** How much further in a list stands under an item of another one: its words begin where that one's do. */
+private val LIST_STEP = 18.dp
+private const val LIST_DEEPEST = 5

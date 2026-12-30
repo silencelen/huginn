@@ -19,7 +19,7 @@ import kotlinx.serialization.json.JsonPrimitive
 object AgentRequestLabels {
 
     /** The card's header line. */
-    const val HEADER: String = "Background agent asks"
+    const val HEADER: String = "A helper asks"
 
     const val ALLOW: String = "Allow"
     const val DENY: String = "Deny"
@@ -28,7 +28,7 @@ object AgentRequestLabels {
     const val ON_PANE: String = "Answer it on the Screen tab"
 
     /** Shown when the daemon answers 412: what the card drew is not what is waiting. */
-    const val CHANGED: String = "This request changed since the card was drawn: read it again"
+    const val CHANGED: String = "This has changed in the meantime. Read it again."
 
     /** Why Allow is still disabled: the request has not been scrolled to its end. */
     const val READ_FIRST: String = "Scroll to the end of the request first."

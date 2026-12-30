@@ -64,9 +64,10 @@ class SettingsScaffoldTest {
 
     /** The frame never lists a drawer the probe has emptied. */
     @Test
-    fun aDegradedHostListsThreeDrawers() {
+    fun aDegradedHostListsOnlyWhatNeedsNoServer() {
         val shown = SettingsScaffoldRules.shown(SettingsProbe(), Surface.BOTH, "")
-        assertEquals(listOf("host", "privacy", "about"), shown.categories.map { it.id })
+        // The theme is this app's own.
+        assertEquals(listOf("host", "privacy", "appearance", "about"), shown.categories.map { it.id })
     }
 
     @Test

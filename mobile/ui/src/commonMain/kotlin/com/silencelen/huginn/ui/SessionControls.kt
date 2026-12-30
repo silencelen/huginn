@@ -18,12 +18,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import com.silencelen.huginn.ui.theme.Faint
 import com.silencelen.huginn.data.FastMode
 import com.silencelen.huginn.data.SessionHeadroom
 import com.silencelen.huginn.ui.system.HouseDialog
 import com.silencelen.huginn.data.StatusHeadroom
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
+import com.silencelen.huginn.ui.system.focusMark
 
 /**
  * The two headroom controls a live session carries, drawn the same on both
@@ -74,7 +77,7 @@ fun AutoResumeChip(
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
             .background(if (on) scheme.primary.copy(alpha = 0.12f) else Color.Transparent)
-            .clickable(enabled = enabled) { onToggle(!on) }
+            .focusMark().clickable(enabled = enabled, role = Role.Button) { onToggle(!on) }
             .padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
@@ -150,7 +153,7 @@ fun FastChip(
             color = when {
                 !fast.available -> scheme.onSurfaceVariant.copy(alpha = 0.6f)
                 // Asked for, not yet true: the colour of the state, faded.
-                pending != null -> (if (pending) scheme.primary else scheme.onSurfaceVariant).copy(alpha = 0.7f)
+                pending != null -> (if (pending) scheme.primary else scheme.onSurfaceVariant).copy(alpha = Faint.ASKED)
                 fast.on -> scheme.primary
                 else -> scheme.onSurfaceVariant
             },
@@ -160,7 +163,7 @@ fun FastChip(
                 .testTag(FAST_CHIP_TAG)
                 .clip(RoundedCornerShape(6.dp))
                 .background(if (fast.on && fast.available) scheme.primary.copy(alpha = 0.12f) else Color.Transparent)
-                .clickable(enabled = fast.available) { if (target) onToggle(false) else confirming = true }
+                .focusMark().clickable(enabled = fast.available, role = Role.Button) { if (target) onToggle(false) else confirming = true }
                 .padding(horizontal = 6.dp, vertical = 2.dp),
         )
         val reason = fast.reason
@@ -175,15 +178,17 @@ fun FastChip(
             )
         }
     }
-    if (confirming) {
-        HouseDialog(
-            title = "Turn fast mode on?",
-            onDismiss = { confirming = false },
-            confirmLabel = "Turn on",
-            onConfirm = { confirming = false; onToggle(true) },
-        ) { Text(FAST_ON_NOTE, style = MaterialTheme.typography.bodyMedium) }
-    }
+    if (confirming) FastOnDialog(onDismiss = { confirming = false }) { confirming = false; onToggle(true) }
 }
+
+/** What is asked before fast mode goes on, whichever control turns it on. */
+@Composable
+fun FastOnDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) = HouseDialog(
+    title = "Turn fast mode on?",
+    onDismiss = onDismiss,
+    confirmLabel = "Turn on",
+    onConfirm = onConfirm,
+) { Text(FAST_ON_NOTE, style = MaterialTheme.typography.bodyMedium) }
 
 const val FAST_CHIP_TAG: String = "fast.chip"
 

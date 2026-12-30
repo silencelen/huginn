@@ -76,7 +76,14 @@ data class CleanupTranscripts(
     val count: Int = 0,
     val live: Int = 0,
     val byAge: List<CleanupAgeBucket> = emptyList(),
+    /** The conversations that something in the lists still opens, which are left alone. Null from a server that takes a chat's for an ended session's. */
+    val kept: CleanupKept? = null,
 )
+
+@Serializable
+data class CleanupKept(val chats: Int = 0, val rounds: Int = 0, val projects: Int = 0, val archives: Int = 0) {
+    val all: Int get() = chats + rounds + projects + archives
+}
 
 @Serializable
 data class CleanupSettings(

@@ -248,8 +248,8 @@ data class RouteBook(
          */
         const val MAX_PINS: Int = 8
 
-        const val FULL: String = "eight pinned routes is the limit — remove one first"
-        const val DUPLICATE: String = "that address is already pinned"
+        const val FULL: String = "There are eight addresses already. Remove one first."
+        const val DUPLICATE: String = "That address is on the list already."
 
         /** The address itself, when somebody adds a route without naming it. */
         fun defaultName(url: String): String =

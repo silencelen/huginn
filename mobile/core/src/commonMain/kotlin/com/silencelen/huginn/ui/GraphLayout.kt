@@ -74,6 +74,8 @@ object GraphLayout {
         val lanes: List<Lane> = emptyList(),
         val spawned: List<String> = emptyList(),
         val merged: List<String> = emptyList(),
+        /** Agents this block called for which there was no lane left. They are in [Result.unplaced] too, and are told of here. */
+        val more: Int = 0,
     )
 
     /**
@@ -89,21 +91,27 @@ object GraphLayout {
         val rows: List<Row> = emptyList(),
         val laneCount: Int = 0,
         val unplaced: List<GraphAgent> = emptyList(),
-    )
+    ) {
+        /** Those of [unplaced] of which no block says that it called them. */
+        val lost: Int = unplaced.size - rows.sumOf { it.more }
+    }
 
     /** How many distinct hues a renderer must provide. */
     const val HUES: Int = 6
 
     /**
      * A branch may not run wider than this. Past it the map is a barcode, and the
-     * lanes beyond are dropped into [Result.unplaced] where they are at least
-     * counted — the alternative is a gutter wider than the blocks it annotates.
+     * lanes beyond are dropped into [Result.unplaced] and counted beside their
+     * block ([Row.more]) — the alternative is a gutter wider than the blocks it annotates.
      */
     const val MAX_LANES: Int = 8
 
     fun layout(graph: SessionGraph): Result = layout(graph.nodes, graph.agents)
 
-    fun layout(nodes: List<GraphNode>, agents: List<GraphAgent>): Result {
+    fun layout(nodes: List<GraphNode>, agents: List<GraphAgent>): Result = layout(nodes, agents) {}
+
+    /** [looks] is told of each agent that is looked at for a row: a test's way to see that they stay few. */
+    internal fun layout(nodes: List<GraphNode>, agents: List<GraphAgent>, looks: () -> Unit): Result {
         if (nodes.isEmpty()) return Result()
         val indexOf = HashMap<String, Int>(nodes.size)
         nodes.forEachIndexed { i, n -> if (n.id.isNotEmpty()) indexOf.putIfAbsent(n.id, i) }
@@ -124,6 +132,7 @@ object GraphLayout {
         val busyUntil = ArrayList<Int>()
         val placed = ArrayList<Triple<GraphAgent, IntRange, Int>>()
         val unplaced = ArrayList<GraphAgent>()
+        val more = HashMap<Int, Int>()
 
         for (a in ordered) {
             val start = a.spawnNodeId?.let { indexOf[it] }
@@ -131,7 +140,7 @@ object GraphLayout {
             val end = endRow(a, nodes, indexOf, start, last)
             var lane = busyUntil.indexOfFirst { it < start }
             if (lane < 0) {
-                if (busyUntil.size >= MAX_LANES) { unplaced += a; continue }
+                if (busyUntil.size >= MAX_LANES) { unplaced += a; more[start] = (more[start] ?: 0) + 1; continue }
                 busyUntil.add(end)
                 lane = busyUntil.lastIndex
             } else {
@@ -140,12 +149,20 @@ object GraphLayout {
             placed += Triple(a, start..end, lane)
         }
 
+        // For each row only the agents whose lines pass it are looked at: a handful, where a long run has had thousands.
+        val beginning = HashMap<Int, MutableList<Int>>()
+        placed.forEachIndexed { at, one -> beginning.getOrPut(one.second.first) { ArrayList() }.add(at) }
+        val passing = ArrayList<Int>()
+
         val rows = nodes.mapIndexed { i, node ->
+            passing.removeAll { looks(); placed[it].second.last < i }
+            beginning[i]?.let { passing.addAll(it); passing.sort() }
             val lanes = ArrayList<Lane>()
             val spawned = ArrayList<String>()
             val merged = ArrayList<String>()
-            for ((agent, span, lane) in placed) {
-                if (i !in span) continue
+            for (at in passing) {
+                looks()
+                val (agent, span, lane) = placed[at]
                 val phase = when {
                     span.first == span.last -> Phase.POINT
                     i == span.first -> Phase.START
@@ -165,7 +182,7 @@ object GraphLayout {
                 )
             }
             lanes.sortBy { it.lane }
-            Row(index = i, node = node, lanes = lanes, spawned = spawned, merged = merged)
+            Row(index = i, node = node, lanes = lanes, spawned = spawned, merged = merged, more = more[i] ?: 0)
         }
         return Result(rows = rows, laneCount = busyUntil.size, unplaced = unplaced)
     }

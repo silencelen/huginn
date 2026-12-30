@@ -112,6 +112,9 @@ object WorkSummary {
         return Strip(headline, details)
     }
 
+    /** What stands where a question waits. */
+    const val ASKS: String = "Waiting for your answer"
+
     /**
      * THE ONE SENTENCE the desktop's status bar says: no rows, no per-task or
      * per-agent text, nothing to open.
@@ -119,8 +122,12 @@ object WorkSummary {
      * The turn's own spinner words while a turn runs; else the background agents
      * as Claude Code words them; else a short background line; else the lingering
      * "just finished". A spinner is believed only while [working] is true.
+     *
+     * @param asks a question, a permission or a plan waits for somebody. That comes before all else: over a question the session has
+     *   not "just finished", and what runs behind it is not what holds it up.
      */
-    fun sentence(spinner: String?, working: Boolean, tasks: List<BgTask>, bgAgents: Int, live: Boolean): String = when {
+    fun sentence(spinner: String?, working: Boolean, tasks: List<BgTask>, bgAgents: Int, live: Boolean, asks: Boolean = false): String = when {
+        asks -> ASKS
         working -> spinner?.takeIf { it.isNotBlank() } ?: "Working"
         bgAgents > 0 -> "Waiting for $bgAgents background agent${if (bgAgents == 1) "" else "s"} to finish"
         tasks.isNotEmpty() -> "Background work"

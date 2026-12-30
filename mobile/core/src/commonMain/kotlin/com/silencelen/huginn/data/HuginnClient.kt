@@ -3,6 +3,8 @@ package com.silencelen.huginn.data
 import com.silencelen.huginn.ui.PanePreview
 import com.silencelen.huginn.ui.SendQueue
 import io.ktor.client.HttpClient
+import io.ktor.client.network.sockets.SocketTimeoutException
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.HttpSend
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.plugin
@@ -13,18 +15,22 @@ import io.ktor.client.request.prepareRequest
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.client.request.url
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.URLProtocol
 import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.contentType
 import io.ktor.http.encodeURLParameter
+import io.ktor.http.encodedPath
 import io.ktor.http.encodeURLPathPart
 import io.ktor.http.isSuccess
+import io.ktor.http.fromHttpToGmtDate
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CancellationException
@@ -162,6 +168,8 @@ class HuginnClient(
      * the base url and token providers follow the same answer.
      */
     private val useCore: () -> Boolean = { false },
+    /** A line for the app's log about an answer that could not be read: its route, status, lengths and type, never a byte of it. */
+    private val note: (String) -> Unit = {},
     /**
      * Suspends until the providers above are worth reading: the base url, the
      * route it comes from and the token have been loaded from storage.
@@ -195,6 +203,10 @@ class HuginnClient(
         val reason: String? = null,
         /** The text of a refused send stands in the pane already, and must not be typed again. */
         val typed: Boolean = false,
+        /** The session is still being counted, and this far. */
+        val counting: Counting? = null,
+        /** Huginn core's word for what kept it from reaching the server ("tls", "auth", "unpaired", "unreachable"); null in an answer of the server's. */
+        val kind: String? = null,
     ) : Exception(message)
 
     /**
@@ -202,7 +214,9 @@ class HuginnClient(
      * why. Not a send that failed: whoever put the text back into its box would have it typed there twice.
      */
     class LeftAtPromptException(val how: Left, cause: Exception) : Exception(cause.message, cause) {
-        override val message: String get() = cause?.message ?: "no answer came"
+        // Of a link that broke only that: what is known of the text is said already, by whoever shows this (`SendQueue.leftAtPrompt`).
+        override val message: String get() =
+            ((cause as? BrokeOffException)?.cause ?: cause)?.message?.substringBefore(" on http")?.ifBlank { null } ?: "no answer came"
     }
 
     /** What is known of a line for a shell that is not through. */
@@ -236,6 +250,12 @@ class HuginnClient(
     class NotHuginnException(override val message: String = NOT_HUGINN) : Exception(message)
 
     /**
+     * The connection was up, and broke before the answer was whole. [message] is a sentence for the person: a read is asked for
+     * again, and of anything else it is not known whether it arrived. Nothing here sends that a second time.
+     */
+    class BrokeOffException(override val message: String, cause: Throwable) : IOException(message, cause)
+
+    /**
      * FOUR TIMEOUT TIERS, and they are a contract rather than a detail — each one
      * is a production failure that went unnoticed until it had a number. Change
      * one only against the behaviour described beside it.
@@ -244,8 +264,11 @@ class HuginnClient(
         /** A queued message's id on the wire: twelve lowercase hex (appd 3.22.0). */
         private val QUEUE_ID = Regex("^[0-9a-f]{12}$")
 
+        /** The daemon's own words where a name could stand in a path; see [routeOnly]. */
+        private val ROUTE_WORDS = setOf("claude", "image", "login", "register", "routes", "scan", "delete", "transcripts", "settings", "index", "dismiss", "sheet", "book", "birth")
+
         /** What a call says when nothing is pinned yet. A first run, not a fault. */
-        const val NO_ROUTE: String = "No route yet — add the address huginn answers on in Settings"
+        const val NO_ROUTE: String = "No address yet. Add your server's address in Settings."
 
         /**
          * The message of the 401 THIS CLIENT makes up when it has no token to
@@ -255,7 +278,49 @@ class HuginnClient(
         const val NO_TOKEN: String = "no token set"
 
         /** What a call says when the address answered and the answer was not huginn's. */
-        const val NOT_HUGINN: String = "that address answered, but not like huginn does"
+        const val NOT_HUGINN: String = "Something answers at this address, but it is not Huginn."
+
+        /**
+         * The same through huginn core, which proved who answers before it passed anything on: no other server is at that address, and
+         * the address is no place to look for the fault (#84).
+         */
+        const val CANNOT_READ: String = "Huginn's answer could not be read."
+
+        /** [CANNOT_READ], of something that is asked for again and again anyway. */
+        const val UNREADABLE: String = "$CANNOT_READ Trying again."
+
+        /** [CANNOT_READ], of a message, an answer to a question, or anything else that changes something. */
+        const val UNREADABLE_SENT: String = "Huginn's answer could not be read, so it is not known whether this arrived. Look before you send it again."
+
+        /** Whether [e] says that it is not known if what was sent has arrived, in this client's words or in huginn core's. */
+        fun arrivalUnknown(e: Throwable): Boolean = arrivalUnknown(e.message)
+
+        fun arrivalUnknown(said: String?): Boolean = said == BROKE_OFF_SENT || said == UNREADABLE_SENT || said == NO_ANSWER_SENT
+
+        /**
+         * What is said of a message that did not go, and that is back in its box. An [IOException] that does not say that it is not
+         * known came before anything had left; its own words name an address, or a route, which is nobody's to read.
+         */
+        fun notSent(e: Throwable): String {
+            val said = e.message.orEmpty().trim()
+            return when {
+                arrivalUnknown(e) || said.startsWith("Not sent") -> said
+                said.isEmpty() || e is IOException || said.startsWith("reaching huginn: ") -> NOT_REACHED_SENT
+                else -> "Not sent: $said"
+            }
+        }
+
+        /** Of something that a shell of this client's gave up waiting for. */
+        const val NO_ANSWER_SENT: String = "Huginn did not answer in time, so it is not known whether this arrived. Look before you send it again."
+
+        /** No connection could be made that it could have gone out on. */
+        const val NOT_REACHED_SENT: String = "Not sent: your server could not be reached. The text is still in the box."
+
+        /** The link broke, and a look has found the message where it belongs. */
+        const val ARRIVED: String = "The link to huginn broke, but the message arrived."
+
+        /** What went out and was never answered. The core says the same when the break is on its side. */
+        const val BROKE_OFF_SENT: String = "The link to huginn broke before it answered, so it is not known whether this arrived. Look before you send it again."
 
         /** Establishing the connection. Short: a route that does not answer must fail fast enough for the resolver to try the next one. */
         const val CONNECT_TIMEOUT_MS: Long = 8_000
@@ -396,7 +461,7 @@ class HuginnClient(
             if (probe.answered) {
                 return "huginn at $where ${DaemonChallenge.NOT_PROVEN} — plain http (${DaemonTls.PLAINTEXT_ENV}=local) has nothing to prove it with"
             }
-            return "nothing at $where answered as huginn"
+            return "Nothing at $where answered as Huginn."
         }
     }
 
@@ -562,7 +627,12 @@ class HuginnClient(
      */
     private suspend fun prove(origin: String, token: String, timeoutMs: Long): String {
         val nonce = DaemonChallenge.newNonce()
-        val reply = transport.probe("$origin${DaemonChallenge.PATH}?nonce=$nonce", timeoutMs)
+        // The proof comes before the request it is for, and nothing of that has left when the proof breaks off.
+        val reply = try {
+            transport.probe("$origin${DaemonChallenge.PATH}?nonce=$nonce", timeoutMs)
+        } catch (e: IOException) {
+            throw NeverLeftException(e.message, e)
+        }
         val loopback = DaemonTls.dialsLoopback(origin)
         // ⚠ TLS IS KNOWN TO BE THERE when this token's daemon has proved itself
         // before (a re-proof always has pins) or the port is this machine's: a
@@ -686,6 +756,12 @@ class HuginnClient(
         val id = clientIdProvider().trim()
         if (id.isNotEmpty()) header("X-Huginn-Client", id)
         canNotifyProvider()?.let { header("X-Huginn-Notify", if (it) "1" else "0") }
+        // See [TranscriptPage.toolIds]: this app puts pages together. An older daemon does not know it, and answers as ever.
+        if (path.substringBefore('?').endsWith("/transcript")) {
+            header("X-Huginn-Tool-Ids", "1")
+            // And while a chat has no transcript yet, the server's own record of it: what waits there stands nowhere else.
+            if (path.startsWith("/v1/chats/")) header("X-Huginn-Chat-Record", "1")
+        }
         applyTier(tier)
         when (body) {
             null -> Unit
@@ -716,14 +792,69 @@ class HuginnClient(
      * megabytes of JSON. The result comes back on the caller's context, so the
      * caller still writes its own state from where it was.
      */
-    private suspend inline fun <reified T> decode(body: String): T =
+    private suspend inline fun <reified T> decode(answer: Answer): T {
+        read<T>(answer)?.let { return it.value }
+        val second = askAgain(answer)
+        read<T>(second)?.let { return it.value }
+        throw unreadable(second)
+    }
+
+    /**
+     * The same of a text that was taken from its answer by hand: what it was asked with is not known here, so it is not asked for
+     * again. [read]: nothing was changed with it; of anything else it is not known then whether it was done.
+     */
+    private suspend inline fun <reified T> decode(text: String, read: Boolean = false): T =
         withContext(decodeLane) {
             try {
-                json.decodeFromString<T>(body)
+                json.decodeFromString<T>(text)
             } catch (e: SerializationException) {
-                throw NotHuginnException()
+                if (viaCoreNow()) coreTransport?.forgetConnections()
+                throw NotHuginnException(if (!read) UNREADABLE_SENT else if (viaCoreNow()) CANNOT_READ else NOT_HUGINN)
             }
         }
+
+    private class Read<T>(val value: T)
+
+    private suspend inline fun <reified T> read(answer: Answer): Read<T>? =
+        withContext(decodeLane) {
+            try {
+                Read(json.decodeFromString<T>(answer.text))
+            } catch (e: SerializationException) {
+                null
+            }
+        }
+
+    /**
+     * An answer as it came, with what may be said of one that cannot be read. [again] asks for it once more; null where that must not
+     * be done: for anything but a read, for a second try, and on this client's own link, where it is the address that is wrong.
+     */
+    private class Answer(
+        val text: String,
+        val method: HttpMethod,
+        val path: String,
+        val status: Int,
+        val declared: String?,
+        val type: String?,
+        val viaCore: Boolean,
+        val again: (suspend () -> Answer)?,
+    )
+
+    /** The second try at [answer], which could not be read, on a connection of its own; or that it could not be read, where there is none. */
+    private suspend fun askAgain(answer: Answer): Answer {
+        val again = answer.again ?: throw unreadable(answer)
+        unreadable(answer)
+        return again()
+    }
+
+    private fun unreadable(answer: Answer): NotHuginnException {
+        note(
+            "${answer.method.value} ${routeOnly(answer.path)}: answered ${answer.status}, and it could not be read " +
+                "(length said ${answer.declared ?: "nothing"}, received ${answer.text.encodeToByteArray().size}, ${answer.type ?: "no type"})",
+        )
+        // The connection it came on may be out of step, and then the next answer on it is as wrong as this one.
+        if (answer.viaCore) coreTransport?.forgetConnections()
+        return NotHuginnException(if (answer.method != HttpMethod.Get) UNREADABLE_SENT else if (answer.viaCore) UNREADABLE else NOT_HUGINN)
+    }
 
     /**
      * ONE lane for every answer's text and decode, in the order the answers
@@ -766,7 +897,54 @@ class HuginnClient(
     private fun errorFrom(code: Int, body: String): HuginnException {
         val msg = runCatching { json.decodeFromString<ApiError>(body).error }.getOrNull()
         val why = runCatching { json.decodeFromString<ApiReason>(body) }.getOrNull()
-        return HuginnException(code, msg ?: "HTTP $code", why?.reason, why?.typed == true)
+        return HuginnException(code, msg ?: "HTTP $code", why?.reason, why?.typed == true, why?.takeIf { it.pending }?.let { Counting(it.readBytes, it.totalBytes) },
+            kind = if (code == 502 || code == 503) coreKind(body) else null)
+    }
+
+    /** The link that a request made now goes over. */
+    private fun link(): DaemonTransport = coreTransport.takeIf { viaCoreNow() } ?: transport
+
+    /**
+     * One request, and its answer whole.
+     *
+     * ⚠⚠ A READ WHOSE CONNECTION BROKE IS ASKED FOR ONCE MORE, AND NOTHING ELSE EVER IS (#84), WHICHEVER WAY IT GOES. What was on its
+     * way when the connection broke may have arrived: sent again by itself it is the same message twice, or a question answered twice.
+     * The person is told that it is not known; whoever sends it again is met by the daemon's own check for a message it already has.
+     *
+     * On this client's own link it is the engine that asks for a read again, and that tries the next address of a name that has more
+     * than one: nothing has left then (SentOnce, jvmShared).
+     */
+    private suspend fun fetch(block: HttpRequestBuilder.() -> Unit): HttpResponse {
+        val core = viaCoreNow()
+        val link = link()
+        var route = ""
+        var isRead = false
+        val noted: HttpRequestBuilder.() -> Unit = {
+            block()
+            route = "${method.value} ${routeOnly(url.encodedPath)}"
+            isRead = method == HttpMethod.Get
+        }
+        return try {
+            http().request(noted).also(::hearsClock)
+        } catch (e: IOException) {
+            // Nothing had left yet, or the answer did not come in time: waiting for it a second time helps nobody.
+            val late = e is SocketTimeoutException || e is HttpRequestTimeoutException
+            if (!link.brokeOff(e) || (isRead && (late || !core))) throw e
+            note("$route: ${if (late) "no answer in time" else "the connection broke before the answer was whole"}")
+            link.forgetConnections()
+            if (!isRead) throw BrokeOffException(BROKE_OFF_SENT, e)
+            try {
+                http().request(block)
+            } catch (e: IOException) {
+                throw if (link.brokeOff(e)) BrokeOffException(UNREADABLE, e) else e
+            }
+        }
+    }
+
+    /** Only the daemon's own answers: what huginn core says by itself has this computer's time. */
+    private fun hearsClock(answer: HttpResponse) {
+        if (answer.headers[APPD_HEADER].isNullOrBlank()) return
+        runCatching { answer.headers[HttpHeaders.Date]?.fromHttpToGmtDate()?.timestamp }.getOrNull()?.let(ServerClock.app::heard)
     }
 
     private suspend fun call(
@@ -774,16 +952,32 @@ class HuginnClient(
         method: HttpMethod = HttpMethod.Get,
         tier: Tier = Tier.NORMAL,
         body: Any? = null,
-    ): String {
-        val resp = http().request { build(path, method, tier, body) }
+    ): Answer {
+        val again: suspend () -> Answer = { callOnce(path, method, tier, body, again = null) }
+        return callOnce(path, method, tier, body, again.takeIf { viaCoreNow() && method == HttpMethod.Get })
+    }
+
+    private suspend fun callOnce(path: String, method: HttpMethod, tier: Tier, body: Any?, again: (suspend () -> Answer)?): Answer {
+        val viaCore = viaCoreNow()
+        val resp = fetch { build(path, method, tier, body) }
         // The answer is in: its place on the lane is taken now. Its text is
         // built there too, or a small newer answer overtakes a big one before
         // the big one's decode is even queued.
         return withContext(decodeLane) {
             val text = resp.bodyAsText()
             if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, text)
-            text
+            Answer(text, method, path, resp.status.value, resp.headers[HttpHeaders.ContentLength], resp.headers[HttpHeaders.ContentType], viaCore, again)
         }
+    }
+
+    /**
+     * [path] as it may stand in a log: no query, and "…" where a session, a chat or anything else is named. Such a name stands in every
+     * second place behind the first word; what is a word of the daemon's there is kept.
+     */
+    private fun routeOnly(path: String): String {
+        val parts = path.substringBefore('?').split('/')
+        val from = parts.indexOf("v1")
+        return parts.mapIndexed { i, part -> if (i > from + 1 && (i - from) % 2 == 0 && part !in ROUTE_WORDS) "…" else part }.joinToString("/")
     }
 
     private suspend fun post(path: String, tier: Tier = Tier.NORMAL, body: Any? = null) =
@@ -1071,11 +1265,12 @@ class HuginnClient(
      * status still throws like any request.
      */
     private suspend fun answerCall(session: String, body: JsonObject): AnswerResult {
-        val resp = http().request { build("/v1/sessions/${seg(session)}/answer", HttpMethod.Post, Tier.NORMAL, body) }
+        val resp = fetch { build("/v1/sessions/${seg(session)}/answer", HttpMethod.Post, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         if (resp.status.isSuccess() || resp.status.value == 409) {
             decodeCatching { decode<AnswerResult>(text) }.getOrNull()?.let { return it }
         }
+        if (resp.status.isSuccess()) throw NotHuginnException(UNREADABLE_SENT)
         throw errorFrom(resp.status.value, text)
     }
 
@@ -1137,7 +1332,7 @@ class HuginnClient(
             put("decision", JsonPrimitive(if (allow) "allow" else "deny"))
             if (allow && digest != null) put("digest", JsonPrimitive(digest))
         }
-        val resp = http().request {
+        val resp = fetch {
             build("/v1/sessions/${seg(session)}/agent-requests/${seg(id)}", HttpMethod.Post, Tier.NORMAL, body)
         }
         val code = resp.status.value
@@ -1162,7 +1357,7 @@ class HuginnClient(
             body.forEach { (k, v) -> put(k, v) }
             put("fingerprint", JsonPrimitive(fingerprint))
         }
-        val resp = http().request { build(path, HttpMethod.Post, Tier.NORMAL, full) }
+        val resp = fetch { build(path, HttpMethod.Post, Tier.NORMAL, full) }
         val text = resp.bodyAsText()
         val code = resp.status.value
         if (resp.status.isSuccess() || code == 409 || code == 400) {
@@ -1173,6 +1368,7 @@ class HuginnClient(
                 if (resp.status.isSuccess() || decoded.reason != null || decoded.question != null) return decoded
             }
         }
+        if (resp.status.isSuccess()) throw NotHuginnException(UNREADABLE_SENT)
         throw errorFrom(code, text)
     }
 
@@ -1228,7 +1424,7 @@ class HuginnClient(
                         line.startsWith("data:") -> data.appendSseData(line.removePrefix("data:").trim())
                         line.isEmpty() -> {
                             when (event) {
-                                "state" -> decodeCatching { decode<Watch>(data.toString()) }
+                                "state" -> decodeCatching { decode<Watch>(data.toString(), read = true) }
                                     .getOrNull()?.let { emit(WatchEvent.State(it)) }
                                 // The server rotates a long-lived stream. Not
                                 // an error, and must not be treated as one:
@@ -1403,9 +1599,16 @@ class HuginnClient(
      */
     suspend fun recentDirs(): RecentDirs = decode(call("/v1/sessions/recent-dirs"))
 
-    suspend fun killSession(name: String) {
-        call("/v1/sessions/${seg(name)}", HttpMethod.Delete)
+    suspend fun killSession(name: String, createdAt: Long? = null) {
+        call(meant("/v1/sessions/${seg(name)}", createdAt), HttpMethod.Delete)
     }
+
+    /**
+     * Which session is meant, by the `createdAt` its row had: another one can be called the same by now, and then the server does nothing and
+     * says so (409). A server before that looks at the name alone, and so does a call without it.
+     */
+    private fun meant(path: String, createdAt: Long?): String =
+        if (createdAt == null || createdAt <= 0) path else "$path${if ('?' in path) '&' else '?'}createdAt=$createdAt"
 
     /**
      * A session's ledger without its map: cheap enough to open a screen with.
@@ -1413,20 +1616,35 @@ class HuginnClient(
      * 409 when the Claude hook has not fired yet (a plain shell, or a session
      * whose first prompt is still being typed) — the caller shows the empty
      * state rather than an error, because neither is a fault.
+     *
+     * A long session that is still being counted answers [SessionOverview.pending] within two seconds, and is
+     * counted on for as long as somebody asks.
      */
     suspend fun sessionOverview(name: String): SessionOverview =
-        decode(call("/v1/sessions/${seg(name)}/overview"))
+        decode(call("/v1/sessions/${seg(name)}/overview?progress=1"))
 
     /**
-     * The map, or nothing when the cursor still matches.
+     * The map: whole without a [cursor]; with one, what is new since, "unchanged", or the whole again. What to make
+     * of the answer is [SessionMap]'s.
      *
      * Both halves of the cursor are sent. Passing only the parent size would
      * report a fan-out as unchanged for as long as it runs, because the parent
      * transcript does not grow while its agents do.
+     *
+     * The whole is asked for without `progress`: that goes once the header has said that the session is counted. When it is
+     * not after all, the server says so with a 409.
      */
     suspend fun sessionGraph(name: String, cursor: GraphCursor? = null): SessionGraph {
-        val q = cursor?.let { "?size=${it.size}&agentBytes=${it.agentBytes}" } ?: ""
-        return decode(call("/v1/sessions/${seg(name)}/graph$q"))
+        val q = cursor?.let { c ->
+            "?size=${c.size}&agentBytes=${c.agentBytes}" + c.rev?.let { "&since=${it.encodeURLParameter()}" }.orEmpty() + "&progress=1"
+        }.orEmpty()
+        val body = try {
+            call("/v1/sessions/${seg(name)}/graph$q")
+        } catch (e: HuginnException) {
+            val far = e.counting ?: throw e
+            return SessionGraph(name = name, pending = true, readBytes = far.readBytes, totalBytes = far.totalBytes)
+        }
+        return decode(body)
     }
 
     /**
@@ -1462,8 +1680,8 @@ class HuginnClient(
      * is the HOST's, never a client copy. 409s when a question is waiting or
      * when the pane has no recorded Claude state (it may be a plain shell).
      */
-    suspend fun softEndSession(name: String, auto: Boolean? = null): SoftEndResult =
-        decode(post("/v1/sessions/${seg(name)}/soft-end", body = buildJsonObject {
+    suspend fun softEndSession(name: String, auto: Boolean? = null, createdAt: Long? = null): SoftEndResult =
+        decode(post(meant("/v1/sessions/${seg(name)}/soft-end", createdAt), body = buildJsonObject {
             if (auto != null) put("auto", JsonPrimitive(auto))
         }))
 
@@ -1473,8 +1691,8 @@ class HuginnClient(
      * phone/desktop. 409s when a question is waiting or the pane has no recorded
      * Claude state (a plain shell would run "/compact" as a command).
      */
-    suspend fun compactSession(name: String): CompactResult =
-        decode(post("/v1/sessions/${seg(name)}/compact", body = buildJsonObject {}))
+    suspend fun compactSession(name: String, createdAt: Long? = null): CompactResult =
+        decode(post(meant("/v1/sessions/${seg(name)}/compact", createdAt), body = buildJsonObject {}))
 
     // ---- the context window and fast mode (appd 3.14.0)
 
@@ -1505,7 +1723,7 @@ class HuginnClient(
         queue("/v1/sessions/${seg(name)}/fast", buildJsonObject { put("on", JsonPrimitive(on)) })
 
     private suspend fun queue(path: String, body: JsonObject): Queued {
-        val resp = http().request { build(path, HttpMethod.Post, Tier.NORMAL, body) }
+        val resp = fetch { build(path, HttpMethod.Post, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         if (resp.status.value == 409) {
             val refusal = decodeCatching { decode<Queued>(text) }.getOrNull()
@@ -1531,9 +1749,9 @@ class HuginnClient(
      * sent only when it is true, so an unforced call puts the same empty body
      * on the wire as every other queue route.
      */
-    suspend fun restartSession(name: String, force: Boolean = false): RestartResult {
+    suspend fun restartSession(name: String, force: Boolean = false, createdAt: Long? = null): RestartResult {
         val body = buildJsonObject { if (force) put("force", JsonPrimitive(true)) }
-        val resp = http().request { build("/v1/sessions/${seg(name)}/restart", HttpMethod.Post, Tier.NORMAL, body) }
+        val resp = fetch { build(meant("/v1/sessions/${seg(name)}/restart", createdAt), HttpMethod.Post, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         if (resp.status.value == 409) {
             val refusal = decodeCatching { decode<RestartResult>(text) }.getOrNull()
@@ -1551,7 +1769,7 @@ class HuginnClient(
      * [projects] and [apps]: absent and present are different answers.
      */
     suspend fun claudeSettings(): ClaudeSettings? =
-        probeGet("/v1/settings/claude")?.let { decode<ClaudeSettings>(it) }
+        probeGet("/v1/settings/claude")?.let { decode<ClaudeSettings>(it, read = true) }
 
     /**
      * Writes `fastMode` in the sessions account's settings.json (the daemon
@@ -1571,7 +1789,7 @@ class HuginnClient(
      * knows that somebody is about. Null reads without visiting.
      */
     suspend fun buddy(visitor: String?): BuddyView? =
-        probeGet("/v1/buddy" + visitor?.let { "?client=${seg(it)}" }.orEmpty())?.let { decode<BuddyView>(it) }
+        probeGet("/v1/buddy" + visitor?.let { "?client=${seg(it)}" }.orEmpty())?.let { decode<BuddyView>(it, read = true) }
 
     /** The pictures to show now: `buddy`, the same one looking over an edge (`peek`), or `egg`. Fetched when a view names a key not held. */
     suspend fun buddySheet(of: String = "buddy"): BuddySheet = decode(call("/v1/buddy/sheet?of=${seg(of)}"))
@@ -1638,7 +1856,7 @@ class HuginnClient(
         }))
 
     /** The buddy's garden: who lives there, and the keys of its pictures. Null on a server that has none. */
-    suspend fun garden(): Garden? = probeGet("/v1/garden")?.let { decode<Garden>(it) }
+    suspend fun garden(): Garden? = probeGet("/v1/garden")?.let { decode<Garden>(it, read = true) }
 
     /** The garden itself, one of the elders in its tree, and one part of the room behind a door. */
     suspend fun gardenLand(): GardenPicture = decode(call("/v1/buddy/sheet?of=garden"))
@@ -1702,13 +1920,13 @@ class HuginnClient(
     /** All that the buddy of this [generation] has made, bound: the cover of that, and the book itself, a PDF. That is made as it is asked for, and may take a while. */
     suspend fun gardenCover(generation: Int): GardenPicture = decode(call("/v1/buddy/sheet?of=cover&generation=$generation"))
     suspend fun gardenBook(generation: Int): ByteArray {
-        val resp = http().request { build("/v1/garden/book?generation=$generation", HttpMethod.Get, Tier.POLL, null) }
+        val resp = fetch { build("/v1/garden/book?generation=$generation", HttpMethod.Get, Tier.POLL, null) }
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, resp.bodyAsText())
         return resp.bodyAsBytes()
     }
 
     /** The birth certificate of the buddy of this [generation]. Null where there is none: on an older server, and of whoever has not hatched. */
-    suspend fun gardenBirth(generation: Int): Birth? = probeGet("/v1/garden/birth?generation=$generation")?.let { decode<Birth>(it) }
+    suspend fun gardenBirth(generation: Int): Birth? = probeGet("/v1/garden/birth?generation=$generation")?.let { decode<Birth>(it, read = true) }
 
     /** How it looked on the day it hatched, and its [parent] on that day. */
     suspend fun gardenNewborn(generation: Int, parent: Boolean = false): BuddySheet =
@@ -1740,7 +1958,7 @@ class HuginnClient(
      * (a 409 on a scan already running among them) throws as usual.
      */
     private suspend fun cleanupCall(path: String, method: HttpMethod, tier: Tier, body: JsonObject? = null): Pair<Int, String> {
-        val resp = http().request { build(path, method, tier, body) }
+        val resp = fetch { build(path, method, tier, body) }
         val text = resp.bodyAsText()
         val code = resp.status.value
         if (code != 404 && !resp.status.isSuccess()) throw errorFrom(code, text)
@@ -1761,7 +1979,7 @@ class HuginnClient(
                 CleanupLoad.Unsupported
             }
         }
-        val report = decode<CleanupReport>(text)
+        val report = decode<CleanupReport>(text, read = true)
         return CleanupLoad.Ready(report, report.settings ?: CleanupSettings())
     }
 
@@ -1841,8 +2059,8 @@ class HuginnClient(
      * what to do, so it is thrown as a [HuginnException] whose message the UI
      * shows verbatim rather than replacing with a summary of its own.
      */
-    suspend fun archiveSession(name: String, now: Boolean = false): ArchiveResult =
-        decode(post("/v1/sessions/${seg(name)}/archive", body = buildJsonObject {
+    suspend fun archiveSession(name: String, now: Boolean = false, createdAt: Long? = null): ArchiveResult =
+        decode(post(meant("/v1/sessions/${seg(name)}/archive", createdAt), body = buildJsonObject {
             put("mode", JsonPrimitive(if (now) "now" else "graceful"))
         }))
 
@@ -1896,7 +2114,7 @@ class HuginnClient(
     ): TranscriptPage? = probeGet(
         "/v1/archive/${seg(id)}/transcript?limit=$limit" +
             (offset?.let { "&offset=$it" } ?: "") + (until?.let { "&until=$it" } ?: ""),
-    )?.let { decode<TranscriptPage>(it) }
+    )?.let { decode<TranscriptPage>(it, read = true).withToolIds() }
 
     /**
      * ⚠⚠ A PROJECT MEMBER'S NAME IS NOT ITS OWN, and the daemon says so with a
@@ -1922,10 +2140,10 @@ class HuginnClient(
      *   unsent draft in it with it. Falls back to [to] for a daemon too old to
      *   answer with a name.
      */
-    suspend fun renameSession(from: String, to: String): String {
-        val body = post("/v1/sessions/${seg(from)}/rename", body = jsonBody("name" to to))
+    suspend fun renameSession(from: String, to: String, createdAt: Long? = null): String {
+        val body = post(meant("/v1/sessions/${seg(from)}/rename", createdAt), body = jsonBody("name" to to))
         val actual = runCatching {
-            json.decodeFromString<JsonObject>(body)["name"]?.jsonPrimitive?.content
+            json.decodeFromString<JsonObject>(body.text)["name"]?.jsonPrimitive?.content
         }.getOrNull()
         return actual?.takeIf { it.isNotBlank() } ?: to
     }
@@ -2027,7 +2245,7 @@ class HuginnClient(
      * fall back to the "photo attached" placeholder.
      */
     suspend fun uploadBytes(name: String): ByteArray {
-        val resp = http().request { build("/v1/uploads/" + name.encodeURLParameter(), HttpMethod.Get, Tier.NORMAL, null) }
+        val resp = fetch { build("/v1/uploads/" + name.encodeURLParameter(), HttpMethod.Get, Tier.NORMAL, null) }
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, resp.bodyAsText())
         return resp.bodyAsBytes()
     }
@@ -2038,7 +2256,7 @@ class HuginnClient(
      * outbox has since pruned (non-images go after the retention window).
      */
     suspend fun outboxBytes(id: String): ByteArray {
-        val resp = http().request { build("/v1/outbox/" + id.encodeURLParameter(), HttpMethod.Get, Tier.NORMAL, null) }
+        val resp = fetch { build("/v1/outbox/" + id.encodeURLParameter(), HttpMethod.Get, Tier.NORMAL, null) }
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, resp.bodyAsText())
         return resp.bodyAsBytes()
     }
@@ -2064,7 +2282,7 @@ class HuginnClient(
     suspend fun imageBytes(path: String, session: String? = null): ByteArray {
         val q = StringBuilder("/v1/files/image?path=").append(path.encodeURLParameter())
         session?.takeIf { it.isNotBlank() }?.let { q.append("&session=").append(it.encodeURLParameter()) }
-        val resp = http().request { build(q.toString(), HttpMethod.Get, Tier.NORMAL, null) }
+        val resp = fetch { build(q.toString(), HttpMethod.Get, Tier.NORMAL, null) }
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, resp.bodyAsText())
         return resp.bodyAsBytes()
     }
@@ -2133,7 +2351,7 @@ class HuginnClient(
         val path = "/v1/shares/${seg(id)}/frames"
         val type = runCatching { ContentType.parse(frame.mime) }.getOrDefault(ContentType.Image.JPEG)
         return try {
-            val resp = http().request {
+            val resp = fetch {
                 build(path, HttpMethod.Post, Tier.NORMAL, ByteArrayContent(frame.bytes, type))
                 header("X-Huginn-Share-Seq", seq.toString())
                 header("X-Huginn-Share-At", at.toString())
@@ -2206,10 +2424,10 @@ class HuginnClient(
         offset: Long? = null,
         limit: Int = 400,
         until: Long? = null,
-    ): TranscriptPage = decode(call(
+    ): TranscriptPage = decode<TranscriptPage>(call(
         "/v1/sessions/${seg(name)}/agents/${seg(agentId)}/transcript?limit=$limit" +
             (offset?.let { "&offset=$it" } ?: "") + (until?.let { "&until=$it" } ?: ""),
-    ))
+    )).withToolIds()
 
     /**
      * [offset] tails forward from a byte already read; [until] reads BACKWARDS,
@@ -2224,10 +2442,10 @@ class HuginnClient(
         offset: Long? = null,
         limit: Int = 400,
         until: Long? = null,
-    ): TranscriptPage = decode(call(
+    ): TranscriptPage = decode<TranscriptPage>(call(
         "/v1/sessions/${seg(name)}/transcript?limit=$limit" +
             (offset?.let { "&offset=$it" } ?: "") + (until?.let { "&until=$it" } ?: ""),
-    ))
+    )).withToolIds()
 
     /**
      * The person's own messages over the whole transcript, for the scroll ruler,
@@ -2246,10 +2464,10 @@ class HuginnClient(
         offset: Long? = null,
         limit: Int = 400,
         until: Long? = null,
-    ): TranscriptPage = decode(call(
+    ): TranscriptPage = decode<TranscriptPage>(call(
         "/v1/chats/${seg(id)}/transcript?limit=$limit" +
             (offset?.let { "&offset=$it" } ?: "") + (until?.let { "&until=$it" } ?: ""),
-    ))
+    )).withToolIds()
 
     /**
      * Literal text, then named keys (tmux send-keys names, server-validated).
@@ -2279,6 +2497,10 @@ class HuginnClient(
          * and no other key.
          */
         shell: Boolean = false,
+        /** See [meant]. */
+        createdAt: Long? = null,
+        /** Press nothing at a question (409 `asking`): an Interrupt by somebody who sees none, and Esc says no to it. */
+        unlessAsking: Boolean = false,
     ): SendKeysResult {
         val sent = if (shell) listOf("Enter") else keys
         val payload = buildJsonObject {
@@ -2286,16 +2508,17 @@ class HuginnClient(
             if (sent.isNotEmpty()) put("keys", JsonArray(sent.map { JsonPrimitive(it) }))
             if (!shell) scratchpadId?.let { put("scratchpadId", JsonPrimitive(it)) }
             if (shell) put("shell", JsonPrimitive(true))
+            if (unlessAsking) put("unlessAsking", JsonPrimitive(true))
         }
         val message = text != null || scratchpadId != null
         // A message goes with its Enter in one request, and the daemon types none where a shell is: it needs no turn.
-        if ("Enter" in sent && message) return type(name, payload)
+        if ("Enter" in sent && message) return type(name, payload, createdAt)
         // Nor does Esc, which has to stop a run whatever hangs before it. Only the Enter of a text goes first: behind Esc it would be another key.
-        if (!message && sent == listOf("Escape") && !turnsOf(name).enterComes) return type(name, payload)
-        return inTurn(name) { type(name, payload) }
+        if (!message && sent == listOf("Escape") && !turnsOf(name).enterComes) return type(name, payload, createdAt)
+        return inTurn(name) { type(name, payload, createdAt) }
     }
 
-    private suspend fun type(name: String, body: Any): SendKeysResult = decode(post("/v1/sessions/${seg(name)}/keys", body = body))
+    private suspend fun type(name: String, body: Any, createdAt: Long? = null): SendKeysResult = decode(post(meant("/v1/sessions/${seg(name)}/keys", createdAt), body = body))
 
     /** What this app types into one session goes one after the other. */
     private class Turns {
@@ -2387,8 +2610,15 @@ class HuginnClient(
         return try {
             type(name, body)
         } catch (e: Exception) {
-            val left = if (e is HuginnException || !body.asked) refused else lost
-            throw if (left == null) e else LeftAtPromptException(left, e)
+            val left = when {
+                // The core says it in an answer of its own when the break is on its side of the link.
+                e is HuginnException -> if (arrivalUnknown(e)) lost else refused
+                // A request without its text does nothing, however its connection ended.
+                !body.asked -> refused
+                else -> lost
+            }
+            if (left != null) throw LeftAtPromptException(left, e)
+            throw if (e is BrokeOffException) NeverLeftException(e.cause?.message, e) else e
         }
     }
 
@@ -2414,9 +2644,18 @@ class HuginnClient(
     suspend fun deleteQueued(name: String, id: String): QueueEditResult =
         queueEdit("/v1/sessions/${seg(name)}/queued/${queueId(id)}/delete", null)
 
-    /** Rewords one queued message of a session; empty [text] deletes it (the daemon's rule). */
-    suspend fun editQueued(name: String, id: String, text: String): QueueEditResult =
-        queueEdit("/v1/sessions/${seg(name)}/queued/${queueId(id)}/edit", text)
+    /**
+     * Rewords one queued message of a session; empty [text] deletes it (the daemon's rule). [was]: what it said when somebody began
+     * to change it; if another device has changed it since, nothing is changed and the answer is `changed`, with what it says now.
+     */
+    suspend fun editQueued(name: String, id: String, text: String, was: String? = null): QueueEditResult =
+        queueEdit("/v1/sessions/${seg(name)}/queued/${queueId(id)}/edit", text, was)
+
+    /** All of one message the server holds, for changing it. A 404 says with its `result` that it does not wait here any more. */
+    suspend fun heldMessage(name: String, id: String): HeldMessage = decode(call("/v1/sessions/${seg(name)}/queued/${queueId(id)}"))
+
+    /** The whole of a plan that came cut. A 404: it is not waiting any more, or the server is older than the route. */
+    suspend fun wholePlan(name: String, id: String): WholePlan = decode(call("/v1/sessions/${seg(name)}/questions/${seg(id)}/plan"))
 
     /**
      * Closes the side question (`/btw`) [id] names on session [name]: appd sends
@@ -2425,7 +2664,7 @@ class HuginnClient(
      */
     suspend fun dismissSide(name: String, id: String): SideDismiss {
         val body = buildJsonObject { put("id", JsonPrimitive(id)) }
-        val resp = http().request { build("/v1/sessions/${seg(name)}/side/dismiss", HttpMethod.Post, Tier.NORMAL, body) }
+        val resp = fetch { build("/v1/sessions/${seg(name)}/side/dismiss", HttpMethod.Post, Tier.NORMAL, body) }
         val raw = resp.bodyAsText()
         if (!resp.status.isSuccess() && resp.status.value != 409) throw errorFrom(resp.status.value, raw)
         return decode(raw)
@@ -2452,9 +2691,9 @@ class HuginnClient(
      * generic `not found`; that is [QueueEditResult.unsupported], so the caller
      * can stop offering the actions for this server.
      */
-    private suspend fun queueEdit(path: String, text: String?): QueueEditResult {
-        val body = buildJsonObject { if (text != null) put("text", JsonPrimitive(text)) }
-        val resp = http().request { build(path, HttpMethod.Post, Tier.NORMAL, body) }
+    private suspend fun queueEdit(path: String, text: String?, was: String? = null): QueueEditResult {
+        val body = buildJsonObject { if (text != null) put("text", JsonPrimitive(text)); if (was != null) put("was", JsonPrimitive(was)) }
+        val resp = fetch { build(path, HttpMethod.Post, Tier.NORMAL, body) }
         val raw = resp.bodyAsText()
         if (resp.status.value == 404) {
             val err = errorFrom(404, raw)
@@ -2775,7 +3014,7 @@ class HuginnClient(
             name?.let { put("name", JsonPrimitive(it)) }
             content?.let { put("content", JsonPrimitive(it)) }
         }
-        val resp = http().request { build("/v1/scratchpads/${seg(id)}", HttpMethod.Patch, Tier.NORMAL, body) }
+        val resp = fetch { build("/v1/scratchpads/${seg(id)}", HttpMethod.Patch, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         if (resp.status.value == 409) return ScratchpadSave(decode(text), conflict = true)
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, text)
@@ -2906,12 +3145,17 @@ class HuginnClient(
      * [SseLines]; the shape below is the same loop the app has run since 2.0.
      */
     private fun sse(path: String, method: HttpMethod, body: JsonObject?): Flow<ChatEvent> = flow {
+        // Whether huginn has said that it took what this carries.
+        var taken = false
+        val link = link()
         try {
             http().prepareRequest { build(path, method, Tier.STREAM, body) }.execute { resp ->
                 if (!resp.status.isSuccess()) {
-                    emit(ChatEvent.Failure(errorFrom(resp.status.value, resp.bodyAsText()).message))
+                    val said = errorFrom(resp.status.value, resp.bodyAsText()).message
+                    emit(ChatEvent.Failure(said, if (arrivalUnknown(said)) ChatEvent.Sent.MAYBE else ChatEvent.Sent.NO))
                     return@execute
                 }
+                taken = true
                 val lines = SseLines(resp.bodyAsChannel())
                 var event: String? = null
                 val data = StringBuilder()
@@ -2935,7 +3179,13 @@ class HuginnClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            emit(ChatEvent.Failure(e.message ?: "stream ended"))
+            if (method == HttpMethod.Get || e !is IOException) emit(ChatEvent.Failure(e.message ?: "stream ended"))
+            else if (taken) emit(ChatEvent.Failure(e.message ?: "stream ended", ChatEvent.Sent.YES))
+            else if (link.brokeOff(e)) {
+                note("${method.value} ${routeOnly(path)}: the connection broke before the answer began")
+                link.forgetConnections()
+                emit(ChatEvent.Failure(BROKE_OFF_SENT, ChatEvent.Sent.MAYBE))
+            } else emit(ChatEvent.Failure(notSent(e)))
         }
         // UNLIMITED because the producer is the socket reader and the collector is
         // the main thread. This started as a callbackFlow whose default capacity is
@@ -3000,7 +3250,7 @@ class HuginnClient(
 
     /** A GET whose 404 is an answer: null, not an exception. */
     private suspend fun probeGet(path: String): String? {
-        val resp = http().request { build(path, HttpMethod.Get, Tier.NORMAL, null) }
+        val resp = fetch { build(path, HttpMethod.Get, Tier.NORMAL, null) }
         val text = resp.bodyAsText()
         if (resp.status.value == 404) return null
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, text)
@@ -3017,7 +3267,7 @@ class HuginnClient(
      *   because `archived` is terminal and a tree that kept them would only grow.
      */
     suspend fun projects(all: Boolean = false): ProjectList? =
-        probeGet(if (all) "/v1/projects?all=1" else "/v1/projects")?.let { decode<ProjectList>(it) }
+        probeGet(if (all) "/v1/projects?all=1" else "/v1/projects")?.let { decode<ProjectList>(it, read = true) }
 
     /**
      * One project: the record, the row the tree draws, and every member's live
@@ -3060,7 +3310,7 @@ class HuginnClient(
             put("brief", JsonPrimitive(brief))
             cwd?.takeIf { it.isNotBlank() }?.let { put("cwd", JsonPrimitive(it)) }
         }
-        val resp = http().request { build("/v1/projects", HttpMethod.Post, Tier.NORMAL, body) }
+        val resp = fetch { build("/v1/projects", HttpMethod.Post, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         if (resp.status.value == 409) {
             // ⚠ THREE REFUSALS SHARE THIS STATUS. `reason` is the discriminator —
@@ -3070,7 +3320,7 @@ class HuginnClient(
             val refusal = decodeCatching { decode<ProjectRefusal>(text) }.getOrNull()
             return ProjectCreated(
                 null,
-                refusal?.error ?: "that project could not be created",
+                refusal?.error ?: "The project could not be created.",
                 refusal?.reason,
             )
         }
@@ -3107,7 +3357,7 @@ class HuginnClient(
             // rather than as a fence.
             manifest?.let { put("manifest", json.encodeToJsonElement(ProjectManifest.serializer(), it)) }
         }
-        val resp = http().request { build("/v1/projects/${seg(id)}", HttpMethod.Patch, Tier.NORMAL, body) }
+        val resp = fetch { build("/v1/projects/${seg(id)}", HttpMethod.Patch, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         if (resp.status.value == 409) {
             val current = decodeCatching { decode<Project>(text) }.getOrNull()?.takeIf { it.id.isNotBlank() }
@@ -3139,14 +3389,14 @@ class HuginnClient(
             put("approve", JsonPrimitive(true))
             put("manifestRev", JsonPrimitive(manifestRev))
         }
-        val resp = http().request { build("/v1/projects/${seg(id)}/spawn", HttpMethod.Post, Tier.NORMAL, body) }
+        val resp = fetch { build("/v1/projects/${seg(id)}/spawn", HttpMethod.Post, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         if (resp.status.value == 409) {
             val why = decodeCatching { decode<ApiError>(text).error }.getOrNull()
             // A stale rev carries the CURRENT project, so the card can redraw
             // itself around the plan that is actually on offer.
             val current = decodeCatching { decode<SpawnResult>(text).project }.getOrNull()
-            return SpawnOutcome(null, why ?: "the host is not spawning sessions right now", current)
+            return SpawnOutcome(null, why ?: "The server is not starting sessions right now.", current)
         }
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, text)
         return SpawnOutcome(decode<SpawnResult>(text), null)
@@ -3189,7 +3439,7 @@ class HuginnClient(
             // client that sends a blank is asserting something it does not mean.
             name?.takeIf { it.isNotBlank() }?.let { put("name", JsonPrimitive(it)) }
         }
-        val resp = http().request { build("/v1/projects/${seg(id)}/members", HttpMethod.Post, Tier.NORMAL, body) }
+        val resp = fetch { build("/v1/projects/${seg(id)}/members", HttpMethod.Post, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         if (resp.status.value == 409) return MemberOutcome(null, null, refusalOf(text))
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, text)
@@ -3210,7 +3460,7 @@ class HuginnClient(
      * this project does not have.
      */
     suspend fun dropMember(id: String, role: String): MemberOutcome {
-        val resp = http().request { build("/v1/projects/${seg(id)}/members/${seg(role)}", HttpMethod.Delete, Tier.NORMAL, null) }
+        val resp = fetch { build("/v1/projects/${seg(id)}/members/${seg(role)}", HttpMethod.Delete, Tier.NORMAL, null) }
         val text = resp.bodyAsText()
         if (resp.status.value == 409) return MemberOutcome(null, null, refusalOf(text))
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, text)
@@ -3225,9 +3475,9 @@ class HuginnClient(
      * in the record with `endedAt` set ("winding down") until its session is gone.
      * `end=now` is never sent: a member is never ended outright from here.
      */
-    suspend fun endMember(id: String, role: String): MemberOutcome {
-        val resp = http().request {
-            build("/v1/projects/${seg(id)}/members/${seg(role)}?end=1", HttpMethod.Delete, Tier.NORMAL, null)
+    suspend fun endMember(id: String, role: String, createdAt: Long? = null): MemberOutcome {
+        val resp = fetch {
+            build(meant("/v1/projects/${seg(id)}/members/${seg(role)}?end=1", createdAt), HttpMethod.Delete, Tier.NORMAL, null)
         }
         val text = resp.bodyAsText()
         if (resp.status.value == 409) return MemberOutcome(null, null, refusalOf(text))
@@ -3259,7 +3509,7 @@ class HuginnClient(
             effort?.trim()?.takeIf { it.isNotEmpty() }?.let { put("effort", JsonPrimitive(it)) }
             cwd?.trim()?.takeIf { it.isNotEmpty() }?.let { put("cwd", JsonPrimitive(it)) }
         }
-        val resp = http().request { build("/v1/projects/${seg(id)}/members", HttpMethod.Post, Tier.NORMAL, body) }
+        val resp = fetch { build("/v1/projects/${seg(id)}/members", HttpMethod.Post, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         if (resp.status.value == 409) return MemberOutcome(null, null, refusalOf(text))
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, text)
@@ -3279,7 +3529,7 @@ class HuginnClient(
      */
     suspend fun labelMember(id: String, role: String, label: String?): MemberOutcome {
         val body = buildJsonObject { put("label", JsonPrimitive(label?.trim().orEmpty())) }
-        val resp = http().request {
+        val resp = fetch {
             build("/v1/projects/${seg(id)}/members/${seg(role)}", HttpMethod.Patch, Tier.NORMAL, body)
         }
         val text = resp.bodyAsText()
@@ -3297,10 +3547,10 @@ class HuginnClient(
      * are typed into the member, framed as owner-approved. The role word itself
      * cannot change while the session runs (409, an answer).
      */
-    suspend fun reroleMember(id: String, role: String, description: String): MemberOutcome {
+    suspend fun reroleMember(id: String, role: String, description: String, createdAt: Long? = null): MemberOutcome {
         val body = buildJsonObject { put("description", JsonPrimitive(description)) }
-        val resp = http().request {
-            build("/v1/projects/${seg(id)}/members/${seg(role)}", HttpMethod.Patch, Tier.NORMAL, body)
+        val resp = fetch {
+            build(meant("/v1/projects/${seg(id)}/members/${seg(role)}", createdAt), HttpMethod.Patch, Tier.NORMAL, body)
         }
         val text = resp.bodyAsText()
         if (resp.status.value == 409) return MemberOutcome(null, null, refusalOf(text))
@@ -3318,11 +3568,11 @@ class HuginnClient(
      */
     suspend fun approveChange(id: String, rev: Int, token: String): ChangeOutcome {
         val body = buildJsonObject { put("rev", JsonPrimitive(rev)); put("token", JsonPrimitive(token)) }
-        val resp = http().request { build("/v1/projects/${seg(id)}/approve-change", HttpMethod.Post, Tier.NORMAL, body) }
+        val resp = fetch { build("/v1/projects/${seg(id)}/approve-change", HttpMethod.Post, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         if (resp.status.value == 409) {
             val refusal = decodeCatching { decode<ChangeRefusal>(text) }.getOrNull()
-            return ChangeOutcome(refusal?.error?.takeIf { it.isNotBlank() } ?: "that change is no longer on offer", refusal?.project)
+            return ChangeOutcome(refusal?.error?.takeIf { it.isNotBlank() } ?: "This change is no longer there to approve.", refusal?.project)
         }
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, text)
         return ChangeOutcome(null, decodeCatching { decode<ChangeRefusal>(text).project }.getOrNull())
@@ -3401,7 +3651,7 @@ class HuginnClient(
      * empty `apps` list means present and empty.
      */
     suspend fun apps(): AppList? {
-        probeGet("/v1/apps")?.let { return decode<AppList>(it) }
+        probeGet("/v1/apps")?.let { return decode<AppList>(it, read = true) }
         val legacy = probeGet("/v1/consoles") ?: return null
         return decode<LegacyAppList>(legacy).asAppList()
     }
@@ -3470,7 +3720,7 @@ class HuginnClient(
             unit?.let { put("unit", JsonPrimitive(it)) }
             addresses?.let { put("addresses", JsonArray(it.map { a -> JsonPrimitive(a) })) }
         }
-        val resp = http().request { build("/v1/apps", HttpMethod.Post, Tier.NORMAL, body) }
+        val resp = fetch { build("/v1/apps", HttpMethod.Post, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         if (resp.status.value == 422) {
             val r = decodeCatching { decode<AppRefusal>(text) }.getOrNull()
@@ -3485,7 +3735,7 @@ class HuginnClient(
             val c = decodeCatching { decode<AppConflict>(text) }.getOrNull()
             return AppCreate(
                 app = null,
-                refusal = c?.error ?: "an app with that name is already listed",
+                refusal = c?.error ?: "There is an app with this name already.",
                 existing = c?.app,
             )
         }
@@ -3522,7 +3772,7 @@ class HuginnClient(
             unit?.let { put("unit", JsonPrimitive(it)) }
             addresses?.let { put("addresses", JsonArray(it.map { a -> JsonPrimitive(a) })) }
         }
-        val resp = http().request { build("/v1/apps/${seg(id)}", HttpMethod.Patch, Tier.NORMAL, body) }
+        val resp = fetch { build("/v1/apps/${seg(id)}", HttpMethod.Patch, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         if (resp.status.value == 409) {
             // The body is `{error, app}`: the refusal AND the current row. The row
@@ -3556,7 +3806,7 @@ class HuginnClient(
             put("addrs", JsonArray(hosts.map { JsonPrimitive(it) }))
             deviceName?.trim()?.takeIf { it.isNotEmpty() }?.let { put("name", JsonPrimitive(it.take(40))) }
         }
-        val resp = http().request { build("/v1/apps/routes", HttpMethod.Put, Tier.NORMAL, body) }
+        val resp = fetch { build("/v1/apps/routes", HttpMethod.Put, Tier.NORMAL, body) }
         val text = resp.bodyAsText()
         return when {
             resp.status.value == 404 -> RouteReportAnswer(supported = false)
@@ -3618,15 +3868,15 @@ class HuginnClient(
      * remembered miss and the initial-letter tile.
      */
     suspend fun appIconBytes(id: String): ByteArray {
-        val resp = http().request { build("/v1/apps/${seg(id)}/icon", HttpMethod.Get, Tier.NORMAL, null) }
+        val resp = fetch { build("/v1/apps/${seg(id)}/icon", HttpMethod.Get, Tier.NORMAL, null) }
         if (!resp.status.isSuccess()) throw errorFrom(resp.status.value, resp.bodyAsText())
         return resp.bodyAsBytes()
     }
 
     /**
      * A body that is handed out ONCE, so its request cannot go out twice: OkHttp sends one again by itself when its connection
-     * breaks, though it may have arrived by then, but never one whose body is a stream (OneShotFrames has the same for the
-     * frames of a screen). [asked] says whether it was handed out: before that nothing of it has left.
+     * breaks, though it may have arrived by then, but never one whose body is a stream (SentOnce has the same for all that
+     * changes something). [asked] says whether it was handed out: before that nothing of it has left.
      */
     private class OnceBody(text: String, override val contentType: ContentType) : OutgoingContent.WriteChannelContent() {
         private val bytes = text.encodeToByteArray()

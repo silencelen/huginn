@@ -112,7 +112,7 @@ object OverviewFormat {
      * is not showing — the projection arrives on its own a few minutes later, and
      * a reader who saw this line is not left wondering whether the card broke.
      */
-    const val MEASURING: String = "Measuring the pace — a projection needs a few minutes of it"
+    const val MEASURING: String = "Measuring how fast it goes. That takes a few minutes."
 
     /** The pace card's sentence, and whether it is a projection at all. */
     data class Pace(
@@ -241,4 +241,38 @@ object OverviewFormat {
             caption = COST_CAPTION,
         )
     }
+
+    // ---------------------------------------------------------- what a limit and a model are called
+
+    /**
+     * The limits that count for a session on [model] (its name or its id), by names that say what they are. A week's limit of
+     * another model is left out: a session on Opus uses up nothing of Fable's. With no model known only those for all are left.
+     */
+    fun limitsFor(plan: Plan?, model: String?): Plan? = plan?.copy(
+        limits = plan.limits.mapNotNull { limit ->
+            when (limit.kind) {
+                "session" -> limit.copy(label = "the 5-hour limit")
+                "weekly_all" -> limit.copy(label = "this week's limit for all models")
+                "weekly_scoped" -> modelNamedIn(limit.label, model)?.let { limit.copy(label = "this week's limit for $it") }
+                else -> limit
+            }
+        },
+    )
+
+    /**
+     * The [model] by the name that [label] has for it, wherever in it that stands: "Sonnet" in "Current week (Sonnet only)",
+     * "Opus 5" for an Opus 5.6. Null when the label names another one, another version of it, or none.
+     */
+    private fun modelNamedIn(label: String, model: String?): String? {
+        val (family, version) = Regex("""([A-Za-z]+)(?: ([0-9.]+))?""").find(ModelLabels.named(model.orEmpty()).removePrefix("Claude "))?.destructured ?: return null
+        return Regex("""\b$family\b(?:[ -]([0-9]+(?:\.[0-9]+)*))?""", RegexOption.IGNORE_CASE).findAll(label).firstOrNull { said ->
+            said.groupValues[1].let { it.isEmpty() || version == it || version.startsWith("$it.") }
+        }?.value
+    }
+
+    /** "Model: Opus 5.5 · Effort: high, xhigh": what each word is, once. Null when there is none. */
+    fun modelLine(models: List<String>, efforts: List<String>): String? = listOfNotNull(
+        models.takeIf { it.isNotEmpty() }?.let { (if (it.size == 1) "Model: " else "Models: ") + it.joinToString(", ") },
+        efforts.takeIf { it.isNotEmpty() }?.let { "Effort: " + it.joinToString(", ") },
+    ).joinToString(" · ").ifEmpty { null }
 }

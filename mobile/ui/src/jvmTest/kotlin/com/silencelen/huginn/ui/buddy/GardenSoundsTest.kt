@@ -66,6 +66,12 @@ class GardenSoundsTest {
     private val sea = GardenAround(mapOf(GardenLand.SEA to 1f))
     private fun TestScope.pass(ms: Long) { advanceTimeBy(ms); runCurrent() }
 
+    /** What listens has a thread of its own, which this clock does not move: it is over only when that has stopped. */
+    private fun TestScope.until(so: () -> Boolean) {
+        val end = System.currentTimeMillis() + 20_000
+        while (true) { runCurrent(); if (so() || System.currentTimeMillis() > end) return; Thread.sleep(5) }
+    }
+
     @Test
     fun `it is heard while there is something to be heard, and somebody is there`() = runTest {
         sounds.here(sea)
@@ -109,7 +115,7 @@ class GardenSoundsTest {
         runCurrent()
         assertEquals(null, air.on)
         may.value = true
-        runCurrent()
+        until { air.begun == 2 }
         assertEquals(2, air.begun)
     }
 

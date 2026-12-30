@@ -17,8 +17,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
@@ -30,15 +33,25 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.ui.semantics.Role
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -46,29 +59,51 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.data.GraphAgent
 import com.silencelen.huginn.data.GraphNode
+import com.silencelen.huginn.data.MapStanding
 import com.silencelen.huginn.data.Plan
+import com.silencelen.huginn.data.Session
 import com.silencelen.huginn.data.SessionGraph
 import com.silencelen.huginn.data.SessionMetaSaver
 import com.silencelen.huginn.data.SessionOverview
+import com.silencelen.huginn.data.localTimeFormat
+import com.silencelen.huginn.ui.system.tabGoesOn
 import com.silencelen.huginn.ui.work.PulseDot
 import com.silencelen.huginn.ui.work.SettledDot
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import com.silencelen.huginn.ui.theme.Faint
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
+import com.silencelen.huginn.ui.system.focusMark
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 /**
  * A place to rest during a long run.
  *
- * Four things, in the order somebody arriving actually wants them: what this
- * session has spent, where the pace lands, what they told themselves they were
- * doing, and a map of what it has been doing while they were away.
+ * One glance is enough: what the session does now, its last day as a picture, three figures, and what
+ * its person told themselves they were doing (OverviewTimeView.kt). Everything else is one tap away, under "More": all
+ * that is counted, where the pace lands, and a map of what it has been doing. A server that does not say what the
+ * picture is made of has the figures first and all of it open, as it always was.
  *
  * The map is the part worth explaining. It is a spine of BLOCKS — one per batch
  * of work, one per thing the person said, a hairline where the context was
@@ -161,51 +196,129 @@ fun SessionOverviewView(
     onRestartNow: () -> Unit = {},
     /** What came of the last "Restart now", drawn under the line; null when there is nothing to say. */
     restartOutcome: String? = null,
+    /** Whether the numbers are current, and what is to be said when they are not ([OverviewFacts.words]). */
+    standing: MapStanding = MapStanding(),
+    /** The session's row: what is known of it before anything is counted. */
+    session: Session? = null,
+    /** Where the map's lines go, which both apps have made off this thread (SessionMap.layout). Null: it is made here, for a small map. */
+    layout: GraphLayout.Result? = null,
+    /** What of it is open. Hoisted by the shells as [listState] is. */
+    unfolded: OverviewOpen = remember { OverviewOpen() },
+    /** SessionMap.older: it says nothing of which a picture could be made. */
+    olderServer: Boolean = false,
 ) {
+    val hands = remember { Hands() }
+    @Suppress("NAME_SHADOWING")
+    val (overview, graph, plan, standing, session, layout, runtime, unavailable, restartOutcome, olderServer) =
+        hands.still(Brought(overview, graph, plan, standing, session, layout, runtime, unavailable, restartOutcome, olderServer))
     var open by remember { mutableStateOf<GraphNode?>(null) }
-    val totals = graph?.totals ?: overview?.totals
-    val rate = graph?.rate ?: overview?.rate
-    val layout = remember(graph) { graph?.let { GraphLayout.layout(it) } ?: GraphLayout.Result() }
-    val agentsById = remember(graph) { graph?.agents.orEmpty().associateBy { it.id } }
+    val facts = remember(overview, graph, standing, session, plan) { OverviewFacts.of(overview, graph, standing, session, plan) }
+    val totals = facts.totals
+    // By the lists, which stay the same ones while only the numbers move.
+    val map = layout ?: remember(graph?.nodes, graph?.agents) { graph?.let { GraphLayout.layout(it) } ?: GraphLayout.Result() }
+    val agentsById = remember(graph?.agents) { graph?.agents.orEmpty().associateBy { it.id } }
 
-    LazyColumn(modifier.fillMaxSize(), state = listState) {
-        if (UpdateWaiting.line(runtime) != null) {
-            item { UpdateWaitingLine(runtime, onRestartNow, outcome = restartOutcome) }
+    val words = facts.words(nowMs, localTimeFormat(nowMs))
+    // Expected of a server that is not known to be an older one, and its place kept from the start, so that nothing jumps when it comes.
+    val glance = if (facts.awaited) unavailable == null && !olderServer else facts.hasPicture
+    val told = !glance || unfolded.more
+    // What stands above the map, in its order. Each item has a key: an answer brings some of them and takes others away, and
+    // whoever writes a goal below them keeps the field, with its cursor, only when the list knows it again.
+    val head = buildList {
+        if (UpdateWaiting.line(runtime) != null) add("update")
+        if (unavailable != null) add("unavailable")
+        if (words.isNotEmpty()) add("standing")
+        if (glance) {
+            add("now")
+            // One that is counted and has no time in it has nothing to draw.
+            if (facts.picture != null || totals == null) add("picture")
+            add("figures")
+        } else if (totals != null) {
+            add("stats")
+            if (facts.hasPace) add("pace")
         }
-        if (unavailable != null) {
-            item { Quiet(unavailable, Modifier.padding(horizontal = 14.dp, vertical = 18.dp)) }
+        add("notes")
+        if (glance) {
+            add("more")
+            if (told) add("facts")
+            if (told && facts.hasPace) add("pace below")
         }
-        if (totals != null) {
-            item { StatsHeader(totals, rate, nowMs) }
-            item { ProjectionsCard(rate, plan, nowMs, totals.wallMs) }
+        if (told && map.rows.isNotEmpty()) add("map")
+    }
+    val stands = hands.standing(head)
+    HoldStill(listState, stands, hands, news = listOf(facts, words, stands, density))
+    val scope = rememberCoroutineScope()
+
+    val line = @Composable { part: String ->
+        when (part) {
+            "update" -> UpdateWaitingLine(runtime, onRestartNow, if (glance) Modifier.padding(horizontal = OVERVIEW_EDGE - 14.dp) else Modifier, restartOutcome)
+            "unavailable" -> Quiet(unavailable.orEmpty(), Modifier.padding(horizontal = 14.dp, vertical = 18.dp))
+            "standing" -> StandingLines(words, facts.modelLine.takeIf { totals == null }, if (glance) OVERVIEW_EDGE else 14.dp)
         }
-        item {
-            NotesCard(goals, notes, saveState, onGoals, onNotes, note, onDismissNote)
-        }
-        if (layout.rows.isNotEmpty()) {
-            item { MapHeader(layout, density, onDensity) }
-            // Keyed on the row INDEX, which GraphLayout assigns as the unique node
-            // position — not on node.id, which the layout itself treats as possibly
-            // duplicate (it dedupes with putIfAbsent). A repeated non-empty id would
-            // otherwise throw "Key was already used" and abort the whole Overview list.
-            items(layout.rows, key = { it.index }) { row ->
-                MapRow(row, layout.laneCount, density, agentsById) { open = row.node }
-            }
-            if (layout.unplaced.isNotEmpty()) {
-                item {
-                    Quiet(
-                        "${layout.unplaced.size} agent${if (layout.unplaced.size == 1) "" else "s"} could not be " +
-                            "placed on the map — their branch point is older than the last compaction. " +
-                            "Their tokens are still counted above.",
-                        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    )
-                }
-            }
-        }
-        item { Spacer(Modifier.height(28.dp)) }
     }
 
-    open?.let { node ->
+    Box(modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize().under(hands), state = listState) {
+            items(stands, key = { it }) { part ->
+                if (part in ABOVE) Box(Modifier.asTall(hands, part)) {
+                    // What is gone while somebody writes below it leaves its place empty until they are done.
+                    if (part in head) when (part) {
+                        in LINES -> line(part)
+                        "stats" -> totals?.let { StatsHeader(it, facts.rate, facts.agentsNow ?: 0) }
+                        "pace" -> Pace(facts, nowMs)
+                        "now" -> NowLine(facts, nowMs)
+                        "picture" -> TimeBlock(facts, nowMs, unfolded, held = { hands.writing })
+                        "figures" -> FiguresBlock(facts, nowMs)
+                    }
+                } else when (part) {
+                    "notes" -> NotesCard(
+                        goals, notes, saveState, onGoals, onNotes, note, onDismissNote, listState,
+                        (if (glance) Modifier.widthIn(max = OVERVIEW_WIDE).padding(horizontal = OVERVIEW_EDGE) else Modifier.padding(horizontal = 14.dp)).onFocusChanged { hands.focus(it.hasFocus) },
+                    )
+                    "more" -> MoreRow(unfolded.more) {
+                        unfolded.more = !unfolded.more
+                        // It opens below the edge of a phone: up it goes, so that what was asked for is seen.
+                        if (unfolded.more) scope.launch { listState.animateScrollToItem(stands.indexOf("more")) }
+                    }
+                    "pace below" -> Pace(facts, nowMs)
+                    "facts" -> MoreFacts(OverviewWords.more(facts, nowMs, localTimeFormat(nowMs)))
+                    "map" -> MapHeader(density, onDensity)
+                }
+            }
+            if ("map" in head) {
+                // Keyed on the row INDEX, which GraphLayout assigns as the unique node
+                // position — not on node.id, which the layout itself treats as possibly
+                // duplicate (it dedupes with putIfAbsent). A repeated non-empty id would
+                // otherwise throw "Key was already used" and abort the whole Overview list.
+                items(map.rows, key = { it.index }) { row ->
+                    MapRow(row, map.laneCount, density, facts.current) { open = row.node }
+                }
+                // Those that only had no room are counted beside the block that called them.
+                if (map.lost > 0) {
+                    item(key = "unplaced") {
+                        Quiet(
+                            if (map.lost == 1) "1 helper is not on the map: it began before the conversation was last compacted. Its tokens are counted above."
+                            else "${map.lost} helpers are not on the map: they began before the conversation was last compacted. Their tokens are counted above.",
+                            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+            }
+            item(key = "end") { Spacer(Modifier.height(28.dp)) }
+        }
+        val over = hands.over(head)
+        if (over.isNotEmpty()) Column(Modifier.above("notes", listState).fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
+            over.forEach { line(it) }
+            HorizontalDivider(Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
+        }
+    }
+
+    // The block as it is now; one that is gone, or another one under its id by now, stays as it was read.
+    val seen = remember(open, graph?.nodes) {
+        open?.let { was -> graph?.nodes?.let { n -> n.getOrNull(was.id.drop(1).toIntOrNull() ?: -1)?.takeIf { it.id == was.id } ?: n.firstOrNull { it.id == was.id } }?.takeIf { it.kind == was.kind && it.ts == was.ts } ?: was }
+    }
+    if (seen != null && seen !== open) SideEffect { open = seen }
+    seen?.let { node ->
         DisableSelection {
             ModalBottomSheet(onDismissRequest = { open = null }) {
                 // A block with twenty agents under it is ORDINARY here, and a sheet has
@@ -217,6 +330,7 @@ fun SessionOverviewView(
                 NodeDetail(
                     node = node,
                     agents = node.agents.mapNotNull { agentsById[it] },
+                    current = facts.current,
                     modifier = Modifier
                         .heightIn(max = SHEET_MAX)
                         .verticalScroll(rememberScrollState())
@@ -228,14 +342,134 @@ fun SessionOverviewView(
     }
 }
 
+/** All that an answer can change on this page. */
+private data class Brought(
+    val overview: SessionOverview?, val graph: SessionGraph?, val plan: Plan?, val standing: MapStanding, val session: Session?,
+    val layout: GraphLayout.Result?, val runtime: com.silencelen.huginn.data.SessionRuntime?, val unavailable: String?, val restartOutcome: String?, val olderServer: Boolean,
+)
+
+/** What can stand above the goals, in its order; first the lines that come and go. */
+private val LINES = listOf("update", "unavailable", "standing")
+private val ABOVE = LINES + listOf("now", "picture", "figures", "stats", "pace")
+
+/**
+ * What somebody has their hands on. While a finger is down the page stays as it was, and takes in what came when it is lifted: closed, the
+ * page fits on one screen, and there is nothing to scroll that could make up for a line more or less above.
+ *
+ * While somebody writes, news come in, and what they write on stays where it is: nothing above it gets shorter or goes ([standing],
+ * [asTall]), a line that comes is laid over the top of the page until they are done ([over]), and for what gets taller the list is moved
+ * where it can be ([HoldStill]).
+ */
+private class Hands {
+    /** Until the field is left, and until the finger that left it is lifted: what it is on must not move either. */
+    var writing by mutableStateOf(false)
+        private set
+    private var focused = false
+    private var down = false
+    private var stood: List<String> = emptyList()
+    private val tall = HashMap<String, Int>()
+    private var shown: Brought? = null
+    private var waits = false
+    private var lifted by mutableStateOf(0)
+
+    @Composable
+    fun still(come: Brought): Brought {
+        lifted
+        val was = shown
+        waits = down && was != null && was.session?.name == come.session?.name && was != come
+        return if (waits) was!! else come.also { shown = it }
+    }
+
+    fun touched(now: Boolean) {
+        down = now
+        if (!now) writing = focused
+        if (!now && waits) lifted++
+    }
+
+    fun focus(has: Boolean) {
+        focused = has
+        writing = has || writing && down
+    }
+
+    /** [head], and while somebody writes also what stood above the goals before it. */
+    fun standing(head: List<String>): List<String> {
+        val all = if (!writing || stood.isEmpty()) head else {
+            val above = head.takeWhile { it != "notes" }
+            ABOVE.filter { it in stood || it in above && it !in LINES } + head.drop(above.size)
+        }
+        return all.also { stood = it }
+    }
+
+    /** The lines of [head] that came while somebody writes. */
+    fun over(head: List<String>): List<String> = LINES.filter { it in head && it !in stood }
+
+    /** How tall [part] is to be that needs [needs]. */
+    fun tall(part: String, needs: Int): Int = (if (writing) maxOf(needs, tall[part] ?: 0) else needs).also { tall[part] = it }
+}
+
+/** Over the list's top, and not at all where it would cover [part] of it, or that is not to be seen. */
+private fun Modifier.above(part: String, list: LazyListState) = layout { what, room ->
+    val it = what.measure(room)
+    layout(it.width, it.height) { if ((list.layoutInfo.visibleItemsInfo.firstOrNull { i -> i.key == part }?.offset ?: 0) >= it.height) it.place(0, 0) }
+}
+
+private fun Modifier.asTall(hands: Hands, part: String) = layout { what, room ->
+    val it = what.measure(room)
+    layout(it.width, hands.tall(part, it.height)) { it.place(0, 0) }
+}
+
+private fun Modifier.under(hands: Hands) = pointerInput(hands) {
+    awaitPointerEventScope {
+        while (true) hands.touched(awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed })
+    }
+}
+
+/**
+ * [news] may make something in the list taller, bring a line or take one away. The goals and notes stay where they are then while
+ * they are written.
+ *
+ * A line that comes above the list's first item is seen by whoever is at the very top. By itself the list holds on to the item
+ * it showed first, and the line would stand out of sight above it. Further down nobody is moved.
+ */
+@Composable
+private fun HoldStill(list: LazyListState, head: List<String>, hands: Hands, news: List<Any?>) {
+    val was = remember(list) { arrayOf(news, head.first()) }
+    if (was[0] == news) return
+    val another = was[1] != head.first()
+    was[0] = news
+    was[1] = head.first()
+    Snapshot.withoutReadObservation {
+        if (another && list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) list.requestScrollToItem(0)
+        else if (hands.writing && !list.isScrollInProgress) list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "notes" }?.let { list.requestScrollToItem(head.indexOf("notes"), -it.offset) }
+    }
+}
+
 // ------------------------------------------------------------------- header
+
+/** Why there are no figures yet, or since when they stand still, and meanwhile what is known without counting. */
+@Composable
+private fun StandingLines(words: List<String>, known: String?, edge: Dp) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = edge).padding(top = 14.dp).testTag("overview.standing")) {
+        words.forEachIndexed { i, line ->
+            Text(
+                line,
+                style = if (i == 0) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
+                color = if (i == 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        known?.let {
+            Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+        }
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun StatsHeader(
     totals: com.silencelen.huginn.data.GraphTotals,
     rate: com.silencelen.huginn.data.GraphRate?,
-    nowMs: Long,
+    /** How many agents work now. None are said to while the numbers are old. */
+    agentsNow: Int,
 ) {
     // Null when nothing in the transcript carried usage — then there is no chip
     // and no caption, rather than a $0.00 nobody could stand behind.
@@ -263,8 +497,8 @@ internal fun StatsHeader(
             Stat("tools", totals.toolCalls.toString())
             if (totals.filesTouched > 0) Stat("files", totals.filesTouched.toString())
             if (totals.agentCount > 0) {
-                Stat(if (totals.agentCount == 1) "agent" else "agents",
-                    if (totals.activeAgents > 0) "${totals.agentCount} · ${totals.activeAgents} live"
+                Stat(if (totals.agentCount == 1) "helper" else "helpers",
+                    if (agentsNow > 0) "${totals.agentCount} · $agentsNow at work"
                     else totals.agentCount.toString())
             }
             if (totals.compactions > 0) {
@@ -284,9 +518,9 @@ internal fun StatsHeader(
             buildString {
                 append(PlanFormat.compactTokens(totals.tokens.written)).append(" written · ")
                 append(OverviewFormat.cacheShare(totals.tokens.cacheRead, totals.tokens.all))
-                append(" of the total was cache reads")
+                append(" of the total was read again from the cache")
                 if (totals.agentTokens.all > 0) {
-                    append(" · ").append(PlanFormat.compactTokens(totals.agentTokens.all)).append(" of it in agents")
+                    append(" · ").append(PlanFormat.compactTokens(totals.agentTokens.all)).append(" of it by helpers")
                 }
             },
             style = MaterialTheme.typography.labelSmall,
@@ -304,9 +538,9 @@ internal fun StatsHeader(
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
-        if (totals.models.isNotEmpty()) {
+        OverviewFormat.modelLine(totals.models.map { ModelLabels.named(it) }.distinct(), totals.efforts)?.let { line ->
             Text(
-                (totals.models.map { shortModel(it) } + totals.efforts).joinToString(" · "),
+                line,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 2.dp),
@@ -314,9 +548,6 @@ internal fun StatsHeader(
         }
     }
 }
-
-/** claude-opus-5 → opus-5. The vendor prefix is the same on every row. */
-private fun shortModel(id: String) = id.removePrefix("claude-").removeSuffix("-latest")
 
 @Composable
 private fun Stat(label: String, value: String) {
@@ -330,6 +561,11 @@ private fun Stat(label: String, value: String) {
             Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+}
+
+@Composable
+private fun Pace(facts: OverviewFacts, nowMs: Long) {
+    facts.totals?.let { ProjectionsCard(facts.rate, facts.limits, facts.serverNowMs(nowMs), it.wallMs) }
 }
 
 @Composable
@@ -382,7 +618,7 @@ internal fun ProjectionsCard(
             plan?.limits.orEmpty().filter { it.resetsAt != null }.take(3).forEach { limit ->
                 PlanFormat.resetLabel(limit.resetsAt, nowMs)?.let { words ->
                     Text(
-                        "${limit.label} — ${limit.percent.toInt()}% used, $words",
+                        "${limit.label.replaceFirstChar { it.uppercase() }}: ${limit.percent.toInt()}% used, $words",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 3.dp),
@@ -404,6 +640,64 @@ fun metaSaveWords(state: SessionMetaSaver.State): String = when (state) {
     SessionMetaSaver.State.FAILED -> "Not saved"
 }
 
+/**
+ * A field whose line with the cursor stays in sight when the [page] gets lower under it. By itself the page keeps the
+ * nearer edge of a field that is too tall for it. When a keyboard comes that is the lower one, and the line one writes on is above.
+ */
+@Composable
+private fun WrittenField(value: String, onValue: (String) -> Unit, hint: String, page: LazyListState, top: (LayoutCoordinates) -> Float, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) {
+    // As a field that is given a plain text does it: the text is the one that was given, the cursor is the field's own.
+    var kept by remember { mutableStateOf(TextFieldValue(value)) }
+    val said = if (kept.text == value) kept else kept.copy(value)
+    SideEffect { if (kept.selection != said.selection || kept.composition != said.composition) kept = said }
+    var given by remember(value) { mutableStateOf(value) }
+
+    val style = MaterialTheme.typography.bodyMedium
+    val measurer = rememberTextMeasurer(1)
+    val edge = with(LocalDensity.current) { FIELD_EDGE.toPx() }
+    var field by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var written by remember { mutableStateOf(false) }
+    val now by rememberUpdatedState(said)
+    val dragged by page.interactionSource.collectIsDraggedAsState()
+    if (written) LaunchedEffect(page, style, edge) {
+        var was = page.layoutInfo.viewportSize.height
+        snapshotFlow { page.layoutInfo.viewportSize.height }.collect { tall ->
+            val less = tall < was
+            was = tall
+            if (!less) return@collect
+            // Once the page has come to rest. Whoever took it away with a finger meanwhile has it where they want it.
+            var taken = false
+            do { withFrameNanos { }; taken = taken || dragged } while (page.isScrollInProgress)
+            val at = field?.takeIf { it.isAttached } ?: return@collect
+            val item = page.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "notes" } ?: return@collect
+            if (taken || at.size.width <= 2 * edge) return@collect
+            val line = measurer.measure(now.text, style, constraints = Constraints(maxWidth = at.size.width - 2 * edge.toInt())).getCursorRect(now.selection.max.coerceIn(0, now.text.length))
+            // A field that shows a few lines of many scrolls in itself, and the cursor is no further down than its end.
+            val end = item.offset + top(at) + minOf(line.bottom + edge, at.size.height - edge) + edge / 4
+            val start = end - line.height - edge / 2
+            val by = if (start < page.layoutInfo.viewportStartOffset) start - page.layoutInfo.viewportStartOffset else maxOf(0f, end - page.layoutInfo.viewportEndOffset)
+            // A finger may stop this too, and the next time the page gets lower it is done again.
+            if (by != 0f) coroutineScope { launch { page.animateScrollBy(by) } }
+        }
+    }
+    OutlinedTextField(
+        value = said,
+        onValueChange = {
+            kept = it
+            val new = given != it.text
+            given = it.text
+            if (new) onValue(it.text)
+        },
+        modifier = Modifier.fillMaxWidth().tabGoesOn().then(modifier).onGloballyPositioned { field = it }.onFocusChanged { written = it.hasFocus },
+        placeholder = { Text(hint) },
+        textStyle = style,
+        maxLines = maxLines,
+    )
+}
+
+/** What an outlined field has around its text. */
+private val FIELD_EDGE = 16.dp
+
 @Composable
 private fun NotesCard(
     goals: String,
@@ -413,8 +707,12 @@ private fun NotesCard(
     onNotes: (String) -> Unit,
     note: String?,
     onDismissNote: () -> Unit,
+    page: LazyListState,
+    modifier: Modifier,
 ) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
+    var card by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val top = { field: LayoutCoordinates -> card?.takeIf { it.isAttached }?.localPositionOf(field, Offset.Zero)?.y ?: 0f }
+    Column(Modifier.onGloballyPositioned { card = it }.then(modifier).fillMaxWidth().padding(vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Goals & notes", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
@@ -426,22 +724,9 @@ private fun NotesCard(
             )
         }
         Spacer(Modifier.height(6.dp))
-        OutlinedTextField(
-            value = goals,
-            onValueChange = onGoals,
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("What this run is for") },
-            textStyle = MaterialTheme.typography.bodyMedium,
-            maxLines = 3,
-        )
+        WrittenField(goals, onGoals, "What this run is for", page, top, maxLines = 3)
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-            value = notes,
-            onValueChange = onNotes,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
-            placeholder = { Text("Anything worth remembering when you come back") },
-            textStyle = MaterialTheme.typography.bodyMedium,
-        )
+        WrittenField(notes, onNotes, "Anything worth remembering when you come back", page, top, Modifier.heightIn(min = 96.dp))
         note?.let {
             Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -456,7 +741,6 @@ private fun NotesCard(
 
 @Composable
 private fun MapHeader(
-    layout: GraphLayout.Result,
     density: OverviewDensity,
     onDensity: (OverviewDensity) -> Unit,
 ) {
@@ -515,7 +799,8 @@ private fun MapRow(
     row: GraphLayout.Row,
     laneCount: Int,
     density: OverviewDensity,
-    agentsById: Map<String, GraphAgent>,
+    /** The numbers are those of now: nobody knows what an agent of hours ago does. */
+    current: Boolean,
     onClick: () -> Unit,
 ) {
     val node = row.node
@@ -526,14 +811,9 @@ private fun MapRow(
         else -> 64.dp
     }
     val scheme = MaterialTheme.colorScheme
-    // Lanes on ink steps, not the syntax rainbow (BRAND.md: monochrome first;
-    // failed = error, live = primary). Six steps, so adjacent agents still part.
-    val hues = remember(scheme) {
-        listOf(
-            scheme.onSurface, scheme.onSurfaceVariant, scheme.outline,
-            scheme.onSurface.copy(alpha = 0.6f), scheme.onSurfaceVariant.copy(alpha = 0.6f), scheme.outline.copy(alpha = 0.6f),
-        )
-    }
+    // Lanes on two quiet inks, not the syntax rainbow (BRAND.md: monochrome first; failed = error, live = primary). What is written is
+    // darker than any of them: eight helpers at once are not what the row is about.
+    val hues = remember(scheme) { listOf(scheme.outline, scheme.onSurfaceVariant.copy(alpha = 0.8f)) }
     val gutter = LANE_W * laneCount
     val tone = blockTone(node.kind)
     val fill = when (tone) {
@@ -542,9 +822,12 @@ private fun MapRow(
         BlockTone.SPOKE -> scheme.surfaceContainerLow
         BlockTone.BREAK -> Color.Transparent
     }
-    val edge = if (node.errors > 0) scheme.error.copy(alpha = 0.55f) else Color.Transparent
+    val edge = if (node.errors > 0) scheme.error.copy(alpha = Faint.FAILED) else Color.Transparent
 
-    Box(Modifier.fillMaxWidth().height(height).clickable(onClick = onClick)) {
+    /** How wide the word on a hairline is, once it is known. */
+    var word by remember { mutableIntStateOf(0) }
+
+    Box(Modifier.fillMaxWidth().height(height).focusMark().clickable(role = Role.Button, onClick = onClick)) {
         Canvas(Modifier.fillMaxSize()) {
             val gutterPx = gutter.toPx()
             val endPx = MAP_END.toPx()
@@ -556,8 +839,10 @@ private fun MapRow(
 
             if (compact) {
                 // A hairline, not a block. The context break is a fact about the
-                // conversation rather than something the session DID.
-                drawLine(scheme.outline, Offset(left, mid), Offset(right, mid), strokeWidth = 1f)
+                // conversation rather than something the session DID. It begins
+                // behind its word: through it, the word reads as struck out.
+                val from = if (word == 0) left else MAP_WORDS.toPx() + word + 8.dp.toPx()
+                if (from < right) drawLine(scheme.outline, Offset(from, mid), Offset(right, mid), strokeWidth = 1f)
             } else {
                 val corner = CornerRadius(9.dp.toPx())
                 drawRoundRect(
@@ -577,36 +862,27 @@ private fun MapRow(
                 }
             }
 
-            for (lane in row.lanes) {
-                val agent = agentsById[lane.agentId]
-                val laneTone = laneTone(lane.status)
-                val color = when (laneTone) {
-                    LaneTone.FAILED -> scheme.error
-                    LaneTone.LIVE -> scheme.primary
-                    LaneTone.LOOSE -> scheme.outline
-                    LaneTone.OWN -> hues.getOrElse(lane.hue % hues.size) { scheme.primary }
-                }
-                val alpha = if (laneTone == LaneTone.LIVE) 0.95f else 0.7f
-                val x = size.width - endPx - gutterPx + lane.lane * LANE_W.toPx() +
-                    LANE_W.toPx() / 2f + lane.indent * INDENT_W.toPx()
-                // The connector starts CLEAR of the block, not on its edge: the
-                // row's token count is drawn hard against that edge, so a line
-                // beginning there strikes through it.
-                drawLane(
-                    lane.phase,
-                    x,
-                    right + LANE_GAP.toPx(),
-                    mid,
-                    color.copy(alpha = alpha),
-                    1.6.dp.toPx(),
-                )
-            }
+            // The connector starts CLEAR of the block, not on its edge: the
+            // row's token count is drawn hard against that edge, so a line
+            // beginning there strikes through it.
+            drawLanes(
+                row.lanes, right + LANE_GAP.toPx(), mid, quiet = scheme.outline, width = 1.6.dp.toPx(),
+                x = { lane -> size.width - endPx - gutterPx + lane.lane * LANE_W.toPx() + LANE_W.toPx() / 2f + lane.indent * INDENT_W.toPx() },
+                color = { lane ->
+                    when (laneTone(lane.status).let { if (it == LaneTone.LIVE && !current) LaneTone.OWN else it }) {
+                        LaneTone.FAILED -> scheme.error
+                        LaneTone.LIVE -> scheme.primary
+                        LaneTone.LOOSE -> scheme.outline
+                        LaneTone.OWN -> hues[lane.hue % hues.size]
+                    }
+                },
+            )
         }
         Row(
             // The end inset lands the text INSIDE the block rather than 4dp past
             // its rounded corner, which is where the token count used to sit — and
             // is why the lifeline leaving that block appeared to cross it.
-            Modifier.fillMaxSize().padding(start = 24.dp, end = 18.dp + MAP_END + gutter),
+            Modifier.fillMaxSize().padding(start = MAP_WORDS, end = 18.dp + MAP_END + gutter),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
@@ -619,6 +895,7 @@ private fun MapRow(
                     color = if (compact) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                     maxLines = if (density == OverviewDensity.COMFORTABLE && !compact) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = if (compact) Modifier.onSizeChanged { word = it.width } else Modifier,
                 )
                 if (!compact && density == OverviewDensity.COMFORTABLE) {
                     node.detail?.let {
@@ -642,48 +919,44 @@ private fun MapRow(
                 )
             }
         }
+        // For how many there is no lane, over the end of the connector; on the page's own ground, because other lines may pass there.
+        if (row.more > 0) Text(
+            "+${OverviewWords.grouped(row.more.toLong())}",
+            Modifier.align(Alignment.TopEnd).padding(end = MAP_END + 2.dp).background(scheme.background).padding(horizontal = 2.dp).semantics { contentDescription = "and ${row.more} more" },
+            style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1,
+        )
     }
 }
 
+/** Where the words of a row begin. */
+private val MAP_WORDS = 24.dp
+
+/** The dot that a helper begins with. */
+private val LANE_DOT = 2.6.dp
+
 /**
- * One lifeline's contribution to one row.
+ * What one row shows of its lifelines: down the gutter straight, and out of the block to those that begin or end here.
  *
- * Kept as arithmetic on a [DrawScope] rather than folded into the row so the
- * shape of a branch is one thing in one place: out of the block on a curve, down
- * the gutter straight, back in on the mirror of the same curve.
+ * One of these has a curve of its own. Several have ONE connector between them, straight, as far as the furthest: a curve for each is a
+ * tangle, eight of them on one another. Each that begins is a dot on it, and that is how many there are.
  */
-private fun DrawScope.drawLane(
-    phase: GraphLayout.Phase,
-    x: Float,
-    blockRight: Float,
-    mid: Float,
-    color: Color,
-    width: Float,
-) {
-    val top = 0f
-    val bottom = size.height
-    // Which way the lifeline is HEADING, which is what the connector should lean
-    // towards: down the gutter after a spawn, up out of it into a merge.
-    val bow = LANE_BOW.toPx()
-    when (phase) {
-        GraphLayout.Phase.PASS -> drawLine(color, Offset(x, top), Offset(x, bottom), strokeWidth = width)
-        GraphLayout.Phase.START -> {
-            drawPath(curve(blockRight, mid, x, bow), color, style = Stroke(width = width))
-            drawLine(color, Offset(x, mid), Offset(x, bottom), strokeWidth = width)
-        }
-        GraphLayout.Phase.END -> {
-            drawLine(color, Offset(x, top), Offset(x, mid), strokeWidth = width)
-            drawPath(curve(blockRight, mid, x, -bow), color, style = Stroke(width = width))
-        }
-        GraphLayout.Phase.POINT -> {
-            drawPath(curve(blockRight, mid, x, bow), color, style = Stroke(width = width))
-            drawCircle(color, radius = width * 1.6f, center = Offset(x, mid))
-        }
+private fun DrawScope.drawLanes(lanes: List<GraphLayout.Lane>, blockRight: Float, mid: Float, quiet: Color, width: Float, x: (GraphLayout.Lane) -> Float, color: (GraphLayout.Lane) -> Color) {
+    val here = lanes.filter { it.phase != GraphLayout.Phase.PASS }
+    for (lane in lanes) {
+        val top = if (lane.phase == GraphLayout.Phase.PASS || lane.phase == GraphLayout.Phase.END) 0f else mid
+        val bottom = if (lane.phase == GraphLayout.Phase.PASS || lane.phase == GraphLayout.Phase.START) size.height else mid
+        if (bottom > top) drawLine(color(lane), Offset(x(lane), top), Offset(x(lane), bottom), strokeWidth = width)
     }
+    val one = here.singleOrNull()
+    // Which way the lifeline is HEADING, which is what the connector should lean towards: down the gutter after a spawn, up out of it
+    // into a merge.
+    if (one != null) drawPath(curve(blockRight, mid, x(one), LANE_BOW.toPx() * if (one.phase == GraphLayout.Phase.END) -1 else 1), color(one), style = Stroke(width = width))
+    else if (here.isNotEmpty()) drawLine(quiet, Offset(blockRight, mid), Offset(here.maxOf(x), mid), strokeWidth = width)
+    for (lane in here) if (lane.phase == GraphLayout.Phase.POINT || lane.phase == GraphLayout.Phase.START && one == null) drawCircle(color(lane), radius = LANE_DOT.toPx(), center = Offset(x(lane), mid))
 }
 
 /**
- * The connector between a block's edge and a lifeline's column.
+ * The connector between a block's edge and the one lifeline that leaves it.
  *
  * [bow] is the control point's offset OFF THE CHORD, and it is the whole of this
  * function's reason to exist: with the control point on the chord — which is what
@@ -711,7 +984,7 @@ private val SHEET_MAX = 420.dp
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun NodeDetail(node: GraphNode, agents: List<GraphAgent>, modifier: Modifier = Modifier) {
+private fun NodeDetail(node: GraphNode, agents: List<GraphAgent>, current: Boolean, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             // The sheet's heading is the row's heading — one spelling of one
@@ -746,20 +1019,20 @@ private fun NodeDetail(node: GraphNode, agents: List<GraphAgent>, modifier: Modi
         }
         if (agents.isNotEmpty()) {
             Text(
-                "${agents.size} agent${if (agents.size == 1) "" else "s"} from here",
+                "${agents.size} helper${if (agents.size == 1) "" else "s"} from here",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp),
             )
-            agents.forEach { GraphAgentCard(it) }
+            agents.forEach { GraphAgentCard(it, current) }
         }
     }
 }
 
 @Composable
-private fun GraphAgentCard(a: GraphAgent) {
-    val running = a.status == "running"
+private fun GraphAgentCard(a: GraphAgent, current: Boolean) {
+    val running = a.status == "running" && current
     Surface(
         color = if (running) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(10.dp),
@@ -770,7 +1043,7 @@ private fun GraphAgentCard(a: GraphAgent) {
                 if (running) PulseDot(MaterialTheme.colorScheme.primary) else SettledDot()
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    statusWords(a.status),
+                    if (a.status == "running" && !current) "was working" else statusWords(a.status),
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = when (laneTone(a.status)) {

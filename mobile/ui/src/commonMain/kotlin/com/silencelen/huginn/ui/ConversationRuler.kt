@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,6 +38,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import com.silencelen.huginn.ui.theme.Faint
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -394,8 +398,8 @@ fun ConversationRuler(
     }
 
     val scheme = MaterialTheme.colorScheme
-    val strip = scheme.surfaceContainerLowest
-    val tickColor = scheme.primary.copy(alpha = 0.62f)
+    val strip = rulerTrack(touch, scheme)
+    val tickColor = scheme.primary.copy(alpha = Faint.TICK)
     val tipTickColor = scheme.primary
     val currentColor = scheme.onPrimaryContainer
     // The band: the brand green, tinted over the strip, with an edge of its own.
@@ -788,3 +792,13 @@ internal val RulerNewerKey = SemanticsPropertyKey<Int>("RulerNewer")
 
 /** For tests: the band as drawn, its top and height in pixels; absent while it is not drawn. */
 internal val RulerBandKey = SemanticsPropertyKey<Pair<Float, Float>>("RulerBand")
+
+/**
+ * The track the band runs on, as a scroll bar's: a shade darker than the conversation, by night and by day. By day the lowest tier is pure white, and
+ * that stood as a white strip down the side of every conversation. On a phone it is the conversation's own ground.
+ */
+internal fun rulerTrack(touch: Boolean, scheme: ColorScheme): Color = when {
+    touch -> scheme.surface
+    scheme.surface.luminance() > 0.5f -> scheme.surfaceContainerLow
+    else -> scheme.surfaceContainerLowest
+}

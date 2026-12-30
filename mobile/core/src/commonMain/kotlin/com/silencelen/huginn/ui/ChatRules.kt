@@ -22,6 +22,13 @@ import com.silencelen.huginn.data.Chat
  */
 object ChatRules {
 
+    /** A chat's last words for its row in a list: as text, without the marks they were written with, and a stop in words and not as an error. */
+    fun snippet(last: String?): String? = when {
+        last == null -> null
+        ChatStops.isStop(last) -> "Stopped"
+        else -> WrappedText.markdownSnippet(last).takeIf { it.isNotBlank() }
+    }
+
     /**
      * Was this chat left empty — created, never written in — so that leaving it
      * should delete it rather than leave a blank row in the list?

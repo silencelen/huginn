@@ -1,5 +1,7 @@
 package com.silencelen.huginn.notify
 
+import com.silencelen.huginn.data.DaemonTls
+import com.silencelen.huginn.data.HuginnClient
 import com.silencelen.huginn.ui.agoWordsMs
 
 /**
@@ -97,15 +99,17 @@ object DeliveryCopy {
     fun trouble(raw: String): String {
         val t = raw.lowercase()
         fun has(vararg needles: String) = needles.any { it in t }
+        val refused = DaemonTls.refusal(raw) ?: listOf(DaemonTls.INTERCEPTED, DaemonTls.TOO_OLD).firstOrNull { it in raw }
         return when {
             raw.isBlank() -> ""
+            // Sentences of this client's own, about what was sent: written to be read as they are, every word of them.
+            HuginnClient.arrivalUnknown(raw) || raw == HuginnClient.UNREADABLE || raw == HuginnClient.NOT_REACHED_SENT -> raw
             // ⚠ FIRST, AND VERBATIM: the two TLS refusals of docs/dev/protocol-tls.md are
             // already household sentences, written to be shown as they are. The
             // "ssl"/"certificate" branch below would otherwise swallow the
             // interception one into a vague "could not be set up", which is the
             // one failure where the reader must be told someone may be listening.
-            raw.startsWith(com.silencelen.huginn.data.DaemonTls.INTERCEPTED) ||
-                raw.startsWith(com.silencelen.huginn.data.DaemonTls.TOO_OLD) -> raw.trim()
+            refused != null -> refused
             // ⚠ THE PHRASES ANDROID ACTUALLY PRODUCES. Ktor's own "Connect timeout
             // has expired" is only one of them: libcore raises ETIMEDOUT
             // ("Connection timed out"), the JDK says "Connect timed out", and each
@@ -114,7 +118,7 @@ object DeliveryCopy {
             has("connect timeout", "connecttimeout", "etimedout", "connection timed out", "connect timed out") ->
                 "huginn did not answer in time — usually this phone being off the tailnet."
             has("socket timeout", "sockettimeout", "request timeout", "read timed out") ->
-                "huginn started answering and then stopped."
+                "your server was reached, but its answer did not come in time."
             has("unknownhost", "unable to resolve host", "nodename nor servname", "name or service not known") ->
                 "this phone could not look huginn up on the network it was on."
             has("connection refused", "econnrefused") ->
@@ -124,10 +128,10 @@ object DeliveryCopy {
             has("connection reset", "econnreset", "unexpected end of stream", "stream closed", "broken pipe") ->
                 "the connection to huginn dropped mid-answer."
             has("ssl", "certificate", "handshake", "trust anchor") ->
-                "the secure connection to huginn could not be set up."
+                "no safe connection to your server could be made."
             has("401", "unauthorized") ->
-                "huginn rejected this phone's token — check it in Host & sign-in."
-            has("403", "forbidden") -> "huginn refused this phone."
+                "your server does not accept the token. Check it in Host & sign-in."
+            has("403", "forbidden") -> "your server does not let this phone in."
             has("no address associated", "airplane", "no network") ->
                 "this phone had no network at all."
             // ⚠ LAST, AND HONEST. OkHttp replaces libcore's message with
@@ -191,10 +195,9 @@ object DeliveryCopy {
         }
         val provenance = when {
             lifetime > 0L && rebaselined ->
-                "Counted since huginn's own counter last restarted; it has sent $lifetime " +
-                    "in total, to every device it knows."
+                "Counted since huginn's own counter last restarted; it has sent $lifetime in total, to every device it knows."
             lifetime > 0L ->
-                "huginn has sent $lifetime in total, to every device it knows."
+                "The server has sent $lifetime in all, to all devices."
             rebaselined -> "Counted since huginn's own counter last restarted."
             else -> null
         }
@@ -230,7 +233,7 @@ object DeliveryCopy {
         return if (deferred) {
             "Background check runs $words when Android lets it; last ran $ago — Android has been deferring it."
         } else {
-            "Background check runs $words when Android lets it; last ran $ago."
+            "This phone looks by itself $words, when Android lets it. Last $ago."
         }
     }
 }

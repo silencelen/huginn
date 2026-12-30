@@ -23,18 +23,24 @@ import com.silencelen.huginn.data.TranscriptEvent
  */
 object QueuedEdits {
 
-    const val NEEDS_DAEMON: String = "Editing queued messages needs huginn-appd 3.22.0 or newer"
+    const val NEEDS_DAEMON: String = "To change a waiting message, the server needs huginn-appd 3.22.0 or newer"
     const val ALREADY_TOOK: String = "Claude already took this message"
     const val GONE: String = "This message is not waiting any more"
     const val BUSY: String = "Couldn't edit right now — try again"
     const val UNKNOWN: String = "Couldn't tell what's queued; nothing was changed"
     const val PARTLY: String = "This stopped part-way. What could not be put back is at the end"
-    const val BANG: String = "This message can't be edited here — it starts with !"
-    const val NOT_EDITABLE: String = "This message can't be edited here"
-    const val UNSENT_LEAD: String = "Some queued messages could not be put back:"
+    const val BANG: String = "This message starts with !, so it cannot be changed here"
+    const val NOT_EDITABLE: String = "This message cannot be changed here"
+    const val UNSENT_LEAD: String = "Some waiting messages could not be put back:"
     const val LEFT_LEAD: String = "Your change to a waiting message was not made. What you had written:"
+    const val LOST_LEAD: String = "This was still waiting when the session ended:"
+    const val FAILED_LEAD: String = "The server could not send this:"
     const val KEPT: String = "what you have written is kept"
     const val CHANGED: String = "This message was changed somewhere else. Save puts yours in its place"
+    const val TAKEN_BACK: String = "This message was taken back on another device"
+    const val UNSURE: String = "The server stopped while it was typing this message. It may not have arrived, and is not sent again"
+    const val MAY_HAVE_GONE: String = "This message may have been sent as well. Look at the conversation before you send it again"
+    const val NOT_WHOLE: String = "Not taken back: Huginn could not read all of this message. Try again"
     const val SAVING: String = "Saving…"
     const val DELETING: String = "Deleting…"
     const val DELETE_ASK: String = "Delete this queued message?"
@@ -106,7 +112,7 @@ object QueuedEdits {
         /** The request never got an answer: say so, and free the actions. */
         fun failed(id: String, message: String?): State = copy(
             inFlight = null,
-            note = Note(id, "Couldn't reach huginn — nothing was confirmed" + (message?.let { ": $it" } ?: "")),
+            note = Note(id, "It is not known whether this was changed: nothing was confirmed." + (message?.let { " $it" } ?: "")),
         )
 
         /**
@@ -133,6 +139,22 @@ object QueuedEdits {
      */
     fun followMark(events: List<TranscriptEvent>): List<Any?> =
         events.filter { it.queued }.map { it.pendingId to it.text.orEmpty().length }
+
+    /**
+     * [queue] with the messages the server itself still holds for the session behind it ([held], from this app's own sends): they wait
+     * like the others, and are changed and taken out through the same two routes. One that has just gone from there into Claude Code's
+     * own queue is in both for a moment, and is shown once.
+     */
+    fun withHeld(queue: CcQueue?, held: List<CcQueueItem>): CcQueue? {
+        if (held.isEmpty()) return queue
+        val there = queue?.items.orEmpty()
+        val more = held.filter { h -> there.none { it.id == h.id || it.text.trim() == h.text.trim() && (it.at ?: Long.MAX_VALUE) >= (h.at ?: 0L) - TAKEN_SLACK_MS } }
+        if (more.isEmpty()) return queue
+        return (queue ?: CcQueue(certain = true)).let { it.copy(certain = it.certain || there.isEmpty(), items = there + more) }
+    }
+
+    /** [words] that are taken back into a text field in which [draft] is: they were written before that. */
+    fun intoField(words: String, draft: String?): String = if (draft.isNullOrBlank()) words else if (draft.trim() == words.trim()) draft else "$words\n\n$draft"
 
     /**
      * The transcript with the session's queue laid over it: ONE bubble per message.
@@ -288,15 +310,22 @@ object QueuedEdits {
         return Actions(edit = true, delete = true, enabled = state.inFlight == null)
     }
 
+    /** Of a message that the server is not sure of: does [why], its own sentence, say that it was not sent? Any other leaves it open. */
+    fun wasNotSent(why: String?): Boolean = why != null && NOT_SENT.containsMatchIn(why)
+    private val NOT_SENT = Regex("(was|were) not (sent|typed)|did not send")
+
     /** The one line an answer leaves; null when the change itself is the answer. */
     fun noteFor(r: QueueEditResult, text: String?): String? = when (r.result) {
-        "deleted", "edited" -> null
+        "deleted" -> if (r.unsure) MAY_HAVE_GONE else null
+        "edited" -> null
+        QueueEditResult.NOT_WHOLE -> NOT_WHOLE
         "already_delivered" -> ALREADY_TOOK
         "gone" -> GONE
         "busy" -> BUSY
-        "unknown" -> if (r.unsent.isNullOrEmpty()) UNKNOWN else PARTLY
+        "changed" -> CHANGED
+        "unknown" -> if (r.reason == QueueEditResult.TAKEN_BACK) TAKEN_BACK else if (r.unsent.isNullOrEmpty()) UNKNOWN else PARTLY
         "not_editable" -> if (text?.trimStart()?.startsWith("!") == true) BANG else NOT_EDITABLE
         QueueEditResult.UNSUPPORTED -> NEEDS_DAEMON
-        else -> "Huginn didn't say what happened — check the message" + (r.error?.let { ": $it" } ?: "")
+        else -> "It is not known what became of this message. Look at it before you go on." + (r.error?.let { " $it" } ?: "")
     }
 }

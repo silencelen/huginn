@@ -14,7 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,7 +84,7 @@ fun DevicesSection(
         // raises is "where do I change the scope" and the answer is a property
         // worth teaching rather than a limitation worth hiding.
         Text(
-            "What a machine will do is set on the machine itself, not from here.",
+            "What a computer may do is set on that computer, not here.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = inset, end = inset, bottom = Scale.s4),
@@ -172,7 +172,7 @@ private fun MachineCard(
                         // Reachable is not working: the quiet step of the ladder,
                         // and the accent stays for a machine that is doing something.
                         color = if (group.online) LocalHuginnColors.current.stateIdle
-                        else MaterialTheme.colorScheme.outlineVariant,
+                        else MaterialTheme.colorScheme.outline,
                         shape = CircleShape,
                         modifier = Modifier.size(if (group.online) Scale.dot else Scale.dotQuiet),
                     ) {}
@@ -203,7 +203,7 @@ private fun MachineCard(
                     // machines.
                     group.claude.forEach { d ->
                         Text(
-                            describeDevice(d, nowMs = nowMs),
+                            describeDevice(d, nowMs = nowMs?.let { ageNow(it, d.lastSeen) }),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
@@ -212,7 +212,7 @@ private fun MachineCard(
                     }
                     group.serving.forEach { d ->
                         Text(
-                            describeDevice(d, includePlatform = group.claude.isEmpty(), nowMs = nowMs),
+                            describeDevice(d, includePlatform = group.claude.isEmpty(), nowMs = nowMs?.let { ageNow(it, d.lastSeen) }),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
@@ -226,7 +226,7 @@ private fun MachineCard(
                     // Said plainly, because the word "work" invites exactly the wrong
                     // assumption: this is where a run STARTS, not a fence it stays behind.
                     Text(
-                        "work starts in $root — not a sandbox",
+                        "work starts in $root, but can reach any folder",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -337,7 +337,7 @@ fun describeDevice(device: Device, includePlatform: Boolean = true, nowMs: Long?
         // "idle" here is what let the daemon hand work to a machine that was
         // still finishing an earlier job, where it sat undelivered until it was
         // declared "no word for 5 minutes".
-        device.awaitingPoll -> "free? not asked for work since huginn restarted"
+        device.awaitingPoll -> "has not asked for work since the server restarted"
         else -> "idle"
     }
     if (!device.online) lastSeenClause(device, nowMs)?.let { parts += it }

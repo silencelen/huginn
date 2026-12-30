@@ -58,8 +58,10 @@ fun ArchivedTranscriptView(
     onCopy: (String) -> Unit = {},
     /** Shown INSTEAD of the rows: the transcript is gone, or the read failed. */
     note: String? = null,
+    /** Not answered yet: that there is nothing in it is said only once it has. */
+    loading: Boolean = false,
 ) {
-    val rows = remember(events) { TranscriptGroups.group(events) }
+    val rows = remember(events, truncated) { TranscriptGroups.group(events, truncated) }
     val rowKeys = remember(rows) { TranscriptGroups.keys(rows) }
     val listState = rememberLazyListState()
 
@@ -129,7 +131,7 @@ fun ArchivedTranscriptView(
                     )
                 }
             }
-            if (rows.isEmpty()) {
+            if (rows.isEmpty() && !loading) {
                 item(key = "archive-empty") {
                     Text(
                         EMPTY_NOTE,
@@ -172,9 +174,9 @@ const val READ_ONLY_BANNER: String = "Archived · read-only"
  * blank conversation in the right directory and looks exactly like a success.
  */
 const val ARCHIVE_TRANSCRIPT_GONE: String =
-    "The conversation is gone — neither huginn's copy nor Claude Code's is still on disk."
+    "This conversation is no longer on the server."
 
 private const val TRUNCATED_NOTE: String =
-    "This is the tail of a longer conversation — huginn kept what fit."
+    "This is the end of a longer conversation. The rest was too long to keep."
 
-private const val EMPTY_NOTE: String = "This archive has no conversation in it."
+private const val EMPTY_NOTE: String = "This session had no conversation."

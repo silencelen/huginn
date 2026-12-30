@@ -121,10 +121,10 @@ object PhoneSetupFlow {
     const val BATTERY_SDK: Int = 23
 
     /** The NOTIFY step's proof on an Android that never asks. */
-    const val NOTIFY_NOT_ASKED: String = "this Android allows notifications without asking"
+    const val NOTIFY_NOT_ASKED: String = "this phone allows notifications without asking"
 
     /** The BATTERY step's proof on an Android with no Doze. */
-    const val BATTERY_NOT_ASKED: String = "this Android does not hold apps back in the background"
+    const val BATTERY_NOT_ASKED: String = "this phone does not hold apps back in the background"
 
     const val ALLOWED: String = "allowed"
 
@@ -386,14 +386,14 @@ object PhoneSetupFlow {
         val v = claudeVersion?.trim().orEmpty()
         if (v.isEmpty() || v.equals("unknown", true) || v.equals("none", true)) {
             return PhoneStepStatus.Problem(
-                "huginn could not run claude on the server. Install Claude Code there, for the user huginn runs as.",
+                "Claude Code could not be started on the server. Install it there, for the user that Huginn runs as.",
             )
         }
         if (account == null) return PhoneStepStatus.Done(v)
         if (!account.loggedIn) {
             return PhoneStepStatus.Problem(
-                "Claude Code $v is on the server but not signed in. On the server, run claude once and sign in, " +
-                    "or add a login under Settings > Host & sign-in.",
+                "Claude Code $v is on the server but not signed in. Sign in there by running claude once, or add an account under " +
+                "Settings, Host & sign-in.",
             )
         }
         return PhoneStepStatus.Done(account.email?.let { "$v, signed in as $it" } ?: "$v, signed in")

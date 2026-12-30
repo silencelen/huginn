@@ -1,5 +1,6 @@
 package com.silencelen.huginn.data
 
+import com.silencelen.huginn.data.SentOnce.changesGoOnce
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.engine.okhttp.OkHttpConfig
@@ -48,6 +49,23 @@ class OkHttpDaemonTransport(
      */
     private val lastRefused = AtomicReference<String?>(null)
 
+    // One for all of this client's engines, so that it can be emptied ([forgetConnections]).
+    private val pool = ConnectionPool(DAEMON_POOL_MAX_IDLE, DAEMON_POOL_KEEP_ALIVE_MS, TimeUnit.MILLISECONDS)
+
+    /**
+     * One connection that broke says nothing good of the others: a phone that leaves its Wi-Fi loses them all at once, and what is
+     * sent next must not go out on one of them, where nobody could say what became of it.
+     */
+    private inner class Drops : okhttp3.EventListener() {
+        override fun callFailed(call: okhttp3.Call, ioe: IOException) {
+            if (!call.isCanceled()) pool.evictAll()
+        }
+    }
+
+    override fun brokeOff(failure: Throwable): Boolean = failure is IOException && !SentOnce.neverLeft(failure)
+
+    override fun forgetConnections() = pool.evictAll()
+
     override fun engine(pins: () -> Collection<String>): HttpClientEngine {
         val tm = PinnedTrustManager(pins) { lastRefused.set(it) }
         val ctx = SSLContext.getInstance("TLS").apply { init(null, arrayOf(tm), null) }
@@ -55,9 +73,10 @@ class OkHttpDaemonTransport(
             configure()
             // A screen frame's 408 reaches HuginnClient (send it again smaller); other routes are untouched.
             addNetworkInterceptor(HandBack408)
-            // ...and a frame whose connection resets mid-body is never sent again by OkHttp (Retry(slow) instead).
-            addInterceptor(OneShotFrames)
             config {
+                // Whatever is no read is never sent again by OkHttp itself. Applied after `configure`, and to all of it.
+                changesGoOnce()
+                eventListener(Drops())
                 sslSocketFactory(ctx.socketFactory, tm)
                 // ⚠ OFF ON PURPOSE, AND ONLY HERE (TLS.md rule 4). The daemon's
                 // certificate is named `huginn-appd` and is dialled by IP, so a
@@ -70,8 +89,8 @@ class OkHttpDaemonTransport(
                 // with Node's default keep-alive ([APPD_KEEP_ALIVE_MS]) and closes a
                 // connection idle that long; OkHttp keeps one 5 minutes and
                 // health-checks it only after 10 s idle, so in between it hands a
-                // request a connection the daemon has closed. Other routes are sent
-                // again by OkHttp; a screen frame is one-shot ([OneShotFrames]), so
+                // request a connection the daemon has closed. Reads are sent
+                // again by OkHttp; a screen frame is one-shot ([SentOnce]), so
                 // it failed ("Broken pipe"), the capture read a slow link and shrank
                 // the next frames: every pause of 5–10 s in a watch cost a size step.
                 // Kept under appd's keep-alive, the pool gives a connection up before
@@ -80,7 +99,7 @@ class OkHttpDaemonTransport(
                 // one frame (it goes again smaller, as any lost frame does). Not
                 // shorter either: a watch's frames come about 3.3 s apart and must
                 // keep riding one connection.
-                connectionPool(ConnectionPool(DAEMON_POOL_MAX_IDLE, DAEMON_POOL_KEEP_ALIVE_MS, TimeUnit.MILLISECONDS))
+                connectionPool(pool)
             }
         }
     }

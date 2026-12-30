@@ -70,6 +70,33 @@ class MarkdownTest {
         assertEquals("one", bullets[2].text.text)
     }
 
+    private fun levels(src: String) = Markdown.parse(src).filterIsInstance<MdBlock.Bullet>().map { "${it.level}${it.ordinal ?: "-"} ${it.text.text}" }
+
+    @Test
+    fun `an item under another one says how deep it is`() {
+        assertEquals(
+            listOf("01. pears", "1- a valve", "1- a sensor", "02. apples"),
+            levels("1. pears\n   - a valve\n   - a sensor\n2. apples"),
+        )
+        // Four and more in was no item at all: it ran into the one above it.
+        assertEquals(listOf("0- a", "1- b", "2- c", "1- d", "0- e"), levels("- a\n    - b\n        - c\n    - d\n- e"))
+        assertEquals(listOf("0- a", "1- b", "2- c"), levels("- a\n\t- b\n\t\t- c"))
+        assertEquals(listOf("0- a", "11. b", "12. c"), levels("- a\n  1. b\n  2. c"))
+    }
+
+    @Test
+    fun `one that stands a little askew is no deeper, and a list goes on over an empty line`() {
+        assertEquals(listOf("0- a", "0- b", "0- c"), levels(" - a\n- b\n - c"))
+        assertEquals(listOf("01. a", "1- b", "02. c"), levels("1. a\n\n   - b\n\n2. c"))
+        assertEquals(listOf("01. a, and more", "1- b"), levels("1. a,\n   and more\n   - b"), "what stands under an item does not end the list")
+    }
+
+    @Test
+    fun `other words at the edge end the list`() {
+        assertEquals(listOf("0- a", "0- b"), levels("- a\n\nWords.\n\n   - b"))
+        assertEquals(emptyList(), levels("Words:\n\n    - as it was"), "so far in, and under nothing, it is no item")
+    }
+
     @Test
     fun `a wrapped bullet stays one bullet`() {
         val b = Markdown.parse("- a long item that\n  continues on the next line\n- second")

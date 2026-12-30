@@ -120,13 +120,13 @@ class PinnedCardsTest {
     /** The conversation's bottom: the transcript, the card room the stack leaves, the composer. */
     private fun SkikoComposeUiTest.phone(room: Dp, cards: @Composable () -> Unit) {
         setContent {
-            HuginnTheme(darkTheme = true) {
+            HuginnTheme(darkTheme = true) { Unhurried {
                 Column(Modifier.fillMaxSize()) {
                     Box(Modifier.weight(1f).fillMaxWidth())
                     Box(Modifier.fillMaxWidth().heightIn(max = room).testTag(ROOM)) { PinnedCards { cards() } }
                     Box(Modifier.fillMaxWidth().height(composer).testTag(COMPOSER))
                 }
-            }
+            } }
         }
         waitForIdle()
     }

@@ -14,7 +14,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.ui.semantics.Role
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -31,6 +32,7 @@ import com.silencelen.huginn.data.SideQuestion
 import com.silencelen.huginn.ui.theme.LocalMonoStyle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import com.silencelen.huginn.ui.system.focusMark
 
 const val SIDE_CARD_TAG: String = "side-question"
 
@@ -117,7 +119,7 @@ fun SideQuestionCard(
                         SideCard.REST_ON_SCREEN,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(top = 6.dp).clickable(onClick = onOpenScreen)
+                        modifier = Modifier.padding(top = 6.dp).focusMark().clickable(role = Role.Button, onClick = onOpenScreen)
                             .testTag("$SIDE_CARD_TAG.screen"),
                     )
                 }

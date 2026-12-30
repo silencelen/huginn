@@ -1,5 +1,6 @@
 package com.silencelen.huginn.ui
 
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -362,7 +363,7 @@ fun FullImageViewer(state: ImageViewerState) {
                 Column(
                     Modifier
                         .padding(10.dp)
-                        .clickable(onClick = state::close),
+                        .focusProperties { canFocus = false }.clickable(onClick = state::close),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Image(

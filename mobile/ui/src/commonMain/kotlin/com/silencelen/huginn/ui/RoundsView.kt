@@ -8,12 +8,12 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.semantics.Role
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,6 +30,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.silencelen.huginn.data.Round
+import com.silencelen.huginn.ui.theme.StateSign
+import com.silencelen.huginn.ui.system.focusMark
 
 /**
  * The Rounds surface: what this host does on a schedule, and what it last found.
@@ -93,13 +95,14 @@ private fun RoundRow(
 ) {
     val status = roundStatusOf(round.lastRun?.status)
     val acked = isAcknowledged(round.lastRun)
+    val now = ageNow(nowMs, round.nextRunAt, round.lastRun?.at?.times(1000L))
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
-            .clickable(onClick = onOpen),
+            .focusMark().clickable(role = Role.Button, onClick = onOpen),
     ) {
         Column(Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -124,7 +127,7 @@ private fun RoundRow(
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        roundSubtitle(round, nowMs),
+                        roundSubtitle(round, now),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -166,13 +169,13 @@ private fun RoundRow(
                 buildAnnotatedString {
                     val label = roundStatusLabel(status, acked).takeIf { round.lastRun != null }
                     val rest = listOfNotNull(
-                        agoWords(round.lastRun?.at, nowMs).takeIf { it.isNotBlank() },
+                        agoWords(round.lastRun?.at, now).takeIf { it.isNotBlank() },
                         itemCountWords(round.lastRun),
                     )
                     if (label != null) {
                         withStyle(
                             SpanStyle(
-                                color = statusColor(status, acked),
+                                color = statusColor(status, acked, word = true),
                                 fontWeight = FontWeight.Medium,
                             ),
                         ) { append(label) }
@@ -219,7 +222,7 @@ private fun StatusDot(status: RoundStatus, acknowledged: Boolean = false, modifi
     // healthy Rounds recedes and the one that wants something stands out
     // without any of them being loud.
     val size = if (effective == RoundStatus.OK || effective == RoundStatus.NEVER_RUN) 6.dp else 8.dp
-    Surface(color = statusColor(status, acknowledged), shape = CircleShape, modifier = modifier.size(size)) {}
+    StateSign(statusColor(status, acknowledged), failed = roundStatusColorKey(status, acknowledged) == "error", modifier, size)
 }
 
 /**
@@ -231,14 +234,14 @@ private fun StatusDot(status: RoundStatus, acknowledged: Boolean = false, modifi
  * same run.
  */
 @Composable
-private fun statusColor(status: RoundStatus, acknowledged: Boolean): Color =
+private fun statusColor(status: RoundStatus, acknowledged: Boolean, word: Boolean = false): Color =
     when (roundStatusColorKey(status, acknowledged)) {
         "attention" -> LocalHuginnColors.current.stateAttention
         "info" -> LocalHuginnColors.current.stateInfo
         "error" -> MaterialTheme.colorScheme.error
         "primary" -> MaterialTheme.colorScheme.primary
-        "outline" -> MaterialTheme.colorScheme.outline
-        "outlineVariant" -> MaterialTheme.colorScheme.outlineVariant
+        // Enough for a dot, too little for a word.
+        "outline", "outlineVariant" -> if (word) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.outline
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 

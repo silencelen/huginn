@@ -40,7 +40,9 @@ data class PromptWords(val about: String, val asks: String, val whole: Boolean) 
 
         fun of(prompt: PanePrompt): PromptWords {
             val asks = prompt.question.trim()
-            val rows = prompt.body?.trimEnd().orEmpty().lines()
+            // Its time is said beside the words, and by this device's clock.
+            val said = prompt.body?.trimEnd().orEmpty().lines()
+            val rows = if (prompt.waitsUntil == null) said else said.indexOfLast { WAITS.matches(it.trim()) }.let { at -> said.filterIndexed { n, _ -> n != at } }
             // No digest: there is nothing but the question. With one there is more, and an older server cannot say what.
             val rowsOf = { all: List<String> -> all.joinToString("\n").trim('\n').let { if (prompt.bodyCut) "$it\n$MORE".trim('\n') else it } }
             val whole = !prompt.bodyCut && (prompt.body != null || prompt.bodyDigest == null && asks.isNotEmpty()) && asks.length < QUESTION_MOST && prompt.options.none { it.label.length >= LABEL_MOST }
@@ -56,6 +58,9 @@ data class PromptWords(val about: String, val asks: String, val whole: Boolean) 
         /** What each of the answers means, where that was asked with them. Else it is among the rows of the screen. */
         private fun meant(prompt: PanePrompt): List<String> =
             prompt.options.filter { !it.extra && !it.description.isNullOrBlank() }.map { "${it.label}: ${it.description.orEmpty().trim().lines().joinToString(" ") { row -> row.trim() }}" }
+
+        /** The server's row for it. One of a command's own that says the same stands behind a mark. */
+        private val WAITS = Regex("""It waits until \d{1,2}:\d{2}\.""")
 
         /** The server cuts what is longer than these. */
         private const val QUESTION_MOST = 240

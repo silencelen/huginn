@@ -13,6 +13,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.silencelen.huginn.ui.system.focusMark
+import androidx.compose.material3.SuggestionChipDefaults
+import androidx.compose.ui.unit.DpSize
 
 /**
  * Suggested next messages, as chips above the composer.
@@ -44,6 +47,8 @@ fun SuggestionChips(
     suggestions: List<String>,
     onPick: (String) -> Unit,
     modifier: Modifier = Modifier,
+    /** What the row leaves free at its ends; none where it stands in a column that has its own. */
+    ends: Dp = 10.dp,
 ) {
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val cap = suggestionChipMaxWidth(maxWidth)
@@ -51,13 +56,13 @@ fun SuggestionChips(
         // chip PEEK, which was the only hint there was — and a peeking chip that
         // ends at the bezel still reads as a clipped one. See [EdgeFade].
         EdgeFadeRow(
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+            contentPadding = PaddingValues(horizontal = ends, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             suggestions.forEach { text ->
                 SuggestionChip(
                     onClick = { onPick(text) },
-                    modifier = Modifier.widthIn(max = cap),
+                    modifier = Modifier.widthIn(max = cap).focusMark(SuggestionChipDefaults.shape, drawn = DpSize(Dp.Unspecified, 32.dp)),
                     label = {
                         Text(
                             text,

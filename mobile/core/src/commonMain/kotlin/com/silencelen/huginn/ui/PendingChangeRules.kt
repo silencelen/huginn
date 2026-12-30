@@ -25,16 +25,17 @@ import com.silencelen.huginn.data.ProjectPendingChange
  * show (a daemon that sent none) cannot be approved from it.
  */
 object PendingChangeRules {
-    const val TITLE: String = "Roster change"
+    const val TITLE: String = "Change of members"
     const val APPROVE: String = "Approve"
     const val DECLINE: String = "Decline"
 
     /** What Approve does, said before it is pressed: the removed roles are asked, never killed. */
     const val APPROVE_NOTE: String =
-        "Approve spawns the added roles with the prompts shown, asks the removed ones to wrap up and types the re-roled ones the task shown. The text is the lead's."
+        "If you approve, the new members start with the messages shown, those removed are asked to wrap up, and those with a new " +
+        "role get the task shown. The lead wrote all of it."
 
     /** Why Approve is disabled when the card has no text to show for a role. */
-    const val UNSHOWN_TEXT: String = "This change carries a task the card cannot show, so it cannot be approved here."
+    const val UNSHOWN_TEXT: String = "This change has a task this card cannot show, so it cannot be approved here."
 
     /** Why Approve is disabled while a text block on the card has not been scrolled to its end. */
     const val SCROLL_FIRST: String = PromptDisplay.SCROLL_FIRST
@@ -58,7 +59,7 @@ object PendingChangeRules {
      * running member: the daemon refuses those roles, so nothing is left to do.
      */
     const val NOTHING_LEFT: String =
-        "Every role this change would add duplicates a member already running, so there is nothing to approve."
+        "All these members are running already, so there is nothing to approve."
 
     /** True when the change has nothing Approve would carry out (only refused duplicates). */
     fun nothingLeft(change: ProjectPendingChange): Boolean =
@@ -91,7 +92,7 @@ object PendingChangeRules {
     const val NEW_TASK: String = "New task"
 
     /** The roles the daemon refused, each with the running member it duplicates (its reason, as sent). */
-    const val NOT_SPAWNED: String = "Not spawned (duplicates a running member)"
+    const val NOT_SPAWNED: String = "Not started (this member is running already)"
 
     fun sections(change: ProjectPendingChange): List<Section> {
         val out = mutableListOf<Section>()
@@ -180,5 +181,5 @@ object PendingChangeRules {
     fun windingDown(member: ProjectMemberState): Boolean = member.endedAt != null && (member.present || member.alive)
 
     /** Said on the card, over the text: whose words these are. */
-    const val WHOSE_WORDS: String = "Written by the lead, not by you. Approve types it into the member as the lead's task."
+    const val WHOSE_WORDS: String = "Written by the lead, not by you. If you approve, the member gets it as its task."
 }

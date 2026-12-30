@@ -76,14 +76,14 @@ fun RoundDraft.problem(): String? {
     if (title.isBlank()) return "Give it a name."
     if (title.length > ROUND_TITLE_MAX) return "That name is longer than $ROUND_TITLE_MAX characters."
     if (prompt.isBlank()) return "Say what it should do."
-    if (prompt.length > ROUND_PROMPT_MAX) return "That is longer than this can carry."
+    if (prompt.length > ROUND_PROMPT_MAX) return "That is too long."
     if (goal.length > ROUND_GOAL_MAX) return "Keep the goal under $ROUND_GOAL_MAX characters."
 
     if (isInterval) {
         val n = everyMinutes.trim().toIntOrNull()
             ?: return "How many minutes between runs?"
-        if (n < ROUND_INTERVAL_MIN) return "Every $ROUND_INTERVAL_MIN minutes is as often as this goes."
-        if (n > ROUND_INTERVAL_MAX) return "More than a week apart — pick a day and a time instead."
+        if (n < ROUND_INTERVAL_MIN) return "At most every $ROUND_INTERVAL_MIN minutes."
+        if (n > ROUND_INTERVAL_MAX) return "More than a week apart: choose a day and a time instead."
         return null
     }
 

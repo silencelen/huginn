@@ -272,4 +272,18 @@ class GraphLayoutTest {
         )
         assertEquals(listOf(0, 1, 2), r.rows[2].lanes.map { it.lane }, "a renderer walks them without sorting")
     }
+
+    /** A run of days has thousands of agents, and a handful at a time. Each row looked at all of them: nine million looks. */
+    @Test
+    fun `for each row only the agents whose lines pass it are looked at`() {
+        val n = 3_000
+        val many = (0 until n).map { agent("a$it", "n$it", "n${minOf(it + 2, n - 1)}", spawnTs = it.toLong()) }
+        var looks = 0
+        val r = GraphLayout.layout(nodes(n), many) { looks++ }
+        assertEquals(n, r.rows.size)
+        assertEquals(emptyList(), r.unplaced)
+        // Three rows each, looked at when the row before is left behind and when it is drawn.
+        assertTrue(looks <= 8 * n, "$looks looks for $n agents on $n rows")
+        assertEquals(GraphLayout.layout(nodes(n), many), r)
+    }
 }

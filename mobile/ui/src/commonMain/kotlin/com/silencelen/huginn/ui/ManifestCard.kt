@@ -14,7 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,11 +63,11 @@ fun ManifestCard(
      * only if it is said in the daemon's own words.
      */
     refusal: String? = null,
-) {
+) = Grounded(manifest.rev to manifest.summary) { ground ->
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(12.dp),
-        modifier = modifier.padding(horizontal = 14.dp).fillMaxWidth(),
+        modifier = modifier.padding(horizontal = 14.dp).fillMaxWidth().pressGround(ground),
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(Modifier.fillMaxWidth()) {
@@ -81,7 +81,7 @@ fun ManifestCard(
                 // showing a different one from the one that is live is exactly the
                 // thing the rev check exists to catch.
                 Text(
-                    "rev ${manifest.rev}",
+                    "version ${manifest.rev}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -171,9 +171,9 @@ fun ManifestCard(
             }
             Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.Start) {
-                CardAction("Spawn", enabled = !busy, onClick = onSpawn)
+                CardAction("Spawn", enabled = !busy, onClick = { ground.answer(onSpawn) })
                 CardAction("Edit", enabled = !busy, onClick = onEdit)
-                CardAction("Discard", enabled = !busy, onClick = onDiscard)
+                CardAction("Discard", enabled = !busy, onClick = { ground.answer(onDiscard) })
             }
         }
     }

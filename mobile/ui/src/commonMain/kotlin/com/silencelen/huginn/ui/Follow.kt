@@ -47,6 +47,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
@@ -60,6 +61,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withTimeoutOrNull
+import com.silencelen.huginn.ui.system.focusMark
 
 /**
  * Whether a conversation is pinned to its newest content — the decision alone,
@@ -314,6 +316,9 @@ object Follow {
     fun opens(before: Shape, after: Shape): Boolean =
         before.width == after.width && before.rows.any { (key, height) -> height > 0 && (after.rows[key] ?: height) > height }
 
+    /** What there was already is not as high as it was. */
+    fun grown(before: Shape, after: Shape): Boolean = before.rowsDiffer(after)
+
     /** A row that both have came out in another height. */
     private fun Shape.rowsDiffer(o: Shape) = rows.any { (key, height) -> o.rows[key].let { it != null && it != height } }
 }
@@ -352,6 +357,9 @@ object Follow {
  *   on screen the list stays with it, and not with the newest ([Follow.Written]).
  *   Only another message of theirs after it says that they have gone on, unless
  *   the keyboard is in it. Once it is closed, whoever follows is at the newest again.
+ * @param stays the conversation is back as its reader left it, further up than its newest, and the list with it: it
+ *   opens where it stands. Read as it opens, and for that one time: a caller says it only with a list that is back too.
+ * @param reading which line is at the top, for whoever is not at the newest when every row gets another height. The list has it too ([keepsReading]).
  * @return the latch's state: [Follow.State.away] and [Follow.State.unseen] are
  *   what the pill reads.
  */
@@ -366,6 +374,8 @@ fun FollowNewest(
     prepends: Any? = null,
     appends: Any? = null,
     writing: Follow.Written? = null,
+    stays: Boolean = false,
+    reading: Reading = remember(key) { Reading(listState) },
 ): Follow.State {
     var opened by remember(key) { mutableStateOf(false) }
     var state by remember(key) { mutableStateOf(Follow.State()) }
@@ -502,6 +512,9 @@ fun FollowNewest(
                 prev == null -> inView
                 // Its reader is at its head. Where that leaves the newest is asked once it is open.
                 opening.value > 0 -> false
+                // The rows have grown under somebody at the newest, who is taken back there a frame from now. The next size of the text, or the next
+                // picture, may come before that: they are at the newest for it.
+                landed && state.following && atNewest && Follow.grown(prev, after) -> true
                 else -> Follow.atNewest(atNewest, inView, prev, after)
             }
             row?.seen?.invoke(after.height, prev != null && after.room < prev.room && (row.now || state.following))
@@ -525,7 +538,7 @@ fun FollowNewest(
             val now = listState.layoutInfo
             // It is there already, and what else there is to scroll to is an empty row. Or a card was opened
             // meanwhile: the next measure tells of that.
-            if (now.newestIsWhole() || !arriving && Follow.opens(after, now.shape())) return@collect
+            if (now.newestIsWhole(count) || !arriving && Follow.opens(after, now.shape())) return@collect
             try {
                 listState.scrollToNewest(count, animate = false)
                 there()
@@ -535,6 +548,29 @@ fun FollowNewest(
                 currentCoroutineContext().ensureActive()
             }
         }
+    }
+
+    // ⚠ THE TEXT SIZE CHANGES EVERY ROW AT ONCE, and nobody has opened a card: whoever had the newest on screen stays there, and whoever reads
+    // further up keeps their line. Before the rows are measured with it, as they are still where they were then.
+    val text = LocalDensity.current.run { density * fontScale }
+    var textWas by remember(key) { mutableStateOf(text) }
+    SideEffect {
+        reading.atNewest = { state.following && atNewest }
+        reading.onKept = { state = Follow.tookControl(state).copy(atTail = false); atNewest = false }
+        reading.before(scale = text)
+        // Here as well as in the effect below: that one can come before this, and also after the rows were measured and compared, when each of them
+        // had counted as a card somebody opens.
+        if (text != textWas) landed = true
+    }
+    LaunchedEffect(key, text) {
+        // Even when it is back at the size it was, before this had its turn: that is one more change of every row.
+        if (text == textWas && !landed) return@LaunchedEffect
+        textWas = text
+        landed = true
+        withFrameNanos { }
+        reading.after()
+        repeat(LANDED_FRAMES - 1) { withFrameNanos { } }
+        landed = false
     }
 
     LaunchedEffect(key, pictures) {
@@ -574,7 +610,18 @@ fun FollowNewest(
         if (itemCount <= 0) return@LaunchedEffect
         settling = true
         try {
-            if (!opened) {
+            if (!opened && stays) {
+                opened = true
+                lastCount = itemCount
+                // ⚠ THEY DO NOT FOLLOW, WHATEVER THE LIST SAYS OF ITSELF NOW. Before it is measured with these rows it has
+                // none, and one without rows is at its end: they followed, and after one drawing they were at the newest.
+                state = Follow.tookControl(state).copy(atTail = false)
+                atNewest = false
+                // Once it is measured it may be asked: unfolded, or with a bar less under it, the end can be in view.
+                snapshotFlow { listState.layoutInfo.visibleItemsInfo.isNotEmpty() }.first { it }
+                state = Follow.settled(state, listState.isAtTail())
+                atNewest = state.following
+            } else if (!opened) {
                 listState.scrollToNewest(itemCount, animate = false)
                 opened = true
                 there()
@@ -719,7 +766,7 @@ fun Modifier.onScrollInput(onScroll: () -> Unit): Modifier {
  * True when the end of the content is on screen. Slack absorbs content padding
  * and sub-pixel rounding, so "one pixel short" still counts as the bottom.
  */
-private fun LazyListState.isAtTail(slackPx: Int = TAIL_SLACK): Boolean {
+internal fun LazyListState.isAtTail(slackPx: Int = TAIL_SLACK): Boolean {
     val info = layoutInfo
     if (info.totalItemsCount == 0) return true
     val last = info.visibleItemsInfo.lastOrNull() ?: return true
@@ -778,12 +825,15 @@ class NewestInGlide(private val list: LazyListState) {
     }
 }
 
-/** Whether the end of the content is on screen to the last pixel, right above the list's own room under it. An empty row may follow. */
-private fun LazyListLayoutInfo.newestIsWhole(): Boolean {
+/**
+ * Whether the end of the content is on screen to the last pixel, right above the list's own room under it. An empty row may follow: one that the
+ * list has besides the [count] rows of the conversation. Without such a one, what follows is the newest itself, and all of it is under the edge.
+ */
+private fun LazyListLayoutInfo.newestIsWhole(count: Int): Boolean {
     val last = visibleItemsInfo.lastOrNull() ?: return true
     val end = last.offset + last.size
     val floor = viewportEndOffset - afterContentPadding
-    return end <= floor + 1 && (last.index == totalItemsCount - 1 || last.index == totalItemsCount - 2 && end + mainAxisItemSpacing >= floor)
+    return end <= floor + 1 && (last.index == totalItemsCount - 1 || last.index == totalItemsCount - 2 && totalItemsCount > count && end + mainAxisItemSpacing >= floor)
 }
 
 /**
@@ -865,7 +915,7 @@ fun BoxScope.BackToBottomPill(
             contentColor = MaterialTheme.colorScheme.onSurface,
             shape = CircleShape,
             border = BorderStroke(1.dp, LocalHuginnColors.current.outlineHairline),
-            modifier = Modifier.clip(CircleShape).clickable(onClick = onClick).testTag(BACK_TO_BOTTOM_TAG),
+            modifier = Modifier.clip(CircleShape).focusMark(CircleShape).clickable(role = Role.Button, onClick = onClick).testTag(BACK_TO_BOTTOM_TAG),
         ) {
             Row(
                 Modifier.padding(horizontal = 14.dp, vertical = 7.dp),

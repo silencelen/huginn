@@ -28,7 +28,7 @@ import kotlin.test.assertTrue
  * that sat idle [NODE_KEEP_ALIVE_MS]. OkHttp health-checks a pooled connection
  * only once it has been idle 10 s, so between the two it hands a request a
  * connection the daemon has closed. Every other route is re-sent by OkHttp on a
- * fresh one; a frame is ONE-SHOT ([OneShotFrames]), so the reuse failed it, and
+ * fresh one; a frame is ONE-SHOT ([SentOnce]), so the reuse failed it, and
  * the capture took the failure for a slow link and made the next frames smaller.
  * On a phone, every watch with a pause of 5–10 s lost a size step that way.
  *
@@ -85,9 +85,10 @@ class PoolKeepAliveTest {
                 val h = (first.toChar().toString()) + (head(inp) ?: return)
                 val len = Regex("(?i)content-length: *(\\d+)").find(h)?.groupValues?.get(1)?.toInt() ?: 0
                 inp.readNBytes(len)
+                // Before the answer is out: whoever has it looks at the count at once.
+                answered.incrementAndGet()
                 out.write("HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}".toByteArray())
                 out.flush()
-                answered.incrementAndGet()
             }
         }
 

@@ -58,8 +58,28 @@ fun ListRow(
     trailing: (@Composable RowScope.() -> Unit)? = null,
     /** Lines below the meta line, for the few rows (sessions, chats) that carry detail. */
     detail: (@Composable ColumnScope.() -> Unit)? = null,
-    /** Drawn on the title line after the title (a state word, a host chip): the title gives way first. */
+    /** The title wraps in place of being cut: a setting's title is a sentence, a session's name is not. */
+    titleWraps: Boolean = false,
+    /** In the meta line's place, for a line that does more than say something (a settings explanation with its "More"). */
+    metaLine: (@Composable () -> Unit)? = null,
+    /** Beside the title while the title fits whole, under it otherwise (a state word, a host chip): see [NameLine]. */
     titleSuffix: (@Composable RowScope.() -> Unit)? = null,
+    /**
+     * At the end of the title line, before [trailing], by the same rule: a time, a context mark, a value. Unlike [trailing]
+     * these make room for the title.
+     */
+    marks: (@Composable RowScope.() -> Unit)? = null,
+    /**
+     * The widest words that may come into [titleSuffix] and into [marks]. The row's lines are divided by the room for these, so its
+     * height goes by its title and its width alone, and the rows below stay where they are when a word or an age changes. Empty for
+     * something that does not change.
+     */
+    suffixRoom: String = NameRoom.STATE,
+    marksRoom: String = NameRoom.MARKS,
+    /** How many lines [marks] may have. */
+    marksLines: Int = 1,
+    /** Under the title [marks] begin where the title does: a value that belongs to it, not a column of times. */
+    marksUnderTitle: Boolean = false,
     /**
      * The trailing is TEXT that may be long (a member's status), so it shares the
      * line with the title — up to half of it, ellipsized — instead of being
@@ -70,7 +90,7 @@ fun ListRow(
     val m = LocalRowMetrics.current
     val base = modifier.fillMaxWidth()
         .let { if (selected) it.background(MaterialTheme.colorScheme.surfaceContainerLow) else it }
-        .let { if (onClick != null) it.clickable(onClick = onClick) else it }
+        .let { if (onClick != null) it.focusMark().clickable(onClick = onClick) else it }
         .padding(horizontal = m.inset, vertical = m.vertical)
     // A row with detail lines aligns its dot and its trailing on the TITLE line,
     // top-left and top-right like the desktop, not on the row's middle (owner,
@@ -91,36 +111,46 @@ fun ListRow(
             Spacer(Modifier.width(Scale.s12))
         }
         Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    title,
-                    style = titleStyle
-                        ?: if (titleMono) LocalMonoStyle.current.copy(fontSize = MaterialTheme.typography.bodyMedium.fontSize)
-                        else MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = titleColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (titleSuffix != null) {
-                    Spacer(Modifier.width(Scale.s8))
-                    titleSuffix()
-                }
-            }
-            if (!meta.isNullOrBlank()) {
+            val face = titleStyle
+                ?: if (titleMono) LocalMonoStyle.current.copy(fontSize = MaterialTheme.typography.bodyMedium.fontSize)
+                else MaterialTheme.typography.bodyMedium
+            val weight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+            val words = MaterialTheme.typography.labelSmall
+            // A setting's value stands still, and has the line it needs.
+            val room = if (marksUnderTitle || (titleSuffix == null && marks == null)) null else rememberNameRoom(
+                words, suffixRoom, marksRoom, Scale.s8,
+                // The open row's title is bolder: it must not need another line for that. In the mono face it is as wide as before.
+                name = title.takeIf { !selected && !titleMono && !titleWraps }, nameStyle = face.copy(fontWeight = FontWeight.SemiBold),
+                endLines = marksLines,
+            )
+            val below: (@Composable () -> Unit)? = if (meta.isNullOrBlank()) null else ({
                 Text(
                     meta,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = words,
                     color = metaColor,
                     maxLines = metaMaxLines,
                     overflow = TextOverflow.Ellipsis,
                 )
-            }
+            })
+            val hangs = room != null && marks != null && metaLine == null
+            NameLine(
+                name = {
+                    if (titleWraps) Text(title, style = face, fontWeight = weight, color = titleColor)
+                    else Text(title, style = face, fontWeight = weight, color = titleColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                },
+                beside = titleSuffix,
+                end = marks,
+                endAtStart = marksUnderTitle,
+                room = room,
+                under = if (hangs) below else null,
+            )
+            metaLine?.invoke()
+            if (!hangs) below?.invoke()
             detail?.invoke(this)
         }
         if (trailing != null) {
-            Spacer(Modifier.width(Scale.s12))
+            // A menu button after the marks has its own room at its edges.
+            if (marks == null || marksUnderTitle) Spacer(Modifier.width(Scale.s12))
             Row(
                 if (trailingShares) anchor.widthIn(max = shareCap) else anchor,
                 verticalAlignment = Alignment.CenterVertically,

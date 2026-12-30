@@ -16,17 +16,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilterChip
+import com.silencelen.huginn.ui.system.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import com.silencelen.huginn.ui.theme.LocalHuginnColors
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.silencelen.huginn.ui.system.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,6 +47,7 @@ import com.silencelen.huginn.ui.system.ListHeader
 import com.silencelen.huginn.ui.system.ListRow
 import com.silencelen.huginn.ui.system.LocalRowMetrics
 import com.silencelen.huginn.ui.system.Scale
+import com.silencelen.huginn.ui.theme.StateSign
 
 /**
  * The things huginn makes and hosts itself, and how to open them.
@@ -189,9 +189,9 @@ fun AppRow(
         trailing = { ReachDot(app) },
         detail = {
             Text(
-                AppRules.rowWords(app, nowMs, retrofitApplied),
+                AppRules.rowWords(app, ageNow(nowMs, app.lastProbeAt * 1000L), retrofitApplied),
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -402,8 +402,7 @@ fun AppsStatusCard(
         apps.forEach { a ->
             ListRow(
                 title = AppRules.label(a),
-                meta = AppRules.rowWords(a, nowMs, retrofitApplied),
-                metaColor = MaterialTheme.colorScheme.outline,
+                meta = AppRules.rowWords(a, ageNow(nowMs, a.lastProbeAt * 1000L), retrofitApplied),
                 onClick = if (AppRules.openable(a)) ({ onOpen(a) }) else null,
                 leading = { AppIcon(a, favicon = true) },
                 trailing = { ReachDot(a) },
@@ -468,7 +467,7 @@ private fun ReachDot(app: App) {
         Spacer(Modifier.size(Scale.dot))
         return
     }
-    Surface(color = colour, shape = CircleShape, modifier = Modifier.size(Scale.dot)) {}
+    StateSign(colour, failed = AppRules.reach(app) == AppRules.Reach.DOWN, size = Scale.dot)
 }
 
 @Composable
@@ -489,6 +488,5 @@ internal fun RowVerb(label: String, onClick: () -> Unit) {
 
 /** What an empty apps list says, so nothing reads as broken. */
 const val APPS_EMPTY: String =
-    "No apps listed. An app is something huginn makes and hosts itself — the registry is a " +
-        "file on the host, and each row is probed both from there and from the addresses your " +
-        "devices arrive on, because a device that can reach this page has to be able to reach it."
+    "No apps yet. An app is something huginn makes and hosts itself, such as a dashboard or a tool. The list says whether each " +
+    "one answers and whether your devices can reach it."
